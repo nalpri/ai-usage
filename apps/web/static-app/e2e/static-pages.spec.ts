@@ -102,7 +102,6 @@ const NOT_ANSWERED = [
   ['/skills/projects/one', 'Skills is unavailable.'],
   ['/skills/projects/one/two', 'Skills is unavailable.'],
   ['/sync', 'Machine fleet is unavailable.'],
-  ['/sources', 'The usage engine is unreachable.'],
 ] as const;
 
 for (const [address, message] of NOT_ANSWERED) {
@@ -115,6 +114,14 @@ for (const [address, message] of NOT_ANSWERED) {
     expect(seen).toEqual([]);
   });
 }
+
+test('Sources says that no engine runs, and the rest of the application goes on', async ({ page }) => {
+  const seen = troubles(page);
+  await page.goto('/sources');
+  await expect(page.getByRole('main').getByText('The usage engine is unreachable.')).toBeVisible();
+  await expect(quotaRail(page)).toBeVisible();
+  expect(seen).toEqual([]);
+});
 
 test('an address that no page has is not found, in the words of the application', async ({ page }) => {
   const response = await page.goto('/quotas/unknown');

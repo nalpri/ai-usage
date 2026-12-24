@@ -76,6 +76,8 @@ jobs:
                 code=true; rust=true ;;
               # The TypeScript client is tested against these answers too.
               crates/ai-usage-web/tests/golden/quota-history.json) code=true; rust=true ;;
+              # The export tool of the configuration is tested against the schema.
+              crates/ai-usage-config/ai-usage.config.schema.json) code=true; rust=true ;;
               crates/*|.cargo/config.toml|.cargo/config) rust=true ;;
               Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|clippy.toml) rust=true ;;
               # A tools test runs the hook command this file declares.
@@ -88,6 +90,11 @@ jobs:
               tools/build-candidate.ts|tools/check-rust-*.ts) code=true; browser=true; rust=true ;;
               # The Rust types make it, and a test there holds it to them.
               packages/api-client/openapi.json) code=true; browser=true; rust=true ;;
+              # The Rust programs share the protocol and the machine with these.
+              packages/usage-engine-control/*|packages/local-machine/*|apps/usage-engine/*)
+                code=true; browser=true; rust=true ;;
+              packages/report-core/src/source-control.ts|packages/usage-engine-runtime/src/runtime.ts)
+                code=true; browser=true; rust=true ;;
               # The verification candidate draws the Quotas chart with these.
               apps/web/src/lib/features/quotas/plot.ts|apps/web/src/lib/features/quotas/analysis.ts)
                 code=true; browser=true; rust=true ;;
@@ -177,8 +184,12 @@ jobs:
       - name: Share a store with the TypeScript application
         # Left out of test:rust, which needs no dependency of that application.
         run: cargo test --locked --package ai-usage-store-writer --test typescript -- --include-ignored
+      - name: Share a configuration with the TypeScript application
+        run: cargo test --locked --package ai-usage-config --test writing --test updating -- --ignored
+      - name: Speak the engine protocol with the TypeScript application
+        run: cargo test --locked --package ai-usage-control --test live -- --ignored
       - name: Drive the engine with the TypeScript application
-        run: cargo test --locked --package ai-usage-engine --test live -- --include-ignored
+        run: cargo test --locked --package ai-usage-engine --test live -- --ignored
       - name: Compare random data with the TypeScript application
         # Data that stays the same, and data that each run makes anew. A test that
         # fails prints its seed.
@@ -187,8 +198,8 @@ jobs:
         run: |
           for seed in 163 "$RUN"; do
             export SEED="$seed"
-            cargo test --locked --package ai-usage-domain --test session_facts -- --include-ignored
-            cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --include-ignored
+            cargo test --locked --package ai-usage-domain --test session_facts -- --ignored
+            cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
           done
 
   # Builds the production candidate, and opens its pages in a browser through its

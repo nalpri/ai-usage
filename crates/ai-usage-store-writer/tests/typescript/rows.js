@@ -127,7 +127,8 @@ const rowsIn = (dbPath) => {
     database.close();
   }
 };
-const turnKeys = () => [...new Set(Array.from({ length: 1 + below(4) }, () => digest(`${below(40)}`).slice(0, 32)))].sort();
+const turnKeys = () =>
+  [...new Set(Array.from({ length: 1 + below(4) }, () => digest(`${below(40)}`).slice(0, 32)))].sort();
 
 /** The record of the source turns of a row. Some name another content, and some are broken. */
 const recordOf = (row) => {
@@ -201,9 +202,7 @@ const meeting = (row, known, at) => {
   if (kind === 'retire') {
     return { at, harnessKey: row.harness_key, kind, machine, sessionIds: [row.source_session_id ?? 'none'] };
   }
-  return kind === 'label'
-    ? { at, kind, machine }
-    : { at, kind, savings: [{ rowKey: row.row_key, ...savingsOf() }] };
+  return kind === 'label' ? { at, kind, machine } : { at, kind, savings: [{ rowKey: row.row_key, ...savingsOf() }] };
 };
 
 /** The next operation on a store, from what was given to it before. */
@@ -221,7 +220,7 @@ const anyOf = (dbPath, memory, at) => {
   const kind = pick(['rows', 'rows', 'rows', 'retire', 'label', 'savings', 'sql', 'sql', 'sql']);
   if (kind === 'rows') {
     const again = known.length === 0 ? [] : several(6, () => pick(known));
-    const changed = again.map((row) => (chance(0.6) ? row : { ...row, calls: row.calls + 1, name: pick(NAMES) }));
+    const changed = again.map((old) => (chance(0.6) ? old : { ...old, calls: old.calls + 1, name: pick(NAMES) }));
     const rows = [...changed, ...several(5, rowOf)];
     known.push(...rows);
     return { at, kind, machine, rows };
@@ -241,7 +240,9 @@ const anyOf = (dbPath, memory, at) => {
   }
   const stored = rowsIn(dbPath);
   if (kind === 'savings') {
-    const rowKeys = several(4, () => (chance(0.1) || stored.length === 0 ? pick(['', 'no row']) : pick(stored).row_key));
+    const rowKeys = several(4, () =>
+      chance(0.1) || stored.length === 0 ? pick(['', 'no row']) : pick(stored).row_key,
+    );
     return { at, kind, savings: rowKeys.map((rowKey) => ({ rowKey, ...savingsOf() })) };
   }
   const row = stored.length === 0 ? undefined : pick(stored);

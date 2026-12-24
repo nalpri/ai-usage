@@ -98,35 +98,37 @@ fn rename(
         .prepare_cached(
             "SELECT row_key, row_json,
                machine_label = ?1 AND fleet_metadata_valid = 1
-                 AND CASE WHEN json_valid(row_json) THEN json_extract(row_json, '$.source.machineLabel') IS ?1 END
+                 AND CASE WHEN json_valid(row_json) THEN json_extract(row_json, '$.source.machineLabel') IS ?1 END,
+               EXISTS (SELECT 1 FROM usage_row_source_turns AS record WHERE record.row_key = usage_rows.row_key)
              FROM usage_rows WHERE rowid = ?2",
         )?
         .query_row(params![machine.label, row], |columns| {
             let Ok(json) = columns.get_ref(1)?.as_str() else {
                 return Ok(None);
             };
-            let is_ours = UsageRow::parse(json, order).is_some_and(|row| row.machine_id() == machine.id);
-            let Some(stored) = is_ours.then(|| StoredJson::read(json).ok()).flatten() else {
+            if UsageRow::parse(json, order).is_none_or(|row| row.machine_id() != machine.id) {
                 return Ok(None);
-            };
-            let row_key: String = columns.get(0)?;
+            }
             let is_named: Option<bool> = columns.get(2)?;
-            Ok(Some((row_key, stored, is_named == Some(true))))
+            let named = (is_named != Some(true)).then(|| StoredJson::read(json));
+            Ok(Some((columns.get(0)?, named, columns.get(3)?)))
         })
         .optional()?
         .flatten();
-    let Some((row_key, mut stored, is_named)) = found else {
-        return Ok(Renamed::Refused);
+    let (row_key, mut stored, has_record): (String, _, bool) = match found {
+        None | Some((_, Some(Err(_)), _)) => return Ok(Renamed::Refused),
+        Some((_, None, _)) => return Ok(Renamed::Already),
+        Some((row_key, Some(Ok(stored)), has_record)) => (row_key, stored, has_record),
     };
-    if is_named {
-        return Ok(Renamed::Already);
-    }
-    let active_before = stored.active_content_hash();
+    // Few rows have a record, and each digest takes as long as the rest.
+    let recorded = has_record.then(|| stored.active_content_hash());
     stored.set_machine_label(&machine.label);
     store
         .prepare_cached("UPDATE usage_rows SET content_hash = ?, row_json = ?, updated_at = ? WHERE rowid = ?")?
         .execute(params![stored.content_hash(), stored.to_json(), now, row])?;
-    coverage::rename(store, &row_key, &active_before, &stored.active_content_hash())?;
+    if let Some(recorded) = recorded {
+        coverage::rename(store, &row_key, &recorded, &stored.active_content_hash())?;
+    }
     store
         .prepare_cached(NAME_MACHINE)?
         .execute([&machine.label, &row_key])?;

@@ -6,7 +6,7 @@ mod rows_steps;
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ai_usage_domain::stored_row::RowMachine;
 use ai_usage_domain::usage_row::UsageRow;
@@ -16,14 +16,16 @@ use ai_usage_store_writer::rows::relabel::update_machine_label;
 use ai_usage_store_writer::rows::retire::retire_sessions;
 use jiff::Timestamp;
 use rows_steps::{clock, collected};
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode};
 use serde_json::json;
 use tempfile::TempDir;
 
 /// Tells this test program to be the process that is killed.
 const STORE: &str = "STORE_WRITER_TEST_ROWS_KILLED";
 const SESSIONS: i64 = 120;
-const KILLS: u64 = 40;
+const KILLS: u32 = 60;
+/// What the process says before each of its operations, with the pass that is stored by then.
+const OPERATIONS: [&str; 3] = ["import after", "relabel after", "retire after"];
 
 fn rows(pass: i64) -> Vec<UsageRow> {
     (0..SESSIONS)
@@ -31,13 +33,17 @@ fn rows(pass: i64) -> Vec<UsageRow> {
             collected(&json!({
                 "calls": pass, "costActual": null, "costApprox": 0.5, "costKnown": true, "date": null,
                 "durationMs": null, "endDate": null, "harness": "Codex", "linesAdded": null, "linesDeleted": null,
-                "model": "gpt-5", "name": "x".repeat(2000), "project": "", "provider": "OpenAI",
+                "model": "gpt-5", "name": "Fix the parser", "project": "", "provider": "OpenAI",
                 "rtkCommandCount": 1, "rtkInputTokens": 1, "rtkOutputTokens": 0, "rtkSavedTokens": pass,
                 "source": { "harnessKey": "codex", "sourceSessionId": session.to_string() },
                 "tokCr": 0, "tokCw": 0, "tokIn": 1, "tokOut": 0, "tools": 0, "turns": 1,
             }))
         })
         .collect()
+}
+
+fn sessions() -> Vec<String> {
+    (0..SESSIONS).map(|session| session.to_string()).collect()
 }
 
 fn machine(pass: i64) -> RowMachine {
@@ -83,13 +89,47 @@ fn killed_process() {
     let store = Path::new(&store);
     let first = pass_of(store) + 1;
     let mut writer = StoreWriter::open(store, &clock()).unwrap();
-    let sessions: Vec<String> = (0..SESSIONS).map(|session| session.to_string()).collect();
+    let sessions = sessions();
     for pass in first.. {
         let now = Timestamp::now();
-        import_batch(&mut writer, &machine(pass - 1), rows(pass), now).unwrap();
-        println!("\nstored {pass}");
+        let rows = rows(pass);
+        println!("\n{} {}", OPERATIONS[0], pass - 1);
+        import_batch(&mut writer, &machine(pass - 1), rows, now).unwrap();
+        println!("\n{} {pass}", OPERATIONS[1]);
         update_machine_label(&mut writer, &machine(pass), now).unwrap();
+        println!("\n{} {pass}", OPERATIONS[2]);
         retire_sessions(&mut writer, &machine(pass), "codex", &sessions, now).unwrap();
+    }
+}
+
+/// How long each operation takes here.
+fn times_of(store: &Path) -> [Duration; 3] {
+    let mut writer = StoreWriter::open(store, &clock()).unwrap();
+    let rows = rows(1);
+    let begun = Instant::now();
+    import_batch(&mut writer, &machine(0), rows, Timestamp::now()).unwrap();
+    let imported = begun.elapsed();
+    update_machine_label(&mut writer, &machine(1), Timestamp::now()).unwrap();
+    let relabelled = begun.elapsed();
+    retire_sessions(&mut writer, &machine(1), "codex", &sessions(), Timestamp::now()).unwrap();
+    [imported, relabelled - imported, begun.elapsed() - relabelled]
+}
+
+/// Waits until the process has begun to write, and tells since when.
+fn wait_for_a_write(store: &Path) -> Instant {
+    let probe = Connection::open(store).unwrap();
+    probe.busy_timeout(Duration::ZERO).unwrap();
+    loop {
+        let begun = Instant::now();
+        match probe.execute_batch("BEGIN IMMEDIATE") {
+            Ok(()) => probe.execute_batch("ROLLBACK").unwrap(),
+            Err(error) => {
+                assert_eq!(error.sqlite_error_code(), Some(ErrorCode::DatabaseBusy));
+                return begun;
+            }
+        }
+        // The process needs its turn too.
+        std::thread::sleep(Duration::from_micros(200));
     }
 }
 
@@ -98,6 +138,7 @@ fn a_kill_leaves_a_whole_batch_or_none() {
     let directory = TempDir::new().unwrap();
     let store = directory.path().join("usage-store.sqlite");
     drop(StoreWriter::open(&store, &clock()).unwrap());
+    let times = times_of(&directory.path().join("timed.sqlite"));
     let mut last = 0;
     for kill in 0..KILLS {
         let mut process = Command::new(std::env::current_exe().unwrap())
@@ -106,16 +147,20 @@ fn a_kill_leaves_a_whole_batch_or_none() {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let stored = BufReader::new(process.stdout.take().unwrap())
-            .lines()
-            .find_map(|line| line.unwrap().strip_prefix("stored ")?.parse::<i64>().ok())
+        // Kept until the end: the process stops by itself when nobody reads what it says.
+        let mut said = BufReader::new(process.stdout.take().unwrap()).lines();
+        let operation = kill as usize % OPERATIONS.len();
+        let stored: i64 = said
+            .find_map(|line| line.unwrap().strip_prefix(OPERATIONS[operation])?.trim().parse().ok())
             .unwrap();
-        // The moments are spread over a pass and more.
-        std::thread::sleep(Duration::from_micros(kill * 2_300));
+        let begun = wait_for_a_write(&store);
+        // Where in the operation, from its first row to its commit.
+        let written = times[operation] * (kill / 3 % 10) / 10;
+        std::thread::sleep(written.saturating_sub(begun.elapsed()));
         process.kill().unwrap();
         process.wait().unwrap();
         let pass = pass_of(&store);
-        assert!(pass >= stored && stored > last, "{pass} after {stored} was stored");
+        assert!(pass >= stored && stored >= last, "{pass} after {stored} was stored");
         last = pass;
     }
     let check: String = Connection::open(&store)

@@ -13,6 +13,7 @@ use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
 use ai_usage_store::StoreErrorReason;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::rows::import::{RowImport, import_batch};
+use ai_usage_store_writer::rows::relabel::update_machine_label;
 use ai_usage_store_writer::rows::retire::{Retired, retire_sessions};
 use jiff::Timestamp;
 use older_stores::{Contents, contents_of};
@@ -318,4 +319,58 @@ fn only_the_sessions_that_are_named_are_retired() {
         store.read::<i64>("SELECT count(*) FROM usage_rows WHERE status = 'active'"),
         [3]
     );
+}
+
+/// A row may hold another one after a damage, or be left by a version that knew other rules.
+#[test]
+fn a_row_that_is_not_what_its_columns_say_keeps_its_name_and_its_status() {
+    for (machine_id, harness_key) in [("desk", "cursor"), ("laptop", "codex")] {
+        let mut store = Store::new();
+        store.import(&[session("one", 1)], MORNING);
+        let mut other = session("two", 1);
+        other.source.harness_key = harness_key.to_owned();
+        let of_other = RowMachine {
+            id: machine_id.to_owned(),
+            ..desk()
+        };
+        import_batch(&mut store.writer, &of_other, vec![other], instant(MORNING)).unwrap();
+        Connection::open(&store.path)
+            .unwrap()
+            .execute_batch(
+                "UPDATE usage_rows SET row_json = (SELECT row_json FROM usage_rows WHERE source_session_id = 'two')
+                 WHERE source_session_id = 'one'",
+            )
+            .unwrap();
+        let before = store.rows("usage_rows");
+        let ids = ["one".to_owned()];
+        let retired = retire_sessions(&mut store.writer, &desk(), "codex", &ids, instant(SAME_HOUR)).unwrap();
+        assert_eq!((retired.retired, retired.skipped), (0, 1), "{machine_id}");
+        assert_eq!(store.rows("usage_rows"), before);
+
+        let workshop = RowMachine {
+            label: "Workshop".to_owned(),
+            ..desk()
+        };
+        let named = update_machine_label(&mut store.writer, &workshop, instant(SAME_HOUR)).unwrap();
+        assert_eq!(named.skipped_rows, usize::from(machine_id != "desk"), "{machine_id}");
+    }
+}
+
+/// What stands beside a row for the list of machines is written again when it is not what the row says.
+#[test]
+fn a_row_that_did_not_change_is_seen_again_when_its_columns_differ() {
+    for damage in ["machine_label = 'Old name'", "fleet_metadata_valid = 0"] {
+        let mut store = Store::new();
+        store.import(&[session("one", 1)], MORNING);
+        Connection::open(&store.path)
+            .unwrap()
+            .execute_batch(&format!("UPDATE usage_rows SET {damage}"))
+            .unwrap();
+        let import = store.import(&[session("one", 1)], SAME_HOUR);
+        assert!(import.unchanged == 1 && import.is_fleet_changed, "{damage}");
+        assert_eq!(
+            store.read::<String>("SELECT machine_label || fleet_metadata_valid || last_seen_at FROM usage_rows"),
+            [format!("Desk1{SAME_HOUR}")]
+        );
+    }
 }
