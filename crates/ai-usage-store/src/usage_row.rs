@@ -260,7 +260,7 @@ fn has_valid_members(members: &Map<String, Value>, order: &TextOrder) -> bool {
         && !(members.contains_key("origin") && members.contains_key("originProvenance"))
 }
 
-fn is_valid_member(name: &str, value: &Value, order: &TextOrder) -> bool {
+pub(crate) fn is_valid_member(name: &str, value: &Value, order: &TextOrder) -> bool {
     match name {
         "activeDate" | "date" | "endDate" => value.is_null() || is_instant(value),
         "ambiguous" | "costKnown" | "partial" | "subagent" | "usageUnavailable" => value.is_boolean(),
@@ -331,7 +331,7 @@ fn is_delegated_session(value: &Value) -> bool {
 }
 
 /// The members that follow from others.
-fn has_valid_totals(row: &Map<String, Value>) -> bool {
+pub(crate) fn has_valid_totals(row: &Map<String, Value>) -> bool {
     let of = |name: &str| number(row.get(name));
     let is_null = |name: &str| row.get(name).is_none_or(Value::is_null);
     let last_date = if is_null("endDate") { "date" } else { "endDate" };
@@ -413,7 +413,7 @@ fn has_each(members: &Map<String, Value>, names: &[&str]) -> bool {
 }
 
 /// The number of a member, and 0 for a null.
-fn number(value: Option<&Value>) -> f64 {
+pub(crate) fn number(value: Option<&Value>) -> f64 {
     value.and_then(Value::as_f64).unwrap_or(0.0)
 }
 
@@ -431,7 +431,7 @@ fn is_amount(value: &Value) -> bool {
     value.as_f64().is_some_and(|amount| amount >= 0.0)
 }
 
-fn is_count(value: &Value) -> bool {
+pub(crate) fn is_count(value: &Value) -> bool {
     value
         .as_f64()
         .is_some_and(|count| (0.0..=MAX_SAFE_INTEGER).contains(&count) && is_equal(count.fract(), 0.0))
