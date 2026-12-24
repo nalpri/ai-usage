@@ -117,7 +117,7 @@ pub struct SkillEvidence {
 }
 
 /// While something was missed, that an observation is not there says nothing.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Missed {
     /// What looked like an observation and is none, and what could not be read and may be one.
     pub rejected: u64,

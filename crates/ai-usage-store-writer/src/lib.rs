@@ -15,6 +15,7 @@ mod projection;
 pub mod quota;
 pub mod rows;
 pub mod served;
+pub mod skills;
 mod writer;
 
 pub use backup::{BackupKind, BackupManifest, StoreBackup, back_up};
