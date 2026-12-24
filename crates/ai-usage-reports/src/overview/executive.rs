@@ -83,3 +83,31 @@ pub(super) fn unused_key<'a>(taken: impl Iterator<Item = &'a str>) -> String {
     }
     key
 }
+
+#[cfg(test)]
+mod tests {
+    use ai_usage_domain::provenance::ApiPrice;
+
+    use super::*;
+
+    #[test]
+    fn the_last_harness_stands_for_all_that_come_after_it() {
+        let harness = |number: u32| ExecutiveGroup {
+            key: format!("harness {number}"),
+            label: format!("harness {number}"),
+            price: ApiPrice::new(true, 0, f64::from(10 - number)).unwrap(),
+            tokens: 10.0,
+            sessions: 5,
+            unmeasured_sessions: u64::from(number),
+        };
+        let of = |count| ExecutiveOverview::new((1..=count).map(harness).collect(), Vec::new()).unwrap();
+        let five: Vec<u64> = of(5).harnesses.iter().map(|group| group.unmeasured_sessions).collect();
+        assert_eq!(five, [1, 2, 3, 4, 5]);
+        let seven = of(7).harnesses;
+        assert_eq!(seven.len(), 5);
+        let others = &seven[4];
+        assert_eq!((others.label.as_str(), others.sessions), ("Other", 15));
+        assert_eq!(others.unmeasured_sessions, 5 + 6 + 7);
+        assert_eq!((others.tokens, others.price.known_cost), (30.0, 5.0 + 4.0 + 3.0));
+    }
+}

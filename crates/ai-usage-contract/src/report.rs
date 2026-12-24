@@ -26,9 +26,9 @@ pub use breakdown::{
 pub use overview::{
     AdvancedSummary, AxisDomain, AxisTick, BusiestDay, CalendarDay, CalendarHeatmap, CalendarWeek, ExecutiveGroup,
     ExecutiveOverview, FocusedOverview, Overview, OverviewItem, OverviewItemKind, OverviewMetadata, OverviewRecords,
-    OverviewRequest, OverviewResult, OverviewSummary, OverviewView, Punchcard, PunchcardCell, ReadOverview,
-    SessionShape, ShapeHarness, ShapePoint, Timeline, TimelineBucket, TimelineEntry, TimelineGap, TimelineGapCause,
-    TimelineGranularity, TimelineMember, TimelineOptions, TimelineRangeTotals, TimelineSeries,
+    OverviewRequest, OverviewResult, OverviewSummary, OverviewView, Punchcard, PunchcardCell, PunchcardDay,
+    ReadOverview, SessionShape, ShapeHarness, ShapePoint, Timeline, TimelineBucket, TimelineEntry, TimelineGap,
+    TimelineGapCause, TimelineGranularity, TimelineMember, TimelineOptions, TimelineRangeTotals, TimelineSeries,
 };
 pub use scope::{ReportDimension, ReportScope};
 

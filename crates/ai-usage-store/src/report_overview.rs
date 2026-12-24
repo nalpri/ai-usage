@@ -56,7 +56,7 @@ pub struct OverviewRow {
     /// Why there is no origin.
     pub origin_cause: Option<Result<OriginProvenance, UnknownCause>>,
     /// The member as it is stored.
-    pub active_date: Value,
+    pub active_date: Option<Value>,
     /// Milliseconds since 1970.
     pub active_time: Option<f64>,
     pub sort_date: f64,
@@ -329,7 +329,7 @@ impl OverviewRow {
             origin_cause: row
                 .get("originProvenance")
                 .map(|cause| OriginProvenance::deserialize(cause).map_err(|_| UnknownCause)),
-            active_date: row.get("activeDate").cloned().unwrap_or_default(),
+            active_date: row.get("activeDate").cloned(),
             active_time: known_number(row, "activeTime"),
             sort_date: number_of(row, "sortDate"),
             cost_actual: known_number(row, "costActual"),

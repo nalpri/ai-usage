@@ -88,7 +88,7 @@ impl ServedRevision<'_> {
         &self.manifest
     }
 
-    /// Lets the statements that follow call `local_day(ms)` and `local_hour(ms)` for the clocks of this zone.
+    /// Lets the statements that follow call `local_day(ms)` for the clocks of this zone.
     pub fn tell_time_in(&self, zone: &TimeZone) -> Result<(), StoreFailure> {
         tell_time_in(self.connection, zone)
     }

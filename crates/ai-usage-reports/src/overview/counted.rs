@@ -50,14 +50,15 @@ pub(super) fn overview(revision: &ServedRevision<'_>, question: &Question<'_>) -
     }
 
     let notable = notable_items(revision, filter)?;
+    let mut rows = NotableRows::default();
     let top_items = notable
         .costliest
         .iter()
-        .map(|item| item_of(revision, question, item))
+        .map(|item| rows.item_of(revision, question, item))
         .collect::<Result<Vec<_>, _>>()?;
     let longest = notable
         .longest
-        .map(|item| item_of(revision, question, &item))
+        .map(|item| rows.item_of(revision, question, &item))
         .transpose()?;
     let groups = grouped_sums(revision, filter)?;
     let aggregates: Vec<Aggregate<'_>> = sums
@@ -73,6 +74,7 @@ pub(super) fn overview(revision: &ServedRevision<'_>, question: &Question<'_>) -
             aggregates.iter().copied(),
             question.query.granularity,
             [filter.from, filter.to],
+            question.query.max_buckets,
         )?,
         executive: ExecutiveOverview::new(executive(groups.harnesses), executive(groups.models))?,
         heatmap: heatmap(calendar, &all_days, question.now)?,
@@ -263,27 +265,44 @@ fn previous_summary(
     sums.map(|sums| summary(Some(sums), false)).transpose()
 }
 
-/// An item with its row, which is the same as in the list of the Sessions.
-fn item_of(
-    revision: &ServedRevision<'_>,
-    question: &Question<'_>,
-    item: &NotableItem,
-) -> Result<OverviewItem, StoreFailure> {
-    let row = match &item.campaign_key {
-        Some(key) => campaign_row(revision, question, key)?,
-        None => row_at(revision, item.root_ordinal, &question.order)?,
-    };
-    Ok(OverviewItem {
-        is_campaign: item.campaign_key.is_some(),
-        cost: item.cost,
-        is_cost_known: item.is_cost_known,
-        duration_ms: item.duration_ms,
-        harness: row.text("harness").unwrap_or_default().to_owned(),
-        label: row.text("sessionLabel").unwrap_or_default().to_owned(),
-        sessions: item.sessions,
-        unmeasured_sessions: item.unmeasured_sessions,
-        row,
-    })
+/// The campaigns whose rows were read. The longest one is often one of those that cost the most, and a campaign can have
+/// most of the Sessions of a report, of which a request reads each once.
+#[derive(Default)]
+struct NotableRows {
+    of_campaign: HashMap<String, SessionRow>,
+}
+
+impl NotableRows {
+    /// An item with its row, which is the same as in the list of the Sessions.
+    fn item_of(
+        &mut self,
+        revision: &ServedRevision<'_>,
+        question: &Question<'_>,
+        item: &NotableItem,
+    ) -> Result<OverviewItem, StoreFailure> {
+        let row = match &item.campaign_key {
+            None => row_at(revision, item.root_ordinal, &question.order)?,
+            Some(key) => match self.of_campaign.get(key) {
+                Some(row) => row.clone(),
+                None => {
+                    let row = campaign_row(revision, question, key)?;
+                    self.of_campaign.insert(key.clone(), row.clone());
+                    row
+                }
+            },
+        };
+        Ok(OverviewItem {
+            is_campaign: item.campaign_key.is_some(),
+            cost: item.cost,
+            is_cost_known: item.is_cost_known,
+            duration_ms: item.duration_ms,
+            harness: row.text("harness").unwrap_or_default().to_owned(),
+            label: row.text("sessionLabel").unwrap_or_default().to_owned(),
+            sessions: item.sessions,
+            unmeasured_sessions: item.unmeasured_sessions,
+            row,
+        })
+    }
 }
 
 fn campaign_row(revision: &ServedRevision<'_>, question: &Question<'_>, key: &str) -> Result<SessionRow, StoreFailure> {

@@ -72,11 +72,11 @@ pub(super) fn heatmap(
         weeks: Vec::new(),
     };
     let mut months = MonthLabels::default();
-    let mut monday = calendar.monday_of(first)?;
-    while monday.start() <= last.start() {
+    let mut next = Some(calendar.monday_of(first)?);
+    while let Some(monday) = next {
         heatmap.weeks.push(grid.week_of(monday)?);
         heatmap.month_labels.push(months.next(monday.date()));
-        monday = calendar.shifted(monday, 7)?;
+        next = calendar.shifted_until(monday, 7, last)?;
     }
     Ok(Some(heatmap))
 }
@@ -128,8 +128,10 @@ impl Grid<'_> {
     fn week_of(&self, monday: Day) -> Result<[Option<CalendarDay>; 7], StoreFailure> {
         let mut week = [None; 7];
         for (offset, cell) in (0..).zip(&mut week) {
-            let day = self.calendar.shifted(monday, offset)?;
-            if (self.first.start()..=self.last.start()).contains(&day.start()) {
+            let Some(day) = self.calendar.shifted_until(monday, offset, self.last)? else {
+                break;
+            };
+            if day.start() >= self.first.start() {
                 *cell = Some(self.cell_of(day)?);
             }
         }
@@ -176,5 +178,36 @@ impl MonthLabels {
             return month.to_owned();
         }
         format!("{month} '{:02}", monday.year().rem_euclid(100))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::tz::TimeZone;
+
+    use super::*;
+
+    #[test]
+    fn a_calendar_has_two_years_at_most() {
+        let calendar = Calendar::new(TimeZone::get("America/New_York").unwrap());
+        // Noon of a day of 2026, on which no clock changes.
+        let last = 1_784_131_200_000;
+        let day = |days: i64| DayTotal {
+            time: last - days * DAY_MS,
+            price: nothing().unwrap(),
+            sessions: 1,
+            unmeasured_sessions: None,
+        };
+        let shown = |first: i64| {
+            let heatmap = heatmap(&calendar, &[day(first), day(0)], last).unwrap().unwrap();
+            assert_eq!(heatmap.weeks.len(), heatmap.month_labels.len());
+            let days: Vec<CalendarDay> = heatmap.weeks.into_iter().flatten().flatten().collect();
+            (days.len(), days.iter().map(|day| day.sessions).sum::<u64>())
+        };
+        assert_eq!(shown(1), (2, 2));
+        assert_eq!(shown(730), (731, 2));
+        // The first one is before the calendar.
+        assert_eq!(shown(731), (731, 1));
+        assert_eq!(shown(5000), (731, 1));
     }
 }

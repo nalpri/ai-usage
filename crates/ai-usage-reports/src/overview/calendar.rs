@@ -7,7 +7,7 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_store::StoreFailure;
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ToSpan as _};
+use jiff::{Span, Timestamp, ToSpan as _};
 
 use super::Granularity;
 
@@ -45,6 +45,14 @@ impl Calendar {
 
     pub(super) fn shifted(&self, day: Day, days: i64) -> Result<Day, StoreFailure> {
         self.start_of(day.date.checked_add(days.days()).map_err(|_| no_day())?)
+    }
+
+    /// `None` after `last`. Where that is nothing is looked for: the calendar can end there.
+    pub(super) fn shifted_until(&self, day: Day, days: i64, last: Day) -> Result<Option<Day>, StoreFailure> {
+        match day.date.checked_add(days.days()) {
+            Ok(date) if date <= last.date => self.start_of(date).map(Some),
+            Ok(_) | Err(_) => Ok(None),
+        }
     }
 
     fn start_of(&self, date: Date) -> Result<Day, StoreFailure> {
@@ -91,24 +99,16 @@ impl Calendar {
         }
     }
 
-    /// The date of a moment that is the first of its day.
-    pub(super) fn date_beginning_at(&self, ms: i64) -> Result<Option<Date>, StoreFailure> {
+    /// The day of a moment that is the first of its day, counted from the beginning of 1970.
+    pub(super) fn number_beginning_at(&self, ms: i64) -> Option<i64> {
         let on_the_clock = self.on_the_clock(ms);
-        if on_the_clock.rem_euclid(DAY_MS) != 0 {
-            return Ok(None);
-        }
-        let day = Date::constant(1970, 1, 1).checked_add(on_the_clock.div_euclid(DAY_MS).days());
-        day.map(Some).map_err(|_| no_day())
+        (on_the_clock.rem_euclid(DAY_MS) == 0).then(|| on_the_clock.div_euclid(DAY_MS))
     }
 
-    /// The date of a moment that is the last millisecond of its day.
-    pub(super) fn date_ending_at(&self, ms: i64) -> Result<Option<Date>, StoreFailure> {
+    /// The day of a moment that is the last millisecond of its day, counted from the beginning of 1970.
+    pub(super) fn number_ending_at(&self, ms: i64) -> Option<i64> {
         let next = self.on_the_clock(ms) + 1;
-        if next.rem_euclid(DAY_MS) != 0 {
-            return Ok(None);
-        }
-        let day = Date::constant(1970, 1, 1).checked_add((next.div_euclid(DAY_MS) - 1).days());
-        day.map(Some).map_err(|_| no_day())
+        (next.rem_euclid(DAY_MS) == 0).then(|| next.div_euclid(DAY_MS) - 1)
     }
 
     /// What the clocks show, in milliseconds since they showed the beginning of 1970. A page can ask for a period that ends
@@ -142,6 +142,12 @@ impl Day {
 /// The text of a date, which a page takes for the name of the day.
 pub(super) fn key_of(date: Date) -> String {
     format!("{}-{:02}-{:02}", date.year(), date.month(), date.day())
+}
+
+/// The date of a day that is counted from the beginning of 1970. A page can ask for one that no calendar has.
+pub(super) fn date_numbered(number: i64) -> Result<Date, StoreFailure> {
+    let since = Span::new().try_days(number).map_err(|_| no_day())?;
+    Date::constant(1970, 1, 1).checked_add(since).map_err(|_| no_day())
 }
 
 fn no_day() -> StoreFailure {
@@ -183,19 +189,29 @@ mod tests {
     #[test]
     fn a_period_can_begin_and_end_with_the_years_that_a_date_is_written_for() {
         let last = ms("9999-12-31T23:59:59.999Z");
-        let ending = |zone: &str| calendar(zone).date_ending_at(last).unwrap().map(key_of);
+        let ending = |zone: &str| {
+            calendar(zone)
+                .number_ending_at(last)
+                .map(|day| key_of(date_numbered(day).unwrap()))
+        };
         assert_eq!(ending("UTC").as_deref(), Some("9999-12-31"));
         assert_eq!(ending("America/New_York"), None);
         assert_eq!(ending("Europe/Paris"), None);
         let first = ms("0001-01-01T00:00:00.000Z");
-        let beginning = |zone: &str| calendar(zone).date_beginning_at(first).unwrap().map(key_of);
+        let beginning = |zone: &str| {
+            calendar(zone)
+                .number_beginning_at(first)
+                .map(|day| key_of(date_numbered(day).unwrap()))
+        };
         assert_eq!(beginning("UTC").as_deref(), Some("1-01-01"));
         assert_eq!(beginning("America/New_York"), None);
         // The day after the last one that has a name.
         let midnight_in_paris = ms("9999-12-31T23:00:00.000Z");
-        calendar("Europe/Paris")
-            .date_beginning_at(midnight_in_paris)
-            .unwrap_err();
+        let after = calendar("Europe/Paris").number_beginning_at(midnight_in_paris).unwrap();
+        date_numbered(after).unwrap_err();
+        // JavaScript has moments of the year 275760, and their days have no name either.
+        let last = calendar("UTC").number_beginning_at(8_640_000_000_000_000).unwrap();
+        date_numbered(last).unwrap_err();
     }
 
     #[test]

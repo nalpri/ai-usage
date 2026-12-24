@@ -5,12 +5,14 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use utoipa::ToSchema;
+use utoipa::openapi::schema::{ArrayBuilder, Schema};
+use utoipa::openapi::{Ref, RefOr};
+use utoipa::{PartialSchema, ToSchema};
 
 use super::scope::{ReportDimension, ReportScope, dimension, scope};
 use super::{DateDomain, ReportFilters};
 use crate::choice::{Is, choice};
-use crate::number::{Amount, Count, Finite};
+use crate::number::{Amount, Count, Finite, described_whole};
 use crate::operation::{Access, Operation};
 use crate::read::FailedRead;
 use crate::reader::Reader;
@@ -394,7 +396,8 @@ pub struct CalendarDay {
     /// When it begins.
     pub date: Instant,
     /// From 0, which is a day without a Session, to 4.
-    pub level: Count,
+    #[schema(schema_with = described_whole::<0, 4>)]
+    pub level: u8,
     pub price_measurement: PriceMeasurement,
     pub sessions: Count,
     /// There when it was asked for and the day has a Session.
@@ -407,10 +410,32 @@ pub struct CalendarDay {
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Punchcard {
-    /// The days from Monday, each with its hours from midnight.
+    /// The days from Monday.
     #[schema(min_items = 7, max_items = 7)]
-    pub cells: Vec<Vec<PunchcardCell>>,
+    pub cells: Vec<PunchcardDay>,
     pub max_sessions: Count,
+}
+
+/// The 24 hours of a day from midnight.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PunchcardDay(pub Vec<PunchcardCell>);
+
+impl PartialSchema for PunchcardDay {
+    fn schema() -> RefOr<Schema> {
+        ArrayBuilder::new()
+            .description(Some("The 24 hours of a day from midnight."))
+            .items(Ref::from_schema_name(PunchcardCell::name()))
+            .min_items(Some(24))
+            .max_items(Some(24))
+            .into()
+    }
+}
+
+impl ToSchema for PunchcardDay {
+    fn schemas(schemas: &mut Vec<(String, RefOr<Schema>)>) {
+        schemas.push((PunchcardCell::name().into_owned(), PunchcardCell::schema()));
+        PunchcardCell::schemas(schemas);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
