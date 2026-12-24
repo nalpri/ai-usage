@@ -9,6 +9,14 @@ const LARGEST_COUNT: u64 = 1_000_000;
 /// Metrics that made no sense a longer time ago are history, whatever period a report shows.
 const RECENT: SignedDuration = SignedDuration::from_hours(7 * 24);
 
+/// Those that say something of all histories, not of one that was read. They come first, for a collector may have as many
+/// others as a source shows.
+const FIRST: [&str; 3] = [
+    "claude.settings",
+    super::session_rows::EMITTED_AND_RETIRED,
+    super::session_rows::NOT_RETIRED,
+];
+
 /// The first warnings, as many as a source may have, about the source of this label.
 pub(super) fn told(label: &str, warnings: impl IntoIterator<Item = CollectionWarning>, now: Timestamp) -> Vec<Warning> {
     let tell = |warning: CollectionWarning| {
@@ -17,6 +25,9 @@ pub(super) fn told(label: &str, warnings: impl IntoIterator<Item = CollectionWar
             message: Some(sentence(label, &warning).unwrap_or_else(|| of_any(label, &warning))),
         })
     };
+    let mut warnings: Vec<CollectionWarning> = warnings.into_iter().collect();
+    // Both kinds keep their order.
+    warnings.sort_by_key(|warning| !FIRST.contains(&warning.operation));
     warnings.into_iter().take(WARNINGS_OF_A_SOURCE).map(tell).collect()
 }
 
@@ -27,11 +38,29 @@ fn told_count(count: Option<u64>) -> Option<u64> {
 
 /// `None` when nothing is known to say of the operation, or when the count that it needs is missing.
 fn sentence(label: &str, warning: &CollectionWarning) -> Option<String> {
+    let affected = told_count(warning.affected_sessions);
     let rejected = told_count(warning.rejected_records);
     let withheld = told_count(warning.withheld_sessions).map_or_else(String::new, |sessions| {
         format!(" {sessions} session(s) were held back and keep their stored rows.")
     });
     Some(match warning.operation {
+        "claude.lineage-conflict" => format!(
+            "{label}: {} session(s) have conflicting lineage evidence; no ambiguous parent is added.",
+            affected?
+        ),
+        "claude.lineage-partial" => format!(
+            "{label}: {} session(s) have incomplete launch evidence; related sessions may be unlinked.",
+            affected?
+        ),
+        "claude.lineage-unresolved" => format!(
+            "{label}: {} session link(s) name a session absent from collected history; related work may be missing.",
+            affected?
+        ),
+        "claude.settings" => {
+            format!(
+                "{label} history may be deleted by Claude Code's transcript retention; check cleanupPeriodDays in its settings."
+            )
+        }
         "codex.threadMetadata" => {
             format!(
                 "{label} could not read its thread metadata; parent, model, origin and title are missing this pass."
@@ -57,6 +86,10 @@ fn sentence(label: &str, warning: &CollectionWarning) -> Option<String> {
             "{label} read its most recently changed history files; {} older file(s) were left out this pass and their sessions keep their stored rows.{withheld}",
             rejected?
         ),
+        "historyRecordBudget" => format!(
+            "{label}: {} history file(s) exceed the record budget; their sessions are lower bounds.",
+            rejected?
+        ),
         "malformedHistoryLine" => format!(
             "{label} dropped {} unreadable history record(s); the affected sessions are lower bounds.",
             rejected?
@@ -77,6 +110,10 @@ fn sentence(label: &str, warning: &CollectionWarning) -> Option<String> {
                 rejected?
             )
         }
+        "skillObservationValidation" => format!(
+            "{label} rejected {} malformed skill observation record(s); usage is unaffected.",
+            rejected?
+        ),
         "unlistedHistoryDirectory" => {
             format!("{label} could not list one history directory; the sessions there are missing from this pass.")
         }
@@ -146,8 +183,8 @@ mod tests {
 
     #[derive(Deserialize)]
     struct Case {
-        told: Told,
-        warning: Collected,
+        told: Vec<Told>,
+        warnings: Vec<Collected>,
     }
 
     #[derive(Debug, Deserialize, PartialEq)]
@@ -167,41 +204,28 @@ mod tests {
     }
 
     #[test]
-    fn a_warning_is_told_as_the_typescript_engine_tells_it() {
+    fn warnings_are_told_as_the_typescript_engine_tells_them() {
         let cases: Vec<Case> = serde_json::from_str(include_str!("../../tests/golden/source-warnings.json")).unwrap();
-        assert!(cases.len() > 50);
+        assert!(cases.len() > 80);
         for Case {
             told: expected,
-            warning,
+            warnings,
         } in cases
         {
-            let warning = CollectionWarning {
+            let warnings = warnings.into_iter().map(|warning| CollectionWarning {
                 operation: warning.operation.leak(),
                 rejected_records: warning.rejected_records,
                 withheld_sessions: warning.withheld_sessions,
                 affected_sessions: warning.affected_sessions,
                 last_observed_at: warning.last_observed_at,
                 detail: "/a/path/that/nobody/is/told".to_owned(),
-            };
+            });
             let now = "2026-07-15T10:00:00Z".parse().unwrap();
-            let found = told("Codex sessions", [warning], now).pop().unwrap();
-            let found = Told {
-                code: found.code,
-                message: found.message,
-            };
-            assert_eq!(found, expected);
+            let found = told("Codex sessions", warnings, now).into_iter().map(|warning| Told {
+                code: warning.code,
+                message: warning.message,
+            });
+            assert_eq!(found.collect::<Vec<_>>(), expected);
         }
-    }
-
-    #[test]
-    fn only_the_first_warnings_are_told() {
-        let warning = |rejected| CollectionWarning {
-            operation: "malformedHistoryLine",
-            rejected_records: Some(rejected),
-            ..CollectionWarning::default()
-        };
-        let found = told("Codex sessions", (1..=9).map(warning), Timestamp::UNIX_EPOCH);
-        assert_eq!(found.len(), 8);
-        assert!(found[7].message.as_ref().unwrap().contains(" 8 unreadable"));
     }
 }

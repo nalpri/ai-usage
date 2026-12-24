@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use support::{LONGEST, Machine, answering};
 use tokio_util::sync::CancellationToken;
 
+const CLAUDE: SourceId = SourceId::ClaudeSessions;
 const CODEX: SourceId = SourceId::CodexSessions;
 
 /// A Session of one answer, as Codex writes it.
@@ -52,13 +53,34 @@ fn history(id: &str, cwd: &str, input: u64) -> String {
     records.map(line).concat()
 }
 
+/// A Session of one answer, as Claude Code writes it.
+fn transcript(id: &str, input: u64) -> String {
+    let answer = json!({
+        "id": format!("{id}-1"), "role": "assistant", "model": "claude-sonnet-4-5", "content": [],
+        "usage": { "input_tokens": input, "output_tokens": 10 },
+    });
+    let messages = [
+        ("user", json!({ "role": "user", "content": "Fix the parser" })),
+        ("assistant", answer),
+    ];
+    let line = |(kind, message): (&str, Value)| {
+        let record = json!({
+            "timestamp": "2026-05-01T10:00:00.000Z", "type": kind, "sessionId": id, "cwd": "/work/parser",
+            "message": message,
+        });
+        format!("{record}\n")
+    };
+    messages.map(line).concat()
+}
+
 fn rename(label: &str) -> Command {
     Command::SetMachineLabel {
         label: label.to_owned(),
     }
 }
 
-trait Codex {
+trait Histories {
+    fn claude_wrote(&self, path: &str, text: &str);
     fn codex_wrote(&self, id: &str, text: &str);
     fn served(&self) -> Vec<Served>;
     async fn ask(&self, command: Command) -> Output;
@@ -82,7 +104,13 @@ fn served(session: &str, machine: &str, input: u64) -> Served {
     }
 }
 
-impl Codex for Machine {
+impl Histories for Machine {
+    fn claude_wrote(&self, path: &str, text: &str) {
+        let path = self.path("home/.claude/projects/-work-parser").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
     fn codex_wrote(&self, id: &str, text: &str) {
         let directory = self.path("home/.codex/sessions/2026/05/01");
         fs::create_dir_all(&directory).unwrap();
@@ -183,6 +211,74 @@ async fn sessions_are_collected_and_published() {
     let state = machine.status().await.source_control.publication;
     assert_eq!((state.last_outcome, state.dirty), (PublicationOutcome::Success, false));
     assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
+/// Claude Code has a file for each Session, and one for each agent that a Session started.
+#[tokio::test]
+async fn the_sessions_of_claude_code_outlive_its_transcripts() {
+    let machine = Machine::new(&answering());
+    machine.codex_wrote("one", &history("one", "/work/parser", 100));
+    machine.claude_wrote("two.jsonl", &transcript("two", 200));
+    machine.claude_wrote("two/subagents/agent-three.jsonl", &transcript("two", 300));
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    let entry = machine.ran(CLAUDE).await;
+    assert_eq!((entry.input_count, entry.output_count), (Some(2), Some(2)));
+    let told: Vec<_> = entry.warnings.iter().map(|warning| warning.code.as_str()).collect();
+    assert_eq!(told, ["claude.settings"]);
+    let run = |source_id| Command::RunSource { source_id };
+    machine.ask(run(CLAUDE)).await;
+    let sessions = [
+        served("agent-three", "Machine one", 300),
+        served("one", "Machine one", 100),
+        served("two", "Machine one", 200),
+    ];
+    assert_eq!(machine.served(), sessions);
+
+    // Claude Code deletes what is old, and the operator may delete the rest.
+    fs::remove_file(machine.path("home/.claude/projects/-work-parser/two.jsonl")).unwrap();
+    machine.ask(run(CLAUDE)).await;
+    assert_eq!(machine.served(), sessions);
+    fs::rename(machine.path("home/.claude"), machine.path("elsewhere")).unwrap();
+    machine.ask(run(CLAUDE)).await;
+    let status = machine.status().await;
+    let mut entries = status.source_control.sources.iter();
+    let entry = entries.find(|entry| entry.id == CLAUDE).unwrap();
+    assert_eq!(
+        (entry.availability, entry.last_outcome),
+        (Availability::NotDetected, LastOutcome::Skipped)
+    );
+    machine.ask(Command::Publish).await;
+    assert_eq!(machine.served(), sessions);
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
+/// The engines of these tests run in Paris. What one of another zone kept of the same file does not hold there.
+#[tokio::test]
+async fn a_date_without_an_offset_is_one_of_the_machine() {
+    let machine = Machine::new(&answering());
+    let local = |text: String| text.replace("10:00:00.000Z", "10:00:00");
+    machine.codex_wrote("one", &local(history("one", "/work/parser", 100)));
+    machine.claude_wrote("two.jsonl", &local(transcript("two", 200)));
+    for (zone, start) in [
+        ("Asia/Tokyo", "2026-05-01T01:00:00.000Z"),
+        ("Europe/Paris", "2026-05-01T08:00:00.000Z"),
+    ] {
+        let mut program = machine.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+        program.arg("serve").args(["--port", "0"]).env("TZ", zone);
+        let engine = machine.ready(machine.start_program(program)).await;
+        for source_id in [CODEX, CLAUDE] {
+            machine.ask(Command::RunSource { source_id }).await;
+        }
+        machine.ask(Command::Publish).await;
+        assert_eq!(engine.stop().await, (Some(0), String::new()));
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let mut rows = store
+            .prepare("SELECT row_json ->> 'date' FROM usage_rows ORDER BY row_json ->> 'date'")
+            .unwrap();
+        let dates = rows.query_map((), |row| row.get::<_, String>(0)).unwrap();
+        assert_eq!(dates.map(Result::unwrap).collect::<Vec<_>>(), [start, start], "{zone}");
+    }
 }
 
 #[tokio::test]

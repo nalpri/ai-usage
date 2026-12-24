@@ -85,6 +85,29 @@ async fn one_command_runs_and_leaves_nothing_but_what_it_stored() {
     assert_eq!(engine.stop().await.0, Some(0));
 }
 
+/// A harness that was never used is missing from no report. One that was used is, as long as this engine leaves it out.
+#[tokio::test]
+async fn a_report_is_refused_when_a_history_would_be_left_out() {
+    let machine = Machine::new(&answering());
+    let report = request(&json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": false }));
+    let collected = machine.run(&["once", &report]).await;
+    assert_eq!(collected.status.code(), Some(0), "{collected:?}");
+    let sources = &document(&collected)["completion"]["output"]["sources"];
+    let sources = sources.as_array().unwrap().iter();
+    let found: Vec<_> = sources.map(|source| (&source["id"], &source["availability"])).collect();
+    let absent = json!("not-detected");
+    let ids = ["claude.sessions", "codex.sessions", "opencode.sessions", "rtk.savings"].map(|id| json!(id));
+    assert_eq!(found, ids.iter().map(|id| (id, &absent)).collect::<Vec<_>>());
+
+    let histories = machine.path("home/.local/share/opencode");
+    std::fs::create_dir_all(&histories).unwrap();
+    std::fs::write(histories.join("opencode.db"), "").unwrap();
+    let refused = machine.run(&["once", &report]).await;
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let expected = "usage-engine commandFailure=collect-fresh-report reason=not-ported\n";
+    assert!(errors(&refused).contains(expected), "{refused:?}");
+}
+
 #[tokio::test]
 async fn one_command_that_is_interrupted_says_so_with_its_code() {
     for (signal, code) in [(Signal::TERM, 143), (Signal::INT, 130)] {

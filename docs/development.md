@@ -305,6 +305,17 @@ bun crates/ai-usage-sources/tests/golden/make-claude-transcripts.js
 cargo test -p ai-usage-sources --test claude_transcripts -- --include-ignored
 ```
 
+`claude_sessions` does the same for whole homes, with `SEED` and `HOMES`. A home of your own belongs in
+`claude-fixed-homes.js`:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-claude-homes.js
+cargo test -p ai-usage-sources --test claude_sessions -- --include-ignored
+```
+
+The engine keeps what it read of each transcript, with its price. After a change of what is read, or of the prices in
+`ai-usage-domain`, raise `CACHE_VERSION` in `claude_sessions.rs`. A test fails until that is done for the prices.
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 
@@ -334,6 +345,9 @@ interruption points and the seams of the
 `ai-usage-engine` has the modes of the TypeScript engine: `serve`, `once`, `check`
 and `backup`. A command of a part that is not ported fails, with
 `usage-engine commandFailure=<command> reason=not-ported` on standard error.
+So does the collection of a report on a machine with a history that the engine does
+not collect yet. Its source is `unsupported` then, and `not-detected` where there is
+nothing to collect.
 
 When the quota of a provider is old, the journal of the engine says why:
 

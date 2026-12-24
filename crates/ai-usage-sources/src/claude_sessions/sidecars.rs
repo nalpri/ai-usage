@@ -7,9 +7,11 @@ use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use ai_usage_domain::text_order::TextOrder;
+use sha2::{Digest as _, Sha256};
 
 use super::fields::object_in;
 use super::record::label;
@@ -29,12 +31,14 @@ pub(super) struct SidecarFiles {
     files: Vec<SidecarFile>,
     /// The files that are too many, and the directories that cannot be listed.
     unlisted: u64,
+    has_directory: bool,
 }
 
 struct SidecarFile {
     path: PathBuf,
     agent: String,
     workflow_run: Option<String>,
+    metadata: Metadata,
 }
 
 /// What they say.
@@ -72,13 +76,16 @@ impl SidecarFiles {
         let stem = OsStr::from_bytes(name.strip_suffix(b".jsonl").unwrap_or(name));
         // The name may be nothing but dots, which a path takes for something else than a name with an extension.
         let directory = transcript.with_file_name(stem).join("subagents");
-        // What cannot be looked at may be there. Nothing is in a file.
-        if let Err(error) = directory.metadata()
+        // What cannot be looked at may be there, and so may what a link leads to. Nothing is in a file.
+        if let Err(error) = directory.symlink_metadata()
             && matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
         {
             return Self::default();
         }
-        let mut found = Self::default();
+        let mut found = Self {
+            has_directory: true,
+            ..Self::default()
+        };
         let Ok(entries) = entries_of(&directory, order) else {
             found.unlisted = 1;
             return found;
@@ -112,14 +119,35 @@ impl SidecarFiles {
 
     fn add(&mut self, directory: &Path, entries: &[(String, Metadata)], workflow_run: Option<&str>) {
         let files = entries.iter().filter(|(_, metadata)| metadata.is_file());
-        self.files.extend(files.filter_map(|(name, _)| {
+        self.files.extend(files.filter_map(|(name, metadata)| {
             let agent = name.strip_prefix(AGENT_PREFIX)?.strip_suffix(SIDECAR_SUFFIX)?;
             Some(SidecarFile {
                 path: directory.join(name),
                 agent: agent.to_owned(),
                 workflow_run: workflow_run.map(str::to_owned),
+                metadata: metadata.clone(),
             })
         }));
+    }
+
+    /// Another one as soon as one of the files changes, comes or goes.
+    pub(super) fn digest(&self) -> String {
+        if !self.has_directory {
+            return String::new();
+        }
+        let mut digest = Sha256::new();
+        digest.update(self.unlisted.to_le_bytes());
+        for SidecarFile { path, metadata, .. } in &self.files {
+            let (size, inode) = (metadata.size(), metadata.ino());
+            let (modified, modified_rest) = (metadata.mtime(), metadata.mtime_nsec());
+            let (changed, changed_rest) = (metadata.ctime(), metadata.ctime_nsec());
+            // No path holds the character that ends it.
+            digest.update(path.as_os_str().as_encoded_bytes());
+            digest.update(format!(
+                "\0{size} {inode} {modified} {modified_rest} {changed} {changed_rest}\n"
+            ));
+        }
+        hex::encode(digest.finalize())
     }
 
     pub(super) fn read(&self) -> Sidecars {
@@ -216,5 +244,23 @@ mod tests {
         assert_eq!(unreadable(), 0);
         fs::write(directory.path().join("session"), "").unwrap();
         assert_eq!(unreadable(), 0);
+    }
+
+    #[test]
+    fn one_run_of_a_workflow_more_is_noticed_even_when_it_is_not_looked_at() {
+        let directory = TempDir::new().unwrap();
+        let transcript = directory.path().join("session.jsonl");
+        let order = TextOrder::new().unwrap();
+        let runs = directory.path().join("session/subagents/workflows");
+        let digest_with = |run: usize| {
+            fs::create_dir_all(runs.join(format!("run-{run:03}"))).unwrap();
+            SidecarFiles::beside(&transcript, &order).digest()
+        };
+        let digests = [0, MAX_WORKFLOW_RUNS, MAX_WORKFLOW_RUNS + 1].map(|count| {
+            let digests: Vec<String> = (0..count).map(digest_with).collect();
+            digests.last().cloned().unwrap_or_default()
+        });
+        assert_eq!(digests[0], "");
+        assert_ne!(digests[1], digests[2]);
     }
 }

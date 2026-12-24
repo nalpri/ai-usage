@@ -431,6 +431,7 @@ impl Scheduler {
             }
             Demand::SetEnabled(source, is_enabled) => {
                 let has_changed = self.state.set_enabled(source, is_enabled, self.clock.now());
+                self.tell();
                 if !is_enabled {
                     self.timers.remove(&source);
                 }
@@ -442,12 +443,13 @@ impl Scheduler {
                 }
             }
         };
+        // Whoever is answered finds this in the status.
+        self.tell();
         let publication = match demand {
             Demand::Publish | Demand::SetEnabled(..) => Some(self.demand_publication()),
             Demand::Run(_) | Demand::RunAllEnabled | Demand::DetectAll => None,
         };
-        // Whoever is answered finds this in the status. It may also have given up.
-        self.tell();
+        // Whoever asked may have given up.
         drop(answer.send(Asked { runs, publication }));
     }
 
@@ -575,6 +577,7 @@ impl Scheduler {
                     Queued::Run(run) => self.start_run(&run, lane),
                     Queued::Publication { patience } => self.start_publication(patience),
                 }
+                self.tell();
             }
         }
     }

@@ -1,4 +1,4 @@
-//! What a source of Sessions stores of a collection.
+//! How a source of Sessions reads the histories of its harness, and what it stores of them.
 //!
 //! The rows are one transaction, and the Sessions to retire another one after it. So the report that an engine publishes
 //! when it starts never has a part of the rows, however the one before ended.
@@ -9,14 +9,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::source_control::{Progress, ProgressPhase};
+use ai_usage_domain::instant::Instant;
 use ai_usage_domain::usage_row::UsageRow;
+use ai_usage_sources::input::HistoryError;
 use ai_usage_sources::warning::CollectionWarning;
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::rows::import::import_collection;
 use ai_usage_store_writer::rows::retire::retire_sessions;
+use tokio_util::sync::CancellationToken;
 
 use super::{Host, Run, RunFailure, RunReport, RunResult, warnings};
+use crate::{events, report};
 
 /// Sessions that a collector gives a row to and wants to retire at once.
 pub(super) const EMITTED_AND_RETIRED: &str = "rowRetirement.emittedAndRetired";
@@ -60,6 +64,43 @@ pub(super) struct Collected<Batches> {
     pub(super) warnings: Vec<CollectionWarning>,
 }
 
+/// Reads the histories of a harness with `read`, on a thread that may wait, and stores what it gives. It gives nothing when
+/// there is no history any more, and then every row stays.
+pub(super) async fn collect<Batches>(
+    source: SourceId,
+    host: &Arc<Host>,
+    run: Run,
+    unpublished: &Unpublished,
+    read: impl FnOnce(Instant, &CancellationToken) -> Result<Option<Collected<Batches>>, HistoryError> + Send + 'static,
+) -> RunResult
+where
+    Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static,
+{
+    run.progress.tell(Progress {
+        completed: None,
+        message: None,
+        phase: ProgressPhase::Reading,
+        total: None,
+    });
+    let now = Instant::from(host.clock.now());
+    let cancellation = run.cancellation.clone();
+    let reading = tokio::task::spawn_blocking(move || read(now, &cancellation));
+    let read = reading.await.map_err(|error| {
+        if error.is_panic() {
+            report::source_failed(source, "collector-panicked");
+            return RunFailure::Failed(events::panicked());
+        }
+        RunFailure::Stopped
+    })?;
+    run.go_on()?;
+    let collected = read.map_err(|error| {
+        report::source_failed(source, error.reason());
+        RunFailure::Failed(events::of_history(&error))
+    })?;
+    let collected = collected.ok_or(RunFailure::InputGone)?;
+    collected.store(source, host, &run, unpublished).await
+}
+
 /// The rows are in the store.
 struct Imported {
     row_count: u64,
@@ -70,16 +111,10 @@ struct Imported {
 
 impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches> {
     /// Stores the rows, then retires what the collector takes back.
-    pub(super) async fn store(
-        mut self,
-        source: SourceId,
-        host: &Arc<Host>,
-        run: &Run,
-        unpublished: &Unpublished,
-    ) -> RunResult {
+    async fn store(mut self, source: SourceId, host: &Arc<Host>, run: &Run, unpublished: &Unpublished) -> RunResult {
         let definition = source.definition();
         let (row_count, harness_key) = (count(self.row_count), self.harness_key);
-        let own_warnings = std::mem::take(&mut self.warnings);
+        let mut warnings = std::mem::take(&mut self.warnings);
         let telling = run.progress.clone();
         let tell = move |completed: u64, message: Option<String>| {
             telling.tell(Progress {
@@ -140,12 +175,8 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
                 ..CollectionWarning::default()
             })
         };
-        // Before those of the collector, which may be as many as a source has room for.
-        let own = [
-            refused(EMITTED_AND_RETIRED, emitted_and_retired),
-            refused(NOT_RETIRED, count(retired.skipped)),
-        ];
-        let warnings = own.into_iter().flatten().chain(own_warnings);
+        warnings.extend(refused(EMITTED_AND_RETIRED, emitted_and_retired));
+        warnings.extend(refused(NOT_RETIRED, count(retired.skipped)));
         let warnings = warnings::told(definition.label, warnings, host.clock.now());
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
         run.go_on()?;
@@ -244,12 +275,16 @@ mod tests {
                 rejected_records: Some(1),
                 ..CollectionWarning::default()
             };
+            let deleting = CollectionWarning {
+                operation: "claude.settings",
+                ..CollectionWarning::default()
+            };
             let collected = Collected {
                 batches,
                 row_count: 2,
                 harness_key: "codex",
                 retired_session_ids: retired.iter().copied().map(str::to_owned).collect(),
-                warnings: vec![unreadable],
+                warnings: vec![unreadable, deleting],
             };
             collected
                 .store(SOURCE, &self.machine.host, run, &self.unpublished)
@@ -299,7 +334,10 @@ mod tests {
             .unwrap();
         assert_eq!(collector.active(), ["one", "two"]);
         assert_eq!((report.input_count, report.output_count), (2, 2));
-        assert_eq!(codes(&report), [EMITTED_AND_RETIRED, "malformedHistoryLine"]);
+        assert_eq!(
+            codes(&report),
+            ["claude.settings", EMITTED_AND_RETIRED, "malformedHistoryLine"]
+        );
 
         let (second, mut progress) = run_of(SOURCE);
         let report = collector
@@ -309,7 +347,7 @@ mod tests {
         assert_eq!(collector.active(), ["one"]);
         assert_eq!(
             (report.has_changed, codes(&report)),
-            (true, vec!["malformedHistoryLine"])
+            (true, vec!["claude.settings", "malformedHistoryLine"])
         );
         let mut told = Vec::new();
         while let Ok((_, progress)) = progress.try_recv() {
@@ -332,7 +370,7 @@ mod tests {
             .store(batches(["one", "one"]), &["two"], &second)
             .await
             .unwrap();
-        assert_eq!(codes(&report), [NOT_RETIRED, "malformedHistoryLine"]);
+        assert_eq!(codes(&report), ["claude.settings", NOT_RETIRED, "malformedHistoryLine"]);
         assert_eq!(collector.active(), ["one", "two"]);
     }
 
