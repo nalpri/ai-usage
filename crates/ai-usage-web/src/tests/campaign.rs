@@ -57,6 +57,24 @@ async fn saved_names_are_told_as_the_typescript_application_tells_them() {
 }
 
 #[tokio::test]
+async fn names_are_those_of_the_home_and_never_of_the_installation() {
+    let home = TempDir::new().unwrap();
+    let installation = TempDir::new().unwrap();
+    let files = ConfigFiles::new(home.path(), installation.path());
+    let named = |label: &str| json!({ "campaignLabelOverrides": [{ "campaignKey": "one", "label": label }] });
+    fs::write(files.installation_config(), named("Of the installation").to_string()).unwrap();
+    let server = Server::of_configuration(files.clone()).await;
+    let (status, _, body) = answer_of(server.post(LABELS, "{}")).await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "campaignLabelOverrides": [] }))
+    );
+    save(&files, &named("Of the home").to_string());
+    let (status, _, body) = answer_of(server.post(LABELS, "{}")).await;
+    assert_eq!((status, body), (StatusCode::OK, named("Of the home")));
+}
+
+#[tokio::test]
 async fn a_file_that_is_somewhere_else_is_not_followed() {
     let home = TempDir::new().unwrap();
     let files = ConfigFiles::new(home.path(), Path::new("/no-installation"));

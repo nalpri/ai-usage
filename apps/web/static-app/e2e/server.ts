@@ -32,6 +32,9 @@ try {
     })}\n`,
     { mode: 0o600 },
   );
+  // Another directory than the home, as it always is: what is read from the wrong one of the two is not there.
+  const installation = path.join(home, 'installation');
+  await mkdir(installation, { mode: 0o700 });
   const dbPath = path.join(configuration, 'usage-store.sqlite');
   const now = new Date();
   await runPromise(
@@ -46,7 +49,7 @@ try {
   const server = Bun.spawn([...webCommand()], {
     cwd: home,
     // No client of a provider is in the empty directory that stands for the programs of the machine.
-    env: { AI_USAGE_ROOT_DIR: home, HOME: home, PATH: path.join(home, 'programs'), PORT, TZ: 'Europe/Paris' },
+    env: { AI_USAGE_ROOT_DIR: installation, HOME: home, PATH: path.join(home, 'programs'), PORT, TZ: 'Europe/Paris' },
     stderr: 'inherit',
     stdin: 'ignore',
     stdout: 'inherit',
