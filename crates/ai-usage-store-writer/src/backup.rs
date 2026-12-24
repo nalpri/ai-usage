@@ -339,9 +339,6 @@ fn write_copy(
         sync(&partial)?;
         check_copy(source, &partial, kind, source_schema_version)?;
         let (bytes, sha256) = digest_of(&partial).map_err(|error| PrivateFileError::io(&partial, error))?;
-        if bytes == 0 {
-            return Err(failed("The backup copy is empty."));
-        }
         fs::rename(&partial, &copy).map_err(|error| PrivateFileError::io(&partial, error))?;
         sync(directory)?;
         let manifest = BackupManifest {
