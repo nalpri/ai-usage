@@ -23,17 +23,16 @@
   import { strongCell } from './styles';
 
   let {
+    importUnavailable = null,
     mutationAvailable,
     onCompleted,
-    unavailable = null,
   }: {
+    /** Why this server takes in no file. */
+    importUnavailable?: string | null;
     mutationAvailable: boolean;
     onCompleted?: () => Promise<void> | void;
-    /** Why this server exports and imports no file. */
-    unavailable?: string | null;
   } = $props();
-  const canExport = $derived(unavailable === null);
-  const canImport = $derived(mutationAvailable && unavailable === null);
+  const canImport = $derived(mutationAvailable && importUnavailable === null);
 
   type PendingOperation = ManualTransferOperation;
   let fileInput: HTMLInputElement;
@@ -295,19 +294,14 @@
     <h2 class={panelTitle}>Manual transfer</h2>
     <div class={panelSub}>Export usage as a file or import a file from another machine.</div>
   </div>
-  <Notice message={notice?.message ?? unavailable} tone={notice?.kind === 'error' ? 'error' : 'info'} />
+  <Notice message={notice?.message ?? importUnavailable} tone={notice?.kind === 'error' ? 'error' : 'info'} />
   <div class={transferGrid}>
     <div class={exportSection}>
       <span class={sectionLabel}>Export</span>
       <h3 class={strongCell}>Take your history with you</h3>
       <p class={panelSub}>Download this machine's stored usage, ready to import on another machine.</p>
       <div class={actionRow}>
-        <button
-          class={ghostButton}
-          disabled={!canExport || pending !== null}
-          onclick={exportCurrentMachine}
-          type="button"
-        >
+        <button class={ghostButton} disabled={pending !== null} onclick={exportCurrentMachine} type="button">
           {pending === 'export' ? 'Exporting' : MANUAL_TRANSFER_EXPORT_ACTION}
         </button>
       </div>

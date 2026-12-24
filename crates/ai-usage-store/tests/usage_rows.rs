@@ -121,6 +121,19 @@ fn members_agree_as_the_typescript_code_wants_them_to() {
 }
 
 #[test]
+fn no_address_is_made_of_half_a_character() {
+    let order = TextOrder::new().unwrap();
+    let golden = golden();
+    let verdicts = golden["cuts"].as_array().unwrap().iter().map(|case| {
+        let is_valid = UsageRow::parse(case["text"].as_str().unwrap(), &order).is_some();
+        (json!(is_valid), case["isValid"].clone())
+    });
+    let (given, expected): (Vec<_>, Vec<_>) = verdicts.unzip();
+    assert_eq!(given, expected);
+    assert!(expected.contains(&json!(true)) && expected.contains(&json!(false)));
+}
+
+#[test]
 fn a_row_of_before_the_source_control_context_becomes_the_one_of_the_typescript_code() {
     let order = TextOrder::new().unwrap();
     for case in golden()["texts"].as_array().unwrap() {

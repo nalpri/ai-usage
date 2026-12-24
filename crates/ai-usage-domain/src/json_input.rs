@@ -105,6 +105,15 @@ impl ExactJson {
         &self.value
     }
 
+    pub fn value_mut(&mut self) -> &mut Value {
+        &mut self.value
+    }
+
+    /// A value made of parts of this one and of what [`adopted`](Self::adopted) gave, with the halves in it.
+    pub fn with_value(&self, value: Value) -> Self {
+        Self { value, mark: self.mark }
+    }
+
     /// A value from elsewhere, to be written with parts of this one: a mark in its texts is that character, and no half.
     pub fn adopted(&self, value: Value) -> Value {
         let Some(mark) = self.mark else {
@@ -120,6 +129,11 @@ impl ExactJson {
                 .collect(),
             Value::Null | Value::Bool(_) | Value::Number(_) => value,
         }
+    }
+
+    /// Whether a half is left in a text of this value.
+    pub fn is_cut(&self, text: &str) -> bool {
+        matches!(self.stored(text), Cow::Owned(_))
     }
 
     /// JSON that was written from this value or a part of it, with each half spelled as JavaScript spells it: `\ud800`.

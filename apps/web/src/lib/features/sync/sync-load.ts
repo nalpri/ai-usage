@@ -9,10 +9,10 @@ export const SYNC_COMPATIBLE_GENERATION = 'sync-fleet:v1';
 
 export interface SyncPageData {
   readonly compatibleGeneration: string;
+  /** Why no file can be imported, for a server that takes none in. */
+  readonly importUnavailable?: string;
   readonly queryState: WebQueryHydrationState;
   readonly renderedAt: number;
-  /** Why no file can be exported or imported, for a server that does neither. */
-  readonly transferUnavailable?: string;
 }
 
 export interface SyncPageLoadDependencies {
