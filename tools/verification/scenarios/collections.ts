@@ -8,9 +8,9 @@ import { engineRequest } from './synthetic';
 export const asking = (sequence: number, command: JsonValue) =>
   ({ kind: 'engine-once', request: engineRequest(sequence, command) }) as const;
 
-/** `null` asks for the histories of every harness. */
-export const collecting = (sequence: number, harness: string | null) =>
-  asking(sequence, { command: 'collect-fresh-report', harness, includeCursor: false });
+/** `null` asks for the histories of every harness, but for those of Cursor, which are read when somebody names them. */
+export const collecting = (sequence: number, harness: string | null, { includeCursor = false } = {}) =>
+  asking(sequence, { command: 'collect-fresh-report', harness, includeCursor });
 
 /** The operator lets a source be read, or no longer. */
 export const allowing = (sequence: number, sourceId: string, enabled: boolean) =>
