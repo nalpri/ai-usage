@@ -149,6 +149,13 @@ const compareWritten = async (scratch: string, written: WrittenFiles): Promise<J
 
 const SENT = { 'cache-control': 'no-store', 'content-length': '10', date: 'Wed, 15 Jul 2026 10:00:00 GMT' };
 const TELEMETRY = '{"event":"wide-event","outcome":"success"}';
+/** What the log says of itself when a write took too long, and when it ends. */
+const SLOW_LOG = [
+  '[wide-event:file] append-timeout Wide-event file append exceeded its deadline; the circuit is open. dropped=0 failed=0',
+  '[wide-event:file] circuit-open Wide-event file delivery is suspended while its circuit is open. dropped=5 failed=1',
+];
+const LOST_BY_LOG = '[wide-event] delivery summary file(dropped=6,failed=1,circuit=open) console(dropped=0,failed=0)';
+const FAILED_LOG = '[wide-event:file] append-failure Wide-event file append failed. dropped=6 failed=2';
 
 /**
  * Everything two observations may differ in without a difference being reported. Each rule is shown on real inputs:
@@ -289,9 +296,23 @@ export const NORMALIZATIONS: readonly Normalization[] = [
   })),
   normalization('telemetry', 'replay/telemetry.ts', () => ({
     from: 'Refused.\n',
-    near: { 'another line for a person': `Refused.\nTry again.\n${TELEMETRY}\n`, 'nothing told': `${TELEMETRY}\n` },
+    near: {
+      'a log that failed beside a slow write': ['Refused.', ...SLOW_LOG, FAILED_LOG, LOST_BY_LOG, ''].join('\n'),
+      'another line for a person': `Refused.\nTry again.\n${TELEMETRY}\n`,
+      'nothing told': `${TELEMETRY}\n`,
+      'records lost without a slow write': `Refused.\n${LOST_BY_LOG}\n`,
+      'records lost on the console as well': [
+        'Refused.',
+        ...SLOW_LOG,
+        LOST_BY_LOG.replace('console(dropped=0', 'console(dropped=1'),
+        '',
+      ].join('\n'),
+    },
     normalize: withoutTelemetry,
-    permitted: { 'one line of telemetry': `${TELEMETRY}\nRefused.\n` },
+    permitted: {
+      'a log on a busy machine': [...SLOW_LOG, 'Refused.', LOST_BY_LOG, ''].join('\n'),
+      'one line of telemetry': `${TELEMETRY}\nRefused.\n`,
+    },
   })),
   normalization<Texts>('transfer-headers', 'replay/headers.ts', () => ({
     from: SENT,

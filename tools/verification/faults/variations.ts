@@ -1,6 +1,7 @@
 import type { Fault } from '../replay/faults';
 import type { Scenario } from '../replay/replay';
 import { engineCommandRefusal } from '../scenarios/engine-command-refusal';
+import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
 import { quotaWindowCoverage } from '../scenarios/quota-window-coverage';
 import { reportPinnedRevision } from '../scenarios/report-pinned-revision';
 import { GIVES_UP_ITS_COMMAND } from './store';
@@ -63,5 +64,16 @@ export const VARIATIONS: readonly Variation[] = [
     change: GIVES_UP_ITS_COMMAND,
     id: 'commands-given-up-by-an-engine-that-is-told-to-end',
     scenario: engineCommandRefusal,
+  },
+  {
+    // As on a disk that a busy machine keeps waiting: the log gives the write up and says so.
+    change: {
+      file: 'packages/effect-runtime/src/node/file-sink.ts',
+      from: 'const metadata = await handle.stat();',
+      kind: 'source',
+      to: 'await Bun.sleep(1500);\n  const metadata = await handle.stat();',
+    },
+    id: 'log-that-waits-for-its-disk',
+    scenario: quotaTwoAccounts,
   },
 ];
