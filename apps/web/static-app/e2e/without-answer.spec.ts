@@ -5,7 +5,7 @@ import { answersReader, test } from './quiet-page';
 /**
  * What the static pages say of campaigns that have no answer yet, or that could not be read. The application in use
  * tells both as a report without a campaign when it is entered from another page, and keeps that. So these scenarios are
- * not among those that hold for both, whose files begin with `campaigns`.
+ * not among those that hold for both, whose files begin with `campaigns`, `observatory` or `overview`.
  */
 
 const START = /\/report\/revisionBootstrap\b/;
