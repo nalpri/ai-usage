@@ -41,8 +41,8 @@ pub enum HistoryFault {
     TooLarge(u64),
     #[error("more than {0} directories deep")]
     TooDeep(usize),
-    #[error("more than {0} files and directories")]
-    TooManyEntries(usize),
+    #[error("more than {0} histories")]
+    TooManyFiles(usize),
     #[error(transparent)]
     TextOrder(#[from] TextOrderError),
 }
@@ -78,7 +78,7 @@ impl HistoryError {
             HistoryFault::TooLarge(_) => "history-too-large",
             HistoryFault::TooDeep(_) => "history-too-deep",
             HistoryFault::TextOrder(_) => "text-order",
-            HistoryFault::TooManyEntries(_) => "history-too-many-entries",
+            HistoryFault::TooManyFiles(_) => "history-too-many-files",
         }
     }
 
@@ -86,7 +86,7 @@ impl HistoryError {
     pub fn listing_step(&self) -> &'static str {
         match self.fault {
             HistoryFault::TooDeep(_) => "walkFiles.depthLimit",
-            HistoryFault::TooManyEntries(_) => "walkFiles.completenessLimit",
+            HistoryFault::TooManyFiles(_) => "walkFiles.completenessLimit",
             HistoryFault::Archive(_)
             | HistoryFault::Cancelled
             | HistoryFault::Changed
@@ -138,6 +138,12 @@ impl Stamp {
 
 fn modified(metadata: &Metadata) -> i64 {
     nanoseconds(metadata.mtime(), metadata.mtime_nsec())
+}
+
+/// As the reference compares the dates of files. Two that are less than some hundred nanoseconds apart are one.
+#[allow(clippy::cast_precision_loss, reason = "it is rounded there too")]
+fn modified_ms(metadata: &Metadata) -> f64 {
+    metadata.mtime() as f64 * 1000.0 + metadata.mtime_nsec() as f64 / 1e6
 }
 
 /// Whatever comes after 2262 is one moment.
@@ -216,8 +222,9 @@ pub(crate) struct WalkLimits {
     pub(crate) depth: usize,
     /// The files it keeps, the latest ones.
     pub(crate) files: usize,
-    /// The files and directories it goes over before it gives up, whatever their names.
-    pub(crate) entries: usize,
+    /// The files that it goes over before it gives up. Only those that are wanted count, for a harness may keep many others
+    /// beside them.
+    pub(crate) visited_files: usize,
 }
 
 #[derive(Debug, Default)]
@@ -260,10 +267,6 @@ pub(crate) fn newest_files(
         };
         for entry in entries {
             go_on(cancellation).map_err(|fault| fault.at(&directory))?;
-            visited += 1;
-            if visited > limits.entries {
-                return Err(HistoryFault::TooManyEntries(limits.entries).at(root));
-            }
             let Some((name, metadata)) = entry
                 .map_or_else(unless_gone, |entry| named(&entry))
                 .map_err(|fault| fault.at(&directory))?
@@ -273,7 +276,11 @@ pub(crate) fn newest_files(
             if metadata.is_dir() {
                 directories.push((depth + 1, directory.join(name)));
             } else if metadata.is_file() && is_wanted(&name) {
-                newest.add(modified(&metadata), directory.join(name));
+                visited += 1;
+                if visited > limits.visited_files {
+                    return Err(HistoryFault::TooManyFiles(limits.visited_files).at(root));
+                }
+                newest.add(modified_ms(&metadata), directory.join(name));
             }
         }
     }
@@ -284,12 +291,12 @@ pub(crate) fn newest_files(
 struct Newest {
     most: usize,
     order: TextOrder,
-    found: Vec<(i64, PathBuf)>,
+    found: Vec<(f64, PathBuf)>,
     omitted: Vec<String>,
 }
 
 impl Newest {
-    fn add(&mut self, modified: i64, path: PathBuf) {
+    fn add(&mut self, modified: f64, path: PathBuf) {
         self.found.push((modified, path));
         if self.found.len() >= self.most.saturating_mul(2).max(1) {
             self.leave_out();
@@ -301,7 +308,7 @@ impl Newest {
         self.found.sort_by(|(left, left_path), (right, right_path)| {
             let by_path = || order.compare(&left_path.to_string_lossy(), &right_path.to_string_lossy());
             right
-                .cmp(left)
+                .total_cmp(left)
                 .then_with(by_path)
                 .then_with(|| left_path.cmp(right_path))
         });
@@ -357,7 +364,7 @@ mod tests {
     const LIMITS: WalkLimits = WalkLimits {
         depth: 2,
         files: 100,
-        entries: 100,
+        visited_files: 100,
     };
 
     fn is_history(name: &str) -> bool {
@@ -392,20 +399,48 @@ mod tests {
     }
 
     #[test]
+    fn files_of_almost_one_moment_are_told_apart_by_their_names() {
+        let root = TempDir::new().unwrap();
+        let limits = WalkLimits { files: 1, ..LIMITS };
+        for (later, kept) in [(1, "a.jsonl"), (1000, "z.jsonl")] {
+            for (name, rest) in [("a.jsonl", 0), ("z.jsonl", later)] {
+                write(root.path(), name, 0);
+                let file = OpenOptions::new().write(true).open(root.path().join(name)).unwrap();
+                file.set_modified(UNIX_EPOCH + Duration::new(1_790_000_000, rest))
+                    .unwrap();
+            }
+            let found = newest(root.path(), limits).unwrap();
+            assert_eq!(found.paths, [root.path().join(kept)], "{later} ns");
+        }
+    }
+
+    #[test]
     fn a_search_has_an_end() {
         let root = TempDir::new().unwrap();
-        for name in ["a/b/1.jsonl", "a/b/2.jsonl", "a/b/no history"] {
+        for name in [
+            "a/b/1.jsonl",
+            "a/b/2.jsonl",
+            "a/b/no history",
+            "a/no history",
+            "no history",
+        ] {
             write(root.path(), name, 1);
         }
         let error = |limits| newest(root.path(), limits).unwrap_err();
-        // Two directories, and the file that is no history.
-        let enough = WalkLimits { entries: 5, ..LIMITS };
+        // What is no history may be there in any number.
+        let enough = WalkLimits {
+            visited_files: 2,
+            ..LIMITS
+        };
         assert!(newest(root.path(), enough).is_ok());
         let shallow = error(WalkLimits { depth: 1, ..LIMITS });
         assert!(matches!(shallow.fault, HistoryFault::TooDeep(1)));
         assert_eq!(shallow.listing_step(), "walkFiles.depthLimit");
-        let few = error(WalkLimits { entries: 4, ..LIMITS });
-        assert!(matches!(few.fault, HistoryFault::TooManyEntries(4)));
+        let few = error(WalkLimits {
+            visited_files: 1,
+            ..LIMITS
+        });
+        assert!(matches!(few.fault, HistoryFault::TooManyFiles(1)));
         assert_eq!(few.listing_step(), "walkFiles.completenessLimit");
     }
 
