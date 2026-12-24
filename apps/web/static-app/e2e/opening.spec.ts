@@ -12,6 +12,7 @@ const BREAKDOWN = /\/report\/focusedBreakdown\b/;
 const ACTIVITY = /\/report\/activityRange\b/;
 const QUOTAS = /\/quota\/history\b/;
 const PROVIDER_OF_THE_RAIL = /Codex.*71/;
+const OF_THE_API = /\/api\/v1\/([a-zA-Z/]+)/;
 const LOADING = 'Loading ai-usage…';
 
 const navigation = (page: Page) => page.getByRole('navigation', { name: 'Report views' });
@@ -60,6 +61,27 @@ test('the page comes with the quotas and the activity that its shell shows', asy
     await expect(page.getByRole('heading', { level: 1, name: 'Sources' })).toBeVisible();
     await expect(page.getByRole('link', { name: PROVIDER_OF_THE_RAIL }).first()).toBeVisible();
     await page.unroute(operation);
+  }
+});
+
+test('an opening asks once for each part of its page', async ({ page }) => {
+  const asked: string[] = [];
+  page.on('request', (request) => {
+    const operation = OF_THE_API.exec(request.url())?.[1];
+    if (operation !== undefined) {
+      asked.push(operation);
+    }
+  });
+  const shell = ['quota/history', 'report/activityRange', 'report/revisionBootstrap'];
+  for (const [address, operations] of [
+    ['/?range=90d', ['campaign/labelOverrides', 'report/focusedOverview']],
+    ['/observatory?range=90d', ['report/focusedBreakdown']],
+  ] as const) {
+    asked.length = 0;
+    await page.goto(address);
+    await expect(page.getByRole('main')).toContainText('168');
+    await page.waitForLoadState('networkidle');
+    expect(asked.toSorted()).toEqual([...operations, ...shell].toSorted());
   }
 });
 
