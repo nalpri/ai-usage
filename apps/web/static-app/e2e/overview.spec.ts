@@ -5,7 +5,8 @@ const FILTER = 'Filter sessions by title, project, model, provider, or harness';
 const HARNESSES = /Claude Code\s*52%\s*\$0\.90\s*Codex\s*43%\s*\$0\.75\s*OpenCode\s*4\.6%\s*\$0\.08/;
 const MODELS =
   /claude-opus-4-6\s*90,000 tokens\s*\$0\.90\s*gpt-5\.4\s*75,000 tokens\s*\$0\.75\s*kimi-k2\s*8,000 tokens\s*\$0\.08/;
-const LAST_DAY = /API value: \$0\.75\s*Codex\s*\$0\.75\s*· 100%/;
+const VALUE_OF_A_DAY = /API value: \$(\d+\.\d\d)/;
+const VALUES_OF_A_DAY = /(Claude Code|Codex|OpenCode)\s*\$(\d+\.\d\d)\s*· \d/g;
 const PROJECTS = [/Project.*Sessions.*Fresh/, /beacon.*2.*90,000/, /atlas.*5.*83,000/];
 const OF_CAMPAIGN = /\/campaigns\/machine-two(?::|%3A)claude-code(?::|%3A)release\b/;
 
@@ -26,6 +27,21 @@ const open = async (page: Page, address = '/'): Promise<void> => {
 const choosePeriod = async (page: Page, name: string): Promise<void> => {
   await page.locator('.period summary').click();
   await page.getByRole('region', { name: 'Report period' }).getByRole('button', { name, exact: true }).click();
+};
+
+/** What the activity says of each day, from the last one to the first, as the keyboard goes through them. */
+const toldDays = async (page: Page): Promise<string[]> => {
+  const timeline = activity(page).getByRole('button', { name: 'Inspect activity timeline' });
+  const told = activity(page).getByRole('status');
+  const days: string[] = [];
+  await timeline.press('End');
+  for (let day = await told.innerText(); day !== days.at(-1); day = await told.innerText()) {
+    days.push(day);
+    await timeline.press('ArrowLeft');
+  }
+  await timeline.press('Home');
+  await expect(told).toHaveText(days.at(-1) ?? '', { useInnerText: true });
+  return days;
 };
 
 /** The names of the first cells of a table, in the order of the page. */
@@ -69,10 +85,20 @@ test('a period is chosen, and back returns to the one before', async ({ page }) 
 test('the activity changes its measure, and tells its days to the keyboard', async ({ page }) => {
   await open(page);
   const measures = activity(page).getByRole('group', { name: 'Activity metric' });
-  const days = activity(page).getByRole('button', { name: 'Inspect activity timeline' });
   await expect(measures.getByRole('button', { name: 'API value' })).toHaveAttribute('aria-pressed', 'true');
-  await days.press('End');
-  await expect(activity(page)).toContainText(LAST_DAY);
+  // On which day a Session of this store began depends on the hour. What all the days hold together does not.
+  const days = await toldDays(page);
+  const cents = (values: readonly (string | undefined)[]): number =>
+    values.reduce((sum, value) => sum + Math.round(Number(value) * 100), 0);
+  expect(cents(days.map((day) => VALUE_OF_A_DAY.exec(day)?.[1]))).toBe(173);
+  const parts = days.flatMap((day) => [...day.matchAll(VALUES_OF_A_DAY)]);
+  for (const [harness, value] of [
+    ['Claude Code', 90],
+    ['Codex', 75],
+    ['OpenCode', 8],
+  ] as const) {
+    expect(cents(parts.filter(([, name]) => name === harness).map(([, , amount]) => amount))).toBe(value);
+  }
   await measures.getByRole('button', { name: 'Tokens' }).press('Enter');
   await expect(activity(page)).toContainText('173,000 tokens');
   await measures.getByRole('button', { name: 'Sessions' }).press('Enter');
