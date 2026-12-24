@@ -288,6 +288,14 @@ bun crates/ai-usage-sources/tests/golden/make-codex-sessions.js
 cargo test -p ai-usage-sources --test codex_sessions -- --include-ignored
 ```
 
+`opencode_sessions` does the same for homes with databases of OpenCode. A home of your own belongs in
+`opencode-fixed-homes.js`, and the engine keeps what it read of a database with its price here too:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-opencode-homes.js
+cargo test -p ai-usage-sources --test opencode_sessions -- --include-ignored
+```
+
 The transcripts of Claude Code have the same two commands. `SEED` and
 `TRANSCRIPTS` choose the generated ones. A transcript that shows a rule of its
 own belongs in `claude-fixed-transcripts.js`, which is always read:
@@ -337,6 +345,9 @@ interruption points and the seams of the
 `ai-usage-engine` has the modes of the TypeScript engine: `serve`, `once`, `check`
 and `backup`. A command of a part that is not ported fails, with
 `usage-engine commandFailure=<command> reason=not-ported` on standard error.
+So does the collection of a report on a machine with a history that the engine does
+not collect yet. Its source is `unsupported` then, and `not-detected` where there is
+nothing to collect.
 
 When the quota of a provider is old, the journal of the engine says why:
 

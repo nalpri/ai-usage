@@ -16,7 +16,7 @@ use ai_usage_control::execution::Execution;
 use ai_usage_control::identity::TargetId;
 use ai_usage_control::output::Output;
 use ai_usage_control::rendezvous::{Rendezvous, RendezvousError};
-use ai_usage_control::source_control::Availability;
+use ai_usage_control::source_control::{Availability, Policy};
 use ai_usage_control::status::{Readiness, Status};
 use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
 use tokio_util::sync::CancellationToken;
@@ -151,7 +151,9 @@ fn lacks_source(status: &Status, command: &Command) -> bool {
     };
     fresh_report_sources(*harness, *include_cursor).into_iter().any(|id| {
         let mut sources = status.source_control.sources.iter();
-        sources.any(|source| source.id == id && source.availability == Availability::Unsupported)
+        sources.any(|source| {
+            source.id == id && source.policy == Policy::Enabled && source.availability == Availability::Unsupported
+        })
     })
 }
 
