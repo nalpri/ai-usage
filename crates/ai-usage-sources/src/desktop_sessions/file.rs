@@ -95,6 +95,12 @@ fn named(mut members: Vec<String>) -> String {
     if more > 0 { format!("{named} (+{more})") } else { named }
 }
 
+/// A list that was cut keeps the room of all that it had, and thousands of Sessions are kept until they are stored.
+fn without_room<T>(mut items: Vec<T>) -> Vec<T> {
+    items.shrink_to_fit();
+    items
+}
+
 fn members(value: &Value) -> Option<&Members> {
     value.as_object().filter(|_| is_object(value))
 }
@@ -316,7 +322,7 @@ impl Reader<'_> {
     fn first_items<T>(&mut self, mut items: Vec<T>) -> Vec<T> {
         self.is_cut |= items.len() > MAX_LIST;
         items.truncate(MAX_LIST);
-        items
+        without_room(items)
     }
 
     fn title_source(&mut self, file: &Members) -> TitleSource {
@@ -410,7 +416,7 @@ impl Reader<'_> {
         latest.sort_by_cached_key(|(index, note)| std::cmp::Reverse((note.at.to_string(), *index)));
         latest.truncate(MAX_NOTES);
         latest.sort_by_key(|(index, _)| *index);
-        latest.into_iter().map(|(_, note)| note).collect()
+        without_room(latest.into_iter().map(|(_, note)| note).collect())
     }
 
     fn note(&mut self, of: &Members, path: &str) -> Option<SideNote> {

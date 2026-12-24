@@ -241,3 +241,76 @@ fn directories(directory: &Path) -> Result<Vec<String>, HistoryFault> {
     names.sort_by(|left, right| utf16_order(left, right));
     Ok(names)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// A home whose registry has this one file.
+    fn home_with(file: &Value) -> TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join(".config/Claude/claude-code-sessions/account/home");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("local_a.json"), file.to_string()).unwrap();
+        home
+    }
+
+    fn collect_below(home: &TempDir, cancellation: &CancellationToken) -> Result<DesktopSweep, HistoryError> {
+        let now = "2026-07-15T10:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        collect(
+            &DesktopPlaces::below(home.path()),
+            "machine-one",
+            now.into(),
+            cancellation,
+        )
+    }
+
+    fn session() -> Value {
+        json!({
+            "cliSessionId": "one", "createdAt": 0, "cwd": "/work/allotment", "isArchived": false, "lastActivityAt": 1,
+            "sessionId": "local_a", "title": "Beans",
+        })
+    }
+
+    #[test]
+    fn a_look_that_was_stopped_reads_no_more_files() {
+        let home = home_with(&session());
+        let cancellation = CancellationToken::new();
+        assert_eq!(collect_below(&home, &cancellation).unwrap().sessions.len(), 1);
+        cancellation.cancel();
+        let stopped = collect_below(&home, &cancellation).unwrap_err();
+        assert!(matches!(stopped.fault, HistoryFault::Cancelled), "{stopped}");
+    }
+
+    /// Two thousand files with such lists would take gigabytes.
+    #[test]
+    fn a_list_that_was_cut_gives_back_the_room_of_the_rest() {
+        let mut file = session();
+        let many = |item: Value| Value::Array(vec![item; 1000]);
+        file["priorCliSessionIds"] = many(json!("a"));
+        file["prs"] = many(json!({ "host": "h", "prNumber": 1, "repo": "o/r", "state": "OPEN" }));
+        file["sideSessionNotes"] = many(json!({ "at": 0, "report": "", "sessionId": "a", "title": "" }));
+        let sweep = collect_below(&home_with(&file), &CancellationToken::new()).unwrap();
+        let [session] = sweep.sessions.as_slice() else {
+            unreachable!("{sweep:?}");
+        };
+        let lists = [
+            (
+                session.prior_cli_session_ids.len(),
+                session.prior_cli_session_ids.capacity(),
+            ),
+            (
+                session.declared_pull_requests.len(),
+                session.declared_pull_requests.capacity(),
+            ),
+            (session.side_session_notes.len(), session.side_session_notes.capacity()),
+        ];
+        assert_eq!(lists.map(|(length, _)| length), [64, 64, 20]);
+        assert!(lists.iter().all(|(length, room)| room == length), "{lists:?}");
+    }
+}
