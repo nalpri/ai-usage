@@ -272,13 +272,14 @@ fn nothing_is_lost_in_a_pipe_that_is_full_for_a_while() {
 fn a_program_that_waits_for_its_reader_still_listens() {
     let machine = Machine::new();
     let (hang_up, interrupt, terminate) = ((Signal::HUP, 129), (Signal::INT, 130), (Signal::TERM, 143));
-    // It waits for its reader until one of them comes again, whatever came in between.
-    for (told, comes_again) in [
-        (vec![hang_up], false),
+    // It waits for its reader until one of them comes again, whatever came in between. Nobody may ever read when the
+    // terminal was closed.
+    for (told, does_end) in [
         (vec![interrupt], false),
         (vec![terminate], false),
-        (vec![hang_up, interrupt, terminate], false),
-        (vec![hang_up, hang_up], true),
+        (vec![interrupt, terminate], false),
+        (vec![hang_up], true),
+        (vec![interrupt, hang_up], true),
         (vec![interrupt, interrupt], true),
         (vec![terminate, terminate], true),
         (vec![interrupt, terminate, interrupt], true),
@@ -298,7 +299,7 @@ fn a_program_that_waits_for_its_reader_still_listens() {
             sleep(Duration::from_millis(100));
             code = Some(*its_code);
         }
-        if comes_again {
+        if does_end {
             assert_eq!(finish(child).code, code, "{told:?}");
             assert_eq!(read_after(reader, length), "");
         } else {
@@ -752,7 +753,13 @@ fn refreshing_by(mut command: std::process::Command, machine: &Machine, script: 
 
 #[test]
 fn an_interrupted_refresh_stops_its_engine() {
-    for (signal, code) in [(Signal::HUP, 129), (Signal::INT, 130), (Signal::TERM, 143)] {
+    let cancelled = "Error: Usage engine command was cancelled.\n";
+    // Nobody can be told when the terminal was closed.
+    for (signal, code, told) in [
+        (Signal::HUP, 129, ""),
+        (Signal::INT, 130, cancelled),
+        (Signal::TERM, 143, cancelled),
+    ] {
         let machine = Machine::new();
         // It has more last words than a pipe holds, leaves the store in order before it goes, and says which signal it got.
         let traps = "line=$(printf '%0200d' 0)\n\
@@ -762,7 +769,7 @@ fn an_interrupted_refresh_stops_its_engine() {
         kill_process(pid_of(&child), signal).unwrap();
         let answer = finish(child);
         assert_eq!(answer.code, Some(code));
-        assert_eq!(answer.stderr, "Error: Usage engine command was cancelled.\n");
+        assert_eq!(answer.stderr, told);
         assert_eq!(read_to_string(machine.at("temporary/told")).unwrap(), "interrupted\n");
         assert!(test_kill_process(engine).is_err());
     }

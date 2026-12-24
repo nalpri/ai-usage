@@ -1,26 +1,8 @@
 /**
  * Writes `overview.json`, one item per line, from the TypeScript application:
  * `TZ=America/New_York bun crates/ai-usage-web/tests/golden/overview.js`.
- *
- * It publishes the stores of `sessions.js` again, whose rows are in `sessions.json`, changes what some of them hold and
- * asks for their overview. The answers are written as the Rust server sends them: without the envelope of oRPC.
  */
-
-import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-
-import { CLOCK, DAMAGES, damaged, makeSessions, publish } from './sessions.js';
-import { throwUnlessInNewYork } from './zone.js';
-
-throwUnlessInNewYork();
-const root = path.resolve(import.meta.dir, '../../../..');
-const load = (file) => import(path.join(root, file));
-const ORIGIN = 'http://127.0.0.1:3000';
-const MINUTE = 60_000;
-/** An answer this large is told by its digest. */
-const MAXIMUM_WRITTEN_BYTES = 9000;
+import { answersOf, DAMAGES_OF_ROW, everyTime, member, row } from './revision.js';
 
 const FULL = { includeAdvanced: true, includeCounterCoverage: true };
 const BRIEF = { includeAdvanced: false };
@@ -83,10 +65,6 @@ const INVALID = [
   { extra: 1 },
 ];
 
-const row = (change) => `UPDATE served_report_rows SET row_json = ${change} WHERE ordinal = 3`;
-const member = (name, value) => row(`json_set(row_json, '$.${name}', ${value})`);
-const everyTime = (time) =>
-  `UPDATE served_report_rows SET active_time = ${time}, row_json = json_set(row_json, '$.activeTime', ${time}) WHERE active_time IS NOT NULL`;
 /** The hours of New York from November 2025 to March 2026 and just around, as a publication writes them. */
 const LOCAL_TIMES = `UPDATE served_report_rows SET
   local_time_hour = (active_time / 3600000 + local.hours) % 24,
@@ -101,7 +79,7 @@ const LOCAL_TIMES = `UPDATE served_report_rows SET
   WHERE local.at = ordinal AND active_time IS NOT NULL`;
 /** What a store is changed into before it is asked, each a statement of SQLite. */
 const CHANGES = {
-  ...Object.fromEntries(Object.entries(DAMAGES).map(([name, statement]) => [name, statement.replaceAll(':row', '3')])),
+  ...DAMAGES_OF_ROW,
   // Members that the overview reads past, and some that it does not.
   'a label that is a number': member('sessionLabel', '7'),
   'a project that is a number': member('project', '7'),
@@ -148,7 +126,7 @@ const OF_REVIEWED = [{}, { fields: { campaign: 'machine-a:opencode:opencode-root
   both({ filters: { ...filters, origin: ['human', 'subagent'] } }),
 );
 /** The other questions about some of these stores. */
-const ASKED_OF = {
+const OF_SOME = {
   'more Sessions without counters than Sessions': [question(FORMS[3])],
   'Sessions on the Sundays when the clocks change': [
     ...GRANULARITIES.flatMap((granularity) => both({ dimension: 'project', granularity })),
@@ -162,87 +140,12 @@ const ASKED_OF = {
   'the last days of the calendar': GRANULARITIES.flatMap((granularity) => both({ granularity })),
 };
 
-const lines = (items) => `[\n${items.map((item) => JSON.stringify(item)).join(',\n')}\n]`;
-
-const [{ handleWebRpcRequest }, { canonicalJson }] = await Promise.all([
-  load('apps/web/src/lib/server/rpc/handler.server.ts'),
-  load('packages/report-core/src/delegation-request.ts'),
-]);
-// The clock of the questions. Publication takes its instants as arguments.
-const RealDate = Date;
-globalThis.Date = new Proxy(RealDate, {
-  construct: (target, inputs, newTarget) =>
-    Reflect.construct(target, inputs.length === 0 ? [CLOCK] : inputs, newTarget),
-  get: (target, property, receiver) => (property === 'now' ? () => CLOCK : Reflect.get(target, property, receiver)),
+await answersOf({
+  changes: CHANGES,
+  file: 'overview.json',
+  ofChanged: [...both({ dimension: 'harness' }), ...both({ dimension: 'origin', range: RANGES[1] })],
+  ofSome: OF_SOME,
+  ofEmpty: both({ range: RANGES[0] }),
+  ofVaried: [...QUESTIONS, ...INVALID, ...both({ revision: 'revision-gone' })],
+  operation: '/report/focusedOverview',
 });
-// The causes of the refusals go to the output of a server.
-console.error = () => undefined;
-
-const answered = async (dbPath, asked) => {
-  process.env.AI_USAGE_DATABASE_PATH = dbPath;
-  const body = JSON.stringify(asked);
-  const response = await handleWebRpcRequest(
-    new Request(`${ORIGIN}/rpc/report/focusedOverview`, {
-      body: `{"json":${body}}`,
-      headers: { 'content-type': 'application/json', host: new URL(ORIGIN).host },
-      method: 'POST',
-    }),
-  );
-  const { json: value } = await response.json();
-  const answer = response.ok
-    ? value
-    : { error: { code: value.code, message: value.message, data: value.data ?? null } };
-  const canonical = canonicalJson(answer);
-  return {
-    question: body,
-    status: response.status,
-    ...(Buffer.byteLength(canonical) > MAXIMUM_WRITTEN_BYTES
-      ? { digest: createHash('sha256').update(canonical).digest('hex') }
-      : { answer }),
-  };
-};
-
-const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-'));
-process.env.HOME = directory;
-try {
-  const paths = Object.fromEntries(
-    ['varied', 'empty'].map((name) => [name, path.join(directory, name, 'usage-store.sqlite')]),
-  );
-  const current = { expiresAt: CLOCK + 4 * MINUTE, publishedAt: CLOCK - MINUTE, revision: 'revision-current' };
-  await publish({ dbPath: paths.varied, sessions: makeSessions({ count: 60 }), ...current });
-  await publish({ dbPath: paths.empty, sessions: [], ...current });
-  const exchanges = [];
-  const ask = async (store, change, dbPath, questions) => {
-    for (const asked of questions) {
-      exchanges.push({ store, change, ...(await answered(dbPath, asked)) });
-    }
-  };
-  await ask('varied', null, paths.varied, [...QUESTIONS, ...INVALID, ...both({ revision: 'revision-gone' })]);
-  await ask('empty', null, paths.empty, both({ range: RANGES[0] }));
-  for (const [index, [change, statement]] of Object.entries(CHANGES).entries()) {
-    const to = path.join(directory, `change-${index}`, 'usage-store.sqlite');
-    // The application keeps the lists that it read last, by the name and the digest of their revision.
-    const digest = createHash('sha256').update(change).digest('hex');
-    await damaged({
-      from: paths.varied,
-      row: 3,
-      statement: `UPDATE served_report_revisions SET capture_fingerprint = '${digest}'; ${statement}`,
-      to,
-    });
-    await ask('varied', change, to, [
-      ...both({ dimension: 'harness' }),
-      ...both({ dimension: 'origin', range: RANGES[1] }),
-      ...(ASKED_OF[change] ?? []),
-    ]);
-  }
-  const changes = lines(Object.entries(CHANGES).map(([name, statement]) => ({ name, statement })));
-  await Bun.write(
-    path.join(import.meta.dir, 'overview.json'),
-    `{\n"changes": ${changes},\n"exchanges": ${lines(exchanges)}\n}\n`,
-  );
-  const failed = exchanges.filter(({ answer }) => answer?.ok === false).length;
-  const refused = exchanges.filter(({ status }) => status !== 200).length;
-  console.log(`${exchanges.length} exchanges, ${failed} without data, ${refused} refused`);
-} finally {
-  await rm(directory, { force: true, recursive: true });
-}

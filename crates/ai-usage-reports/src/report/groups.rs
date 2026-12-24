@@ -43,7 +43,10 @@ pub(super) fn project_groups(report: &mut Report<'_>) -> Result<Option<Vec<Value
         let group = sums.entry(membership.group.clone()).or_default();
         group.cache += count(usage.tok_cr);
         group.cost += usage.api_price()?.known_cost;
-        group.fresh += count(usage.fresh_tokens());
+        // One after the other: a sum that no integer holds exactly depends on their order.
+        for tokens in [usage.tok_in, usage.tok_out, usage.tok_cw] {
+            group.fresh += count(tokens);
+        }
         group.lines_added += count(usage.lines_added.unwrap_or(0));
         group.lines_deleted += count(usage.lines_deleted.unwrap_or(0));
         group.priced += u64::from(usage.cost_known);

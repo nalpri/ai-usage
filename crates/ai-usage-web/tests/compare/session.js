@@ -104,6 +104,22 @@ const CURSORS = [
 const NO_ROW = 'session-row-v1:0000000000000000';
 
 export const filters = (change = {}) => ({ fields: {}, harness: [], machine: [], query: '', ...change });
+
+/** Filters that each leave something out, with what a store holds. */
+export const filtersOf = ({ campaigns, harnesses, machines, models, projects, providers }) => {
+  const usable = (values) => values.filter((value) => value.trim() === value && value !== '').slice(0, 6);
+  return [
+    ...usable(harnesses).map((value) => ({ harness: [value] })),
+    ...usable(machines).map((value) => ({ machine: [value] })),
+    ...usable(campaigns).map((campaign) => ({ fields: { campaign } })),
+    ...usable(models).map((model) => ({ fields: { model } })),
+    ...usable(projects).map((project) => ({ fields: { project } })),
+    ...usable(providers).map((provider) => ({ fields: { provider } })),
+    ...[['human'], ['subagent'], ['classifier'], ['human', 'classifier']].map((origin) => ({ origin })),
+    ...CELLS.map((localTimeCell) => ({ localTimeCell })),
+    { query: 'zzz-nothing' },
+  ];
+};
 const queryOf = (revision) => (change) => ({
   cursor: null,
   filters: filters(),

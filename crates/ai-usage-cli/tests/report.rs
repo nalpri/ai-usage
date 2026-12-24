@@ -141,6 +141,11 @@ fn a_source_that_the_engine_does_not_have_refuses_the_report() {
     // It has all that this one needs, so the command failed for another reason.
     let failed = Answer::failed("Usage engine command did not complete.");
     assert_eq!(machine.run("report --no-cursor"), failed);
+    // So did one that says something else than that the command failed.
+    outcome["completion"]["error"] = json!({ "code": "aborted", "message": "The engine was told to stop." });
+    machine.engine(&answering(&outcome));
+    let stopped = Answer::failed("The engine was told to stop.");
+    assert_eq!(machine.run("report --json"), stopped);
 }
 
 /// Every form of a report is a document, unlike the other tables.
@@ -200,6 +205,28 @@ fn a_slow_reader_gets_all_of_it() {
         assert_eq!(child.wait().unwrap().code(), Some(code));
         assert!(text == expected, "{signal:?}: {} of {}", text.len(), expected.len());
     }
+}
+
+#[test]
+fn a_report_that_has_begun_ends_with_its_terminal() {
+    let machine = Machine::new();
+    machine.publish("random 24");
+    let mut child = machine
+        .command("report --stored --payload-json")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut reader = child.stdout.take().unwrap();
+    reader.read_exact(&mut [0]).unwrap();
+    kill_process(Pid::from_child(&child), Signal::HUP).unwrap();
+    // The reader is there, and reads nothing.
+    let has_ended = (0..200).any(|_| {
+        sleep(Duration::from_millis(50));
+        child.try_wait().unwrap().is_some()
+    });
+    assert!(has_ended, "it waits for its reader");
+    assert_eq!(child.wait().unwrap().code(), Some(129));
 }
 
 /// The report is whole without them, and the exit code says that something was not told.

@@ -297,7 +297,11 @@ web server works with either engine.
 
 The command line has `quota` and `report`. Every other command exits with status 64
 before it touches anything. A `report --stored` reads the served revision one
-Session at a time, so its memory does not grow with the length of the document.
+Session at a time. Of each it keeps only what orders the Sessions and tells their
+campaigns, and at most 2 MB of the document wait for whoever reads the output.
+A reader that is slower than that holds the read of the store back for five
+seconds in all. Then the rest of the document is kept in memory, so that the
+engine can clean its journal up.
 A `report` that reads the histories first asks the engine, which refuses before it
 reads any while it lacks one of the sources. The command then exits with status
 64 as well, because a report without a source looks like a whole one.

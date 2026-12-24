@@ -153,7 +153,9 @@ fn paths_in(home: &Path) -> RuntimePaths {
 /// The exit code and both outputs.
 async fn run(program: &Program<'_>, arguments: &[String]) -> (u8, [String; 2]) {
     let files = [(); 2].map(|()| tempfile::tempfile().unwrap());
-    let [output, errors] = files.each_ref().map(|file| Output::of(file).unwrap());
+    let [output, errors] = files
+        .each_ref()
+        .map(|file| Output::of(file, CancellationToken::new()).unwrap());
     let code = match program.run(arguments, &output, &errors).await {
         Ok(code) => code,
         Err(error) => {

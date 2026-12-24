@@ -5,11 +5,13 @@
 mod projection;
 pub(crate) mod stored;
 
+use ai_usage_domain::json_output::stringify;
+use ai_usage_domain::served_row::fnv1a64;
 use ai_usage_store::report_support::report_support;
 use ai_usage_store::served::{ServedManifest, ServedRevision};
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::{StoreError, StoreSnapshot};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReportBootstrap {
@@ -32,4 +34,20 @@ pub fn report_bootstrap(snapshot: &StoreSnapshot, now: i64) -> Result<ReportBoot
             manifest,
         })
     })
+}
+
+/// The members of [`ReportBootstrap::support`] for the revision that is named.
+pub fn focused_support(snapshot: &StoreSnapshot, revision: &str, now: i64) -> Result<Value, StoreError> {
+    ServedRevision::read(snapshot, Some(revision), now, |served| {
+        let support = report_support(served, &TextOrder::new()?)?;
+        projection::project(revision, support)
+    })
+}
+
+/// Names the question that the answer belongs to. Pages that are open hold it, so it never changes.
+pub fn support_fingerprint(revision: &str) -> String {
+    format!(
+        "focused-support-v1:{}",
+        fnv1a64(&stringify(&json!({ "revision": revision })))
+    )
 }

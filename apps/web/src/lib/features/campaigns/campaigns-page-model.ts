@@ -34,6 +34,58 @@ export interface CampaignMemberPage {
   readonly items: readonly SessionPresentationRow[];
 }
 
+export type CampaignAnswerState = 'answered' | 'failed' | 'loading';
+
+interface CampaignAnswer {
+  readonly answersRequest: boolean;
+  readonly isFetching: boolean;
+  /** Of the first page of the list, if there is one. */
+  readonly itemCount: number | undefined;
+  readonly reportFailed: boolean;
+  readonly requestFailed: boolean;
+}
+
+/** What the page says of its campaigns beside the ones it shows. */
+export interface CampaignsTold {
+  /** How many there are, or null where that is not known. */
+  readonly count: number | null;
+  readonly hierarchy: CampaignAnswerState;
+  readonly list: CampaignAnswerState;
+  /** Whether it says, when it shows none, that none matches. */
+  readonly saysNone: boolean;
+}
+
+/** Only an answer to what was asked can say that there is nothing. A failure is one also while it is asked again. */
+const answerStateFor = (input: CampaignAnswer): CampaignAnswerState => {
+  if (input.requestFailed) {
+    return 'failed';
+  }
+  if (input.isFetching) {
+    return 'loading';
+  }
+  if (input.answersRequest) {
+    return 'answered';
+  }
+  return input.reportFailed ? 'failed' : 'loading';
+};
+
+/** What the static pages say, which tell what has no answer. */
+export const unansweredCampaignsTold = (input: CampaignAnswer): CampaignsTold => {
+  const state = answerStateFor(input);
+  return { count: input.itemCount ?? null, hierarchy: state, list: state, saysNone: state === 'answered' };
+};
+
+/** What the application in use says: whatever is not being asked for is told as answered. */
+export const campaignsTold = (input: CampaignAnswer): CampaignsTold => {
+  const state = input.isFetching ? 'loading' : 'answered';
+  return {
+    count: input.itemCount ?? 0,
+    hierarchy: state,
+    list: input.requestFailed ? 'failed' : state,
+    saysNone: !input.isFetching,
+  };
+};
+
 const isKey = (key: string | undefined): key is string => Boolean(key);
 
 /** The fixed revision of the synthetic campaign map; a fresh value per call. */

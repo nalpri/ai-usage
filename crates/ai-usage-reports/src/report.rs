@@ -10,10 +10,12 @@ pub mod csv;
 pub mod document;
 pub mod gaps;
 mod groups;
+mod ids;
 mod number;
 
 use std::cmp::Ordering;
 use std::io;
+use std::sync::Arc;
 
 use ai_usage_domain::campaigns::{CampaignFact, OrphanReview};
 use ai_usage_domain::instant::Instant;
@@ -32,9 +34,12 @@ use serde_json::Value;
 use crate::support::stored::StoredSupport;
 use analytics::{Analytics, Calculation};
 use gaps::Gaps;
+use ids::Ids;
 pub use number::fixed;
 
 const CURSOR: &str = "cursor";
+/// The beginning of a row that says nothing of where it was read, for a [`UsageRow`], which always says something.
+const OF_NO_SOURCE: &str = r#"{"source":{"harnessKey":""},"#;
 /// The harnesses that a warning can be about.
 const HARNESSES: [&str; 4] = ["claude", "codex", "opencode", CURSOR];
 
@@ -112,9 +117,22 @@ pub struct Warning {
 struct Entry {
     ordinal: i64,
     /// The root of its campaign among all the Sessions of the harness.
-    root_of_harness: Option<String>,
+    root_of_harness: Option<Arc<str>>,
     /// Its root among the Sessions of this report.
-    fact: CampaignFact,
+    root: Option<Arc<str>>,
+    identity: Identity,
+}
+
+/// What names a Session among the others.
+struct Identity {
+    row_id: String,
+    /// `None` for a row that says nothing of where it was read.
+    machine_id: Option<String>,
+    /// The key of the harness, or its name in such a row.
+    harness: String,
+    session_id: Option<String>,
+    /// Whether it is an automated review.
+    is_classifier: bool,
 }
 
 /// The place of a Session in the project groups of the publication.
@@ -127,12 +145,12 @@ struct Membership {
 /// What the order and the campaigns are made from.
 struct Candidate {
     ordinal: i64,
-    row_id: String,
     active_at: Option<Instant>,
     tokens: f64,
     cost: f64,
     is_kept: bool,
-    is_classifier: bool,
+    identity: Identity,
+    /// With the short names of [`Ids`].
     lineage: LineageFact,
 }
 
@@ -160,6 +178,7 @@ impl<'a> Report<'a> {
         let exact = whole_support(revision)?;
         let support = StoredSupport::of_report(&exact)?;
         let mut candidates = Vec::new();
+        let mut ids = Ids::default();
         let mut grouped = Vec::new();
         visit_source_rows(revision, &TextOrder::new()?, |row| {
             if query.has_harness_of(&row) {
@@ -169,7 +188,7 @@ impl<'a> Report<'a> {
                     group,
                     source: named("projectSourceId"),
                 }));
-                candidates.push(Candidate::of(&row, &query));
+                candidates.push(Candidate::of(&row, &query, &mut ids));
             }
         })?;
         let published = exact.value().get("warnings").and_then(Value::as_array);
@@ -181,7 +200,7 @@ impl<'a> Report<'a> {
             .filter(|warning| query.has_warning(warning))
             .collect();
         Ok(Self {
-            rows: entries_of(candidates, query.sort),
+            rows: entries_of(candidates, &ids, query.sort),
             query,
             grouped,
             source: SourceRows::of(revision)?,
@@ -226,7 +245,7 @@ impl<'a> Report<'a> {
     pub fn summarize(&mut self, now: Instant, mut show: impl FnMut(&UsageRow)) -> Result<Summary, ReportError> {
         let shown = self.shown();
         let mut calculation = Calculation::at(now);
-        let mut gaps = gaps::Tally::of(self.rows.iter().map(|entry| entry.fact.clone()))?;
+        let mut gaps = gaps::Tally::of(self.rows.iter().map(Entry::campaign_fact))?;
         let mut position = 0;
         self.visit(usize::MAX, |row| {
             let usage = row.usage()?;
@@ -267,7 +286,11 @@ impl ReportRow<'_> {
 /// The row was judged when the report was read.
 fn usage_of(json: &str) -> Result<UsageRow, StoreFailure> {
     let corrupt = |error: serde_json::Error| StoreFailure::corrupt(error.to_string());
-    let mut row = UsageRow::from_stored(json).map_err(corrupt)?;
+    let read = UsageRow::from_stored(json).or_else(|error| {
+        // A row with two sources is none, so a row that has its own fails as before.
+        UsageRow::from_stored(&json.replacen('{', OF_NO_SOURCE, 1)).map_err(|_| error)
+    });
+    let mut row = read.map_err(corrupt)?;
     // A published row has the savings among its members, unlike the row that it was made from.
     if json.contains("\"rtkSavedTokens\"") {
         row.rtk = Some(from_str::<Savings>(json).map_err(corrupt)?.into());
@@ -320,9 +343,24 @@ impl ReportQuery {
     }
 }
 
+impl Entry {
+    fn campaign_fact(&self) -> CampaignFact {
+        let identity = &self.identity;
+        CampaignFact {
+            machine_id: identity.machine_id.clone(),
+            harness_key: identity.harness.clone(),
+            source_session_id: identity.session_id.clone(),
+            root_source_session_id: self.root.as_deref().map(str::to_owned),
+            row_id: identity.row_id.clone(),
+            is_classifier: identity.is_classifier,
+        }
+    }
+}
+
 impl Candidate {
-    fn of(row: &SourceRow, query: &ReportQuery) -> Self {
-        let number = |name: &str| row.member(name).and_then(Value::as_f64).unwrap_or_default();
+    fn of(row: &SourceRow, query: &ReportQuery, ids: &mut Ids) -> Self {
+        // Adding zero takes the sign from a negative one, which is no less than the other.
+        let number = |name: &str| row.member(name).and_then(Value::as_f64).unwrap_or_default() + 0.0;
         let active_at = row.text("activeDate").as_deref().and_then(Instant::parse);
         let tokens = number("tokenTotal");
         let is_measured = row.member("usageUnavailable") != Some(&Value::Bool(true));
@@ -330,23 +368,32 @@ impl Candidate {
             let project = row.text("project").unwrap_or_default();
             project.to_lowercase().contains(part)
         };
+        let harness_key = row.source_text("harnessKey");
+        let identity = Identity {
+            row_id: row.row_id.clone(),
+            machine_id: row.source_text("machineId"),
+            harness: harness_key.or_else(|| row.text("harness")).unwrap_or_default(),
+            session_id: row.source_text("sourceSessionId"),
+            is_classifier: row.member("origin").and_then(Value::as_str) == Some("classifier"),
+        };
+        let mut name_of = |id: Option<String>| id.map(|id| ids.name(id));
+        let lineage = LineageFact {
+            machine_id: identity.machine_id.clone().unwrap_or_default(),
+            harness_key: identity.harness.clone(),
+            source_session_id: name_of(identity.session_id.clone()),
+            parent: name_of(row.source_text("parentSourceSessionId")),
+            declared_root: name_of(row.source_text("rootSourceSessionId")),
+        };
         Self {
             ordinal: row.ordinal,
-            row_id: row.row_id.clone(),
             active_at,
             tokens,
             cost: number("costApprox"),
             is_kept: !(tokens < query.min_tokens && is_measured)
                 && query.since.is_none_or(|since| active_at.is_some_and(|at| at >= since))
                 && query.project.as_ref().is_none_or(is_in_project),
-            is_classifier: row.member("origin").and_then(Value::as_str) == Some("classifier"),
-            lineage: LineageFact {
-                machine_id: row.source_text("machineId").unwrap_or_default(),
-                harness_key: row.source_text("harnessKey").unwrap_or_default(),
-                source_session_id: row.source_text("sourceSessionId"),
-                parent: row.source_text("parentSourceSessionId"),
-                declared_root: row.source_text("rootSourceSessionId"),
-            },
+            identity,
+            lineage,
         }
     }
 
@@ -356,8 +403,7 @@ impl Candidate {
         match sort {
             ReportSort::Date => time(other).cmp(&time(self)),
             ReportSort::Tokens => other.tokens.total_cmp(&self.tokens),
-            // Adding zero takes the sign from a negative one, which is no less than the other.
-            ReportSort::Cost => (other.cost + 0.0).total_cmp(&(self.cost + 0.0)),
+            ReportSort::Cost => other.cost.total_cmp(&self.cost),
         }
     }
 }
@@ -367,47 +413,38 @@ impl Candidate {
 /// Their campaigns are resolved twice, as the reference does. The first time a Session finds its root among all the ones of
 /// the harness, which is what a payload says. The second time it is asked again among the ones that are left, where a
 /// Session whose parent is gone is a root of its own.
-fn entries_of(candidates: Vec<Candidate>, sort: ReportSort) -> Vec<Entry> {
-    let (mut candidates, lineage): (Vec<_>, Vec<_>) = candidates
-        .into_iter()
-        .map(|mut candidate| {
-            let lineage = std::mem::take(&mut candidate.lineage);
-            (candidate, lineage)
-        })
-        .unzip();
-    let roots = root_session_ids(&lineage);
-    for ((candidate, lineage), root) in candidates.iter_mut().zip(&lineage).zip(roots) {
-        candidate.lineage = LineageFact {
-            declared_root: root.map(str::to_owned),
-            ..lineage.clone()
-        };
-    }
+fn entries_of(mut candidates: Vec<Candidate>, ids: &Ids, sort: ReportSort) -> Vec<Entry> {
+    resolve_roots(&mut candidates);
     candidates.retain(|candidate| candidate.is_kept);
     candidates.sort_by(|left, right| left.compare(right, sort));
-    let (rows, lineage): (Vec<_>, Vec<_>) = candidates
-        .into_iter()
-        .map(|candidate| {
-            (
-                (candidate.ordinal, candidate.row_id, candidate.is_classifier),
-                candidate.lineage,
-            )
-        })
-        .unzip();
-    let roots = root_session_ids(&lineage);
-    rows.into_iter()
-        .zip(&lineage)
-        .zip(roots)
-        .map(|(((ordinal, row_id, is_classifier), lineage), root)| Entry {
-            ordinal,
-            root_of_harness: lineage.declared_root.clone(),
-            fact: CampaignFact {
-                machine_id: Some(lineage.machine_id.clone()),
-                harness_key: lineage.harness_key.clone(),
-                source_session_id: lineage.source_session_id.clone(),
-                root_source_session_id: root.map(str::to_owned),
-                row_id,
-                is_classifier,
-            },
+    let root_of = |candidate: &Candidate| ids.id(candidate.lineage.declared_root.as_deref()?);
+    let of_harness: Vec<_> = candidates.iter().map(root_of).collect();
+    resolve_roots(&mut candidates);
+    let entries = candidates.into_iter().zip(of_harness);
+    entries
+        .map(|(candidate, root_of_harness)| Entry {
+            ordinal: candidate.ordinal,
+            root_of_harness,
+            root: root_of(&candidate),
+            identity: candidate.identity,
         })
         .collect()
+}
+
+/// Puts the root that each Session has among these in the place of the one that it names.
+fn resolve_roots(candidates: &mut [Candidate]) {
+    let lineage = candidates
+        .iter_mut()
+        .map(|candidate| std::mem::take(&mut candidate.lineage));
+    let lineage: Vec<LineageFact> = lineage.collect();
+    let roots = root_session_ids(&lineage)
+        .into_iter()
+        .map(|root| root.map(str::to_owned));
+    let roots: Vec<Option<String>> = roots.collect();
+    for ((candidate, lineage), declared_root) in candidates.iter_mut().zip(lineage).zip(roots) {
+        candidate.lineage = LineageFact {
+            declared_root,
+            ..lineage
+        };
+    }
 }
