@@ -6,7 +6,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
-import { createStore, publishReport, storeSessions } from './report-fixture';
+import { createStore, publishReport, storeSessions, upgradeStore } from './report-fixture';
 import { candidateDirectory, REPOSITORY_DIRECTORY, webCommand } from './web-program';
 
 /**
@@ -155,6 +155,11 @@ export class Machine {
   /** A store that has no report yet. */
   async createStore(): Promise<void> {
     await createStore(this.#storePath, new Date());
+  }
+
+  /** The store as a later version of the application leaves it. */
+  upgradeStore(): void {
+    upgradeStore(this.#storePath);
   }
 
   /** Sessions of now that the engine has not published yet. */
