@@ -115,7 +115,7 @@ struct Hour {
     day: i64,
     hour: u8,
     sessions: u32,
-    latest: f64,
+    latest: Option<f64>,
 }
 
 impl Period {
@@ -178,7 +178,15 @@ fn lay_out(
             (hour.day <= to).then_some((day, hour))
         })
     };
-    let latest = shown().reduce(|latest, hour| if hour.1.latest > latest.1.latest { hour } else { latest });
+    let mut latest = None;
+    for (day, hour) in shown() {
+        let time = hour
+            .latest
+            .ok_or_else(|| StoreFailure::corrupt("Report revision contains a Session whose time is no number"))?;
+        if latest.is_none_or(|(_, _, latest)| time > latest) {
+            latest = Some((day, hour.hour, time));
+        }
+    }
     Ok(ActivityRange {
         revision: revision.to_owned(),
         generated_at,
@@ -191,15 +199,17 @@ fn lay_out(
             })
             .collect(),
         hour_boundaries: (from == to).then(|| hour_boundaries(from, calendar)),
-        latest: latest.map(|(day, hour)| ActivityLatest {
+        latest: latest.map(|(day, hour, time)| ActivityLatest {
             day,
-            hour: hour.hour,
-            minutes_ago: minutes_between(hour.latest, generated_at),
+            hour,
+            minutes_ago: minutes_between(time, generated_at),
         }),
     })
 }
 
-/// An hour that the clocks skip has the same beginning as the next one. One that comes twice lasts two hours.
+/// An hour that the clocks skip has the same beginning as the next one. One that comes twice lasts two hours. When the
+/// clocks skip more than one hour, the beginnings go back, as those of the TypeScript application do. Neither answers
+/// with such a day.
 fn hour_boundaries(day: i64, calendar: &Calendar) -> Vec<i64> {
     // The clocks can skip the whole day.
     let day = calendar.day_number_of(calendar.moment_at(day * DAY_MS));
@@ -240,17 +250,17 @@ fn no_day() -> StoreFailure {
 mod tests {
     use super::*;
 
-    fn hour(day: i64, hour: u8, latest: f64) -> Hour {
+    fn hour(day: i64) -> Hour {
         Hour {
             day,
-            hour,
+            hour: 0,
             sessions: 1,
-            latest,
+            latest: Some(0.0),
         }
     }
 
     fn window(from: Option<i64>, to: Option<i64>, days: &[i64]) -> [i64; 2] {
-        let hours: Vec<Hour> = days.iter().map(|day| hour(*day, 0, 0.0)).collect();
+        let hours: Vec<Hour> = days.iter().copied().map(hour).collect();
         Period { from, to, today: 5000 }.window(&hours)
     }
 

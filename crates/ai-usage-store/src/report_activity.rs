@@ -2,7 +2,7 @@
 //! `packages/usage-store/src/focused-report-query-sqlite.ts`.
 
 use crate::StoreFailure;
-use crate::served::{ServedRevision, number, optional_text};
+use crate::served::{ServedRevision, finite_number, optional_text};
 use crate::session_filter::{Condition, SessionFilter};
 
 /// The Sessions that were last active in one hour, on the clocks that [`ServedRevision::tell_time_in`] set.
@@ -11,17 +11,18 @@ pub struct ActiveHour {
     /// As `YYYY-MM-DD`, and the hour of it. `None` for a moment that no day is written for.
     pub at: Option<(String, u8)>,
     pub sessions: u32,
-    /// The last moment of them, in milliseconds since 1970.
-    pub latest: f64,
+    /// The last moment of them, in milliseconds since 1970. `None` when one of them has a time that is no number.
+    pub latest: Option<f64>,
 }
 
-/// In the order of the hours.
+/// In the order of the hours. A time that is no number is in the hour of the number that it begins with, or of 0, so one
+/// damaged Session leaves the other hours as they are.
 pub fn active_hours(revision: &ServedRevision<'_>, filter: &SessionFilter) -> Result<Vec<ActiveHour>, StoreFailure> {
     let Condition { sql, bindings } = filter.condition();
     let sql = format!(
         "SELECT
-          local_day(active_time) AS day_key,
-          local_hour(active_time) AS hour,
+          local_day(active_time + 0) AS day_key,
+          local_hour(active_time + 0) AS hour,
           COUNT(*) AS sessions,
           MAX(active_time) AS latest
         FROM session_rows
@@ -37,7 +38,7 @@ pub fn active_hours(revision: &ServedRevision<'_>, filter: &SessionFilter) -> Re
                 None => None,
             },
             sessions: row.get("sessions")?,
-            latest: number(row, "latest")?,
+            latest: finite_number(row, "latest")?,
         })
     })
 }

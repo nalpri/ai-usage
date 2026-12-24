@@ -345,13 +345,25 @@ pub(crate) fn number(row: &Row<'_>, column: impl RowIndex + Display) -> Result<f
     optional_number(row, column)?.ok_or_else(|| no_value(column))
 }
 
-#[expect(clippy::cast_precision_loss, reason = "JavaScript reads the integers of SQLite so")]
 pub(crate) fn optional_number(row: &Row<'_>, column: impl RowIndex + Display) -> Result<Option<f64>, StoreFailure> {
-    match row.get_ref(column)? {
-        ValueRef::Null => Ok(None),
-        ValueRef::Integer(number) => Ok(Some(number as f64)),
-        ValueRef::Real(number) => Ok(Some(number)),
-        ValueRef::Text(_) | ValueRef::Blob(_) => Err(no_value(column)),
+    let value = row.get_ref(column)?;
+    if value == ValueRef::Null {
+        return Ok(None);
+    }
+    number_of(value).map(Some).ok_or_else(|| no_value(column))
+}
+
+/// A number column of rows that are read although one of them is damaged. `None` for all that is no finite number.
+pub(crate) fn finite_number(row: &Row<'_>, column: impl RowIndex) -> Result<Option<f64>, StoreFailure> {
+    Ok(number_of(row.get_ref(column)?).filter(|number| number.is_finite()))
+}
+
+#[expect(clippy::cast_precision_loss, reason = "JavaScript reads the integers of SQLite so")]
+fn number_of(value: ValueRef<'_>) -> Option<f64> {
+    match value {
+        ValueRef::Integer(number) => Some(number as f64),
+        ValueRef::Real(number) => Some(number),
+        ValueRef::Null | ValueRef::Text(_) | ValueRef::Blob(_) => None,
     }
 }
 
