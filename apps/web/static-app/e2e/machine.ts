@@ -56,15 +56,19 @@ const answering = (usedPercent: number): string => {
   return ['ask', say(1, {}), 'ask', 'ask', say(2, account), 'ask', say(3, limits), 'ask'].join('\n');
 };
 
-const stop = async (program: ChildProcess): Promise<void> => {
+/** Ends a program as its user does. It fails when the program ended before, or does not end well by itself. */
+const stop = async (name: string, program: ChildProcess): Promise<void> => {
   if (program.exitCode !== null || program.signalCode !== null) {
-    return;
+    throw new Error(`The ${name} ended by itself: ${program.signalCode ?? program.exitCode}.`);
   }
   const ended = once(program, 'exit');
   program.kill('SIGTERM');
   const late = setTimeout(() => program.kill('SIGKILL'), LONGEST_MS);
   await ended;
   clearTimeout(late);
+  if (program.exitCode !== 0) {
+    throw new Error(`The ${name} did not end well: ${program.signalCode ?? program.exitCode}.`);
+  }
 };
 
 const until = async (isThere: () => boolean | Promise<boolean>, what: string): Promise<void> => {
@@ -165,8 +169,14 @@ export class Machine {
   }
 
   async dispose(): Promise<void> {
-    await Promise.all([...this.#programs.values()].map(stop));
+    const ends = await Promise.allSettled(
+      [...this.#programs].map(async ([name, program]) => await stop(name, program)),
+    );
     await rm(this.#root, { force: true, recursive: true });
+    const failed = ends.find((end) => end.status === 'rejected');
+    if (failed !== undefined) {
+      throw failed.reason;
+    }
   }
 
   #start(name: 'engine' | 'web', [program, ...args]: readonly string[]): void {
@@ -184,7 +194,7 @@ export class Machine {
     if (program === undefined) {
       throw new Error(`The ${name} does not run.`);
     }
-    await stop(program);
     this.#programs.delete(name);
+    await stop(name, program);
   }
 }

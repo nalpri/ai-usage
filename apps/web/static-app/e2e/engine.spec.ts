@@ -68,6 +68,17 @@ const openSources = async (page: Page): Promise<void> => {
   await expect(codexLimits(page)).toBeVisible();
 };
 
+/** One reading more than there was, and only because the page asked for it. */
+const readsWhenAsked = async (machine: Machine, page: Page, usedPercent: number): Promise<void> => {
+  await openSources(page);
+  const starts = await machine.codexStarts();
+  await machine.codexUses(usedPercent);
+  await press(page, 'Run now', 'Enter');
+  await expect.poll(() => machine.codexStarts()).toBe(starts + 1);
+  await page.goBack();
+  await readsWeekly(page, usedPercent);
+};
+
 for (const kind of ENGINES) {
   test.describe(`with the ${kind} engine`, () => {
     test('a reading that is asked for comes into Quotas', async ({ machine, page }) => {
@@ -76,14 +87,7 @@ for (const kind of ENGINES) {
       await page.goto('/quotas');
       await readsWeekly(page, 57);
 
-      await openSources(page);
-      const starts = await machine.codexStarts();
-      await machine.codexUses(63);
-      await press(page, 'Run now', 'Enter');
-      await expect.poll(() => machine.codexStarts()).toBe(starts + 1);
-
-      await page.goBack();
-      await readsWeekly(page, 63);
+      await readsWhenAsked(machine, page, 63);
       await page.reload();
       await expect(weekly(page, 63)).toBeVisible();
       expect(errors).toEqual([]);
@@ -101,13 +105,12 @@ for (const kind of ENGINES) {
       await page.reload();
       await expect(weekly(page, 57)).toBeVisible();
 
+      // An engine reads by itself when it starts.
       await machine.codexUses(64);
       await machine.startEngine(kind);
       await expect(page.getByRole('button', { name: OUT_OF_REACH })).toHaveCount(0, SOON_ENOUGH);
-      await openSources(page);
-      await press(page, 'Run now', 'Enter');
-      await page.goBack();
       await readsWeekly(page, 64);
+      await readsWhenAsked(machine, page, 66);
       expect(errors).toEqual([]);
     });
 
@@ -124,11 +127,7 @@ for (const kind of ENGINES) {
 
       await machine.startWeb();
       await expect(page.getByRole('button', { name: OUT_OF_REACH })).toHaveCount(0, SOON_ENOUGH);
-      await openSources(page);
-      await machine.codexUses(65);
-      await press(page, 'Run now', 'Enter');
-      await page.goBack();
-      await readsWeekly(page, 65);
+      await readsWhenAsked(machine, page, 65);
       expect(errors).toEqual([]);
     });
   });
