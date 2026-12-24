@@ -34,7 +34,7 @@ impl Answer<contract::Announcements> for Services {
 
 impl Answer<contract::History> for Services {
     async fn answer(&self, request: contract::QuotaHistoryRequest) -> Result<contract::QuotaHistory, Failure> {
-        let clock = self.clock;
+        let (clock, zone) = (self.clock, self.zone.clone());
         let unavailable = Refusal::of_operation::<contract::History>(
             Family::Unavailable,
             "Provider quota history is temporarily unavailable.",
@@ -50,6 +50,7 @@ impl Answer<contract::History> for Services {
                         provider_key: request.provider_key.as_ref().map(Name::trimmed),
                     },
                     maximum_points: request.maximum_points.unwrap_or_default().get() as usize,
+                    zone: &zone,
                 };
                 quota_history(snapshot, question, || clock.now())
             })
@@ -86,7 +87,7 @@ fn coverage_of(coverage: QuotaCoverage) -> Result<contract::QuotaCoverage, Unans
         account_scope: coverage.account_scope,
         first_observed_at: instant(&coverage.first_observed_at, "firstObservedAt")?,
         last_observed_at: instant(&coverage.last_observed_at, "lastObservedAt")?,
-        largest_gap_ms: count(coverage.largest_gap_ms, "largestGapMs")?,
+        largest_gap_ms: count(coverage.largest_gap_ms.ok_or("largestGapMs")?, "largestGapMs")?,
         machine_id: name(&coverage.machine_id, "machineId")?,
         point_count: count(coverage.point_count, "pointCount")?,
         provider_key: name(&coverage.provider_key, "providerKey")?,

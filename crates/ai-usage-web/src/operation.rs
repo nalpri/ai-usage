@@ -1,7 +1,6 @@
 //! One request for an operation, from its body to its answer.
 
 use std::error::Error;
-use std::io::Write as _;
 
 use ai_usage_contract::answer::to_json;
 use ai_usage_contract::operation::{Access, MAXIMUM_BODY_BYTES, Operation};
@@ -17,6 +16,7 @@ use serde_json::Value;
 
 use crate::json_body;
 use crate::listener::{Application, answered, refused, rejected, wrong_method};
+use crate::output::tell_failure;
 use crate::services::Services;
 use crate::trust;
 
@@ -66,13 +66,13 @@ where
     let answer = application.services.answer(input).await;
     match answer.and_then(|answer| encode::<O>(&answer)) {
         Ok(body) if body.len() > MAXIMUM_BODY_BYTES => {
-            report(O::ID, &format!("its answer has {} bytes", body.len()));
+            tell_failure(O::ID, &format!("its answer has {} bytes", body.len()));
             rejected(&Refusal::answer_too_large())
         }
         Ok(body) => answered(body),
         Err(Failure { refusal, cause }) => {
             if let Some(cause) = cause {
-                report(O::ID, &told(cause.as_ref()));
+                tell_failure(O::ID, &told(cause.as_ref()));
             }
             refused(&refusal)
         }
@@ -172,10 +172,4 @@ fn told(error: &(dyn Error + 'static)) -> String {
         source = cause.source();
     }
     told
-}
-
-/// The answer says no more than its code, so whoever runs the server finds the cause here.
-fn report(operation: &str, cause: &str) {
-    // A server whose output nobody reads any more still answers.
-    let _is_written = writeln!(std::io::stderr(), "Operation {operation} failed: {cause}");
 }

@@ -5,7 +5,7 @@ mod sample;
 use std::collections::HashSet;
 
 use ai_usage_domain::quota::history::{QuotaCoverage, QuotaHistory, QuotaHistoryPoint};
-use ai_usage_domain::quota::instant::{instant_ms, instant_text};
+use ai_usage_domain::quota::instant::{instant_ms_in, instant_text};
 use ai_usage_domain::quota::status::ProviderStatus;
 use ai_usage_domain::quota::window::QuotaWindow;
 use ai_usage_store::quota_read::{
@@ -14,6 +14,7 @@ use ai_usage_store::quota_read::{
 use ai_usage_store::{StoreError, StoreSnapshot};
 use indexmap::IndexMap;
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 /// A reading holds a few windows, so this many readings for each point asked for is enough to choose from.
 const OBSERVATIONS_PER_POINT: usize = 4;
@@ -26,6 +27,8 @@ pub struct QuotaHistoryQuestion<'a> {
     pub filter: QuotaFilter<'a>,
     /// How many points the answer may hold.
     pub maximum_points: usize,
+    /// The one of this machine, for a stored time that names no offset.
+    pub zone: &'a TimeZone,
 }
 
 /// `now` is read after the store, so that no reading is later than the answer.
@@ -39,15 +42,16 @@ pub fn quota_history(
         to,
         filter,
         maximum_points,
+        zone,
     } = question;
     let maximum_observations = maximum_points
         .saturating_mul(OBSERVATIONS_PER_POINT)
         .min(MAX_OBSERVATIONS);
     let stored = observations_between(snapshot, from, to, filter, maximum_observations)?;
-    let latest = latest_observations(snapshot, filter)?;
+    let latest = latest_observations(snapshot, filter, zone)?;
     let points = points_of(stored.observations);
     let point_count = points.len();
-    let coverage = coverage_of(&points);
+    let coverage = coverage_of(&points, zone);
     let points = sample::sample(without_expired(points, from, maximum_points), maximum_points);
     Ok(QuotaHistory {
         coverage,
@@ -55,7 +59,7 @@ pub fn quota_history(
         latest: latest
             .observations
             .into_iter()
-            .map(|stored| ProviderStatus::of_latest(stored.observation, &stored.last_observed_at))
+            .map(|stored| ProviderStatus::of_latest(stored.observation, &stored.last_observed_at, zone))
             .collect(),
         skipped: stored.skipped + latest.skipped,
         truncated: stored.truncated || point_count > points.len(),
@@ -139,7 +143,7 @@ impl<'a> Stream<'a> {
 }
 
 /// How the points of each stream cover the time, in the order the streams appear in.
-fn coverage_of(points: &[QuotaHistoryPoint]) -> Vec<QuotaCoverage> {
+fn coverage_of(points: &[QuotaHistoryPoint], zone: &TimeZone) -> Vec<QuotaCoverage> {
     let mut coverage: IndexMap<Stream<'_>, (QuotaCoverage, &str)> = IndexMap::new();
     // They are read oldest first, so the last point met is the latest one.
     for point in points {
@@ -148,7 +152,7 @@ fn coverage_of(points: &[QuotaHistoryPoint]) -> Vec<QuotaCoverage> {
                 account_scope: point.account_scope.clone(),
                 first_observed_at: point.first_observed_at.clone(),
                 last_observed_at: String::new(),
-                largest_gap_ms: 0,
+                largest_gap_ms: Some(0),
                 machine_id: point.machine_id.clone(),
                 point_count: 0,
                 provider_key: point.provider_key.clone(),
@@ -158,10 +162,11 @@ fn coverage_of(points: &[QuotaHistoryPoint]) -> Vec<QuotaCoverage> {
             };
             (covered, point.first_observed_at.as_str())
         });
-        let gap_ms = instant_ms(&point.first_observed_at)
-            .zip(instant_ms(last_observed_at))
-            .map_or(0, |(from, until)| from - until);
-        covered.largest_gap_ms = covered.largest_gap_ms.max(u64::try_from(gap_ms).unwrap_or(0));
+        // One gap that nobody knows leaves the largest one unknown. Readings that overlap have none between them.
+        covered.largest_gap_ms = instant_ms_in(&point.first_observed_at, zone)
+            .zip(instant_ms_in(last_observed_at, zone))
+            .zip(covered.largest_gap_ms)
+            .map(|((from, until), largest)| largest.max(u64::try_from(from - until).unwrap_or(0)));
         covered.point_count += 1;
         *last_observed_at = &point.last_observed_at;
     }

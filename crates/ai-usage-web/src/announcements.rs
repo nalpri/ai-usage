@@ -6,12 +6,11 @@ use std::time::Duration;
 
 use ai_usage_contract::quota::{ResetAnnouncement, ResetAnnouncementKind, ResetAnnouncements};
 use ai_usage_contract::text::Instant;
-use ai_usage_domain::quota::instant::{instant_ms, instant_text};
+use ai_usage_domain::quota::instant::{instant_ms_in, instant_text};
 use ai_usage_platform::clock::Clock;
 use axum::http::StatusCode;
 use axum::http::header::RETRY_AFTER;
 use futures_util::StreamExt as _;
-use jiff::Timestamp;
 use jiff::fmt::rfc2822;
 use jiff::tz::TimeZone;
 use reqwest::redirect::Policy;
@@ -225,19 +224,11 @@ fn announcement_of(event: &Value) -> Option<ResetAnnouncement> {
 /// Reads a date in the forms a server may write it: ISO 8601, in the zone of this machine when it names none, and the one
 /// of the headers of HTTP. `Date.parse` reads them so, and guesses at others, which are no date here.
 fn date_ms(text: &str) -> Option<i64> {
-    instant_ms(text)
-        .or_else(|| local_ms(text, &TimeZone::system()))
-        .or_else(|| {
-            // The day of the week says nothing that the date does not.
-            let parser = rfc2822::DateTimeParser::new().relaxed_weekday(true);
-            Some(parser.parse_timestamp(text).ok()?.as_millisecond())
-        })
-}
-
-fn local_ms(text: &str, zone: &TimeZone) -> Option<i64> {
-    let as_utc = Timestamp::from_millisecond(instant_ms(&format!("{text}Z"))?).ok()?;
-    let civil = TimeZone::UTC.to_datetime(as_utc);
-    Some(zone.to_timestamp(civil).ok()?.as_millisecond())
+    instant_ms_in(text, &TimeZone::system()).or_else(|| {
+        // The day of the week says nothing that the date does not.
+        let parser = rfc2822::DateTimeParser::new().relaxed_weekday(true);
+        Some(parser.parse_timestamp(text).ok()?.as_millisecond())
+    })
 }
 
 fn is_id(text: &str) -> bool {
@@ -259,6 +250,7 @@ fn is_post(url: &str) -> bool {
 pub(crate) mod tests {
     use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
+    use ai_usage_domain::quota::instant::instant_ms;
     use axum::Router;
     use axum::http::HeaderMap;
     use axum::response::{IntoResponse, Response};
@@ -336,17 +328,6 @@ pub(crate) mod tests {
         for text in ["", "yesterday", "2026-07-15T13", "1784116800"] {
             assert_eq!(date_ms(text), None, "{text}");
         }
-        let paris = TimeZone::get("Europe/Paris").unwrap();
-        assert_eq!(local_ms("2026-07-15T15:00:00", &paris), at);
-        assert_eq!(local_ms("2026-07-15 15:00", &paris), at);
-        // The clocks skip this hour, and show the other one twice.
-        for (text, expected) in [
-            ("2026-03-29T02:30:00", "2026-03-29T01:30:00Z"),
-            ("2026-10-25T02:30:00", "2026-10-25T00:30:00Z"),
-        ] {
-            assert_eq!(local_ms(text, &paris), instant_ms(expected), "{text}");
-        }
-        assert_eq!(local_ms("2026-07-15T13:00:00+01:00", &paris), None);
     }
 
     #[tokio::test]

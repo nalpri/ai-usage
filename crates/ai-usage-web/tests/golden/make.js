@@ -12,6 +12,9 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+// A time without an offset is one of the machine. The tests of the Rust server are in this zone too.
+process.env.TZ = 'America/New_York';
+
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
 const [
@@ -130,7 +133,10 @@ const dense = () => {
   return [...line(110, {}), ...line(36, { accountScope: 'account-b' }), ...line(5, claude, [weekly(3)])];
 };
 
-const BATCHES = { accounts: ACCOUNTS, dense: dense() };
+/** Readings of which two points leave out the middle one, and what it says of the others stays. */
+const THREE = ['09:00', '09:05', '09:10'].map((time, index) => reading(at(time), [window(10 + index)]));
+
+const BATCHES = { accounts: ACCOUNTS, dense: dense(), three: THREE };
 
 /** What a store is changed into after its readings were taken: what no version writes. */
 const DAMAGES = {
@@ -146,6 +152,14 @@ const DAMAGES = {
     "UPDATE provider_quota_observations SET last_observed_at = 'yesterday' WHERE id = 5",
   'a confirmation in another spelling':
     "UPDATE provider_quota_observations SET last_observed_at = '2026-07-15T13:00:00Z' WHERE first_observed_at = '2026-07-15T11:30:00.000Z'",
+  'a confirmation without an offset':
+    "UPDATE provider_quota_observations SET last_observed_at = '2026-07-15T07:50:00' WHERE first_observed_at = '2026-07-15T11:30:00.000Z'",
+  'texts cut inside a character':
+    "UPDATE provider_quota_observations SET plan = CAST(X'43E28241F09F98' AS TEXT), machine_label = CAST(X'436166E9' AS TEXT)",
+  'a head of a machine that is cut inside a character':
+    "UPDATE provider_quota_observations SET machine_id = CAST(X'6DE9' AS TEXT) WHERE machine_id = 'machine-two'; UPDATE provider_quota_latest_heads SET machine_id = CAST(X'6DE9' AS TEXT) WHERE machine_id = 'machine-two'",
+  'a number of reset credits that is given twice':
+    'UPDATE provider_quota_observations SET reset_credits_json = \'{"availableCount":1e999,"availableCount":3,"credits":null}\' WHERE reset_credits_json IS NOT NULL',
   'an account that is bytes':
     "UPDATE provider_quota_observations SET account_scope = X'00' WHERE account_scope IS NULL AND machine_id = 'machine-two'",
   'reset credits without an end':
@@ -160,6 +174,13 @@ const DAMAGES = {
     "UPDATE provider_quota_observations SET machine_id = CAST(machine_id AS BLOB) WHERE provider_key = 'claude' AND id < 14",
   'a share without an end': 'UPDATE provider_quota_windows SET used_percent = 9e999 WHERE observation_id = 4',
 };
+
+const DAMAGES_OF_THREE = {
+  'a confirmation in the middle that is no instant':
+    "UPDATE provider_quota_observations SET last_observed_at = 'yesterday' WHERE first_observed_at = '2026-07-15T09:05:00.000Z'",
+};
+
+const DAMAGES_OF = { accounts: DAMAGES, dense: {}, three: DAMAGES_OF_THREE };
 
 const range = (from, to) => `"from":"${from}","to":"${to}"`;
 const DAY = range(at('00:00'), at('23:00'));
@@ -193,6 +214,7 @@ const QUESTIONS = {
     `["${at('09:00')}","machine-one",null,"codex","${at('11:00')}"]`,
     ...['{}', '[]', 'null', '"text"', '3', '1e999', '{', "{'a':1}", '{"a":1,}', 'NaN'],
   ],
+  three: [`{${MORNING},"maximumPoints":2}`],
   dense: [2, 3, 4, 5, 6, 7, 9, 14, 25, 40, 77, 120, 153, 1000].flatMap((maximum) => [
     `{${DAY},"maximumPoints":${maximum}}`,
     `{${range(at('01:30'), at('23:00'))},"maximumPoints":${maximum}}`,
@@ -265,19 +287,24 @@ try {
     for (const question of QUESTIONS[name]) {
       exchanges.push({ store: name, damage: null, ...(await answered(dbPath, question)) });
     }
-    const damages = name === 'accounts' ? Object.entries(DAMAGES) : [];
-    for (const [index, [damage, statement]] of damages.entries()) {
-      const damagedPath = path.join(directory, `damage-${index}`, 'usage-store.sqlite');
+    for (const [index, [damage, statement]] of Object.entries(DAMAGES_OF[name]).entries()) {
+      const damagedPath = path.join(directory, `${name}-damage-${index}`, 'usage-store.sqlite');
       await mkdir(path.dirname(damagedPath), { mode: 0o700 });
       await writeFile(damagedPath, database.serialize(), { mode: 0o600 });
       const damaged = new Database(damagedPath);
       damaged.run(statement);
       damaged.close(true);
-      exchanges.push({ store: name, damage, ...(await answered(damagedPath, `{${MORNING}}`)) });
+      for (const question of [`{${MORNING}}`, `{${MORNING},"maximumPoints":2}`]) {
+        exchanges.push({ store: name, damage, ...(await answered(damagedPath, question)) });
+      }
     }
     database.close(true);
   }
-  const damages = lines(Object.entries(DAMAGES).map(([name, statement]) => ({ name, statement })));
+  const damages = lines(
+    Object.values(DAMAGES_OF)
+      .flatMap(Object.entries)
+      .map(([name, statement]) => ({ name, statement })),
+  );
   await Bun.write(
     path.join(import.meta.dir, 'quota-history.json'),
     `{\n"now": ${JSON.stringify(NOW)},\n"rows": ${lines(stores)},\n"damages": ${damages},\n"exchanges": ${lines(exchanges)}\n}\n`,

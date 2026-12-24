@@ -107,7 +107,7 @@ impl Description {
                     .title("AI Usage web API")
                     .description(Some(
                         "What the pages of the application ask its own server, on the loopback. It is not meant for other \
-                         programs.",
+                         programs. A demo has no operation: each path answers 404 without a body.",
                     ))
                     .version(VERSION),
             )

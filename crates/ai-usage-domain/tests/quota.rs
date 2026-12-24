@@ -161,7 +161,7 @@ fn the_latest_observation_is_dated_by_its_last_confirmation() {
             |observed: &&Observed| observed.provider == confirmed.provider && observed.name == confirmed.name;
         let observed = golden.observations.iter().find(is_shown).unwrap();
         let observation = observe(&golden, &observed.provider, &observed.answer, observed.account.as_ref()).unwrap();
-        let status = ProviderStatus::of_latest(observation, &confirmed.last_observed_at);
+        let status = ProviderStatus::of_latest(observation, &confirmed.last_observed_at, &TimeZone::UTC);
         assert_eq!(text(&status), text(&confirmed.expected), "{}", confirmed.name);
     }
 }
@@ -183,7 +183,7 @@ fn the_name_of_a_window_says_its_model() {
 fn an_observation_without_an_account_gives_way_to_one_with_it() {
     for Heads { heads, kept } in golden().heads {
         let expected: Vec<Head> = kept.iter().map(|index| heads[*index].clone()).collect();
-        let left = without_superseded_heads(heads, |head| QuotaHead {
+        let left = without_superseded_heads(heads, &TimeZone::UTC, |head| QuotaHead {
             account_scope: head.account_scope.as_deref(),
             last_observed_at: &head.last_observed_at,
             machine_id: &head.machine_id,
@@ -191,4 +191,22 @@ fn an_observation_without_an_account_gives_way_to_one_with_it() {
         });
         assert_eq!(left, expected);
     }
+}
+
+#[test]
+fn a_confirmation_without_an_offset_is_a_time_of_the_machine() {
+    let zone = TimeZone::get("America/New_York").unwrap();
+    let heads = |without_account: &'static str| {
+        let heads = vec![(Some("account"), "2026-07-15T10:00:00.000Z"), (None, without_account)];
+        without_superseded_heads(heads, &zone, |(account_scope, last_observed_at)| QuotaHead {
+            account_scope: *account_scope,
+            last_observed_at,
+            machine_id: "machine",
+            provider_key: "codex",
+        })
+        .len()
+    };
+    // Six in the morning there is ten o'clock in UTC.
+    assert_eq!(heads("2026-07-15T06:00:00"), 1);
+    assert_eq!(heads("2026-07-15T06:00:01"), 2);
 }

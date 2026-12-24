@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 
+use jiff::tz::TimeZone;
 use serde::Serialize;
 
-use super::instant::{instant_ms, instant_text};
+use super::instant::{instant_ms, instant_ms_in, instant_text};
 use super::observation::{QuotaConfidence, QuotaObservation, QuotaState, ResetCreditStatus};
 use super::vocabulary;
 use super::window::QuotaWindow;
@@ -57,10 +58,11 @@ impl ProviderStatus {
     ///
     /// The store merges identical consecutive readings and only moves the time of the last one, so the status is dated by
     /// `last_observed_at`: a provider that says the same every few minutes must not look as old as its first reading.
-    pub fn of_latest(observation: QuotaObservation, last_observed_at: &str) -> Self {
+    /// A confirmation that names no offset is a time of `zone`, the one of the machine.
+    pub fn of_latest(observation: QuotaObservation, last_observed_at: &str, zone: &TimeZone) -> Self {
         let credits = observation.reset_credits;
-        let confirmed_later =
-            instant_ms(last_observed_at).filter(|confirmed| Some(*confirmed) > instant_ms(&observation.observed_at));
+        let confirmed_later = instant_ms_in(last_observed_at, zone)
+            .filter(|confirmed| Some(*confirmed) > instant_ms(&observation.observed_at));
         Self {
             generated_at: confirmed_later
                 .and_then(instant_text)
@@ -119,13 +121,18 @@ impl QuotaHead<'_> {
 /// A source that starts to name the account leaves its earlier observation behind, and the import of Codex rollouts goes
 /// on writing observations without an account, because a rollout names none. So it is not deleted, and every reader of the
 /// latest observations applies this rule. One that is newer than all the others stays: it may be fresher, or say that
-/// somebody has to sign in again. A confirmation that is no instant replaces nothing and is not replaced.
-pub fn without_superseded_heads<Head>(heads: Vec<Head>, facts: impl Fn(&Head) -> QuotaHead<'_>) -> Vec<Head> {
+/// somebody has to sign in again. A confirmation that is no instant replaces nothing and is not replaced, and one that
+/// names no offset is a time of `zone`, the one of the machine.
+pub fn without_superseded_heads<Head>(
+    heads: Vec<Head>,
+    zone: &TimeZone,
+    facts: impl Fn(&Head) -> QuotaHead<'_>,
+) -> Vec<Head> {
     let mut newest_with_account: HashMap<(String, String), i64> = HashMap::new();
     let owner = |head: &QuotaHead<'_>| (head.provider_key.to_owned(), head.machine_id.to_owned());
     for head in &heads {
         let head = facts(head);
-        if let (true, Some(confirmed_at)) = (head.has_account(), instant_ms(head.last_observed_at)) {
+        if let (true, Some(confirmed_at)) = (head.has_account(), instant_ms_in(head.last_observed_at, zone)) {
             let newest = newest_with_account.entry(owner(&head)).or_insert(confirmed_at);
             *newest = confirmed_at.max(*newest);
         }
@@ -137,7 +144,7 @@ pub fn without_superseded_heads<Head>(heads: Vec<Head>, facts: impl Fn(&Head) ->
         }
         match (
             newest_with_account.get(&owner(&head)),
-            instant_ms(head.last_observed_at),
+            instant_ms_in(head.last_observed_at, zone),
         ) {
             (Some(newest), Some(confirmed_at)) => *newest < confirmed_at,
             _ => true,

@@ -7,7 +7,7 @@
 
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -54,6 +54,18 @@ impl Running {
             .unwrap();
         assert_eq!(line, format!("Listening on http://127.0.0.1:{port}/\n"));
         running
+    }
+
+    /// How it ended, soon after it was told to.
+    fn end(&mut self) -> ExitStatus {
+        let told = Instant::now();
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status;
+            }
+            assert!(told.elapsed() < Duration::from_secs(10), "it does not stop");
+            sleep(Duration::from_millis(50));
+        }
     }
 
     fn terminate(&self) {
@@ -139,15 +151,35 @@ fn it_stops_in_the_middle_of_a_read_that_does_not_end() {
     }
 
     running.terminate();
-    let told = Instant::now();
-    let status = loop {
-        if let Some(status) = running.0.try_wait().unwrap() {
-            break status;
-        }
-        assert!(told.elapsed() < Duration::from_secs(10), "it waits for the read");
-        sleep(Duration::from_millis(50));
-    };
-    assert_eq!(status.code(), Some(0));
+    assert_eq!(running.end().code(), Some(0));
+}
+
+#[test]
+fn it_answers_and_stops_when_nobody_reads_its_output() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    connection.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let body = r#"{"from":"2026-07-15T09:00:00.000Z","to":"2026-07-15T11:00:00.000Z"}"#;
+    let head = "POST /api/v1/quota/history HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json";
+    let request = format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    // There is no store, and the server says so each time. Its output holds less than all of that.
+    for _ in 0..2000 {
+        connection.write_all(request.as_bytes()).unwrap();
+        let mut answer = [0; 512];
+        let length = connection.read(&mut answer).unwrap();
+        let answer = String::from_utf8_lossy(&answer[..length]);
+        assert!(answer.starts_with("HTTP/1.1 500 Internal Server Error\r\n"), "{answer}");
+    }
+
+    running.terminate();
+    assert_eq!(running.end().code(), Some(0));
+    let mut told = String::new();
+    running.0.stderr.take().unwrap().read_to_string(&mut told).unwrap();
+    assert!(told.starts_with("Operation quota.history failed: "), "{told}");
+    // The pipe holds 64 KiB. A line that does not fit waits.
+    assert!(told.len() > 60 * 1024, "nothing held the output: {} bytes", told.len());
 }
 
 #[test]

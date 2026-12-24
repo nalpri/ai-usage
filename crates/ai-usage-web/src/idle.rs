@@ -12,8 +12,14 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, Sleep, sleep};
 
+/// How long a connection may stay open with nothing moving on it.
+pub(crate) const IDLE: Duration = Duration::from_secs(45);
+
 /// Closes each connection on which no byte came or went for `limit`: between two requests, within one, and while its
 /// answer is awaited. A stream of events has to send something more often than that.
+///
+/// Nobody looks at a connection whose next request came before the answer to this one. So this ends no work: whatever may
+/// last has an end of its own.
 pub(crate) struct IdleListener {
     pub(crate) limit: Duration,
     pub(crate) listener: TcpListener,

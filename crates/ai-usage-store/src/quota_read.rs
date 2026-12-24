@@ -3,18 +3,18 @@
 //! A stored reading that no version can have written is left out and counted: one damaged row hides itself, not the
 //! others.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
-use ai_usage_domain::quota::observation as domain;
+use ai_usage_domain::json_input;
+use ai_usage_domain::quota::observation::{QuotaConfidence, QuotaObservation};
 use ai_usage_domain::quota::status::{QuotaHead, without_superseded_heads};
-use ai_usage_domain::quota::window as domain_window;
+use jiff::tz::TimeZone;
 use rusqlite::types::{ToSql, ValueRef};
 use rusqlite::{Connection, Row, params_from_iter};
 use serde_json::{Value, json};
 
-use crate::quota_observation::{
-    QuotaConfidence, QuotaObservation, QuotaSourceMode, QuotaState, QuotaWindowScope, ResetCreditStatus,
-};
+use crate::quota_observation::parse;
 use crate::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
 
 const BETWEEN: &str = "queryProviderQuotaObservations";
@@ -38,7 +38,7 @@ pub struct StoredObservation {
     pub first_observed_at: String,
     /// The last time the same reading was made. The text is the stored one, whatever it says.
     pub last_observed_at: String,
-    pub observation: domain::QuotaObservation,
+    pub observation: QuotaObservation,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -79,10 +79,14 @@ pub fn observations_between(
 }
 
 /// The last reading of each account, the best source first and then the latest reading. Without those that
-/// [`without_superseded_heads`] leaves out.
-pub fn latest_observations(snapshot: &StoreSnapshot, filter: QuotaFilter<'_>) -> Result<QuotaReadings, StoreError> {
+/// [`without_superseded_heads`] leaves out. `zone` is the one of this machine.
+pub fn latest_observations(
+    snapshot: &StoreSnapshot,
+    filter: QuotaFilter<'_>,
+    zone: &TimeZone,
+) -> Result<QuotaReadings, StoreError> {
     snapshot.read(LATEST, |connection| {
-        let rows = without_superseded_heads(latest_rows(connection, filter)?, |row| QuotaHead {
+        let rows = without_superseded_heads(latest_rows(connection, filter)?, zone, |row| QuotaHead {
             account_scope: row.account_scope.as_deref(),
             last_observed_at: &row.last_observed_at,
             machine_id: &row.machine_id,
@@ -101,7 +105,7 @@ struct ObservationRow {
     machine_id: String,
     provider_key: String,
     source_confidence: String,
-    /// The members of [`QuotaObservation::parse`], less the windows. `None` when the reset credits are no JSON.
+    /// The members that [`parse`] reads, less the windows. `None` when the reset credits are no JSON.
     members: Option<Value>,
 }
 
@@ -110,11 +114,11 @@ impl ObservationRow {
         // What is no text is blank here. The members keep it as it is, for the decoder to refuse this reading alone.
         let text = |column: &str| {
             row.get_ref(column)
-                .map(|value| text_of(value).unwrap_or_default().to_owned())
+                .map(|value| text_of(value).unwrap_or_default().into_owned())
         };
         Ok(Self {
             id: row.get("id")?,
-            account_scope: text_of(row.get_ref("account_scope")?).map(str::to_owned),
+            account_scope: text_of(row.get_ref("account_scope")?).map(Cow::into_owned),
             first_observed_at: text("first_observed_at")?,
             last_observed_at: text("last_observed_at")?,
             machine_id: text("machine_id")?,
@@ -151,7 +155,7 @@ fn members_of(row: &Row<'_>) -> Result<Option<Value>, rusqlite::Error> {
     if stored == ValueRef::Null {
         return Ok(Some(members));
     }
-    let Some(summary) = text_of(stored).and_then(|text| serde_json::from_str::<Value>(text).ok()) else {
+    let Some(summary) = text_of(stored).and_then(|text| json_input::from_str::<Value>(&text).ok()) else {
         return Ok(None);
     };
     if let Some(members) = members.as_object_mut() {
@@ -182,13 +186,17 @@ fn json_of(value: ValueRef<'_>) -> Value {
         ValueRef::Null => Value::Null,
         ValueRef::Integer(number) => json!(number),
         ValueRef::Real(number) if number.is_finite() => json!(number),
-        ValueRef::Text(_) => text_of(value).map_or_else(|| json!([]), |text| json!(text)),
+        ValueRef::Text(text) => json!(String::from_utf8_lossy(text)),
         ValueRef::Real(_) | ValueRef::Blob(_) => json!([]),
     }
 }
 
-fn text_of(value: ValueRef<'_>) -> Option<&str> {
-    value.as_str().ok()
+/// A text as the TypeScript application reads it, with U+FFFD in place of the bytes that are no character.
+fn text_of(value: ValueRef<'_>) -> Option<Cow<'_, str>> {
+    match value {
+        ValueRef::Text(text) => Some(String::from_utf8_lossy(text)),
+        ValueRef::Null | ValueRef::Integer(_) | ValueRef::Real(_) | ValueRef::Blob(_) => None,
+    }
 }
 
 fn sql_count(count: usize) -> i64 {
@@ -388,12 +396,18 @@ fn head_row(row: &Row<'_>) -> Result<Option<ObservationRow>, rusqlite::Error> {
         return Ok(None);
     }
     let reading = ObservationRow::of(row)?;
-    let is_same = reading.provider_key == row.get::<_, String>("selected_provider_key")?
-        && reading.machine_id == row.get::<_, String>("selected_machine_id")?
-        && reading.account_scope.as_deref().unwrap_or_default()
-            == row.get::<_, String>("selected_account_scope_key")?
+    let is_selected = |stored: &str, column: &str| {
+        let selected = row.get_ref(column).map(text_of);
+        selected.map(|selected| selected.as_deref() == Some(stored))
+    };
+    let is_same = is_selected(&reading.provider_key, "selected_provider_key")?
+        && is_selected(&reading.machine_id, "selected_machine_id")?
+        && is_selected(
+            reading.account_scope.as_deref().unwrap_or_default(),
+            "selected_account_scope_key",
+        )?
         && confidence_rank(&reading.source_confidence) == row.get::<_, i64>("selected_confidence_rank")?
-        && reading.first_observed_at == row.get::<_, String>("selected_first_observed_at")?;
+        && is_selected(&reading.first_observed_at, "selected_first_observed_at")?;
     Ok(is_same.then_some(reading))
 }
 
@@ -457,82 +471,10 @@ fn windows_of(connection: &Connection, rows: &[ObservationRow]) -> Result<HashMa
     Ok(windows)
 }
 
-fn observation_of(members: Option<Value>, windows: Vec<Value>) -> Option<domain::QuotaObservation> {
+fn observation_of(members: Option<Value>, windows: Vec<Value>) -> Option<QuotaObservation> {
     let mut members = members?;
     members
         .as_object_mut()?
         .insert("windows".to_owned(), Value::Array(windows));
-    QuotaObservation::parse(&members).map(domain_observation)
-}
-
-fn domain_observation(stored: QuotaObservation) -> domain::QuotaObservation {
-    domain::QuotaObservation {
-        account_scope: stored.account_scope,
-        machine_id: stored.machine_id,
-        machine_label: stored.machine_label,
-        observed_at: stored.observed_at,
-        plan: stored.plan,
-        provider_generated_at: stored.provider_generated_at,
-        provider_key: stored.provider_key,
-        provider_label: stored.provider_label,
-        reset_credits: stored.reset_credits.map(|summary| domain::ResetCredits {
-            available_count: summary.available_count,
-            credits: summary.credits.map(|credits| {
-                credits
-                    .into_iter()
-                    .map(|credit| domain::ResetCredit {
-                        expires_at: credit.expires_at,
-                        granted_at: credit.granted_at,
-                        status: match credit.status {
-                            ResetCreditStatus::Available => domain::ResetCreditStatus::Available,
-                            ResetCreditStatus::Redeeming => domain::ResetCreditStatus::Redeeming,
-                            ResetCreditStatus::Redeemed => domain::ResetCreditStatus::Redeemed,
-                            ResetCreditStatus::Unknown => domain::ResetCreditStatus::Unknown,
-                        },
-                    })
-                    .collect()
-            }),
-        }),
-        source: domain::QuotaSource {
-            confidence: match stored.source.confidence {
-                QuotaConfidence::Authoritative => domain::QuotaConfidence::Authoritative,
-                QuotaConfidence::Derived => domain::QuotaConfidence::Derived,
-                QuotaConfidence::Historical => domain::QuotaConfidence::Historical,
-            },
-            key: stored.source.key,
-            mode: match stored.source.mode {
-                QuotaSourceMode::Poll => domain::QuotaSourceMode::Poll,
-                QuotaSourceMode::Push => domain::QuotaSourceMode::Push,
-                QuotaSourceMode::Backfill => domain::QuotaSourceMode::Backfill,
-            },
-        },
-        state: match stored.state {
-            QuotaState::Ok => domain::QuotaState::Ok,
-            QuotaState::Partial => domain::QuotaState::Partial,
-            QuotaState::AuthRequired => domain::QuotaState::AuthRequired,
-            QuotaState::Unsupported => domain::QuotaState::Unsupported,
-            QuotaState::Stale => domain::QuotaState::Stale,
-            QuotaState::Error => domain::QuotaState::Error,
-        },
-        windows: stored
-            .windows
-            .into_iter()
-            .map(|window| domain_window::QuotaWindow {
-                blocked: window.blocked,
-                group: window.group,
-                id: window.id,
-                label: window.label,
-                limit_seconds: window.limit_seconds,
-                remaining_percent: window.remaining_percent,
-                resets_at: window.resets_at,
-                scope: match window.scope {
-                    QuotaWindowScope::Global => domain_window::QuotaWindowScope::Global,
-                    QuotaWindowScope::Model => domain_window::QuotaWindowScope::Model,
-                    QuotaWindowScope::Provider => domain_window::QuotaWindowScope::Provider,
-                    QuotaWindowScope::Unknown => domain_window::QuotaWindowScope::Unknown,
-                },
-                used_percent: window.used_percent,
-            })
-            .collect(),
-    }
+    parse(&members)
 }

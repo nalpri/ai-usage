@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "AI Usage web API",
-    "description": "What the pages of the application ask its own server, on the loopback. It is not meant for other programs.",
+    "description": "What the pages of the application ask its own server, on the loopback. It is not meant for other programs. A demo has no operation: each path answers 404 without a body.",
     "version": "1.0.0"
   },
   "paths": {

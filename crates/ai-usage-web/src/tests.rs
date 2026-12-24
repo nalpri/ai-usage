@@ -18,6 +18,7 @@ use ai_usage_store::json::{canonical, sha256_hex};
 use ai_usage_store::quota_read::QuotaFilter;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
+use jiff::tz::TimeZone;
 use reqwest::{Client, Method, RequestBuilder};
 use rusqlite::Connection;
 use rusqlite::types::Value as SqlValue;
@@ -28,6 +29,7 @@ use tokio::net::TcpStream;
 
 use crate::announcements::AnnouncementReader;
 use crate::announcements::tests::{page, reader};
+use crate::idle::IDLE;
 use crate::listener::application;
 use crate::services::Services;
 
@@ -121,10 +123,16 @@ struct Server {
 
 impl Server {
     async fn start(database: PathBuf, announcements: AnnouncementReader) -> Self {
+        Self::start_with(database, announcements, IDLE).await
+    }
+
+    async fn start_with(database: PathBuf, announcements: AnnouncementReader, longest_read: Duration) -> Self {
         let clock = Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let services = Services::new(database, clock, announcements);
+        // The golden answers are made in this zone, which is not the one of the machine that runs the tests.
+        let zone = TimeZone::get("America/New_York").unwrap();
+        let services = Services::new(database, clock, zone, announcements).with_longest_read(longest_read);
         Self::serving(listener, application(Some(services), port), port)
     }
 
@@ -407,22 +415,26 @@ fn the_time_of_an_answer_is_asked_for_after_the_store_was_read() {
         to: "2026-07-15T11:00:00.000Z",
         filter: QuotaFilter::default(),
         maximum_points: 1000,
+        zone: &TimeZone::UTC,
     };
     let refused = quota_history(&snapshot, question, || panic!("the last read is still to come"));
     assert!(refused.is_err());
 }
 
-/// Four reads of the store run at once. Those that nobody waits for any more make room.
-#[tokio::test]
-async fn a_read_that_nobody_waits_for_is_given_up() {
-    // It takes some ten seconds, so that this test fails, and does not hang, when no read is given up.
-    let slow = Store::new(&golden(), "accounts").change(
+/// A store whose windows take some ten seconds to read. A test then fails, and does not hang, when no read is given up.
+fn slow_store() -> Store {
+    Store::new(&golden(), "accounts").change(
         "DROP TABLE provider_quota_windows;
          CREATE VIEW provider_quota_windows AS
            WITH RECURSIVE counted(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM counted WHERE n < 10000000)
            SELECT n AS observation_id, n AS provider_window_id FROM counted WHERE random() IS NULL;",
-    );
-    let server = Server::of(slow).await;
+    )
+}
+
+/// Four reads of the store run at once. Those that nobody waits for any more make room.
+#[tokio::test]
+async fn a_read_that_nobody_waits_for_is_given_up() {
+    let server = Server::of(slow_store()).await;
     let abandoned = (0..4).map(|_| server.post(HISTORY, RANGE).timeout(Duration::from_millis(500)).send());
     for left in futures_util::future::join_all(abandoned).await {
         assert!(left.unwrap_err().is_timeout());
@@ -431,6 +443,19 @@ async fn a_read_that_nobody_waits_for_is_given_up() {
     let of_nobody = format!("{},\"providerKey\":\"nobody\"}}", RANGE.trim_end_matches('}'));
     let asked = server.post(HISTORY, of_nobody).timeout(Duration::from_secs(4));
     assert_eq!(answer_of(asked).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_read_ends_even_when_somebody_waits_for_it() {
+    let store = slow_store();
+    let announcements = reader("http://127.0.0.1:1/", || 0);
+    let server = Server::start_with(store.path(), announcements, Duration::from_millis(500)).await;
+    let asked = server.post(HISTORY, RANGE).timeout(Duration::from_secs(4));
+    let (status, _, body) = answer_of(asked).await;
+    assert_eq!(
+        (status, code_of(&body)),
+        (StatusCode::INTERNAL_SERVER_ERROR, "Unavailable")
+    );
 }
 
 #[tokio::test]
