@@ -24,6 +24,7 @@ use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::served::{
     self, Findings, PublicationOutcome, PublishError, ReportSettings, RetainedRevisions,
 };
+use ai_usage_store_writer::work::has_reconciled_branches;
 use jiff::Timestamp;
 
 use crate::events;
@@ -125,8 +126,8 @@ impl Publisher {
     }
 
     /// Publishes with the configuration of this moment, then deletes the revisions no reader can use any more. The tasks
-    /// of Work follow a report that says something new. Neither of the two makes a publication fail. It is not
-    /// interrupted: whoever waits for it no more leaves it to its end.
+    /// of Work follow a report that says something new, or that they could not follow before. Neither of the two makes a
+    /// publication fail. It is not interrupted: whoever waits for it no more leaves it to its end.
     async fn publish_now(&self) -> Result<served::Publication, Unpublished> {
         let (clock, files, findings) = (self.clock, self.files.clone(), Arc::clone(&self.findings));
         let (branches, log) = (self.branches.clone(), self.log.clone());
@@ -148,7 +149,10 @@ impl Publisher {
             };
             let event = log.begin(events::RETENTION).with(events::PHASE, "publication");
             events::end_retention(event, remove_expired(writer, now));
-            if published.outcome == PublicationOutcome::New {
+            // The look at this report may have failed when it was new. One that cannot tell fails too, and says so.
+            if published.outcome == PublicationOutcome::New
+                || !has_reconciled_branches(writer, &published.revision).unwrap_or(false)
+            {
                 let event = log.begin(events::WORK_BRANCHES).with(events::PHASE, "publication");
                 events::end_work_branches(event, branches.reconcile(writer, github.take(), now));
             }

@@ -4,7 +4,7 @@
 //! goes to the one open task of the issue it names, or becomes a task. What is over a limit waits for the next report,
 //! and the result says so.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::quota::instant::instant_ms_in;
@@ -31,13 +31,11 @@ const MAX_NEW_TASKS: usize = 25;
 const MAX_HEADS: usize = 500;
 const MAX_CANDIDATES: usize = 500;
 
-/// The host that each name of a host stands for, both in small letters.
-pub(super) type Aliases = BTreeMap<String, String>;
-
 /// What the machine and its configuration say about branches.
 pub struct BranchFacts<'facts> {
     pub machine_id: &'facts str,
-    /// The names that remotes are written with, and the hosts they stand for. The last one of a name counts.
+    /// The names that remotes are written with, and the hosts they stand for. A name that comes again keeps its place among
+    /// the others and stands for the later host.
     pub host_aliases: Vec<(String, String)>,
     /// The branches that are nobody's own work, beside the usual ones.
     pub shared_branches: &'facts [String],
@@ -81,10 +79,11 @@ pub fn reconcile_branches(
         let Some(revision) = revision else {
             return Ok(WorkBranches::default());
         };
-        let aliases = facts.host_aliases.iter();
-        let aliases = aliases.map(|(alias, host)| (alias.to_lowercase(), host.to_lowercase()));
+        // Two spellings of a name are two names until here, each in its place.
+        let aliases = last_hosts(facts.host_aliases.iter().cloned()).into_iter();
+        let aliases = last_hosts(aliases.map(|(alias, host)| (alias.to_lowercase(), host.to_lowercase())));
         let mut done = WorkBranches::default();
-        if let Indexed::Now { desktop_titles_skipped } = index(store, &revision, &aliases.collect(), now)? {
+        if let Indexed::Now { desktop_titles_skipped } = index(store, &revision, &aliases, now)? {
             done.is_indexed = true;
             done.desktop_titles_skipped = desktop_titles_skipped;
         }
@@ -98,6 +97,26 @@ pub fn reconcile_branches(
         reconciliation.place_branches(&revision)?;
         Ok(reconciliation.done)
     })
+}
+
+/// Whether a look at the branches of this report came to its end. All that it did is undone when it does not.
+pub fn has_reconciled_branches(writer: &mut StoreWriter, revision: &str) -> Result<bool, StoreError> {
+    writer.transaction(RECONCILE, |store| {
+        let built = "SELECT EXISTS (SELECT 1 FROM work_session_branch_builds WHERE revision = ?)";
+        Ok(store.query_row(built, [revision], |row| row.get(0))?)
+    })
+}
+
+/// Each name once, where it came first, with the host that it was given last.
+fn last_hosts(names: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
+    let mut hosts = HashMap::new();
+    let mut order = Vec::new();
+    for (name, host) in names {
+        if hosts.insert(name.clone(), host).is_none() {
+            order.push(name);
+        }
+    }
+    order.iter().filter_map(|name| hosts.remove_entry(name)).collect()
 }
 
 struct Reconciliation<'run> {

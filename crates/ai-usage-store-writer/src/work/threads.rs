@@ -9,7 +9,7 @@ use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::{is_longer, trimmed};
 use ai_usage_domain::work_link::{self, BranchKey, jira_issues_in};
 use ai_usage_platform::time_zone;
-use ai_usage_store::StoreFailure;
+use ai_usage_store::{StoreErrorReason, StoreFailure};
 use jiff::tz::TimeZone;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -19,6 +19,8 @@ use uuid::Uuid;
 
 /// The links a task can have.
 pub(super) const MAX_LINKS: u64 = 64;
+/// What the application calls the operation that breaks a rule of a task, whatever it was part of.
+const OPERATION: &str = "work-thread";
 /// The UTF-16 units of the title of a task, and of its project.
 pub(super) const MAX_TITLE: usize = 200;
 
@@ -111,8 +113,11 @@ impl<'row> Columns<'row, '_> {
             return Ok(String::new());
         };
         let text = String::from_utf8_lossy(text);
-        let is_fit = !trimmed(&text).is_empty() && !is_longer(&text, most);
-        Ok(if is_fit { text.into_owned() } else { String::new() })
+        Ok(if is_named(&text, most) {
+            text.into_owned()
+        } else {
+            String::new()
+        })
     }
 
     fn is_named(&self, column: &str, most: usize) -> Result<bool, StoreFailure> {
@@ -133,13 +138,15 @@ impl<'row> Columns<'row, '_> {
     /// What a task waits for: an update of something it is linked to.
     fn is_expectation(&self, column: &str) -> Result<bool, StoreFailure> {
         let ValueRef::Text(text) = self.get(column)? else {
-            return Ok(false);
+            return Err(refused(column));
         };
-        let Ok(Value::Object(members)) = json_input::from_str(&String::from_utf8_lossy(text)) else {
+        let value = json_input::from_str::<Value>(&String::from_utf8_lossy(text)).ok();
+        let value = value.filter(|value| !value.is_null()).ok_or_else(|| refused(column))?;
+        let Some(members) = value.as_object() else {
             return Ok(false);
         };
         let of = |name: &str| members.get(name).and_then(Value::as_str);
-        let is_key = |key: &str| !trimmed(key).is_empty() && !is_longer(key, work_link::MAX_KEY);
+        let is_key = |key: &str| is_named(key, work_link::MAX_KEY);
         Ok(members.len() == 3
             && of("kind").is_some_and(|kind| ["pull-request-review", "jira-update"].contains(&kind))
             && of("linkKey").is_some_and(is_key)
@@ -148,7 +155,20 @@ impl<'row> Columns<'row, '_> {
 }
 
 fn refused(what: &str) -> StoreFailure {
-    StoreFailure::corrupt(format!("Invalid stored work thread {what}"))
+    broken(StoreErrorReason::Corrupt, format!("Invalid stored work thread {what}"))
+}
+
+fn broken(reason: StoreErrorReason, message: String) -> StoreFailure {
+    StoreFailure::Stated {
+        reason,
+        message,
+        operation: Some(OPERATION),
+    }
+}
+
+/// Whether a text says something, and is not too long.
+fn is_named(text: &str, most: usize) -> bool {
+    !trimmed(text).is_empty() && !is_longer(text, most)
 }
 
 fn is_id(text: &str) -> bool {
@@ -282,9 +302,17 @@ pub(super) struct NewThread<'text> {
 }
 
 impl NewThread<'_> {
-    /// Stores the task, and gives its id.
+    /// Stores the task, and gives its id. One that no reader would take is refused.
     pub(super) fn store(&self, store: &Connection, now: Instant) -> Result<String, StoreFailure> {
-        let id = new_id();
+        let (id, key) = (new_id(), self.branch.to_string());
+        let is_sound = is_named(self.machine_id, work_link::MAX_KEY)
+            && is_named(self.title, MAX_TITLE)
+            && is_named(self.project, MAX_TITLE)
+            && is_named(&key, work_link::MAX_KEY);
+        if !is_sound {
+            let message = "Invalid new work thread".to_owned();
+            return Err(broken(StoreErrorReason::InvalidInput, message));
+        }
         store
             .prepare_cached(
                 "INSERT INTO work_threads (
@@ -297,7 +325,7 @@ impl NewThread<'_> {
                 self.machine_id,
                 self.title,
                 self.project,
-                self.branch.to_string(),
+                key,
                 self.began_at.to_string(),
                 now.to_string()
             ])?;
