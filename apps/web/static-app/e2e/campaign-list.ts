@@ -16,13 +16,17 @@ export const titlesFromStartToEnd = (list: Locator): Promise<string[]> =>
       });
     element.scrollTo({ behavior: 'instant', top: 0 });
     await drawn();
-    let isAtEnd = false;
-    while (!isAtEnd) {
-      for (const card of element.querySelectorAll<HTMLElement>('[data-campaign-card]')) {
+    let isWhole = false;
+    while (!isWhole) {
+      const known = titles.size;
+      const drawnCards = [...element.querySelectorAll<HTMLElement>('[data-campaign-card]')];
+      for (const card of drawnCards) {
         titles.set(card.dataset.campaignKey, card.querySelector(':scope > span')?.textContent ?? '');
       }
-      isAtEnd = element.scrollTop + element.clientHeight >= element.scrollHeight - 1;
-      element.scrollBy({ behavior: 'instant', top: element.clientHeight * 0.8 });
+      isWhole = titles.size === known && element.scrollTop + element.clientHeight >= element.scrollHeight - 1;
+      // The last card that is drawn comes first in the next step, however few there are, so none is left out.
+      const step = (drawnCards.at(-1)?.getBoundingClientRect().top ?? 0) - element.getBoundingClientRect().top;
+      element.scrollBy({ behavior: 'instant', top: Math.max(0, step) });
       await drawn();
     }
     return [...titles.values()];
