@@ -108,6 +108,24 @@ impl Reader {
         &mut self,
         value: Value,
         maximum: usize,
+        read: impl FnMut(&mut Self, Value) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        let entries = self.entries(value, read)?;
+        self.is_at_most(maximum, entries.len()).then_some(entries)
+    }
+
+    /// Notes a length that is greater.
+    pub(crate) fn is_at_most(&mut self, maximum: usize, length: usize) -> bool {
+        if length > maximum {
+            self.note(format!("Expected a value with a length of at most {maximum}"));
+        }
+        length <= maximum
+    }
+
+    /// A list of any length.
+    pub(crate) fn entries<T>(
+        &mut self,
+        value: Value,
         mut read: impl FnMut(&mut Self, Value) -> Option<T>,
     ) -> Option<Vec<T>> {
         let Value::Array(values) = value else {
@@ -118,13 +136,7 @@ impl Reader {
             .zip(values)
             .filter_map(|(index, value)| self.at(Step::Index(index), |reader| read(reader, value)))
             .collect();
-        if read.len() < count {
-            return None;
-        }
-        if count > maximum {
-            return self.refuse(&format!("a value with a length of at most {maximum}"));
-        }
-        Some(read)
+        (read.len() == count).then_some(read)
     }
 
     pub(crate) fn text(&mut self, value: Value) -> Option<String> {
