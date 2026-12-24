@@ -18,7 +18,9 @@ pub(crate) fn prepare(database: &Path) -> Result<(), PrivateFileError> {
             return Err(PrivateFileError::UnsafeDirectory(directory.to_path_buf()));
         }
         Some(_) => {}
-        None => create_directories(directory, sync_parent_unless_closed)?,
+        None => {
+            create_directories(directory, sync_parent_unless_closed)?;
+        }
     }
     set_mode(directory, PRIVATE_DIRECTORY_MODE)?;
 
@@ -39,10 +41,13 @@ pub(crate) fn prepare(database: &Path) -> Result<(), PrivateFileError> {
 }
 
 /// Creates each missing directory and makes its entry durable: a power loss must not drop the one that holds a store.
+///
+/// Tells whether `directory` itself was made here. Another one that came meanwhile is somebody else's.
 pub(crate) fn create_directories(
     directory: &Path,
     sync_parent_of: impl Fn(&Path) -> Result<(), PrivateFileError>,
-) -> Result<(), PrivateFileError> {
+) -> Result<bool, PrivateFileError> {
+    let mut is_made = false;
     let mut missing: Vec<PathBuf> = Vec::new();
     for ancestor in directory.ancestors() {
         if ancestor.as_os_str().is_empty() || metadata_of(ancestor)?.is_some() {
@@ -52,12 +57,15 @@ pub(crate) fn create_directories(
     }
     for created in missing.iter().rev() {
         match DirBuilder::new().mode(PRIVATE_DIRECTORY_MODE).create(created) {
-            Ok(()) => sync_parent_of(created)?,
+            Ok(()) => {
+                sync_parent_of(created)?;
+                is_made = created == directory;
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(PrivateFileError::io(created, error)),
         }
     }
-    Ok(())
+    Ok(is_made)
 }
 
 /// Syncs the directory that holds `path`. One this process may not open is left to the syncs of the files themselves.

@@ -9,7 +9,7 @@
 mod older_stores;
 
 use std::fs;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -428,4 +428,22 @@ fn a_store_that_is_replaced_at_any_moment_is_not_changed_without_its_own_copy() 
         }
     }
     assert!(kept_as_it_was > 0, "no store was replaced while it was opened");
+}
+
+/// As a home directory that was moved to another disk.
+#[test]
+fn a_store_below_a_linked_directory_is_migrated() {
+    let stores = OlderStores::load();
+    let old = stores.released("88b45743");
+    let root = TempDir::new().unwrap();
+    let real = root.path().join("disk/home/data/store/usage-store.sqlite");
+    let before = stores.build(old, &real);
+    symlink("disk/home", root.path().join("home")).unwrap();
+    symlink("home", root.path().join("user")).unwrap();
+    open_at(&root.path().join("user/data/store/usage-store.sqlite"), NOW).unwrap();
+    assert_eq!(contents_of(&real), stores.migrated(old, &before));
+    let copy = real
+        .with_file_name("backups/pre-migration")
+        .join(format!("{STEM}.sqlite"));
+    assert_eq!(contents_of(&copy).rows, before.rows);
 }

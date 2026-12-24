@@ -167,6 +167,24 @@ fn a_store_of_an_older_version_is_copied_as_it_is() {
     }
 }
 
+#[test]
+fn a_destination_may_be_below_a_link_and_not_beyond_a_missing_directory() {
+    let fixture = Fixture::new();
+    fixture.private_directory("disk", 0o700);
+    symlink("disk", fixture.root.path().join("link")).unwrap();
+    let backup = fixture.back_up_into(&fixture.root.path().join("link/copies")).unwrap();
+    assert!(fixture.root.path().join("disk/copies").join(backup.file).exists());
+
+    let open = fixture.private_directory("open", 0o755);
+    let error = fixture
+        .back_up_into(&fixture.root.path().join("missing/../open"))
+        .unwrap_err();
+    assert_eq!(error.reason(), StoreErrorReason::InvalidInput);
+    assert_eq!(mode_of(&open), 0o755);
+    assert!(entries_of(&open).is_empty());
+    assert!(!fixture.root.path().join("missing").exists());
+}
+
 /// Neither can be put back in the place of a store.
 #[test]
 fn a_store_without_a_version_or_without_a_table_is_not_copied() {
