@@ -99,6 +99,8 @@ test('the activity changes its measure, and tells its days to the keyboard', asy
   ] as const) {
     expect(cents(parts.filter(([, name]) => name === harness).map(([, , amount]) => amount))).toBe(value);
   }
+  const [dayOfTheLogs = 'no day'] = days.find((day) => day.includes('OpenCode'))?.split('\n') ?? [];
+  await expect(page.getByRole('button', { name: 'Open details for Read the logs' })).toContainText(dayOfTheLogs);
   await measures.getByRole('button', { name: 'Tokens' }).press('Enter');
   await expect(activity(page)).toContainText('173,000 tokens');
   await measures.getByRole('button', { name: 'Sessions' }).press('Enter');

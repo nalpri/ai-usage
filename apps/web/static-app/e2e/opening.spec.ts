@@ -238,16 +238,19 @@ for (const [address, unanswered, operation, figures] of [
 ] as const) {
   test(`${address} says that ${unanswered} does not come, and Retry reads it`, async ({ page }) => {
     const answer = await hold(page, operation);
+    // Only the test moves the clock, so no answer that is slow to come takes a part of the 40 seconds.
     await page.clock.install();
+    await page.clock.pauseAt(Date.now() + 1000);
     const asked = page.waitForRequest(operation);
     await page.goto(address);
     await asked;
-    await page.clock.fastForward(30_000);
+    await page.clock.fastForward(39_000);
     await expect(page.getByText(LOADING)).toBeVisible();
-    await page.clock.fastForward(10_000);
+    await page.clock.fastForward(1000);
     await expect(page.getByRole('main')).toContainText(NO_ANSWER);
     await expect(navigation(page)).toBeVisible();
     await expect(page.getByText(LOADING)).toHaveCount(0);
+    await page.clock.resume();
     answer();
     await page.getByRole('main').getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page.getByRole('main')).toContainText(figures);
