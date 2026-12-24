@@ -148,7 +148,7 @@ async fn play(State(script): State<Script>, request: Request) -> Response {
                 let members = answer.as_object_mut().unwrap();
                 members.remove("admission");
                 members.insert("ok".to_owned(), json!(false));
-                let error = json!({ "code": code, "message": "in /home/somebody", "retryable": true });
+                let error = json!({ "code": code, "message": "in /home/somebody" });
                 members.insert("error".to_owned(), error);
             }
             document(&answer)

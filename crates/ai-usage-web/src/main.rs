@@ -27,6 +27,12 @@
 //! - The pages are files, the same document for each, with a policy that names its inline scripts by their hash instead of
 //!   a nonce. They are found in `web` beside the directory of the program. Without it the server is the API only, and says
 //!   so on its error output.
+//! - The engine and the store are the ones the environment names when the server starts. The other server reads the
+//!   environment again for each request. Both programs find each other by their store and their installation, so they are
+//!   started in the same directory or with the same `AI_USAGE_ROOT_DIR`.
+//! - The state of the engine that a page is told never goes back to an older one, which a probe can bring there when it
+//!   answers after an event.
+//! - A request for the engine without trust is refused in the words of the API, and not in those of the commands.
 //! - A demo has no pages yet.
 //! - A demo answers no operation, as there: a 404 without a body. The synthetic answers for end-to-end tests are not
 //!   here: the server does not start when it is asked for them.
@@ -123,7 +129,8 @@ async fn run() -> Result<(), StartError> {
     let services = match paths {
         Some(paths) => Some(Services::new(
             paths.database.clone(),
-            Client::of(&paths)?,
+            // The engine is on this machine, and one without certificates has one too.
+            Client::of_builder(reqwest::Client::builder().tls_certs_only([]), &paths)?,
             stopping.clone(),
             clock,
             TimeZone::system(),

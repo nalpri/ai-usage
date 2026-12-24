@@ -284,6 +284,14 @@ there a plain 404, and an unknown API its JSON error. No answer carries the date
 of a file, because a browser would then keep the shell of another build. The
 TypeScript server keeps its own build of the same sources.
 
+The pages follow the engine through the web server, at the address the
+TypeScript server has for it, `/api/source-control`. The server keeps nothing of
+the engine: each page has a stream of its own, which tells the last state, then
+what changes, and says why before it ends. The four commands of the pages go
+through `/api/source-control/command`. A page learns that a command was taken,
+not how it ended. Both ends speak the private protocol of the engine, so either
+web server works with either engine.
+
 The harness states the time and stops the candidate in the middle of a write.
 That code is behind the `verification` feature of `ai-usage-platform`. The build
 of a production candidate fails if a program contains it.
