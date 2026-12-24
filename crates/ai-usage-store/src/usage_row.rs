@@ -93,7 +93,9 @@ impl UsageRow {
             return None;
         }
         let row = Self { json };
-        (row.text("sourceFingerprint") == row.fingerprint(fingerprint)
+        let has_cut_address = |context: &Value| vcs::has_cut_address(context, |text| row.json.is_cut(text));
+        (!row.source().get("vcs").is_some_and(has_cut_address)
+            && row.text("sourceFingerprint") == row.fingerprint(fingerprint)
             && row.text("rowKey") == row.expected_key()
             && row.text("contentHash") == row.expected_content_hash())
         .then_some(row)

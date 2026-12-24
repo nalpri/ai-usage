@@ -131,6 +131,11 @@ impl ExactJson {
         }
     }
 
+    /// Whether a half is left in a text of this value.
+    pub fn is_cut(&self, text: &str) -> bool {
+        matches!(self.stored(text), Cow::Owned(_))
+    }
+
     /// JSON that was written from this value or a part of it, with each half spelled as JavaScript spells it: `\ud800`.
     pub fn spelled<'a>(&self, json: &'a str) -> Cow<'a, str> {
         self.unmarked(json, &|half| format!("\\u{half}"))
