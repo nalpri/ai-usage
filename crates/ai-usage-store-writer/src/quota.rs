@@ -1,9 +1,10 @@
 //! What the quota sources read, kept as intervals: an observation that says the same as the previous one of its source
 //! and account extends it, and one that differs begins another.
 
+use ai_usage_domain::quota::observation::{QuotaConfidence, QuotaObservation};
 use ai_usage_platform::interruption::{InterruptionPoint, interruption_point};
 use ai_usage_store::json::stringify;
-use ai_usage_store::quota_observation::{QuotaConfidence, QuotaObservation, ResetCredits, instant_ms};
+use ai_usage_store::quota_observation::{fingerprint, instant_ms, parse, reset_credits_text};
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, params, params_from_iter};
@@ -44,7 +45,7 @@ pub struct QuotaBatch {
 
 #[derive(Debug)]
 pub struct QuotaItem {
-    /// The observation as its source normalised it, in the members of [`QuotaObservation::parse`], which it goes through.
+    /// A [`QuotaObservation`] as JSON. It goes through [`parse`], which is stricter than the type.
     pub observation: Value,
     /// What the source knows this reading by. A reading whose key is known is never counted twice.
     pub source_event_key: Option<String>,
@@ -100,13 +101,13 @@ pub fn import_batch(writer: &mut StoreWriter, batch: &QuotaBatch) -> Result<Quot
     writer.transaction(IMPORT, |transaction| {
         let mut result = QuotaImport::default();
         for item in &batch.items {
-            let observation = QuotaObservation::parse(&item.observation).ok_or_else(|| {
+            let observation = parse(&item.observation).ok_or_else(|| {
                 StoreFailure::stated(
                     StoreErrorReason::StorageFailure,
                     "Provider quota observation failed strict validation",
                 )
             })?;
-            match import_observation(transaction, &observation, item.source_event_key.as_deref())? {
+            match import_observation(transaction, item, &observation)? {
                 Imported::Coalesced => result.coalesced += 1,
                 Imported::Inserted => result.inserted += 1,
                 Imported::Unchanged => result.unchanged += 1,
@@ -269,17 +270,17 @@ enum Imported {
 
 fn import_observation(
     connection: &Connection,
+    item: &QuotaItem,
     observation: &QuotaObservation,
-    given_key: Option<&str>,
 ) -> Result<Imported, StoreFailure> {
     // An empty key recognises nothing, and is stored with the observation all the same.
-    let event_key = given_key.filter(|key| !key.is_empty());
+    let event_key = item.source_event_key.as_deref().filter(|key| !key.is_empty());
     if let Some(event_key) = event_key
         && is_event_known(connection, observation, event_key)?
     {
         return Ok(Imported::Unchanged);
     }
-    let fingerprint = observation.fingerprint()?;
+    let fingerprint = fingerprint(observation)?;
     let observed_at = read_instant(&observation.observed_at);
     let latest = latest_of(connection, observation)?.filter(|latest| {
         latest.fingerprint == fingerprint
@@ -300,7 +301,7 @@ fn import_observation(
         }
         (latest.id, Imported::Coalesced)
     } else {
-        let id = insert_observation(connection, observation, given_key, &fingerprint)?;
+        let id = insert_observation(connection, item, observation, &fingerprint)?;
         project_observation(connection, observation, id)?;
         (id, Imported::Inserted)
     };
@@ -376,8 +377,8 @@ fn latest_of(connection: &Connection, observation: &QuotaObservation) -> Result<
 
 fn insert_observation(
     connection: &Connection,
+    item: &QuotaItem,
     observation: &QuotaObservation,
-    given_key: Option<&str>,
     fingerprint: &str,
 ) -> Result<i64, rusqlite::Error> {
     let id = connection
@@ -399,14 +400,14 @@ fn insert_observation(
                 observation.source.key,
                 observation.source.mode.as_str(),
                 observation.source.confidence.as_str(),
-                given_key,
+                item.source_event_key,
                 observation.state.as_str(),
                 observation.plan,
                 observation.provider_generated_at,
                 observation.observed_at,
                 observation.observed_at,
                 fingerprint,
-                observation.reset_credits.as_ref().map(ResetCredits::json),
+                reset_credits_text(&item.observation),
             ],
             |row| row.get(0),
         )?;

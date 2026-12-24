@@ -1,0 +1,133 @@
+[
+  {
+    "environment": {
+      "AI_USAGE_HOME": "/isolated/home"
+    },
+    "paths": {
+      "database": "/isolated/home/.config/ai-usage/usage-store.sqlite",
+      "home": "/isolated/home",
+      "inbox": "/isolated/home/.config/ai-usage/engine/inbox",
+      "installation": "/workspace",
+      "rendezvous": "/isolated/home/.config/ai-usage/engine/rendezvous.json",
+      "state": "/isolated/home/.config/ai-usage/engine",
+      "temporary_root": "/tmp",
+      "working_directory": "/workspace"
+    }
+  },
+  {
+    "environment": {
+      "HOME": "/home/fixture"
+    },
+    "paths": {
+      "database": "/home/fixture/.config/ai-usage/usage-store.sqlite",
+      "home": "/home/fixture",
+      "inbox": "/home/fixture/.config/ai-usage/engine/inbox",
+      "installation": "/workspace",
+      "rendezvous": "/home/fixture/.config/ai-usage/engine/rendezvous.json",
+      "state": "/home/fixture/.config/ai-usage/engine",
+      "temporary_root": "/tmp",
+      "working_directory": "/workspace"
+    }
+  },
+  {
+    "environment": {
+      "AI_USAGE_HOME": "/isolated/home",
+      "HOME": "/home/fixture"
+    },
+    "paths": {
+      "database": "/isolated/home/.config/ai-usage/usage-store.sqlite",
+      "home": "/isolated/home",
+      "inbox": "/isolated/home/.config/ai-usage/engine/inbox",
+      "installation": "/workspace",
+      "rendezvous": "/isolated/home/.config/ai-usage/engine/rendezvous.json",
+      "state": "/isolated/home/.config/ai-usage/engine",
+      "temporary_root": "/tmp",
+      "working_directory": "/workspace"
+    }
+  },
+  {
+    "environment": {
+      "AI_USAGE_HOME": "",
+      "HOME": "/home/fixture"
+    },
+    "refusal": "Usage home directory must be an absolute path."
+  },
+  {
+    "environment": {
+      "AI_USAGE_HOME": "relative"
+    },
+    "refusal": "Usage home directory must be an absolute path."
+  },
+  {
+    "environment": {
+      "AI_USAGE_ROOT_DIR": "/installation/../other/./here//"
+    },
+    "paths": {
+      "database": "/home/system/.config/ai-usage/usage-store.sqlite",
+      "home": "/home/system",
+      "inbox": "/home/system/.config/ai-usage/engine/inbox",
+      "installation": "/other/here",
+      "rendezvous": "/home/system/.config/ai-usage/engine/rendezvous.json",
+      "state": "/home/system/.config/ai-usage/engine",
+      "temporary_root": "/tmp",
+      "working_directory": "/workspace"
+    }
+  },
+  {
+    "environment": {
+      "AI_USAGE_ROOT_DIR": "relative"
+    },
+    "refusal": "Usage config root must be an absolute path."
+  },
+  {
+    "environment": {
+      "AI_USAGE_DATABASE_PATH": "/elsewhere/store.sqlite",
+      "AI_USAGE_ENGINE_STATE_DIR": "/state/",
+      "AI_USAGE_TEMP_ROOT": "/t"
+    },
+    "paths": {
+      "database": "/elsewhere/store.sqlite",
+      "home": "/home/system",
+      "inbox": "/state/inbox",
+      "installation": "/workspace",
+      "rendezvous": "/state/rendezvous.json",
+      "state": "/state",
+      "temporary_root": "/t",
+      "working_directory": "/workspace"
+    }
+  },
+  {
+    "environment": {
+      "AI_USAGE_DATABASE_PATH": "relative.sqlite",
+      "AI_USAGE_HOME": "/isolated/home"
+    },
+    "refusal": "Usage database path must be an absolute path."
+  },
+  {
+    "environment": {
+      "AI_USAGE_ENGINE_STATE_DIR": ""
+    },
+    "refusal": "Usage engine state directory must be an absolute path."
+  },
+  {
+    "environment": {
+      "AI_USAGE_TEMP_ROOT": "./t"
+    },
+    "refusal": "Usage temporary root must be an absolute path."
+  },
+  {
+    "environment": {
+      "AI_USAGE_ENGINE_STATE_DIR": "x",
+      "AI_USAGE_HOME": "y",
+      "AI_USAGE_ROOT_DIR": "z"
+    },
+    "refusal": "Usage home directory must be an absolute path."
+  },
+  {
+    "environment": {
+      "AI_USAGE_ENGINE_STATE_DIR": "x",
+      "AI_USAGE_ROOT_DIR": "z"
+    },
+    "refusal": "Usage engine state directory must be an absolute path."
+  }
+]

@@ -1,0 +1,305 @@
+[
+  {
+    "settings": {},
+    "value": "{}"
+  },
+  {
+    "settings": null,
+    "refusal": "skills config must be an object"
+  },
+  {
+    "settings": [],
+    "refusal": "skills config must be an object"
+  },
+  {
+    "settings": {
+      "sourceRepoPath": " "
+    },
+    "refusal": "sourceRepoPath must be a non-empty string"
+  },
+  {
+    "settings": {
+      "sourceRepoPath": null
+    },
+    "refusal": "sourceRepoPath must be a non-empty string"
+  },
+  {
+    "settings": {
+      "projectsRootPath": 7
+    },
+    "refusal": "projectsRootPath must be a non-empty string"
+  },
+  {
+    "settings": {
+      "projectPaths": "one"
+    },
+    "refusal": "projectPaths must be an array of strings"
+  },
+  {
+    "settings": {
+      "projectPaths": [
+        "one",
+        " "
+      ]
+    },
+    "refusal": "projectPaths must contain only non-empty strings"
+  },
+  {
+    "settings": {
+      "projectPaths": [
+        1
+      ]
+    },
+    "refusal": "projectPaths must be an array of strings"
+  },
+  {
+    "settings": {
+      "targets": []
+    },
+    "refusal": "targets must be an object"
+  },
+  {
+    "settings": {
+      "targets": {
+        "Codex": {
+          "enabled": true,
+          "kind": "native",
+          "path": "/work/skills",
+          "scope": "system"
+        }
+      }
+    },
+    "refusal": "target id must be lowercase kebab-case"
+  },
+  {
+    "settings": {
+      "targets": {
+        "codex": 7
+      }
+    },
+    "refusal": "targets.codex must be an object"
+  },
+  {
+    "settings": {
+      "targets": {
+        "codex": {
+          "enabled": true,
+          "kind": "other",
+          "path": "/work/skills",
+          "scope": "system"
+        }
+      }
+    },
+    "refusal": "targets.codex.kind must be a supported target kind"
+  },
+  {
+    "settings": {
+      "targets": {
+        "codex": {
+          "enabled": 1,
+          "kind": "native",
+          "path": "/work/skills",
+          "scope": "other"
+        }
+      }
+    },
+    "refusal": "targets.codex.scope must be a supported target scope"
+  },
+  {
+    "settings": {
+      "targets": {
+        "codex": {
+          "enabled": 1,
+          "kind": "native",
+          "path": "",
+          "scope": "system"
+        }
+      }
+    },
+    "refusal": "targets.codex.enabled must be a boolean"
+  },
+  {
+    "settings": {
+      "targets": {
+        "codex": {
+          "enabled": true,
+          "kind": "native",
+          "scope": "project"
+        }
+      }
+    },
+    "refusal": "targets.codex.path must be a non-empty string"
+  },
+  {
+    "settings": {
+      "targets": {
+        "codex": {
+          "path": "/a",
+          "scope": "project",
+          "kind": "custom",
+          "enabled": false,
+          "more": 1
+        }
+      }
+    },
+    "value": "{\"targets\":{\"codex\":{\"enabled\":false,\"kind\":\"custom\",\"path\":\"/a\",\"scope\":\"project\"}}}"
+  },
+  {
+    "settings": {
+      "connectors": {
+        "one": {
+          "consumesTargets": [
+            "Codex"
+          ],
+          "enabled": true
+        }
+      }
+    },
+    "refusal": "target id must be lowercase kebab-case"
+  },
+  {
+    "settings": {
+      "connectors": {
+        "one": {
+          "consumesTargets": [
+            "Codex"
+          ],
+          "enabled": 1
+        }
+      }
+    },
+    "refusal": "connectors.one.enabled must be a boolean"
+  },
+  {
+    "settings": {
+      "connectors": {
+        "one": {
+          "consumesTargets": [
+            1
+          ],
+          "enabled": true
+        }
+      }
+    },
+    "refusal": "connectors.one.consumesTargets must be an array of strings"
+  },
+  {
+    "settings": {
+      "connectors": {
+        "one": {
+          "enabled": true,
+          "consumesTargets": [
+            "codex"
+          ],
+          "more": 1
+        }
+      }
+    },
+    "value": "{\"connectors\":{\"one\":{\"consumesTargets\":[\"codex\"],\"enabled\":true}}}"
+  },
+  {
+    "settings": {
+      "tokenThresholds": {
+        "referenceFile": {
+          "high": 2,
+          "warn": 1
+        },
+        "skillMd": {
+          "high": 2,
+          "warn": 1
+        },
+        "totalSkill": {
+          "high": 2,
+          "warn": 1
+        },
+        "more": 1
+      }
+    },
+    "value": "{\"tokenThresholds\":{\"referenceFile\":{\"high\":2,\"warn\":1},\"skillMd\":{\"high\":2,\"warn\":1},\"totalSkill\":{\"high\":2,\"warn\":1}}}"
+  },
+  {
+    "settings": {
+      "tokenThresholds": {
+        "referenceFile": {
+          "high": 2,
+          "warn": 1
+        },
+        "skillMd": {
+          "high": 2,
+          "warn": 1
+        }
+      }
+    },
+    "refusal": "tokenThresholds.totalSkill must be an object"
+  },
+  {
+    "settings": {
+      "tokenThresholds": {
+        "referenceFile": {
+          "high": 0,
+          "warn": 1
+        },
+        "skillMd": {
+          "high": 2,
+          "warn": 1
+        },
+        "totalSkill": {
+          "high": 2,
+          "warn": 1
+        }
+      }
+    },
+    "refusal": "tokenThresholds.referenceFile.high must be a positive number"
+  },
+  {
+    "settings": {
+      "tokenThresholds": {
+        "referenceFile": {
+          "high": 2,
+          "warn": "1"
+        },
+        "skillMd": {
+          "high": 2,
+          "warn": 1
+        },
+        "totalSkill": {
+          "high": 2,
+          "warn": 1
+        }
+      }
+    },
+    "refusal": "tokenThresholds.referenceFile.warn must be a positive number"
+  },
+  {
+    "settings": {
+      "ignoredTargetFindings": [
+        "",
+        "a"
+      ]
+    },
+    "value": "{\"ignoredTargetFindings\":[\"\",\"a\"]}"
+  },
+  {
+    "settings": {
+      "ignoredTargetFindings": "a"
+    },
+    "refusal": "ignoredTargetFindings must be an array of strings"
+  },
+  {
+    "settings": {
+      "ignoredTargetFindings": 7,
+      "sourceRepoPath": 7
+    },
+    "refusal": "sourceRepoPath must be a non-empty string"
+  },
+  {
+    "settings": {
+      "ignoredTargetFindings": [],
+      "targets": {},
+      "projectsRootPath": "/b",
+      "sourceRepoPath": "/a",
+      "more": 1
+    },
+    "value": "{\"sourceRepoPath\":\"/a\",\"projectsRootPath\":\"/b\",\"targets\":{},\"ignoredTargetFindings\":[]}"
+  }
+]
