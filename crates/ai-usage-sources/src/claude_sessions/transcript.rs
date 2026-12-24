@@ -4,6 +4,7 @@
 //! the collection. The lines come one at a time, and only what counts in each of them is kept.
 
 use ai_usage_domain::instant::Instant;
+use ai_usage_domain::launch_evidence::LaunchEvidence;
 use ai_usage_domain::text::cut;
 use ai_usage_domain::text_order::TextOrder;
 use ai_usage_domain::usage_row::{LaunchMode, ModelSegment, TitleSource, TokenCounts};
@@ -13,7 +14,6 @@ use serde_json::Value;
 
 use super::fields::{instant, object, object_in, text};
 use super::graph::Graph;
-use super::launch_evidence::LaunchEvidence;
 use super::launches::Launches;
 use super::names::{Name, Names};
 use super::record::{Content, Event, RecordReader};

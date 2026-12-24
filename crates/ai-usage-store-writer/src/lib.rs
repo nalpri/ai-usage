@@ -6,6 +6,7 @@
 
 mod backup;
 mod fleet_order;
+pub mod launches;
 mod lease;
 mod migration;
 mod private_store;

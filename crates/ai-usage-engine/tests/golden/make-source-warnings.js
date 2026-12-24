@@ -13,6 +13,7 @@ const COUNTED = [
   'deferredUsageOwnership',
   'historyFileBudget',
   'historyRecordBudget',
+  'launchEvidence.storeRefused',
   'malformedHistoryLine',
   'oversizedHistoryLine',
   'rowRetirement.emittedAndRetired',
@@ -65,18 +66,19 @@ const warnings = [
   { operation: 'somethingNew' },
 ];
 /** What the engine says comes before what a collector says, and a source shows only the first eight. */
-const collector = COUNTED.filter((operation) => !operation.startsWith('rowRetirement.')).map((operation, index) => ({
+const collector = COUNTED.filter((operation) => !/^(rowRetirement|launchEvidence)\./.test(operation)).map((operation, index) => ({
   operation,
   rejectedRecords: index + 1,
 }));
 const retention = { operation: 'claude.settings' };
 const emitted = { operation: 'rowRetirement.emittedAndRetired', rejectedRecords: 1 };
 const refused = { operation: 'rowRetirement.storeRefused', rejectedRecords: 2 };
+const launches = { operation: 'launchEvidence.storeRefused', rejectedRecords: 3 };
 const lists = [
   [],
   collector,
   [...collector, retention],
-  [...collector, retention, emitted, refused],
+  [...collector, retention, emitted, refused, launches],
   [...collector.slice(0, 2), refused, ...collector.slice(2, 4), emitted],
 ];
 const cases = [...warnings.map((warning) => [warning]), ...lists].map((collected) => ({
