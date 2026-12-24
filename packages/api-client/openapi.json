@@ -1197,6 +1197,190 @@
           }
         }
       }
+    },
+    "/api/v1/sync/fleet": {
+      "post": {
+        "summary": "The machines whose Sessions are in the store, and which of them this one is.",
+        "operationId": "sync.fleet",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineFleet"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/sync/setMachineLabel": {
+      "post": {
+        "summary": "Gives this machine another name, and answers with the name it has then.",
+        "operationId": "sync.setMachineLabel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MachineLabelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenamedMachine"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/EngineUnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "EngineUnavailable": "#/components/schemas/EngineUnavailableRefusal",
+                          "Forbidden": "#/components/schemas/ForbiddenRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2138,6 +2322,33 @@
         "description": "The request of an operation that asks for nothing: `{}`.",
         "additionalProperties": false
       },
+      "EngineUnavailableRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["EngineUnavailable"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
       "ExactValues": {
         "oneOf": [
           {
@@ -2267,6 +2478,54 @@
       "Finite": {
         "type": "number"
       },
+      "FleetMachine": {
+        "type": "object",
+        "required": [
+          "hasLocalObservedRows",
+          "hasPortableRows",
+          "id",
+          "label",
+          "lastSeenAt",
+          "newestSessionAt",
+          "sessionCount"
+        ],
+        "properties": {
+          "hasLocalObservedRows": {
+            "type": "boolean",
+            "description": "It has Sessions that were read on this machine."
+          },
+          "hasPortableRows": {
+            "type": "boolean",
+            "description": "It has Sessions that came in a file from another machine."
+          },
+          "id": {
+            "$ref": "#/components/schemas/MachineId"
+          },
+          "label": {
+            "$ref": "#/components/schemas/MachineLabel",
+            "description": "The name it had when it was heard of last, or its identity when it had none."
+          },
+          "lastSeenAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "newestSessionAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When its latest Session was active. Null when it has none left that counts."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sessionCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions that count. One that its machine does not have any more is not among them."
+          }
+        },
+        "additionalProperties": false
+      },
       "ForbiddenDemoRefusal": {
         "type": "object",
         "required": ["code", "message", "data"],
@@ -2274,6 +2533,33 @@
           "code": {
             "type": "string",
             "enum": ["ForbiddenDemo"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "ForbiddenRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["Forbidden"]
           },
           "message": {
             "type": "string",
@@ -2486,6 +2772,38 @@
         },
         "additionalProperties": false
       },
+      "MachineFleet": {
+        "type": "object",
+        "required": [
+          "currentMachine",
+          "machines",
+          "omittedMachines",
+          "skipped"
+        ],
+        "properties": {
+          "currentMachine": {
+            "$ref": "#/components/schemas/UsageMachine",
+            "description": "The machine that this store is of. It is among the others only once it has a Session."
+          },
+          "machines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FleetMachine"
+            },
+            "description": "The one with the latest Session first, then by name. Each is there once.",
+            "maxItems": 100
+          },
+          "omittedMachines": {
+            "$ref": "#/components/schemas/Count",
+            "description": "How many more there are."
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Stored Sessions that name no machine that can be read, and count for none."
+          }
+        },
+        "additionalProperties": false
+      },
       "MachineFreshness": {
         "oneOf": [
           {
@@ -2502,6 +2820,25 @@
             "unavailable": "#/components/schemas/UnseenMachines"
           }
         }
+      },
+      "MachineId": {
+        "type": "string",
+        "maxLength": 512,
+        "minLength": 1
+      },
+      "MachineLabel": {
+        "type": "string",
+        "maxLength": 512
+      },
+      "MachineLabelRequest": {
+        "type": "object",
+        "required": ["label"],
+        "properties": {
+          "label": {
+            "$ref": "#/components/schemas/NewMachineLabel"
+          }
+        },
+        "additionalProperties": false
       },
       "MachineOption": {
         "type": "object",
@@ -2598,6 +2935,11 @@
       "Name": {
         "type": "string",
         "description": "A text that is not blank.",
+        "pattern": "\\S"
+      },
+      "NewMachineLabel": {
+        "type": "string",
+        "description": "A text that is not blank. The spaces around it do not count, and at most 240 bytes of UTF-8 are left without them.",
         "pattern": "\\S"
       },
       "NotFoundRefusal": {
@@ -3863,6 +4205,16 @@
           },
           "revision": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RenamedMachine": {
+        "type": "object",
+        "required": ["machine"],
+        "properties": {
+          "machine": {
+            "$ref": "#/components/schemas/UsageMachine"
           }
         },
         "additionalProperties": false
@@ -6449,6 +6801,19 @@
           },
           "data": {
             "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UsageMachine": {
+        "type": "object",
+        "required": ["id", "label"],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/MachineId"
+          },
+          "label": {
+            "$ref": "#/components/schemas/MachineLabel"
           }
         },
         "additionalProperties": false
