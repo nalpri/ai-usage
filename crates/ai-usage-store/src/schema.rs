@@ -132,7 +132,7 @@ pub(crate) fn require_readable(connection: &Connection) -> Result<(), StoreFailu
         ));
     }
     refuse_newer(version)?;
-    if !has_exact_local_machine_schema(connection)? {
+    if !(has_exact_local_machine_schema(connection)? && has_exact_names(connection, "usage_local_machine")?) {
         return Err(StoreFailure::corrupt("The local machine projection schema is invalid."));
     }
     require_projections(connection)
@@ -156,6 +156,15 @@ pub fn refuse_newer(version: i64) -> Result<(), StoreFailure> {
 pub fn has_exact_local_machine_schema(connection: &Connection) -> Result<bool, rusqlite::Error> {
     let stored = definition_of(connection, "usage_local_machine")?;
     Ok(stored.is_some_and(|sql| single_spaced(&sql) == single_spaced(LOCAL_MACHINE_SCHEMA)))
+}
+
+/// Whether the columns of a table, whose definition was found equal but for its case, have the case of ours too: every
+/// name we give is in lower case.
+fn has_exact_names(connection: &Connection, table: &str) -> Result<bool, rusqlite::Error> {
+    let columns = columns_of(connection, table)?;
+    Ok(!columns
+        .iter()
+        .any(|name| name.contains(|character: char| character.is_ascii_uppercase())))
 }
 
 /// Whether the store has a table of that name. A view does not count.
@@ -186,7 +195,8 @@ fn require_projections(connection: &Connection) -> Result<(), StoreFailure> {
             continue;
         };
         let stored = definition_of(connection, name)?;
-        if stored.is_none_or(|sql| tightened(&sql) != tightened(statement)) {
+        let is_exact = stored.is_some_and(|sql| tightened(&sql) == tightened(statement));
+        if !(is_exact && has_exact_names(connection, name)?) {
             return Err(StoreFailure::corrupt(format!(
                 "Usage store schema definition for {name} is incompatible"
             )));

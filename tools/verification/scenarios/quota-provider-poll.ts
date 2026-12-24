@@ -97,4 +97,24 @@ export const quotaProviderPoll: Scenario = {
     await play('store', { kind: 'store' }, SECOND);
     await play('feed', FEED, SECOND);
   },
+  portCases: [
+    {
+      // An engine publishes once when it starts. A reading asks for nothing more, and is in the next report anyhow.
+      expected: { first: { asked: 0, written: 1 }, second: { asked: 0, written: 1 } },
+      id: 'quota.provider-poll/reading-publishes-no-report',
+      project: (observation) =>
+        Object.fromEntries(
+          ['first', 'second'].map((name) => {
+            const publication = ['stdout', 'status', 'sourceControl', 'publication', 'requestedGeneration'];
+            return [
+              name,
+              {
+                asked: valueAt(recordOf(observation, name).result, publication) ?? null,
+                written: rowsOf(observation, name, 'served_report_revisions').length,
+              },
+            ];
+          }),
+        ),
+    },
+  ],
 };

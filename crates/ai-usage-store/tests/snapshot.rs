@@ -219,14 +219,17 @@ fn a_schema_that_a_reader_could_misread_is_corrupt() {
     }
 }
 
-/// SQLite tells apart what Unicode calls the same letter or a space, and a query would not find such a column.
+/// SQLite tells apart what Unicode calls the same letter or a space, and a query would not find such a column. It does
+/// not mind the case, and the TypeScript reader refuses that too.
 #[test]
 fn a_column_that_only_looks_like_the_expected_one_is_corrupt() {
     for (table, name, lookalike) in [
         ("served_session_model_filter_keys", "model_key", "model_\u{212a}ey"),
         ("served_session_model_filter_keys", "model_key", "model_key\u{a0}"),
         ("served_session_model_filter_keys", "model_key", "model_key\u{85}"),
+        ("served_session_model_filter_keys", "model_key", "Model_Key"),
         ("usage_local_machine", "updated_at", "updated_at\u{85}"),
+        ("usage_local_machine", "machine_id", "Machine_Id"),
     ] {
         let store = Store::new();
         let connection = Connection::open(store.path()).unwrap();
@@ -238,7 +241,6 @@ fn a_column_that_only_looks_like_the_expected_one_is_corrupt() {
         connection
             .execute_batch(&format!("DROP TABLE {table}; {}", sql.replace(name, lookalike)))
             .unwrap();
-        assert!(!connection.column_exists(None, table, name).unwrap());
         drop(connection);
         assert_eq!(store.reason(), Some(StoreErrorReason::Corrupt), "{lookalike:?}");
     }

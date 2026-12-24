@@ -9,6 +9,7 @@ import { type Adapter, referenceAdapter } from '../replay/adapter';
 import { compareObservations, type Discrepancy, rejectionsOf } from '../replay/comparison';
 import { type Fault, withFault } from '../replay/faults';
 import { REPLAY_TIMEOUT_MS, replay, type Scenario } from '../replay/replay';
+import type { HostTools } from '../sandbox/host-tools';
 import type { ProductTree } from '../sandbox/namespace';
 import { shareCleanRun } from './clean-runs';
 
@@ -17,6 +18,7 @@ export const AT_ONCE = 4;
 
 export interface Implementation {
   readonly adapter: Adapter;
+  readonly hostTools?: HostTools;
   readonly tree: ProductTree;
 }
 
@@ -42,7 +44,7 @@ export const comparingCheck = ({
 }): Check => ({ ...check, run: (context) => run({ ...context, replays }), timeoutMs: timeoutFor(replays) });
 
 /** Runs scenarios for one check, each in a directory of its own. */
-const runnerOf = ({ temporaryDirectory }: Pick<CheckContext, 'temporaryDirectory'>) => {
+export const runnerOf = ({ temporaryDirectory }: Pick<CheckContext, 'temporaryDirectory'>) => {
   let runs = 0;
   return (scenario: Scenario, implementation: Implementation): Promise<Observation> => {
     runs += 1;
@@ -58,10 +60,10 @@ export interface Pair {
   readonly scenario: Scenario;
 }
 
-/** Runs each scenario on the reference, once for all the others that share it, and on another implementation. */
-export const runBesideReference = async (
+/** Runs each scenario on what is right, once for all the others that share it, and on another implementation. */
+export const runBeside = async (
   context: Comparing,
-  tree: ReferenceTree,
+  reference: Implementation,
   others: readonly { readonly implementation: Implementation; readonly scenario: Scenario }[],
 ): Promise<Pair[]> => {
   const run = runnerOf(context);
@@ -70,7 +72,7 @@ export const runBesideReference = async (
     throw new VerificationRefusal('harness.undeclared-replays', 'A check makes more replays than its deadline is for.');
   }
   const observations = await concurrently(
-    [...scenarios.map((scenario) => ({ implementation: { adapter: referenceAdapter, tree }, scenario })), ...others],
+    [...scenarios.map((scenario) => ({ implementation: reference, scenario })), ...others],
     AT_ONCE,
     ({ implementation, scenario }) => run(scenario, implementation),
   );
@@ -81,6 +83,13 @@ export const runBesideReference = async (
     scenario,
   }));
 };
+
+/** The same beside the reference as it is pinned. */
+export const runBesideReference = (
+  context: Comparing,
+  tree: ReferenceTree,
+  others: Parameters<typeof runBeside>[2],
+): Promise<Pair[]> => runBeside(context, { adapter: referenceAdapter, tree }, others);
 
 /** What each implementation does otherwise than the reference, in the order given. */
 export const compareWithReference = async (
