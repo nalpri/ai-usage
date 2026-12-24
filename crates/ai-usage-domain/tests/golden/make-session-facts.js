@@ -699,9 +699,10 @@ const INSTANTS = [
   -8.64e15,
 ];
 const zoneNames = isWide ? [...ZONES, ...Intl.supportedValuesOf('timeZone')] : ZONES;
-/** The past, which no later database changes. */
-const PAST_END = Date.parse('2025-01-01T00:00:00.000Z');
-const instants = isWide ? [...INSTANTS, ...Array.from({ length: 200 }, () => below(PAST_END))] : INSTANTS;
+/** The years that no later database changes. What came before is still corrected: Tehran in 1979, for one. */
+const [PAST_START, PAST_END] = [Date.parse('2000-01-01T00:00:00.000Z'), Date.parse('2025-01-01T00:00:00.000Z')];
+const past = () => PAST_START + below(PAST_END - PAST_START);
+const instants = isWide ? [...INSTANTS, ...Array.from({ length: 200 }, past)] : INSTANTS;
 const zones = zoneNames.map((name) => {
   try {
     const zone = parseReportTimeZone(name);
@@ -709,7 +710,7 @@ const zones = zoneNames.map((name) => {
       const { hour, weekday } = zonedWeekdayHourForTimestamp(at, name);
       return weekday * 24 + hour;
     };
-    const isKnown = (at) => ZONES.includes(name) || (at >= 0 && at < PAST_END);
+    const isKnown = (at) => ZONES.includes(name) || (at >= PAST_START && at < PAST_END);
     return [name, zone, instants.map((at) => (isKnown(at) ? hourOfWeek(at) : null))];
   } catch (error) {
     return [name, null, error.message];
