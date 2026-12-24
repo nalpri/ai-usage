@@ -25,8 +25,13 @@ pub fn stringify(value: &Value) -> String {
 
 /// The text of a file that people also edit, which is `JSON.stringify(document, null, 2)`.
 pub fn pretty(document: &Map<String, Value>) -> String {
+    pretty_within(document, 0)
+}
+
+/// The text of a part of such a file that stands `depth` levels deep in it.
+pub fn pretty_within(part: &Map<String, Value>, depth: usize) -> String {
     let mut text = String::new();
-    push_members(&mut text, document, Layout::Lines { depth: 0 });
+    push_members(&mut text, part, Layout::Lines { depth });
     text
 }
 

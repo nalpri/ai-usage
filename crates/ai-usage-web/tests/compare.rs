@@ -5,7 +5,8 @@
 //! how many of the ones that chance decides.
 //!
 //! `compare/stores.js` makes the stores, `compare/compare.js` asks and names the differences that are accepted. The
-//! questions about an operation are in the file of its namespace beside them.
+//! questions about an operation are in the file of its namespace beside them. `compare/files.js` asks for the file with the
+//! Sessions of a machine, over the stores of `compare/stored-sessions.js`.
 #![allow(
     clippy::panic,
     clippy::unwrap_used,
@@ -52,6 +53,15 @@ struct Report {
 struct Known {
     name: String,
     seen: u64,
+}
+
+/// What `files.js` says.
+#[derive(Deserialize)]
+struct Files {
+    asked: u32,
+    sessions: u64,
+    /// The first differences, for a reader.
+    told: Vec<String>,
 }
 
 /// A directory for a run, with a home for each process.
@@ -340,4 +350,28 @@ fn it_answers_as_the_typescript_application_does() {
         unseen.is_empty(),
         "no answer differs in these ways any more: {unseen:?}"
     );
+}
+
+#[test]
+#[ignore = "runs the TypeScript application, which needs bun and the installed packages"]
+fn it_gives_the_file_that_the_typescript_application_gives() {
+    let run = Run::new();
+    println!("SEED={} COUNT={}", run.seed, run.count);
+    let home = "files";
+    let output = run
+        .script("files.js", home)
+        .arg(run.root.path().join("files"))
+        .arg(env!("CARGO_BIN_EXE_ai-usage-web"))
+        .stdout(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "the files were not compared: {}",
+        run.errors(home)
+    );
+    let Files { asked, sessions, told } = serde_json::from_slice(&output.stdout).unwrap();
+    println!("{asked} files, {sessions} Sessions");
+    assert_eq!(asked, run.count);
+    assert!(told.is_empty(), "{}", told.join("\n\n"));
 }
