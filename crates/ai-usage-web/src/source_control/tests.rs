@@ -793,7 +793,7 @@ async fn a_page_that_reads_nothing_leaves_the_engine_when_the_server_stops() {
     engine.is_followed(1, 0).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_page_that_finds_no_engine_is_told_so_and_the_stream_ends() {
     let gone = Engine::start([None, Some(live(0))]).await;
     let follower = gone.follower();
@@ -804,14 +804,17 @@ async fn a_page_that_finds_no_engine_is_told_so_and_the_stream_ends() {
     );
     // The next page asks again.
     assert_eq!(page(&follower).next().await, Some(snapshot(&live(0))));
+}
 
+/// Whichever thread comes first: the one that follows the engine, or the one that tells the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_of_another_store_is_never_told_as_live() {
     let other = with(live(7), "storeSchemaVersion", json!(6));
     let engine = Engine::start([Some(other.clone())]).await;
     let all = [
         snapshot(&other),
         state("protocol-mismatch", &format!("{INSTANCE}:control:7")),
     ];
-    // It is never told that this one is live, whichever thread comes first.
     for _ in 0..200 {
         assert_eq!(page(&engine.follower()).rest().await, all);
     }
