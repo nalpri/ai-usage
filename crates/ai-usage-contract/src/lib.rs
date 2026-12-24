@@ -1,4 +1,39 @@
-//! The public web API: request, answer and error types of each operation, and the OpenAPI description made from them.
+//! The public web API: request, answer and refusal types of each operation, and the OpenAPI description made from them.
 //!
 //! These types are owned by the wire. Database rows, control credentials and private paths have no type here. Only
 //! `ai-usage-web` depends on this crate.
+//!
+//! An operation is `POST /api/v1/<namespace>/<procedure>`, with its request as the JSON body (`{}` when it has none). It
+//! answers 200 and its answer, or a status and `{"error": {"code", "message", "data"}}` as [`refusal`] describes it.
+//!
+//! # Adding an operation
+//!
+//! 1. Describe its request and its answer in the module of its namespace, as [`quota`] does. A type that says what it
+//!    accepts ([`text`], [`number`]) states its bounds once, for the decoder and for the description.
+//! 2. Implement [`Operation`](operation::Operation) for a type named after the procedure.
+//! 3. Name that type in [`for_each_operation`]. This is the one registration: the description and the routes come from it.
+//! 4. Implement `Answer<...>` for `Services` in `ai-usage-web`. Until then that crate does not compile.
+//! 5. Run `bun run generate:api`. It writes `packages/api-client/openapi.json` again, and the TypeScript client from it.
+//!
+//! `packages/api-client/openapi.json` is the approved description. A test fails when it is not the one these types make,
+//! and `bun run check:api` when a page written for an earlier description could no longer use this one.
+
+pub mod answer;
+pub mod number;
+pub mod openapi;
+pub mod operation;
+pub mod quota;
+pub mod refusal;
+pub mod request;
+pub mod text;
+
+/// Gives the list of operations to a macro, as `<namespace module>::<operation type>, ...`.
+#[macro_export]
+macro_rules! for_each_operation {
+    ($visit:ident) => {
+        $visit! {
+            quota::Announcements,
+            quota::History,
+        }
+    };
+}

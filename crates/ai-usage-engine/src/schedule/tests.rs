@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ai_usage_config::sections::source_policies::SourcePolicies;
 use ai_usage_control::identity::InstanceId;
-use ai_usage_control::source_control::{Lifecycle, ProgressPhase};
+use ai_usage_control::source_control::{Availability, Lifecycle, ProgressPhase};
 use futures_util::future::BoxFuture;
 use tokio::sync::Semaphore;
 
@@ -105,6 +105,11 @@ impl Scheduled {
     }
 
     async fn collecting(collecting: Collecting, sources: Vec<Arc<Fake>>) -> Self {
+        Self::telling_after(Duration::ZERO, collecting, sources).await
+    }
+
+    /// Every state takes `delay` to be told.
+    async fn telling_after(delay: Duration, collecting: Collecting, sources: Vec<Arc<Fake>>) -> Self {
         let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
         let ported: Vec<SourceId> = sources.iter().map(|source| source.id).collect();
         let state = State::new(
@@ -129,7 +134,10 @@ impl Scheduled {
             stopping: stopping.clone(),
             tell: Box::new({
                 let told = Arc::clone(&told);
-                move |snapshot| told.lock().unwrap().push(snapshot)
+                move |snapshot| {
+                    std::thread::sleep(delay);
+                    told.lock().unwrap().push(snapshot);
+                }
             }),
         })
         .await;
@@ -456,6 +464,23 @@ async fn an_engine_for_one_command_reads_what_it_is_asked_for_and_nothing_else()
     assert_eq!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.len(), 1);
     assert!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.is_empty());
     assert_eq!(quota.started(), 2);
+}
+
+/// A command that ended is answered with the status, which has to know what the command did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_is_answered_finds_it_in_the_status() {
+    let quota = answering(|| Ok(RunReport::default()));
+    quota.is_there.store(false, Ordering::SeqCst);
+    let delay = Duration::from_millis(50);
+    let scheduled = Scheduled::telling_after(delay, Collecting::OnDemand, vec![Arc::clone(&quota)]).await;
+
+    assert!(!scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap().has_run);
+    assert_eq!(scheduled.entry(quota.id).availability, Availability::NotDetected);
+    quota.is_there.store(true, Ordering::SeqCst);
+    assert!(scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap().has_run);
+    assert_eq!(scheduled.entry(quota.id).last_outcome, LastOutcome::Success);
+    scheduled.ask(Demand::SetEnabled(quota.id, false)).await;
+    assert_eq!(scheduled.entry(quota.id).policy, Policy::Disabled);
 }
 
 #[test]

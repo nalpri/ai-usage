@@ -7,12 +7,26 @@ type Row = Readonly<Record<string, JsonValue>>;
 
 /** What `store-dump.ts` read, before anything in it was named or put in order. */
 export interface StoreDump {
+  /** The digest of its bytes, where nobody may change one: see `readContent`. */
+  readonly bytes?: string;
   readonly exists: boolean;
   readonly integrity?: string;
   readonly objects?: readonly Row[];
   readonly tables?: Readonly<Record<string, readonly Row[]>>;
   readonly userVersion?: number;
 }
+
+/** The version the reference stamps on its store. It opens no store with another one. */
+export const STORE_VERSION = 5;
+
+/**
+ * A store of another version and one that cannot be read are nobody's to change, not even their pages, so their bytes
+ * are compared. How a store that the application uses lies on the disk is its own affair.
+ */
+const withBytesOfRefused = ({ bytes, ...described }: StoreDump): StoreDump =>
+  bytes === undefined || (described.integrity === 'ok' && described.userVersion === STORE_VERSION)
+    ? described
+    : { bytes, ...described };
 
 /** The columns that hold JSON. Any other one holds the text it holds, whatever that text looks like. */
 const JSON_COLUMN = /_json$/;
@@ -38,12 +52,14 @@ const readCell = (column: string, cell: JsonValue): JsonValue => {
 
 /**
  * Two readings of one content are equal, whatever the pages of the file look like: rows in the order of their text,
- * and neither the spelling of JSON nor the layout of a statement.
+ * and neither the spelling of JSON nor the layout of a statement. Only a store that the application has to refuse is
+ * compared by its bytes too.
  */
 export const readContent = (dump: StoreDump): StoreDump => {
-  const { objects, tables, ...rest } = dump;
+  const described = withBytesOfRefused(dump);
+  const { objects, tables, ...rest } = described;
   if (objects === undefined || tables === undefined) {
-    return dump;
+    return described;
   }
   const sorted = Object.entries(tables).map(([name, rows]) => {
     const keyed = rows

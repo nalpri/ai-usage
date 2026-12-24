@@ -10,16 +10,16 @@ use std::time::Duration;
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_control::source_control::{Progress, ProgressPhase, Warning};
-use ai_usage_domain::quota::observation::QuotaObservation;
 use ai_usage_domain::quota::reading::Reading;
 use ai_usage_domain::quota::status::{QuotaHead, without_superseded_heads};
 use ai_usage_sources::quota::{LiveQuota, QuotaErrorReason};
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
-use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, QuotaSourceKey, import_batch, record_attempt};
+use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, QuotaSourceKey, import_answer, record_attempt};
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use serde_json::Value;
 
 use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source};
 use crate::report::{self, Miss};
@@ -95,14 +95,14 @@ impl UsageLimits {
             observed_at: now,
             time_zone: TimeZone::system(),
         };
-        let failure = match self.quota.read(&host.quota, reading, &run.cancellation).await {
-            Ok(reading) => self.store_reading(reading.observation, now).await?,
-            Err(error) => Some(error.reason),
+        let answer = match self.quota.read(&host.quota, reading, &run.cancellation).await {
+            Ok(reading) => serde_json::to_value(reading.observation).map_err(|_| QuotaErrorReason::MalformedResult),
+            Err(error) => Err(error.reason),
         };
-        if failure == Some(QuotaErrorReason::Aborted) {
+        if answer == Err(QuotaErrorReason::Aborted) {
             return Err(RunFailure::Stopped);
         }
-        self.finish(failure, now, run.follows_a_stop).await
+        self.store_answer(answer, now, run.follows_a_stop).await
     }
 
     /// A clock that was set back would date a new reading before the last one. The provider is not asked until the clock
@@ -141,48 +141,39 @@ impl UsageLimits {
         })
     }
 
-    /// Stores what was read. An observation that the store refuses is a failure of the provider, as far as its operator
-    /// can tell: the last good one stays.
-    async fn store_reading(
+    /// Stores what the provider said and that it was asked, and says what there is to show now. All of it goes to the
+    /// store at once, or an engine that stops meanwhile could leave a reading that the next one does not know the date of.
+    ///
+    /// An observation that the store refuses is a failure of the provider, as far as its operator can tell: the last good
+    /// one stays.
+    async fn store_answer(
         &self,
-        observation: QuotaObservation,
+        answer: Result<Value, QuotaErrorReason>,
         now: Timestamp,
-    ) -> Result<Option<QuotaErrorReason>, RunFailure> {
-        let Ok(observation) = serde_json::to_value(observation) else {
-            return Ok(Some(QuotaErrorReason::MalformedResult));
-        };
-        let batch = QuotaBatch {
-            items: vec![QuotaItem {
-                observation,
-                source_event_key: None,
-            }],
-            cursors: Vec::new(),
-            imported_at: now,
-        };
-        match self.host.store.write(move |writer| import_batch(writer, &batch)).await {
-            Ok(_) => Ok(None),
-            Err(WriteError::Closed) => Err(RunFailure::Stopped),
-            Err(error @ WriteError::Store(_)) => {
-                report::source_failed(self.source(), error.reason());
-                Ok(Some(QuotaErrorReason::MalformedResult))
-            }
-        }
-    }
-
-    /// Keeps that the provider was asked and whether it answered, and says what there is to show now.
-    async fn finish(&self, failure: Option<QuotaErrorReason>, now: Timestamp, follows_a_stop: bool) -> RunResult {
+        follows_a_stop: bool,
+    ) -> RunResult {
         let provider = self.quota.provider();
+        let key = self.key();
+        let mut failure = answer.as_ref().err().copied();
+        let store = move |writer: &mut StoreWriter| {
+            let last = last_asked(writer, &key)?.attempt;
+            let refused = match answer {
+                Ok(observation) => import_answer(writer, &batch_of(observation, now), &key, LIVE_READING).err(),
+                Err(_) => None,
+            };
+            if failure.is_some() || refused.is_some() {
+                record_attempt(writer, &key, LIVE_READING, false, now)?;
+            }
+            Ok((last, refused, latest_observations(writer, &key)?))
+        };
+        let (last, refused, latest) = self.write(store).await?;
+        if let Some(error) = refused {
+            report::source_failed(self.source(), error.reason().as_str());
+            failure = Some(QuotaErrorReason::MalformedResult);
+        }
         if let Some(reason) = failure {
             report::source_failed(self.source(), reason.as_str());
         }
-        let key = self.key();
-        let has_succeeded = failure.is_none();
-        let finish = move |writer: &mut StoreWriter| {
-            let last = last_asked(writer, &key)?.attempt;
-            record_attempt(writer, &key, LIVE_READING, has_succeeded, now)?;
-            Ok((last, latest_observations(writer, &key)?))
-        };
-        let (last, latest) = self.write(finish).await?;
         if let Some(last) = last.filter(|_| follows_a_stop) {
             let missed = missed_since(last, now, self.source().definition().cadence);
             if missed > 0 {
@@ -217,6 +208,17 @@ impl Source for UsageLimits {
 
     fn run(self: Arc<Self>, run: Run) -> BoxFuture<'static, RunResult> {
         Box::pin(self.collect(run))
+    }
+}
+
+fn batch_of(observation: Value, now: Timestamp) -> QuotaBatch {
+    QuotaBatch {
+        items: vec![QuotaItem {
+            observation,
+            source_event_key: None,
+        }],
+        cursors: Vec::new(),
+        imported_at: now,
     }
 }
 
@@ -280,7 +282,7 @@ fn latest_observations(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     })?;
-    let latest = without_superseded_heads(heads, |head| QuotaHead {
+    let latest = without_superseded_heads(heads, &TimeZone::system(), |head| QuotaHead {
         account_scope: head.account_scope.as_deref(),
         last_observed_at: &head.last_observed_at,
         machine_id: &head.machine_id,

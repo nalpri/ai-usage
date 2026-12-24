@@ -1,6 +1,6 @@
 import type { JsonValue } from '../digest';
 import type { Clock } from '../sandbox/environment';
-import { type FileRecord, isLog } from './files';
+import { type FileRecord, isPrivateFile } from './files';
 
 export interface HttpRequest {
   readonly body?: string;
@@ -19,7 +19,10 @@ export interface HttpRequest {
 export type InterruptionPoint = 'publication' | 'quota-import';
 
 export interface ProcedureCall {
-  /** The fields of the input that repeat what an earlier answer said. The scenario decides all the others. */
+  /**
+   * The fields of the input that repeat what an earlier answer said, those of a nested one as `query.cursor`. The
+   * scenario decides all the others.
+   */
   readonly answered?: readonly string[];
   readonly input: { readonly [key: string]: JsonValue };
   readonly procedure: string;
@@ -150,11 +153,11 @@ const effectOnEngine = (result: JsonValue): Readonly<Record<string, JsonValue>> 
   return engineAddress === undefined || engineAddress === 'untouched' ? {} : { engineAddress };
 };
 
-/** What an action changed outside itself, the application's log aside. */
+/** What an action changed outside itself, the files aside that are the implementation's own affair. */
 export const effectsOf = ({ calls, files, leftRunning, result, stored }: ActionRecord): Effects => ({
   ...effectOnEngine(result),
   calls: calls.length,
-  files: files.filter((file) => !isLog(file)).map(({ change, path }) => ({ change, path })),
+  files: files.filter((file) => !isPrivateFile(file)).map(({ change, path }) => ({ change, path })),
   leftRunning,
   stored,
 });

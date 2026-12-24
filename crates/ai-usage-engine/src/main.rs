@@ -49,10 +49,12 @@ const THREADS: usize = 2;
 const LAST_THREADS: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
-    run().unwrap_or_else(|failure| {
+    let code = run().unwrap_or_else(|failure| {
         report::line(failure);
         ExitCode::FAILURE
-    })
+    });
+    report::finish();
+    code
 }
 
 fn run() -> Result<ExitCode, StartupFailure> {

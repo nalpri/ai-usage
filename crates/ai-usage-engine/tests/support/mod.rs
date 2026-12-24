@@ -130,11 +130,15 @@ impl Machine {
 
     /// Starts the engine and does not wait for it.
     pub fn start(&self, arguments: &[&str]) -> Engine {
+        self.start_with(arguments, Stdio::null())
+    }
+
+    pub fn start_with(&self, arguments: &[&str], output: impl Into<Stdio>) -> Engine {
         let errors = std::fs::File::create(self.path("errors")).unwrap();
         let engine = self
             .program(env!("CARGO_BIN_EXE_ai-usage-engine"))
             .args(arguments)
-            .stdout(Stdio::null())
+            .stdout(output)
             .stderr(errors)
             .spawn()
             .unwrap();

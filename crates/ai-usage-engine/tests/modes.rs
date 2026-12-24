@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::io::Write as _;
 use std::process::Output;
 use std::time::{Duration, Instant};
 
@@ -84,6 +85,25 @@ async fn one_command_that_is_interrupted_says_so_with_its_code() {
         machine.has_no_client_left().await;
         assert_eq!(machine.stored(), ["usage.sqlite"]);
     }
+}
+
+#[tokio::test]
+async fn an_outcome_that_nobody_reads_does_not_keep_the_signals_away() {
+    let machine = Machine::new(&answering());
+    let (unread, mut output) = std::io::pipe().unwrap();
+    let command = run_codex();
+    let engine = machine.start_with(&["once", &command], output.try_clone().unwrap());
+    // Fills the pipe, then waits like the engine until the end of the test.
+    let filling = std::thread::spawn(move || while output.write_all(&[b' '; 4096]).is_ok() {});
+    machine.has("home/processes").await;
+    machine.has_no_client_left().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    engine.signal(Signal::TERM);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    engine.signal(Signal::TERM);
+    assert_eq!(engine.ended().await.0, Some(143));
+    drop(unread);
+    filling.join().unwrap();
 }
 
 /// Only Linux tells a process that its parent is gone.

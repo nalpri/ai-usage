@@ -6,7 +6,7 @@ import type { ReferenceTree } from '../reference/materialize';
 import { VerificationRefusal } from '../refusal';
 import type { Observation } from '../replay/action';
 import { type Adapter, referenceAdapter } from '../replay/adapter';
-import { compareObservations, type Discrepancy, rejectionsOf } from '../replay/comparison';
+import { compareObservations, type Discrepancy, placesOf, rejectionsOf } from '../replay/comparison';
 import { type Fault, withFault } from '../replay/faults';
 import { REPLAY_TIMEOUT_MS, replay, type Scenario } from '../replay/replay';
 import type { HostTools } from '../sandbox/host-tools';
@@ -129,6 +129,7 @@ export const detectsMutations = (
           expected: rejectionsExpectedOf(mutation),
           fault: mutation.id,
           observed: rejectionsOf(discrepancies[index] ?? []),
+          places: placesOf(discrepancies[index] ?? []),
         })),
       );
     },
