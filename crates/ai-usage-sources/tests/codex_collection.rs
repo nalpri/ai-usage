@@ -119,6 +119,53 @@ fn a_file_is_read_again_only_when_it_changed() {
     assert_eq!(models(home.collect()), ["gpt-5.1"]);
 }
 
+/// Of one Session, with a list and a call that name a Skill, and the same of another one without a date.
+fn rollout_with_skill(skill: &str, lost: &str) -> String {
+    let list = |skill: &str| {
+        let text = format!("### Available skills\n- {skill}: Does it. (file: /opt/skills/{skill}/SKILL.md)");
+        json!({ "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": text }] })
+    };
+    let read = |skill: &str| {
+        let arguments = json!({ "cmd": format!("cat /opt/skills/{skill}/SKILL.md") }).to_string();
+        json!({ "type": "function_call", "name": "exec_command", "call_id": skill, "arguments": arguments })
+    };
+    let dated = [list(skill), read(skill)].map(|payload| {
+        json!({ "timestamp": "2026-05-01T10:00:00.000Z", "type": "response_item", "payload": payload }).to_string()
+    });
+    let undated =
+        [list(lost), read(lost)].map(|payload| json!({ "type": "response_item", "payload": payload }).to_string());
+    history("a", "gpt-5.5") + &dated.join("\n") + "\n" + &undated.join("\n") + "\n"
+}
+
+#[test]
+fn what_the_cache_knows_tells_the_same_of_the_skills() {
+    let home = Home::new();
+    for (name, skill, lost) in [("first", "alpha", "gamma"), ("second", "beta", "delta")] {
+        let path = home.path(name);
+        fs::write(&path, rollout_with_skill(skill, lost)).unwrap();
+        set_modified(&path, 1_780_000_000);
+    }
+    let first = home.collect();
+    let told: BTreeSet<(&str, &str)> = first
+        .skill_evidence
+        .observations
+        .iter()
+        .map(|told| (told.tier.as_str(), told.skill.as_str()))
+        .collect();
+    let expected = ["exposed", "inferred"].map(|tier| [(tier, "alpha"), (tier, "beta")]);
+    assert_eq!(told, expected.into_iter().flatten().collect());
+    assert_eq!(first.skill_evidence.observations.len(), 4);
+    for missed in [first.skill_evidence.exposures, first.skill_evidence.invocations] {
+        assert_eq!((missed.rejected, missed.is_cut), (2, false));
+    }
+
+    let entries = home.entries();
+    let second = home.collect();
+    assert_eq!(home.entries(), entries);
+    assert_eq!(second.skill_evidence, first.skill_evidence);
+    assert_eq!(second.warnings, first.warnings);
+}
+
 #[test]
 fn a_file_that_grows_is_read_whole() {
     let home = Home::new();

@@ -76,13 +76,12 @@ impl Reader {
     }
 }
 
-/// `-i`, also behind other letters and before the ending of a copy.
+/// `-i`, also behind other letters and before the ending of a copy. No table has the long one.
 fn writes_in_place(word: &str) -> bool {
-    let is_short = word.strip_prefix('-').is_some_and(|letters| {
+    word.strip_prefix('-').is_some_and(|letters| {
         let mut letters = letters.chars().take_while(char::is_ascii_alphabetic);
         letters.any(|letter| letter == 'i')
-    });
-    is_short || word.starts_with("--in-place")
+    })
 }
 
 const BRING_PATTERN: [&str; 4] = ["expression", "file", "regexp", "source"];

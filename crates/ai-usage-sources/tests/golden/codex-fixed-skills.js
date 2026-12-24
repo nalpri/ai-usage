@@ -84,6 +84,10 @@ const COMMANDS = [
   `cat - ${ALPHA}`,
   `cat -n ${ALPHA}`,
   `cat -Z ${ALPHA}`,
+  `rg - ${ALPHA}`,
+  `A=1 rg ${ALPHA}`,
+  `grep -i needle ${ALPHA}`,
+  `sed -eip ${ALPHA}`,
 ];
 const RUN = `cat ${ALPHA}`;
 /** The same for pieces of JavaScript. */
@@ -128,6 +132,10 @@ const SNIPPETS = [
   `exec_command({ url: "http://x", cmd: "${RUN}" })`,
   `exec_command({ a: 4 / 2, cmd: "${RUN}" })`,
   `exec_command({ cmd: "${RUN}" }) + "never ends`,
+  `/* exec_command({ cmd: "${RUN}" })`,
+  `exec_command({ cmd: exec_command({ cmd: "${RUN}" }) })`,
+  `exec_command({ note: "${RUN}", cmd: "ls" })`,
+  `const a = "never ends; exec_command({ cmd: '${RUN}' })`,
 ];
 
 const LISTS = {

@@ -55,9 +55,7 @@ fn items(text: &str) -> Option<Vec<Item>> {
             .into_iter()
             .find_map(|operator| Some((operator, rest.strip_prefix(operator)?)));
         if let Some((operator, after)) = operator {
-            let is_descriptor = |word: &Word| {
-                !word.is_quoted && !word.text.is_empty() && word.text.bytes().all(|byte| byte.is_ascii_digit())
-            };
+            let is_descriptor = |word: &Word| !word.is_quoted && word.text.bytes().all(|byte| byte.is_ascii_digit());
             // `2>` is one thing, whatever is between the two.
             if operator.contains(['<', '>']) && matches!(items.last(), Some(Item::Word(word)) if is_descriptor(word)) {
                 items.pop();
