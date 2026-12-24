@@ -293,7 +293,8 @@ mod tests {
     #[test]
     fn a_digest_is_made_of_sorted_members() {
         let value: Value =
-            json_input::from_str(r#"{"b":[{"z":1.0,"y":1e400}],"\uff5e":1,"😀":2,"10":3,"9":4,"a":{},"é":null}"#).unwrap();
+            json_input::from_str(r#"{"b":[{"z":1.0,"y":1e400}],"\uff5e":1,"😀":2,"10":3,"9":4,"a":{},"é":null}"#)
+                .unwrap();
         // What `stableUsageJson` makes of it.
         let expected = r#"{"9":4,"10":3,"a":{},"b":[{"y":null,"z":1}],"é":null,"😀":2,"～":1}"#;
         assert_eq!(canonical(&value), expected);
