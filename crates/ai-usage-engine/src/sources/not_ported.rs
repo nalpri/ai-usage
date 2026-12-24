@@ -161,6 +161,8 @@ mod tests {
             let host = machine.with_programs("programs");
             let exports = json!({ "cursor": { "usageExportDir": "exports", "usageExportPaths": ["one.csv"] } });
             fs::write(host.files.installation_config(), exports.to_string()).unwrap();
+            // The application may have made it for exports that never came.
+            fs::create_dir_all(machine.path(".ai-usage/cursor-exports")).unwrap();
             assert_eq!(availability(&host, id), Availability::NotDetected, "{id}");
             write(&machine.path(input));
             assert_eq!(availability(&host, id), Availability::Unsupported, "{input}");

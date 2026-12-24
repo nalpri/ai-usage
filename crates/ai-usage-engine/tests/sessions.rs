@@ -253,6 +253,34 @@ async fn the_sessions_of_claude_code_outlive_its_transcripts() {
     assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
 
+/// The engines of these tests run in Paris. What one of another zone kept of the same file does not hold there.
+#[tokio::test]
+async fn a_date_without_an_offset_is_one_of_the_machine() {
+    let machine = Machine::new(&answering());
+    let local = |text: String| text.replace("10:00:00.000Z", "10:00:00");
+    machine.codex_wrote("one", &local(history("one", "/work/parser", 100)));
+    machine.claude_wrote("two.jsonl", &local(transcript("two", 200)));
+    for (zone, start) in [
+        ("Asia/Tokyo", "2026-05-01T01:00:00.000Z"),
+        ("Europe/Paris", "2026-05-01T08:00:00.000Z"),
+    ] {
+        let mut program = machine.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+        program.arg("serve").args(["--port", "0"]).env("TZ", zone);
+        let engine = machine.ready(machine.start_program(program)).await;
+        for source_id in [CODEX, CLAUDE] {
+            machine.ask(Command::RunSource { source_id }).await;
+        }
+        machine.ask(Command::Publish).await;
+        assert_eq!(engine.stop().await, (Some(0), String::new()));
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let mut rows = store
+            .prepare("SELECT row_json ->> 'date' FROM usage_rows ORDER BY row_json ->> 'date'")
+            .unwrap();
+        let dates = rows.query_map((), |row| row.get::<_, String>(0)).unwrap();
+        assert_eq!(dates.map(Result::unwrap).collect::<Vec<_>>(), [start, start], "{zone}");
+    }
+}
+
 #[tokio::test]
 async fn a_machine_has_its_new_name_everywhere() {
     let machine = Machine::new(&answering());
