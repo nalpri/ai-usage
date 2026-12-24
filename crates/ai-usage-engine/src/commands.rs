@@ -101,6 +101,8 @@ pub(crate) enum CommandFailure {
     SourceNotCollected,
     Stopping,
     Panicked,
+    /// The store and the configuration do not agree, and the engine could not put that right.
+    Inconsistent,
 }
 
 impl CommandFailure {
@@ -115,6 +117,7 @@ impl CommandFailure {
             Self::SourceNotCollected => "source-not-collected",
             Self::Stopping => "stopping",
             Self::Panicked => "panicked",
+            Self::Inconsistent => "inconsistent",
         }
     }
 
@@ -128,7 +131,8 @@ impl CommandFailure {
             | Self::NotStored
             | Self::SourceNotCollected
             | Self::Stopping
-            | Self::Panicked => NOT_COMPLETED,
+            | Self::Panicked
+            | Self::Inconsistent => NOT_COMPLETED,
         }
     }
 }
@@ -298,19 +302,29 @@ impl Commands {
         }
     }
 
+    /// Refuses the commands that wait. The board says that the engine takes no more until it is started again.
+    pub(crate) fn refuse_what_waits(&self) {
+        let refused = ErrorPayload {
+            code: ErrorCode::EngineBusy,
+            message: "The usage engine requires restart recovery before another command can run.".to_owned(),
+        };
+        self.empty(&mut self.table(), &refused);
+    }
+
+    fn empty(&self, table: &mut Table, error: &ErrorPayload) {
+        for queue in [Queue::Ordinary, Queue::Overtaking] {
+            while let Some(queued) = table.lane(queue).queue.pop_front() {
+                self.end(table, queued.command.name(), queued.command_id, Err(error.clone()));
+            }
+        }
+    }
+
     /// Takes no more commands. Those that wait have failed, and so has a running one that can be stopped.
     pub(crate) fn close(&self) {
         let mut table = self.table();
         table.is_closed = true;
+        self.empty(&mut table, &aborted(NOT_COMPLETED));
         for queue in [Queue::Ordinary, Queue::Overtaking] {
-            while let Some(queued) = table.lane(queue).queue.pop_front() {
-                self.end(
-                    &mut table,
-                    queued.command.name(),
-                    queued.command_id,
-                    Err(aborted(NOT_COMPLETED)),
-                );
-            }
             if let Some(active) = &table.lane(queue).active
                 && can_be_stopped(active.command.name())
             {

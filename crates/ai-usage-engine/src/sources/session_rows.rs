@@ -1,9 +1,10 @@
 //! What a source of Sessions stores of a collection.
 //!
-//! Each batch is one transaction. A run that stops between two of them leaves what is stored, and the next one collects
-//! everything again: a row that did not change is not written again.
+//! The rows are one transaction, and the Sessions to retire another one after it. So the report that an engine publishes
+//! when it starts never has a part of the rows, however the one before ended.
 
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,18 +14,17 @@ use ai_usage_domain::usage_row::UsageRow;
 use ai_usage_sources::warning::CollectionWarning;
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
-use ai_usage_store_writer::rows::import::import_batch;
+use ai_usage_store_writer::rows::import::import_collection;
 use ai_usage_store_writer::rows::retire::retire_sessions;
-use jiff::Timestamp;
 
-use super::{Host, Run, RunReport, RunResult, warnings};
+use super::{Host, Run, RunFailure, RunReport, RunResult, warnings};
 
 /// Sessions that a collector gives a row to and wants to retire at once.
 pub(super) const EMITTED_AND_RETIRED: &str = "rowRetirement.emittedAndRetired";
 /// Sessions to retire whose row breaks a rule of the store.
 pub(super) const NOT_RETIRED: &str = "rowRetirement.storeRefused";
 
-/// Whether a source stored something that no publication was asked for yet. A run that fails after some of its batches
+/// Whether a source stored something that no publication was asked for yet. A run that stops after it stored the rows
 /// asks for none, so the next one that ends well does.
 #[derive(Clone, Default)]
 pub(super) struct Unpublished(Arc<AtomicBool>);
@@ -51,85 +51,68 @@ pub(super) struct Collected<Batches> {
     pub(super) warnings: Vec<CollectionWarning>,
 }
 
-/// What is left to store.
-struct Rest<Batches> {
-    batches: Batches,
-    to_retire: BTreeSet<String>,
+/// The rows are in the store.
+struct Imported {
+    row_count: u64,
+    /// Without the Sessions that have a row.
+    to_retire: Vec<String>,
     emitted_and_retired: u64,
-}
-
-impl<Batches: Iterator<Item = Vec<UsageRow>>> Rest<Batches> {
-    /// How many rows the next batch had, or `None` after the last one.
-    fn store_next(
-        &mut self,
-        writer: &mut StoreWriter,
-        (host, unpublished): (&Host, &Unpublished),
-        now: Timestamp,
-    ) -> Result<Option<usize>, StoreError> {
-        let Some(rows) = self.batches.next() else {
-            return Ok(None);
-        };
-        for id in rows.iter().filter_map(|row| row.source.source_session_id.as_ref()) {
-            // It was seen as work, so it stays.
-            self.emitted_and_retired += u64::from(self.to_retire.remove(id));
-        }
-        let count = rows.len();
-        let import = import_batch(writer, &host.machine.of_rows(), rows, now)?;
-        unpublished.note(import.inserted > 0 || import.updated > 0 || import.is_fleet_changed);
-        Ok(Some(count))
-    }
 }
 
 impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches> {
     /// Stores the rows, then retires what the collector takes back.
     pub(super) async fn store(
-        self,
+        mut self,
         source: SourceId,
         host: &Arc<Host>,
         run: &Run,
         unpublished: &Unpublished,
     ) -> RunResult {
         let definition = source.definition();
-        let row_count = count(self.row_count);
-        let tell = |completed: u64, message: Option<String>| {
-            run.progress.tell(Progress {
+        let (row_count, harness_key) = (count(self.row_count), self.harness_key);
+        let own_warnings = std::mem::take(&mut self.warnings);
+        let telling = run.progress.clone();
+        let tell = move |completed: u64, message: Option<String>| {
+            telling.tell(Progress {
                 completed: Some(completed),
                 message,
                 phase: ProgressPhase::Importing,
                 total: Some(row_count),
             });
         };
-        let now = host.clock.now();
-        let mut rest = Rest {
-            batches: self.batches,
-            to_retire: self.retired_session_ids.into_iter().collect(),
-            emitted_and_retired: 0,
-        };
-        let mut stored = 0;
-        loop {
-            tell(stored, None);
-            run.go_on()?;
-            let (sharing, noting) = (Arc::clone(host), unpublished.clone());
-            let next = move |writer: &mut StoreWriter| {
-                let batch = rest.store_next(writer, (&sharing, &noting), now)?;
-                Ok((rest, batch))
-            };
-            let batch;
-            (rest, batch) = host.write(source, next).await?;
-            let Some(batch) = batch else {
-                break;
-            };
-            stored += count(batch);
-        }
-        let to_retire: Vec<String> = rest.to_retire.into_iter().collect();
         let (sharing, noting) = (Arc::clone(host), unpublished.clone());
-        let retire = move |writer: &mut StoreWriter| {
-            let machine = sharing.machine.of_rows();
-            let retired = retire_sessions(writer, &machine, self.harness_key, &to_retire, sharing.clock.now())?;
-            noting.note(retired.retired > 0);
-            Ok(retired)
+        let (cancellation, tell_batch) = (run.cancellation.clone(), tell.clone());
+        let import = move |writer: &mut StoreWriter| {
+            let go_on = |stored: u64| {
+                if cancellation.is_cancelled() {
+                    return ControlFlow::Break(RunFailure::Stopped);
+                }
+                tell_batch(stored, None);
+                ControlFlow::Continue(())
+            };
+            self.import(writer, (&sharing, &noting), go_on)
         };
-        let retired = host.write(source, retire).await?;
+        let imported = match host.write(source, import).await? {
+            ControlFlow::Continue(imported) => imported,
+            ControlFlow::Break(stopped) => return Err(stopped),
+        };
+        let Imported {
+            row_count: stored,
+            to_retire,
+            emitted_and_retired,
+        } = imported;
+        let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
+        let retire = move |writer: &mut StoreWriter| {
+            // Asked where nothing comes between the answer and the retirement.
+            if cancellation.is_cancelled() {
+                return Ok(None);
+            }
+            let machine = sharing.machine.of_rows();
+            let retired = retire_sessions(writer, &machine, harness_key, &to_retire, sharing.clock.now())?;
+            noting.note(retired.retired > 0);
+            Ok(Some(retired))
+        };
+        let retired = host.write(source, retire).await?.ok_or(RunFailure::Stopped)?;
         if retired.retired > 0 {
             let sessions = if retired.retired == 1 { "session" } else { "sessions" };
             let message = format!(
@@ -147,10 +130,10 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         };
         // Before those of the collector, which may be as many as a source has room for.
         let own = [
-            refused(EMITTED_AND_RETIRED, rest.emitted_and_retired),
+            refused(EMITTED_AND_RETIRED, emitted_and_retired),
             refused(NOT_RETIRED, count(retired.skipped)),
         ];
-        let warnings = own.into_iter().flatten().chain(self.warnings);
+        let warnings = own.into_iter().flatten().chain(own_warnings);
         let warnings = warnings::told(definition.label, warnings, host.clock.now());
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
         run.go_on()?;
@@ -160,6 +143,46 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             warnings,
             has_changed: unpublished.take(),
             has_to_back_off: false,
+        })
+    }
+}
+
+impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
+    /// Stores every row or none. `go_on` is told how many rows were written before each batch, and may end the run.
+    fn import(
+        self,
+        writer: &mut StoreWriter,
+        (host, unpublished): (&Host, &Unpublished),
+        go_on: impl Fn(u64) -> ControlFlow<RunFailure>,
+    ) -> Result<ControlFlow<RunFailure, Imported>, StoreError> {
+        let mut imported = Imported {
+            row_count: 0,
+            to_retire: Vec::new(),
+            emitted_and_retired: 0,
+        };
+        let mut to_retire: BTreeSet<String> = self.retired_session_ids.into_iter().collect();
+        let mut batches = self.batches;
+        let next = || {
+            if let ControlFlow::Break(ended) = go_on(imported.row_count) {
+                return Some(ControlFlow::Break(ended));
+            }
+            let rows = batches.next()?;
+            for id in rows.iter().filter_map(|row| row.source.source_session_id.as_ref()) {
+                // It was seen as work, so it stays.
+                imported.emitted_and_retired += u64::from(to_retire.remove(id));
+            }
+            imported.row_count += count(rows.len());
+            Some(ControlFlow::Continue(rows))
+        };
+        let now = host.clock.now();
+        let stored = import_collection(writer, &host.machine.of_rows(), std::iter::from_fn(next), now)?;
+        Ok(match stored {
+            ControlFlow::Break(ended) => ControlFlow::Break(ended),
+            ControlFlow::Continue(rows) => {
+                unpublished.note(rows.inserted > 0 || rows.updated > 0 || rows.is_fleet_changed);
+                imported.to_retire = to_retire.into_iter().collect();
+                ControlFlow::Continue(imported)
+            }
         })
     }
 }
@@ -278,10 +301,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn what_a_stopped_run_stored_is_published_by_the_next_one() {
+    async fn a_run_that_is_stopped_stores_every_row_or_none_and_retires_nothing() {
         // The engine is told to stop while a batch is stored, or after the last one.
-        for (stopped_at, stored) in [(1, vec!["one"]), (3, vec!["one", "two"])] {
+        for (stopped_at, stored) in [(1, vec!["three"]), (2, vec!["three"]), (3, vec!["one", "three", "two"])] {
             let collector = Collector::new().await;
+            let (before, _progress) = run_of(SOURCE);
+            let report = collector
+                .store(batches(["three", "three"]), &[], &before)
+                .await
+                .unwrap();
+            assert!(report.has_changed);
             let (stopped, _progress) = run_of(SOURCE);
             let cancellation = stopped.cancellation.clone();
             let mut rows = batches(["one", "two"]);
@@ -297,16 +326,17 @@ mod tests {
             assert_eq!(result, Err(RunFailure::Stopped));
             assert_eq!(collector.active(), stored);
 
-            for has_changed in [true, false] {
+            // What it stored is published by the next one, which finds the same rows.
+            for has_changed in [stored.len() > 1, false] {
                 let (next, _progress) = run_of(SOURCE);
-                let report = collector.store(batches(["one", "one"]), &[], &next).await.unwrap();
+                let report = collector.store(batches(["three", "three"]), &[], &next).await.unwrap();
                 assert_eq!(report.has_changed, has_changed);
             }
         }
     }
 
     #[tokio::test]
-    async fn a_store_that_refuses_a_batch_fails_the_run() {
+    async fn a_store_that_refuses_a_batch_stores_nothing_and_fails_the_run() {
         let collector = Collector::new().await;
         let refuse = "CREATE TRIGGER refused BEFORE INSERT ON usage_rows WHEN NEW.source_session_id = 'two'
                       BEGIN SELECT RAISE(ABORT, 'refused'); END";
@@ -314,6 +344,6 @@ mod tests {
         let (failing, _progress) = run_of(SOURCE);
         let result = collector.store(batches(["one", "two"]), &["one"], &failing).await;
         assert_eq!(result, Err(RunFailure::Failed));
-        assert_eq!(collector.active(), ["one"]);
+        assert_eq!(collector.active(), [""; 0]);
     }
 }

@@ -1,9 +1,11 @@
 //! The one writer of the store, on a thread of its own.
 //!
-//! What is asked of it runs in the order it came in, one piece at a time. So nothing holds the store for longer than one
-//! piece: a source that writes much writes it in bounded batches, and a quota reading is stored between two of them.
+//! What is asked of it runs in the order it came in, one piece at a time, and a piece is one transaction at most. The
+//! longest one is the collection of a source, which readers see whole or not at all.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ai_usage_platform::clock::Clock;
 use ai_usage_store::StoreError;
@@ -24,7 +26,7 @@ enum Request {
 pub(crate) enum WriteError {
     #[error(transparent)]
     Store(#[from] StoreError),
-    /// The engine is stopping, or the thread of the store is gone.
+    /// The engine is stopping, or writes nothing any more, or the thread of the store is gone.
     #[error("the usage store is closed")]
     Closed,
 }
@@ -40,7 +42,10 @@ impl WriteError {
 }
 
 #[derive(Clone)]
-pub(crate) struct Store(mpsc::Sender<Request>);
+pub(crate) struct Store {
+    requests: mpsc::Sender<Request>,
+    is_refusing: Arc<AtomicBool>,
+}
 
 impl Store {
     /// Opens the store, and makes or migrates it when that is needed. The caller holds its lease.
@@ -60,7 +65,15 @@ impl Store {
             .spawn(serve)
             .map_err(|_| WriteError::Closed)?;
         is_open.await.map_err(|_| WriteError::Closed)??;
-        Ok(Self(requests))
+        Ok(Self {
+            requests,
+            is_refusing: Arc::default(),
+        })
+    }
+
+    /// Writes nothing any more, not even what was asked before. Only [`Self::close`] is left.
+    pub(crate) fn refuse_writes(&self) {
+        self.is_refusing.store(true, Ordering::Release);
     }
 
     /// Runs `work` on the store. It is run whole even when nobody waits for it any more.
@@ -69,15 +82,22 @@ impl Store {
         work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, WriteError> {
         let (answer, answered) = oneshot::channel();
-        let work: Work = Box::new(move |writer| drop(answer.send(work(writer))));
-        self.0.send(Request::Work(work)).await.map_err(|_| WriteError::Closed)?;
+        let is_refusing = Arc::clone(&self.is_refusing);
+        let work: Work = Box::new(move |writer| {
+            // Whoever waits for the answer learns that the store is closed.
+            if !is_refusing.load(Ordering::Acquire) {
+                drop(answer.send(work(writer)));
+            }
+        });
+        let request = Request::Work(work);
+        self.requests.send(request).await.map_err(|_| WriteError::Closed)?;
         Ok(answered.await.map_err(|_| WriteError::Closed)??)
     }
 
     /// Ends the thread once it did what was asked before, and leaves the store as one file.
     pub(crate) async fn close(&self) -> Result<(), WriteError> {
         let (answer, answered) = oneshot::channel();
-        self.0
+        self.requests
             .send(Request::Close(answer))
             .await
             .map_err(|_| WriteError::Closed)?;

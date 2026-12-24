@@ -7,10 +7,14 @@ use std::fs;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
+use ai_usage_control::error::ErrorCode;
+use ai_usage_control::event::Payload;
 use ai_usage_control::execution::Execution;
 use ai_usage_control::output::Output;
-use ai_usage_control::source_control::{Availability, LastOutcome, PublicationOutcome};
+use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle, PublicationOutcome};
+use ai_usage_control::status::Readiness;
 use ai_usage_store::StoreSnapshot;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use support::{Machine, answering};
 use tokio_util::sync::CancellationToken;
@@ -132,8 +136,18 @@ async fn sessions_are_collected_and_published() {
     let published = machine.status().await.current_publication();
     assert!(published.is_some());
 
-    // Nothing changed, so the report is the same.
+    // Nothing changed, so nobody asks for another report.
+    let publications = async || {
+        let state = machine.status().await.source_control.publication;
+        (
+            state.requested_generation,
+            state.dirty_generation,
+            state.published_generation,
+        )
+    };
+    let before = publications().await;
     machine.ask(run).await;
+    assert_eq!(publications().await, before);
     assert_eq!(machine.status().await.current_publication(), published);
 
     let state = machine.status().await.source_control.publication;
@@ -174,6 +188,83 @@ async fn a_machine_has_its_new_name_everywhere() {
         machine.served(),
         [served("one", "Laptop", 100), served("two", "Laptop", 200)]
     );
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
+/// The scan waits for its cache, which somebody else holds, until the quota was read.
+#[tokio::test]
+async fn a_quota_is_read_while_the_histories_are_scanned() {
+    let machine = Machine::new(&answering());
+    machine.codex_wrote("one", &history("one", "/work/parser", 100));
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+
+    let cache = Connection::open(machine.path("home/.config/ai-usage/codex-session-facts-cache.sqlite")).unwrap();
+    cache.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let engine = machine.serve().await;
+    machine.ran(SourceId::CodexUsageLimits).await;
+    let status = machine.status().await;
+    let mut entries = status.source_control.sources.iter();
+    let scan = entries.find(|entry| entry.id == CODEX).unwrap();
+    assert_eq!(
+        (scan.lifecycle, scan.last_outcome),
+        (Lifecycle::Running, LastOutcome::NotRun)
+    );
+    cache.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(machine.ran(CODEX).await.last_outcome, LastOutcome::Success);
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
+/// A store that has another name than the configuration would mix both, so nothing is written until the next start.
+#[tokio::test]
+async fn an_engine_that_cannot_put_a_name_back_writes_nothing_any_more() {
+    let machine = Machine::new(&answering());
+    machine.codex_wrote("one", &history("one", "/work/parser", 100));
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    let configuration = machine.path("home/.config/ai-usage/machine.json");
+    let before = fs::read(&configuration).unwrap();
+    fs::write(&configuration, "{ damaged").unwrap();
+    let in_the_store = |script: &str| {
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        store.execute_batch(script).unwrap();
+    };
+    in_the_store(
+        "CREATE TRIGGER kept BEFORE UPDATE ON usage_local_machine
+         WHEN NEW.machine_label = 'Machine one' BEGIN SELECT RAISE(ABORT, 'kept'); END",
+    );
+    let client = machine.client();
+    let mut changes = client.changes();
+    assert!(changes.next().await.is_ok());
+    let complete = async |command| {
+        let ended = client
+            .complete(&Execution::new(command, 5), &CancellationToken::new())
+            .await;
+        ended.map(|_| ()).map_err(|error| error.code())
+    };
+    let rename = Command::SetMachineLabel {
+        label: "Desk".to_owned(),
+    };
+    assert_eq!(complete(rename).await, Err(ErrorCode::CommandFailed));
+    let reason = loop {
+        if let Payload::Status(status) = changes.next().await.unwrap().payload
+            && let Readiness::Degraded(reason) = status.readiness
+        {
+            break reason.code;
+        }
+    };
+    assert_eq!(reason, "mutation-consistency-unknown");
+    assert_eq!(complete(Command::Publish).await, Err(ErrorCode::EngineUnavailable));
+    let expected = "usage-engine commandFailure=set-machine-label reason=inconsistent\n";
+    assert_eq!(engine.stop().await, (Some(0), expected.to_owned()));
+
+    // The configuration has the last word at the next start.
+    in_the_store("DROP TRIGGER kept");
+    fs::write(&configuration, before).unwrap();
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    assert_eq!(machine.served(), [served("one", "Machine one", 100)]);
     assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
 

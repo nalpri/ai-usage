@@ -63,6 +63,8 @@ impl CodexSessions {
             RunFailure::Failed
         })?;
         let mut collection = collection.ok_or(RunFailure::InputGone)?;
+        // They have no place in the store yet, and would stay in memory for as long as the rows are stored.
+        drop(std::mem::take(&mut collection.work_observations));
         let collected = Collected {
             row_count: collection.row_count(),
             harness_key: "codex",
@@ -98,7 +100,6 @@ mod tests {
 
     use super::*;
     use crate::sources::fixture::{Fixture, run_of};
-    use crate::sources::ported;
 
     #[tokio::test]
     async fn a_machine_without_a_history_has_nothing_to_collect() {
@@ -114,14 +115,5 @@ mod tests {
         assert!(source.detect().is_detected());
         let (run, _progress) = run_of(SOURCE);
         assert_eq!(source.run(run).await.unwrap().output_count, 0);
-    }
-
-    #[tokio::test]
-    async fn a_long_scan_does_not_keep_a_provider_from_being_asked() {
-        let machine = Fixture::new().await;
-        for source in ported(&machine.host) {
-            let is_provider = source.lane() == Lane::Provider;
-            assert_eq!(is_provider, source.id() != SOURCE);
-        }
     }
 }

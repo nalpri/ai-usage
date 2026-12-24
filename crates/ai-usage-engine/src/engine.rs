@@ -408,6 +408,7 @@ impl Runtime {
             machine,
             store: store.clone(),
             schedule,
+            halting: halting.clone(),
         });
         let executing = [Queue::Ordinary, Queue::Overtaking]
             .map(|queue| tokio::spawn(Arc::clone(&executor).serve(Arc::clone(&commands), queue)));

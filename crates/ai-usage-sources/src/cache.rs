@@ -109,6 +109,8 @@ enum CacheError {
     Io(#[from] io::Error),
     #[error("the cache is a link, or has another name")]
     Unsafe,
+    #[error("the database holds something else")]
+    Foreign,
 }
 
 impl<Reading: DeserializeOwned + Serialize> FileCache<Reading> {
@@ -206,6 +208,9 @@ fn connect(path: &Path) -> Result<Connection, CacheError> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
+    if has_a_table_of_others(&connection)? {
+        return Err(CacheError::Foreign);
+    }
     let found: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if found != LAYOUT {
         connection.execute_batch(&format!(
@@ -221,6 +226,12 @@ fn connect(path: &Path) -> Result<Connection, CacheError> {
         ))?;
     }
     Ok(connection)
+}
+
+/// Whether it is the database of somebody else, such as the store: its path is a setting too.
+fn has_a_table_of_others(connection: &Connection) -> Result<bool, rusqlite::Error> {
+    let query = "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE tbl_name <> 'readings')";
+    connection.query_row(query, (), |row| row.get(0))
 }
 
 /// SQLite gives its journal the mode of the database, so the database has to have it before.
@@ -401,6 +412,23 @@ mod tests {
         older.save();
         assert_eq!(newer.get(path, STAMP), None);
         assert_eq!((newer.trouble(), older.trouble()), (None, None));
+    }
+
+    #[test]
+    fn a_database_of_somebody_else_is_left_as_it_is() {
+        // Whatever number it has, and with a table of the same name too.
+        for layout in [5, LAYOUT] {
+            let kept = Kept::new();
+            let path = kept.place.path().join("cache.sqlite");
+            let theirs = format!("CREATE TABLE usage_rows (row_key TEXT); PRAGMA user_version = {layout}");
+            Connection::open(&path).unwrap().execute_batch(&theirs).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let mut cache = kept.open(1, LIMITS, "Europe/Paris");
+            assert_eq!(cache.trouble(), Some(CacheTrouble::Unreadable));
+            cache.keep(Path::new("/two"), STAMP, &"what was read".to_owned());
+            cache.finish(|_| true);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
     }
 
     #[test]

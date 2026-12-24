@@ -11,7 +11,7 @@ use ai_usage_config::update::UpdateError;
 use ai_usage_platform::clock::Clock;
 use tokio::sync::Mutex;
 
-use crate::own_machine::OwnMachine;
+use crate::own_machine::{NotRenamed, OwnMachine};
 use crate::store::{Store, WriteError};
 
 #[derive(Debug, thiserror::Error)]
@@ -23,6 +23,9 @@ pub(crate) enum ConfigurationError {
     Store(#[from] WriteError),
     #[error("the configuration was not written to its end")]
     Unwritten,
+    /// The store and the configuration say different things, and nothing is written any more.
+    #[error("the store does not follow the configuration")]
+    Inconsistent,
 }
 
 /// What does not change while the engine runs.
@@ -79,7 +82,8 @@ impl ConfigurationWriter {
         }
     }
 
-    /// Gives this machine another name, here and on the rows of the store.
+    /// Gives this machine another name, here and on the rows of the store. The store waits meanwhile, also for another
+    /// program that writes the configuration.
     pub(crate) async fn rename_machine(
         &self,
         machine: &OwnMachine,
@@ -88,7 +92,17 @@ impl ConfigurationWriter {
     ) -> Result<Machine, ConfigurationError> {
         let (clock, files) = (self.clock, self.files.clone());
         let (machine, label) = (machine.clone(), label.to_owned());
-        let renamed = store.write(move |writer| machine.rename(&label, writer, &files, &clock));
-        Ok(renamed.await??)
+        let own_store = store.clone();
+        let renamed = store.write(move |writer| match machine.rename(&label, writer, &files, &clock) {
+            Ok(machine) => Ok(Ok(machine)),
+            Err(NotRenamed::Store(error)) => Err(error),
+            Err(NotRenamed::Refused(refused)) => Ok(Err(ConfigurationError::Refused(refused))),
+            Err(NotRenamed::HalfWay) => {
+                // Before anything that waits for the store has its turn.
+                own_store.refuse_writes();
+                Ok(Err(ConfigurationError::Inconsistent))
+            }
+        });
+        renamed.await?
     }
 }
