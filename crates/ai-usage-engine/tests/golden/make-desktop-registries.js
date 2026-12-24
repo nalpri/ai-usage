@@ -54,7 +54,7 @@ const apply = (home, { copies, hex, isDirectory, isGone, link, mode, modifiedMs,
       writeFileSync(target, Buffer.from(hex, 'hex'));
     }
     if (text !== undefined) {
-      writeFileSync(target, text.padEnd(paddedTo));
+      writeFileSync(target, text + ' '.repeat(Math.max(0, paddedTo - Buffer.byteLength(text))));
     }
     if (modifiedMs !== undefined) {
       // A number below zero is now, and a date has no parts of a millisecond.

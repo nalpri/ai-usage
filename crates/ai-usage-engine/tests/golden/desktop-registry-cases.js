@@ -345,6 +345,8 @@ export const RULES = {
   'the largest file': once(
     file(session('a'), { paddedTo: MOST_BYTES }),
     file(session('b'), { paddedTo: MOST_BYTES + 1 }),
+    // It has no more letters than a file may have bytes.
+    file(session('c', { title: 'é' }), { paddedTo: MOST_BYTES + 1 }),
   ),
   'the largest number of files': once({ ...placed('account/home/local_#.json', '7'), copies: 2000 }),
   'too many files': once(
@@ -409,6 +411,8 @@ export const RULES = {
   'a Session with another title': [
     { changes: [file(session('beans')), file(session('peas'))] },
     { changes: [file(session('beans', { title: 'Beans' }))] },
+    // Of the same size, at the same place and of the same moment.
+    { changes: [file(session('beans', { title: 'Peans' }))] },
     { changes: [file(session('beans', { title: '\n Beans\u{a0}' }))] },
     { changes: [file(session('beans', { title: ' ' }))] },
     { changes: [file(session('beans', { cliSessionId: 'cli-other', title: 'Beans' }))] },
@@ -416,7 +420,7 @@ export const RULES = {
   'the title of the last active one': [
     { changes: [file(session('a')), file(session('b', { cliSessionId: 'cli-a', lastActivityAt: START }))] },
     { changes: [file(session('a', { lastActivityAt: START + 1 }))] },
-    { changes: [file(session('c', { lastActivityAt: START + 2, priorCliSessionIds: ['cli-a'] }))] },
+    { changes: [file(session('c', { lastActivityAt: START + 2, priorCliSessionIds: ['cli-before', 'cli-a'] }))] },
   ],
   'a title from a row that nobody can read': [
     { changes: [file(session('beans')), file(session('peas'))] },
