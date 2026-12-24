@@ -1,0 +1,149 @@
+import { test as base, expect, type Page } from '@playwright/test';
+import { ENGINES, Machine } from './machine';
+
+/** Longer than two probes of an engine that left, and than the first waits of a page before it asks again. */
+const SOON_ENOUGH = { timeout: 45_000 };
+const STATUS = /^Collection status: /;
+const OUT_OF_REACH = 'Collection status: Unavailable';
+
+/** A machine with its web server, for each test. */
+const test = base.extend<{ machine: Machine }>({
+  // Playwright reads the fixtures a fixture needs from this pattern.
+  // biome-ignore lint/correctness/noEmptyPattern: it needs none.
+  machine: async ({}, use) => {
+    const machine = await Machine.create();
+    try {
+      await machine.codexUses(57);
+      await machine.startWeb();
+      await use(machine);
+    } finally {
+      await machine.dispose();
+    }
+  },
+  baseURL: async ({ machine }, use) => {
+    await use(machine.origin);
+  },
+});
+test.setTimeout(120_000);
+
+const errorsOf = (page: Page): readonly string[] => {
+  const seen: string[] = [];
+  page.on('pageerror', (error) => seen.push(error.message));
+  return seen;
+};
+
+const weekly = (page: Page, usedPercent: number) =>
+  page
+    .getByRole('region', { name: 'Current quotas' })
+    .getByRole('button', { name: `Codex · Weekly ${usedPercent}% used` });
+
+/** Asks again until the page shows it: a run ends some time after its command was taken. */
+const readsWeekly = async (page: Page, usedPercent: number): Promise<void> => {
+  await expect(async () => {
+    await page.getByRole('main').getByRole('button', { name: 'Refresh' }).click();
+    await expect(weekly(page, usedPercent)).toBeVisible({ timeout: 1000 });
+  }).toPass(SOON_ENOUGH);
+};
+
+const codexLimits = (page: Page) =>
+  page.locator('[data-healthy-source-row], [data-source-card]').filter({ hasText: 'codex.usage-limits' });
+
+/** With the keyboard alone. */
+const press = async (page: Page, name: string, key: 'Enter' | 'Space'): Promise<void> => {
+  const role = key === 'Space' ? 'checkbox' : 'button';
+  const control = codexLimits(page).getByRole(role, { name });
+  await expect(control).toBeEnabled();
+  await control.focus();
+  await page.keyboard.press(key);
+};
+
+const openSources = async (page: Page): Promise<void> => {
+  await page.getByRole('link', { name: 'Sources', exact: true }).first().focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Sources', exact: true })).toBeVisible();
+  const healthy = page.locator('[data-healthy-source-summary] > summary');
+  await healthy.focus();
+  await page.keyboard.press('Enter');
+  await expect(codexLimits(page)).toBeVisible();
+};
+
+for (const kind of ENGINES) {
+  test.describe(`with the ${kind} engine`, () => {
+    test('a reading that is asked for comes into Quotas', async ({ machine, page }) => {
+      const errors = errorsOf(page);
+      await machine.startEngine(kind);
+      await page.goto('/quotas');
+      await readsWeekly(page, 57);
+
+      await openSources(page);
+      const starts = await machine.codexStarts();
+      await machine.codexUses(63);
+      await press(page, 'Run now', 'Enter');
+      await expect.poll(() => machine.codexStarts()).toBe(starts + 1);
+
+      await page.goBack();
+      await readsWeekly(page, 63);
+      await page.reload();
+      await expect(weekly(page, 63)).toBeVisible();
+      expect(errors).toEqual([]);
+    });
+
+    test('a source that is switched off stays off when the engine starts again', async ({ machine, page }) => {
+      await machine.startEngine(kind);
+      await page.goto('/quotas');
+      await openSources(page);
+      await press(page, 'Enabled', 'Space');
+      await expect(codexLimits(page).getByRole('checkbox')).not.toBeChecked();
+      await expect(codexLimits(page).getByRole('button', { name: 'Run now' })).toBeDisabled();
+
+      await machine.stopEngine();
+      await machine.startEngine(kind);
+      await page.reload();
+      await expect(codexLimits(page).getByRole('checkbox')).toBeEnabled(SOON_ENOUGH);
+      await expect(codexLimits(page).getByRole('checkbox')).not.toBeChecked();
+    });
+
+    test('without its engine the application keeps what it read, and finds the next one', async ({ machine, page }) => {
+      const errors = errorsOf(page);
+      await machine.startEngine(kind);
+      await page.goto('/quotas');
+      await readsWeekly(page, 57);
+      await expect(page.getByRole('button', { name: STATUS })).not.toHaveAccessibleName(OUT_OF_REACH);
+
+      await machine.stopEngine();
+      await expect(page.getByRole('button', { name: OUT_OF_REACH })).toBeVisible(SOON_ENOUGH);
+      await page.reload();
+      await expect(weekly(page, 57)).toBeVisible();
+
+      await machine.codexUses(64);
+      await machine.startEngine(kind);
+      await expect(page.getByRole('button', { name: OUT_OF_REACH })).toHaveCount(0, SOON_ENOUGH);
+      await openSources(page);
+      await press(page, 'Run now', 'Enter');
+      await page.goBack();
+      await readsWeekly(page, 64);
+      expect(errors).toEqual([]);
+    });
+
+    test('a page that is open goes on when the web server starts again', async ({ machine, page }) => {
+      const errors = errorsOf(page);
+      await machine.startEngine(kind);
+      await page.goto('/quotas');
+      await readsWeekly(page, 57);
+
+      await machine.stopWeb();
+      await expect(page.getByRole('button', { name: OUT_OF_REACH })).toBeVisible(SOON_ENOUGH);
+      await page.getByRole('main').getByRole('button', { name: 'Refresh' }).click();
+      await expect(weekly(page, 57)).toBeVisible();
+
+      await machine.startWeb();
+      await expect(page.getByRole('button', { name: OUT_OF_REACH })).toHaveCount(0, SOON_ENOUGH);
+      await openSources(page);
+      await machine.codexUses(65);
+      await press(page, 'Run now', 'Enter');
+      await page.goBack();
+      await readsWeekly(page, 65);
+      expect(errors).toEqual([]);
+    });
+  });
+}
