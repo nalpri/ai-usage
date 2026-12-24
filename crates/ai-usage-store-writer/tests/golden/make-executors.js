@@ -51,7 +51,7 @@ const observation = () => ({
 });
 
 /** The oldest one of a pass goes at once, and none of the same pass takes its number. */
-const at = (minute) => ({
+const at = (minutes) => ({
   accountFingerprint: null,
   authEvidence: 'codex login status exit 0',
   authMethod: null,
@@ -59,7 +59,7 @@ const at = (minute) => ({
   binaryPath: '/programs/client',
   harness: 'codex',
   machineId: 'machine-three',
-  observedAt: new Date(Date.UTC(2026, 6, 14, 10, minute)).toISOString(),
+  observedAt: new Date(Date.UTC(2026, 6, 14, 10, minutes)).toISOString(),
   outcome: 'observed',
   version: '1.2.3',
 });
