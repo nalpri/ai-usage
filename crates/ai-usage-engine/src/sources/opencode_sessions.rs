@@ -203,6 +203,10 @@ mod tests {
         let stopped = Arc::clone(&used.source).run(run).await;
         assert_eq!(stopped, Err(RunFailure::Stopped));
         assert_eq!(used.stored(), []);
+        // The database was not even read, or the cache would hold what it says.
+        let cache = Connection::open(&used.source.places.cache).unwrap();
+        let kept = cache.query_row("SELECT count(*) FROM readings", (), |row| row.get::<_, i64>(0));
+        assert_eq!(kept, Ok(0));
         assert_eq!(used.run().await.unwrap().output_count, 1);
     }
 }
