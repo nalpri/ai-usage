@@ -296,7 +296,7 @@ pub fn is_javascript_space(character: char) -> bool {
 }
 
 /// `YYYY-MM-DDTHH:MM:SS`, any fraction, then `Z` or an offset, for a day and a time that exist.
-fn is_rfc3339(text: &str) -> bool {
+pub fn is_rfc3339(text: &str) -> bool {
     let (Some(seconds), Some(rest)) = (text.get(..19), text.get(19..)) else {
         return false;
     };

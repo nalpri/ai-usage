@@ -11,6 +11,7 @@ pub mod json;
 pub mod private_files;
 pub mod quota_observation;
 pub mod quota_read;
+pub mod report_support;
 pub mod schema;
 pub mod served;
 pub mod session_filter;
