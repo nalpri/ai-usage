@@ -164,7 +164,7 @@ pub(crate) type Publish = Box<dyn Fn(Execution) -> BoxFuture<'static, Result<Pub
 /// What a schedule starts with.
 pub(crate) struct Setup {
     pub(crate) clock: Clock,
-    /// From then on nothing is read at its cadence. What was queued before and what is asked for still runs.
+    /// From then on nothing is read that nobody waits for.
     pub(crate) closing: CancellationToken,
     pub(crate) collecting: Collecting,
     pub(crate) log: EventLog,
@@ -632,6 +632,11 @@ impl Scheduler {
 
     fn start_run(&mut self, &QueuedRun { job, at, due, trigger }: &QueuedRun, lane: Lane) {
         let now = self.clock.now();
+        if self.closing.is_cancelled() && !self.is_wanted(job.source, trigger) {
+            self.state.withdraw(job, now);
+            self.release(job.source, None);
+            return;
+        }
         match self.state.start(job, now) {
             Start::Run => {
                 // A history can still be read later. What a provider would have said is gone.
@@ -648,6 +653,15 @@ impl Scheduler {
             }
             Start::Skip { again: Some(job) } => self.queue(job, trigger, None),
             Start::Skip { again: None } => self.release(job.source, None),
+        }
+    }
+
+    /// Whether somebody asked for the run, or joined one that the engine queued by itself.
+    fn is_wanted(&self, source: SourceId, trigger: Trigger) -> bool {
+        let is_waiting = |waiters: &Vec<Waiter>| waiters.iter().any(|waiter| !waiter.is_closed());
+        match trigger {
+            Trigger::Manual => true,
+            Trigger::Cadence | Trigger::Detection => self.waiting.get(&source).is_some_and(is_waiting),
         }
     }
 

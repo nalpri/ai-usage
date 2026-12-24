@@ -283,11 +283,13 @@ async fn a_date_without_an_offset_is_one_of_the_machine() {
     }
 }
 
-/// Whoever changed something is told so and finds it in the report, also when the engine is told to end meanwhile.
+/// Whoever changed something is told so and finds it in the report, also when the engine is told to end meanwhile. What
+/// the engine queued by itself is left to the next one.
 #[tokio::test]
 async fn a_command_that_changed_something_ends_before_the_engine() {
     let machine = Machine::new(&answering());
     machine.claude_wrote("one.jsonl", &transcript("one", 100));
+    machine.codex_wrote("two", &history("two", "/work/parser", 200));
     // The engine waits for this cache for some seconds. Its next report comes after the Sessions.
     let cache = machine.path("home/.config/ai-usage/claude-session-facts-cache.sqlite");
     let cache = Connection::open(cache).unwrap();
@@ -311,11 +313,14 @@ async fn a_command_that_changed_something_ends_before_the_engine() {
 
     engine.signal(Signal::TERM);
     let mut ended = async || {
-        loop {
-            if let Payload::CommandCompleted(completion) = changes.next().await.unwrap().payload {
-                break completion.outcome.map_err(|error| error.code);
+        let ended = async {
+            loop {
+                if let Payload::CommandCompleted(completion) = changes.next().await.unwrap().payload {
+                    break completion.outcome.map_err(|error| error.code);
+                }
             }
-        }
+        };
+        tokio::time::timeout(LONGEST, ended).await.unwrap()
     };
     // The one that waited for its turn never has it.
     assert_eq!(ended().await, Err(ErrorCode::Aborted));

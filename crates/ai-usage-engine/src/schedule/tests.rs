@@ -475,6 +475,43 @@ async fn a_schedule_that_closes_only_does_what_it_is_asked_for() {
     assert_eq!(resting.started(), 2);
 }
 
+/// The report of a command is behind them in the queue, and the engine does not wait for ever.
+#[tokio::test(start_paused = true)]
+async fn what_the_engine_queued_by_itself_does_not_run_once_it_ends() {
+    for is_joined in [false, true] {
+        let permits = Arc::new(Semaphore::new(0));
+        let running = held(SourceId::ClaudeSessions, Lane::Heavy, &permits);
+        let queued = held(SourceId::CodexSessions, Lane::Heavy, &permits);
+        let scheduled = Scheduled::new(vec![Arc::clone(&running), Arc::clone(&queued)]).await;
+        pass(MOMENT).await;
+        assert_eq!((running.started(), queued.started()), (1, 0));
+        let ending = async {
+            pass(MOMENT).await;
+            scheduled.closing.cancel();
+            permits.add_permits(2);
+        };
+        if is_joined {
+            let enabling = scheduled.ask(Demand::SetEnabled(queued.id, true));
+            let (ended, ()) = tokio::join!(enabling, ending);
+            assert_eq!(ended.first().unwrap().uncollected, None);
+        } else {
+            // The command that asked for this run was stopped.
+            drop(scheduled.schedule.demand(Demand::Run(queued.id)).await);
+            let (published, ()) = tokio::join!(scheduled.ask(Demand::Publish), ending);
+            assert!(published.is_empty());
+        }
+        let entry = scheduled.entry(queued.id);
+        if is_joined {
+            assert_eq!((queued.started(), entry.last_outcome), (1, LastOutcome::Success));
+        } else {
+            assert_eq!((queued.started(), entry.last_outcome), (0, LastOutcome::NotRun));
+            assert_eq!((entry.lifecycle, entry.next_due_at), (Lifecycle::Scheduled, None));
+        }
+        let told = scheduled.told.lock().unwrap();
+        assert_eq!(told.last().unwrap().queue_depth, 0);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_run_that_does_not_end_does_not_hold_the_stop_up() {
     let endless = Fake::new(SourceId::ClaudeUsageLimits, Lane::Provider, |_| {

@@ -231,7 +231,7 @@ impl<'a> TranscriptReader<'a> {
         }
         self.own.count += 1;
         if self.own.count <= MAX_RECORDS {
-            self.add(&record);
+            self.add(&record, line);
         } else if self.is_in_copy {
             self.own.has_dates |= self.date(&record).is_some();
         }
@@ -256,7 +256,7 @@ impl<'a> TranscriptReader<'a> {
         }
     }
 
-    fn add(&mut self, record: &Value) {
+    fn add(&mut self, record: &Value, line: &str) {
         let own = &mut self.own;
         let type_name = text(record, "type");
         if let Some(unknown) = type_name.filter(|name| !KNOWN_TYPES.contains(name)) {
@@ -266,7 +266,7 @@ impl<'a> TranscriptReader<'a> {
         if own.entry_point.is_none() {
             own.entry_point = text(record, "entrypoint").map(str::to_owned);
         }
-        if let Some(event) = self.records.event(record) {
+        if let Some(event) = self.records.event(record, line) {
             own.has_dates = true;
             own.events.push(event);
         } else if matches!(type_name, None | Some("user" | "assistant")) {
