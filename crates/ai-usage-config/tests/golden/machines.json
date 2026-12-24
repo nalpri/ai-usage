@@ -1,0 +1,34 @@
+[
+  {
+    "machine": null,
+    "value": "null"
+  },
+  {
+    "machine": "{\"id\": \"machine-corpus\", \"label\": \"Corpus workstation\"}",
+    "value": "{\"id\":\"machine-corpus\",\"label\":\"Corpus workstation\"}"
+  },
+  {
+    "machine": "{\"id\": \"machine-corpus\", \"label\": \"\", \"zzExtra\": \"kept\"}",
+    "value": "{\"id\":\"machine-corpus\",\"label\":\"\",\"zzExtra\":\"kept\"}"
+  },
+  {
+    "machine": "{\"id\": \"\", \"label\": \"Corpus\"}",
+    "refusal": "readMachineConfig <home>/.config/ai-usage/machine.json: Invalid machine config: <home>/.config/ai-usage/machine.json"
+  },
+  {
+    "machine": "{\"id\": \"machine-corpus\"}",
+    "refusal": "readMachineConfig <home>/.config/ai-usage/machine.json: Invalid machine config: <home>/.config/ai-usage/machine.json"
+  },
+  {
+    "machine": "{\"id\": 7, \"label\": \"Corpus\"}",
+    "refusal": "readMachineConfig <home>/.config/ai-usage/machine.json: Invalid machine config: <home>/.config/ai-usage/machine.json"
+  },
+  {
+    "machine": "[]",
+    "refusal": "readMachineConfig <home>/.config/ai-usage/machine.json: Invalid machine config: <home>/.config/ai-usage/machine.json"
+  },
+  {
+    "machine": "{\"id\": fixturetoken}",
+    "refusal": "readMachineConfig <home>/.config/ai-usage/machine.json: machine config is not valid JSON"
+  }
+]
