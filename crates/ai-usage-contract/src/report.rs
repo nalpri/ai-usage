@@ -1,8 +1,10 @@
 //! The report as a whole: its current revision, and what a page shows of it before it asks for any list.
 
+mod activity;
 mod breakdown;
 mod overview;
 mod scope;
+mod support;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
@@ -18,6 +20,10 @@ use crate::request::{EmptyRequest, not_null};
 use crate::session::SessionRow;
 use crate::text::{Instant, Name, Revision};
 
+pub use activity::{
+    ActivityRange, ReadActivity, ReportActivityCell, ReportActivityLatest, ReportActivityPeriod, ReportActivityRange,
+    ReportActivityResult, ReportActivitySelection, RollingDays, UnavailableActivity,
+};
 pub use breakdown::{
     Breakdown, BreakdownContext, BreakdownGroup, BreakdownGroups, BreakdownRequest, BreakdownResult,
     ConfiguredProjectGroup, FocusedBreakdown, LineMeasurement, ProjectBreakdown, ReadBreakdown, ReportedProjectGroup,
@@ -31,6 +37,7 @@ pub use overview::{
     TimelineGranularity, TimelineMember, TimelineOptions, TimelineRangeTotals, TimelineSeries,
 };
 pub use scope::{ReportDimension, ReportScope};
+pub use support::{FocusedSupport, ReadSupport, SupportRequest, SupportResult};
 
 /// The first answer of a page is no larger. What does not fit is left out and counted.
 const MAXIMUM_ANSWER_BYTES: usize = 512 * 1024;
