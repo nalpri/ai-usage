@@ -89,6 +89,36 @@ test('the period chooses the campaigns, and stays in the address', async ({ page
   await expect(campaigns(page)).toContainText('4 of 4 campaigns · most recent first');
 });
 
+/** The day it was so long ago, as the page writes it in its own time zone. */
+const dayBefore = (page: Page, days: number): Promise<string> =>
+  page.evaluate((count) => {
+    const day = new Date();
+    day.setDate(day.getDate() - count);
+    return [day.getFullYear(), day.getMonth() + 1, day.getDate()]
+      .map((part) => String(part).padStart(2, '0'))
+      .join('-');
+  }, days);
+
+test("a period of one's own is written, then moved with the brush, by the keyboard", async ({ page }) => {
+  await open(page);
+  await choosePeriod(page, 'Choose a custom report period');
+  const from = page.getByLabel('From', { exact: true });
+  await expect(from).toBeFocused();
+  await from.fill(await dayBefore(page, 47));
+  await page.keyboard.press('Tab');
+  await expect(campaigns(page)).toContainText('4 of 4 campaigns · most recent first');
+
+  const start = page.getByRole('slider').first();
+  await start.focus();
+  for (let day = 0; day < 5; day += 1) {
+    await page.keyboard.press('ArrowRight');
+  }
+  await expect(from).toHaveValue(await dayBefore(page, 42));
+  await expect(page).toHaveURL(new RegExp(`[?&]range=${await dayBefore(page, 42)}\\.\\.`));
+  await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
+  await expect(start).toBeFocused();
+});
+
 test('a search finds the campaigns of the Sessions, and names these', async ({ page }) => {
   await open(page);
   await page.keyboard.press('/');
