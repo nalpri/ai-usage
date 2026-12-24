@@ -35,6 +35,7 @@ const FRAGMENT_GUARD = `<script>
  *
  * - A page that comes soon is not announced by a word that only flashes. The wait is a delay, which the stylesheet leaves
  *   as it is for a reader who wants less motion.
+ * - It takes no place in the page: a list that is shown measures how far down it begins before the text is hidden.
  * - The router hears Back and Forward from the end of its first navigation on. Before that, the entry that the reader went
  *   to is opened by the browser. The router would write the address that it began with over it.
  * - A script that does not come leaves no page to wait for, and neither does a browser without scripts.
@@ -42,8 +43,9 @@ const FRAGMENT_GUARD = `<script>
 const OPENING = `<style>
       .opening {
         display: grid;
-        min-height: 100vh;
+        inset: 0;
         place-items: center;
+        position: fixed;
       }
       #opening {
         animation: opening 1ms 400ms backwards;
