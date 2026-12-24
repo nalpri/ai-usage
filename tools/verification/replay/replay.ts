@@ -18,6 +18,7 @@ import {
 } from './action';
 import type { Adapter, Places } from './adapter';
 import { withInterruption } from './alterations';
+import { type Companion, type CompanionProgram, type Companions, companionsIn } from './companions';
 import { listenFor } from './confidential';
 import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
@@ -39,6 +40,13 @@ export interface Player {
    * `<installation>` in it are those of the implementation.
    */
   readonly play: (name: string, action: Action, at: string) => Promise<JsonValue>;
+  /** Takes files away, as a coding tool would between two actions. One that the application took away is gone already. */
+  readonly remove: (files: readonly string[]) => Promise<void>;
+  /**
+   * Starts a program that works on its own files, as a coding tool does, and waits until it has done what `request` asks.
+   * It then stays beside every action until the scenario ends it. `<home>` in the request is that of the implementation.
+   */
+  readonly start: (program: CompanionProgram, request: JsonValue) => Promise<Companion>;
   /** Adds files as a fixture has them, as a coding tool would between two actions. */
   readonly write: (files: Fixture['files']) => Promise<void>;
 }
@@ -233,21 +241,28 @@ const mayWrite = (action: Action): boolean => {
 
 /** What a process that is ending is given before it counts as one that goes on. */
 const GOES_ON_AFTER_MS = 1000;
-const LOOK_EVERY_MS = 20;
+const REMOVE_TIMEOUT_MS = 15_000;
 
 /**
  * How many processes an action leaves running. They are ended, unless the next action is to meet them: its scenario then
  * knows that they change nothing more.
  */
-const leftRunningAfter = async (sandbox: Sandbox, action: Action): Promise<number> => {
-  if (action.kind !== 'steps' || action.leavesRunning === undefined) {
-    return await sandbox.endLeftovers();
+const leftRunningAfter = (companions: Companions, action: Action): Promise<number> =>
+  action.kind !== 'steps' || action.leavesRunning === undefined
+    ? companions.endLeftovers()
+    : companions.othersAfter(GOES_ON_AFTER_MS);
+
+const removeFiles = async (sandbox: Sandbox, files: readonly string[]): Promise<void> => {
+  const { ending, exitCode, stderr } = await sandbox.run({
+    command: [INNER.bun, `${INNER.verifier}/remove-files.ts`],
+    stdin: JSON.stringify(files),
+    timeoutMs: REMOVE_TIMEOUT_MS,
+  });
+  if (ending !== 'exited' || exitCode !== 0) {
+    throw new VerificationRefusal('fixture.remove-failed', 'The sandbox could not remove its files.', {
+      detail: stderr,
+    });
   }
-  const until = performance.now() + GOES_ON_AFTER_MS;
-  while (sandbox.members().length > 0 && performance.now() < until) {
-    await Bun.sleep(LOOK_EVERY_MS);
-  }
-  return sandbox.members().length;
 };
 
 /** The files of the store count where nobody may have written them, or where they are left without a database. */
@@ -277,6 +292,7 @@ const record = async (
   const { configuration } = scenario;
   const sources = new Set(Object.keys(scenario.fixture.files).map((file) => fileBelowWork(file, places)));
   const look = () => captureTree(work, isHarnessFile);
+  const companions = companionsIn(sandbox);
   const actions: Seen[] = [];
   const results: Record<string, JsonValue> = {};
   const inputs: JsonValue[] = [{ timeZone }];
@@ -334,7 +350,7 @@ const record = async (
         : await adapter.perform(listening.sandbox, atPlaces(withEarlierAnswers(action, results), places), moment);
       results[name] = outcome;
       // Before anything is read from the host: nothing may move the files meanwhile.
-      const leftRunning = await leftRunningAfter(sandbox, action);
+      const leftRunning = await leftRunningAfter(companions, action);
       const after = await look();
       const touched = [...sources].filter((file) => before.modified.get(file) !== after.modified.get(file));
       const states = { after: after.manifest, before: before.manifest, touched };
@@ -366,6 +382,26 @@ const record = async (
       before = after;
       return outcome;
     },
+    remove: async (files) => {
+      inputs.push({ removed: files });
+      await removeFiles(
+        sandbox,
+        files.map((file) => fileBelowWork(file, places)),
+      );
+      before = await look();
+    },
+    start: async (program, request) => {
+      declare(request);
+      inputs.push({ program, request });
+      const { close, kill } = await companions.start(program, atPlaces(request, places));
+      before = await look();
+      const ending = (name: string, end: () => Promise<void>) => async (): Promise<void> => {
+        inputs.push({ [name]: program });
+        await end();
+        before = await look();
+      };
+      return { close: ending('closed', close), kill: ending('killed', kill) };
+    },
     write: async (files) => {
       declare(files as unknown as JsonValue);
       inputs.push(files as unknown as JsonValue);
@@ -381,6 +417,9 @@ const record = async (
       }
     },
   });
+  if (companions.running() > 0) {
+    throw new VerificationRefusal('replay.program-goes-on', `${scenario.id} ends with a program that it started.`);
+  }
   return { actions, declared, exercised, inputs, tools: startedTools(sandbox.calls()) };
 };
 
