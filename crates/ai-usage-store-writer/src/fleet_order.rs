@@ -4,10 +4,13 @@ use ai_usage_store::StoreFailure;
 use ai_usage_store::text_order::TextOrder;
 use rusqlite::Connection;
 
-/// Writes the order again from the names in the rows. A machine has the name of the row that was seen last.
+use crate::rows::text_of;
+
+/// Writes the order again from the names in the rows. A machine has the name of the row that was seen last, or its identity
+/// when that one is no text. A machine whose identity is no text has no place.
 pub(crate) fn rebuild(store: &Connection) -> Result<(), StoreFailure> {
     let order = TextOrder::new()?;
-    let mut machines: Vec<(String, String)> = store
+    let machines: Vec<(Option<String>, Option<String>)> = store
         .prepare(
             "WITH ranked AS (
                SELECT machine_label, origin_machine_id,
@@ -20,8 +23,12 @@ pub(crate) fn rebuild(store: &Connection) -> Result<(), StoreFailure> {
              WHERE freshness = 1
              ORDER BY origin_machine_id",
         )?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map([], |row| Ok((text_of(row, 0)?, text_of(row, 1)?)))?
         .collect::<Result<_, _>>()?;
+    let mut machines: Vec<(String, String)> = machines
+        .into_iter()
+        .filter_map(|(name, id)| id.map(|id| (name.unwrap_or_else(|| id.clone()), id)))
+        .collect();
     machines.sort_by(|(left, left_id), (right, right_id)| {
         order
             .compare(left, right)

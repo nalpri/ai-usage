@@ -322,6 +322,43 @@ fn a_row_with_a_value_of_another_type_is_written_again() {
     }
 }
 
+#[test]
+fn a_name_of_a_machine_that_is_no_text_leaves_the_others_in_order() {
+    let mut store = Store::new();
+    let laptop = RowMachine {
+        id: "laptop".to_owned(),
+        label: "Attic".to_owned(),
+    };
+    let garage = RowMachine {
+        id: "garage".to_owned(),
+        label: "Garage".to_owned(),
+    };
+    for machine in [&laptop, &garage] {
+        import_batch(&mut store.writer, machine, vec![session("one", 1)], instant(MORNING)).unwrap();
+    }
+    Connection::open(&store.path)
+        .unwrap()
+        .execute_batch(
+            "UPDATE usage_rows SET machine_label = CAST(machine_label AS BLOB) WHERE origin_machine_id = 'laptop';
+             UPDATE usage_rows SET origin_machine_id = CAST(origin_machine_id AS BLOB)
+             WHERE origin_machine_id = 'garage';
+             UPDATE usage_rows SET fleet_metadata_valid = 1",
+        )
+        .unwrap();
+    let shown = "SELECT machine_label FROM usage_machine_fleet_order ORDER BY sort_rank";
+    // Another machine makes the order again, then the first one, which has its name back.
+    assert_eq!(store.import(&[session("two", 1)], MORNING).inserted, 1);
+    assert_eq!(store.read::<String>(shown), ["Desk", "laptop"]);
+    import_batch(
+        &mut store.writer,
+        &laptop,
+        vec![session("three", 1)],
+        instant(SAME_HOUR),
+    )
+    .unwrap();
+    assert_eq!(store.read::<String>(shown), ["Attic", "Desk"]);
+}
+
 /// The readers of the two counters only ask whether each is the one they know. `rows_typescript.rs` publishes both stores.
 #[test]
 fn a_pass_stores_the_same_rows_in_one_batch_or_in_many() {
@@ -347,12 +384,20 @@ fn only_the_sessions_that_are_named_are_retired() {
     let mut store = Store::new();
     let mut elsewhere = session("one", 1);
     elsewhere.source.harness_key = "cursor".to_owned();
-    store.import(&[session("one", 1), session("two", 1), elsewhere], MORNING);
-    let ids = ["one", "one", "three"].map(str::to_owned);
+    let superseded = session("superseded", 1);
+    store.import(&[session("one", 1), session("two", 1), elsewhere, superseded], MORNING);
+    Connection::open(&store.path)
+        .unwrap()
+        .execute_batch(
+            "UPDATE usage_rows SET status = 'superseded', row_json = json_set(row_json, '$.status', 'superseded')
+             WHERE source_session_id = 'superseded'",
+        )
+        .unwrap();
+    let ids = ["one", "one", "three", "superseded"].map(str::to_owned);
     let retire = |store: &mut Store| retire_sessions(&mut store.writer, &desk(), "codex", &ids, instant(SAME_HOUR));
     let retired = Retired {
         retired: 1,
-        unmatched: 1,
+        unmatched: 2,
         ..Retired::default()
     };
     assert_eq!(retire(&mut store).unwrap(), retired);
@@ -362,7 +407,7 @@ fn only_the_sessions_that_are_named_are_retired() {
     );
     let retired_before = Retired {
         already_retired: 1,
-        unmatched: 1,
+        unmatched: 2,
         ..Retired::default()
     };
     assert_eq!(retire(&mut store).unwrap(), retired_before);
