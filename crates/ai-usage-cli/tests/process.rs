@@ -9,8 +9,8 @@
 mod support;
 
 use std::fs::{OpenOptions, read_to_string, write};
-use std::io::{Read as _, Write as _};
-use std::net::TcpListener;
+use std::io::{PipeReader, PipeWriter, Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -19,6 +19,7 @@ use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::identity::{InstanceId, TargetId};
 use ai_usage_control::rendezvous::Rendezvous;
 use ai_usage_control::token::Token;
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::{Value, json};
 use support::{Answer, INSTANCE, Machine, source, status};
@@ -210,6 +211,105 @@ fn only_a_document_needs_a_reader() {
     }
 }
 
+/// A pipe that takes nothing more until somebody reads the bytes that are in it.
+fn full_pipe() -> (PipeReader, PipeWriter, usize) {
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    waits(&writer, false);
+    let mut length = 0;
+    for size in [4096, 1] {
+        while let Ok(written) = writer.write(&vec![b'.'; size]) {
+            length += written;
+        }
+    }
+    waits(&writer, true);
+    (reader, writer, length)
+}
+
+/// Whether a write to a full pipe waits, or fails at once. All who share the pipe share this.
+fn waits(pipe: &PipeWriter, does_wait: bool) {
+    let mut flags = fcntl_getfl(pipe).unwrap();
+    flags.set(OFlags::NONBLOCK, !does_wait);
+    fcntl_setfl(pipe, flags).unwrap();
+}
+
+/// What was written after the first bytes.
+fn read_after(mut pipe: PipeReader, length: usize) -> String {
+    let mut text = String::new();
+    pipe.read_to_string(&mut text).unwrap();
+    text.split_off(length)
+}
+
+/// Waits until the program takes this signal. Before that, it would die of it.
+fn wait_for_ears(child: &Child, signal: Signal) {
+    let status = format!("/proc/{}/status", child.id());
+    wait_for("the program to listen", || {
+        let status = read_to_string(&status).unwrap();
+        let caught = status.lines().find_map(|line| line.strip_prefix("SigCgt:")).unwrap();
+        u64::from_str_radix(caught.trim(), 16).unwrap() >> (signal.as_raw() - 1) & 1 == 1
+    });
+}
+
+#[test]
+fn nothing_is_lost_in_a_pipe_that_is_full_for_a_while() {
+    let machine = Machine::new();
+    machine.fill();
+    for line in ["--help", "quota --stored", "quota --stored --json"] {
+        let expected = machine.run(line).stdout;
+        for does_wait in [true, false] {
+            let (reader, writer, length) = full_pipe();
+            waits(&writer, does_wait);
+            let mut child = machine
+                .command(line)
+                .stdout(writer)
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            sleep(Duration::from_millis(300));
+            assert!(child.try_wait().unwrap().is_none(), "{line} did not wait");
+            let written = read_after(reader, length);
+            assert_eq!(
+                finish(child),
+                Answer {
+                    code: Some(0),
+                    stdout: String::new(),
+                    stderr: String::new()
+                }
+            );
+            // The feed says when it was made.
+            let without_time = |text: &str| text.split("\"providers\"").last().unwrap().to_owned();
+            assert_eq!(without_time(&written), without_time(&expected), "{line}");
+        }
+    }
+}
+
+#[test]
+fn a_program_that_waits_for_its_reader_still_listens() {
+    let machine = Machine::new();
+    for (signal, code) in [(Signal::HUP, 129), (Signal::INT, 130), (Signal::TERM, 143)] {
+        for is_told_twice in [false, true] {
+            let (reader, writer, length) = full_pipe();
+            let mut child = machine
+                .command("--help")
+                .stdout(writer)
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            wait_for_ears(&child, signal);
+            kill_process(pid_of(&child), signal).unwrap();
+            sleep(Duration::from_millis(100));
+            assert!(child.try_wait().unwrap().is_none(), "it did not wait for its reader");
+            if is_told_twice {
+                kill_process(pid_of(&child), signal).unwrap();
+                assert_eq!(finish(child).code, Some(code));
+                assert_eq!(read_after(reader, length), "");
+            } else {
+                assert_eq!(read_after(reader, length), machine.run("--help").stdout);
+                assert_eq!(finish(child).code, Some(code));
+            }
+        }
+    }
+}
+
 #[test]
 fn stored_quotas_ask_nobody_and_change_nothing() {
     let machine = Machine::new();
@@ -273,6 +373,48 @@ fn a_refresh_starts_an_engine_for_one_command_and_shows_what_is_stored() {
     assert_eq!((feed.code, feed.stderr.as_str()), (Some(0), ""));
     let document: Value = serde_json::from_str(&feed.stdout).unwrap();
     assert_eq!(document["providers"][0]["key"], "codex");
+}
+
+/// A timer that keeps no errors must not take old readings for new ones.
+#[test]
+fn a_warning_that_cannot_be_written_is_a_failure() {
+    let machine = Machine::new();
+    machine.fill();
+    let stale = collected_with("/completion/output/sources/0/lastOutcome", json!("failed"));
+    for (outcome, code) in [(stale, 1), (collected(), 0)] {
+        machine.engine(&answering(&outcome));
+        let device = OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let output = machine
+            .command("quota")
+            .stderr(device)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let answer = finish(output);
+        assert_eq!((answer.code, answer.stdout.as_str()), (Some(code), TABLE));
+    }
+}
+
+#[test]
+fn a_byte_order_mark_is_no_part_of_what_an_engine_writes() {
+    let machine = Machine::new();
+    machine.fill();
+    let mark = "printf '\\357\\273\\277'";
+    machine.engine(&format!("{mark}\n{}", answering(&collected())));
+    let answer = machine.run("quota");
+    assert_eq!(
+        (answer.code, answer.stdout.as_str()),
+        (Some(0), TABLE),
+        "{}",
+        answer.stderr
+    );
+    machine.engine(&format!(
+        "{mark} >&2\necho 'usage-engine startupFailureKind=startup-failure' >&2\nexit 1\n"
+    ));
+    assert_eq!(
+        machine.run("quota"),
+        Answer::failed("Usage engine foreground process failed (startupFailureKind=startup-failure).")
+    );
 }
 
 #[test]
@@ -446,6 +588,59 @@ fn an_engine_that_cannot_be_used_is_never_replaced() {
     assert!(machine.at("temporary/started").exists());
 }
 
+/// The one that takes its place was not asked whether it is ready, nor for which store it is.
+#[test]
+fn a_command_stays_with_the_engine_that_was_found() {
+    let machine = Machine::new();
+    machine.engine(STARTED);
+    let [found, next] = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+    let file_of = |listener: &TcpListener| {
+        let rendezvous = Rendezvous {
+            instance_id: InstanceId::parse(INSTANCE).unwrap(),
+            port: listener.local_addr().unwrap().port(),
+            target: TargetId::of(&machine.paths()),
+            token: Token::random(),
+        };
+        rendezvous.document()
+    };
+    leave(&machine, &file_of(&found));
+    let child = machine
+        .command("quota")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut asked = accepted(&found);
+    assert!(request_of(&mut asked).starts_with("GET /v1/status "));
+    leave(&machine, &file_of(&next));
+    respond(&mut asked, 200, &status());
+    let mut asked = accepted(&found);
+    request_of(&mut asked);
+    let refusal = json!({
+        "error": { "code": "authentication-failed", "message": "Not you." },
+        "ok": false,
+        "protocolVersion": 5,
+    });
+    respond(&mut asked, 401, &refusal);
+
+    assert_eq!(finish(child), Answer::failed("Usage engine authentication failed."));
+    next.set_nonblocking(true).unwrap();
+    assert!(next.accept().is_err(), "the next engine was asked");
+    assert!(!machine.at("temporary/started").exists());
+}
+
+fn accepted(listener: &TcpListener) -> TcpStream {
+    listener.set_nonblocking(true).unwrap();
+    let mut stream = None;
+    wait_for("a request", || {
+        stream = listener.accept().ok();
+        stream.is_some()
+    });
+    let (stream, _) = stream.unwrap();
+    stream.set_nonblocking(false).unwrap();
+    stream
+}
+
 fn leave(machine: &Machine, text: &str) {
     use std::os::unix::fs::PermissionsExt as _;
     let path = machine.at("state/rendezvous.json");
@@ -455,12 +650,22 @@ fn leave(machine: &Machine, text: &str) {
 
 fn serve_once(listener: &TcpListener, code: u16, document: &Value) {
     let (mut stream, _) = listener.accept().unwrap();
+    request_of(&mut stream);
+    respond(&mut stream, code, document);
+}
+
+/// The first line of a request and its headers.
+fn request_of(stream: &mut TcpStream) -> String {
     let mut request = Vec::new();
     let mut byte = [0];
     while !request.ends_with(b"\r\n\r\n") {
         stream.read_exact(&mut byte).unwrap();
         request.extend(byte);
     }
+    String::from_utf8(request).unwrap()
+}
+
+fn respond(stream: &mut TcpStream, code: u16, document: &Value) {
     let body = document.to_string();
     let head = format!(
         "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -477,14 +682,21 @@ while :; do read -r _ < \"$AI_USAGE_TEMP_ROOT/never\"; done
 
 /// Starts a refresh with this engine, and waits until the engine wrote its number.
 fn refreshing(machine: &Machine, script: &str) -> (Child, Pid) {
+    refreshing_by(machine.command("quota"), machine, script)
+}
+
+/// The same, with this command.
+fn refreshing_by(mut command: std::process::Command, machine: &Machine, script: &str) -> (Child, Pid) {
     let status = std::process::Command::new("mkfifo")
         .arg(machine.at("temporary/never"))
         .status()
         .unwrap();
     assert!(status.success());
     machine.engine(script);
-    let child = machine
-        .command("quota")
+    let child = command
+        .env_clear()
+        .envs(machine.environment())
+        .current_dir(machine.at("work"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -502,7 +714,7 @@ fn refreshing(machine: &Machine, script: &str) -> (Child, Pid) {
 
 #[test]
 fn an_interrupted_refresh_stops_its_engine() {
-    for (signal, code) in [(Signal::INT, 130), (Signal::TERM, 143)] {
+    for (signal, code) in [(Signal::HUP, 129), (Signal::INT, 130), (Signal::TERM, 143)] {
         let machine = Machine::new();
         // It has a last word, leaves the store in order before it goes, and says which signal it got.
         let traps = "trap 'echo leaving >&2; echo interrupted > \"$AI_USAGE_TEMP_ROOT/told\"; exit 0' INT\n\
@@ -517,14 +729,72 @@ fn an_interrupted_refresh_stops_its_engine() {
     }
 }
 
+/// Starts a process that hears no signal, holds both outputs of the engine and never ends by itself.
+const HELPER: &str = "(trap '' INT TERM; while :; do read -r _ < \"$AI_USAGE_TEMP_ROOT/never\"; done) &
+echo $! > \"$AI_USAGE_TEMP_ROOT/helper\"
+";
+
+fn helper_of(machine: &Machine) -> Pid {
+    let helper = read_to_string(machine.at("temporary/helper")).unwrap();
+    Pid::from_raw(helper.trim().parse().unwrap()).unwrap()
+}
+
+#[test]
+fn a_program_that_was_told_to_outlive_its_terminal_does() {
+    let machine = Machine::new();
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args(["-c", "trap '' HUP; exec \"$0\" quota"])
+        .arg(machine.program());
+    let (mut child, engine) = refreshing_by(command, &machine, ENDLESS);
+    kill_process(pid_of(&child), Signal::HUP).unwrap();
+    sleep(Duration::from_millis(100));
+    assert!(child.try_wait().unwrap().is_none() && test_kill_process(engine).is_ok());
+    kill_process(pid_of(&child), Signal::INT).unwrap();
+    assert_eq!(finish(child).code, Some(130));
+}
+
+#[test]
+fn what_an_engine_leaves_behind_ends_with_it() {
+    let machine = Machine::new();
+    machine.fill();
+    let at_once = format!("{HELPER}trap 'exit 0' INT\n{ENDLESS}");
+    let (child, engine) = refreshing(&machine, &at_once);
+    let helper = helper_of(&machine);
+    kill_process(pid_of(&child), Signal::INT).unwrap();
+    assert_eq!(finish(child).code, Some(130));
+    assert!(test_kill_process(engine).is_err());
+    wait_for("the end of what the engine started", || {
+        test_kill_process(helper).is_err()
+    });
+
+    // Nor does its answer wait for them.
+    machine.engine(&format!("{HELPER}{}", answering(&collected())));
+    let child = machine
+        .command("quota")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let answer = finish(child);
+    assert_eq!(
+        (answer.code, answer.stdout.as_str()),
+        (Some(0), TABLE),
+        "{}",
+        answer.stderr
+    );
+    let helper = helper_of(&machine);
+    wait_for("the end of what the engine started", || {
+        test_kill_process(helper).is_err()
+    });
+}
+
 #[test]
 fn an_engine_that_does_not_stop_is_killed_with_all_that_it_started() {
     let machine = Machine::new();
-    let deaf = "trap '' INT TERM\n(while :; do read -r _ < \"$AI_USAGE_TEMP_ROOT/never\"; done) &\n\
-                echo $! > \"$AI_USAGE_TEMP_ROOT/helper\"\n";
-    let (child, engine) = refreshing(&machine, &format!("{deaf}{ENDLESS}"));
-    let helper = read_to_string(machine.at("temporary/helper")).unwrap();
-    let helper = Pid::from_raw(helper.trim().parse().unwrap()).unwrap();
+    let deaf = format!("trap '' INT TERM\n{HELPER}{ENDLESS}");
+    let (child, engine) = refreshing(&machine, &deaf);
+    let helper = helper_of(&machine);
     let begun = Instant::now();
     kill_process(pid_of(&child), Signal::INT).unwrap();
     assert_eq!(finish(child).code, Some(130));

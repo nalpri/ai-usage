@@ -1,6 +1,5 @@
 //! One run of the command line, from what it was given to its exit code.
 
-use std::io::Write;
 use std::path::PathBuf;
 
 use ai_usage_config::paths::RuntimePaths;
@@ -12,11 +11,11 @@ use tokio_util::sync::CancellationToken;
 use crate::arguments::Command;
 use crate::engine::Engine;
 use crate::error::CliError;
-use crate::output::tell;
+use crate::output::Output;
 
 /// `EX_USAGE` of sysexits.h: nothing was attempted.
 const NOT_PORTED: u8 = 64;
-const FAILED: u8 = 1;
+pub(crate) const FAILED: u8 = 1;
 
 /// Generated from the reference by `tests/golden/make.js`.
 const HELP: &str = include_str!("help.txt");
@@ -34,32 +33,18 @@ pub(crate) struct Program<'a> {
 }
 
 impl Program<'_> {
-    pub(crate) async fn run(&self, arguments: &[String], mut output: impl Write, mut errors: impl Write) -> u8 {
-        match self.carry_out(arguments, &mut output, &mut errors).await {
-            Ok(code) => code,
-            Err(error) => {
-                report(&error, errors);
-                FAILED
-            }
-        }
-    }
-
-    async fn carry_out(
-        &self,
-        arguments: &[String],
-        mut output: impl Write,
-        mut errors: impl Write,
-    ) -> Result<u8, CliError> {
+    /// Does what the arguments ask for, and gives the exit code.
+    pub(crate) async fn run(&self, arguments: &[String], output: &Output, errors: &Output) -> Result<u8, CliError> {
         match Command::parse(arguments)? {
-            Command::Help => tell(output, &format!("{HELP}\n")),
+            Command::Help => output.tell(format!("{HELP}\n")).await,
             Command::NotPorted(family) => {
                 let refusal = format!(
                     "The Rust command line does not have the command `{family}` yet. Use the TypeScript application.\n"
                 );
-                tell(errors, &refusal);
+                errors.tell(refusal).await;
                 return Ok(NOT_PORTED);
             }
-            Command::Quota(arguments) => self.quota(arguments, &mut output, &mut errors).await?,
+            Command::Quota(arguments) => self.quota(arguments, output, errors).await?,
         }
         Ok(0)
     }
@@ -91,8 +76,8 @@ impl Program<'_> {
 }
 
 /// Says why, in one line. A person who stopped the program is told nothing.
-pub(crate) fn report(error: &CliError, errors: impl Write) {
+pub(crate) async fn report(error: &CliError, errors: &Output) {
     if !matches!(error, CliError::Interrupted) {
-        tell(errors, &format!("Error: {error}\n"));
+        errors.tell(format!("Error: {error}\n")).await;
     }
 }

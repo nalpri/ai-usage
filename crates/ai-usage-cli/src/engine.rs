@@ -77,6 +77,7 @@ impl Engine<'_> {
     pub(crate) async fn run(&self, command: Command, cancelled: &CancellationToken) -> Result<Output, EngineError> {
         match self.running().await? {
             Some(client) if is_answering(&client, cancelled).await? => {
+                // Another engine that takes its place now gets no request: it was not asked whether it is ready.
                 let execution = Execution::new(command, STORE_SCHEMA_VERSION);
                 Ok(client.complete(&execution, cancelled).await?.output)
             }
@@ -90,10 +91,10 @@ impl Engine<'_> {
         let (path, target) = (self.paths.rendezvous.clone(), TargetId::of(self.paths));
         // An engine that is just writing its file is waited for, on a thread that may wait.
         let found = tokio::task::spawn_blocking(move || match std::fs::symlink_metadata(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(_) => Err(EngineError::Unavailable),
             Ok(_) => match Rendezvous::load(&path, &target) {
-                Ok(_) => Ok(true),
+                Ok(rendezvous) => Ok(Some(rendezvous)),
                 Err(RendezvousError::AnotherTarget) => Err(EngineError::AnotherTarget),
                 Err(RendezvousError::Refused(error)) if error.reason() == Refusal::ProtocolMismatch => {
                     Err(EngineError::AnotherVersion)
@@ -101,11 +102,8 @@ impl Engine<'_> {
                 Err(_) => Err(EngineError::InvalidRendezvous),
             },
         });
-        if found.await.map_err(|_| EngineError::Unavailable)?? {
-            Ok(Some(Client::of(self.paths)?))
-        } else {
-            Ok(None)
-        }
+        let found = found.await.map_err(|_| EngineError::Unavailable)??;
+        Ok(found.map(Client::of_engine).transpose()?)
     }
 }
 

@@ -214,6 +214,7 @@ const STORES = {
   },
   'nothing left': { damage: "UPDATE provider_quota_observations SET plan = x'00'", readings: [used(30, 10)] },
   'another version': { damage: 'PRAGMA user_version = 6', readings: [] },
+  'no last readings': { damage: 'DROP TABLE provider_quota_latest_heads', readings: [used(3, 10)] },
   'an unknown machine': { damage: "UPDATE usage_local_machine SET updated_at = 'yesterday'", readings: [used(3, 10)] },
 };
 

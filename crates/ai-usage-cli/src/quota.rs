@@ -6,8 +6,6 @@ mod severity;
 mod table;
 mod trend;
 
-use std::io::Write;
-
 use ai_usage_domain::quota::instant::instant_text;
 use ai_usage_domain::quota::status::ProviderStatus;
 use ai_usage_reports::quota::current::{QuotaFeed, current_quotas};
@@ -16,7 +14,7 @@ use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 
 use crate::error::{CliError, OutputError};
-use crate::output::{deliver, json, tell};
+use crate::output::{Output, json};
 use crate::program::Program;
 use crate::style::Colours;
 use crate::warnings;
@@ -28,15 +26,15 @@ impl Program<'_> {
     pub(crate) async fn quota(
         &self,
         QuotaArguments { colours, view }: QuotaArguments,
-        output: impl Write,
-        errors: impl Write,
+        output: &Output,
+        errors: &Output,
     ) -> Result<(), CliError> {
         let colours = Colours {
             are_shown: colours.unwrap_or(self.is_terminal),
         };
         match view {
             View::Trend(range) => {
-                tell(output, &(self.trend(range, colours).await? + "\n"));
+                output.tell(self.trend(range, colours).await? + "\n").await;
             }
             View::Current {
                 is_json,
@@ -45,7 +43,7 @@ impl Program<'_> {
                 let current = self.current_quotas().await;
                 // Nothing was ever read here. That is no failure.
                 let providers = when_missing(current, Vec::new())?;
-                self.show(providers, is_json, colours, output)?;
+                self.show(providers, is_json, colours, output).await?;
             }
             View::Current {
                 is_json,
@@ -53,9 +51,11 @@ impl Program<'_> {
             } => {
                 let sources = refresh::refresh(&self.engine(), self.cancelled).await?;
                 let providers = self.current_quotas().await?;
-                self.show(providers, is_json, colours, output)?;
-                // The stored readings are still an answer, but nobody may take them for what the providers just said.
-                tell(errors, &warnings::render(&warnings::of_sources(&sources), colours));
+                self.show(providers, is_json, colours, output).await?;
+                // The stored readings are still an answer, but nobody may take them for what the providers just said. When
+                // this cannot be written, the exit code has to say it.
+                let warnings = warnings::render(&warnings::of_sources(&sources), colours);
+                errors.deliver(warnings).await.map_err(OutputError::from)?;
             }
         }
         Ok(())
@@ -76,18 +76,18 @@ impl Program<'_> {
     }
 
     /// The age of a reading is judged now, after it was read.
-    fn show(
+    async fn show(
         &self,
         providers: Vec<ProviderStatus>,
         is_json: bool,
         colours: Colours,
-        output: impl Write,
+        output: &Output,
     ) -> Result<(), OutputError> {
         let feed = QuotaFeed::at(self.clock.now(), providers);
         if is_json {
-            deliver(output, &(json(&feed)? + "\n"))?;
+            output.deliver(json(&feed)? + "\n").await?;
         } else {
-            tell(output, &(table::render(&feed, &self.zone, colours) + "\n"));
+            output.tell(table::render(&feed, &self.zone, colours) + "\n").await;
         }
         Ok(())
     }

@@ -13,9 +13,12 @@ const PREFIX: &str = "usage-engine startupFailureKind=";
 const PHASE: &str = " startupPhase=";
 const REASON: &str = " startupReason=";
 const KINDS: [&str; 3] = ["command-failure", "startup-failure", "writer-lock-contended"];
+/// A decoder of text drops it at the beginning, so it is no part of the first line.
+pub(super) const BYTE_ORDER_MARK: char = '\u{feff}';
 const LONGEST_KIND: usize = 21;
 const LONGEST_WORD: usize = 64;
-const LONGEST_LINE: usize = PREFIX.len() + LONGEST_KIND + PHASE.len() + REASON.len() + 2 * LONGEST_WORD;
+const LONGEST_LINE: usize =
+    BYTE_ORDER_MARK.len_utf8() + PREFIX.len() + LONGEST_KIND + PHASE.len() + REASON.len() + 2 * LONGEST_WORD;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct StartupDiagnostic {
@@ -69,6 +72,7 @@ fn word_after<'a>(name: &str, text: &'a str) -> Option<(Option<String>, &'a str)
 pub(crate) struct Watcher {
     last: Option<StartupDiagnostic>,
     line: Vec<u8>,
+    is_past_first: bool,
 }
 
 impl Watcher {
@@ -91,8 +95,13 @@ impl Watcher {
     }
 
     fn end_line(&mut self) {
-        self.last = StartupDiagnostic::parse(&self.line).or(self.last.take());
+        let mut line = self.line.as_slice();
+        if !self.is_past_first {
+            line = line.strip_prefix("\u{feff}".as_bytes()).unwrap_or(line);
+        }
+        self.last = StartupDiagnostic::parse(line).or(self.last.take());
         self.line.clear();
+        self.is_past_first = true;
     }
 }
 
@@ -133,6 +142,7 @@ mod tests {
                 Some("startupFailureKind=writer-lock-contended startupReason=held-2"),
             ),
             (vec!["usage-engine ", &longest], Some(longest.as_str())),
+            (vec!["\u{feff}usage-engine ", &longest], Some(longest.as_str())),
             (
                 vec![
                     &"x".repeat(1 << 20),
@@ -153,6 +163,7 @@ mod tests {
             "usage-engine startupFailureKind=other",
             "usage-engine startupFailureKind=startup-failures",
             " usage-engine startupFailureKind=startup-failure",
+            "\n\u{feff}usage-engine startupFailureKind=startup-failure",
             "usage-engine startupFailureKind=startup-failure ",
             "usage-engine startupFailureKind=startup-failure\r",
             "usage-engine startupFailureKind=startup-failure startupPhase=",

@@ -1,20 +1,61 @@
-//! What is written, and what happens when nobody reads it any more.
+//! What is written, and what happens when nobody reads it, or not yet.
 
+use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::sync::Arc;
+
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::Errno;
 
 use serde::Serialize;
 use serde_json::Serializer;
 use serde_json::ser::{Formatter, PrettyFormatter};
 
-/// Writes a text for a person. A reader that left early, as `head` does, is no failure and is told nothing.
-pub(crate) fn tell(mut output: impl Write, text: &str) {
-    let _is_read = output.write_all(text.as_bytes()).and_then(|()| output.flush());
+/// One of the outputs of this program. A full pipe is waited for on another thread, so that the program goes on listening
+/// to signals.
+#[derive(Clone)]
+pub(crate) struct Output(Arc<File>);
+
+impl Output {
+    pub(crate) fn of(output: impl AsFd) -> io::Result<Self> {
+        let own = output.as_fd().try_clone_to_owned()?;
+        Ok(Self(Arc::new(own.into())))
+    }
+
+    /// Writes a text for a person. A reader that left early, as `head` does, is no failure and is told nothing.
+    pub(crate) async fn tell(&self, text: String) {
+        let _is_read = self.deliver(text).await;
+    }
+
+    /// Writes what must be read whole, or not be taken for it.
+    pub(crate) async fn deliver(&self, text: String) -> io::Result<()> {
+        let output = Arc::clone(&self.0);
+        let written = tokio::task::spawn_blocking(move || write_whole(&output, text.as_bytes()));
+        written.await.map_err(io::Error::other)?
+    }
 }
 
-/// Writes a document for another program, which must not take a part of it for the whole.
-pub(crate) fn deliver(mut output: impl Write, text: &str) -> io::Result<()> {
-    output.write_all(text.as_bytes())?;
-    output.flush()
+/// Writes all of it, also where the descriptor does not wait by itself. Whoever shares it may have asked that of it.
+fn write_whole(mut output: &File, mut text: &[u8]) -> io::Result<()> {
+    while !text.is_empty() {
+        match output.write(text) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => text = text.get(written..).unwrap_or_default(),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => wait_for_room(output)?,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// Also ends when the reader left. The next write tells.
+fn wait_for_room(output: &File) -> io::Result<()> {
+    match poll(&mut [PollFd::new(output, PollFlags::OUT)], None) {
+        Ok(_) | Err(Errno::INTR) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The text of `JSON.stringify(value, null, 2)`.

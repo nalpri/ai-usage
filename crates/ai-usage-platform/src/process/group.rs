@@ -4,7 +4,7 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::signal::unix::{Signal as SignalStream, SignalKind, signal};
 use tokio::time::timeout;
@@ -16,7 +16,7 @@ use super::{ProcessCommand, ProcessError};
 /// The number of a group is the one of its leader, and the system may give it to another process once the leader is
 /// reaped and nobody else is left. So the child is only reaped after the last signal: [`ProcessGroup::ended`] leaves it
 /// as it is, and [`ProcessGroup::kill`] reaps it.
-pub(super) struct ProcessGroup {
+pub struct ProcessGroup {
     child: Child,
     /// `None` once the child is reaped.
     leader: Option<Pid>,
@@ -26,7 +26,7 @@ pub(super) struct ProcessGroup {
 
 impl ProcessGroup {
     /// Starts the program with its output open. The other two are up to the caller.
-    pub(super) fn start(command: &ProcessCommand, input: Stdio, errors: Stdio) -> Result<Self, ProcessError> {
+    pub fn start(command: &ProcessCommand, input: Stdio, errors: Stdio) -> Result<Self, ProcessError> {
         let mut process = Command::new(&command.program);
         process
             .args(&command.arguments)
@@ -55,17 +55,17 @@ impl ProcessGroup {
         self.child.stdin.take()
     }
 
-    pub(super) fn take_output(&mut self) -> Option<ChildStdout> {
+    pub fn take_output(&mut self) -> Option<ChildStdout> {
         self.child.stdout.take()
     }
 
-    pub(super) fn take_errors(&mut self) -> Option<ChildStderr> {
+    pub fn take_errors(&mut self) -> Option<ChildStderr> {
         self.child.stderr.take()
     }
 
     /// Waits until the child itself ended, and does not reap it. It may be asked again, and a wait that is dropped loses
     /// nothing.
-    pub(super) async fn ended(&mut self) {
+    pub async fn ended(&mut self) {
         while !self.has_ended() {
             self.child_ends.recv().await;
         }
@@ -83,7 +83,7 @@ impl ProcessGroup {
     }
 
     /// Kills the group, reaps the child and tells how it ended. `None` when somebody else reaped it.
-    pub(super) async fn kill(mut self) -> Option<ExitStatus> {
+    pub async fn kill(mut self) -> Option<ExitStatus> {
         self.signal(Signal::KILL);
         let status = self.child.wait().await;
         self.leader = None;
@@ -105,7 +105,16 @@ impl ProcessGroup {
         }
     }
 
-    fn signal(&self, signal: Signal) {
+    /// Signals the child alone, which then has what it started end in order.
+    pub fn tell(&self, signal: Signal) {
+        if let Some(leader) = self.leader {
+            // The one failure is that it is gone.
+            let _delivered = kill_process(leader, signal);
+        }
+    }
+
+    /// Signals the child and all that it started.
+    pub fn signal(&self, signal: Signal) {
         if let Some(leader) = self.leader {
             // The one failure is that nobody is left to take it.
             let _delivered = kill_process_group(leader, signal);

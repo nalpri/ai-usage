@@ -1,7 +1,8 @@
 //! The answers of the reference to the same lines on the same stores. See `tests/golden/make.js`.
 
 use std::collections::BTreeMap;
-use std::fs::{DirBuilder, Permissions, set_permissions};
+use std::fs::{DirBuilder, File, Permissions, set_permissions};
+use std::io::{Read as _, Seek as _};
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
-use crate::program::Program;
+use crate::output::Output;
+use crate::program::{FAILED, Program, report};
 
 #[derive(Deserialize)]
 struct Golden {
@@ -109,6 +111,26 @@ fn paths_in(home: &Path) -> RuntimePaths {
     }
 }
 
+/// The exit code and both outputs.
+async fn run(program: &Program<'_>, arguments: &[String]) -> (u8, [String; 2]) {
+    let files = [(); 2].map(|()| tempfile::tempfile().unwrap());
+    let [output, errors] = files.each_ref().map(|file| Output::of(file).unwrap());
+    let code = match program.run(arguments, &output, &errors).await {
+        Ok(code) => code,
+        Err(error) => {
+            report(&error, &errors).await;
+            FAILED
+        }
+    };
+    let written = files.map(|mut file: File| {
+        let mut text = String::new();
+        file.rewind().unwrap();
+        file.read_to_string(&mut text).unwrap();
+        text
+    });
+    (code, written)
+}
+
 /// The code of the signal is the answer: see `main.rs`.
 #[test]
 fn an_interrupted_read_says_nothing() {
@@ -125,10 +147,9 @@ fn an_interrupted_read_says_nothing() {
     };
     let runtime = tokio::runtime::Runtime::new().unwrap();
     for option in ["--stored", "--history"] {
-        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let arguments = ["quota".to_owned(), option.to_owned()];
-        runtime.block_on(program.run(&arguments, &mut stdout, &mut stderr));
-        assert!(stdout.is_empty() && stderr.is_empty(), "{option}");
+        let (_, written) = runtime.block_on(run(&program, &arguments));
+        assert_eq!(written, ["", ""], "{option}");
     }
 }
 
@@ -165,12 +186,8 @@ fn stored_quotas_are_shown_as_the_reference_shows_them() {
             .chain(answer.arguments.split(' '))
             .map(str::to_owned)
             .collect();
-        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        let code = runtime.block_on(program.run(&arguments, &mut stdout, &mut stderr));
-        let stdout = String::from_utf8(stdout).unwrap();
-        let stderr = String::from_utf8(stderr)
-            .unwrap()
-            .replace(home.to_str().unwrap(), "<home>");
+        let (code, [stdout, stderr]) = runtime.block_on(run(&program, &arguments));
+        let stderr = stderr.replace(home.to_str().unwrap(), "<home>");
         if (code, &stdout, &stderr) != (answer.code, &answer.stdout, &answer.stderr) {
             different.push(format!(
                 "{} on `{}`: {code}\n{stdout}{stderr}\ninstead of {}\n{}{}",

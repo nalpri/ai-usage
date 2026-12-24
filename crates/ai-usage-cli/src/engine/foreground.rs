@@ -1,6 +1,7 @@
 //! An engine that is started for one command and ends with it.
 
 use std::future::pending;
+use std::pin::pin;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -12,18 +13,23 @@ use ai_usage_control::execution::Execution;
 use ai_usage_control::identity::CommandId;
 use ai_usage_control::output::Output;
 use ai_usage_domain::json_input;
-use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+use ai_usage_platform::process::ProcessCommand;
+use ai_usage_platform::process::environment::Environment;
+use ai_usage_platform::process::group::ProcessGroup;
+use rustix::process::Signal;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
-use tokio::process::Child;
+use tokio::process::{ChildStderr, ChildStdout};
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::startup::{StartupDiagnostic, Watcher};
+use super::startup::{BYTE_ORDER_MARK, StartupDiagnostic, Watcher};
 use super::{Engine, EngineError, require_ready};
 
 /// How long an engine that was told to stop may take to leave the store in order.
 const GRACE: Duration = Duration::from_secs(1);
+/// How long what a gone engine wrote may take to be read.
+const HELD: Duration = Duration::from_secs(1);
 const CHUNK: usize = 16 * 1024;
 
 pub(super) async fn run(
@@ -47,13 +53,23 @@ pub(super) async fn run(
         ended = process.ended() => ended,
     };
     let is_cancelled = cancelled.is_cancelled();
-    process
-        .stop(if is_cancelled { Signal::INT } else { Signal::TERM })
-        .await;
+    if is_cancelled || ended.is_err() {
+        process
+            .leave(if is_cancelled { Signal::INT } else { Signal::TERM })
+            .await;
+    }
+    // Whatever is left of its group goes with it, also when the engine itself ended in time.
+    let status = process.group.kill().await;
     if is_cancelled {
         return Err(EngineError::Cancelled);
     }
-    answer_of(ended?, &request)
+    ended?;
+    let ended = Ended {
+        is_success: status.is_some_and(|status| status.success()),
+        answer: process.answer,
+        diagnostic: process.diagnostics.finish(),
+    };
+    answer_of(ended, &request)
 }
 
 struct Ended {
@@ -71,6 +87,7 @@ fn answer_of(ended: Ended, request: &CommandRequest) -> Result<Output, EngineErr
     } = ended;
     let Some(answer) = std::str::from_utf8(&answer)
         .ok()
+        .map(|answer| answer.strip_prefix(BYTE_ORDER_MARK).unwrap_or(answer))
         .and_then(|answer| json_input::from_str::<Value>(answer).ok())
     else {
         return Err(if is_success {
@@ -101,104 +118,91 @@ fn answer_of(ended: Ended, request: &CommandRequest) -> Result<Output, EngineErr
 /// The engine as a child that leads a process group of its own. Ctrl-C in a terminal reaches this program alone, which
 /// passes it on once: an engine that is told twice leaves at once, and its lock stays behind.
 struct Foreground {
-    child: Child,
-    /// `None` once the child is reaped, since the system may then give its number to another process.
-    leader: Option<Pid>,
+    group: ProcessGroup,
+    output: Option<ChildStdout>,
+    errors: Option<ChildStderr>,
+    answer: Vec<u8>,
+    diagnostics: Watcher,
 }
 
 impl Foreground {
     fn start(engine: &Engine<'_>, request: &CommandRequest) -> Result<Self, EngineError> {
         let request = request.to_json().map_err(|_| EngineError::Unavailable)?;
         let paths = engine.paths;
-        let child = tokio::process::Command::new(&engine.program)
-            .arg("once")
-            .arg(request)
-            .current_dir(&paths.working_directory)
-            .env("AI_USAGE_DATABASE_PATH", &paths.database)
-            .env("AI_USAGE_ENGINE_STATE_DIR", &paths.state)
-            .env("AI_USAGE_HOME", &paths.home)
-            .env("AI_USAGE_ROOT_DIR", &paths.installation)
-            .env("AI_USAGE_TEMP_ROOT", &paths.temporary_root)
-            .env("HOME", &paths.home)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| EngineError::Unavailable)?;
-        let leader = child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
-        Ok(Self { child, leader })
-    }
-
-    /// Waits until the engine ended and closed both outputs.
-    async fn ended(&mut self) -> Result<Ended, EngineError> {
-        // Both stay with the child: an engine that is told to stop before this ends still has something to say.
-        let (output, errors) = (&mut self.child.stdout, &mut self.child.stderr);
-        let answer = async {
-            let mut answer = Vec::new();
-            each_chunk(output.as_mut(), |chunk| {
-                answer.extend_from_slice(chunk);
-                if answer.len() > bounds::FOREGROUND_OUTCOME {
-                    return Err(EngineError::AnswerTooLarge);
-                }
-                Ok(())
-            })
-            .await?;
-            Ok::<_, EngineError>(answer)
+        let command = ProcessCommand {
+            program: engine.program.clone(),
+            arguments: vec!["once".to_owned(), request],
+            directory: Some(paths.working_directory.clone()),
+            environment: Environment::of_this_process()
+                .with("AI_USAGE_DATABASE_PATH", &paths.database)
+                .with("AI_USAGE_ENGINE_STATE_DIR", &paths.state)
+                .with("AI_USAGE_HOME", &paths.home)
+                .with("AI_USAGE_ROOT_DIR", &paths.installation)
+                .with("AI_USAGE_TEMP_ROOT", &paths.temporary_root)
+                .with("HOME", &paths.home),
         };
-        let diagnostic = async {
-            let mut watcher = Watcher::default();
-            each_chunk(errors.as_mut(), |chunk| {
-                watcher.read(chunk);
-                Ok(())
-            })
-            .await?;
-            Ok(watcher.finish())
-        };
-        let (answer, diagnostic) = tokio::try_join!(answer, diagnostic)?;
-        let status = self.child.wait().await.map_err(|_| EngineError::Unavailable)?;
-        self.leader = None;
-        Ok(Ended {
-            is_success: status.success(),
-            answer,
-            diagnostic,
+        let mut group =
+            ProcessGroup::start(&command, Stdio::null(), Stdio::piped()).map_err(|_| EngineError::Unavailable)?;
+        Ok(Self {
+            output: group.take_output(),
+            errors: group.take_errors(),
+            group,
+            answer: Vec::new(),
+            diagnostics: Watcher::default(),
         })
     }
 
-    /// Asks an engine that still runs to stop, and kills it with all that it started when it does not.
-    async fn stop(mut self, signal: Signal) {
-        let Some(leader) = self.leader else {
-            return;
+    /// Listens until the engine ended. What it started ends with it.
+    async fn ended(&mut self) -> Result<(), EngineError> {
+        let (group, answer, diagnostics) = (&mut self.group, &mut self.answer, &mut self.diagnostics);
+        let listening = async {
+            tokio::try_join!(
+                each_chunk(self.output.as_mut(), |chunk| {
+                    answer.extend_from_slice(chunk);
+                    if answer.len() > bounds::FOREGROUND_OUTCOME {
+                        return Err(EngineError::AnswerTooLarge);
+                    }
+                    Ok(())
+                }),
+                each_chunk(self.errors.as_mut(), |chunk| {
+                    diagnostics.read(chunk);
+                    Ok(())
+                }),
+            )
         };
-        // Nobody listens to its last words any more, but an engine whose words find no reader dies of them, and leaves the
-        // store as it is.
-        let (mut output, mut errors) = (self.child.stdout.take(), self.child.stderr.take());
+        let mut listening = pin!(listening);
+        tokio::select! {
+            heard = &mut listening => {
+                heard?;
+                group.ended().await;
+            }
+            () = group.ended() => {
+                // A process that it left behind holds the outputs open, and has nothing to add to the answer.
+                group.signal(Signal::KILL);
+                // One that left the group as well is not waited for. What the engine wrote was read before.
+                if let Ok(heard) = timeout(HELD, listening).await {
+                    heard?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks an engine that still runs to stop. Its answer is not wanted any more, but it is listened to: an engine whose
+    /// last words find no reader dies of them, and leaves the store as it is.
+    async fn leave(&mut self, signal: Signal) {
+        self.group.tell(signal);
         let unheard = async {
             let _are_read = tokio::join!(
-                each_chunk(output.as_mut(), |_| Ok(())),
-                each_chunk(errors.as_mut(), |_| Ok(()))
+                each_chunk(self.output.as_mut(), |_| Ok(())),
+                each_chunk(self.errors.as_mut(), |_| Ok(()))
             );
             pending::<()>().await;
         };
-        // The one failure is that it is gone.
-        let _is_told = kill_process(leader, signal);
-        let has_stopped = tokio::select! {
-            stopped = timeout(GRACE, self.child.wait()) => stopped.is_ok(),
-            () = unheard => false,
-        };
-        if !has_stopped {
-            let _is_killed = kill_process_group(leader, Signal::KILL);
-            let _status = self.child.wait().await;
-        }
-        self.leader = None;
-    }
-}
-
-impl Drop for Foreground {
-    fn drop(&mut self) {
-        if let Some(leader) = self.leader {
-            let _is_killed = kill_process_group(leader, Signal::KILL);
+        tokio::select! {
+            // It is killed when it takes longer.
+            _is_on_time = timeout(GRACE, self.group.ended()) => {}
+            () = unheard => {}
         }
     }
 }

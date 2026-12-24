@@ -8,11 +8,12 @@
 //! The other side of a group of its own is that Ctrl-C in a terminal does not reach it. A program that is ended by a
 //! signal runs none of this either, so it has to take `SIGINT` and `SIGTERM`, cancel what it waits for and then end.
 //!
-//! [`bounded`] runs a program to its end and reads its output. [`interactive`] talks with one in lines.
+//! [`bounded`] runs a program to its end and reads its output. [`interactive`] talks with one in lines. Both are made of a
+//! [`group`], for a caller that has something else to do with its child.
 
 pub mod bounded;
 pub mod environment;
-mod group;
+pub mod group;
 pub mod interactive;
 
 use std::path::PathBuf;

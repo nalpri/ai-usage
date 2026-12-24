@@ -19,6 +19,7 @@ use crate::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
 
 const BETWEEN: &str = "queryProviderQuotaObservations";
 const LATEST: &str = "queryLatestProviderQuotaObservations";
+const LATEST_HERE: &str = "queryLatestLocalProviderQuotaObservations";
 
 /// No read answers with more readings than this.
 pub const MAX_OBSERVATIONS: usize = 10_000;
@@ -85,7 +86,29 @@ pub fn latest_observations(
     filter: QuotaFilter<'_>,
     zone: &TimeZone,
 ) -> Result<QuotaReadings, StoreError> {
-    snapshot.read(LATEST, |connection| {
+    latest(LATEST, snapshot, filter, zone)
+}
+
+/// The last reading of each account on this machine, which has this identity.
+pub fn latest_observations_here(
+    snapshot: &StoreSnapshot,
+    machine_id: &str,
+    zone: &TimeZone,
+) -> Result<QuotaReadings, StoreError> {
+    let filter = QuotaFilter {
+        machine_id: Some(machine_id),
+        provider_key: None,
+    };
+    latest(LATEST_HERE, snapshot, filter, zone)
+}
+
+fn latest(
+    operation: &'static str,
+    snapshot: &StoreSnapshot,
+    filter: QuotaFilter<'_>,
+    zone: &TimeZone,
+) -> Result<QuotaReadings, StoreError> {
+    snapshot.read(operation, |connection| {
         let rows = without_superseded_heads(latest_rows(connection, filter)?, zone, |row| QuotaHead {
             account_scope: row.account_scope.as_deref(),
             last_observed_at: &row.last_observed_at,

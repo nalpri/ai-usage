@@ -4,7 +4,7 @@ use ai_usage_domain::quota::instant::{instant_ms, instant_text};
 use ai_usage_domain::quota::observation::QuotaState;
 use ai_usage_domain::quota::status::{ProviderStatus, ProviderStatusSource};
 use ai_usage_store::quota_observation;
-use ai_usage_store::quota_read::{QuotaFilter, latest_observations};
+use ai_usage_store::quota_read::latest_observations_here;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -18,11 +18,7 @@ const FRESH_FOR_MS: i64 = 15 * 60 * 1000;
 /// reading. `zone` is the one of this machine.
 pub fn current_quotas(snapshot: &StoreSnapshot, zone: &TimeZone) -> Result<Vec<ProviderStatus>, StoreError> {
     let machine_id = local_machine_id(snapshot)?;
-    let filter = QuotaFilter {
-        machine_id: Some(&machine_id),
-        provider_key: None,
-    };
-    Ok(latest_observations(snapshot, filter, zone)?
+    Ok(latest_observations_here(snapshot, &machine_id, zone)?
         .observations
         .into_iter()
         .map(|stored| ProviderStatus::of_latest(stored.observation, &stored.last_observed_at, zone))

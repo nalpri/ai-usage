@@ -14,7 +14,7 @@ mod style;
 mod tests;
 mod warnings;
 
-use std::io::{self, IsTerminal as _};
+use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -26,38 +26,48 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
 use error::CliError;
-use program::{Program, report};
+use output::Output;
+use program::{FAILED, Program, report};
 
 const ENGINE: &str = "ai-usage-engine";
 
+const HUNG_UP: u8 = 129;
 const INTERRUPTED: u8 = 130;
 const TERMINATED: u8 = 143;
 
 fn main() -> ExitCode {
-    let runtime = match Builder::new_current_thread().enable_all().build() {
-        Ok(runtime) => runtime,
-        Err(error) => return failed(&CliError::Runtime(error)),
-    };
-    let code = runtime.block_on(run()).unwrap_or_else(|error| failed(&error));
-    // A read of the store that nobody waits for any more is only told to stop. It writes nothing.
-    runtime.shutdown_background();
-    code
+    let code = Builder::new_current_thread().enable_all().build().and_then(|runtime| {
+        let code = runtime.block_on(run());
+        // A read of the store that nobody waits for any more is only told to stop. It writes nothing. What another
+        // program did not read yet is lost when the person asked twice.
+        runtime.shutdown_background();
+        code
+    });
+    code.unwrap_or_else(|error| {
+        // Nothing was begun. There is nothing to do either when this cannot be written.
+        let _is_read = writeln!(io::stderr(), "Error: {}", CliError::Runtime(error));
+        ExitCode::FAILURE
+    })
 }
 
-fn failed(error: &CliError) -> ExitCode {
-    report(error, io::stderr());
-    ExitCode::FAILURE
-}
-
-async fn run() -> Result<ExitCode, CliError> {
-    let mut signals = Signals::listen().map_err(CliError::Runtime)?;
+async fn run() -> io::Result<ExitCode> {
+    let mut signals = Signals::listen()?;
+    let (output, errors) = (Output::of(io::stdout())?, Output::of(io::stderr())?);
     let cancelled = CancellationToken::new();
-    let program = program(&cancelled)?;
     let arguments: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
-    let ending = program.run(&arguments, io::stdout(), io::stderr());
+    let ending = async {
+        let ended = async { program(&cancelled)?.run(&arguments, &output, &errors).await };
+        match ended.await {
+            Ok(code) => code,
+            Err(error) => {
+                report(&error, &errors).await;
+                FAILED
+            }
+        }
+    };
     let mut ending = std::pin::pin!(ending);
     let mut stopped_by = None;
     loop {
@@ -96,8 +106,10 @@ fn program(cancelled: &CancellationToken) -> Result<Program<'_>, CliError> {
     })
 }
 
-/// The two ways to ask this program to stop, as the exit codes that say so.
+/// The ways to ask this program to stop, as the exit codes that say so.
 struct Signals {
+    /// The terminal was closed. `None` when whoever started this program had it ignored, as `nohup` does.
+    hang_up: Option<Signal>,
     interrupt: Signal,
     terminate: Signal,
 }
@@ -105,15 +117,35 @@ struct Signals {
 impl Signals {
     fn listen() -> io::Result<Self> {
         Ok(Self {
+            hang_up: (!is_hang_up_ignored())
+                .then(|| signal(SignalKind::hangup()))
+                .transpose()?,
             interrupt: signal(SignalKind::interrupt())?,
             terminate: signal(SignalKind::terminate())?,
         })
     }
 
     async fn next(&mut self) -> u8 {
+        let hang_up = async {
+            match &mut self.hang_up {
+                Some(hang_up) => hang_up.recv().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
+            _ = hang_up => HUNG_UP,
             _ = self.interrupt.recv() => INTERRUPTED,
             _ = self.terminate.recv() => TERMINATED,
         }
     }
+}
+
+/// Whether this process was started with `SIGHUP` ignored. Only Linux tells.
+fn is_hang_up_ignored() -> bool {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+    // One bit for each signal, from the first one, in hexadecimal.
+    ignored
+        .and_then(|signals| u64::from_str_radix(signals.trim(), 16).ok())
+        .is_some_and(|signals| signals & 1 == 1)
 }
