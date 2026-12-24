@@ -44,12 +44,19 @@ export interface SharedExpectations {
   readonly endings?: readonly { readonly action: string; readonly ending: string; readonly process: string }[];
   /** Files people or other programs read that an action must change. No other one may change. */
   readonly files?: readonly { readonly [key: string]: JsonValue }[];
+  /** Processes that outlive an action because the application was killed in it. No other one may leave any. */
+  readonly leftRunning?: readonly { readonly action: string; readonly processes: number }[];
+  /**
+   * Actions after which the application was killed and what it started may go on or not: neither is worse, so that only
+   * the comparison with the reference looks at it.
+   */
+  readonly mayLeaveRunning?: readonly string[];
 }
 
 /** What every scenario holds each of its actions to, whether or not another case looks at that action. */
 export const sharedCases = (
   scenario: string,
-  { endings = [], files = [] }: SharedExpectations = {},
+  { endings = [], files = [], leftRunning: outliving = [], mayLeaveRunning = [] }: SharedExpectations = {},
 ): readonly Case[] => [
   {
     expected: endings,
@@ -63,10 +70,12 @@ export const sharedCases = (
       ]),
   },
   {
-    expected: [],
+    expected: outliving,
     id: `${scenario}/left-running`,
     project: (observation) =>
-      listed(observation, ({ leftRunning }) => (leftRunning === 0 ? [] : [{ processes: leftRunning }])),
+      listed(observation, ({ leftRunning, name }) =>
+        leftRunning === 0 || mayLeaveRunning.includes(name) ? [] : [{ processes: leftRunning }],
+      ),
   },
   {
     // The scenario's own files are among them: an application reads its sources and never edits them.
