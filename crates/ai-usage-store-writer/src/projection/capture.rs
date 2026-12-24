@@ -1,12 +1,9 @@
 //! What a report is made from: the stored Sessions that count, what other tables say of them, and the machines.
 
-use std::collections::HashMap;
-
 use ai_usage_domain::json_input;
 use ai_usage_domain::json_output::{sha256_hex, stringify};
 use ai_usage_domain::quota::instant::instant_ms;
 use ai_usage_domain::quota::status::ProviderStatus;
-use ai_usage_domain::text::trimmed;
 use ai_usage_domain::usage_row::{MAX_EXACT_INTEGER, RtkSavings, UsageRow};
 use ai_usage_platform::time_zone;
 use ai_usage_store::StoreFailure;
@@ -117,51 +114,6 @@ fn rtk_savings(store: &Connection, rowid: i64) -> Result<Option<RtkSavings>, Sto
         let is_exact = counts.iter().all(|count| *count <= MAX_EXACT_INTEGER);
         (is_whole && is_exact && savings.saved_tokens > 0).then_some(savings)
     }))
-}
-
-/// The titles that Claude Desktop gives the Sessions of Claude Code.
-#[derive(Default)]
-pub(super) struct DesktopTitles {
-    titles: HashMap<(String, String), String>,
-    /// Desktop Sessions that cannot be read, and so name nothing.
-    pub(super) skipped: u64,
-}
-
-impl DesktopTitles {
-    pub(super) fn read(store: &Connection) -> Result<Self, StoreFailure> {
-        let mut found = Self::default();
-        // The last active one names a Session that several of them went on with.
-        let mut statement = store.prepare(
-            "SELECT machine_id, cli_session_id, prior_cli_session_ids_json, title FROM claude_desktop_sessions
-             ORDER BY last_activity_at DESC, id DESC",
-        )?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let (machine_id, session_id, prior, title): (String, String, String, String) =
-                (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
-            let Ok(prior) = json_input::from_str::<Vec<String>>(&prior) else {
-                found.skipped += 1;
-                continue;
-            };
-            if trimmed(&title).is_empty() {
-                continue;
-            }
-            for session_id in [session_id].into_iter().chain(prior) {
-                let key = (machine_id.clone(), session_id);
-                found.titles.entry(key).or_insert_with(|| title.clone());
-            }
-        }
-        Ok(found)
-    }
-
-    /// Names a Session that has no better name than its id.
-    pub(super) fn name(&self, row: &mut UsageRow) {
-        let machine_id = row.source.machine_id.clone().unwrap_or_default();
-        let session_id = row.source.source_session_id.clone().unwrap_or_default();
-        if let Some(title) = self.titles.get(&(machine_id, session_id)) {
-            row.set_desktop_title(title);
-        }
-    }
 }
 
 /// The machines that Sessions come from, and when each was heard of last, the one with the newest Session first. The

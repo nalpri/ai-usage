@@ -120,10 +120,7 @@ impl CommandFailure {
     /// For whoever asked.
     fn message(self) -> &'static str {
         match self {
-            Self::NotPublished(PublicationFailure::TooLarge) => {
-                "The usage report would be larger than a report can be. The one before is still served."
-            }
-            Self::NotPublished(PublicationFailure::Failed) => "The usage engine publication failed.",
+            Self::NotPublished(failure) => failure.told().unwrap_or("The usage engine publication failed."),
             Self::NotPorted
             | Self::ConfigurationNotWritable
             | Self::ConfigurationRefused

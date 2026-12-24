@@ -58,7 +58,7 @@ const randomFrom = (seed) => {
 /** Without the members that have no value, as a collector writes them. */
 const present = (value) => Object.fromEntries(Object.entries(value).filter(([, member]) => member !== undefined));
 
-const sessionsOf = async ({ count, durations, origins, seed, trees }) => {
+const sessionsOf = async ({ change, count, durations, origins, seed, trees }) => {
   const { normalizeUsageRow } = await load('packages/report-core/src/usage-row.ts');
   const { below, maybe, pick, random, several } = randomFrom(seed);
   const counter = () => (random() < 0.2 ? 0 : below(10 ** (1 + below(9))));
@@ -115,6 +115,7 @@ const sessionsOf = async ({ count, durations, origins, seed, trees }) => {
         tools: maybe(0.7, counter),
         turns: maybe(0.7, counter),
         usageUnavailable: maybe(hasNothing ? 0.5 : 0.02, () => random() < 0.8),
+        ...change,
       }),
     );
     const source = present({
@@ -178,8 +179,10 @@ const desktopSession = (index, change) => ({
 /**
  * Fills a store: the Sessions of this machine and of another one, their titles, and readings of quotas. A store without
  * the Session that one of a `classifier` belongs to cannot be published, so a large one is better filled without them.
+ * Every Session has the members of `change`.
  */
 export const fill = async ({
+  change = {},
   count,
   dbPath,
   durations = [null, 0, 1234, 86_400_000],
@@ -196,13 +199,13 @@ export const fill = async ({
   await run(store.initializeUsageStore({ dbPath }));
   await run(store.updateUsageMachineLabel({ dbPath, machine: LOCAL, updatedAt: importedAt }));
   const isStorable = (row) => isSerializedMergeRow(toSerializedMergeRow(row, LOCAL, 'active'));
-  const local = (await sessionsOf({ count, durations, origins, seed, trees })).filter(isStorable);
+  const local = (await sessionsOf({ change, count, durations, origins, seed, trees })).filter(isStorable);
   for (let start = 0; start < local.length; start += 1000) {
     const rows = local.slice(start, start + 1000);
     await run(store.importLocalRows({ dbPath, importedAt, machine: LOCAL, rows }));
   }
   const peerRows = (
-    await sessionsOf({ count: Math.ceil(count / 4), durations, origins, seed: seed + 1_000_000_000, trees })
+    await sessionsOf({ change, count: Math.ceil(count / 4), durations, origins, seed: seed + 1_000_000_000, trees })
   ).filter(isStorable);
   const bundle = createUsageMergeBundle({ generatedAt: importedAt, machine: PEER, rows: peerRows });
   await run(store.importPeerMergeBundle({ bundle, dbPath, importedAt, localMachineId: LOCAL.id }));

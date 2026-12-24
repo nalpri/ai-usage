@@ -27,7 +27,8 @@ pub struct RetainedRevisions {
 /// Deletes the revisions that expired and those that were never completed. The current one stays, however old it is.
 ///
 /// The store keeps the current revision and the latest before it, up to a number of revisions, rows and bytes. What is
-/// more than that expires at once.
+/// more than that expires at once. After a clock that was set back, those of a time to come stay until it is that time:
+/// they take no place of the ones that were current since.
 pub fn retain(writer: &mut StoreWriter, now: Timestamp) -> Result<RetainedRevisions, StoreError> {
     let (abandoned_before, now) = (now - ABANDONED_AFTER, now.as_millisecond());
     writer.transaction(RETAIN, |transaction| {
@@ -42,7 +43,7 @@ pub fn retain(writer: &mut StoreWriter, now: Timestamp) -> Result<RetainedRevisi
                      SUM(revisions.projection_bytes + revisions.support_bytes) OVER latest AS retained_bytes
                    FROM served_report_revisions AS revisions
                    LEFT JOIN served_report_current AS current ON current.revision = revisions.revision
-                   WHERE revisions.complete = 1
+                   WHERE revisions.complete = 1 AND (current.revision IS NOT NULL OR revisions.published_at <= ?)
                    WINDOW latest AS (
                      ORDER BY (current.revision IS NOT NULL) DESC, revisions.published_at DESC, revisions.revision DESC
                    )
@@ -50,12 +51,11 @@ pub fn retain(writer: &mut StoreWriter, now: Timestamp) -> Result<RetainedRevisi
                  SELECT revision FROM ranked
                  WHERE is_current = 0 AND (retained_position > ? OR retained_rows > ? OR retained_bytes > ?)",
             )?
-            .query_map([MAX_REVISIONS, MAX_ROWS, MAX_BYTES], |row| row.get(0))?
+            .query_map(params![now, MAX_REVISIONS, MAX_ROWS, MAX_BYTES], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         for revision in &expired {
-            // A revision cannot expire before it was published, which a clock that was set back would have it do.
             transaction.execute(
-                "UPDATE served_report_revisions SET expires_at = MAX(published_at, MIN(expires_at, ?))
+                "UPDATE served_report_revisions SET expires_at = MIN(expires_at, ?)
                  WHERE revision = ? AND complete = 1",
                 params![now, revision],
             )?;

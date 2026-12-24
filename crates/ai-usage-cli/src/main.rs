@@ -21,7 +21,7 @@ use std::process::ExitCode;
 use ai_usage_config::paths::RuntimePaths;
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::process::session;
-use jiff::tz::TimeZone;
+use ai_usage_platform::time_zone;
 use tokio::runtime::Builder;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio_util::sync::CancellationToken;
@@ -108,7 +108,7 @@ fn program(cancelled: &CancellationToken) -> Result<Program<'_>, CliError> {
         engine: programs.join(ENGINE),
         is_terminal: io::stdout().is_terminal(),
         paths,
-        zone: TimeZone::system(),
+        zone: time_zone::of_host(),
     })
 }
 

@@ -5,6 +5,7 @@
 //! holds an older one.
 
 mod digest;
+mod readable;
 mod retention;
 mod revision;
 
@@ -17,11 +18,13 @@ use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
+use thiserror::Error;
 use uuid::Uuid;
 
 use crate::StoreWriter;
 use crate::projection::Report;
 use digest::{CaptureDigest, Digested};
+use readable::require_readable;
 use revision::{Generations, PROJECTION_SCHEMA_VERSION, Record};
 
 pub use retention::{RetainedRevisions, retain};
@@ -39,6 +42,8 @@ const MAX_PROJECTION_BYTES: u64 = 512 * 1024 * 1024;
 const KEPT: SignedDuration = SignedDuration::from_mins(5);
 /// The current revision is dated anew when it has no more than this left, so that whoever begins to read it has time.
 const RENEWED_WITHIN: SignedDuration = SignedDuration::from_mins(1);
+/// How many times a report is made whose configuration changes meanwhile. Whoever asked can ask again.
+const ATTEMPTS: u8 = 3;
 
 /// What the configuration says about reports.
 #[derive(Clone, Debug)]
@@ -108,56 +113,99 @@ pub enum PublicationOutcome {
     Unchanged,
 }
 
+/// Why nothing was published. The current revision stays.
+#[derive(Debug, Error)]
+pub enum PublishError<E> {
+    #[error("the settings of the report could not be read")]
+    Settings(E),
+    #[error(transparent)]
+    Store(StoreError),
+}
+
 /// Publishes what the store holds now, unless the current revision says the same.
 ///
 /// The rows are read, projected and written one by one, in one transaction. A report that would be too large fails with
 /// [`StoreErrorReason::InvalidInput`], and fails again until the rows or the configuration change.
-pub fn publish(
+///
+/// `read_settings` is asked before the report is made and once it is. A report of settings that are not those of the
+/// configuration any more is never served, and is made again.
+pub fn publish<E>(
     writer: &mut StoreWriter,
+    read_settings: impl Fn() -> Result<ReportSettings, E>,
+    now: Timestamp,
+    trusted: &mut TrustedRevision,
+) -> Result<Publication, PublishError<E>> {
+    let mut settings = read_settings().map_err(PublishError::Settings)?;
+    let mut attempts_left = ATTEMPTS;
+    loop {
+        attempts_left -= 1;
+        let mut changed = None;
+        let published = writer.transaction(PUBLISH, |store| {
+            let publication = publish_in(store, &settings, now, trusted)?;
+            match read_settings() {
+                Ok(read) if read.fingerprint == settings.fingerprint => Ok(publication),
+                read => {
+                    changed = Some(read);
+                    Err(StoreFailure::stated(
+                        StoreErrorReason::StorageFailure,
+                        "The configuration changed while the report was made",
+                    ))
+                }
+            }
+        });
+        match changed {
+            Some(read) if attempts_left > 0 => settings = read.map_err(PublishError::Settings)?,
+            _ => {
+                let publication = published.map_err(PublishError::Store)?;
+                // It was looked at before it was completed.
+                trusted.0 = Some(publication.revision.clone());
+                return Ok(publication);
+            }
+        }
+    }
+}
+
+fn publish_in(
+    store: &Connection,
     settings: &ReportSettings,
     now: Timestamp,
     trusted: &mut TrustedRevision,
-) -> Result<Publication, StoreError> {
-    let publication = writer.transaction(PUBLISH, |store| {
-        let generations = Generations::read(store)?;
-        let current = Record::current(store)?;
-        if let Some(current) = &current
-            && current.generations == generations
-            && current.config_fingerprint == settings.fingerprint
-            && trusted.has(current, store)
-        {
-            return renew(store, current, now, 0);
-        }
-        let context = local_context(store, settings)?;
-        let report = Report::assemble(store, &context.machine_id, settings, now)?;
-        let digested = digest(store, &report, &context.document)?;
-        let support = stringify(&Value::Object(report.support().clone()));
-        require_capacity(digested.rows_bytes, &support, &context.json)?;
-        if let Some(current) = &current
-            && current.private_capture_fingerprint == digested.private_capture_fingerprint
-            && trusted.has(current, store)
-        {
-            return renew(store, current, now, report.desktop_titles_skipped());
-        }
-        let staged = Staged {
-            revision: Uuid::new_v4().to_string(),
-            generations,
-            now,
-        };
-        staged.write(store, settings, &report, &context, &digested, &support)?;
-        Ok(Publication {
-            revision: staged.revision,
-            published_at: now,
-            row_count: digested.row_count,
-            rows_bytes: digested.rows_bytes,
-            outcome: PublicationOutcome::New,
-            previous: current.map(|current| (current.row_count, current.rows_bytes)),
-            desktop_titles_skipped: report.desktop_titles_skipped(),
-        })
-    })?;
-    // It was looked at before it was completed.
-    trusted.0 = Some(publication.revision.clone());
-    Ok(publication)
+) -> Result<Publication, StoreFailure> {
+    let generations = Generations::read(store)?;
+    let current = Record::current(store)?;
+    if let Some(current) = &current
+        && current.generations == generations
+        && current.config_fingerprint == settings.fingerprint
+        && trusted.has(current, store)
+    {
+        return renew(store, current, now, 0);
+    }
+    let context = local_context(store, settings)?;
+    let report = Report::assemble(store, &context.machine_id, settings, now)?;
+    let digested = digest(store, &report, &context.document)?;
+    let support = stringify(&Value::Object(report.support().clone()));
+    require_capacity(digested.rows_bytes, &support, &context.json)?;
+    if let Some(current) = &current
+        && current.private_capture_fingerprint == digested.private_capture_fingerprint
+        && trusted.has(current, store)
+    {
+        return renew(store, current, now, report.desktop_titles_skipped());
+    }
+    let staged = Staged {
+        revision: Uuid::new_v4().to_string(),
+        generations,
+        now,
+    };
+    staged.write(store, settings, &report, &context, &digested, &support)?;
+    Ok(Publication {
+        revision: staged.revision,
+        published_at: now,
+        row_count: digested.row_count,
+        rows_bytes: digested.rows_bytes,
+        outcome: PublicationOutcome::New,
+        previous: current.map(|current| (current.row_count, current.rows_bytes)),
+        desktop_titles_skipped: report.desktop_titles_skipped(),
+    })
 }
 
 /// The revision readers get, and since when. `None` when there is none that they can read.
@@ -351,6 +399,7 @@ impl Staged {
             ],
         )?;
         Record::staged(store, revision)?.require_whole(store)?;
+        require_readable(store, revision)?;
         store.execute(
             "UPDATE served_report_revisions SET complete = 1 WHERE revision = ? AND complete = 0",
             [revision],

@@ -5,7 +5,7 @@
 //! the configuration, an older alias, or one source by itself.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ai_usage_config::sections::project_aliases::ProjectAlias;
 use ai_usage_config::sections::project_groups::{ProjectGroup, ProjectSelector};
@@ -70,15 +70,15 @@ struct Totals {
 
 impl Totals {
     fn add(&mut self, other: Self) {
-        self.cache += other.cache;
-        self.fresh += other.fresh;
-        self.lines_added += other.lines_added;
-        self.lines_deleted += other.lines_deleted;
+        self.cache = self.cache.saturating_add(other.cache);
+        self.fresh = self.fresh.saturating_add(other.fresh);
+        self.lines_added = self.lines_added.saturating_add(other.lines_added);
+        self.lines_deleted = self.lines_deleted.saturating_add(other.lines_deleted);
         self.priced += other.priced;
         self.sessions += other.sessions;
-        self.tokens += other.tokens;
-        self.tools += other.tools;
-        self.turns += other.turns;
+        self.tokens = self.tokens.saturating_add(other.tokens);
+        self.tools = self.tools.saturating_add(other.tools);
+        self.turns = self.turns.saturating_add(other.turns);
     }
 }
 
@@ -245,6 +245,7 @@ impl Grouping {
     fn add_group(&mut self, group: &ProjectGroup, written: &Value) {
         let ProjectGroup { id, name, sources } = group;
         let mut members: Vec<usize> = Vec::new();
+        let mut is_member: HashSet<usize> = HashSet::new();
         let mut unmatched: Vec<(String, Value)> = Vec::new();
         for (position, selector) in sources.iter().enumerate() {
             let selector = selector_of(selector);
@@ -258,11 +259,7 @@ impl Grouping {
                 let message = format!("Project group \"{name}\" selector matched {count} sources: {label}");
                 self.warn("broad-selector", message, id, name, None);
             }
-            for source in matched {
-                if !members.contains(&source) {
-                    members.push(source);
-                }
-            }
+            members.extend(matched.into_iter().filter(|source| is_member.insert(*source)));
         }
         if members.is_empty() {
             let message = format!("Project group \"{name}\" matches no sources.");
