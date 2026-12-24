@@ -1,0 +1,124 @@
+//! The one writer of the store, on a thread of its own.
+//!
+//! What is asked of it runs in the order it came in, one piece at a time. So nothing holds the store for longer than one
+//! piece: a source that writes much writes it in bounded batches, and a quota reading is stored between two of them.
+
+use std::path::PathBuf;
+
+use ai_usage_store::StoreError;
+use ai_usage_store_writer::StoreWriter;
+use tokio::sync::{mpsc, oneshot};
+
+/// Who asks waits for the answer, so there are never many.
+const WAITING: usize = 16;
+
+type Work = Box<dyn FnOnce(&mut StoreWriter) + Send>;
+
+enum Request {
+    Work(Work),
+    Close(oneshot::Sender<Result<(), StoreError>>),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WriteError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The engine is stopping, or the thread of the store is gone.
+    #[error("the usage store is closed")]
+    Closed,
+}
+
+impl WriteError {
+    /// A closed word, for the journal.
+    pub(crate) fn reason(&self) -> &'static str {
+        match self {
+            Self::Store(error) => error.reason().as_str(),
+            Self::Closed => "store-closed",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Store(mpsc::Sender<Request>);
+
+impl Store {
+    /// Opens the store, and makes or migrates it when that is needed. The caller holds its lease.
+    pub(crate) async fn open(database: PathBuf) -> Result<Self, WriteError> {
+        let (requests, received) = mpsc::channel(WAITING);
+        let (opened, is_open) = oneshot::channel();
+        let serve = move || match StoreWriter::open(&database) {
+            Ok(writer) => {
+                if opened.send(Ok(())).is_ok() {
+                    write_what_is_asked(writer, received);
+                }
+            }
+            Err(error) => drop(opened.send(Err(error))),
+        };
+        std::thread::Builder::new()
+            .name("usage-store".to_owned())
+            .spawn(serve)
+            .map_err(|_| WriteError::Closed)?;
+        is_open.await.map_err(|_| WriteError::Closed)??;
+        Ok(Self(requests))
+    }
+
+    /// Runs `work` on the store. It is run whole even when nobody waits for it any more.
+    pub(crate) async fn write<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, WriteError> {
+        let (answer, answered) = oneshot::channel();
+        let work: Work = Box::new(move |writer| drop(answer.send(work(writer))));
+        self.0.send(Request::Work(work)).await.map_err(|_| WriteError::Closed)?;
+        Ok(answered.await.map_err(|_| WriteError::Closed)??)
+    }
+
+    /// Ends the thread once it did what was asked before, and leaves the store as one file.
+    pub(crate) async fn close(&self) -> Result<(), WriteError> {
+        let (answer, answered) = oneshot::channel();
+        self.0
+            .send(Request::Close(answer))
+            .await
+            .map_err(|_| WriteError::Closed)?;
+        Ok(answered.await.map_err(|_| WriteError::Closed)??)
+    }
+}
+
+fn write_what_is_asked(mut writer: StoreWriter, mut requests: mpsc::Receiver<Request>) {
+    while let Some(request) = requests.blocking_recv() {
+        match request {
+            Request::Work(work) => work(&mut writer),
+            Request::Close(answer) => {
+                drop(answer.send(writer.quiesce()));
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn what_was_asked_first_is_done_first_and_a_closed_store_refuses() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path().join("store/usage.sqlite")).await.unwrap();
+        let (done, order) = std::sync::mpsc::channel();
+        let note = |name: &'static str| {
+            let done = done.clone();
+            store.write(move |_| {
+                done.send(name).unwrap();
+                Ok(name)
+            })
+        };
+        let (first, second) = tokio::join!(note("first"), note("second"));
+        assert_eq!((first.unwrap(), second.unwrap()), ("first", "second"));
+        assert_eq!(order.try_iter().collect::<Vec<_>>(), ["first", "second"]);
+
+        store.close().await.unwrap();
+        assert!(!directory.path().join("store/usage.sqlite-wal").exists());
+        assert!(matches!(store.write(|_| Ok(())).await, Err(WriteError::Closed)));
+        assert!(matches!(store.close().await, Err(WriteError::Closed)));
+    }
+}

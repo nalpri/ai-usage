@@ -1,0 +1,268 @@
+//! The life of an engine: it takes the lease of the store, starts what it is made of, and gives everything back in the
+//! reverse order.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use ai_usage_config::files::ConfigFiles;
+use ai_usage_config::paths::RuntimePaths;
+use ai_usage_control::identity::{InstanceId, TargetId};
+use ai_usage_control::rendezvous::Rendezvous;
+use ai_usage_control::status::Readiness;
+use ai_usage_control::token::Token;
+use ai_usage_platform::clock::Clock;
+use ai_usage_platform::process::environment::Environment;
+use ai_usage_sources::quota::QuotaHost;
+use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
+use ai_usage_store_writer::quota::retain_observations;
+use ai_usage_store_writer::{LeaseError, LeaseRequest, WriterLease};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use crate::board::Board;
+use crate::commands::{Commands, Queue};
+use crate::configuration::Configuration;
+use crate::control::ControlServer;
+use crate::executor::Executor;
+use crate::rendezvous_file::PublishedRendezvous;
+use crate::report::{self, Cleanup, Phase, StartupFailure};
+use crate::schedule::state::State;
+use crate::schedule::{Schedule, Setup};
+use crate::store::{Store, WriteError};
+use crate::{private_directory, publication, sources};
+
+/// Empty, for the clients that are asked for a quota. They must find no project where they start.
+const QUOTA_HELPERS: &str = "quota-helpers";
+
+/// What an engine is started with.
+pub(crate) struct Settings {
+    pub(crate) clock: Clock,
+    pub(crate) environment: Environment,
+    pub(crate) instance_id: InstanceId,
+    pub(crate) paths: RuntimePaths,
+    /// On 127.0.0.1. The host picks one for 0.
+    pub(crate) port: u16,
+}
+
+/// Serves until `stopping`. An engine that failed to start has given everything back when this returns.
+pub(crate) async fn serve(settings: Settings, stopping: CancellationToken) -> Result<(), StartupFailure> {
+    let lease = acquire_lease(&settings).await?;
+    let store = Store::open(lease.database().to_owned()).await;
+    // The lease goes with its value when the store does not open.
+    let store = store.map_err(|error| of_store(Phase::StoreInitialization, &error))?;
+    let served = match Runtime::start(&settings, &store, &stopping).await {
+        Ok(runtime) => {
+            let served = serve_clients(&settings, &runtime, &stopping).await;
+            runtime.stop().await;
+            served
+        }
+        Err(failure) => Err(failure),
+    };
+    let is_closed = store.close().await.is_ok();
+    if !is_closed {
+        report::cleanup_failed(Cleanup::Runtime);
+    }
+    if !is_closed || matches!(served, Ok(Served { is_file_left: true })) {
+        // The lock stays as well. The next start sees from it that this process is gone, and recovers what it left.
+        std::mem::forget(lease);
+        return served.and(Err(StartupFailure::Unnamed));
+    }
+    if lease.release().is_err() {
+        report::cleanup_failed(Cleanup::Runtime);
+        return served.and(Err(StartupFailure::Unnamed));
+    }
+    served.map(|_| ())
+}
+
+struct Served {
+    /// The rendezvous file is still there, or is somebody else's.
+    is_file_left: bool,
+}
+
+/// Answers clients until `stopping`. The rendezvous file is there only while the server answers.
+async fn serve_clients(
+    settings: &Settings,
+    runtime: &Runtime,
+    stopping: &CancellationToken,
+) -> Result<Served, StartupFailure> {
+    let token = Token::random();
+    let server = ControlServer::start(
+        settings.port,
+        token.clone(),
+        settings.instance_id.clone(),
+        Arc::clone(&runtime.board),
+        Arc::clone(&runtime.commands),
+    );
+    let server = server.await.map_err(|_| StartupFailure::Unnamed)?;
+    let rendezvous = Rendezvous {
+        instance_id: settings.instance_id.clone(),
+        port: server.port(),
+        target: TargetId::of(&settings.paths),
+        token,
+    };
+    let published = PublishedRendezvous::publish(&settings.paths.rendezvous, &rendezvous, &settings.clock);
+    let served = match published {
+        Ok(published) => {
+            stopping.cancelled().await;
+            let is_file_left = published.remove().is_err();
+            if is_file_left {
+                report::cleanup_failed(Cleanup::Rendezvous);
+            }
+            Ok(Served { is_file_left })
+        }
+        Err(_) => Err(StartupFailure::Unnamed),
+    };
+    // Whoever follows is told how its commands ended, then that there is nothing more.
+    runtime.board.is_now(Readiness::Stopping);
+    runtime.commands.close();
+    runtime.board.close();
+    if server.stop().await.is_err() {
+        report::cleanup_failed(Cleanup::ControlServer);
+    }
+    served
+}
+
+/// What collects, and what runs commands.
+struct Runtime {
+    board: Arc<Board>,
+    commands: Arc<Commands>,
+    executing: [JoinHandle<()>; 2],
+    halting: CancellationToken,
+    scheduling: JoinHandle<()>,
+}
+
+impl Runtime {
+    async fn start(settings: &Settings, store: &Store, stopping: &CancellationToken) -> Result<Self, StartupFailure> {
+        let Settings {
+            clock,
+            environment,
+            instance_id,
+            paths,
+            ..
+        } = settings;
+        let failed_in = |phase| StartupFailure::In { phase, reason: None };
+        // A start that is told to stop ends the step it is in, and begins no other.
+        let go_on = || {
+            if stopping.is_cancelled() {
+                return Err(StartupFailure::Unnamed);
+            }
+            Ok(())
+        };
+
+        go_on()?;
+        let Configuration { machine, policies } =
+            Configuration::read(&ConfigFiles::of(paths)).map_err(|_| failed_in(Phase::ConfigValidation))?;
+
+        go_on()?;
+        let now = clock.now();
+        let recovered = store.write(move |writer| {
+            retain_observations(writer, now)?;
+            publication::stored(writer)
+        });
+        let published = recovered.await.map_err(|error| of_store(Phase::Recovery, &error))?;
+
+        go_on()?;
+        let empty_directory = quota_directory(paths).map_err(|_| failed_in(Phase::SourceControlStart))?;
+        let sources = sources::ported(&Arc::new(sources::Host {
+            clock: *clock,
+            home: paths.home.clone(),
+            machine,
+            quota: QuotaHost {
+                environment: environment.clone(),
+                empty_directory,
+            },
+            store: store.clone(),
+        }));
+        let ported: Vec<_> = sources.iter().map(|source| source.id()).collect();
+        let state = State::new(
+            instance_id.clone(),
+            &ported,
+            &policies,
+            publication::initial_state(published),
+            now,
+        );
+        let schema_version = u64::try_from(USAGE_STORE_SCHEMA_VERSION).map_err(|_| StartupFailure::Unnamed)?;
+        let board = Arc::new(Board::new(*clock, state.snapshot(), schema_version));
+        let commands = Arc::new(Commands::new(Arc::clone(&board), *clock));
+        let halting = CancellationToken::new();
+        let told = Arc::clone(&board);
+        let (schedule, scheduling) = Schedule::start(Setup {
+            clock: *clock,
+            sources,
+            state,
+            stopping: halting.clone(),
+            tell: Box::new(move |snapshot| told.follow_schedule(snapshot)),
+        })
+        .await;
+        let told = Arc::clone(&board);
+        let scheduling = tokio::spawn(async move {
+            if scheduling.await.is_err() {
+                told.lose_schedule();
+            }
+        });
+        let executor = Arc::new(Executor {
+            board: Arc::clone(&board),
+            schedule,
+        });
+        let executing = [Queue::Ordinary, Queue::Overtaking]
+            .map(|queue| tokio::spawn(Arc::clone(&executor).serve(Arc::clone(&commands), queue)));
+        board.is_now(Readiness::Ready);
+        Ok(Self {
+            board,
+            commands,
+            executing,
+            halting,
+            scheduling,
+        })
+    }
+
+    /// Stops the sources, waits for the programs they started, and lets the commands that cannot be stopped end.
+    async fn stop(self) {
+        self.commands.close();
+        self.halting.cancel();
+        let [ordinary, overtaking] = self.executing;
+        // None of them fails: what a command or a source does wrong ends with it.
+        drop(tokio::join!(self.scheduling, ordinary, overtaking));
+    }
+}
+
+fn quota_directory(paths: &RuntimePaths) -> Result<PathBuf, private_directory::PrivateDirectoryError> {
+    let directory = paths.state.join(QUOTA_HELPERS);
+    private_directory::ensure(&directory)?;
+    Ok(directory)
+}
+
+async fn acquire_lease(settings: &Settings) -> Result<WriterLease, StartupFailure> {
+    let Settings {
+        clock,
+        instance_id,
+        paths,
+        ..
+    } = settings;
+    let (clock, instance_id, paths) = (*clock, instance_id.clone(), paths.clone());
+    let acquire = move || {
+        let request = LeaseRequest {
+            database: &paths.database,
+            instance_id: instance_id.as_str(),
+            state_directory: &paths.state,
+        };
+        WriterLease::acquire(request, &clock)
+    };
+    let refused = StartupFailure::In {
+        phase: Phase::WriterLease,
+        reason: None,
+    };
+    let acquired = tokio::task::spawn_blocking(acquire).await.map_err(|_| refused)?;
+    acquired.map_err(|error| match error {
+        LeaseError::Contended(_) => StartupFailure::WriterLockContended,
+        LeaseError::Refused { .. } | LeaseError::NotUndone { .. } | LeaseError::Io { .. } => refused,
+    })
+}
+
+fn of_store(phase: Phase, error: &WriteError) -> StartupFailure {
+    let reason = match error {
+        WriteError::Store(error) => Some(error.reason().as_str()),
+        WriteError::Closed => None,
+    };
+    StartupFailure::In { phase, reason }
+}

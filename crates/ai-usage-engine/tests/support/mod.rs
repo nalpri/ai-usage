@@ -1,0 +1,253 @@
+//! A machine that nothing else uses, for an engine that is started as it is installed: as a program of its own.
+#![allow(
+    dead_code,
+    unreachable_pub,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "each test binary uses a part of it, and a fixture that cannot be made fails its test"
+)]
+
+use std::fs::DirBuilder;
+use std::os::unix::fs::{DirBuilderExt as _, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command as Program, Stdio};
+use std::time::{Duration, Instant};
+
+use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::paths::{Environment, RuntimePaths};
+use ai_usage_control::client::Client;
+use ai_usage_control::source_control::SourceEntry;
+use ai_usage_control::status::{Readiness, Status};
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use tempfile::TempDir;
+
+/// Longer than an engine should ever need, so that one that hangs fails its test.
+pub const LONGEST: Duration = Duration::from_secs(60);
+
+const ACCOUNT: &str = r#"{"account":{"type":"chatgpt","email":"person@example.test","planType":"pro"}}"#;
+const LIMITS: &str = r#"{"accountId":"account-one","rateLimits":{"limitId":"codex","planType":"pro","primary":{"resetsAt":1784120400,"usedPercent":20,"windowDurationMins":300}}}"#;
+
+/// What a Codex client does that answers.
+pub fn answering() -> String {
+    format!(
+        "ask; say '{{\"id\":1,\"result\":{{}}}}'; ask
+        ask; say '{{\"id\":2,\"result\":{ACCOUNT}}}'
+        ask; say '{{\"id\":3,\"result\":{LIMITS}}}'
+        ask"
+    )
+}
+
+pub struct Machine {
+    root: TempDir,
+}
+
+impl Machine {
+    /// A machine with an identity, where `client` stands for Codex and does what `behaviour` says.
+    pub fn new(behaviour: &str) -> Self {
+        let root = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let machine = Self { root };
+        for directory in ["home/.config/ai-usage", "installation", "programs", "temporary"] {
+            DirBuilder::new()
+                .mode(0o700)
+                .recursive(true)
+                .create(machine.path(directory))
+                .unwrap();
+        }
+        let identity = r#"{"id":"10000000-0000-4000-8000-000000000001","label":"Machine one"}"#;
+        std::fs::write(machine.path("home/.config/ai-usage/machine.json"), identity).unwrap();
+        let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ai-usage-sources/tests/clients/client");
+        symlink(client.canonicalize().unwrap(), machine.path("programs/codex")).unwrap();
+        machine.behaves(behaviour);
+        let tools = std::env::var("PATH").unwrap();
+        std::fs::write(machine.path("home/tools"), format!("PATH='{tools}'\n")).unwrap();
+        machine
+    }
+
+    pub fn behaves(&self, behaviour: &str) {
+        std::fs::write(self.path("home/behaviour"), behaviour).unwrap();
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    /// Everything that says where a program keeps its files. No program gets any other variable.
+    pub fn environment(&self) -> Vec<(&'static str, PathBuf)> {
+        [
+            ("AI_USAGE_DATABASE_PATH", "store/usage.sqlite"),
+            ("AI_USAGE_ENGINE_STATE_DIR", "state"),
+            ("AI_USAGE_HOME", "home"),
+            ("AI_USAGE_LOG_DIR", "logs"),
+            ("AI_USAGE_ROOT_DIR", "installation"),
+            ("AI_USAGE_TEMP_ROOT", "temporary"),
+            ("CODEX_HOME", "home/.codex"),
+            ("HOME", "home"),
+            ("PATH", "programs"),
+            ("TMPDIR", "temporary"),
+            ("XDG_CACHE_HOME", "home/.cache"),
+            ("XDG_CONFIG_HOME", "home/.config"),
+            ("XDG_DATA_HOME", "home/.local/share"),
+            ("XDG_STATE_HOME", "home/.local/state"),
+        ]
+        .map(|(name, place)| (name, self.path(place)))
+        .to_vec()
+    }
+
+    pub fn paths(&self) -> RuntimePaths {
+        let variables = self.environment();
+        let variable = |name: &str| {
+            let found = variables.iter().find(|(known, _)| *known == name);
+            found.map(|(_, value)| value.clone().into_os_string())
+        };
+        let environment = Environment {
+            variable: &variable,
+            system_home: None,
+            working_directory: Some(self.root.path().to_path_buf()),
+        };
+        RuntimePaths::resolve(&environment, None).unwrap()
+    }
+
+    pub fn client(&self) -> Client {
+        Client::of(&self.paths()).unwrap()
+    }
+
+    pub fn program(&self, program: impl AsRef<std::ffi::OsStr>) -> Program {
+        let mut program = Program::new(program);
+        program
+            .env_clear()
+            .envs(self.environment())
+            .current_dir(self.root.path())
+            .stdin(Stdio::null());
+        program
+    }
+
+    /// Starts the engine and does not wait for it.
+    pub fn start(&self, arguments: &[&str]) -> Engine {
+        let errors = std::fs::File::create(self.path("errors")).unwrap();
+        let engine = self
+            .program(env!("CARGO_BIN_EXE_ai-usage-engine"))
+            .args(arguments)
+            .stdout(Stdio::null())
+            .stderr(errors)
+            .spawn()
+            .unwrap();
+        Engine {
+            process: engine,
+            errors: self.path("errors"),
+        }
+    }
+
+    pub async fn serve(&self) -> Engine {
+        let mut engine = self.start(&["serve", "--port", "0"]);
+        let deadline = Instant::now() + LONGEST;
+        loop {
+            if let Ok(status) = self.client().status().await
+                && status.readiness == Readiness::Ready
+            {
+                return engine;
+            }
+            assert!(engine.process.try_wait().unwrap().is_none(), "{}", engine.errors());
+            assert!(Instant::now() < deadline, "{}", engine.errors());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    pub async fn status(&self) -> Status {
+        self.client().status().await.unwrap()
+    }
+
+    /// The source once it ran and rests again.
+    pub async fn ran(&self, source: SourceId) -> SourceEntry {
+        let deadline = Instant::now() + LONGEST;
+        loop {
+            let status = self.status().await;
+            let entry = status.source_control.sources.iter().find(|entry| entry.id == source);
+            let entry = entry.unwrap();
+            if entry.last_finished_at.is_some() && entry.next_due_at.is_some() {
+                return entry.clone();
+            }
+            assert!(Instant::now() < deadline, "{entry:?}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// What the client noted in its home.
+    pub fn noted(&self, name: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(self.path("home").join(name)).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    pub async fn has(&self, name: &str) {
+        let deadline = Instant::now() + LONGEST;
+        while !self.path(name).exists() {
+            assert!(Instant::now() < deadline, "there is no {name}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    pub async fn has_no(&self, name: &str) {
+        let deadline = Instant::now() + LONGEST;
+        while self.path(name).exists() {
+            assert!(Instant::now() < deadline, "there still is a {name}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Fails when a process of the client is still there.
+    pub async fn has_no_client_left(&self) {
+        let processes = self.noted("processes");
+        assert!(!processes.is_empty(), "no client was started");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for process in processes {
+            let pid = Pid::from_raw(process.parse().unwrap()).unwrap();
+            while test_kill_process(pid).is_ok() {
+                assert!(Instant::now() < deadline, "the engine left a client behind");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+}
+
+/// An engine that does not outlive its test.
+pub struct Engine {
+    process: Child,
+    errors: PathBuf,
+}
+
+impl Engine {
+    pub fn signal(&self, signal: Signal) {
+        let pid = Pid::from_raw(self.process.id().cast_signed()).unwrap();
+        kill_process(pid, signal).unwrap();
+    }
+
+    /// The code it ends with, and what it said.
+    pub async fn ended(mut self) -> (Option<i32>, String) {
+        let deadline = Instant::now() + LONGEST;
+        loop {
+            if let Some(status) = self.process.try_wait().unwrap() {
+                return (status.code(), self.errors());
+            }
+            assert!(Instant::now() < deadline, "the engine did not end: {}", self.errors());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    pub async fn stop(self) -> (Option<i32>, String) {
+        self.signal(Signal::TERM);
+        self.ended().await
+    }
+
+    fn errors(&self) -> String {
+        std::fs::read_to_string(&self.errors).unwrap()
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        drop(self.process.kill());
+        drop(self.process.wait());
+    }
+}
