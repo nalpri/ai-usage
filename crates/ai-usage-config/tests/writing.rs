@@ -13,6 +13,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::Barrier;
 use std::time::Duration;
 
 use ai_usage_config::error::ConfigFault;
@@ -168,7 +169,11 @@ fn identities(home: &Path, starts: &mut [Child], count: usize) -> Vec<Value> {
 }
 
 fn start(home: &Path, index: usize) -> Child {
-    Command::new(std::env::current_exe().unwrap())
+    start_by(&mut Command::new(std::env::current_exe().unwrap()), home, index)
+}
+
+fn start_by(program: &mut Command, home: &Path, index: usize) -> Child {
+    program
         .args(["--exact", "processes_that_start_together_get_one_identity"])
         .env(HOME_OF_A_START, home)
         .env("AI_USAGE_TEST_START", index.to_string())
@@ -203,6 +208,51 @@ fn processes_that_start_together_get_one_identity() {
     let home = TempDir::new().unwrap();
     let mut starts: Vec<Child> = (0..8).map(|index| start(home.path(), index)).collect();
     is_one(&identities(home.path(), &mut starts, 8), home.path());
+}
+
+/// Each start may take the new lock of another one for the stale one that was there before it.
+#[test]
+fn starts_that_meet_on_a_stale_lock_get_one_identity() {
+    let mut exited = Command::new("true").spawn().unwrap();
+    exited.wait().unwrap();
+    let host = rustix::system::uname().nodename().to_str().unwrap().to_owned();
+    let stale =
+        json!({ "createdAt": "", "hostname": host, "ownerId": "o", "pid": exited.id(), "version": 1 }).to_string();
+    for _ in 0..10 {
+        let home = TempDir::new().unwrap();
+        let files = files(home.path());
+        let path = files.machine_file();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path.with_extension("json.lock"), &stale).unwrap();
+        let barrier = Barrier::new(8);
+        let identities: BTreeSet<String> = std::thread::scope(|scope| {
+            let start = || {
+                barrier.wait();
+                files.ensure_machine(&clock()).map(|machine| machine.id)
+            };
+            let starts: Vec<_> = (0..8).map(|_| scope.spawn(start)).collect();
+            starts.into_iter().map(|start| start.join().unwrap().unwrap()).collect()
+        });
+        assert_eq!(identities.len(), 1);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn a_umask_that_closes_files_to_their_owner_does_no_harm() {
+    let home = TempDir::new().unwrap();
+    let mut shell = Command::new("sh");
+    shell
+        .args(["-c", r#"umask 0477; exec "$@""#, "sh"])
+        .arg(std::env::current_exe().unwrap());
+    let mut start = start_by(&mut shell, home.path(), 0);
+    fs::write(home.path().join("go"), "").unwrap();
+    assert!(start.wait().unwrap().success());
+    // The process could not read its own answer either.
+    let result = home.path().join("result-0.json");
+    fs::set_permissions(&result, fs::Permissions::from_mode(0o600)).unwrap();
+    let identity: Value = serde_json::from_str(&fs::read_to_string(result).unwrap()).unwrap();
+    is_one(&[identity], home.path());
 }
 
 /// The two applications share a home while one replaces the other.
