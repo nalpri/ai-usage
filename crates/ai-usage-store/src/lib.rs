@@ -14,6 +14,7 @@ mod error;
 pub mod local_machine;
 mod local_time;
 pub mod private_files;
+pub mod projects;
 pub mod quota_observation;
 pub mod quota_read;
 pub mod report_activity;
