@@ -22,6 +22,7 @@ pub mod session_filter;
 pub mod session_read;
 pub mod session_row;
 mod snapshot;
+pub mod source_row;
 pub mod text_order;
 pub mod usage_row;
 

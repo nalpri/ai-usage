@@ -11,7 +11,7 @@ use std::fmt::Display;
 use ai_usage_domain::quota::instant::instant_ms;
 use jiff::tz::TimeZone;
 use rusqlite::types::{Value as Binding, ValueRef};
-use rusqlite::{Connection, ErrorCode, OptionalExtension as _, Row, RowIndex, params_from_iter};
+use rusqlite::{Connection, ErrorCode, OptionalExtension as _, Row, RowIndex, Statement, params_from_iter};
 
 use crate::local_time::tell_time_in;
 use crate::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
@@ -101,7 +101,7 @@ impl ServedRevision<'_> {
         bindings: Vec<Binding>,
         mut read: impl FnMut(&Row<'_>) -> Result<T, StoreFailure>,
     ) -> Result<Vec<T>, StoreFailure> {
-        let mut statement = self.connection.prepare(&with_tables(sql))?;
+        let mut statement = self.prepare(sql)?;
         let revision = Binding::Text(self.manifest.revision.clone());
         let mut rows = statement.query(params_from_iter(std::iter::once(revision).chain(bindings)))?;
         let mut found = Vec::new();
@@ -110,6 +110,12 @@ impl ServedRevision<'_> {
             found.push(read(row)?);
         }
         Ok(found)
+    }
+
+    /// The statement that [`query`](Self::query) runs, for a read of the whole report. It answers with as many rows as were
+    /// published, so whoever runs it keeps none of them. The revision is its first parameter.
+    pub(crate) fn prepare(&self, sql: &str) -> Result<Statement<'_>, StoreFailure> {
+        Ok(self.connection.prepare(&with_tables(sql))?)
     }
 
     fn count_row(&self) -> Result<(), StoreFailure> {

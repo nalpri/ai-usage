@@ -139,6 +139,19 @@ fn dates_of(times: [Option<f64>; 2]) -> Result<Option<[Instant; 2]>, StoreFailur
     Ok(Some([instant(first)?, instant(last)?]))
 }
 
+/// The same for a read of the whole report, which also refuses a support that lost some of its bytes.
+pub fn whole_support(revision: &ServedRevision<'_>) -> Result<Value, StoreFailure> {
+    let sizes = revision.query(
+        "SELECT length(CAST(support_json AS BLOB)) FROM served_report_support WHERE revision = ?1",
+        Vec::new(),
+        |row| Ok(row.get::<_, Option<i64>>(0)?),
+    )?;
+    if sizes != [Some(revision.manifest().support_bytes)] {
+        return Err(StoreFailure::corrupt("Served report revision support is invalid"));
+    }
+    stored_support(revision)
+}
+
 /// What was published beside the rows, as it is stored. Whoever reads it has to judge it.
 pub fn stored_support(revision: &ServedRevision<'_>) -> Result<Value, StoreFailure> {
     let supports = revision.query(
