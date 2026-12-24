@@ -22,7 +22,7 @@ use ai_usage_control::token::Token;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::{Value, json};
-use support::{Answer, INSTANCE, Machine, installed, source, status};
+use support::{Answer, INSTANCE, Machine, answering, installed, source, status};
 
 /// Longer than anything here should ever need.
 const LONGEST: Duration = Duration::from_secs(30);
@@ -62,15 +62,6 @@ fn collected_with(pointer: &str, value: Value) -> Value {
     let mut outcome = collected();
     *outcome.pointer_mut(pointer).unwrap() = value;
     outcome
-}
-
-/// A script that answers with this outcome, for the command that it is asked for.
-fn answering(outcome: &Value) -> String {
-    let outcome = outcome.to_string();
-    assert!(!outcome.contains('\''));
-    format!(
-        "id=${{1#*'\"commandId\":\"'}}\noutcome='{outcome}'\nprintf '%s\\n' \"${{outcome%%<command>*}}${{id%%'\"'*}}${{outcome#*<command>}}\"\n"
-    )
 }
 
 /// Leaves a sign that an engine was started, which most tests do not want.
@@ -115,12 +106,7 @@ fn an_empty_machine_stays_empty() {
             Some(""),
             "The Rust command line does not have the command `delegation` yet. Use the TypeScript application.\n",
         ),
-        (
-            "--since 24h",
-            64,
-            Some(""),
-            "The Rust command line does not have the command `report` yet. Use the TypeScript application.\n",
-        ),
+        ("--since 24", 1, Some(""), "Error: --since expects e.g. 24h, 30d, 12w\n"),
     ] {
         let answer = machine.run(line);
         assert_eq!((answer.code, answer.stderr.as_str()), (Some(code), stderr), "{line}");

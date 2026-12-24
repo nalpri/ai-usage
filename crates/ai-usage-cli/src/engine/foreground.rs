@@ -25,7 +25,7 @@ use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use super::startup::{BYTE_ORDER_MARK, StartupDiagnostic, Watcher};
-use super::{Engine, EngineError, require_ready};
+use super::{Engine, EngineError, lacks_source, require_ready};
 
 /// How long an engine that was told to stop may take to leave the store in order.
 const GRACE: Duration = Duration::from_secs(1);
@@ -107,9 +107,13 @@ fn answer_of(ended: Ended, request: &CommandRequest) -> Result<Output, EngineErr
             if completion.command_id != request.command_id || completion.command != request.command.name() {
                 return Err(EngineError::AnotherCommand);
             }
-            let output = completion
-                .outcome
-                .map_err(|error| EngineError::Refused(error.message))?;
+            let output = completion.outcome.map_err(|error| {
+                if lacks_source(&status, &request.command) {
+                    EngineError::SourceNotPorted
+                } else {
+                    EngineError::Refused(error.message)
+                }
+            })?;
             if is_success {
                 Ok(output)
             } else {

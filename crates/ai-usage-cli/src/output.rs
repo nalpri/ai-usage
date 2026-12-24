@@ -29,9 +29,9 @@ impl Output {
     }
 
     /// Writes what must be read whole, or not be taken for it.
-    pub(crate) async fn deliver(&self, text: String) -> io::Result<()> {
-        let output = Arc::clone(&self.0);
-        let written = tokio::task::spawn_blocking(move || write_whole(&output, text.as_bytes()));
+    pub(crate) async fn deliver(&self, text: impl Into<Vec<u8>>) -> io::Result<()> {
+        let (output, text) = (Arc::clone(&self.0), text.into());
+        let written = tokio::task::spawn_blocking(move || write_whole(&output, &text));
         written.await.map_err(io::Error::other)?
     }
 }

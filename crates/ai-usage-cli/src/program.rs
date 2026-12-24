@@ -9,7 +9,7 @@ use jiff::tz::TimeZone;
 use tokio_util::sync::CancellationToken;
 
 use crate::arguments::Command;
-use crate::engine::Engine;
+use crate::engine::{Engine, EngineError};
 use crate::error::CliError;
 use crate::output::Output;
 
@@ -37,14 +37,13 @@ impl Program<'_> {
     pub(crate) async fn run(&self, arguments: &[String], output: &Output, errors: &Output) -> Result<u8, CliError> {
         match Command::parse(arguments)? {
             Command::Help => output.tell(format!("{HELP}\n")).await,
-            Command::NotPorted(family) => {
-                let refusal = format!(
-                    "The Rust command line does not have the command `{family}` yet. Use the TypeScript application.\n"
-                );
-                errors.tell(refusal).await;
-                return Ok(NOT_PORTED);
-            }
+            Command::NotPorted(family) => return Ok(refuse(family, errors).await),
             Command::Quota(arguments) => self.quota(arguments, output, errors).await?,
+            Command::Report(arguments) => match self.report(arguments, output, errors).await {
+                // The report would be without the Sessions of that source, and nobody could tell.
+                Err(CliError::Engine(EngineError::SourceNotPorted)) => return Ok(refuse("report", errors).await),
+                ended => ended?,
+            },
         }
         Ok(0)
     }
@@ -75,8 +74,16 @@ impl Program<'_> {
     }
 }
 
+/// Says that the command waits for its port, and gives the exit code for it.
+async fn refuse(family: &str, errors: &Output) -> u8 {
+    let refusal =
+        format!("The Rust command line does not have the command `{family}` yet. Use the TypeScript application.\n");
+    errors.tell(refusal).await;
+    NOT_PORTED
+}
+
 /// Says why, in one line. A person who stopped the program is told nothing.
-pub(crate) async fn report(error: &CliError, errors: &Output) {
+pub(crate) async fn tell_failure(error: &CliError, errors: &Output) {
     if !matches!(error, CliError::Interrupted) {
         errors.tell(format!("Error: {error}\n")).await;
     }

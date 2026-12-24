@@ -1,0 +1,179 @@
+/**
+ * Writes what `report --stored` of the TypeScript command line says, for the Rust one to say the same:
+ * `bun crates/ai-usage-cli/tests/golden/make-report.js`.
+ *
+ * `report.json` holds what the reference published in synthetic stores, some of them damaged afterwards, and for each line
+ * of arguments the exit code and the bytes of both outputs at a stated instant. Synthetic data only, in a directory made
+ * for the run and removed after it.
+ */
+import { Database } from 'bun:sqlite';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DATABASE, NOW, publish, REFERENCE, randomOf, randomStore, run, session, supportOf } from './report-stores.js';
+
+const PRIVATE = 0o700;
+const ZONES = ['Europe/Paris', 'America/St_Johns', 'UTC'];
+
+const THREE = [
+  session('root', 90, {
+    linesAdded: 120,
+    linesDeleted: 30,
+    name: 'Fix the parser',
+    project: 'atlas',
+    provider: 'OpenAI',
+  }),
+  session('child', 60, {
+    name: 'Read the grammar',
+    project: 'atlas',
+    source: { parentSourceSessionId: 'root' },
+    subagent: true,
+  }),
+  session('other', 3, { harnessKey: 'claude', name: '=1+1, "quoted"', provider: 'Anthropic API' }),
+];
+
+/** Changes the text of the rows, and what the revision says of their length, so that only the change itself is wrong. */
+const rewriteRows = (from, to) =>
+  `UPDATE served_report_rows SET source_row_json = replace(source_row_json, '${from}', '${to}');
+   UPDATE served_report_revisions SET rows_bytes = (
+     SELECT 1 + COUNT(*) + SUM(length(CAST(source_row_json AS BLOB))) FROM served_report_rows)`;
+
+const damaged = (damage, content = {}) => ({ damage, rows: THREE, ...content });
+
+const STORES = {
+  // Nothing was ever read here, not even by an engine.
+  missing: null,
+  unpublished: {},
+  empty: { rows: [] },
+  three: { rows: THREE },
+  'three with warnings': {
+    rows: THREE,
+    support: supportOf({
+      warnings: [
+        { harness: 'codex', message: 'Codex said so.' },
+        { harness: 'cursor', message: 'No key.' },
+        { message: 'All.' },
+      ],
+    }),
+  },
+  ...Object.fromEntries([11, 15, 19, 24, 27, 31].map((seed) => [`random ${seed}`, randomStore(randomOf(seed))])),
+  'an older version': damaged('PRAGMA user_version = 4'),
+  'the first version': damaged('PRAGMA user_version = 1'),
+  'a newer version': damaged('PRAGMA user_version = 99'),
+  'no version': damaged('PRAGMA user_version = 0'),
+  'an older projection': damaged('UPDATE served_report_revisions SET projection_schema_version = 17'),
+  'a row that is gone': damaged('DELETE FROM served_report_rows WHERE ordinal = 1'),
+  'a count that is wrong': damaged('UPDATE served_report_revisions SET row_count = 4'),
+  'a length of rows that is wrong': damaged('UPDATE served_report_revisions SET rows_bytes = rows_bytes + 1'),
+  'a length of the support that is wrong': damaged(
+    'UPDATE served_report_support SET support_bytes = support_bytes + 1; UPDATE served_report_revisions SET support_bytes = support_bytes + 1',
+  ),
+  'no support': damaged('DELETE FROM served_report_support'),
+  'a member nobody knows': damaged(rewriteRows('"tools":', '"utensils":')),
+  'a date that is none': damaged(rewriteRows('2026-07-15T11:', '2026-07-15 11:')),
+  'a counter that is negative': damaged(rewriteRows('"turns":', '"turns":-')),
+  'a total that is wrong': damaged(rewriteRows('"tokenTotal":', '"tokenTotal":1')),
+  'a digest that is none': damaged("UPDATE served_report_revisions SET capture_fingerprint = 'x'"),
+  'no current revision': damaged('DELETE FROM served_report_current'),
+};
+
+const VIEWS = [
+  [],
+  ['--color'],
+  ['--wide', '--color', '--limit', '2'],
+  ['--json'],
+  ['--csv', '--color'],
+  ['--payload-json', '--limit', '1'],
+  ['--harness', 'codex', '--sort', 'cost'],
+  ['--no-cursor', '--sort', 'tokens', '--json'],
+];
+const FILTERS = [
+  ['--since', '1h', '--csv'],
+  ['--since', '99999999999w'],
+  ['--since', '99999999999w', '--json'],
+  ['--project', 'ATLAS', '--payload-json'],
+  ['--project', 'nothing'],
+  ['--project', 'nothing', '--json'],
+  ['--project', 'nothing', '--csv'],
+  ['--min-tokens', '100000000', '--payload-json'],
+  ['--harness', 'CLAUDE', '--payload-json', '--wide'],
+  ['--harness', 'cursor'],
+  ['--limit', '100000000000000000000'],
+  ['--no-color', '--color', '--limit', '1'],
+];
+/** They are refused before the store is looked for. */
+const REFUSED = [
+  ['--since'],
+  ['--since', ''],
+  ['--since', '--json'],
+  ['--since', '7D'],
+  ['--since', '1.5h'],
+  ['--harness', 'gemini'],
+  ['--project'],
+  ['--limit', '0'],
+  ['--limit', '1e3'],
+  ['--limit', '9007199254740993'],
+  ['--min-tokens', '-1'],
+  ['--sort', 'name'],
+  ['--sort', 'DATE'],
+  ['--json', '--csv'],
+  ['--json', '--json'],
+  ['--payload-json', '--stored', '--csv'],
+  ['--json=true'],
+  ['--limit=3'],
+  ['now'],
+  ['report'],
+  ['-x'],
+  ['--since', '24', '--help'],
+];
+const OF_A_DAMAGED_STORE = [[], ['--json'], ['--payload-json']];
+
+const linesOf = (store, content) => {
+  if (store === 'three') {
+    return [...VIEWS, ...FILTERS, ...REFUSED];
+  }
+  return content === null || content.rows === undefined || content.damage !== undefined ? OF_A_DAMAGED_STORE : VIEWS;
+};
+
+/** What the reference left in the tables of its reports, as statements for a store of the same version. */
+const contentOf = (file) => {
+  const database = new Database(file, { readonly: true });
+  try {
+    const [{ user_version: version }] = database.query('PRAGMA user_version').all();
+    const tables = database
+      .query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name GLOB 'served_*' ORDER BY name")
+      .all();
+    const statements = tables.flatMap(({ name }) => {
+      const columns = database.query('SELECT name FROM pragma_table_info(?) ORDER BY cid').all(name);
+      const values = columns.map((column) => `quote("${column.name}")`).join(" || ',' || ");
+      const rows = database.query(`SELECT ${values} AS row FROM "${name}"`).all();
+      return rows.map(({ row }) => `INSERT INTO "${name}" VALUES (${row})`);
+    });
+    return { statements, version };
+  } finally {
+    database.close();
+  }
+};
+
+const directory = await mkdtemp(path.join(tmpdir(), 'cli-golden-'));
+try {
+  const answers = [];
+  const stores = {};
+  for (const [index, [store, content]] of Object.entries(STORES).entries()) {
+    const home = path.join(directory, String(index));
+    const file = path.join(home, DATABASE);
+    const zone = ZONES[index % ZONES.length];
+    await mkdir(home, { mode: PRIVATE });
+    if (content !== null) {
+      await publish(file, content);
+    }
+    stores[store] = content === null ? null : contentOf(file);
+    for (const options of linesOf(store, content)) {
+      const line = ['report', '--stored', ...options];
+      answers.push({ arguments: line, ...(await run(REFERENCE, home, line, zone)), store, zone });
+    }
+  }
+  await Bun.write(path.join(import.meta.dir, 'report.json'), `${JSON.stringify({ now: NOW, stores, answers })}\n`);
+} finally {
+  await rm(directory, { force: true, recursive: true });
+}

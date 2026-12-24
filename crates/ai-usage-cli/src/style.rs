@@ -14,6 +14,35 @@ pub(crate) enum Style {
     Grey,
     BoldRed,
     BoldYellow,
+    Underlined,
+    /// The colours of the harnesses, of the 256 that most terminals have. The first 16 have none like the ones of the
+    /// web pages.
+    Clay,
+    Blue,
+    Teal,
+    Raspberry,
+}
+
+impl Style {
+    /// The colour of a harness by its name. One that nobody knows does not borrow the colour of another.
+    pub(crate) fn of_harness(name: &str) -> Option<Self> {
+        match name {
+            "Claude Code" => Some(Self::Clay),
+            "Codex" => Some(Self::Blue),
+            "OpenCode" => Some(Self::Raspberry),
+            "Cursor" => Some(Self::Teal),
+            _ => None,
+        }
+    }
+
+    /// The colour of a cost that reaches one of these two amounts.
+    pub(crate) fn of_cost(cost: f64, [notable, high]: [f64; 2]) -> Option<Self> {
+        if cost >= high {
+            Some(Self::BoldRed)
+        } else {
+            (cost >= notable).then_some(Self::Yellow)
+        }
+    }
 }
 
 /// The colours of one output, or none.
@@ -33,6 +62,11 @@ impl Colours {
             Style::Grey => "90",
             Style::BoldRed => "1;31",
             Style::BoldYellow => "1;33",
+            Style::Underlined => "4",
+            Style::Clay => "38;5;173",
+            Style::Blue => "38;5;75",
+            Style::Teal => "38;5;79",
+            Style::Raspberry => "38;5;175",
         };
         if self.are_shown {
             format!("\u{1b}[{code}m{text}\u{1b}[0m")
@@ -40,16 +74,26 @@ impl Colours {
             text.to_owned()
         }
     }
+
+    /// The text as it is when it has no colour of its own.
+    pub(crate) fn paint_with(self, style: Option<Style>, text: &str) -> String {
+        style.map_or_else(|| text.to_owned(), |style| self.paint(style, text))
+    }
 }
 
 /// How many columns the text counts for. JavaScript counts UTF-16 units, and so do the tables: an emoji counts for two.
-fn width(text: &str) -> usize {
+pub(crate) fn width(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
 /// The text, with spaces after it up to a width. A longer one stays as it is.
 pub(crate) fn pad(text: &str, columns: usize) -> String {
     format!("{text}{}", " ".repeat(columns.saturating_sub(width(text))))
+}
+
+/// The text, with spaces before it up to a width.
+pub(crate) fn pad_before(text: &str, columns: usize) -> String {
+    format!("{}{text}", " ".repeat(columns.saturating_sub(width(text))))
 }
 
 /// The text, cut to a width. A character that is cut in half shows as U+FFFD.

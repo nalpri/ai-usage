@@ -121,7 +121,7 @@ fn assert_same(what: &str, answers: [Answer; 2]) {
     assert_eq!(candidate, reference, "{what}");
 }
 
-const LINES: [&str; 26] = [
+const LINES: [&str; 32] = [
     "--help",
     "-h quota",
     "quota --help --live",
@@ -148,6 +148,12 @@ const LINES: [&str; 26] = [
     "quota --history --stored",
     "quota --stored --json --history 24h",
     "quota --stored -j",
+    "report --stored",
+    "--stored --json",
+    "--stored --csv --no-cursor",
+    "report --stored --payload-json",
+    "report --help --stored",
+    "report --since 5m",
 ];
 
 #[test]
@@ -242,6 +248,81 @@ fn both_show_colours_in_a_terminal_only() {
         // A terminal writes a line end as two characters, which the moment of the feed does not depend on.
         assert_same(line, answers);
     }
+}
+
+/// A Session of one answer, as Codex writes it.
+fn codex_wrote(machine: &Machine, id: &str, input: u64) {
+    let used =
+        json!({ "input_tokens": input, "cached_input_tokens": 0, "output_tokens": 10, "total_tokens": input + 10 });
+    let info = json!({ "total_token_usage": used, "last_token_usage": used });
+    let cwd = machine.at("work");
+    let records = [
+        (
+            "session_meta",
+            json!({ "id": id, "cwd": cwd, "originator": "codex_cli_rs", "source": "cli" }),
+        ),
+        (
+            "turn_context",
+            json!({ "turn_id": "turn-1", "model": "gpt-5", "cwd": cwd }),
+        ),
+        (
+            "event_msg",
+            json!({ "type": "user_message", "message": "Fix the parser" }),
+        ),
+        ("event_msg", json!({ "type": "token_count", "info": info })),
+    ];
+    let text = records.map(|(kind, payload)| {
+        let record = json!({ "timestamp": "2026-05-01T10:00:00.000Z", "type": kind, "payload": payload });
+        format!("{record}\n")
+    });
+    let directory = machine.at("home/.codex/sessions/2026/05/01");
+    std::fs::create_dir_all(&directory).unwrap();
+    let file = directory.join(format!("rollout-2026-05-01T10-00-00-{id}.jsonl"));
+    std::fs::write(file, text.concat()).unwrap();
+}
+
+/// Both ask the TypeScript engine, which has every source, to read the histories first. Each of them publishes a report, so
+/// they are compared in what does not tell when.
+#[test]
+#[ignore = "starts the TypeScript engine, which needs bun and the installed packages"]
+fn both_collect_through_the_same_engine() {
+    let machine = Machine::new();
+    codex_wrote(&machine, "11111111-1111-4111-8111-111111111111", 1200);
+    codex_wrote(&machine, "22222222-2222-4222-8222-222222222222", 34_000);
+    machine.engine(&format!("{} \"$0\" \"$@\"\n", typescript_engine()));
+    let collect = |what: &str| {
+        for line in [
+            "report --json",
+            "--csv --no-cursor",
+            "--harness codex --color",
+            "report --harness opencode",
+        ] {
+            let both = Both {
+                machine: &machine,
+                line,
+            };
+            let begun = Instant::now();
+            let answers = loop {
+                let answers = both.answers(|command| {
+                    command.env("AI_USAGE_ROOT_DIR", machine.at("installation"));
+                });
+                if answers[0].code == Some(0) || begun.elapsed() > LONGEST {
+                    break answers;
+                }
+            };
+            let shown = answers[0].stdout.contains("codex 11111111");
+            assert_eq!(
+                (answers[0].code, shown),
+                (Some(0), !line.contains("opencode")),
+                "{what}: {answers:?}"
+            );
+            assert_same(&format!("{line}, {what}"), answers);
+        }
+    };
+    collect("an engine for the command");
+    let serving = serve(&machine);
+    collect("an engine that runs");
+    drop(serving);
 }
 
 /// An engine that does not outlive its test.

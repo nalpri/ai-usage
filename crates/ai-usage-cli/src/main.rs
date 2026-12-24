@@ -9,6 +9,8 @@ mod error;
 mod output;
 mod program;
 mod quota;
+mod report;
+mod stream;
 mod style;
 #[cfg(test)]
 mod tests;
@@ -28,7 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 use error::CliError;
 use output::Output;
-use program::{FAILED, Program, report};
+use program::{FAILED, Program, tell_failure};
 
 const ENGINE: &str = "ai-usage-engine";
 
@@ -68,7 +70,7 @@ async fn run() -> io::Result<ExitCode> {
         match ended.await {
             Ok(code) => code,
             Err(error) => {
-                report(&error, &errors).await;
+                tell_failure(&error, &errors).await;
                 FAILED
             }
         }

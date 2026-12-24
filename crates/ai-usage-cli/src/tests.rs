@@ -1,5 +1,7 @@
 //! The answers of the reference to the same lines on the same stores. See `tests/golden/make.js`.
 
+mod report;
+
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, Permissions, set_permissions};
 use std::io::{Read as _, Seek as _};
@@ -18,7 +20,7 @@ use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
 use crate::output::Output;
-use crate::program::{FAILED, Program, report};
+use crate::program::{FAILED, Program, tell_failure};
 
 #[derive(Deserialize)]
 struct Golden {
@@ -61,11 +63,7 @@ struct Answer {
 }
 
 fn make(database: &Path, content: Content, machine: &Machine, now: Timestamp) {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(database.parent().unwrap())
-        .unwrap();
+    private_directory(database.parent().unwrap());
     let mut writer = StoreWriter::open(database, &Clock::frozen(now)).unwrap();
     if content.machine.is_none() {
         writer
@@ -97,6 +95,47 @@ fn make(database: &Path, content: Content, machine: &Machine, now: Timestamp) {
     drop(writer);
 }
 
+fn private_directory(directory: &Path) {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true).mode(0o700).create(directory).unwrap();
+}
+
+/// Where the machines of a test live.
+fn private_place() -> TempDir {
+    let place = TempDir::new().unwrap();
+    set_permissions(place.path(), Permissions::from_mode(0o700)).unwrap();
+    place
+}
+
+/// A home for each store, by the name of the store. `None` is a home without one.
+fn homes_of<T>(
+    place: &Path,
+    stores: BTreeMap<String, Option<T>>,
+    make: impl Fn(&Path, T),
+) -> BTreeMap<String, PathBuf> {
+    let home_of = |(index, (name, content)): (usize, (String, Option<T>))| {
+        let home = place.join(index.to_string());
+        private_directory(&home);
+        if let Some(content) = content {
+            make(&paths_in(&home).database, content);
+        }
+        (name, home)
+    };
+    stores.into_iter().enumerate().map(home_of).collect()
+}
+
+/// The program at one moment, which may start no engine.
+fn program_at<'a>(home: &Path, now: Timestamp, zone: &str, cancelled: &'a CancellationToken) -> Program<'a> {
+    Program {
+        cancelled,
+        clock: Clock::frozen(now),
+        engine: PathBuf::from("/dev/null/no-engine"),
+        is_terminal: false,
+        paths: paths_in(home),
+        zone: TimeZone::get(zone).unwrap(),
+    }
+}
+
 fn paths_in(home: &Path) -> RuntimePaths {
     let state = home.join("engine");
     RuntimePaths {
@@ -118,7 +157,7 @@ async fn run(program: &Program<'_>, arguments: &[String]) -> (u8, [String; 2]) {
     let code = match program.run(arguments, &output, &errors).await {
         Ok(code) => code,
         Err(error) => {
-            report(&error, &errors).await;
+            tell_failure(&error, &errors).await;
             FAILED
         }
     };
@@ -137,51 +176,27 @@ fn an_interrupted_read_says_nothing() {
     let home = TempDir::new().unwrap();
     let cancelled = CancellationToken::new();
     cancelled.cancel();
-    let program = Program {
-        cancelled: &cancelled,
-        clock: Clock::frozen(Timestamp::UNIX_EPOCH),
-        engine: PathBuf::from("/dev/null/no-engine"),
-        is_terminal: false,
-        paths: paths_in(home.path()),
-        zone: TimeZone::UTC,
-    };
+    let program = program_at(home.path(), Timestamp::UNIX_EPOCH, "UTC", &cancelled);
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    for option in ["--stored", "--history"] {
-        let arguments = ["quota".to_owned(), option.to_owned()];
-        let (_, written) = runtime.block_on(run(&program, &arguments));
-        assert_eq!(written, ["", ""], "{option}");
+    for arguments in [["quota", "--stored"], ["quota", "--history"], ["report", "--stored"]] {
+        let (_, written) = runtime.block_on(run(&program, &arguments.map(str::to_owned)));
+        assert_eq!(written, ["", ""], "{arguments:?}");
     }
 }
 
 #[test]
 fn stored_quotas_are_shown_as_the_reference_shows_them() {
     let golden: Golden = serde_json::from_str(include_str!("../tests/golden/quota.json")).unwrap();
-    let machines = TempDir::new().unwrap();
-    set_permissions(machines.path(), Permissions::from_mode(0o700)).unwrap();
-    let mut homes = BTreeMap::new();
-    for (index, (name, content)) in golden.stores.into_iter().enumerate() {
-        let home = machines.path().join(index.to_string());
-        DirBuilder::new().mode(0o700).create(&home).unwrap();
-        let paths = paths_in(&home);
-        if let Some(content) = content {
-            make(&paths.database, content, &golden.machine, golden.now);
-        }
-        homes.insert(name, home);
-    }
+    let place = private_place();
+    let homes = homes_of(place.path(), golden.stores, |database, content| {
+        make(database, content, &golden.machine, golden.now);
+    });
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let cancelled = CancellationToken::new();
     let mut different = Vec::new();
     for answer in &golden.answers {
         let home = &homes[&answer.store];
-        let program = Program {
-            cancelled: &cancelled,
-            clock: Clock::frozen(golden.now),
-            // Nothing here may start an engine.
-            engine: PathBuf::from("/dev/null/no-engine"),
-            is_terminal: false,
-            paths: paths_in(home),
-            zone: TimeZone::get(&answer.zone).unwrap(),
-        };
+        let program = program_at(home, golden.now, &answer.zone, &cancelled);
         let arguments: Vec<String> = std::iter::once("quota")
             .chain(answer.arguments.split(' '))
             .map(str::to_owned)
