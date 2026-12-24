@@ -23,6 +23,32 @@ pub(super) fn are_configs(value: &Value) -> bool {
         && !do_share_a_source(groups)
 }
 
+/// What the reference says of groups that [`are_configs`] refuses.
+pub(crate) fn refusal_of(value: &Value) -> Option<String> {
+    if are_configs(value) {
+        return None;
+    }
+    let refused = |reason: &str| Some(format!("Invalid project groups: {reason}"));
+    let Some(groups) = value.as_array().filter(|groups| groups.iter().all(is_config)) else {
+        return refused("every group must have an id, name, and at least one source selector");
+    };
+    let id_of = |group: &Value| group.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let mut ids = HashSet::new();
+    if let Some(repeated) = groups.iter().map(id_of).find(|id| !ids.insert(id.clone())) {
+        return refused(&format!("duplicate id \"{repeated}\""));
+    }
+    let pairs = groups.iter().zip(1..).flat_map(|(left, next)| {
+        let later = groups.iter().skip(next);
+        later.map(move |right| [left.clone(), right.clone()])
+    });
+    let [left, right] = pairs.into_iter().find(|pair| do_share_a_source(pair))?;
+    refused(&format!(
+        "overlapping selectors between \"{}\" and \"{}\"",
+        id_of(&left),
+        id_of(&right)
+    ))
+}
+
 /// Whether the groups have the members that this version knows and no other.
 pub(super) fn are_known(configs: &Value) -> bool {
     is_list(configs, |group| {

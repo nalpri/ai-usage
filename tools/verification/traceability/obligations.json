@@ -270,6 +270,16 @@
       "source": "apps/usage-engine/src/control-server.ts",
       "statement": "A refused command leaves the store, the files and the machine as they were"
     },
+    "engine.finishes-its-command": {
+      "evidence": [
+        "engine.told-to-end/taken",
+        "engine.told-to-end/carried-out",
+        "engine.told-to-end/after-the-next-start"
+      ],
+      "packet": "C1",
+      "source": "packages/usage-engine-runtime/src/runtime-lifecycle.ts",
+      "statement": "An engine that is told to end renames the machine it is renaming, publishes the report with that name, and starts no command that waits"
+    },
     "work.privileged-actions-are-idempotent": {
       "evidence": [],
       "packet": "C3",
@@ -434,7 +444,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 161,
+      "covered": 164,
       "pending": 0
     },
     "cli.command": {
@@ -518,7 +528,7 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 25,
+      "covered": 26,
       "pending": 32
     }
   },

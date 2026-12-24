@@ -13,7 +13,7 @@ import { copySnapshot } from './snapshot';
 import { openCandidate } from './tree';
 
 const RECORD = { binaries: ['ai-usage'], commit: null, profile: 'release', verification: true, version: 1 };
-const BUN = process.execPath;
+const CONFIGURATION = { cursor: { clusterGapMs: 300_000 } };
 
 let directory: string;
 let repository: string;
@@ -79,7 +79,11 @@ let copies = 0;
 /** Opens it in a new directory each time. */
 const open = (candidate: string) => {
   copies += 1;
-  return openCandidate(candidate, BUN, path.join(directory, `copy-${copies}`));
+  return openCandidate(
+    candidate,
+    { bun: process.execPath, configuration: CONFIGURATION },
+    path.join(directory, `copy-${copies}`),
+  );
 };
 
 describe('a candidate', () => {
@@ -111,7 +115,27 @@ describe('a candidate', () => {
     await writeFile(program, 'newer');
     expect(implementation.tree.directory).toBe(copy);
     expect(await readFile(path.join(copy, 'bin', 'ai-usage'), 'utf8')).toBe('first');
+    // The configuration of the installation is no part of what was built.
+    await rm(path.join(copy, 'ai-usage.config.json'));
     expect((await digestTree(copy)).sha256).toBe(sha256);
+  });
+
+  test('is given its configuration in the file a port reads', async () => {
+    const { directory: copy } = await open(await candidateWith());
+    expect(JSON.parse(await readFile(path.join(copy, 'ai-usage.config.json'), 'utf8'))).toEqual({
+      $schema: './crates/ai-usage-config/ai-usage.config.schema.json',
+      ...CONFIGURATION,
+    });
+    expect(await Bun.file(path.join(copy, 'ai-usage.config.ts')).exists()).toBe(false);
+  });
+
+  test('is not configured by its build', async () => {
+    const candidate = await candidateWith();
+    for (const file of ['ai-usage.config.json', 'ai-usage.config.ts']) {
+      await writeFile(path.join(candidate, file), '{}');
+      await expect(open(candidate)).rejects.toThrow(`brings ${file}`);
+      await rm(path.join(candidate, file));
+    }
   });
 });
 

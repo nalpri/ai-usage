@@ -30,6 +30,7 @@ const reportAfter = (tables: Readonly<Record<string, JsonValue>>): JsonValue | u
     fixtureSha256: '0',
     inputsSha256: '0',
     scenario: 'test',
+    slowLogs: [],
   };
   return changedBetween(observation, ['before', 'after']).report;
 };

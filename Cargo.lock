@@ -265,6 +265,7 @@ dependencies = [
 name = "ai-usage-store"
 version = "0.1.0"
 dependencies = [
+ "ai-usage-config",
  "ai-usage-domain",
  "ai-usage-platform",
  "ai-usage-store-writer",

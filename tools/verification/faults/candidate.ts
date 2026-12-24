@@ -81,6 +81,13 @@ export const OPENCODE_EMPTIED: Alteration = {
   to: "db.exec('PRAGMA cache_size = -65536'); if (dbPath.endsWith('/opencode.db')) { fs.truncateSync(dbPath, 0); }",
 };
 
+/** A log that never writes a record, and says of each run that a write was slow. */
+export const LOG_THAT_LOSES_ALL: Alteration = {
+  file: runFile('packages/effect-runtime/src/node/file-sink.ts'),
+  from: 'const metadata = await handle.stat();',
+  to: "await Bun.sleep(1500);\n  throw new Error('lost');\n  const metadata = await handle.stat();",
+};
+
 /** Faults that only a candidate can have: in how it is asked and built, and in what was decided for it. */
 export const CANDIDATE_MUTATIONS: readonly Mutation[] = [
   {

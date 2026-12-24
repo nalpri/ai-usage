@@ -6,6 +6,7 @@ mod support;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
@@ -19,6 +20,7 @@ use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle, Pub
 use ai_usage_control::status::Readiness;
 use ai_usage_store::StoreSnapshot;
 use rusqlite::Connection;
+use rustix::process::Signal;
 use serde_json::{Value, json};
 use support::{LONGEST, Machine, answering};
 use tokio_util::sync::CancellationToken;
@@ -279,6 +281,56 @@ async fn a_date_without_an_offset_is_one_of_the_machine() {
         let dates = rows.query_map((), |row| row.get::<_, String>(0)).unwrap();
         assert_eq!(dates.map(Result::unwrap).collect::<Vec<_>>(), [start, start], "{zone}");
     }
+}
+
+/// Whoever changed something is told so and finds it in the report, also when the engine is told to end meanwhile. What
+/// the engine queued by itself is left to the next one.
+#[tokio::test]
+async fn a_command_that_changed_something_ends_before_the_engine() {
+    let machine = Machine::new(&answering());
+    machine.claude_wrote("one.jsonl", &transcript("one", 100));
+    machine.codex_wrote("two", &history("two", "/work/parser", 200));
+    // The engine waits for this cache for some seconds. Its next report comes after the Sessions.
+    let cache = machine.path("home/.config/ai-usage/claude-session-facts-cache.sqlite");
+    let cache = Connection::open(cache).unwrap();
+    cache.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let engine = machine.serve().await;
+    let client = machine.client();
+    let mut changes = client.changes();
+    assert!(matches!(changes.next().await.unwrap().payload, Payload::Status(_)));
+    for label in ["Desk", "Never"] {
+        let admitted = client.execute(&rename(label), &CommandId::random()).await;
+        assert!(admitted.unwrap().admission.is_ok());
+    }
+    let name = || {
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let name = store.query_row("SELECT machine_label FROM usage_local_machine", (), |row| row.get(0));
+        name.unwrap_or_else(|_| String::new())
+    };
+    while name() != "Desk" {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    engine.signal(Signal::TERM);
+    let mut ended = async || {
+        let ended = async {
+            loop {
+                if let Payload::CommandCompleted(completion) = changes.next().await.unwrap().payload {
+                    break completion.outcome.map_err(|error| error.code);
+                }
+            }
+        };
+        tokio::time::timeout(LONGEST, ended).await.unwrap()
+    };
+    // The one that waited for its turn never has it.
+    assert_eq!(ended().await, Err(ErrorCode::Aborted));
+    cache.execute_batch("ROLLBACK").unwrap();
+    let Ok(Output::Machine { machine: renamed }) = ended().await else {
+        panic!("no machine");
+    };
+    assert_eq!(renamed.label, "Desk");
+    assert_eq!(engine.ended().await, (Some(0), String::new()));
+    assert_eq!(machine.served(), [served("one", "Desk", 100)]);
 }
 
 #[tokio::test]

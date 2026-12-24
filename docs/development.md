@@ -244,6 +244,13 @@ compares every table after each. A failure prints the `SEED` to set again, and
 bun crates/ai-usage-store-writer/tests/typescript/rows.js golden
 ```
 
+After a change to `session-launch-edge-store.ts` there:
+
+```sh
+bun crates/ai-usage-store-writer/tests/golden/make-launches.js
+cargo test --package ai-usage-store-writer --test launches -- --include-ignored
+```
+
 The third one publishes synthetic stores, starts both web servers and asks each the
 same questions about reports and Sessions. `SEED` makes other stores and questions,
 `COUNT` more of them. The expected values that `test:rust` checks come from
