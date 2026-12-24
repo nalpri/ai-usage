@@ -11,6 +11,7 @@ mod machine;
 mod migration;
 mod private_store;
 pub mod quota;
+pub mod rows;
 mod writer;
 
 pub use backup::{BackupKind, BackupManifest, StoreBackup, back_up};
