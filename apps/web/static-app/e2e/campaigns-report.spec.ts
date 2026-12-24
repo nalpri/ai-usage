@@ -87,9 +87,9 @@ quietMachineTest(
   },
 );
 
-quietMachineTest('the report stays when the engine stops', async ({ machine, page }) => {
+quietMachineTest('the report of the engine is shown, and stays when the engine stops', async ({ machine, page }) => {
+  await machine.collect(staticSessions);
   await machine.startEngine('Rust');
-  await machine.publish('revision-one', staticSessions);
   await page.goto('/campaigns');
   await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
   await machine.stopEngine();

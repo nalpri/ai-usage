@@ -3,7 +3,7 @@ import path from 'node:path';
 import { calculateAnalytics } from '@ai-usage/report-core/analytics';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
 import type { UsageRow, UsageRowSource, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
-import { publishServedReportRevision, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
+import { importLocalRows, publishServedReportRevision, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
 import { runPromise } from 'effect/Effect';
 
 const MINUTE_MS = 60 * 1000;
@@ -188,6 +188,22 @@ export const staticSessions = (now: Date): readonly UsageRowWithOptionalSource[]
   ];
 };
 
+/** Makes the store when it is not there. */
+export const createStore = async (dbPath: string, now: Date): Promise<void> => {
+  await mkdir(path.dirname(dbPath), { mode: 0o700, recursive: true });
+  await runPromise(updateUsageMachineLabel({ dbPath, machine: LOCAL_MACHINE, updatedAt: now }));
+};
+
+/** Stores Sessions as a collector does. The engine makes its report of them. */
+export const storeSessions = async (
+  dbPath: string,
+  now: Date,
+  sessions: readonly UsageRowWithOptionalSource[],
+): Promise<void> => {
+  await createStore(dbPath, now);
+  await runPromise(importLocalRows({ dbPath, importedAt: now, machine: LOCAL_MACHINE, rows: [...sessions] }));
+};
+
 interface Publication {
   readonly dbPath: string;
   /** Once another revision is current, this one is read until then. */
@@ -196,12 +212,6 @@ interface Publication {
   readonly revision: string;
   readonly sessions: readonly UsageRowWithOptionalSource[];
 }
-
-/** Makes the store when it is not there. */
-export const createStore = async (dbPath: string, now: Date): Promise<void> => {
-  await mkdir(path.dirname(dbPath), { mode: 0o700, recursive: true });
-  await runPromise(updateUsageMachineLabel({ dbPath, machine: LOCAL_MACHINE, updatedAt: now }));
-};
 
 /** Publishes a report as the engine does, into the store that is there or a new one. */
 export const publishReport = async ({ dbPath, expiresAt, now, revision, sessions }: Publication): Promise<void> => {

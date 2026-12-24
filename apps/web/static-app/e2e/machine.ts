@@ -6,7 +6,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
-import { createStore, publishReport } from './report-fixture';
+import { createStore, publishReport, storeSessions } from './report-fixture';
 import { candidateDirectory, REPOSITORY_DIRECTORY, webCommand } from './web-program';
 
 /**
@@ -145,6 +145,12 @@ export class Machine {
   /** A store that has no report yet. */
   async createStore(): Promise<void> {
     await createStore(this.#storePath, new Date());
+  }
+
+  /** Sessions of now that the engine has not published yet. */
+  async collect(sessions: (now: Date) => readonly UsageRowWithOptionalSource[]): Promise<void> {
+    const now = new Date();
+    await storeSessions(this.#storePath, now, sessions(now));
   }
 
   /** Publishes a report of now. The one before, if there is one, can be read until `expiresAt` of its own publication. */
