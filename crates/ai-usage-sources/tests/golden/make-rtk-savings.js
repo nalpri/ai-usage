@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const [seed = '163', count = '20', file = path.join(import.meta.dir, 'rtk-savings.json')] = process.argv.slice(2);
+const [seed = '163', count = '23', file = path.join(import.meta.dir, 'rtk-savings.json')] = process.argv.slice(2);
 const root = path.resolve(import.meta.dir, '../../../..');
 const reference = async (name) => await import(path.join(root, 'packages', name));
 const { Effect } = await import(Bun.resolveSync('effect', path.join(root, 'packages/local-collectors')));
@@ -95,7 +95,21 @@ const historyOf = () => {
   return { sessions, script, isDatabase: true };
 };
 const someSession = { directory: '/work/alpha', start: isoAt(BEGINNING), end: isoAt(BEGINNING) };
+/** Commands of the one Session above, by the tokens of their input, their output and what was saved. */
+const commandsOf = (...counts) => ({
+  sessions: [someSession],
+  script: [
+    TABLE,
+    ...counts.map((of) => `INSERT INTO commands VALUES ('${isoAt(BEGINNING)}', '/work/alpha', ${of.join(', ')});`),
+  ].join('\n'),
+  isDatabase: true,
+});
+const LARGEST = Number.MAX_SAFE_INTEGER;
 const FIXED = [
+  // The second one does not fit into the sum any more, and the third one does.
+  commandsOf([1, 1, LARGEST - 5], [1, 1, 6], [1, 1, 5]),
+  commandsOf([LARGEST, 1, 1], [1, 1, 1], [0, 1, 1]),
+  commandsOf([1, 1, 7.5], [1.5, 1, 7], [1, 1, 7]),
   { sessions: [], script: 'no database, and no Session that needs one', isDatabase: false },
   { sessions: [someSession], script: 'no database, but long enough to be read as one'.repeat(20), isDatabase: false },
   { sessions: [someSession], script: '', isDatabase: false },

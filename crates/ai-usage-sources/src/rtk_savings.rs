@@ -35,9 +35,7 @@ pub fn collect(databases: &[PathBuf], windows: &[Option<Window>], cancellation: 
     let Some(path) = database.filter(|_| windows.iter().any(Option::is_some)) else {
         return RtkCollection::default();
     };
-    match foreign_database::read(path, cancellation, |connection| {
-        add_up(connection, windows, cancellation)
-    }) {
+    match foreign_database::read(path, cancellation, |connection| add_up(connection, windows)) {
         Ok((savings, rejected)) => RtkCollection {
             savings,
             warning: (rejected > 0).then(|| CollectionWarning {
@@ -58,11 +56,7 @@ pub fn collect(databases: &[PathBuf], windows: &[Option<Window>], cancellation: 
 }
 
 /// What was saved in each window, and how many commands were left out because their counts make no sense.
-fn add_up(
-    connection: &Connection,
-    windows: &[Option<Window>],
-    cancellation: &CancellationToken,
-) -> Result<(BTreeMap<usize, RtkSavings>, u64), Unread> {
+fn add_up(connection: &Connection, windows: &[Option<Window>]) -> Result<(BTreeMap<usize, RtkSavings>, u64), Unread> {
     let mut windows = Windows::new(windows);
     let zone = TimeZone::system();
     let mut savings: BTreeMap<usize, RtkSavings> = BTreeMap::new();
@@ -70,9 +64,6 @@ fn add_up(
     let mut statement = connection.prepare(COMMANDS)?;
     let mut rows = statement.query(())?;
     while let Some(row) = rows.next()? {
-        if cancellation.is_cancelled() {
-            return Err(Unread::Cancelled);
-        }
         let Some(command) = savings_of(row)? else {
             rejected += 1;
             continue;
