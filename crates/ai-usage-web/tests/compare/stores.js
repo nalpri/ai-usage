@@ -188,6 +188,7 @@ add('few-names', 'support');
 for (const [name, length, largest] of [
   ['99-names', 99, 40],
   ['101-names', 101, 40],
+  ['130-names', 130, 40],
   ['long-names', 130, 3000],
   ['longer-names', 130, 9000],
   ['nine-long-names', 9, 30_000],

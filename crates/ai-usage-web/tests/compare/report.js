@@ -108,6 +108,49 @@ function* filled(ask, label, support, member) {
   }
 }
 
+/** Supports that fill an answer before its lists to choose from are tried, each longer by as many bytes as it is asked. */
+const fillers = ({ machines, plain, small }, generatedAt) => {
+  const support = plain();
+  const seen = machines(100, small).map(({ id }) => ({ id, label: 'a'.repeat(5000), lastSeenAt: generatedAt }));
+  const last = seen.pop();
+  return {
+    'the instant of the statuses': (more) => ({
+      ...support,
+      datasets: {
+        providerStatus: {
+          generatedAt: `2026-07-01T00:00:00.${'1'.repeat(1 + more)}Z`,
+          providers: [],
+          schemaVersion: 1,
+        },
+      },
+    }),
+    'the last machine that was seen': (more) => ({
+      ...support,
+      machineFreshness: {
+        kind: 'available',
+        machines: [...seen, { ...last, label: 'a'.repeat(1 + more) }],
+        observedAt: generatedAt,
+        omittedMachines: 0,
+        skippedRows: 0,
+      },
+    }),
+  };
+};
+
+/** Asks around the budget. How long the counts of what is left out are is not known before, so the steps are many. */
+function* filledBefore(ask, label, filler, member) {
+  const answer = yield ask(label, filler(0));
+  const support = answer[member];
+  if (support === undefined) {
+    return;
+  }
+  const filterOptions = { ...support.filterOptions, harness: [], machine: [] };
+  const room = MAXIMUM_BYTES - bytesOf({ ...support, filterOptions, providerRows: [] });
+  for (let more = -8; more <= 8; more += 1) {
+    yield ask(`${label}, ${more} bytes from the budget`, filler(room + more));
+  }
+}
+
 /** Gives the store one support after another, so nothing else may be asked meanwhile. */
 function* supported({ store, count, random }) {
   const supports = supportsOf(random, store.generatedAt);
@@ -118,6 +161,11 @@ function* supported({ store, count, random }) {
   };
   for (const [label, support] of Object.entries(cases(supports, store.generatedAt))) {
     yield* both(label, support);
+  }
+  for (const [label, filler] of Object.entries(fillers(supports, store.generatedAt))) {
+    for (const { ask, member } of CURRENT_SUPPORT) {
+      yield* filledBefore((name, filling) => after(filling, ask(name)), label, filler, member);
+    }
   }
   for (let round = 0; round < count / 4; round += 1) {
     yield* both(`support ${round}`, supports.varied());
