@@ -98,6 +98,9 @@ impl Source for CodexSessions {
 mod tests {
     use std::fs;
 
+    use rusqlite::Connection;
+    use serde_json::{Value, json};
+
     use super::*;
     use crate::sources::fixture::{Fixture, run_of};
 
@@ -114,6 +117,76 @@ mod tests {
         fs::write(machine.path(".codex/session_index.jsonl"), "").unwrap();
         assert!(source.detect().is_detected());
         let (run, _progress) = run_of(SOURCE);
-        assert_eq!(source.run(run).await.unwrap().output_count, 0);
+        assert_eq!(Arc::clone(&source).run(run).await.unwrap().output_count, 0);
+        // Its place is taken by something else, which is no reason to say that there is no history.
+        fs::write(machine.path(".codex/sessions"), "").unwrap();
+        let (run, _progress) = run_of(SOURCE);
+        assert_eq!(source.run(run).await, Err(RunFailure::Failed));
+    }
+
+    /// The history of one Session, with what `event` adds to it.
+    fn write(machine: &Fixture, event: &Value) {
+        let meta = json!({ "id": "one", "cwd": "/work/parser", "originator": "codex_cli_rs", "source": "cli" });
+        let line = |kind: &str, payload: &Value| {
+            let record = json!({ "timestamp": "2026-05-01T10:00:00.000Z", "type": kind, "payload": payload });
+            format!("{record}\n")
+        };
+        let text = [line("session_meta", &meta), line("event_msg", event)].concat();
+        let directory = machine.path(".codex/sessions/2026/05/01");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("rollout-2026-05-01T10-00-00-one.jsonl"), text).unwrap();
+    }
+
+    fn work() -> Value {
+        let used = json!({
+            "input_tokens": 100, "cached_input_tokens": 0, "output_tokens": 10, "total_tokens": 110,
+        });
+        json!({ "type": "token_count", "info": { "total_token_usage": used, "last_token_usage": used } })
+    }
+
+    #[tokio::test]
+    async fn a_session_that_codex_only_copied_is_retired() {
+        let machine = Fixture::new().await;
+        let source = Arc::new(CodexSessions::new(Arc::clone(&machine.host)));
+        let statuses = || {
+            let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+            let mut statement = store
+                .prepare("SELECT source_session_id, status FROM usage_rows")
+                .unwrap();
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            rows.collect::<Result<Vec<(String, String)>, _>>().unwrap()
+        };
+        write(&machine, &work());
+        let (run, _progress) = run_of(SOURCE);
+        assert_eq!(Arc::clone(&source).run(run).await.unwrap().output_count, 1);
+        assert_eq!(statuses(), [("one".to_owned(), "active".to_owned())]);
+        write(
+            &machine,
+            &json!({ "type": "task_started", "turn_id": "external-import-turn-1" }),
+        );
+        let (run, _progress) = run_of(SOURCE);
+        let report = source.run(run).await.unwrap();
+        assert_eq!((report.output_count, report.has_changed), (0, true));
+        assert_eq!(statuses(), [("one".to_owned(), "deleted".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_is_stopped_reads_no_further() {
+        let machine = Fixture::new().await;
+        write(&machine, &work());
+        let source = Arc::new(CodexSessions::new(Arc::clone(&machine.host)));
+        let readings = || {
+            let cache = Connection::open(&source.places.cache).unwrap();
+            let count = cache.query_row("SELECT count(*) FROM readings", (), |row| row.get::<_, u64>(0));
+            // Not made yet, or empty.
+            count.unwrap_or(0)
+        };
+        let (run, _progress) = run_of(SOURCE);
+        run.cancellation.cancel();
+        assert_eq!(Arc::clone(&source).run(run).await, Err(RunFailure::Stopped));
+        assert_eq!(readings(), 0);
+        let (run, _progress) = run_of(SOURCE);
+        assert_eq!(Arc::clone(&source).run(run).await.unwrap().output_count, 1);
+        assert_eq!(readings(), 1);
     }
 }

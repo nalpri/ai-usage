@@ -301,6 +301,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_session_that_the_store_does_not_retire_is_a_warning() {
+        let collector = Collector::new().await;
+        let (first, _progress) = run_of(SOURCE);
+        collector.store(batches(["one", "two"]), &[], &first).await.unwrap();
+        let damage = "UPDATE usage_rows SET row_json = '{}' WHERE source_session_id = 'two'";
+        collector.connect().execute_batch(damage).unwrap();
+        let (second, _progress) = run_of(SOURCE);
+        let report = collector
+            .store(batches(["one", "one"]), &["two"], &second)
+            .await
+            .unwrap();
+        assert_eq!(codes(&report), [NOT_RETIRED, "malformedHistoryLine"]);
+        assert_eq!(collector.active(), ["one", "two"]);
+    }
+
+    #[tokio::test]
     async fn a_run_that_is_stopped_stores_every_row_or_none_and_retires_nothing() {
         // The engine is told to stop while a batch is stored, or after the last one.
         for (stopped_at, stored) in [(1, vec!["three"]), (2, vec!["three"]), (3, vec!["one", "three", "two"])] {
