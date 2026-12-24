@@ -5,9 +5,11 @@
 
 use std::fs::Metadata;
 use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use ai_usage_domain::text_order::TextOrder;
+use sha2::{Digest as _, Sha256};
 
 use super::fields::object_in;
 use super::record::label;
@@ -27,12 +29,14 @@ pub(super) struct SidecarFiles {
     files: Vec<SidecarFile>,
     /// The files that are too many, and the directories that cannot be listed.
     unlisted: u64,
+    has_directory: bool,
 }
 
 struct SidecarFile {
     path: PathBuf,
     agent: String,
     workflow_run: Option<String>,
+    metadata: Metadata,
 }
 
 /// What they say.
@@ -67,11 +71,15 @@ impl SidecarFiles {
     /// `transcript` is the path of a file whose name ends in `.jsonl`.
     pub(super) fn beside(transcript: &Path, order: &TextOrder) -> Self {
         let directory = transcript.with_extension("").join("subagents");
-        // What cannot be looked at may be there.
-        if matches!(directory.try_exists(), Ok(false)) {
+        let missing = [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory];
+        // What cannot be looked at for another reason may be there.
+        if directory.metadata().is_err_and(|error| missing.contains(&error.kind())) {
             return Self::default();
         }
-        let mut found = Self::default();
+        let mut found = Self {
+            has_directory: true,
+            ..Self::default()
+        };
         let Ok(entries) = entries_of(&directory, order) else {
             found.unlisted = 1;
             return found;
@@ -105,14 +113,35 @@ impl SidecarFiles {
 
     fn add(&mut self, directory: &Path, entries: &[(String, Metadata)], workflow_run: Option<&str>) {
         let files = entries.iter().filter(|(_, metadata)| metadata.is_file());
-        self.files.extend(files.filter_map(|(name, _)| {
+        self.files.extend(files.filter_map(|(name, metadata)| {
             let agent = name.strip_prefix(AGENT_PREFIX)?.strip_suffix(SIDECAR_SUFFIX)?;
             Some(SidecarFile {
                 path: directory.join(name),
                 agent: agent.to_owned(),
                 workflow_run: workflow_run.map(str::to_owned),
+                metadata: metadata.clone(),
             })
         }));
+    }
+
+    /// Another one as soon as one of the files changes, comes or goes.
+    pub(super) fn digest(&self) -> String {
+        if !self.has_directory {
+            return String::new();
+        }
+        let mut digest = Sha256::new();
+        digest.update(self.unlisted.to_le_bytes());
+        for SidecarFile { path, metadata, .. } in &self.files {
+            let (size, inode) = (metadata.size(), metadata.ino());
+            let (modified, modified_rest) = (metadata.mtime(), metadata.mtime_nsec());
+            let (changed, changed_rest) = (metadata.ctime(), metadata.ctime_nsec());
+            // No path holds the character that ends it.
+            digest.update(path.as_os_str().as_encoded_bytes());
+            digest.update(format!(
+                "\0{size} {inode} {modified} {modified_rest} {changed} {changed_rest}\n"
+            ));
+        }
+        hex::encode(digest.finalize())
     }
 
     pub(super) fn read(&self) -> Sidecars {

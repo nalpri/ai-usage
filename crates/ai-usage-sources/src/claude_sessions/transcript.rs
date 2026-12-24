@@ -16,7 +16,7 @@ use super::graph::Graph;
 use super::launch_evidence::LaunchEvidence;
 use super::launches::Launches;
 use super::names::{Name, Names};
-use super::record::{Content, Event, RecordReader};
+use super::record::{Content, Event, RecordReader, total};
 use super::rounds::{self, Counted};
 use super::sidecars::{Sidecars, is_agent};
 use super::workplace::Workplace;
@@ -156,6 +156,10 @@ impl Session {
 }
 
 impl Tokens {
+    pub(super) const fn total(self) -> u64 {
+        total(&self.counts())
+    }
+
     pub const fn counts(self) -> TokenCounts {
         TokenCounts {
             input: self.input,
@@ -384,6 +388,14 @@ impl<'a> TranscriptReader<'a> {
 }
 
 impl UnknownTypes {
+    /// Adds the records of another transcript.
+    pub(super) fn add(&mut self, other: &Self) {
+        self.records += other.records;
+        for name in &other.names {
+            self.add_name(name.clone());
+        }
+    }
+
     fn add_name(&mut self, name: String) {
         if !name.is_empty() && self.names.len() < MAX_UNKNOWN_TYPES && !self.names.contains(&name) {
             self.names.push(name);
