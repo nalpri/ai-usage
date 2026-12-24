@@ -540,7 +540,7 @@ fn can_be_stopped(command: CommandName) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use ai_usage_config::sections::source_policies::SourcePolicies;
@@ -555,8 +555,8 @@ mod tests {
         source_id: SourceId::ClaudeUsageLimits,
     };
 
-    fn commands() -> Commands {
-        let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
+    pub(crate) fn board() -> Arc<Board> {
+        let clock = clock();
         let state = State::new(
             InstanceId::parse("engine-one").unwrap(),
             &SourcePolicies::default(),
@@ -565,7 +565,15 @@ mod tests {
         );
         let board = Arc::new(Board::new(clock, state.snapshot(), 5));
         board.is_now(Readiness::Ready);
-        Commands::new(board, clock)
+        board
+    }
+
+    pub(crate) fn clock() -> Clock {
+        Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap())
+    }
+
+    fn commands() -> Commands {
+        Commands::new(board(), clock())
     }
 
     fn id(name: &str) -> CommandId {

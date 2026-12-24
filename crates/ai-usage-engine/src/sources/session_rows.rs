@@ -362,6 +362,30 @@ mod tests {
         (0..count).map(session).collect()
     }
 
+    /// They are stored in as many parts as it takes, and what each part says of them counts.
+    #[tokio::test]
+    async fn the_refused_launches_of_every_part_are_told() {
+        let collector = Collector::new().await;
+        let mut of_two_parts = launches(MAX_SESSIONS + 9);
+        for place in [0, 1, MAX_SESSIONS + 3] {
+            of_two_parts.get_mut(place).unwrap().parent_session_id = " ".to_owned();
+        }
+        let (run, _progress) = run_of(SOURCE);
+        let rows = batches(["one", "two"]);
+        let report = collector.store_all(rows, &[], of_two_parts, &run).await.unwrap();
+        let refused = report.warnings.iter().find(|warning| warning.code == LAUNCHES_REFUSED);
+        let message = refused.and_then(|warning| warning.message.as_deref()).unwrap();
+        assert!(message.contains("the launch evidence of 3 session(s)"), "{message}");
+        assert_eq!(collector.launch_count(), MAX_SESSIONS + 6);
+        let first = "SELECT min(first_observed_at), max(first_observed_at) FROM session_launch_edges";
+        let dates: (String, String) = collector
+            .connect()
+            .query_row(first, [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        let now = format!("{:.3}", collector.machine.host.clock.now());
+        assert_eq!(dates, (now.clone(), now));
+    }
+
     fn codes(report: &RunReport) -> Vec<&str> {
         report.warnings.iter().map(|warning| warning.code.as_str()).collect()
     }

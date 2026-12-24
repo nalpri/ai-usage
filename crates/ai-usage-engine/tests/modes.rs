@@ -180,6 +180,28 @@ async fn one_command_that_is_interrupted_says_so_with_its_code() {
     }
 }
 
+/// What the command changed is there already, so what follows from it is done before the engine ends.
+#[tokio::test]
+async fn one_command_that_has_changed_something_is_interrupted_after_its_source() {
+    let waits = "arrive; while [ ! -e \"$HOME/go\" ]; do sleep 0.01; done";
+    let machine = Machine::new(&format!("{waits}\n{}", answering()));
+    let policy = |enabled| {
+        let command = "set-source-enabled";
+        request(&json!({ "command": command, "enabled": enabled, "sourceId": "codex.usage-limits" }))
+    };
+    assert_eq!(machine.run(&["once", &policy(false)]).await.status.code(), Some(0));
+    let engine = machine.start(&["once", &policy(true)]);
+    machine.has("home/arrived").await;
+    engine.signal(Signal::TERM);
+    // An engine that stopped its source at once would end it meanwhile.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::write(machine.path("home/go"), "").unwrap();
+    assert_eq!(engine.ended().await, (Some(143), String::new()));
+    let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+    let count = "SELECT count(*) FROM provider_quota_latest_heads";
+    assert_eq!(store.query_row(count, (), |row| row.get::<_, u64>(0)).unwrap(), 1);
+}
+
 #[tokio::test]
 async fn an_outcome_that_nobody_reads_keeps_neither_the_store_nor_the_signals() {
     let machine = Machine::new(&answering());

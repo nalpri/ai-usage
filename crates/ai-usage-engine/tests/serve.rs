@@ -385,12 +385,15 @@ async fn a_source_that_does_not_end_keeps_no_engine() {
     let told = Instant::now();
     engine.signal(Signal::TERM);
     // Whoever asked for it is told so before the engine is gone.
-    let ended = loop {
-        if let Payload::CommandCompleted(completion) = changes.next().await.unwrap().payload {
-            break completion.outcome.map_err(|error| error.code);
+    let ended = async {
+        loop {
+            if let Payload::CommandCompleted(completion) = changes.next().await.unwrap().payload {
+                break completion.outcome.map_err(|error| error.code);
+            }
         }
     };
-    assert_eq!(ended, Err(ErrorCode::CommandFailed));
+    let ended = tokio::time::timeout(LONGEST, ended).await;
+    assert_eq!(ended, Ok(Err(ErrorCode::CommandFailed)));
     let said = "usage-engine commandFailure=set-source-enabled reason=stopping\n";
     assert_eq!(engine.ended().await, (Some(0), said.to_owned()));
     assert!(told.elapsed() < LONGEST / 2, "{:?}", told.elapsed());
