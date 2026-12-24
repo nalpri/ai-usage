@@ -64,7 +64,7 @@ const SEGMENTS = [
   },
 ];
 
-/** Everything a Session can say of itself, told of one that used a token of each of two models. */
+/** One that used a token of each of two models, on a branch, and what RTK saved it. */
 export const richRow = (session: Pick<SnapshotSession, 'at' | 'id'>, machine: SnapshotMachine): Row => {
   const plain = { ...session, inputTokens: 1, outputTokens: 0 };
   const branch = {
@@ -99,6 +99,36 @@ export const richRow = (session: Pick<SnapshotSession, 'at' | 'id'>, machine: Sn
     tokenTotal: 2,
   };
   return transferredRow(plain, machine, { change });
+};
+
+/** One that a program started and that gave work to another Session, with its pull request. What it used is not known. */
+export const delegatingRow = (session: Pick<SnapshotSession, 'at' | 'id'>, machine: SnapshotMachine): Row => {
+  const plain = { ...session, inputTokens: 0, outputTokens: 0 };
+  // No address of a page is known for a host like this one, but for that of the pull request.
+  const [host, ownerPath] = ['git.example.com', 'synthetic/project'];
+  const recorded = { provenance: 'harness-recorded', webUrl: null };
+  const vcs: JsonValue = {
+    branches: [],
+    headCommit: { ...recorded, hash: 'a'.repeat(40), observedAt: session.at },
+    partial: true,
+    pullRequests: [
+      {
+        number: 7,
+        observedAt: session.at,
+        provenance: 'session-pr-link',
+        repository: ownerPath,
+        url: `https://${host}/${ownerPath}/pull/7`,
+      },
+    ],
+    repository: { ...recorded, host, ownerPath },
+  };
+  const source: Row = {
+    ...(snapshotRow(plain, machine).source as Row),
+    delegatedSessions: [{ harness: 'codex', sourceSessionId: 'synthetic-delegated' }],
+    launchMode: 'exec',
+    vcs,
+  };
+  return transferredRow(plain, machine, { change: { partial: true, source, usageUnavailable: true } });
 };
 
 /** One that the source of its machine gave no identifier. */

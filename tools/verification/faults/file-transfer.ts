@@ -116,14 +116,14 @@ export const FILE_TRANSFER_MUTATIONS: readonly Mutation[] = [
       from: `    await unlink(filePath);
     return true;`,
       kind: 'source',
-      // Set aside under another name. The page that brought it looks for its own name alone.
-      to: `    await rename(filePath, filePath + '.read');
+      // Set aside beside the place where it was brought. The page that brought it looks for it there alone.
+      to: `    await rename(filePath, filePath.replace('/inbox/', '/'));
     return true;`,
     },
     id: 'file-that-was-read-is-kept',
     invariants: ['nothing-left'],
-    // Each start of the engine counts the files there that it does not know.
-    parity: { 'parity.result': ['transferred', 'renamed', 'collided'] },
+    // What an engine has in its own directory is not compared.
+    parity: {},
     scenario: webFileTransfer,
   },
   {

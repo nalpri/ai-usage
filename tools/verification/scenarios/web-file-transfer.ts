@@ -9,7 +9,7 @@ import { sharedCases } from './shared-cases';
 import { stepsOf } from './step-results';
 import { claudeTranscript, MACHINE } from './synthetic';
 import { openedAndClosed } from './synthetic-claude';
-import { richRow, transferFile, transferredRow, unnamedRow } from './transfer-files';
+import { delegatingRow, richRow, transferFile, transferredRow, unnamedRow } from './transfer-files';
 
 const instant = (minute: number): string => new Date(Date.UTC(2026, 6, 15, 10, minute)).toISOString();
 
@@ -43,6 +43,12 @@ const written = (sessions: readonly SnapshotSession[], machine = OTHER_MACHINE):
   sessions.map((one) => transferredRow(one, machine));
 
 const EARLIER_FILE = transferFile(OTHER_MACHINE, '2026-07-15T08:00:00.000Z', written([CONTINUED]));
+/** Of the same moment and with the same Session, which used more. */
+const FILE_LIKE_THE_EARLIER = transferFile(
+  OTHER_MACHINE,
+  '2026-07-15T08:00:00.000Z',
+  written([{ ...CONTINUED, inputTokens: 2000 }]),
+);
 const LATER_FILE = transferFile(OTHER_MACHINE, '2026-07-15T09:00:00.000Z', written([LATER, ADDED, REPLACED, NAMESAKE]));
 /** What an application wrote that knew nothing of branches yet. */
 const FILE_OF_VERSION_2 = transferFile(
@@ -51,19 +57,29 @@ const FILE_OF_VERSION_2 = transferFile(
   [transferredRow(session(14, '2026-07-10T09:00:00.000Z'), OTHER_MACHINE, { version: 2 })],
   { version: 2 },
 );
-/** The other machine under its new name. It leaves out two Sessions that it gave before, which keep the old one. */
+/**
+ * The other machine under its new name. It leaves out two Sessions that it gave before, which keep the old one, and has a
+ * retired one that nobody here ever saw.
+ */
 const FILE_AFTER_RENAMING = transferFile(
   RENAMED_MACHINE,
   '2026-07-15T09:30:00.000Z',
   [
     richRow(session(15, '2026-07-14T10:00:00.000Z'), RENAMED_MACHINE),
     unnamedRow(session(16, '2026-07-14T11:00:00.000Z'), RENAMED_MACHINE),
+    delegatingRow(session(17, '2026-07-14T12:00:00.000Z'), RENAMED_MACHINE),
+    transferredRow(session(18, '2026-07-14T13:00:00.000Z'), RENAMED_MACHINE, { status: 'deleted' }),
     transferredRow(ADDED, RENAMED_MACHINE, { status: 'deleted' }),
     transferredRow(REPLACED, RENAMED_MACHINE, { status: 'superseded' }),
     ...written([LATER, LATER], RENAMED_MACHINE),
   ],
   { warnings: [{ harness: 'claude', message: 'One history\n  could not be read' }] },
 );
+/** One Session is there again. What another one used, which is stored, its machine does not know any more. */
+const LAST_FILE = transferFile(RENAMED_MACHINE, '2026-07-15T09:40:00.000Z', [
+  transferredRow(ADDED, RENAMED_MACHINE),
+  transferredRow(LATER, RENAMED_MACHINE, { change: { usageUnavailable: true } }),
+]);
 
 const OWN_PAGE = { 'sec-fetch-site': 'same-origin' };
 const ANOTHER_SITE = { 'sec-fetch-site': 'cross-site' };
@@ -93,7 +109,7 @@ const preview = (body: string): HttpRequest => upload('preview', body);
 const confirmation = (body: string, token: string, digest: string): HttpRequest =>
   upload('confirm', body, { 'x-ai-usage-merge-confirmation': token, 'x-ai-usage-merge-digest': digest });
 
-/** What an earlier step of the same action answered, by the place of its request there. */
+/** What an earlier step answered, by the place of its request there. One of an earlier action has that before its name. */
 const shownIn = (step: string, place: number) => {
   const said = (field: string): string => `<from ${step}: responses/${place}/body/data/${field}>`;
   return { digest: said('documentDigest'), token: said('confirmationToken') };
@@ -136,7 +152,12 @@ const REFUSED_FILES: Requests = {
   ),
   // Nothing else in the Session follows from how many tools it used.
   'with a Session that was altered': preview(LATER_FILE.replace('"tools": 0', '"tools": 1')),
-  'with a Session of a third machine': fileWith(transferredRow(LATER, THIRD_MACHINE)),
+  'with a Session of a machine of the same name': fileWith(
+    transferredRow(LATER, { ...THIRD_MACHINE, label: OTHER_MACHINE.label }),
+  ),
+  'with a Session of the machine under another name': fileWith(
+    transferredRow(LATER, { ...OTHER_MACHINE, label: THIRD_MACHINE.label }),
+  ),
   'with the key of another Session': fileWith(
     transferredRow(LATER, OTHER_MACHINE, { wrong: { rowKey: `v1:${OTHER_MACHINE.id}:claude:${ADDED.id}` } }),
   ),
@@ -152,9 +173,17 @@ const REFUSED: Readonly<Record<string, Requests>> = {
   'for the file': { ...REFUSED_FILES, 'nothing, and nobody takes it': preview(LATER_FILE) },
 };
 
+const OLDER_VERSION_TAKEN: Requests = {
+  'the file of version 2': confirmed(FILE_OF_VERSION_2, 'the smaller figures taken', 1),
+  'the file with the new name shown': preview(FILE_AFTER_RENAMING),
+};
 /** One step is one start of the server of the pages. Its requests go one after the other. */
 const TRANSFER: Readonly<Record<string, Requests>> = {
-  shown: { 'the earlier file': preview(EARLIER_FILE), 'the later file': preview(LATER_FILE) },
+  shown: {
+    'the earlier file': preview(EARLIER_FILE),
+    'the later file': preview(LATER_FILE),
+    'the file of version 2': preview(FILE_OF_VERSION_2),
+  },
   'the earlier one taken': {
     'the earlier file with the proof of the later one': confirmed(EARLIER_FILE, 'shown', 1),
     'the later file and a space': confirmed(`${LATER_FILE} `, 'shown', 1),
@@ -163,13 +192,20 @@ const TRANSFER: Readonly<Record<string, Requests>> = {
       shownIn('shown', 0).token,
       shownIn('shown', 1).digest,
     ),
+    'another file with the same Session': confirmation(
+      FILE_LIKE_THE_EARLIER,
+      shownIn('shown', 0).token,
+      sha256(FILE_LIKE_THE_EARLIER),
+    ),
     'the earlier file': confirmed(EARLIER_FILE, 'shown', 0),
     'the later file as it was shown before': confirmed(LATER_FILE, 'shown', 1),
+    // It has no Session that the store has.
+    'the file of version 2 as it was shown before': confirmed(FILE_OF_VERSION_2, 'shown', 2),
     'the later file shown again': preview(LATER_FILE),
   },
   'the later one taken': {
-    'the later file': confirmed(LATER_FILE, 'the earlier one taken', 5),
-    'the later file twice': confirmed(LATER_FILE, 'the earlier one taken', 5),
+    'the later file': confirmed(LATER_FILE, 'the earlier one taken', 7),
+    'the later file twice': confirmed(LATER_FILE, 'the earlier one taken', 7),
     'the later file shown once more': preview(LATER_FILE),
   },
   'nothing new taken': {
@@ -181,16 +217,21 @@ const TRANSFER: Readonly<Record<string, Requests>> = {
     'the earlier file': confirmed(EARLIER_FILE, 'nothing new taken', 2),
     'the file of version 2 shown': preview(FILE_OF_VERSION_2),
   },
-  'an older version taken': { 'the file of version 2': confirmed(FILE_OF_VERSION_2, 'the smaller figures taken', 1) },
+  'an older version taken': OLDER_VERSION_TAKEN,
+};
+/** Asked last, when two machines have one name. */
+const WITH_THE_MACHINES: typeof TRANSFER = {
+  ...TRANSFER,
+  'an older version taken': { ...OLDER_VERSION_TAKEN, machines },
 };
 
+/** Another engine takes in what the one before it has shown. */
 const AFTER_RENAMING: Readonly<Record<string, Requests>> = {
-  shown: { 'the file with the new name': preview(FILE_AFTER_RENAMING) },
   taken: {
-    'the file with the new name': confirmed(FILE_AFTER_RENAMING, 'shown', 0),
-    // One of its Sessions was retired since, and one replaced.
-    'the later file shown': preview(LATER_FILE),
+    'the file with the new name': confirmed(FILE_AFTER_RENAMING, 'transferred/an older version taken', 1),
+    'the last file shown': preview(LAST_FILE),
   },
+  'one came back': { 'the last file': confirmed(LAST_FILE, 'taken', 1) },
 };
 
 const web = (requests: readonly HttpRequest[]) => ({ kind: 'web', requests }) as const;
@@ -304,10 +345,11 @@ const sessionsOf = (revision: JsonValue) => ({
   procedure: 'session.page',
 });
 
-/** Where the server of the pages leaves a file for the engine, which takes it away once it has read it. */
-const INBOX = '<home>/.config/ai-usage/engine/inbox/';
+/** The server of the pages leaves a file for the engine there, which takes it away once it has read it. */
+const ENGINE_DIRECTORY = '<home>/.config/ai-usage/engine/';
 
 const OWN_LISTED = { hasLocalObservedRows: true, hasPortableRows: false, label: OWN_MACHINE.label };
+const OTHER_LISTED = { hasLocalObservedRows: false, hasPortableRows: true };
 
 /** Every action after the first one that takes nothing in, and the store after it. */
 const TAKING_NOTHING = ['emptied', 'refused'];
@@ -324,15 +366,17 @@ const taken = (id: string, machine: SnapshotMachine, tokens: number, status = 'a
   tokens,
   status,
 ];
+/** The retired Session that was never here is not stored, and no figures are lost to a Session without any. */
 const STORED_AFTER_RENAMING = [
   ['01', OWN_MACHINE.label, 'local-observed', 1, 'active'],
   taken('01', OTHER_MACHINE, 1200),
   ['02', OWN_MACHINE.label, 'local-observed', 1200, 'deleted'],
   taken('11', RENAMED_MACHINE, 5200),
-  taken('12', RENAMED_MACHINE, 1200, 'deleted'),
+  taken('12', RENAMED_MACHINE, 1200),
   taken('13', RENAMED_MACHINE, 1200, 'superseded'),
   taken('14', OTHER_MACHINE, 1200),
   taken('15', RENAMED_MACHINE, 2),
+  taken('17', RENAMED_MACHINE, 0),
   taken('none', RENAMED_MACHINE, 1200),
 ];
 
@@ -373,7 +417,8 @@ export const webFileTransfer: Scenario = {
           'one of a later version': [422, 'merge-invalid-input'],
           'one of this machine': [409, 'merge-self-merge'],
           'one that nobody previewed': [409, 'preview-stale'],
-          'with a Session of a third machine': [422, 'merge-invalid-input'],
+          'with a Session of a machine of the same name': [422, 'merge-invalid-input'],
+          'with a Session of the machine under another name': [422, 'merge-invalid-input'],
           'with a Session that was altered': [422, 'merge-invalid-input'],
           'with a field that nobody knows': [422, 'merge-invalid-input'],
           'with a number that is too large to be exact': [422, 'merge-invalid-input'],
@@ -392,23 +437,24 @@ export const webFileTransfer: Scenario = {
     {
       expected: {
         'after renaming': {
-          shown: {
-            'the file with the new name': {
-              deleted: 1,
-              fleetChanged: true,
-              inserted: 2,
-              superseded: 1,
-              unchanged: 1,
-              updated: 1,
-              warnings: ['One history could not be read'],
-            },
-          },
+          'one came back': { 'the last file': 'taken' },
           taken: {
             'the file with the new name': 'taken',
-            'the later file shown': { fleetChanged: true, reactivated: 2, unchanged: 1, updated: 3 },
+            'the last file shown': { fleetChanged: true, reactivated: 1, unchanged: 1, updated: 1 },
           },
         },
-        'an older version taken': { 'the file of version 2': 'taken' },
+        'an older version taken': {
+          'the file of version 2': 'taken',
+          'the file with the new name shown': {
+            deleted: 1,
+            fleetChanged: true,
+            inserted: 3,
+            superseded: 1,
+            unchanged: 2,
+            updated: 1,
+            warnings: ['One history could not be read'],
+          },
+        },
         'nothing new taken': {
           'the earlier file shown': { updated: 1 },
           'the later file once more': 'taken',
@@ -416,11 +462,14 @@ export const webFileTransfer: Scenario = {
         },
         shown: {
           'the earlier file': { fleetChanged: true, inserted: 1 },
+          'the file of version 2': { fleetChanged: true, inserted: 1 },
           'the later file': { fleetChanged: true, inserted: 4 },
         },
         'the earlier one taken': {
+          'another file with the same Session': [409, 'preview-stale'],
           'the earlier file': 'taken',
           'the earlier file with the proof of the later one': [409, 'preview-stale'],
+          'the file of version 2 as it was shown before': [409, 'preview-stale'],
           'the later file and a space': [409, 'preview-stale'],
           'the later file as it was shown before': [409, 'preview-stale'],
           'the later file shown again': { fleetChanged: true, inserted: 3, updated: 1 },
@@ -446,22 +495,34 @@ export const webFileTransfer: Scenario = {
       expected: {
         after: [
           { ...OWN_LISTED, sessionCount: 1 },
-          { hasLocalObservedRows: false, hasPortableRows: true, label: RENAMED_MACHINE.label, sessionCount: 5 },
+          { ...OTHER_LISTED, label: RENAMED_MACHINE.label, sessionCount: 7 },
         ],
         before: [{ ...OWN_LISTED, sessionCount: 2 }],
+        'with one name': [
+          { ...OWN_LISTED, sessionCount: 1 },
+          { ...OTHER_LISTED, label: OTHER_MACHINE.label, sessionCount: 5 },
+        ],
       },
       id: 'web.file-transfer/machines',
       project: (observation) => ({
         after: listedMachines(responseOf(recordOf(observation, 'looked-at').result)),
         before: listedMachines(responseOf(recordOf(observation, 'collected').result)),
+        'with one name': listedMachines(
+          responseOf(
+            stepsOf(observation, 'transferred')['an older version taken'],
+            Object.keys(OLDER_VERSION_TAKEN).length,
+          ),
+        ),
       }),
     },
     {
       expected: [
         ['claude 30000000', 'büro — Büro  Nr. 2', OWN_MACHINE.label, 1, 0.000_003],
+        ['claude 30000000', 'repository — Atelier', RENAMED_MACHINE.label, 0, 0],
         ['claude 30000000', 'repository — Atelier', RENAMED_MACHINE.label, 1200, 0.006],
         ['Übersicht — 概要', 'Straße — Atelier', RENAMED_MACHINE.label, 2, 0.000_003_1],
         ['claude 30000000', 'repository — Atelier', RENAMED_MACHINE.label, 5200, 0.018],
+        ['claude 30000000', 'repository — Atelier', RENAMED_MACHINE.label, 1200, 0.006],
         ['claude 30000000', 'repository — Atelier', OTHER_MACHINE.label, 1200, 0.006],
         ['claude 30000000', 'repository — Atelier', OTHER_MACHINE.label, 1200, 0.006],
       ],
@@ -508,7 +569,10 @@ export const webFileTransfer: Scenario = {
       id: 'web.file-transfer/nothing-left',
       project: ({ actions }) =>
         actions.flatMap(({ files, name }) => {
-          const left = files.filter(({ change, path }) => path.startsWith(INBOX) && change !== 'removed').length;
+          // Which directories an engine keeps there is its own affair.
+          const isLeft = ({ change, kind, path }: (typeof files)[number]): boolean =>
+            path.startsWith(ENGINE_DIRECTORY) && change !== 'removed' && kind !== 'directory';
+          const left = files.filter(isLeft).length;
           return left === 0 ? [] : [{ action: name, left }];
         }),
     },
@@ -542,7 +606,7 @@ export const webFileTransfer: Scenario = {
     );
     await perform('emptied', besideEngine({ own: download() }), 1);
     await perform('refused', inSteps(REFUSED), 1);
-    await perform('transferred', inSteps(TRANSFER), 2);
+    await perform('transferred', inSteps(WITH_THE_MACHINES), 2);
     await perform('renamed', inSteps(AFTER_RENAMING), 3);
     const manifest = framed({ input: {}, procedure: 'report.revisionManifest' });
     const seen = await perform('looked-at', web([machines, download(), manifest]), 4);
