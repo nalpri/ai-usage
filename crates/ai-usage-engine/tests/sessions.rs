@@ -4,6 +4,7 @@
 mod support;
 
 use std::fs;
+use std::os::unix::fs::symlink;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
@@ -224,8 +225,9 @@ async fn an_engine_that_cannot_put_a_name_back_writes_nothing_any_more() {
     let engine = machine.serve().await;
     machine.ran(CODEX).await;
     let configuration = machine.path("home/.config/ai-usage/machine.json");
-    let before = fs::read(&configuration).unwrap();
-    fs::write(&configuration, "{ damaged").unwrap();
+    let elsewhere = machine.path("machine.json");
+    fs::rename(&configuration, &elsewhere).unwrap();
+    symlink(&elsewhere, &configuration).unwrap();
     let in_the_store = |script: &str| {
         let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
         store.execute_batch(script).unwrap();
@@ -261,7 +263,7 @@ async fn an_engine_that_cannot_put_a_name_back_writes_nothing_any_more() {
 
     // The configuration has the last word at the next start.
     in_the_store("DROP TRIGGER kept");
-    fs::write(&configuration, before).unwrap();
+    fs::rename(&elsewhere, &configuration).unwrap();
     let engine = machine.serve().await;
     machine.ran(CODEX).await;
     assert_eq!(machine.served(), [served("one", "Machine one", 100)]);
@@ -275,7 +277,10 @@ async fn a_machine_keeps_its_name_when_the_configuration_refuses_another_one() {
     machine.codex_wrote("one", &history("one", "/work/parser", 100));
     let engine = machine.serve().await;
     machine.ran(CODEX).await;
-    fs::write(machine.path("home/.config/ai-usage/machine.json"), "{ damaged").unwrap();
+    // Nothing is written through a link.
+    let configuration = machine.path("home/.config/ai-usage/machine.json");
+    fs::rename(&configuration, machine.path("machine.json")).unwrap();
+    symlink(machine.path("machine.json"), &configuration).unwrap();
     let rename = Execution::new(
         Command::SetMachineLabel {
             label: "Desk".to_owned(),
