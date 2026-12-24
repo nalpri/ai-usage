@@ -79,7 +79,12 @@ const sessionsOf = (seed, { below, chance, pick }) =>
     ...(chance(20) ? { ...SAVINGS, rtkSavedTokens: 1 + below(9) } : {}),
     name: chance(33) ? pick(TEXTS) : session.name,
     project: chance(16) ? pick(TEXTS) : session.project,
-    source: { ...session.source, sourceSessionId: chance(8) ? `${pick(TEXTS)}${index}` : `session-${index}` },
+    source: {
+      ...session.source,
+      ...(chance(50) ? { sourcePath: pick([null, ...TEXTS]) } : {}),
+      ...(chance(20) ? { artifactPath: pick([null, ...TEXTS]) } : {}),
+      sourceSessionId: chance(8) ? `${pick(TEXTS)}${index}` : `session-${index}`,
+    },
   }));
 
 /** The members in another order, which an older version may have written. */

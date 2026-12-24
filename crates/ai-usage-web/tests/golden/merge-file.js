@@ -34,10 +34,19 @@ const HERE = { id: 'machine-here', label: 'Machine here' };
 const TABLES = ['usage_rows', 'usage_row_enrichments', 'usage_local_machine'];
 const at = (minute) => new Date(CLOCK - 3_600_000 + minute * 60_000);
 
+/** Where a harness keeps a Session. Each one says it in a member of its own, or not at all. */
+const PLACES = [
+  { sourcePath: '/fixture/sessions/a Session.jsonl' },
+  { artifactPath: '/fixture/artifacts/"é"' },
+  {},
+  { sourcePath: null, artifactPath: null },
+  { artifactPath: '/fixture/artifacts/b', sourcePath: '/fixture/sessions/b.jsonl' },
+];
 const SESSIONS = makeSessions({ count: 40 }).map((session, index) => ({
   ...session,
   source: {
     ...session.source,
+    ...PLACES[index % PLACES.length],
     sourceSessionId: `session-${index}`,
     ...(index % 9 === 5 ? { delegatedSessions: [{ harness: 'codex', sourceSessionId: `delegated-${index}` }] } : {}),
   },
@@ -96,7 +105,8 @@ const STORES = {
     const never = { ...SESSIONS[3], date: null, endDate: null, source: { ...cut.source, sourceSessionId: 'never' } };
     await here([...saving, untitled, cut, marked, never]);
     await from({ id: 'machine-0', label: 'Another' }, [{ ...cut, name: 'of another machine' }]);
-    await named('Study desk ✎ "2"');
+    // The last character tells half of another one apart while a row is read, so a name that has it is told apart too.
+    await named('Study desk ✎ "2" \ufdd0');
     changed((database) => {
       for (const [index, change] of ROWS.entries()) {
         rewritten(database, index, change);
@@ -154,7 +164,7 @@ const CHANGES = {
     ]),
   ),
   'a name of 216 letters': calledHere("replace(hex(zeroblob(108)), '0', 'A')"),
-  'a name of 218 letters': calledHere("replace(hex(zeroblob(109)), '0', 'A')"),
+  'a name of 217 letters': calledHere("replace(hex(zeroblob(108)), '0', 'A') || 'A'"),
   'no machine was named yet': 'DELETE FROM usage_local_machine',
   'another machine': ofHere("machine_id = 'another'"),
   'a time of this machine that is no instant': ofHere("updated_at = '2026-07-15'"),
