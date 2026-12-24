@@ -14,6 +14,7 @@ mod events;
 mod executor;
 mod log_settings;
 mod maintenance;
+mod own_machine;
 mod private_directory;
 mod publication;
 mod recovery;

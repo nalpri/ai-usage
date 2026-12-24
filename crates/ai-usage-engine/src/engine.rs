@@ -20,7 +20,7 @@ use ai_usage_platform::process::environment::Environment;
 use ai_usage_sources::quota::QuotaHost;
 use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
 use ai_usage_store_writer::quota::retain_observations;
-use ai_usage_store_writer::{LeaseError, LeaseRequest, WriterLease, record_local_machine};
+use ai_usage_store_writer::{LeaseError, LeaseRequest, WriterLease};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +29,7 @@ use crate::commands::{Commands, Queue};
 use crate::configuration::{Configuration, ConfigurationWriter};
 use crate::control::{Control, ControlServer};
 use crate::executor::Executor;
+use crate::own_machine::OwnMachine;
 use crate::publication::Publisher;
 use crate::publication::demand::Publications;
 use crate::rendezvous_file::{PublishedRendezvous, RendezvousFileError};
@@ -174,7 +175,7 @@ enum Left {
     Nothing,
     /// Or the file of somebody else in its place.
     RendezvousFile,
-    /// Something that may still use the store, or change the disk.
+    /// Something that may still use the store or change the disk, or a store that the next start has to put right.
     Work,
 }
 
@@ -333,9 +334,10 @@ impl Runtime {
 
         go_on()?;
         let now = clock.now();
-        let own = machine.clone();
+        let machine = OwnMachine::new(machine);
+        let (own, own_clock) = (machine.clone(), *clock);
         // Readers find the readings of this machine by the identity in the store.
-        let recorded = store.write(move |writer| record_local_machine(writer, &own.id, &own.label, now));
+        let recorded = store.write(move |writer| own.record(writer, &own_clock));
         let recorded = unless_stuck(stopping, recorded).await.ok_or(StartupFailure::Unnamed)?;
         recorded.map_err(|error| of_store(Phase::ConfigValidation, &error))?;
 
@@ -370,7 +372,7 @@ impl Runtime {
         let sources = sources::ported(&Arc::new(sources::Host {
             clock: *clock,
             home: paths.home.clone(),
-            machine,
+            machine: machine.clone(),
             quota: QuotaHost {
                 environment: environment.clone(),
                 empty_directory,
@@ -418,8 +420,11 @@ impl Runtime {
         let executor = Arc::new(Executor {
             board: Arc::clone(&board),
             configuration: ConfigurationWriter::new(*clock, ConfigFiles::of(paths)),
+            machine,
+            store: store.clone(),
             log: log.clone(),
             schedule,
+            halting: halting.clone(),
         });
         let executing = [Queue::Ordinary, Queue::Overtaking]
             .map(|queue| tokio::spawn(Arc::clone(&executor).serve(Arc::clone(&commands), queue)));

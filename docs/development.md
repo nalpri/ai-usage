@@ -287,6 +287,14 @@ bun crates/ai-usage-sources/tests/golden/make-codex-sessions.js
 cargo test -p ai-usage-sources --test codex_sessions -- --include-ignored
 ```
 
+And the sentences that the state of a source says of a warning, from
+`packages/usage-engine-runtime/src/source-warnings.ts`:
+
+```sh
+bun crates/ai-usage-engine/tests/golden/make-source-warnings.js
+cargo test -p ai-usage-engine --bin ai-usage-engine warnings
+```
+
 Build the candidate into a directory of its own, always in release mode:
 
 ```sh
