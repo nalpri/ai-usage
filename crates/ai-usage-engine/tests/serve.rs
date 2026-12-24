@@ -82,6 +82,10 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         include_cursor: false,
     };
     // How many sources the answer tells, with the report that is served.
+    let disabling = Command::SetSourceEnabled {
+        enabled: false,
+        source_id: SourceId::OpencodeSessions,
+    };
     for (command, expected) in [
         (Command::RunSource { source_id: CODEX }, Ok(None)),
         // There is nothing to collect.
@@ -91,7 +95,10 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         (report.clone(), Ok(Some(4))),
         // From here on there are Sessions that this engine does not collect yet.
         (Command::DetectAll, Ok(None)),
-        (report, Err(ErrorCode::CommandFailed)),
+        (report.clone(), Err(ErrorCode::CommandFailed)),
+        // Nobody expects those of a source that is disabled.
+        (disabling, Ok(None)),
+        (report, Ok(Some(4))),
         (Command::CollectFreshQuota, Ok(Some(3))),
     ] {
         let client = &client;

@@ -578,9 +578,32 @@ async fn an_engine_for_one_command_reads_what_it_is_asked_for_and_nothing_else()
     assert_eq!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.len(), 1);
     assert!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.is_empty());
     assert_eq!(quota.started(), 2);
+
+    // Both are found and queued by one demand.
+    assert_eq!(scheduled.ask(Demand::DetectAll).await.len(), 2);
+    assert_eq!((quota.started(), sessions.started()), (3, 2));
     // None was told together with the next one.
     let last = scheduled.generations().last().copied().unwrap();
     assert_eq!(scheduled.generations(), (0..=last).collect::<Vec<_>>());
+}
+
+#[tokio::test(start_paused = true)]
+async fn whoever_asks_how_a_source_stands_changes_nothing() {
+    for (collecting, found) in [
+        (Collecting::OnDemand, Availability::Detected),
+        (Collecting::AtItsCadence, Availability::NotDetected),
+    ] {
+        let source = answering(|| Ok(RunReport::default()));
+        source.is_there.store(false, Ordering::SeqCst);
+        let scheduled = Scheduled::collecting(collecting, vec![Arc::clone(&source)]).await;
+        let before = scheduled.generations();
+        // An engine that collects at its cadence learns of it when it looks again.
+        source.is_there.store(true, Ordering::SeqCst);
+        let ended = scheduled.ask(Demand::Look(source.id)).await.pop().unwrap();
+        assert_eq!((ended.entry.availability, ended.uncollected), (found, None));
+        assert_eq!(scheduled.entry(source.id).availability, Availability::NotDetected);
+        assert_eq!((scheduled.generations(), source.started()), (before, 0));
+    }
 }
 
 /// A command that ended is answered with the status, which has to know what the command did.
