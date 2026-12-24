@@ -4,6 +4,8 @@
 //! Sessions come from sources: a directory of a machine, or a name where no directory is known. A project is a group of
 //! the configuration, an older alias, or one source by itself.
 
+mod git_files;
+
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
@@ -13,19 +15,18 @@ use ai_usage_domain::project::{AliasPattern, Selector, SourceFacts, label_with_m
 use ai_usage_domain::provenance::InvalidPrice;
 use ai_usage_domain::served_row::ProjectAssignment;
 use ai_usage_domain::usage_row::UsageRow;
-use ai_usage_store::text_order::TextOrder;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::analytics::sum;
-use super::git_files::repository_of_worktree;
+use crate::text_order::TextOrder;
+use git_files::repository_of_worktree;
 
 const UNKNOWN: &str = "(unknown)";
 const UNKNOWN_MACHINE: &str = "Unknown machine";
 
 /// The sources of the Sessions so far.
 #[derive(Default)]
-pub(super) struct Sources {
+pub struct Sources {
     sources: Vec<Source>,
     by_id: HashMap<String, usize>,
     /// The disk is asked once about a directory, whatever number of Sessions ran there.
@@ -85,7 +86,7 @@ impl Totals {
 impl Sources {
     /// Counts a Session, and says which source it comes from. `is_local` tells the ones that were read on this machine,
     /// whose directories can be looked at.
-    pub(super) fn add(&mut self, row: &UsageRow, is_local: bool) -> Result<usize, InvalidPrice> {
+    pub fn add(&mut self, row: &UsageRow, is_local: bool) -> Result<usize, InvalidPrice> {
         let path = row.source.path().unwrap_or_default();
         let project = [row.project.as_str(), basename(path), UNKNOWN];
         let place = Place {
@@ -156,17 +157,17 @@ impl Sources {
 }
 
 /// The projects of a report.
-pub(super) struct Projects {
-    pub(super) projects: Vec<Project>,
-    pub(super) warnings: Vec<Value>,
+pub struct Projects {
+    pub projects: Vec<Project>,
+    pub warnings: Vec<Value>,
     /// The project of each source, without what the Session itself says.
-    pub(super) assignments: Vec<ProjectAssignment>,
+    pub assignments: Vec<ProjectAssignment>,
 }
 
 /// What a report says of a project.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Project {
+pub struct Project {
     cache: u64,
     cost: f64,
     fresh: u64,
@@ -199,7 +200,7 @@ struct ProjectSource {
 
 impl Projects {
     /// `group_configs` are the groups as they were written, which a warning quotes.
-    pub(super) fn of(
+    pub fn of(
         sources: Sources,
         groups: &[ProjectGroup],
         group_configs: &Value,
@@ -408,6 +409,11 @@ fn selector_of(selector: &ProjectSelector) -> Selector<'_> {
         project: selector.project.as_deref(),
         source_path: selector.source_path.as_deref(),
     }
+}
+
+/// The sum of doubles from left to right, from a positive zero.
+pub fn sum(values: impl Iterator<Item = f64>) -> f64 {
+    values.fold(0.0, |total, value| total + value)
 }
 
 /// The last name of a path, which is empty for the root.

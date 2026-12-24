@@ -38,7 +38,10 @@ impl Program<'_> {
     pub(crate) async fn run(&self, arguments: &[String], output: &Output, errors: &Output) -> Result<u8, CliError> {
         match Command::parse(arguments)? {
             Command::Help => output.tell(format!("{HELP}\n")).await,
+            Command::Machine(arguments) => self.machine(arguments, output).await?,
+            Command::Merge { files, view } => self.merge(files, &view, output, errors).await?,
             Command::NotPorted(family) => return Ok(refuse(family, errors).await),
+            Command::Projects(files) => self.projects(files, output, errors).await?,
             Command::Quota(arguments) => self.quota(arguments, output, errors).await?,
             Command::Report(arguments) => match self.report(arguments, output, errors).await {
                 // The report would be without the Sessions of that source, and nobody could tell.
@@ -53,6 +56,19 @@ impl Program<'_> {
         Engine {
             paths: &self.paths,
             program: self.engine.clone(),
+        }
+    }
+
+    /// Does work that holds a thread, until the person stops the program.
+    pub(crate) async fn unless_cancelled<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> Result<T, CliError> + Send + 'static,
+    ) -> Result<T, CliError> {
+        let working = tokio::task::spawn_blocking(work);
+        tokio::select! {
+            biased;
+            () = self.cancelled.cancelled() => Err(CliError::Interrupted),
+            done = working => done.map_err(|_| CliError::UnfinishedRead)?,
         }
     }
 
