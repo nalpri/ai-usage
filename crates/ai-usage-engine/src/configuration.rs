@@ -106,3 +106,47 @@ impl ConfigurationWriter {
         renamed.await?
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use rusqlite::Connection;
+
+    use super::*;
+
+    /// Nothing that waits for the store may write between the failure and the end of the schedule.
+    #[tokio::test]
+    async fn a_name_that_can_be_put_neither_forward_nor_back_closes_the_store() {
+        let place = tempfile::tempdir().unwrap();
+        let database = place.path().join("store/usage.sqlite");
+        let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
+        let files = ConfigFiles::new(place.path(), place.path());
+        let machine = OwnMachine::new(files.ensure_machine(&clock).unwrap());
+        let store = Store::open(database.clone(), clock).await.unwrap();
+        let own = machine.clone();
+        store.write(move |writer| own.record(writer, &clock)).await.unwrap();
+        let writer = ConfigurationWriter::new(clock, files.clone());
+
+        // Nothing is written through a link.
+        let elsewhere = place.path().join("machine.json");
+        fs::rename(files.machine_file(), &elsewhere).unwrap();
+        symlink(&elsewhere, files.machine_file()).unwrap();
+        let refused = writer.rename_machine(&machine, "Desk", &store).await;
+        assert!(matches!(refused, Err(ConfigurationError::Refused(_))), "{refused:?}");
+        store.write(|_| Ok(())).await.unwrap();
+
+        let kept = "CREATE TRIGGER kept BEFORE UPDATE ON usage_local_machine WHEN OLD.machine_label = 'Desk'
+                    BEGIN SELECT RAISE(ABORT, 'kept'); END";
+        Connection::open(&database).unwrap().execute_batch(kept).unwrap();
+        let half_way = writer.rename_machine(&machine, "Desk", &store).await;
+        assert!(
+            matches!(half_way, Err(ConfigurationError::Inconsistent)),
+            "{half_way:?}"
+        );
+        assert_ne!(machine.current().label, "Desk");
+        assert!(matches!(store.write(|_| Ok(())).await, Err(WriteError::Closed)));
+        store.close().await.unwrap();
+    }
+}

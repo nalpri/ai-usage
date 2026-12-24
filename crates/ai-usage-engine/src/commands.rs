@@ -574,6 +574,17 @@ mod tests {
     }
 
     #[test]
+    fn what_waits_is_refused_when_the_engine_needs_recovery() {
+        let commands = commands();
+        for name in ["command-1", "command-2"] {
+            assert_eq!(admit(&commands, name, RUN), Ok(Admission::Accepted));
+        }
+        commands.refuse_what_waits();
+        let refused = Some("engine-busy".to_owned());
+        assert_eq!(completions(&commands), [refused.clone(), refused]);
+    }
+
+    #[test]
     fn only_so_many_commands_wait() {
         let commands = commands();
         for index in 0..LARGEST_QUEUE {
