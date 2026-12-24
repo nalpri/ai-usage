@@ -184,24 +184,46 @@ pub(crate) fn command_failed(command: CommandName, reason: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
+
+    /// Takes nothing while `held` has a sender, like a pipe that is full.
+    struct Unread {
+        held: mpsc::Receiver<()>,
+        said: mpsc::Sender<String>,
+    }
+
+    impl Write for Unread {
+        fn write(&mut self, text: &[u8]) -> io::Result<usize> {
+            assert!(self.held.recv().is_err());
+            self.said.send(String::from_utf8_lossy(text).into_owned()).unwrap();
+            Ok(text.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn an_output_that_nobody_reads_holds_nothing_up() {
-        let (read, write) = io::pipe().unwrap();
-        let journal = Journal::writing_to(write);
-        let line = |index: usize| format!("line {index} of a journal that nobody reads\n");
+        let (release, held) = mpsc::channel();
+        let (said, heard) = mpsc::channel();
+        let journal = Journal::writing_to(Unread { held, said });
+        let line = |index: usize| format!("line {index}");
         for index in 0..10_000 {
             journal.add(line(index));
         }
+        // The end of the process does not wait for ever either.
         journal.finish();
         assert_eq!(journal.lines().len(), WAITING);
+        assert!(heard.try_recv().is_err());
 
-        // Whoever reads it then gets the first ones, each of them whole.
-        let mut said = io::BufRead::lines(io::BufReader::new(read));
-        for index in 0..WAITING {
-            assert_eq!(said.next().unwrap().unwrap() + "\n", line(index));
-        }
+        // Whoever reads it then gets the first ones.
+        drop(release);
+        journal.finish();
+        assert!(heard.try_iter().eq((0..WAITING).map(line)));
     }
 
     #[test]
