@@ -146,7 +146,7 @@ fn many_results_of_a_command_with_many_threads_are_read_at_once() {
     let call = json!({ "type": "tool_use", "id": "t", "name": "Bash", "input": { "command": command } });
     let result = |is_error: bool, content: &str| json!({ "type": "tool_result", "tool_use_id": "t", "is_error": is_error, "content": content });
     let named = format!("session id: {}", thread(7));
-    let silent = (0..COUNT).map(|index| result(index < COUNT / 2, ""));
+    let silent = (0..5 * COUNT).map(|index| result(index < COUNT, ""));
     let results: Vec<Value> = silent.chain((0..COUNT).map(|_| result(true, &named))).collect();
     let records = [
         json!({ "type": "user", "timestamp": time, "message": { "content": "Fix the login" } }),
