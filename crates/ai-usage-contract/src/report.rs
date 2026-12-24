@@ -1,6 +1,7 @@
 //! The report as a whole: its current revision, and what a page shows of it before it asks for any list.
 
 mod breakdown;
+mod overview;
 mod scope;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -21,6 +22,13 @@ pub use breakdown::{
     Breakdown, BreakdownContext, BreakdownGroup, BreakdownGroups, BreakdownRequest, BreakdownResult,
     ConfiguredProjectGroup, FocusedBreakdown, LineMeasurement, ProjectBreakdown, ReadBreakdown, ReportedProjectGroup,
     ReportedProjectSource, SelectionGroup, TokenFlow, TokenFlowLink,
+};
+pub use overview::{
+    AdvancedSummary, AxisDomain, AxisTick, BusiestDay, CalendarDay, CalendarHeatmap, CalendarWeek, ExecutiveGroup,
+    ExecutiveOverview, FocusedOverview, Overview, OverviewItem, OverviewItemKind, OverviewMetadata, OverviewRecords,
+    OverviewRequest, OverviewResult, OverviewSummary, OverviewView, Punchcard, PunchcardCell, ReadOverview,
+    SessionShape, ShapeHarness, ShapePoint, Timeline, TimelineBucket, TimelineEntry, TimelineGap, TimelineGapCause,
+    TimelineGranularity, TimelineMember, TimelineOptions, TimelineRangeTotals, TimelineSeries,
 };
 pub use scope::{ReportDimension, ReportScope};
 

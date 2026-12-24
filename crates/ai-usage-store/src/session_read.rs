@@ -386,7 +386,7 @@ fn combined(prices: impl IntoIterator<Item = ApiPrice>) -> Result<ApiPrice, Stor
     clippy::cast_sign_loss,
     reason = "a whole number within the exact doubles"
 )]
-fn whole(row: &Row<'_>, column: impl RowIndex + Display) -> Result<u64, StoreFailure> {
+pub(crate) fn whole(row: &Row<'_>, column: impl RowIndex + Display) -> Result<u64, StoreFailure> {
     const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
     let value = number(row, column)?;
     if value.fract() != 0.0 || !(0.0..=MAX_SAFE_INTEGER).contains(&value) {

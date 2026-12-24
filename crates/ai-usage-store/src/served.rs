@@ -89,7 +89,7 @@ impl ServedRevision<'_> {
     }
 
     /// Lets the statements that follow call `local_day(ms)` and `local_hour(ms)` for the clocks of this zone.
-    pub(crate) fn tell_time_in(&self, zone: &TimeZone) -> Result<(), StoreFailure> {
+    pub fn tell_time_in(&self, zone: &TimeZone) -> Result<(), StoreFailure> {
         tell_time_in(self.connection, zone)
     }
 

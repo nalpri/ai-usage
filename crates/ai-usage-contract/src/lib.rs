@@ -39,6 +39,7 @@ macro_rules! for_each_operation {
         $visit! {
             quota::Announcements,
             quota::History,
+            report::FocusedOverview,
             report::RevisionBootstrap,
             report::RevisionManifest,
             session::CampaignChildren,

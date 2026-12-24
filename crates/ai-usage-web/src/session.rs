@@ -263,7 +263,7 @@ fn children_of(
     })
 }
 
-fn row_of(row: SessionRow) -> Result<contract::SessionRow, Failure> {
+pub(crate) fn row_of(row: SessionRow) -> Result<contract::SessionRow, Failure> {
     described(Value::Object(row.into_members()))
 }
 

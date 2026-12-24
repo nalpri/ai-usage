@@ -321,12 +321,7 @@ impl UsageRow {
         if let Some(segments) = self.model_segments.as_ref().filter(|segments| !segments.is_empty()) {
             return segments.clone();
         }
-        let named = self.models.as_deref().unwrap_or_default();
-        let model = match named.split_first() {
-            Some((first, others)) if others.iter().any(|other| other != first) => UNSEGMENTED_MODELS,
-            Some((first, _)) => first,
-            None => &self.model,
-        };
+        let model = unsegmented_model(&self.model, self.models.as_deref().unwrap_or_default());
         vec![ModelSegment {
             cost_approx: self.cost_approx,
             cost_known: self.cost_known,
@@ -340,24 +335,7 @@ impl UsageRow {
 
     /// The work of each model of the report, in the order in which the row names them.
     pub fn contributions(&self) -> Result<Vec<ModelContribution>, InvalidPrice> {
-        let mut contributions: Vec<ModelContribution> = Vec::new();
-        for segment in self.segments() {
-            let key = group_key(&segment.model);
-            let price = segment.api_price()?;
-            if let Some(same) = contributions.iter_mut().find(|contribution| contribution.key == key) {
-                same.segment.add(&segment);
-                same.price = ApiPrice::combine([same.price, price])?;
-            } else {
-                let mut only = ModelSegment::empty(segment.model.clone());
-                only.add(&segment);
-                contributions.push(ModelContribution {
-                    key,
-                    segment: only,
-                    price,
-                });
-            }
-        }
-        Ok(contributions)
+        contributions_of(&self.segments())
     }
 
     pub fn api_price(&self) -> Result<ApiPrice, InvalidPrice> {
@@ -408,6 +386,37 @@ impl RowSource {
     pub fn artifact(&self) -> Option<&str> {
         self.artifact_path.as_ref()?.as_deref()
     }
+}
+
+/// What the work of a row is counted under when it does not tell its models apart.
+pub fn unsegmented_model<'a>(model: &'a str, named: &'a [String]) -> &'a str {
+    match named.split_first() {
+        Some((first, others)) if others.iter().any(|other| other != first) => UNSEGMENTED_MODELS,
+        Some((first, _)) => first,
+        None => model,
+    }
+}
+
+/// What the segments of one row add to the models of a report, in their order.
+pub fn contributions_of(segments: &[ModelSegment]) -> Result<Vec<ModelContribution>, InvalidPrice> {
+    let mut contributions: Vec<ModelContribution> = Vec::new();
+    for segment in segments {
+        let key = group_key(&segment.model);
+        let price = segment.api_price()?;
+        if let Some(same) = contributions.iter_mut().find(|contribution| contribution.key == key) {
+            same.segment.add(segment);
+            same.price = ApiPrice::combine([same.price, price])?;
+        } else {
+            let mut only = ModelSegment::empty(segment.model.clone());
+            only.add(segment);
+            contributions.push(ModelContribution {
+                key,
+                segment: only,
+                price,
+            });
+        }
+    }
+    Ok(contributions)
 }
 
 /// A counter, however it is written: `0`, `-0`, `0.0` and `0e0` are one number to JavaScript.

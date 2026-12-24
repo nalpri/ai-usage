@@ -100,7 +100,6 @@ impl ReportScope {
     }
 
     /// The scope as the fingerprint of a question about the report holds it. The order of the members counts.
-    #[expect(dead_code, reason = "read by the questions that follow")]
     pub(crate) fn identity(&self) -> Value {
         json!({ "filters": self.filters(), "range": self.range(), "revision": self.revision })
     }
