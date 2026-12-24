@@ -46,11 +46,14 @@ const UNREADABLE = 'candidate.unreadable-answer';
 
 /**
  * How an application can keep the harness from observing it: a store that cannot be read, a server that never listens or
- * never ends its work, a replay without an end. The reference was observed with the same means just before.
+ * never ends its work, a program beside it that it ends or that finds its database destroyed, a replay without an end.
+ * The reference was observed with the same means just before.
  */
 const KEEPS_FROM_OBSERVING: ReadonlySet<string> = new Set([
   'harness.replay-timeout',
   'replay.probe-failed',
+  'replay.program-ended',
+  'replay.program-not-started',
   'replay.store-unreadable',
 ]);
 
