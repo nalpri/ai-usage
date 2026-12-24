@@ -6,9 +6,9 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use super::{has_each, is_instant, is_one_of, members_of, text_in};
-use crate::json::stringify;
 use crate::quota_observation::instant_ms;
 use crate::text_order::TextOrder;
+use ai_usage_domain::json_output::stringify;
 
 const MAX_BRANCHES: usize = 32;
 const MAX_PULL_REQUESTS: usize = 16;

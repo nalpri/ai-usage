@@ -296,7 +296,7 @@ impl Target {
 
     /// The part of a file name that tells the lock it is about.
     fn scope(&self) -> String {
-        let mut scope = ai_usage_store::json::sha256_hex(&self.lock.to_string_lossy());
+        let mut scope = ai_usage_domain::json_output::sha256_hex(&self.lock.to_string_lossy());
         scope.truncate(16);
         scope
     }
@@ -343,7 +343,7 @@ impl LockRecord {
             "stateDirectory": self.state_directory,
             "version": LOCK_VERSION,
         });
-        format!("{}\n", ai_usage_store::json::stringify(&record))
+        format!("{}\n", ai_usage_domain::json_output::stringify(&record))
     }
 
     /// Reads the record, or nothing when it is incomplete, holds anything more, or is of another version.

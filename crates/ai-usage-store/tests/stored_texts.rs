@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 
 use ai_usage_domain::json_input;
-use ai_usage_store::json::{canonical, sha256_hex, stringify};
+use ai_usage_domain::json_output::{canonical, sha256_hex, stringify};
 use ai_usage_store::quota_observation::{fingerprint, instant_ms, parse, reset_credits_text};
 use ai_usage_store::text_order::TextOrder;
 use serde_json::{Value, json};
@@ -102,5 +102,6 @@ fn an_instant_counts_from_1970() {
     assert_eq!(instant_ms("2026-07-15T10:00:00.250Z"), Some(1_784_109_600_250));
     assert_eq!(instant_ms("-000001-12-31T23:59:59.999Z"), Some(-62_167_219_200_001));
     assert_eq!(instant_ms("9999-12-31T23:59:59.999Z"), Some(253_402_300_799_999));
-    assert_eq!(instant_ms("+010000-01-01T00:00:00.000Z"), None);
+    assert_eq!(instant_ms("+010000-01-01T00:00:00.000Z"), Some(253_402_300_800_000));
+    assert_eq!(instant_ms("+275760-09-13T00:00:00.001Z"), None);
 }

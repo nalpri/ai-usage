@@ -249,6 +249,12 @@ const CHANGES = [
     [['activeDate'], '2026-06-01'],
     [['endDate'], '2026-06-01'],
   ],
+  // Sessions whose clock was wrong.
+  ...['+010000-01-01T00:00:00.000Z', '-000001-12-31T23:59:59.999Z', '+002026-06-01T12:01:00.000Z'].map((at) => [
+    [['activeDate'], at],
+    [['endDate'], at],
+  ]),
+  [...vcs([['headCommit', 'observedAt'], '+010000-01-01T00:00:00.000Z'])],
   [
     [['tokIn'], 7],
     [['freshTokens'], 19],

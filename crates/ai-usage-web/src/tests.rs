@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use ai_usage_control::client::Client as Engine;
 use ai_usage_control::identity::TargetId;
+use ai_usage_domain::json_output::{canonical, sha256_hex};
 use ai_usage_platform::clock::Clock;
 use ai_usage_reports::quota::{QuotaHistoryQuestion, quota_history};
 use ai_usage_store::StoreSnapshot;
-use ai_usage_store::json::{canonical, sha256_hex};
 use ai_usage_store::quota_read::QuotaFilter;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;

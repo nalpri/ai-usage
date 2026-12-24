@@ -2,8 +2,8 @@
 //!
 //! A row that breaks a rule is left as it is. A later version may read it.
 
+use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_store::StoreFailure;
-use ai_usage_store::json::sha256_hex;
 use ai_usage_store::quota_observation::instant_ms;
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::usage_row::UsageRow;

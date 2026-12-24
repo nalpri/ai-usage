@@ -10,13 +10,13 @@ mod vcs;
 use std::collections::HashSet;
 
 use ai_usage_domain::json_input::ExactJson;
+use ai_usage_domain::json_output::{canonical, sha256_hex, stringify};
+use ai_usage_domain::usage_row::MAX_MODEL_SEGMENTS;
 use serde_json::{Map, Value, json};
 
-use crate::json::{canonical, sha256_hex, stringify};
 use crate::quota_observation::instant_ms;
 use crate::text_order::TextOrder;
 
-const MAX_MODEL_SEGMENTS: usize = 64;
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// A stored row that keeps every rule.

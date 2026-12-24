@@ -3,13 +3,17 @@
 //! The TypeScript application measures its limits in bytes and makes its digests of such texts, so another spelling of the
 //! same value is another size and another digest.
 
+use std::cmp::Ordering;
 use std::io;
 
 use serde::Serialize;
+use serde::ser::Error as _;
 use serde_json::ser::Formatter;
 use serde_json::{Map, Number, Serializer, Value};
+use sha2::{Digest as _, Sha256};
 
 use crate::json_input::is_out_of_range;
+use crate::text::utf16_order;
 
 /// The text of a value that came from outside: what `JSON.stringify` makes of what `JSON.parse` read. Integer keys come
 /// first and ascending, a whole number that no double holds becomes the nearest one, and a number out of range is
@@ -35,8 +39,28 @@ pub fn to_vec<T: Serialize + ?Sized>(document: &T) -> Result<Vec<u8>, serde_json
     Ok(bytes)
 }
 
+/// The text of a document of this program, as [`to_vec`].
+pub(crate) fn to_string<T: Serialize + ?Sized>(document: &T) -> Result<String, serde_json::Error> {
+    String::from_utf8(to_vec(document)?).map_err(serde_json::Error::custom)
+}
+
+/// The text that the digest of a value is made of: as [`stringify`], with the names in the order of their UTF-16 units
+/// after the integer ones. This is `stableUsageJson`.
+pub fn canonical(value: &Value) -> String {
+    let mut text = String::new();
+    push_value(&mut text, value, Layout::Canonical);
+    text
+}
+
+/// The SHA-256 digest of a text, in lower-case hexadecimal.
+pub fn sha256_hex(text: &str) -> String {
+    hex::encode(Sha256::digest(text))
+}
+
 #[derive(Clone, Copy)]
 enum Layout {
+    /// Without a blank, and with sorted names.
+    Canonical,
     Dense,
     /// Each item on a line of its own.
     Lines {
@@ -47,7 +71,7 @@ enum Layout {
 impl Layout {
     fn inside(self) -> Self {
         match self {
-            Self::Dense => Self::Dense,
+            Self::Canonical | Self::Dense => self,
             Self::Lines { depth } => Self::Lines { depth: depth + 1 },
         }
     }
@@ -93,7 +117,13 @@ fn push_members(text: &mut String, members: &Map<String, Value>, layout: Layout)
     }
     let mut members: Vec<(&String, &Value)> = members.iter().collect();
     // The sort is stable, so the other names stay in the order they were written in.
-    members.sort_by_key(|(name, _)| index_of(name).unwrap_or(u32::MAX));
+    members.sort_by(|(left, _), (right, _)| {
+        let indexes = [left, right].map(|name| index_of(name).unwrap_or(u32::MAX));
+        indexes[0].cmp(&indexes[1]).then_with(|| match layout {
+            Layout::Canonical => utf16_order(left, right),
+            Layout::Dense | Layout::Lines { .. } => Ordering::Equal,
+        })
+    });
     let inside = layout.inside();
     text.push('{');
     for (index, (name, member)) in members.into_iter().enumerate() {
@@ -103,7 +133,7 @@ fn push_members(text: &mut String, members: &Map<String, Value>, layout: Layout)
         inside.start_item(text);
         push_string(text, name);
         text.push_str(match layout {
-            Layout::Dense => ":",
+            Layout::Canonical | Layout::Dense => ":",
             Layout::Lines { .. } => ": ",
         });
         push_value(text, member, inside);
@@ -181,7 +211,7 @@ impl Formatter for Numbers {
 mod tests {
     use serde_json::{Map, Value, json};
 
-    use super::{pretty, stringify, to_vec};
+    use super::{canonical, pretty, sha256_hex, stringify, to_vec};
     use crate::json_input;
 
     /// What `JSON.stringify(JSON.parse(text))` answers in Bun.
@@ -258,6 +288,18 @@ mod tests {
             let document: Map<String, Value> = json_input::from_str(text).unwrap();
             assert_eq!(pretty(&document), written, "{text}");
         }
+    }
+
+    #[test]
+    fn a_digest_is_made_of_sorted_members() {
+        let value: Value =
+            json_input::from_str(r#"{"b":[{"z":1.0,"y":1e400}],"\uff5e":1,"😀":2,"10":3,"9":4,"a":{},"é":null}"#)
+                .unwrap();
+        // What `stableUsageJson` makes of it.
+        let expected = r#"{"9":4,"10":3,"a":{},"b":[{"y":null,"z":1}],"é":null,"😀":2,"～":1}"#;
+        assert_eq!(canonical(&value), expected);
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(sha256_hex("abc"), digest);
     }
 
     #[test]
