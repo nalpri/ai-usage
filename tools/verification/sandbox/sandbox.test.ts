@@ -219,13 +219,19 @@ describe('recorded evidence', () => {
     ['a home path after an option letter', 'git -C/home/someone/file'],
     ['a Windows home', String.raw`C:\Users\someone\file`],
     ['a home path as a key', { '/home/someone/file': 1 }],
+    ['a home path in a JSON pointer', '/steps/~1home~1someone~1file/0'],
     ['a bearer token', 'Authorization: Bearer abcdefghijklmnop1234'],
   ])('is refused with %s', (_label, value) => {
     expect(refusal(() => assertPublishable('Evidence', [value]))).toMatchObject({ code: 'evidence.private-text' });
   });
 
   test('may name paths of the sandbox', () => {
-    const paths = ['/work/home/.codex/sessions', '/work/tmp/copy.db', 'in /product/apps, not on the host'];
+    const paths = [
+      '/work/home/.codex/sessions',
+      '/work/tmp/copy.db',
+      'in /product/apps, not on the host',
+      '/~1work~1home~1.codex/0',
+    ];
     expect(refusal(() => assertPublishable('Evidence', paths))).toBeUndefined();
   });
 });
