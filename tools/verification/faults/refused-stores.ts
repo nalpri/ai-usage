@@ -84,6 +84,43 @@ export const REFUSED_STORE_MUTATIONS: readonly Mutation[] = [
     scenario: storeRefusedVersions,
   },
   {
+    // The next store is a copy of the recorded one again, whatever became of this one.
+    fault: {
+      file: MIGRATION,
+      from: 'if (schemaVersion.user_version > USAGE_STORE_SCHEMA_VERSION) {',
+      kind: 'source',
+      to: `if (schemaVersion.user_version > USAGE_STORE_SCHEMA_VERSION) {
+    for (const { file } of db.query<{ readonly file: string }, []>('PRAGMA database_list').all()) {
+      process.getBuiltinModule('node:fs').unlinkSync(file);
+    }`,
+    },
+    id: 'writer-removes-a-later-version',
+    invariants: ['unsound-stores', 'writers'],
+    parity: { 'parity.stored': ['newer-writer'] },
+    scenario: storeRefusedVersions,
+  },
+  {
+    fault: {
+      file: CONNECTIONS,
+      from: 'if (schemaVersion.user_version > USAGE_STORE_SCHEMA_VERSION) {',
+      kind: 'source',
+      to: `if (schemaVersion.user_version > USAGE_STORE_SCHEMA_VERSION) {
+    for (const { file } of db.query<{ readonly file: string }, []>('PRAGMA database_list').all()) {
+      process.getBuiltinModule('node:fs').unlinkSync(file);
+    }`,
+    },
+    // The first reader does, so everybody who comes after it finds no store.
+    id: 'reader-removes-a-later-version',
+    invariants: ['commands', 'endings', 'pages', 'public-files', 'readers-change-nothing', 'unsound-stores', 'writers'],
+    parity: {
+      'parity.calls': ['newer-writer'],
+      'parity.files': ['newer-delegations'],
+      'parity.result': ['newer-feed', 'newer-pages', 'newer-report', 'newer-writer'],
+      'parity.stored': ['newer-delegations', 'newer-feed', 'newer-pages', 'newer-report', 'newer-writer'],
+    },
+    scenario: storeRefusedVersions,
+  },
+  {
     fault: {
       action: 'damaged-pages',
       change: (answer: JsonValue) =>
