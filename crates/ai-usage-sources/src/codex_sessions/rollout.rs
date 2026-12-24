@@ -191,6 +191,12 @@ impl<'zone> RolloutReader<'zone> {
         if is_context || matches!(kind, "token_count" | "task_started") {
             self.pending_response = None;
         }
+        let model = payload.get("model").and_then(Value::as_str).filter(|_| is_context);
+        let effort = model.map(|model| Effort::read(model, payload));
+        if effort == Some(None) {
+            self.session.unreadable_records += 1;
+            return;
+        }
         let session = &mut self.session;
         session.start = Some(session.start.map_or(at, |start| start.min(at)));
         session.end = session.end.max(Some(at));
@@ -203,8 +209,8 @@ impl<'zone> RolloutReader<'zone> {
         {
             self.begin_session(id, payload, at);
         }
-        if is_context && let Some(model) = payload.get("model").and_then(Value::as_str) {
-            self.visit_context(model, payload, at);
+        if let Some(effort) = effort.flatten() {
+            self.visit_context(effort, payload, at);
         }
         let is_owned = self.owns_work(payload);
         self.work.visit(event, payload, at, is_owned);
@@ -259,11 +265,7 @@ impl<'zone> RolloutReader<'zone> {
         }
     }
 
-    fn visit_context(&mut self, model: &str, context: &Value, at: Instant) {
-        let Some(effort) = Effort::read(model, context) else {
-            self.session.unreadable_records += 1;
-            return;
-        };
+    fn visit_context(&mut self, effort: Effort, context: &Value, at: Instant) {
         let turn = text(context, "turn_id");
         let task = self.tasks.position(turn);
         if let Some(child) = &mut self.child {
@@ -294,7 +296,7 @@ impl<'zone> RolloutReader<'zone> {
         }
         task.seen = task.seen.max(at);
         task.effort.clone_from(&self.current);
-        self.add_model(model.to_owned());
+        self.add_model(self.current.model.clone());
         self.phase_at(at, None, None);
     }
 

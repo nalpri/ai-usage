@@ -6,7 +6,7 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::text::{is_longer, trimmed};
 use serde_json::Value;
 
-use super::super::fields::{count, instant, is, object, object_in, text};
+use super::super::fields::{count, instant, is, is_name, object, object_in, text};
 use super::super::session::Tokens;
 use super::tasks::{Interval, REPLAY_LAG_MS};
 use super::{Effort, MAX_PHASES, Phase, RolloutReader};
@@ -288,7 +288,7 @@ impl RolloutReader<'_> {
             model: text(response, "model").unwrap_or(&task.effort.model).to_owned(),
             effort: task.effort.effort.clone(),
         };
-        let is_named = trimmed(id) == id && !is_longer(id, MAX_RESPONSE_ID_UNITS);
+        let is_named = trimmed(id) == id && !is_longer(id, MAX_RESPONSE_ID_UNITS) && is_name(&effort.model);
         let usage = compaction_usage(response, payload.get("latest_token_usage_record"))
             .filter(|_| is_named && self.compactions.counted.len() < MAX_COMPACTIONS);
         let Some(usage) = usage else {

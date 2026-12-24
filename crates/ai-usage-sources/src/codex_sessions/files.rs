@@ -9,7 +9,7 @@ use ai_usage_domain::text::utf16_order;
 use tokio_util::sync::CancellationToken;
 
 use super::{Budget, CodexPlaces};
-use crate::input::{HistoryError, NewestFiles, WalkLimits, is_directory, newest_files};
+use crate::input::{HistoryError, NewestFiles, WalkLimits, newest_files};
 
 const PLAIN: &str = ".jsonl";
 const ARCHIVE: &str = ".zst";
@@ -132,8 +132,7 @@ fn where_it_may_be(listed: &Path, archived_sessions: &Path) -> Vec<PathBuf> {
         compressed.push(ARCHIVE);
         places.push(PathBuf::from(compressed));
     }
-    // A link would lead out of the histories, and is not followed when they are listed either.
-    if listed.parent() != Some(archived_sessions) && is_directory(archived_sessions) {
+    if listed.parent() != Some(archived_sessions) {
         let plain = format!("{}{PLAIN}", stem_of_path(listed));
         places.push(archived_sessions.join(&plain));
         places.push(archived_sessions.join(plain + ARCHIVE));
@@ -145,13 +144,20 @@ fn where_it_may_be(listed: &Path, archived_sessions: &Path) -> Vec<PathBuf> {
 #[allow(clippy::unwrap_used, reason = "a test that stops says where")]
 mod tests {
     use std::fs;
+    use std::io::Read as _;
 
     use tempfile::TempDir;
 
     use super::*;
+    use crate::input::{HistoryFault, OpenFile};
 
     fn read(path: &Path) -> Result<String, HistoryError> {
-        fs::read_to_string(path).map_err(|error| crate::input::HistoryFault::Io(error).at(path))
+        let read = || -> Result<String, HistoryFault> {
+            let mut text = String::new();
+            OpenFile::open(path, 1000)?.file.read_to_string(&mut text)?;
+            Ok(text)
+        };
+        read().map_err(|fault| fault.at(path))
     }
 
     #[test]
@@ -184,7 +190,7 @@ mod tests {
         let archived = home.path().join("archived");
         std::os::unix::fs::symlink(&elsewhere, &archived).unwrap();
         let failure = read_where_it_went(&home.path().join("rollout-1.jsonl"), &archived, read).unwrap_err();
-        assert!(failure.is_missing());
+        assert_eq!(failure.path, archived.join("rollout-1.jsonl"));
     }
 
     #[test]

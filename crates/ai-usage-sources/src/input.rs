@@ -1,13 +1,13 @@
 //! The files of a history that another program writes. That program may append to them, compress them, move them or
 //! delete them at any moment, and it never waits for a reader.
 
-use std::fs::{DirEntry, File, Metadata, OpenOptions, ReadDir};
+use std::fs::{DirEntry, File, Metadata, ReadDir};
 use std::io;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use ai_usage_domain::text_order::{TextOrder, TextOrderError};
-use rustix::fs::OFlags;
+use rustix::fs::{Mode, OFlags};
 use tokio_util::sync::CancellationToken;
 
 /// What could not be read, and why. The text is for the log of this machine: it holds a path.
@@ -140,8 +140,14 @@ impl OpenFile {
         if before.size() > most_bytes {
             return Err(HistoryFault::TooLarge(most_bytes));
         }
-        let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed();
-        let file = OpenOptions::new().read(true).custom_flags(flags).open(path)?;
+        let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(HistoryFault::NotAFile);
+        };
+        // Neither the file nor its directory may be a link, at the very moment that they are opened.
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let directory =
+            rustix::fs::open(directory, flags | OFlags::DIRECTORY, Mode::empty()).map_err(io::Error::from)?;
+        let file = File::from(rustix::fs::openat(&directory, name, flags, Mode::empty()).map_err(io::Error::from)?);
         let opened = file.metadata()?;
         if !opened.is_file() || identity(&opened) != identity(&before) {
             return Err(HistoryFault::Changed);
@@ -225,6 +231,7 @@ pub(crate) fn newest_files(
     let mut visited = 0;
     let mut directories = vec![(0, root.to_path_buf())];
     while let Some((depth, directory)) = directories.pop() {
+        go_on(cancellation).map_err(|fault| fault.at(&directory))?;
         if depth > limits.depth {
             return Err(HistoryFault::TooDeep(limits.depth).at(&directory));
         }
@@ -294,11 +301,6 @@ impl Newest {
     }
 }
 
-/// Whether a directory is there, and no link to one.
-pub(crate) fn is_directory(path: &Path) -> bool {
-    path.symlink_metadata().is_ok_and(|metadata| metadata.is_dir())
-}
-
 fn entries_of(directory: &Path) -> Result<ReadDir, HistoryFault> {
     if !directory.symlink_metadata()?.is_dir() {
         return Err(HistoryFault::NotADirectory);
@@ -325,7 +327,8 @@ fn unless_gone<Found>(error: io::Error) -> Result<Option<Found>, HistoryFault> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test that stops says where")]
 mod tests {
-    use std::fs;
+    use std::cell::Cell;
+    use std::fs::{self, OpenOptions};
     use std::os::unix::fs::symlink;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -386,10 +389,29 @@ mod tests {
         ));
         let few = WalkLimits { entries: 4, ..LIMITS };
         assert!(matches!(fault(few), HistoryFault::TooManyEntries(4)));
-        let cancelled = CancellationToken::new();
-        cancelled.cancel();
-        let failure = newest_files(root.path(), LIMITS, &cancelled, is_history).unwrap_err();
-        assert!(failure.is_cancelled());
+    }
+
+    #[test]
+    fn a_search_that_is_cancelled_opens_nothing_more() {
+        // At its first history, with another one left, or at its last, with a directory left that holds nothing.
+        let root = TempDir::new().unwrap();
+        write(root.path(), "1.jsonl", 1);
+        fs::create_dir(root.path().join("nothing")).unwrap();
+        write(root.path(), "2.jsonl", 1);
+        for last in [1, 2] {
+            let cancellation = CancellationToken::new();
+            let seen = Cell::new(0);
+            let cancel = |name: &str| {
+                seen.set(seen.get() + 1);
+                if seen.get() == last {
+                    cancellation.cancel();
+                }
+                is_history(name)
+            };
+            let failure = newest_files(root.path(), LIMITS, &cancellation, cancel).unwrap_err();
+            assert!(failure.is_cancelled(), "{last}");
+            assert_eq!(seen.get(), last);
+        }
     }
 
     #[test]

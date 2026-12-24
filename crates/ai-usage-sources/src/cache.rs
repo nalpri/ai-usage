@@ -27,11 +27,11 @@ use crate::jsonl::ReadLimits;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// What is read is saved while the collection goes on, so one that is stopped goes on from there.
 const BATCH_BYTES: usize = 4 * 1024 * 1024;
-/// The start of 2100. No history is that late.
+/// The start of 2100. From 2038 on a zone changes each year by the same rule.
 const LAST_CHANGE_OF_A_ZONE: i64 = 4_102_444_800;
 
 /// Of the table. What an entry holds has a version of its own, in its [`Method`].
-const LAYOUT: u32 = 1;
+const LAYOUT: u32 = 2;
 
 pub(crate) struct FileCache<Reading> {
     connection: Option<Connection>,
@@ -45,7 +45,8 @@ pub(crate) struct FileCache<Reading> {
 struct Entry {
     path: String,
     seal: Seal,
-    reading: String,
+    /// JSON. The database takes it for bytes, so a damaged one can be read, and refused.
+    reading: Vec<u8>,
 }
 
 type Seal = [u8; 32];
@@ -65,8 +66,9 @@ impl Method {
         } = limits;
         digest.update(format!("{version} {file_bytes} {archive_content_bytes} {record_bytes}"));
         // By what it does: it may have no name, and its rules may change.
-        digest.update(format!(" {}", zone.to_offset(Timestamp::UNIX_EPOCH).seconds()));
-        for change in zone.following(Timestamp::UNIX_EPOCH) {
+        let start = Timestamp::MIN;
+        digest.update(format!(" {}", zone.to_offset(start).seconds()));
+        for change in zone.following(start) {
             let at = change.timestamp().as_second();
             if at > LAST_CHANGE_OF_A_ZONE {
                 break;
@@ -76,7 +78,7 @@ impl Method {
         Self(digest)
     }
 
-    fn seal(&self, path: &str, stamp: Stamp, reading: &str) -> Seal {
+    fn seal(&self, path: &str, stamp: Stamp, reading: &[u8]) -> Seal {
         let Stamp {
             size,
             modified,
@@ -85,7 +87,8 @@ impl Method {
         } = stamp;
         let mut digest = self.0.clone();
         // No path holds the character that ends it.
-        digest.update(format!("\n{size} {modified} {changed} {inode} {path}\0{reading}"));
+        digest.update(format!("\n{size} {modified} {changed} {inode} {path}\0"));
+        digest.update(reading);
         digest.finalize().into()
     }
 }
@@ -141,9 +144,9 @@ impl<Reading: DeserializeOwned + Serialize> FileCache<Reading> {
         let path = path.to_str()?;
         match entry_of(self.connection.as_ref()?, path) {
             Ok(found) => {
-                let (seal, reading) = found?;
+                let [seal, reading] = found?;
                 let is_whole = seal == self.method.seal(path, stamp, &reading);
-                is_whole.then(|| serde_json::from_str(&reading).ok()).flatten()
+                is_whole.then(|| serde_json::from_slice(&reading).ok()).flatten()
             }
             Err(_) => {
                 self.give_up(CacheTrouble::Unreadable);
@@ -153,8 +156,7 @@ impl<Reading: DeserializeOwned + Serialize> FileCache<Reading> {
     }
 
     pub(crate) fn keep(&mut self, path: &Path, stamp: Stamp, reading: &Reading) {
-        let (Some(path), Ok(reading), true) =
-            (path.to_str(), serde_json::to_string(reading), self.connection.is_some())
+        let (Some(path), Ok(reading), true) = (path.to_str(), serde_json::to_vec(reading), self.connection.is_some())
         else {
             return;
         };
@@ -212,7 +214,7 @@ fn connect(path: &Path) -> Result<Connection, CacheError> {
              CREATE TABLE readings (
                  path TEXT PRIMARY KEY NOT NULL,
                  seal BLOB NOT NULL,
-                 reading TEXT NOT NULL
+                 reading BLOB NOT NULL
              ) STRICT;
              PRAGMA user_version = {LAYOUT};
              COMMIT;"
@@ -234,10 +236,10 @@ fn make_private(path: &Path) -> Result<(), CacheError> {
     }
 }
 
-fn entry_of(connection: &Connection, path: &str) -> Result<Option<(Vec<u8>, String)>, rusqlite::Error> {
+fn entry_of(connection: &Connection, path: &str) -> Result<Option<[Vec<u8>; 2]>, rusqlite::Error> {
     connection
         .prepare_cached("SELECT seal, reading FROM readings WHERE path = ?")?
-        .query_row([path], |row| Ok((row.get(0)?, row.get(1)?)))
+        .query_row([path], |row| Ok([row.get(0)?, row.get(1)?]))
         .optional()
 }
 
@@ -361,6 +363,10 @@ mod tests {
         // The same hours, but not always.
         assert!(!kept.has(1, LIMITS, "Europe/Berlin"));
         assert!(!kept.has(1, LIMITS, "UTC"));
+        // The same since 1968.
+        let phoenix = Method::new(1, LIMITS, &TimeZone::get("America/Phoenix").unwrap());
+        let seven = Method::new(1, LIMITS, &TimeZone::get("Etc/GMT+7").unwrap());
+        assert_ne!(phoenix.seal("/one", STAMP, b""), seven.seal("/one", STAMP, b""));
     }
 
     #[test]
@@ -368,9 +374,17 @@ mod tests {
         let kept = Kept::new();
         let store = Connection::open(kept.place.path().join("cache.sqlite")).unwrap();
         store
-            .execute("UPDATE readings SET reading = replace(reading, 'was', 'is')", ())
+            .execute(
+                "UPDATE readings SET reading = CAST(replace(reading, 'was', 'is') AS BLOB)",
+                (),
+            )
             .unwrap();
         assert!(!kept.has(1, LIMITS, "Europe/Paris"));
+        // Not even a text any more, and still it costs only itself.
+        store.execute("UPDATE readings SET reading = x'ff'", ()).unwrap();
+        let mut cache = kept.open(1, LIMITS, "Europe/Paris");
+        assert_eq!(cache.get(Path::new("/one"), STAMP), None);
+        assert_eq!(cache.trouble(), None);
     }
 
     #[test]
@@ -391,15 +405,17 @@ mod tests {
 
     #[test]
     fn a_table_of_another_layout_is_made_again() {
-        let kept = Kept::new();
-        let store = Connection::open(kept.place.path().join("cache.sqlite")).unwrap();
-        store
-            .execute_batch("DROP TABLE readings; CREATE TABLE readings (path, other); PRAGMA user_version = 2")
-            .unwrap();
-        let mut cache = kept.open(1, LIMITS, "Europe/Paris");
-        cache.keep(Path::new("/one"), STAMP, &"again".to_owned());
-        cache.save();
-        assert_eq!(cache.get(Path::new("/one"), STAMP), Some("again".to_owned()));
-        assert_eq!(cache.trouble(), None);
+        for layout in [LAYOUT - 1, LAYOUT + 1] {
+            let kept = Kept::new();
+            let store = Connection::open(kept.place.path().join("cache.sqlite")).unwrap();
+            let other =
+                format!("DROP TABLE readings; CREATE TABLE readings (path, other); PRAGMA user_version = {layout}");
+            store.execute_batch(&other).unwrap();
+            let mut cache = kept.open(1, LIMITS, "Europe/Paris");
+            cache.keep(Path::new("/one"), STAMP, &"again".to_owned());
+            cache.save();
+            assert_eq!(cache.get(Path::new("/one"), STAMP), Some("again".to_owned()));
+            assert_eq!(cache.trouble(), None);
+        }
     }
 }
