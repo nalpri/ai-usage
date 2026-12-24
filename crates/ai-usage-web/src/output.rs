@@ -2,6 +2,7 @@
 //! writes to it. So no thread that answers requests does.
 
 use std::io::{self, Write as _};
+use std::path::Path;
 use std::sync::LazyLock;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
@@ -26,6 +27,14 @@ pub(crate) fn tell_listening(port: u16) -> io::Result<()> {
         let _is_written = writeln!(io::stdout(), "Listening on http://127.0.0.1:{port}/");
     })?;
     Ok(())
+}
+
+/// Says that there is only the API, and where the pages were looked for.
+pub(crate) fn tell_no_pages(directory: &Path) {
+    let _is_kept = FAILURES.try_send(format!(
+        "There are no pages in {}: only the API answers.",
+        directory.display()
+    ));
 }
 
 /// Says why an operation failed: its answer says no more than a code.
