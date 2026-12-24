@@ -316,6 +316,18 @@ mod tests {
         assert_eq!(collector.active(), ["one", "two"]);
     }
 
+    /// The machines are shown with when they were last seen.
+    #[tokio::test]
+    async fn a_row_that_is_seen_in_another_hour_is_published() {
+        let mut collector = Collector::new().await;
+        for (now, has_changed) in [("10:00", true), ("10:59", false), ("11:00", true), ("11:01", false)] {
+            collector.machine.host = collector.machine.at(&format!("2026-07-15T{now}:00Z"));
+            let (run, _progress) = run_of(SOURCE);
+            let report = collector.store(batches(["one", "one"]), &[], &run).await.unwrap();
+            assert_eq!(report.has_changed, has_changed, "{now}");
+        }
+    }
+
     #[tokio::test]
     async fn a_run_that_is_stopped_stores_every_row_or_none_and_retires_nothing() {
         // The engine is told to stop while a batch is stored, or after the last one.
