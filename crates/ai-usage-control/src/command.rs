@@ -241,6 +241,12 @@ impl Command {
         }
     }
 
+    /// The command as whoever reads it gets it, such as with a label that is trimmed.
+    pub(crate) fn as_read(&self) -> Result<Self, ContractError> {
+        let value = serde_json::to_value(self).map_err(|_| ContractError::invalid("A command has no JSON."))?;
+        Self::read(&value)
+    }
+
     /// Reads a command the browser sent. The browser never names a path and never starts a delegation.
     pub fn read_from_web(value: &Value) -> Result<Self, ContractError> {
         let command = Self::read(value)?;

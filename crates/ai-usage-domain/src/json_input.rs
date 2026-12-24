@@ -19,13 +19,18 @@
 //! - A whole number written `1.0` or `1e3` is no integer to a derived type. Read a double where that may come.
 
 use std::borrow::Cow;
+use std::hash::{BuildHasher as _, RandomState};
+use std::sync::LazyLock;
 
 use serde::de::{DeserializeOwned, Error as _, IgnoredAny};
 use serde_json::Value;
 
-/// The only member of the object that stands for a number out of range. No program writes such a member.
-const OUT_OF_RANGE: &str = "ai-usage: number out of range";
-const OUT_OF_RANGE_JSON: &str = r#"{"ai-usage: number out of range":null}"#;
+/// The only member of the object that stands for a number out of range. Each run of the program has a name of its own for
+/// it, so nobody can write a text that is taken for one.
+static OUT_OF_RANGE: LazyLock<String> = LazyLock::new(|| {
+    let run = RandomState::new().hash_one(0_u64);
+    format!("ai-usage: number out of range {run:016x}")
+});
 
 /// Reads one value, and refuses whatever else JavaScript refuses. A member that is repeated has its last value. The error
 /// has a position only if it is one in `text`.
@@ -46,7 +51,7 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error>
 pub fn is_out_of_range(value: &Value) -> bool {
     value
         .as_object()
-        .is_some_and(|members| members.len() == 1 && members.contains_key(OUT_OF_RANGE))
+        .is_some_and(|members| members.len() == 1 && members.contains_key(OUT_OF_RANGE.as_str()))
 }
 
 /// JSON whose digest JavaScript wrote, which can be written again byte for byte: the halves that a cut left are told
@@ -135,7 +140,10 @@ fn replaced(text: &str, in_place_of: &dyn Fn(u16) -> String) -> Option<String> {
             }
             b'-' | b'0'..=b'9' if !is_in_string => {
                 let (length, is_out_of_range) = number_at(text.get(position..)?);
-                (length, is_out_of_range.then(|| OUT_OF_RANGE_JSON.to_owned()))
+                (
+                    length,
+                    is_out_of_range.then(|| format!(r#"{{"{}":null}}"#, *OUT_OF_RANGE)),
+                )
             }
             _ => (1, None),
         };
@@ -232,7 +240,8 @@ mod tests {
             (&value["b"], &value["c"][1], &value["c"][2]),
             (&json!("1e400"), &json!(1e308), &json!(0.0))
         );
-        for other in [value, json!(null), json!({}), json!({ "a": null }), json!(f64::MAX)] {
+        let written_by_somebody = json!({ "ai-usage: number out of range": null });
+        for other in [value, json!(null), json!({}), written_by_somebody, json!(f64::MAX)] {
             assert!(!is_out_of_range(&other), "{other}");
         }
     }
