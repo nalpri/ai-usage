@@ -27,9 +27,9 @@
 //! - The days of an Overview without its advanced part, and the days and hours of `report.activityRange`, are those of the
 //!   zone, whatever the year. Before 1970 and after 2037 the other server takes the clock changes of another year for them,
 //!   but not for the advanced part.
-//! - The clocks of a zone are not known after 9999-12-30T22:00Z. `report.focusedOverview` reads a later bound without
-//!   daylight saving time. `report.activityRange` leaves a later Session out, fails when every Session is asked for, and
-//!   answers about a report that was made after the year 9999, which the other server takes for damage.
+//! - The clocks of a zone are not known after 9999-12-30T22:00Z. `report.focusedOverview` reads a later bound with the
+//!   offset of that moment. `report.activityRange` leaves a later Session out, and fails when every Session is asked for.
+//!   About a report that was made after the year 9999 it answers for a period that has an end, where the other server fails.
 //! - With `AI_USAGE_PERF` the size of what the pages carry of the answers is always zero, for they are files and carry none.
 //!   A demo measures nothing.
 //! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
