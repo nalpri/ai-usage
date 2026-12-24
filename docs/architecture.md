@@ -295,6 +295,13 @@ through `/api/source-control/command`. A page learns that a command was taken,
 not how it ended. Both ends speak the private protocol of the engine, so either
 web server works with either engine.
 
+The command line has `quota` and `report`. Every other command exits with status 64
+before it touches anything. A `report --stored` reads the served revision one
+Session at a time, so its memory does not grow with the length of the document.
+A `report` that reads the histories first asks the engine, which refuses before it
+reads any while it lacks one of the sources. The command then exits with status
+64 as well, because a report without a source looks like a whole one.
+
 The harness states the time and stops the candidate in the middle of a write.
 That code is behind the `verification` feature of `ai-usage-platform`. The build
 of a production candidate fails if a program contains it.
