@@ -36,7 +36,11 @@ const at = (minute) => new Date(CLOCK - 3_600_000 + minute * 60_000);
 
 const SESSIONS = makeSessions({ count: 40 }).map((session, index) => ({
   ...session,
-  source: { ...session.source, sourceSessionId: `session-${index}` },
+  source: {
+    ...session.source,
+    sourceSessionId: `session-${index}`,
+    ...(index % 9 === 5 ? { delegatedSessions: [{ harness: 'codex', sourceSessionId: `delegated-${index}` }] } : {}),
+  },
 }));
 const SAVINGS = { rtkCommandCount: 3, rtkInputTokens: 900, rtkOutputTokens: 100, rtkSavedTokens: 800 };
 
