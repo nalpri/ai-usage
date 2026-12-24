@@ -1,0 +1,151 @@
+/**
+ * Writes `rtk-savings.json` from the TypeScript application: which Sessions it gives the commands of RTK to, for
+ * synthetic histories of RTK.
+ * `bun crates/ai-usage-sources/tests/golden/make-rtk-savings.js [seed] [histories] [file]`, where the last three are for
+ * other histories than the ones that are kept.
+ */
+import { Database } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const [seed = '163', count = '20', file = path.join(import.meta.dir, 'rtk-savings.json')] = process.argv.slice(2);
+const root = path.resolve(import.meta.dir, '../../../..');
+const reference = async (name) => await import(path.join(root, 'packages', name));
+const { Effect } = await import(Bun.resolveSync('effect', path.join(root, 'packages/local-collectors')));
+const { createLocalHistoryStorage, LocalHistoryStorage } = await reference('local-machine/src/local-history.ts');
+const { matchRtkSavingsWindows, rtkRowWindow } = await reference('local-collectors/src/rtk-enrichment.ts');
+
+/** The same numbers for the same seed. */
+let state = Number(seed);
+const random = () => {
+  state = (state + 0x6d_2b_79_f5) % 0x1_00_00_00_00;
+  return createHash('sha256').update(String(state)).digest().readUIntBE(0, 6) / 2 ** 48;
+};
+const below = (limit) => Math.floor(random() * limit);
+const pick = (values) => values[below(values.length)];
+const chance = (likelihood) => random() < likelihood;
+const several = (limit, make) => Array.from({ length: below(limit + 1) }, make);
+
+const MINUTE = 60_000;
+const BEGINNING = Date.parse('2026-06-01T09:00:00.000Z');
+const DIRECTORIES = [
+  '/work/alpha',
+  '/work/alpha',
+  '/work/alpha/',
+  '/work/alpha/src',
+  '/work//alpha/./src',
+  '/work/alphabet',
+  '/work/beta/../alpha',
+  '/work/beta',
+  '/work',
+  '/work/..',
+  '/',
+  '//',
+  'relative/delta',
+  './relative',
+  'relative/..',
+  '/work/é/😀',
+  '',
+];
+const COUNTS = ['0', '1', '5.0', '5.5', '-3', "'7'", "'many'", 'NULL', '9007199254740991', '9007199254740992', '1e300'];
+
+const isoAt = (ms) => new Date(ms).toISOString();
+const someMinute = () => BEGINNING + below(600) * MINUTE;
+const sessionOf = () => {
+  const start = someMinute();
+  // Most are short, some take the whole day, and a clock that was set back ends one before it began.
+  const end = start + pick([0, 1, 5, 5, 30, 30, 600, -5]) * MINUTE;
+  return {
+    directory: chance(0.05) ? null : pick(DIRECTORIES),
+    start: chance(0.05) ? null : isoAt(start),
+    end: chance(0.1) ? null : isoAt(end),
+  };
+};
+
+/** RTK writes them with nanoseconds and an offset. */
+const timeOf = (sessions) => {
+  const { start, end } = sessions.length > 0 ? pick(sessions) : {};
+  const edges = [start, end]
+    .filter(Boolean)
+    .flatMap((edge) =>
+      [-2 * MINUTE - 1, -2 * MINUTE, 0, 2 * MINUTE, 2 * MINUTE + 1].map((after) => Date.parse(edge) + after),
+    );
+  const at = edges.length > 0 && chance(0.5) ? pick(edges) : someMinute();
+  return pick([
+    () => isoAt(at),
+    () => isoAt(at).replace('Z', '123456+00:00'),
+    () => isoAt(at + 120 * MINUTE).replace('Z', '+02:00'),
+    () => (chance(0.1) ? pick(['yesterday', '', '2026-06-01', '2026-06-01T09:00:00.000+99:00']) : isoAt(at)),
+  ])();
+};
+const countOf = () => (chance(0.06) ? pick(COUNTS) : String(1 + below(5000)));
+const commandOf = (sessions) => {
+  const directory = chance(0.03) ? 'NULL' : `'${pick(DIRECTORIES)}'`;
+  const time = chance(0.02) ? pick(['NULL', '1780304400000']) : `'${timeOf(sessions)}'`;
+  return `INSERT INTO commands VALUES (${[time, directory, countOf(), countOf(), countOf()].join(', ')});`;
+};
+
+/** RTK gives the counts a type too. Without one, every count that SQLite can hold is tried. */
+const TABLE = 'CREATE TABLE commands (timestamp TEXT, project_path TEXT, input_tokens, output_tokens, saved_tokens);';
+const historyOf = () => {
+  const sessions = several(12, sessionOf);
+  const script = [TABLE, ...several(60, () => commandOf(sessions))].join('\n');
+  return { sessions, script, isDatabase: true };
+};
+const someSession = { directory: '/work/alpha', start: isoAt(BEGINNING), end: isoAt(BEGINNING) };
+const FIXED = [
+  { sessions: [], script: 'no database, and no Session that needs one', isDatabase: false },
+  { sessions: [someSession], script: 'no database, but long enough to be read as one'.repeat(20), isDatabase: false },
+  { sessions: [someSession], script: '', isDatabase: false },
+  { sessions: [someSession], script: 'CREATE TABLE other (id);', isDatabase: true },
+  { sessions: [someSession], script: 'CREATE TABLE commands (timestamp, saved_tokens);', isDatabase: true },
+];
+
+const match = async (home, { sessions, script, isDatabase }) => {
+  const target = path.join(home, '.local/share/rtk/history.db');
+  mkdirSync(path.dirname(target), { recursive: true });
+  if (isDatabase) {
+    const db = new Database(target, { create: true });
+    db.exec(`PRAGMA synchronous = OFF;\n${script}`);
+    db.close();
+  } else {
+    writeFileSync(target, script);
+  }
+  const windows = sessions.map(({ directory, start, end }) =>
+    rtkRowWindow({
+      date: start === null ? null : new Date(start),
+      endDate: end === null ? null : new Date(end),
+      projectPath: directory,
+    }),
+  );
+  const storage = createLocalHistoryStorage(home);
+  return await Effect.runPromise(
+    matchRtkSavingsWindows(windows).pipe(Effect.provideService(LocalHistoryStorage, storage)),
+  );
+};
+
+const temporary = mkdtempSync(path.join(tmpdir(), 'rtk-golden-'));
+const histories = [];
+try {
+  while (histories.length < Number(count)) {
+    const history = FIXED[histories.length] ?? historyOf();
+    const { totals, warnings } = await match(path.join(temporary, String(histories.length)), history);
+    histories.push({
+      ...history,
+      savings: [...totals]
+        .sort(([left], [right]) => left - right)
+        .map(([place, { commands, input, output, saved }]) => [
+          place,
+          { rtkCommandCount: commands, rtkInputTokens: input, rtkOutputTokens: output, rtkSavedTokens: saved },
+        ]),
+      warnings: warnings.map(({ operation }) => operation),
+    });
+  }
+} finally {
+  rmSync(temporary, { recursive: true });
+}
+await Bun.write(file, `[\n${histories.map((history) => JSON.stringify(history)).join(',\n')}\n]\n`);
+const matched = histories.reduce((sum, { savings }) => sum + savings.length, 0);
+process.stdout.write(`seed ${seed}: ${histories.length} histories, ${matched} Sessions with savings\n`);

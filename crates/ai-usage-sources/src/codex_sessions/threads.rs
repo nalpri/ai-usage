@@ -2,11 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use ai_usage_domain::instant::Instant;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags, Row};
+use rusqlite::{Connection, Row};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -14,11 +13,9 @@ use super::Reading;
 use super::fields::{instant_of_seconds, is_name, some_text};
 use super::origin::{Subagent, reviewed_session};
 use super::session::{CodexSession, SubagentKind, UNNAMED_MODEL};
-use crate::input::{HistoryError, HistoryFault, database_path, go_on};
+use crate::input::{HistoryError, HistoryFault, go_on, open_database};
 use crate::session_label::{derived_label, is_usable};
 
-/// Codex writes while others read. It never holds the database for long.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 const EDGES: &str = "SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges";
 const THREADS: &str =
     "SELECT id, cwd, first_user_message, source, thread_source, model, created_at, updated_at FROM threads";
@@ -78,7 +75,7 @@ fn threads_of(
             places.entry(id).or_default().push(index);
         }
     }
-    let mut connection = open(path)?;
+    let mut connection = open_database(path)?;
     let transaction = connection.transaction()?;
     let parents = parents_of(&transaction, cancellation)?;
     let mut statement = transaction.prepare(THREADS)?;
@@ -97,19 +94,6 @@ fn threads_of(
         }
     }
     Ok(threads)
-}
-
-fn open(path: &Path) -> Result<Connection, HistoryFault> {
-    if !path.symlink_metadata()?.is_file() {
-        return Err(HistoryFault::NotAFile);
-    }
-    let connection = Connection::open_with_flags(
-        database_path(path)?,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    connection.busy_timeout(BUSY_TIMEOUT)?;
-    connection.pragma_update(None, "temp_store", "MEMORY")?;
-    Ok(connection)
 }
 
 /// The parent of each thread that has exactly one.

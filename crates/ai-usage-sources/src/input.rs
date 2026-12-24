@@ -5,10 +5,15 @@ use std::fs::{DirEntry, File, Metadata, ReadDir};
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ai_usage_domain::text_order::{TextOrder, TextOrderError};
+use rusqlite::{Connection, OpenFlags};
 use rustix::fs::{Mode, OFlags};
 use tokio_util::sync::CancellationToken;
+
+/// A program writes its database while others read, and never holds it for long.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// What could not be read, and why. The text is for the log of this machine: it holds a path.
 #[derive(Debug, thiserror::Error)]
@@ -177,6 +182,18 @@ pub(crate) fn database_path(path: &Path) -> io::Result<PathBuf> {
         return Err(io::ErrorKind::InvalidFilename.into());
     };
     Ok(directory.canonicalize()?.join(name))
+}
+
+/// Opens a database to read it, as it is and wherever its directory leads. A link in its place is not followed.
+pub(crate) fn open_database(path: &Path) -> Result<Connection, HistoryFault> {
+    regular(path)?;
+    let connection = Connection::open_with_flags(
+        database_path(path)?,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+    connection.pragma_update(None, "temp_store", "MEMORY")?;
+    Ok(connection)
 }
 
 fn identity(metadata: &Metadata) -> (u64, u64) {
