@@ -2,11 +2,14 @@ import { copyFile, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promi
 import path from 'node:path';
 import { comparedReference, judgeCandidate, outcomeOf } from '../candidate/judge';
 import { makeKept, requestedOf } from '../candidate/request';
-import { type Candidate, openCandidate } from '../candidate/tree';
+import { type Candidate, openCandidate, openLikeReference } from '../candidate/tree';
 import { type Check, type CheckContext, failed, judgeChallenges, passed, refusalOf } from '../checks';
 import type { JsonValue } from '../digest';
 import {
   CANDIDATE_MUTATIONS,
+  LOG_THAT_LOSES_ALL,
+  OPENCODE_EMPTIED,
+  OPENCODE_ENDED,
   SILENT_SERVER,
   STORE_DESTROYED,
   STORE_REPLACED_BY_DIRECTORY,
@@ -24,6 +27,7 @@ import { missedCases } from '../replay/judge';
 import { CANDIDATE_PROGRAMS, candidateAdapter } from '../replay/native-adapter';
 import type { Scenario } from '../replay/replay';
 import { withSandbox } from '../sandbox/sandbox';
+import { collectionOpencodeHistories } from '../scenarios/collection-opencode-histories';
 import { quotaProviderPoll } from '../scenarios/quota-provider-poll';
 import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
 import { quotaWindowCoverage } from '../scenarios/quota-window-coverage';
@@ -50,7 +54,7 @@ const openStandIn = async (
   const built = path.join(temporaryDirectory, 'built');
   await buildStandIn(tree, built);
   await alter(built);
-  return openCandidate(built, tree.bun, path.join(temporaryDirectory, 'candidate'));
+  return openLikeReference(built, tree, temporaryDirectory);
 };
 
 const standInPasses: Check = {
@@ -218,10 +222,28 @@ const judgesEachScenarioAlone: Check = {
       {
         expected: [
           { code: 'fail', identity: quotaTwoAccounts.id },
-          { code: 'replay.runs-disagree', identity: 'quota.two-accounts/feed' },
+          { code: 'replay.runs-disagree', identity: 'quota.two-accounts/parity/feed' },
         ],
         fault: 'command that never does the same twice',
         observed: await rejectionsWith('unrepeatable', [UNREPEATABLE_LOG], [quotaTwoAccounts]),
+      },
+      {
+        expected: [
+          { code: 'fail', identity: quotaTwoAccounts.id },
+          { code: 'replay.runs-disagree', identity: 'quota.two-accounts/parity/feed' },
+          { code: 'invariant', identity: 'quota.two-accounts/history' },
+          { code: 'parity.result', identity: 'quota.two-accounts/parity/history' },
+        ],
+        fault: 'command that never does the same twice beside one with another answer',
+        observed: await rejectionsWith('both', [UNREPEATABLE_LOG, ...UNREADABLE_ANSWERS], [quotaTwoAccounts]),
+      },
+      {
+        expected: [
+          { code: 'fail', identity: quotaTwoAccounts.id },
+          { code: 'candidate.slow-log', identity: quotaTwoAccounts.id },
+        ],
+        fault: 'log that loses every record',
+        observed: await rejectionsWith('lost-log', [LOG_THAT_LOSES_ALL], [quotaTwoAccounts]),
       },
       {
         expected: [
@@ -250,16 +272,26 @@ const judgesEachScenarioAlone: Check = {
         fault: 'command that puts a directory in the place of the store',
         observed: await rejectionsWith('replaced', [STORE_REPLACED_BY_DIRECTORY], [quotaTwoAccounts]),
       },
+      {
+        expected: [{ code: 'fail', identity: collectionOpencodeHistories.id }, { code: 'replay.program-ended' }],
+        fault: 'collection that ends the program whose database it reads',
+        observed: await rejectionsWith('ended', [OPENCODE_ENDED], [collectionOpencodeHistories]),
+      },
+      {
+        expected: [{ code: 'fail', identity: collectionOpencodeHistories.id }, { code: 'replay.program-not-started' }],
+        fault: 'collection that empties the database it reads',
+        observed: await rejectionsWith('emptied', [OPENCODE_EMPTIED], [collectionOpencodeHistories]),
+      },
     ]);
   },
-  timeoutMs: timeoutFor(8 * RUNS_PER_JUDGEMENT),
+  timeoutMs: timeoutFor(12 * RUNS_PER_JUDGEMENT),
 };
 
 const loadsNativePrograms: Check = {
   id: 'H8.loads-native-programs',
   kind: 'requirement',
   run: async (context) => {
-    const { bun } = await context.webTree();
+    const tree = await context.webTree();
     const directory = path.join(context.temporaryDirectory, 'candidate');
     await mkdir(path.join(directory, 'bin'), { recursive: true });
     // A program of the host that the sandbox does not need, so that nothing else brings its libraries along.
@@ -272,7 +304,11 @@ const loadsNativePrograms: Check = {
       path.join(directory, 'candidate.json'),
       JSON.stringify({ binaries: ['ai-usage'], commit: null, profile: 'release', verification: true, version: 1 }),
     );
-    const { implementation } = await openCandidate(directory, bun, path.join(context.temporaryDirectory, 'copy'));
+    const { implementation } = await openCandidate(
+      directory,
+      { bun: tree.bun, configuration: {} },
+      path.join(context.temporaryDirectory, 'copy'),
+    );
     const { exitCode, stdout } = await withSandbox(
       {
         ...implementation,
@@ -303,13 +339,19 @@ const refusesInvalidRequests: Check = {
     };
     const record = { binaries: [], commit: null, profile: 'release', verification: false, version: 1 };
     let opened = 0;
+    const given = { bun: '/nowhere/bun', configuration: {} };
     const opening = (directory: string) => {
       opened += 1;
-      return refusalOf(() => openCandidate(directory, '/nowhere/bun', path.join(temporaryDirectory, `copy-${opened}`)));
+      return refusalOf(() => openCandidate(directory, given, path.join(temporaryDirectory, `copy-${opened}`)));
     };
     const withLink = async (): Promise<string> => {
       const directory = await candidateWith('linked', JSON.stringify({ ...record, verification: true }));
       await symlink(path.join(repository, 'package.json'), path.join(directory, 'web'));
+      return directory;
+    };
+    const withConfiguration = async (): Promise<string> => {
+      const directory = await candidateWith('configured', JSON.stringify({ ...record, verification: true }));
+      await writeFile(path.join(directory, 'ai-usage.config.json'), '{}');
       return directory;
     };
     const requesting = (...options: string[]) => refusalOf(() => requestedOf(options, repository));
@@ -333,6 +375,11 @@ const refusesInvalidRequests: Check = {
         expected: { code: 'candidate.unexpected-entry' },
         fault: 'link to a file outside the candidate',
         observed: await opening(await withLink()),
+      },
+      {
+        expected: { code: 'candidate.brings-configuration' },
+        fault: 'configuration of its own',
+        observed: await opening(await withConfiguration()),
       },
       {
         expected: { code: 'candidate.keep-not-fresh' },

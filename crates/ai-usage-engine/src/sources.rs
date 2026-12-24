@@ -9,6 +9,7 @@ mod executor_capabilities;
 #[cfg(test)]
 mod fixture;
 mod not_ported;
+mod opencode_sessions;
 mod session_rows;
 mod usage_limits;
 mod warnings;
@@ -37,6 +38,7 @@ use claude_sessions::ClaudeSessions;
 use codex_sessions::CodexSessions;
 use executor_capabilities::ExecutorCapabilities;
 use not_ported::NotPorted;
+use opencode_sessions::OpencodeSessions;
 use usage_limits::UsageLimits;
 
 /// What the sources share.
@@ -59,11 +61,11 @@ fn source(id: SourceId, host: Arc<Host>) -> Arc<dyn Source> {
     let look: fn(&Host) -> Detection = match id {
         SourceId::ClaudeSessions => return Arc::new(ClaudeSessions::new(host)),
         SourceId::CodexSessions => return Arc::new(CodexSessions::new(host)),
+        SourceId::OpencodeSessions => return Arc::new(OpencodeSessions::new(host)),
         SourceId::CodexUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Codex, host)),
         SourceId::ClaudeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Claude, host)),
         SourceId::OpencodeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::OpenCode, host)),
         SourceId::ExecutorsCapabilities => return Arc::new(ExecutorCapabilities::new(host)),
-        SourceId::OpencodeSessions => not_ported::opencode,
         SourceId::CursorSessions => not_ported::cursor,
         SourceId::RtkSavings => not_ported::rtk,
         SourceId::ClaudeDesktopSessions => not_ported::claude_desktop,

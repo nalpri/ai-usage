@@ -22,7 +22,6 @@ mod rows;
 mod settings;
 mod shell;
 mod sidecars;
-mod small_files;
 pub mod transcript;
 mod warnings;
 pub mod workplace;
