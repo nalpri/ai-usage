@@ -37,6 +37,15 @@ describe('the operations an action asks for', () => {
     ]);
   });
 
+  test("are the tools a client uses, by the name it calls them, and not the server's other methods", () => {
+    const messages = [
+      'tools/call',
+      { method: 'tools/list', params: { name: 'work.context' } },
+      { method: 'tools/call', params: { arguments: {}, name: 'work.context' } },
+    ];
+    expect(operationsAskedFor({ kind: 'mcp', messages })).toEqual(['mcp.tool/work.context']);
+  });
+
   test('are those of the pages, whichever way a question travels', () => {
     const calls = [{ input: {}, procedure: 'quota.history' }];
     expect(operationsAskedFor({ calls, kind: 'procedures' })).toEqual(['web.rpc/quota.history']);

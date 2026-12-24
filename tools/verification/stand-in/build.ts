@@ -3,7 +3,7 @@ import path from 'node:path';
 import { concurrently } from '../concurrently';
 import { copyTree } from '../reference/web-build';
 import { referenceAdapter } from '../replay/adapter';
-import { withInterruption } from '../replay/alterations';
+import { withAlteration, withInterruption } from '../replay/alterations';
 import { CANDIDATE_PROGRAMS } from '../replay/native-adapter';
 import { hostToolEnvironment, runCommand } from '../run-command';
 import { INNER } from '../sandbox/environment';
@@ -14,7 +14,13 @@ import { productionPackages } from './packages';
 const EXECUTABLE = 0o755;
 /** Where the stand-in keeps the application it is made of. */
 export const APPLICATION = 'application';
-const APPLICATIONS = ['apps/cli', 'apps/usage-engine', 'apps/web'];
+const APPLICATIONS = ['apps/cli', 'apps/mcp', 'apps/usage-engine', 'apps/web'];
+/** A port reads the configuration of an installation as data. The one of the product itself stays a module here. */
+const READS_DATA = {
+  file: 'packages/local-machine/src/machine-config.ts',
+  from: "path.join(cwd, 'ai-usage.config.ts');",
+  to: "[path.join(cwd, 'ai-usage.config.json')].find((file) => fs.existsSync(file)) ?? path.join(cwd, 'ai-usage.config.ts');",
+};
 /** Where its programs find its own packages, which are links to `packages/` in the reference. */
 export const RUN_PACKAGES = `${APPLICATION}/node_modules/@ai-usage`;
 const PACKAGES_AT_ONCE = 8;
@@ -49,7 +55,10 @@ const installApplication = async (reference: ProductTree, application: string): 
   }
   await linkTree(path.join(from, 'apps'), path.join(application, 'apps'));
   await linkTree(path.join(from, 'packages'), path.join(application, 'packages'));
-  let tree = await withApprovedBehaviours({ bun: reference.bun, directory: application });
+  let tree = await withAlteration(
+    await withApprovedBehaviours({ bun: reference.bun, directory: application }),
+    READS_DATA,
+  );
   for (const interruption of Object.values(referenceAdapter.interruptions)) {
     tree = await withInterruption(tree, interruption);
   }
@@ -82,6 +91,7 @@ export const buildStandIn = async (reference: ProductTree, directory: string): P
     [CANDIDATE_PROGRAMS.commandLine]: launcher(`{here}/${APPLICATION}/apps/cli/src/main.ts`),
     [CANDIDATE_PROGRAMS.engine]: launcher(`{here}/${APPLICATION}/apps/usage-engine/src/main.ts`),
     [CANDIDATE_PROGRAMS.seams]: launcher(`${INNER.verifier}/reference-seams.ts`, `{here}/${APPLICATION}`),
+    [CANDIDATE_PROGRAMS.tools]: launcher(`{here}/${APPLICATION}/apps/mcp/src/main.ts`),
     [CANDIDATE_PROGRAMS.web]: launcher('{here}/stand-in/web.ts'),
   };
   for (const [file, content] of Object.entries(programs)) {

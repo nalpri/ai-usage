@@ -1,7 +1,7 @@
 /**
  * Runs one command beside an engine that is not one: `bun engine-decoy.ts <installation> <port> <database>
  * <milliseconds> <command…>`. It publishes the address a client of the engine looks for, as the private protocol
- * writes it, accepts connections and answers none. Prints how the command ended, at the latest after the time given,
+ * writes it, accepts connections and answers none. The command has its standard input. Prints how the command ended, at the latest after the time given,
  * how many connections came and what became of the address, which only its engine may touch, and of the directory it is
  * in. It runs none of the product's own code, which an implementation may not have.
  */
@@ -85,9 +85,9 @@ const readLimited = async (
 
 /** How the command ended. One that cannot be started ends as it does under a shell. */
 const run = async () => {
-  let child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
+  let child: Bun.Subprocess<'inherit', 'pipe', 'pipe'>;
   try {
-    child = Bun.spawn(command, { stderr: 'pipe', stdin: 'ignore', stdout: 'pipe' });
+    child = Bun.spawn(command, { stderr: 'pipe', stdin: 'inherit', stdout: 'pipe' });
   } catch {
     return { ending: 'exited', exitCode: 127, stderr: `${command[0]} cannot be started.\n`, stdout: '' };
   }

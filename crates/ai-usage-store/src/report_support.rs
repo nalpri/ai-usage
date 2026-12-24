@@ -3,7 +3,7 @@
 //! of `packages/usage-store/src/focused-report-query-sqlite.ts`.
 
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::json_input::from_str;
+use ai_usage_domain::json_input::{ExactJson, from_str};
 use serde_json::Value;
 
 use crate::StoreFailure;
@@ -140,16 +140,35 @@ fn dates_of([first, last]: [Option<f64>; 2]) -> Result<Option<[Instant; 2]>, Sto
     Ok(Some([instant(first)?, instant(last)?]))
 }
 
+/// The same as JSON that can be written again byte for byte, for a read of the whole report. It also refuses a support that
+/// lost some of its bytes.
+pub fn whole_support(revision: &ServedRevision<'_>) -> Result<ExactJson, StoreFailure> {
+    let supports = revision.query(
+        "SELECT support_json, length(CAST(support_json AS BLOB)) FROM served_report_support WHERE revision = ?1",
+        Vec::new(),
+        |row| {
+            let support = ExactJson::read(&text(row, 0)?).map_err(|error| unreadable(&error))?;
+            Ok((support, row.get::<_, i64>(1)?))
+        },
+    )?;
+    supports
+        .into_iter()
+        .next()
+        .filter(|(_, bytes)| *bytes == revision.manifest().support_bytes)
+        .map(|(support, _)| support)
+        .ok_or_else(|| StoreFailure::corrupt("Served report revision support is invalid"))
+}
+
+fn unreadable(error: &serde_json::Error) -> StoreFailure {
+    StoreFailure::corrupt(format!("Report revision contains an invalid support context: {error}"))
+}
+
 /// What was published beside the rows, as it is stored. Whoever reads it has to judge it.
 pub fn stored_support(revision: &ServedRevision<'_>) -> Result<Value, StoreFailure> {
     let supports = revision.query(
         "SELECT support_json FROM served_report_support WHERE revision = ?1",
         Vec::new(),
-        |row| {
-            from_str(&text(row, 0)?).map_err(|error| {
-                StoreFailure::corrupt(format!("Report revision contains an invalid support context: {error}"))
-            })
-        },
+        |row| from_str(&text(row, 0)?).map_err(|error| unreadable(&error)),
     )?;
     supports
         .into_iter()
