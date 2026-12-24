@@ -2,6 +2,7 @@ import { expect, type Page, test } from '@playwright/test';
 
 const SCRIPTS_BY_HASH = /^script-src 'self'(?: 'sha256-[A-Za-z0-9+/]{43}=')+$/;
 const PROVIDER_OF_THE_RAIL = /Codex.*71/;
+const IMPORT_OF_A_FILE = /^Import Drop a merge file here/;
 const OF_CLAUDE = /[?&]provider=claude\b/;
 
 /** What the browser refused because of the policy, and what the application did not handle. */
@@ -96,7 +97,6 @@ const NOT_ANSWERED = [
   ['/skills/global/one', 'Skills is unavailable.'],
   ['/skills/projects/one', 'Skills is unavailable.'],
   ['/skills/projects/one/two', 'Skills is unavailable.'],
-  ['/sync', 'Machine fleet is unavailable.'],
 ] as const;
 
 for (const [address, message] of NOT_ANSWERED) {
@@ -106,6 +106,27 @@ for (const [address, message] of NOT_ANSWERED) {
     expect(response?.status()).toBe(200);
     await expect(page.getByRole('main').getByText(message).first()).toBeVisible();
     await expect(quotaRail(page)).toBeVisible();
+    expect(seen).toEqual([]);
+  });
+}
+
+for (const way of ['by its address', 'by a link'] as const) {
+  test(`Sync, reached ${way}, says that this server moves no files yet`, async ({ page }) => {
+    const seen = troubles(page);
+    if (way === 'by a link') {
+      await page.goto('/quotas');
+      await page.getByRole('link', { exact: true, name: 'Sync' }).first().click();
+    } else {
+      await page.goto('/sync');
+    }
+    await expect(page.getByRole('region', { name: 'Machine fleet' })).toContainText('Current machine');
+    await expect(page.getByText('This server does not export or import files yet.')).toBeVisible();
+    for (const name of ['Export current machine', IMPORT_OF_A_FILE, 'Import a Cursor usage CSV']) {
+      await expect(page.getByRole('button', { name })).toBeDisabled();
+    }
+    await expect(page.locator('[data-sync-engine-notice]')).toHaveText(
+      'The usage engine is disconnected. Stored fleet reads remain available.',
+    );
     expect(seen).toEqual([]);
   });
 }

@@ -14,6 +14,7 @@ mod error;
 pub mod local_context;
 pub mod local_machine;
 mod local_time;
+pub mod machine_fleet;
 pub mod private_files;
 pub mod projects;
 pub mod quota_observation;

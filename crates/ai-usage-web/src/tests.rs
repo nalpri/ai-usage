@@ -33,7 +33,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::announcements::AnnouncementReader;
 use crate::announcements::tests::{page, reader};
-use crate::idle::IDLE;
+use crate::idle::{ClientConnection, IDLE, IdleListener};
 use crate::listener::application;
 use crate::pages::Pages;
 use crate::pages::tests::directory_of_pages;
@@ -43,6 +43,7 @@ mod campaign;
 mod report;
 mod revision;
 mod session;
+mod sync;
 
 const HISTORY: &str = "/api/v1/quota/history";
 const ANNOUNCEMENTS: &str = "/api/v1/quota/announcements";
@@ -257,6 +258,20 @@ impl Server {
 
     /// The commands and events of this engine, over a store that does not exist.
     pub(crate) async fn of_engine(engine: Engine, stopping: CancellationToken) -> Self {
+        Self::of_engine_for(IDLE, engine, stopping).await
+    }
+
+    /// The same, which keeps a connection that is idle for this long.
+    async fn of_engine_for(idle: Duration, engine: Engine, stopping: CancellationToken) -> Self {
+        Self::beside(idle, engine, stopping, "http://127.0.0.1:1/").await
+    }
+
+    /// A server that keeps a connection that is idle for this long, and has its announcements from this page.
+    async fn of_feed_for(idle: Duration, feed: &str) -> Self {
+        Self::beside(idle, no_engine(), CancellationToken::new(), feed).await
+    }
+
+    async fn beside(idle: Duration, engine: Engine, stopping: CancellationToken, feed: &str) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
@@ -266,13 +281,19 @@ impl Server {
             stopping,
             Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
             TimeZone::UTC,
-            reader("http://127.0.0.1:1/", || 0),
+            reader(feed, || 0),
         )
         .unwrap();
-        Self::serving(listener, application(Some(services), None, port), port)
+        Self::serving_for(idle, listener, application(Some(services), None, port), port)
     }
 
     fn serving(listener: tokio::net::TcpListener, application: axum::Router, port: u16) -> Self {
+        Self::serving_for(IDLE, listener, application, port)
+    }
+
+    fn serving_for(limit: Duration, listener: tokio::net::TcpListener, application: axum::Router, port: u16) -> Self {
+        let listener = IdleListener { limit, listener };
+        let application = application.into_make_service_with_connect_info::<ClientConnection>();
         tokio::spawn(axum::serve(listener, application).into_future());
         Self {
             client: Client::builder().no_proxy().build().unwrap(),
@@ -519,7 +540,7 @@ async fn no_operation_takes_a_list_for_its_request() {
     let document = serde_json::to_value(ai_usage_contract::openapi::document()).unwrap();
     for path in document["paths"].as_object().unwrap().keys() {
         for list in ["[]", "[{}]", &format!("[{RANGE}]")] {
-            let (status, _, body) = answer_of(server.post(path, list)).await;
+            let (status, _, body) = answer_of(server.post(path, list).header("origin", &server.origin)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {list}: {body}");
             assert_eq!(body["error"]["data"]["issues"][0]["path"], json!([]), "{path} {list}");
         }
