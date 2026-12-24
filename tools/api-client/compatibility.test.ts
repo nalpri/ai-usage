@@ -35,6 +35,11 @@ describe('two descriptions', () => {
     ['the length of a list', { items: count, maxItems: 5, type: 'array' }, { items: count, type: 'array' }],
     ['the least length of a list', { ...list, minItems: 2 }, { ...list, minItems: 1 }],
     ['a least length of a list', { ...list, minItems: 1 }, list],
+    [
+      'the values of a table',
+      { additionalProperties: count, type: 'object' },
+      { additionalProperties: { type: 'number' }, type: 'object' },
+    ],
     ['true', { enum: [true], type: 'boolean' }, { type: 'boolean' }],
     ['a choice beside a text', text, choice(text, list)],
     ['a choice', choice(text, list), choice(count, list, text)],

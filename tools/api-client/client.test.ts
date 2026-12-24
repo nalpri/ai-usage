@@ -121,6 +121,17 @@ export const checkLimit: Check<Limit> = /* @__PURE__ */ nullable(/* @__PURE__ */
       expect(written).toContain(`Check<Both> = /* @__PURE__ */ array(${items}, { maximumItems: 4, minimumItems: 1 });`);
       expect(written).toContain(`Check<Least> = /* @__PURE__ */ array(${items}, { minimumItems: 2 });`);
     });
+
+    test('of an object whose names are data', () => {
+      const written = text({
+        Counts: { additionalProperties: count, propertyNames: { type: 'string' }, type: 'object' },
+      });
+      expect(written).toContain('export type Counts = Readonly<Record<string, number>>;');
+      expect(written).toContain(
+        'Check<Counts> = /* @__PURE__ */ table(/* @__PURE__ */ integer({ maximum: 9, minimum: 0 }));',
+      );
+      expect(written).toContain("import { type Check, integer, object, table, text } from '../src/check';");
+    });
   });
 
   test('is written whole, and only where it changed', async () => {
