@@ -104,8 +104,34 @@ describe('PR Checks change scope', () => {
     ['what builds the candidate', ['tools/build-candidate.ts'], { ...APPLICATION, rust: 'true' }],
     ['the description of the API', ['packages/api-client/openapi.json'], { ...APPLICATION, rust: 'true' }],
     [
+      'the client of the engine, which a Rust test speaks to',
+      ['packages/usage-engine-control/src/client.ts'],
+      { ...APPLICATION, rust: 'true' },
+    ],
+    ['the engine itself', ['apps/usage-engine/src/control-server.ts'], { ...APPLICATION, rust: 'true' }],
+    [
+      'the state that the engine tells',
+      ['packages/report-core/src/source-control.ts'],
+      { ...APPLICATION, rust: 'true' },
+    ],
+    [
+      'the events that the engine tells',
+      ['packages/usage-engine-runtime/src/runtime.ts'],
+      { ...APPLICATION, rust: 'true' },
+    ],
+    [
+      'the identity of the machine, which a Rust test compares',
+      ['packages/local-machine/src/machine-config.ts'],
+      { ...APPLICATION, rust: 'true' },
+    ],
+    [
       'the answers that both languages are tested against',
       ['crates/ai-usage-web/tests/golden/quota-history.json'],
+      { ...RUST, code: 'true' },
+    ],
+    [
+      'the schema of the configuration, which its export tool is tested against',
+      ['crates/ai-usage-config/ai-usage.config.schema.json'],
       { ...RUST, code: 'true' },
     ],
     ['what checks the crates', ['tools/check-rust-boundaries.ts'], { ...APPLICATION, rust: 'true' }],

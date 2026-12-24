@@ -343,7 +343,9 @@ make it first; before one of those scripts by hand in a new checkout, run
 `bun run --cwd packages/api-client build`.
 
 Open the static pages of a production candidate, served by its Rust web server
-over a synthetic store:
+over a synthetic store. A part of the suite starts an engine on a machine of its
+own, once the Rust one of the candidate and once the TypeScript one of the
+checkout, with a script in the place of the Codex client:
 
 ```sh
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
