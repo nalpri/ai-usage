@@ -162,6 +162,16 @@ impl Formatter for Numbers {
     }
 
     #[expect(clippy::cast_precision_loss, reason = "JavaScript holds the nearest double")]
+    fn write_u128<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: u128) -> io::Result<()> {
+        self.write_f64(writer, value as f64)
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "JavaScript holds the nearest double")]
+    fn write_i128<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: i128) -> io::Result<()> {
+        self.write_f64(writer, value as f64)
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "JavaScript holds the nearest double")]
     fn write_i64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: i64) -> io::Result<()> {
         self.write_f64(writer, value as f64)
     }
@@ -175,7 +185,11 @@ mod tests {
     use crate::json_input;
 
     /// What `JSON.stringify(JSON.parse(text))` answers in Bun.
-    const WRITTEN: [(&str, &str); 24] = [
+    const WRITTEN: [(&str, &str); 25] = [
+        (
+            r#"[{"ai-usage: number out of range":null}]"#,
+            r#"[{"ai-usage: number out of range":null}]"#,
+        ),
         ("20.0", "20"),
         ("1e3", "1000"),
         ("-0", "0"),
@@ -258,6 +272,8 @@ mod tests {
         }
         assert_eq!(to_vec(&[0.1_f32]).unwrap(), b"[0.10000000149011612]");
         assert_eq!(to_vec(&[f64::NAN, f64::INFINITY]).unwrap(), b"[null,null]");
+        assert_eq!(to_vec(&10_u128.pow(21)).unwrap(), b"1e+21");
+        assert_eq!(to_vec(&-(1_i128 << 126)).unwrap(), b"-8.507059173023462e+37");
         assert_eq!(to_vec(&json!({ "b": 1, "a": 2.0 })).unwrap(), br#"{"b":1,"a":2}"#);
     }
 }

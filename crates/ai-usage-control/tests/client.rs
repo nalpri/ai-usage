@@ -168,6 +168,23 @@ async fn a_command_the_protocol_cannot_carry_is_not_sent() {
     assert!(engine.requests().is_empty());
 }
 
+/// The spaces around a label are not sent, so they do not count.
+#[tokio::test]
+async fn a_command_is_measured_as_it_is_sent() {
+    let engine = Engine::start([json(&accepted("command-1"))]).await;
+    let command = |spaces: usize| Command::SetCampaignLabelOverride {
+        campaign_key: "k".repeat(64 * 1024),
+        label: Some(format!("label{}", " ".repeat(spaces))),
+    };
+    let alone = command(0).to_json().unwrap().len();
+    let command = command(bounds::COMMAND - alone);
+    assert_eq!(command.to_json().unwrap().len(), bounds::COMMAND);
+    let client = engine.client(QUICK);
+    client.execute(&command, &command_id("command-1")).await.unwrap();
+    let sent: Value = serde_json::from_str(&engine.seen()[0].body).unwrap();
+    assert_eq!(sent["command"]["label"], "label");
+}
+
 #[tokio::test]
 async fn an_answer_that_is_too_large_is_not_read() {
     let too_large = vec![b' '; bounds::STATUS + 1];
@@ -433,6 +450,44 @@ async fn a_stream_that_ends_inside_a_character_is_refused() {
         (ErrorCode::InvalidResponse, Retry::Never)
     );
     assert_eq!(error.to_string(), "Usage engine event stream is not valid UTF-8.");
+}
+
+/// The connection stays open, so nothing but the bytes themselves tells that they are no text.
+#[tokio::test]
+async fn bytes_that_are_no_text_end_an_open_stream() {
+    let whole = frame(&status_event("status-1", 1, &status()));
+    let parts = futures_util::stream::iter([whole.into_bytes(), vec![0xff]].map(Ok::<_, std::io::Error>));
+    let open = parts.chain(futures_util::stream::pending());
+    let engine = Engine::start([
+        json(&status()),
+        respond(200, "text/event-stream", Body::from_stream(open)).into(),
+        respond(401, "application/json", "{}").into(),
+    ])
+    .await;
+    let mut changes = engine.client(QUICK).changes();
+    changes.next().await.unwrap();
+    let error = changes.next().await.unwrap_err();
+    assert_eq!(
+        (error.code(), error.retry()),
+        (ErrorCode::InvalidResponse, Retry::Never)
+    );
+}
+
+#[tokio::test]
+async fn a_byte_order_mark_is_no_part_of_an_answer() {
+    let marked = |text: String| format!("\u{feff}{text}");
+    let engine = Engine::start([
+        respond(200, "application/json", marked(status().to_string())).into(),
+        respond(
+            200,
+            "text/event-stream",
+            marked(frame(&status_event("status-1", 1, &status()))),
+        )
+        .into(),
+    ])
+    .await;
+    let mut changes = engine.client(QUICK).changes();
+    assert_eq!(changes.next().await.unwrap().event_id.as_str(), "status-1");
 }
 
 #[tokio::test]

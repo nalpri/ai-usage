@@ -3,6 +3,7 @@
 use crate::bounds::LARGEST_INTEGER;
 
 const ELLIPSIS: char = '…';
+pub(crate) const BYTE_ORDER_MARK: char = '\u{feff}';
 
 /// White space for `\s` and `String.prototype.trim`: with the byte order mark, without the control U+0085.
 pub(crate) fn is_space(character: char) -> bool {
@@ -11,6 +12,16 @@ pub(crate) fn is_space(character: char) -> bool {
 
 pub(crate) fn trimmed(text: &str) -> &str {
     text.trim_matches(is_space)
+}
+
+/// What `TextDecoder` makes of the bytes of a document: `None` when a part of them is no text, and else the text without
+/// its byte order mark.
+pub(crate) fn decoded(bytes: Vec<u8>) -> Option<String> {
+    let mut text = String::from_utf8(bytes).ok()?;
+    if text.starts_with(BYTE_ORDER_MARK) {
+        text.remove(0);
+    }
+    Some(text)
 }
 
 /// The length in UTF-16 units.

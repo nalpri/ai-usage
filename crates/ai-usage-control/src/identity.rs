@@ -4,8 +4,8 @@ use std::fmt;
 
 use ai_usage_config::paths::RuntimePaths;
 use ai_usage_platform::clock::Clock;
-use jiff::Timestamp;
 use jiff::civil::DateTime;
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
@@ -149,16 +149,13 @@ impl Instant {
         Self::from(clock.now())
     }
 
-    /// The instant a text names in another spelling: a day, or an instant with its offset.
+    /// The instant a text names in another spelling: a day, or an instant with its offset. What is smaller than a millisecond
+    /// is left out, also before 1970.
     pub(crate) fn from_any_spelling(text: &str) -> Option<Self> {
-        if !is_common_spelling(text) {
-            return None;
-        }
-        let start_of_day = || format!("{text}T00:00:00Z").parse::<Timestamp>();
-        let instant = text.parse::<Timestamp>().or_else(|_| start_of_day()).ok()?;
-        Timestamp::from_millisecond(instant.as_millisecond())
-            .ok()
-            .map(Self::from)
+        let (local, offset) = common_spelling(text)?;
+        let local: DateTime = local.parse().ok()?;
+        let instant = local.checked_sub(SignedDuration::from_mins(offset)).ok()?;
+        Some(Self(format!("{instant:.3}Z")))
     }
 }
 
@@ -213,35 +210,50 @@ fn is_canonical_instant(text: &str) -> bool {
         .is_ok_and(|instant| format!("{instant:.3}") == local)
 }
 
-/// Whether `Date.parse` reads the text as `Timestamp` does. `Timestamp` takes more: a date without hyphens, a comma before
-/// the fraction, an offset without minutes or of a day and more, a second of 60, the name of a zone.
-fn is_common_spelling(text: &str) -> bool {
+/// The local date and time of a text and its offset in minutes, when `Date.parse` reads the text as `DateTime` does.
+/// `DateTime` takes more: a date without hyphens, a comma before the fraction, a second of 60.
+fn common_spelling(text: &str) -> Option<(&str, i64)> {
     let shape: String = text
         .chars()
         .map(|character| if character.is_ascii_digit() { '0' } else { character })
         .collect();
-    let Some(rest) = shape.strip_prefix("0000-00-00") else {
-        return false;
-    };
+    let rest = shape.strip_prefix("0000-00-00")?;
     if rest.is_empty() {
-        return true;
+        return Some((text, 0));
     }
-    let Some(rest) = rest
-        .strip_prefix(['T', 't', ' '])
-        .and_then(|rest| rest.strip_prefix("00:00"))
-    else {
-        return false;
-    };
+    // With a space, `Date.parse` takes the first 100 years for some of the last two centuries.
+    if rest.starts_with(' ') && text.starts_with("00") {
+        return None;
+    }
+    let rest = rest.strip_prefix(['T', 't', ' '])?.strip_prefix("00:00")?;
     let zone = rest
         .strip_prefix(":00")
         .map_or(rest, |rest| match rest.strip_prefix(".0") {
             Some(fraction) => fraction.trim_start_matches('0'),
             None => rest,
         });
-    let offset = text.get(text.len() - zone.len()..).and_then(|zone| zone.get(1..3));
-    matches!(zone, "Z" | "z" | "+00:00" | "-00:00" | "+0000" | "-0000")
-        && text.get(16..19) != Some(":60")
-        && offset.is_none_or(|hours| hours < "24")
+    let (local, offset) = text.split_at_checked(text.len() - zone.len())?;
+    if local.get(16..19) == Some(":60") {
+        return None;
+    }
+    match zone {
+        "Z" | "z" => Some((local, 0)),
+        "+00:00" | "-00:00" | "+0000" | "-0000" => {
+            let part = |part: Option<&str>| part?.parse::<i64>().ok();
+            let hours = part(offset.get(1..3)).filter(|hours| *hours < 24)?;
+            let minutes = part(offset.get(offset.len() - 2..)).filter(|minutes| *minutes < 60)?;
+            let offset_minutes = hours * 60 + minutes;
+            Some((
+                local,
+                if offset.starts_with('-') {
+                    -offset_minutes
+                } else {
+                    offset_minutes
+                },
+            ))
+        }
+        _ => None,
+    }
 }
 
 fn is_opaque(text: &str) -> bool {
@@ -319,6 +331,13 @@ mod tests {
             ("2026-12-23T10:00:00.000Z", Some("2026-12-23T10:00:00.000Z")),
             ("2026-12-23T12:00:00+02:00", Some("2026-12-23T10:00:00.000Z")),
             ("2026-12-23T10:00:00.1239Z", Some("2026-12-23T10:00:00.123Z")),
+            ("2026-12-23 10:00:00.1999+02:00", Some("2026-12-23T08:00:00.199Z")),
+            ("1969-12-31T23:59:59.9999Z", Some("1969-12-31T23:59:59.999Z")),
+            ("9999-12-31T23:59:59.999Z", Some("9999-12-31T23:59:59.999Z")),
+            ("9999-12-31T23:59:59.999+00:00", Some("9999-12-31T23:59:59.999Z")),
+            ("0050-01-01T00:00:00Z", Some("0050-01-01T00:00:00.000Z")),
+            ("0100-06-01 10:00Z", Some("0100-06-01T10:00:00.000Z")),
+            ("2026-12-23T10:00-01:59", Some("2026-12-23T11:59:00.000Z")),
             ("2026-12-23", Some("2026-12-23T00:00:00.000Z")),
             ("2026-12-23T10:00Z", Some("2026-12-23T10:00:00.000Z")),
             ("2026-12-23 10:00:00z", Some("2026-12-23T10:00:00.000Z")),
@@ -337,7 +356,10 @@ mod tests {
             ("2026-12-23T10:00:00+01:00[Europe/Paris]", None),
             ("2026-13-01", None),
             ("2026-12-23 ", None),
-            // JavaScript reads the four that follow: as the next day, as 2 March, and as local time.
+            ("2026-12-23T10:00+01:60", None),
+            // JavaScript reads the six that follow: as 1950, as the year 10000, as the next day, as 2 March, and as local time.
+            ("0050-01-01 00:00:00Z", None),
+            ("9999-12-31T23:00-02:00", None),
             ("2026-12-23T24:00:00Z", None),
             ("2026-02-30", None),
             ("2026-12-23T10:00:00", None),
