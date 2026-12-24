@@ -248,6 +248,22 @@ interruption points and the seams of the
 [verification harness](verification-harness.md). It compiles in
 `target/verification`, so neither build invalidates the other.
 
+`ai-usage-engine` has the modes of the TypeScript engine: `serve`, `once`, `check`
+and `backup`. A command of a part that is not ported fails, with
+`usage-engine commandFailure=<command> reason=not-ported` on standard error.
+
+When the quota of a provider is old, the journal of the engine says why:
+
+| Line on standard error | What happened |
+| --- | --- |
+| `usage-engine sourceFailure=<source> reason=<word>` | The provider was asked. It gave no answer that can be used, or the store refused it. |
+| `usage-engine sourceMissed=<source> reason=engine-stopped cadences=<n>` | No engine ran when `n` readings were due. |
+| `… reason=machine-asleep …` | The machine was suspended. |
+| `… reason=lane-busy …` | Another provider was still being asked. |
+| `… reason=engine-held-up …` | The engine came late for another reason. |
+
+Missed readings are not repeated. One reading follows soon after.
+
 `crates/parity.json` lists the scenarios of the harness the candidate claims to
 pass. CI will compare the candidate with the reference on each of them once the
 harness has its `candidate` operation; until then a claim fails the job. CI also
