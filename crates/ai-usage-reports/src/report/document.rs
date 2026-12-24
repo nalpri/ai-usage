@@ -3,7 +3,6 @@
 
 use std::io::Write;
 
-use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input::ExactJson;
 use ai_usage_domain::json_output::{pretty, stringify, to_vec};
 use ai_usage_store::StoreFailure;
@@ -11,10 +10,10 @@ use serde_json::{Map, Value, json};
 
 use super::analytics::Calculation;
 use super::groups::project_groups;
-use super::{Origin, Report, ReportError, ReportRow, RowText};
+use super::{Origin, Report, ReportError, ReportRow, RowText, generated_at};
 
 /// The members that follow from others, or from the configuration of the projects.
-const DERIVED: [&str; 8] = [
+pub(crate) const DERIVED: [&str; 8] = [
     "activeDate",
     "freshTokens",
     "lineDelta",
@@ -53,10 +52,8 @@ impl Report<'_> {
 
     /// Writes the payload as `JSON.stringify(payload)`. `since` is what was asked for.
     pub fn write_payload(&mut self, out: &mut impl Write) -> Result<(), ReportError> {
-        let of_support = |name: &str| self.support.value().get(name).cloned().unwrap_or_default();
-        let (generated_at, time_zone) = (of_support("generatedAt"), of_support("timeZone"));
-        let calculated_at = generated_at.as_str().and_then(Instant::parse);
-        let calculated_at = calculated_at.ok_or_else(|| StoreFailure::corrupt("Report revision has no date"))?;
+        let time_zone = stringify(self.support.value().get("timeZone").unwrap_or(&Value::Null));
+        let generated_at = generated_at(&self.support)?;
         let filters = json!({
             "since": self.query.since,
             "project": self.query.project,
@@ -69,10 +66,10 @@ impl Report<'_> {
         write!(
             out,
             r#"{{"generatedAt":{},"filters":{},"rows":["#,
-            stringify(&generated_at),
+            stringify(&generated_at.to_string().into()),
             stringify(&filters)
         )?;
-        let mut calculation = Calculation::at(calculated_at);
+        let mut calculation = Calculation::at(generated_at);
         self.write_rows(usize::MAX, out, |row| Ok(calculation.add(&row.usage()?)?))?;
         out.write_all(br#"],"tableRows":["#)?;
         let shown = self.shown();
@@ -81,7 +78,7 @@ impl Report<'_> {
         write!(
             out,
             r#"],"timeZone":{},"omittedRows":{},"analytics":"#,
-            stringify(&time_zone),
+            time_zone,
             self.len() - shown
         )?;
         out.write_all(&analytics)?;
@@ -114,34 +111,22 @@ impl Report<'_> {
 
     /// The members that a payload only has when there is something to say.
     fn write_other_members(&self, groups: Option<Vec<Value>>, out: &mut impl Write) -> Result<(), ReportError> {
-        let of_support = |name: &str| self.support.value().get(name).cloned();
+        let support = self.support.value();
         let written = |value: &Value| self.support.spelled(&stringify(value)).into_owned();
         let warnings: Vec<&str> = self.warnings.iter().map(|warning| warning.json.as_str()).collect();
         let datasets = match &self.origin {
-            Origin::Published { .. } => of_support("datasets")
-                .and_then(without_retired_dataset)
-                .as_ref()
-                .map(written),
+            Origin::Published { .. } => datasets_in(support).as_ref().map(written),
             Origin::Files { datasets, .. } => datasets.clone(),
         };
         let members = [
             ("projectGroups", groups.map(|groups| written(&Value::Array(groups)))),
-            (
-                "projectGroupConfigs",
-                of_support("projectGroupConfigs").as_ref().map(written),
-            ),
+            ("projectGroupConfigs", support.get("projectGroupConfigs").map(written)),
             (
                 "warnings",
                 (!warnings.is_empty()).then(|| format!("[{}]", warnings.join(","))),
             ),
             ("datasets", datasets),
-            (
-                "facets",
-                of_support("facets")
-                    .and_then(without_retired_facet)
-                    .as_ref()
-                    .map(written),
-            ),
+            ("facets", facets_in(support).as_ref().map(written)),
         ];
         for (name, json) in members {
             if let Some(json) = json {
@@ -152,13 +137,17 @@ impl Report<'_> {
     }
 }
 
-fn without_retired_dataset(mut datasets: Value) -> Option<Value> {
+/// The datasets that were published, without the retired one. `None` when nothing is left.
+pub(crate) fn datasets_in(support: &Value) -> Option<Value> {
+    let mut datasets = support.get("datasets")?.clone();
     let members = datasets.as_object_mut()?;
     members.shift_remove(RETIRED_DATASET);
     (!members.is_empty()).then_some(datasets)
 }
 
-fn without_retired_facet(mut facets: Value) -> Option<Value> {
+/// The same for the facets.
+pub(crate) fn facets_in(support: &Value) -> Option<Value> {
+    let mut facets = support.get("facets")?.clone();
     let (holder, retired) = RETIRED_FACET;
     let members = facets.as_object_mut()?;
     if let Some(facet) = members.get_mut(holder).and_then(Value::as_object_mut)

@@ -15,6 +15,8 @@ use super::spelled;
 use super::written::{order_of, written_again};
 use crate::support::stored::{is_provider, is_timestamp};
 
+/// The member that is judged, and the name of it as JSON.
+pub(super) const STATES: &str = "providerStatus";
 const PROVIDER_STATUS: &str = r#""providerStatus""#;
 /// A JavaScript object keeps no member under this name.
 const NO_MEMBER: &str = r#""__proto__""#;

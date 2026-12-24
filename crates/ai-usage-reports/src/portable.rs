@@ -1,10 +1,11 @@
-//! Usage that a machine exported to a file, for others to read beside theirs. The Rust counterpart of `parseUsageSnapshot`
+//! Usage that a machine exports to a file, for others to read beside theirs. The Rust counterpart of `parseUsageSnapshot`
 //! and `mergeUsageSnapshotsWithProvenance` of `packages/report-core/src/snapshot.ts`.
 //!
 //! Such a file comes from anywhere, so nothing of it is used when one part breaks a rule.
 
 mod cuts;
 mod datasets;
+mod local;
 mod parts;
 mod projects;
 mod report;
@@ -27,6 +28,7 @@ use crate::report::{Warning, WrittenWarning};
 use crate::support::stored::{has_exactly, has_some, is_filled, is_one_of, is_warning};
 use cuts::Cuts;
 use datasets::Datasets;
+pub use local::{ExportError, LocalSnapshot};
 pub use projects::ProjectSource;
 pub use settings::ProjectSettings;
 use written::written_again;
@@ -51,6 +53,8 @@ const MEMBERS: [&str; 9] = [
 #[derive(Debug)]
 pub struct Snapshot {
     generated_at: Instant,
+    /// Whether this machine read the Sessions itself. Only then can their directories be looked at.
+    is_local: bool,
     rows: Vec<Row>,
     /// Of the texts that tell which projects the Sessions belong to.
     cuts: Cuts,
@@ -75,16 +79,48 @@ impl Snapshot {
     pub fn parse(text: &str, order: &TextOrder) -> Result<Self, InvalidSnapshot> {
         read(text, order).ok_or(InvalidSnapshot)
     }
+
+    pub fn warnings(&self) -> impl Iterator<Item = &Warning> {
+        self.warnings.iter().map(|warning| &warning.said)
+    }
+}
+
+impl Row {
+    /// Of one that was judged. `text` is this JSON as `JSON.stringify` writes it.
+    fn of(json: &ExactJson, text: String, cuts: &mut Cuts) -> Self {
+        let empty = Map::new();
+        let row = json.value().as_object().unwrap_or(&empty);
+        let source = row.get("source").and_then(Value::as_object).unwrap_or(&empty);
+        let of_the_project = ["project", "harness"].map(|name| row.get(name));
+        let of_the_source = ["machineId", "machineLabel", "sourcePath"].map(|name| source.get(name));
+        let texts = of_the_project.into_iter().chain(of_the_source).flatten();
+        for text in texts.filter_map(Value::as_str) {
+            cuts.add(json, text);
+        }
+        Self {
+            key: key_of(json, row, source),
+            json: text,
+        }
+    }
 }
 
 /// The Sessions of several snapshots, each once.
 #[derive(Debug, Default)]
 pub struct Merged {
-    /// By their keys: when the snapshot of a row was made, and the row.
-    rows: IndexMap<String, (Instant, String)>,
+    /// By their keys.
+    rows: IndexMap<String, Kept>,
     cuts: Cuts,
     warnings: Vec<MergeWarning>,
     datasets: Datasets,
+}
+
+/// The one row that is kept of a Session.
+#[derive(Debug)]
+struct Kept {
+    /// When its snapshot was made.
+    generated_at: Instant,
+    is_local: bool,
+    json: String,
 }
 
 #[derive(Debug)]
@@ -110,18 +146,21 @@ impl Merged {
         }
         self.datasets.add(snapshot.datasets, snapshot.generated_at);
         for Row { key, json } in snapshot.rows {
+            let row = Kept {
+                generated_at: snapshot.generated_at,
+                is_local: snapshot.is_local,
+                json,
+            };
             match self.rows.entry(key) {
                 Entry::Vacant(place) => {
-                    place.insert((snapshot.generated_at, json));
+                    place.insert(row);
                 }
                 Entry::Occupied(mut place) => {
-                    let (generated_at, existing) = place.get();
-                    let is_newest = snapshot.generated_at >= *generated_at;
-                    if *existing != json {
+                    if place.get().json != row.json {
                         self.warnings.push(MergeWarning::Differs(place.key().clone()));
                     }
-                    if is_newest {
-                        place.insert((snapshot.generated_at, json));
+                    if row.generated_at >= place.get().generated_at {
+                        place.insert(row);
                     }
                 }
             }
@@ -208,6 +247,7 @@ fn read(text: &str, order: &TextOrder) -> Option<Snapshot> {
     }
     Some(Snapshot {
         generated_at,
+        is_local: false,
         rows,
         cuts,
         warnings,
@@ -228,21 +268,8 @@ impl Origin<'_> {
         if !is_valid {
             return None;
         }
-        let of_the_project = [row.get("project"), row.get("harness")];
-        let of_the_source = ["machineId", "machineLabel", "sourcePath"].map(|name| source.get(name));
-        for text in of_the_project
-            .iter()
-            .chain(&of_the_source)
-            .copied()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            cuts.add(&json, text);
-        }
-        Some(Row {
-            key: key_of(&json, row, source),
-            json: json.spelled(&stringify(json.value())).into_owned(),
-        })
+        let text = json.spelled(&stringify(json.value())).into_owned();
+        Some(Row::of(&json, text, cuts))
     }
 }
 

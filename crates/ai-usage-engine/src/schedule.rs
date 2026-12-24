@@ -42,7 +42,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::events::{self, Trigger};
 use crate::publication::PublicationFailure;
-use crate::publication::demand::{Attempt, Next};
+use crate::publication::demand::{Attempt, Next, Owed};
 use crate::report::{self, Miss};
 use crate::sources::{Detection, Lane, ProgressReport, Run, RunFailure, RunResult, Source};
 use state::{Job, Start, State};
@@ -88,6 +88,8 @@ pub(crate) enum Demand {
     /// Looks whether this engine leaves out the input of a source, and runs nothing.
     Look(SourceId),
     Publish,
+    /// Publishes, unless the report has every change and answers every request.
+    PublishOwed,
     Run(SourceId),
     RunAllEnabled,
     /// Looks for the input of every source again, and runs those that have one.
@@ -435,6 +437,7 @@ impl Scheduler {
             Demand::SetEnabled(_, false)
             | Demand::Look(_)
             | Demand::Publish
+            | Demand::PublishOwed
             | Demand::RunAllEnabled
             | Demand::DetectAll => false,
         };
@@ -444,7 +447,7 @@ impl Scheduler {
             self.detect(source, Trigger::Manual).await;
         }
         let runs = match demand {
-            Demand::Publish => Vec::new(),
+            Demand::Publish | Demand::PublishOwed => Vec::new(),
             Demand::Look(source) => vec![self.look(source).await],
             Demand::Run(source) if self.state.is_eligible(source) => vec![self.demand(source)],
             Demand::Run(source) => vec![self.refuse(source)],
@@ -483,6 +486,11 @@ impl Scheduler {
         self.tell();
         let publication = match demand {
             Demand::Publish | Demand::SetEnabled(..) => Some(self.demand_publication()),
+            Demand::PublishOwed => match self.state.publications().owed() {
+                Owed::Nothing => None,
+                Owed::Running(request) => Some(self.await_publication(request)),
+                Owed::Publication => Some(self.demand_publication()),
+            },
             Demand::Look(_) | Demand::Run(_) | Demand::RunAllEnabled | Demand::DetectAll => None,
         };
         // Whoever asked may have given up.
@@ -541,6 +549,11 @@ impl Scheduler {
         } else {
             self.queue_publication(0);
         }
+        self.await_publication(request)
+    }
+
+    /// The end of the publication that answers this request.
+    fn await_publication(&mut self, request: u64) -> oneshot::Receiver<Published> {
         let (waiter, waiting) = oneshot::channel();
         self.awaiting.push(AwaitsPublication {
             request,
