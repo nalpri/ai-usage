@@ -1,5 +1,5 @@
 migration success {"phase":"startup"}
-retention success {"phase":"startup","quotaObservationsDeleted":0,"servedBytesDeleted":2,"servedRevisionsDeleted":1,"servedRowsDeleted":1}
+retention success {"phase":"startup","quotaObservationsDeleted":0,"servedBytesDeleted":2,"servedRevisionsDeleted":1,"servedRowsDeleted":1,"skillObservationsDeleted":2}
 retention success {"phase":"publication","deletedBytes":0,"deletedRevisions":0,"deletedRows":0,"expiredRevisions":0}
 work.branches success {"phase":"publication","claudeDesktopTitlesSkipped":1}
 publication success {"phase":"startup","changed":true,"revision":null,"claudeDesktopTitlesSkipped":1,"renewed":false,"rowCount":7,"rowsBytes":5331}

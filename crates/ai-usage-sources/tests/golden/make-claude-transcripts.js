@@ -7,8 +7,20 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fixedSkills } from './claude-fixed-skills';
 import { fixedTranscripts } from './claude-fixed-transcripts';
-import { below, chance, continued, pick, seedWith, sessionOf, sidecarsOf, textOf, uuid } from './claude-records';
+import {
+  below,
+  chance,
+  continued,
+  observationOf,
+  pick,
+  seedWith,
+  sessionOf,
+  sidecarsOf,
+  textOf,
+  uuid,
+} from './claude-records';
 
 const [seed = '163', count = '20', file = path.join(import.meta.dir, 'claude-transcripts.json')] =
   process.argv.slice(2);
@@ -163,7 +175,7 @@ const outcomeOf = (name, reading, isPartial) => {
  * only asks whether there were any, which `is_cut` and `is_complete` say.
  */
 const expectedOf = (name, reading, isPartial) => {
-  const { oversizedLines, parse, unparseableLines } = reading;
+  const { oversizedLines, parse, skillExtraction: skills, unparseableLines } = reading;
   const said = parse.kind === 'facts' ? parse.facts.report : parse;
   return {
     outcome: outcomeOf(name, reading, isPartial),
@@ -172,6 +184,11 @@ const expectedOf = (name, reading, isPartial) => {
     refused_usages: said.rejectedMetricRecords ?? 0,
     is_cut: said.omittedRecords > 0 || said.reason === 'record-budget',
     unknown_types: { records: said.unrecognizedRecords, names: said.unrecognizedTypes },
+    skills: {
+      observations: skills.observations.map(observationOf),
+      rejected: skills.rejected,
+      is_cut: skills.truncated,
+    },
   };
 };
 
@@ -201,7 +218,7 @@ const ordered = (value) => {
 const transcripts = [];
 let sessions = 0;
 try {
-  const fixed = fixedTranscripts();
+  const fixed = [...fixedTranscripts(), ...fixedSkills()];
   for (let index = 0; index < fixed.length + Number(count); index += 1) {
     const { recordBytes, ...transcript } = fixed[index] ?? randomTranscript();
     const reading = await read({ ...transcript, recordBytes });
