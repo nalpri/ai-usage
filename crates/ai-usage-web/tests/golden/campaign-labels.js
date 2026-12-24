@@ -4,16 +4,20 @@
  *
  * Its handler of `/rpc` reads one configuration of the home after the other. The answers are written as the Rust
  * server sends them: without the envelope of oRPC. The home is a directory made for the run and removed after it. Bun
- * reads the home once, when it starts, so the answers are made by a second process that starts in that home.
+ * reads the home once, when it starts, so the answers are made by a second process that starts in that home. That one
+ * replaces the configuration of its home, so it refuses every home but the one that this run has just made.
  */
-import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
 const ORIGIN = 'http://127.0.0.1:3000';
+const HOME_PREFIX = 'ai-usage-web-golden-';
+/** A file of the home that was just made. It holds what only the process that made it knows. */
+const MARK = 'made-for-campaign-labels';
 /** An answer this large is told by its digest. */
 const MAXIMUM_WRITTEN_BYTES = 2000;
 
@@ -79,8 +83,19 @@ const written = (name, configuration) => {
   return { name, count: campaignLabelOverrides.length, label: campaignLabelOverrides[0].label };
 };
 
+/** Throws unless the home of this process is new, temporary, and made by the process that gave `mark`. */
+const requireHomeOfThisRun = async (mark) => {
+  const home = await realpath(homedir());
+  const isTemporary = path.dirname(home) === (await realpath(tmpdir())) && path.basename(home).startsWith(HOME_PREFIX);
+  const isNew = isTemporary && !(await readdir(home)).includes('.config');
+  if (!(isNew && mark && (await readFile(path.join(home, MARK), 'utf8').catch(() => null)) === mark)) {
+    throw new Error('This home was not made for this run. Nothing was changed. Run the script without arguments.');
+  }
+};
+
 /** In a home of the run alone. */
-const makeAnswers = async () => {
+const makeAnswers = async (mark) => {
+  await requireHomeOfThisRun(mark);
   const { handleWebRpcRequest } = await load('apps/web/src/lib/server/rpc/handler.server.ts');
   // The causes of the refusals go to the output of a server.
   console.error = () => undefined;
@@ -98,12 +113,14 @@ const makeAnswers = async () => {
   console.log(`${lines.length} configurations`);
 };
 
-if (process.argv[2] === '--in' && process.argv[3] === homedir()) {
-  await makeAnswers();
+if (process.argv[2] === '--in') {
+  await makeAnswers(process.argv[3]);
 } else {
-  const home = await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-'));
+  const home = await mkdtemp(path.join(tmpdir(), HOME_PREFIX));
+  const mark = randomUUID();
   try {
-    const inside = Bun.spawn([process.execPath, import.meta.path, '--in', home], {
+    await writeFile(path.join(home, MARK), mark, { flag: 'wx', mode: 0o600 });
+    const inside = Bun.spawn([process.execPath, import.meta.path, '--in', mark], {
       env: { ...process.env, HOME: home },
       stderr: 'inherit',
       stdout: 'inherit',
