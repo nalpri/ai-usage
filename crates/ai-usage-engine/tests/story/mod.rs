@@ -58,7 +58,7 @@ pub async fn tell(machine: &Machine, engine: Engine) {
     assert_eq!(ask(machine, enable(false)).await, Ok(()));
     assert_eq!(ask(machine, enable(true)).await, Ok(()));
 
-    machine.behaves("trap '' TERM; arrive; while :; do sleep 1; done");
+    machine.behaves("trap '' TERM; arrive; stay");
     let stopping = async {
         let is_reading = async || {
             let sources = machine.status().await.source_control.sources;
