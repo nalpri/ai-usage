@@ -122,7 +122,7 @@ impl ServedRevision<'_> {
         let revision = Binding::Text(self.manifest.revision.clone());
         let mut rows = statement.query(params_from_iter(std::iter::once(revision).chain(bindings)))?;
         while let Some(row) = rows.next()? {
-            self.count_row()?;
+            self.count_rows(1)?;
             if read(row)?.is_break() {
                 break;
             }
@@ -130,8 +130,10 @@ impl ServedRevision<'_> {
         Ok(())
     }
 
-    fn count_row(&self) -> Result<(), StoreFailure> {
-        let left = self.rows_left.get().checked_sub(1).ok_or_else(|| {
+    /// Counts rows for the budget, also those that only the TypeScript application reads for the same answer. So a request
+    /// needs too many in both or in none.
+    pub fn count_rows(&self, rows: usize) -> Result<(), StoreFailure> {
+        let left = self.rows_left.get().checked_sub(rows).ok_or_else(|| {
             StoreFailure::stated(
                 StoreErrorReason::InvalidInput,
                 "Served revision query exceeded its row budget",
@@ -164,13 +166,16 @@ impl<'a> ServedRevision<'a> {
             ));
         }
         record.require_whole(connection)?;
-        // The TypeScript application reads the version of a revision that is named as a row like the others.
-        let rows_left = MAX_ROWS_READ - usize::from(wanted.is_some());
-        Ok(Self {
+        let revision = Self {
             connection,
             manifest: record.into_manifest()?,
-            rows_left: Cell::new(rows_left),
-        })
+            rows_left: Cell::new(MAX_ROWS_READ),
+        };
+        if wanted.is_some() {
+            // The version of its projection. Only the hours of a period are counted without it there, and never come close.
+            revision.count_rows(1)?;
+        }
+        Ok(revision)
     }
 }
 

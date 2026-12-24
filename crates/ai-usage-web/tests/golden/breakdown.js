@@ -2,7 +2,7 @@
  * Writes `breakdown.json`, one item per line, from the TypeScript application:
  * `TZ=America/New_York bun crates/ai-usage-web/tests/golden/breakdown.js`.
  */
-import { answersOf, DAMAGES_OF_ROW, member } from './revision.js';
+import { answersOf, DAMAGES_OF_ROW, member, numbers } from './revision.js';
 
 const DAMAGES = [
   'a row that is no JSON',
@@ -77,16 +77,19 @@ const INVALID = [
   { extra: 1 },
 ];
 
-const numbers = (last) =>
-  `WITH RECURSIVE numbers(number) AS (SELECT 1 UNION ALL SELECT number + 1 FROM numbers WHERE number < ${last})`;
 /** Gives one Session so many models more. */
 const manyModels = (count, name) => `${numbers(count)}
     INSERT INTO served_session_model_filter_keys SELECT revision, 3, ${name} FROM numbers, served_report_revisions;
     UPDATE served_report_revisions SET filter_key_count = (SELECT COUNT(*) FROM served_session_model_filter_keys)`;
-/** One of them has a letter that SQLite does not know the capital of, so all of them are read to look for it. */
-const LOOKED_FOR = "'model ' || number || CASE number WHEN 7 THEN ' É' ELSE '' END";
 /** With the models that the store has, as many as a request may read. */
 const MODELS_TO_READ = 51_015;
+/**
+ * SQLite does not know the capital of their letter, so the models are read one by one until there are 201 with it. They
+ * are the first or the last ones.
+ */
+const FOUND = 201;
+const FOUND_FIRST = `CASE WHEN number <= ${FOUND} THEN 'a É ' ELSE 'model ' END || number`;
+const foundLast = (count) => `CASE WHEN number > ${count - FOUND} THEN 'z É ' ELSE 'model ' END || number`;
 /** Makes every Session that is not a root one that has no counters. */
 const forks = (harness, change) => `UPDATE served_report_rows SET usage_unavailable = 0 WHERE campaign_root = 1;
     UPDATE served_report_rows SET project_key = CASE ordinal % 3 WHEN 0 THEN 'p' ELSE COALESCE(campaign_key, 'q') END;
@@ -127,8 +130,9 @@ const CHANGES = {
     300,
     "'model ' || number || CASE number % 100 WHEN 0 THEN ' É' ELSE '' END",
   ),
-  'as many models as a request may read': manyModels(MODELS_TO_READ, LOOKED_FOR),
-  'one model more than a request may read': manyModels(MODELS_TO_READ + 1, LOOKED_FOR),
+  'as many models as a request may read': manyModels(MODELS_TO_READ, foundLast(MODELS_TO_READ)),
+  'one model more than a request may read': manyModels(MODELS_TO_READ + 1, foundLast(MODELS_TO_READ + 1)),
+  'more models than a request may read, and enough of them first': manyModels(MODELS_TO_READ + FOUND, FOUND_FIRST),
   'costs that are too much together': 'UPDATE served_report_rows SET cost_approx = 1e308',
   'models that cost too much together': 'UPDATE served_session_model_segments SET cost_approx = 1e308',
   'more tokens than a number holds': 'UPDATE served_session_model_segments SET tok_in = 9007199254740991',
@@ -161,6 +165,9 @@ const CHANGES = {
   'a cost of a model that is a text': "UPDATE served_session_model_segments SET cost_approx = 'bad' WHERE ordinal = 3",
   'tokens of a model that are a text': "UPDATE served_session_model_segments SET tok_in = 'bad' WHERE ordinal = 3",
   'fewer tokens than none': ofColumns('fresh_tokens = -1e9'),
+  'a warning that is longer than an answer': support(
+    "json_set(support_json, '$.warnings', json_array(json_object('message', printf('%.13000000c', 'a'))))",
+  ),
   'a support that is no support': support(`'{}'`),
   'a group that was configured': configured(GROUP),
   'a group of another version': configured({ ...GROUP, more: 1 }),
@@ -177,6 +184,7 @@ const OF_SOME = {
     ...['model 2', 'é', 'É', '\u212a'].map((text) => searched(text, ['model'])),
   ],
   'one model more than a request may read': [searched('é', ['model'])],
+  'more models than a request may read, and enough of them first': [searched('é', ['model'])],
   'projects with several labels': [searched('label 1', ['project']), searched('p1', ['project'])],
   'values without a name': [...PAIRS.map((pair) => valuesOf(pair)), searched('recorded'), searched('unknown')],
 };
