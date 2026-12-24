@@ -12,6 +12,9 @@ use crate::schema;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 const OPEN: &str = "openUsageStoreReader";
 
+/// How many steps of its programs SQLite takes between two looks at whether its work is still wanted.
+const STEPS_BETWEEN_LOOKS: i32 = 10_000;
+
 /// Reports sort tens of megabytes. With this cache and temporary tables in memory, no sort spills to the disk.
 const PAGE_CACHE_KIB: i64 = 65_536;
 
@@ -48,6 +51,13 @@ impl StoreSnapshot {
         read: impl FnOnce(&Connection) -> Result<T, StoreFailure>,
     ) -> Result<T, StoreError> {
         read(&self.connection).map_err(|failure| StoreError::reading(operation, &self.path, failure))
+    }
+
+    /// Makes a read fail soon after `is_unwanted` begins to say so, and each one after it.
+    pub fn interrupt_when(&mut self, is_unwanted: impl FnMut() -> bool + Send + 'static) -> Result<(), StoreError> {
+        self.connection
+            .progress_handler(STEPS_BETWEEN_LOOKS, Some(is_unwanted))
+            .map_err(|error| StoreError::reading(OPEN, &self.path, StoreFailure::Sqlite(error)))
     }
 
     pub fn path(&self) -> &Path {

@@ -224,6 +224,7 @@ Use [Public package interfaces](public-package-interfaces.md) for import paths.
 | `usage-engine-runtime`, `usage-engine-control` | Write-side services and the separate operational protocol |
 | `report-data` | Stored projections and portable report assembly |
 | `web-contract`, `design-system` | Browser-safe types, procedures and shared components |
+| `api-client` | Generated client of the web API of the [Rust candidate](#rust-candidate) |
 | `skills`, `mcp-adapter` | Local file workflows and the separate [MCP protocol boundary](mcp.md) |
 | `effect-runtime` | Execution-scoped measurement, sanitization and event delivery |
 
@@ -259,6 +260,16 @@ domain. That is no guarantee: another crate can do the same, and the check does
 not see the standard library. That the domain takes its facts as arguments, and
 reads no file, clock or environment, is for the review.
 Time zone rules come from the host, through `jiff`.
+
+The web server answers `POST /api/v1/<namespace>/<procedure>` with plain JSON
+and describes itself at `GET /api/v1/openapi.json`. The types of
+`ai-usage-contract` are the only source of that description and of the
+[client made from it](generated-tooling-ownership.md). The client checks a whole
+answer before a page or a cache gets any of it, so a page that is older than the
+server fails with a cause instead of showing a wrong value. The
+[crate documentation](../crates/ai-usage-contract/src/lib.rs) says how to add an
+operation. Only `ai-usage-web` may open a connection to another machine, for the
+public page that `quota.announcements` reads.
 
 The harness states the time and stops the candidate in the middle of a write.
 That code is behind the `verification` feature of `ai-usage-platform`. The build

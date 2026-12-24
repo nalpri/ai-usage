@@ -17,6 +17,7 @@ test.each([
   'docs/archive/ai-usage-reports/report.html',
   'crates/ai-usage-domain/ai-usage-reports/report.html',
   'target/release/ai-usage',
+  'packages/api-client/generated/quota.ts',
 ])('%s stays out of Git', (file) => {
   expect(isIgnored(file)).toBe(true);
 });
