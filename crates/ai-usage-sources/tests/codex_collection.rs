@@ -243,7 +243,7 @@ fn a_collection_that_was_cancelled_goes_on_where_it_stopped() {
         }
     };
     write_all("gpt-5.5");
-    // It has to be cancelled between the first file and the last one, and how long that takes is not known.
+    // It has to be cancelled between the first file and the last one, and nobody knows how long that takes here.
     let mut wait = Duration::from_millis(1);
     let read = loop {
         let cancellation = CancellationToken::new();
@@ -253,15 +253,21 @@ fn a_collection_that_was_cancelled_goes_on_where_it_stopped() {
             cancellation.cancel();
             collection.join().unwrap()
         });
-        let count = home.cached().len();
-        if count > 0 && count < SESSIONS {
-            let failure = stopped.err().unwrap();
-            assert!(matches!(failure.fault, HistoryFault::Cancelled));
-            break count;
+        match stopped {
+            Ok(_) => {
+                fs::remove_file(&home.places.cache).unwrap();
+                wait /= 2;
+            }
+            Err(failure) => {
+                assert!(matches!(failure.fault, HistoryFault::Cancelled));
+                match home.cached().len() {
+                    0 => wait += wait / 2,
+                    count => break count,
+                }
+            }
         }
-        assert!(stopped.is_err(), "it was over after {wait:?}");
-        wait += wait / 2 + Duration::from_micros(100);
     };
+    assert!(read < SESSIONS);
     // The files that were read are the ones for which this is not seen.
     write_all("gpt-5.2");
     let models = models(home.collect());
