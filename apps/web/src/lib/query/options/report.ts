@@ -69,6 +69,9 @@ export const campaignLabelOverridesQueryOptions = (
   queryOptions({
     ...webQueryPolicies.finiteSwr,
     enabled: execution.browser,
+    // A page reads the names with the first campaign it draws. They can come before it, and a query tells only of what was
+    // read.
+    notifyOnChangeProps: 'all',
     queryFn: async ({ signal }) =>
       parseCampaignLabelOverrides((await client.getCampaignLabelOverrides({ signal })).campaignLabelOverrides),
     queryKey: campaignLabelOverridesKey(),
