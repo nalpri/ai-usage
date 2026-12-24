@@ -63,14 +63,21 @@ impl StoreSnapshot {
     }
 }
 
+/// Fails with `store-missing` when there is no store.
+pub fn require_present(path: &Path) -> Result<(), StoreFailure> {
+    if private_files::metadata_of(path)?.is_some() {
+        return Ok(());
+    }
+    Err(StoreFailure::stated(
+        StoreErrorReason::StoreMissing,
+        "Usage store does not exist",
+    ))
+}
+
 /// Opens a store that may have any version, for a backup. Everything else reads through a [`StoreSnapshot`].
 pub fn connect_read_only(path: &Path) -> Result<Connection, StoreFailure> {
-    if private_files::metadata_of(path)?.is_none() {
-        return Err(StoreFailure::stated(
-            StoreErrorReason::StoreMissing,
-            "Usage store does not exist",
-        ));
-    }
+    require_present(path)?;
+    let path = &private_files::absolute(path)?;
     let identity = private_files::inspect(path)?;
     let connection = Connection::open_with_flags(
         canonical_path(path)?,

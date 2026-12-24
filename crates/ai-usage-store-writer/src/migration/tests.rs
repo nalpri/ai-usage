@@ -1,13 +1,19 @@
 //! A migration that is killed. The process dies after a number of steps, with the pages it wrote in the log.
 
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use ai_usage_platform::clock::Clock;
+use ai_usage_store::StoreError;
 use rustix::process::{Signal, getpid, kill_process};
 use tempfile::TempDir;
 
 use super::*;
 use crate::StoreWriter;
+use crate::backup::snapshot_before_migration;
+use crate::writer::hold;
+use ai_usage_store::private_files::identity_of;
 use older_stores::{OlderStores, contents_of};
 
 #[path = "../../tests/older_stores/mod.rs"]
@@ -35,8 +41,9 @@ fn killed_migration() {
         .unwrap();
     if steps == "all, and the copy" {
         let store = Path::new(&store);
+        let held = identity_of(store).unwrap();
         migrate(&mut connection, now, |changed_by| {
-            crate::backup::snapshot_before_migration(store, changed_by, now)?;
+            snapshot_before_migration(store, held, changed_by, now)?;
             die()
         })
         .unwrap();
@@ -73,7 +80,7 @@ fn a_migration_killed_at_any_step_left_the_store_as_it_was() {
             );
             assert_eq!(contents_of(&store), before, "{commit} after {steps} steps");
             // The next start does all of it.
-            let clock = ai_usage_platform::clock::Clock::frozen(stores.now.parse().unwrap());
+            let clock = Clock::frozen(stores.now.parse().unwrap());
             drop(StoreWriter::open(&store, &clock).unwrap());
             assert_eq!(
                 contents_of(&store),
@@ -81,5 +88,54 @@ fn a_migration_killed_at_any_step_left_the_store_as_it_was() {
                 "{commit} after {steps} steps"
             );
         }
+    }
+}
+
+/// The writer goes on with the files it opened, and the copy is made of those at the path: they must be the same ones.
+#[test]
+fn a_store_that_was_replaced_since_it_was_opened_is_not_migrated() {
+    let stores = OlderStores::load();
+    let now = stores.now.parse().unwrap();
+    let replace = |root: &Path| {
+        fs::rename(root.join("store"), root.join("opened")).unwrap();
+        fs::rename(root.join("other"), root.join("store")).unwrap();
+    };
+    for (is_after_the_copy, copies) in [(false, 0), (true, 1)] {
+        let root = TempDir::new().unwrap();
+        let [store, other] = ["store", "other"].map(|name| root.path().join(name).join("usage-store.sqlite"));
+        let before = stores.build(stores.released("4088634a"), &store);
+        let other_before = stores.build(stores.released("c60a6dd8"), &other);
+        let (mut connection, held) = hold(&store).unwrap();
+        let failure = migrate(&mut connection, now, |changed_by| {
+            if is_after_the_copy {
+                snapshot_before_migration(&store, held, changed_by, now)?;
+            }
+            replace(root.path());
+            snapshot_before_migration(&store, held, changed_by, now)
+        })
+        .unwrap_err();
+        drop(connection);
+
+        assert_eq!(
+            StoreError::writing("open", Path::new("store"), failure).to_string(),
+            "open store: The pre-migration snapshot failed: usage-store identity changed while it was opened"
+        );
+        let opened = root.path().join("opened");
+        assert_eq!(contents_of(&opened.join("usage-store.sqlite")), before);
+        assert_eq!(contents_of(&store), other_before);
+        assert!(!store.with_file_name("backups").exists(), "a copy of the other store");
+        let copied = fs::read_dir(opened.join("backups/pre-migration")).map_or(0, |entries| {
+            entries
+                .filter(|entry| {
+                    entry
+                        .as_ref()
+                        .unwrap()
+                        .path()
+                        .extension()
+                        .is_some_and(|kind| kind == "sqlite")
+                })
+                .count()
+        });
+        assert_eq!(copied, copies);
     }
 }

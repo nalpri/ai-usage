@@ -167,6 +167,24 @@ fn a_store_of_an_older_version_is_copied_as_it_is() {
     }
 }
 
+/// Neither can be put back in the place of a store.
+#[test]
+fn a_store_without_a_version_or_without_a_table_is_not_copied() {
+    for (sql, message) in [
+        ("PRAGMA user_version = -1", "SQLite returned an invalid user_version."),
+        ("PRAGMA user_version = 0", "The backup copy has no table."),
+    ] {
+        let fixture = Fixture::new();
+        fs::write(fixture.store(), "").unwrap();
+        Connection::open(fixture.store()).unwrap().execute_batch(sql).unwrap();
+        let error = fixture.back_up_into(&fixture.destination()).unwrap_err();
+        assert_eq!(error.reason(), StoreErrorReason::StorageFailure);
+        let expected = format!("backupUsageStore {}: {message}", fixture.store().display());
+        assert_eq!(error.to_string(), expected);
+        assert!(entries_of(&fixture.destination()).is_empty(), "{message}");
+    }
+}
+
 #[test]
 fn a_missing_store_makes_no_destination() {
     let root = TempDir::new().unwrap();

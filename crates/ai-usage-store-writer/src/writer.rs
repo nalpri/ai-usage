@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ai_usage_platform::clock::Clock;
+use ai_usage_store::private_files::{self, StoreIdentity};
+use ai_usage_store::schema::version_of;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, use_memory_for_sorts};
 use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 
@@ -31,11 +33,11 @@ impl StoreWriter {
     /// it was is made first, in `backups/pre-migration` beside it: without one, the store is left as it is and refused.
     pub fn open(path: &Path, clock: &Clock) -> Result<Self, StoreError> {
         let storage = |failure: StoreFailure| StoreError::writing(OPEN, path, failure);
-        private_store::prepare(path).map_err(|error| storage(error.into()))?;
-        let mut connection = connect(path).map_err(|error| storage(error.into()))?;
+        let database = private_files::absolute(path).map_err(|error| storage(error.into()))?;
+        let (mut connection, held) = hold(&database).map_err(storage)?;
         let now = clock.now();
         let is_changed = migration::migrate(&mut connection, now, |changed_by| {
-            backup::snapshot_before_migration(path, changed_by, now)
+            backup::snapshot_before_migration(&database, held, changed_by, now)
         })
         .map_err(|failure| {
             let reason = reason_of_migration(&failure);
@@ -47,7 +49,7 @@ impl StoreWriter {
                 .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))
                 .map_err(|error| storage(error.into()))?;
         }
-        private_store::prepare(path).map_err(|error| storage(error.into()))?;
+        private_store::prepare(&database).map_err(|error| storage(error.into()))?;
         Ok(Self {
             connection,
             path: path.to_path_buf(),
@@ -104,6 +106,17 @@ impl StoreWriter {
         };
         quiesce().map_err(|failure| StoreError::writing(QUIESCE, &path, failure))
     }
+}
+
+/// Opens the store, and tells which files the connection has from now on, whatever comes to their path.
+pub(crate) fn hold(database: &Path) -> Result<(Connection, StoreIdentity), StoreFailure> {
+    private_store::prepare(database)?;
+    let held = private_files::identity_of(database)?;
+    let connection = connect(database)?;
+    // The first read opens the write-ahead log.
+    version_of(&connection)?;
+    private_files::require_held(database, held)?;
+    Ok((connection, held))
 }
 
 fn connect(path: &Path) -> Result<Connection, rusqlite::Error> {

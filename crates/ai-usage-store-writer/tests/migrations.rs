@@ -11,8 +11,11 @@ mod older_stores;
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use ai_usage_platform::clock::Clock;
+use ai_usage_store::schema::version_of;
 use ai_usage_store::{StoreError, StoreErrorReason, json};
 use ai_usage_store_writer::StoreWriter;
 use older_stores::{Contents, OlderStores, contents_of};
@@ -179,10 +182,11 @@ fn a_store_that_cannot_be_migrated_is_refused_and_left_as_it_was() {
         let expected = format!("openUsageStoreWriter {}: {}", path.display(), failure.message);
         assert_eq!(error.to_string(), expected, "{}", case.name);
         assert_eq!(contents_of(&path), before, "{}", case.name);
-        assert_eq!(names_in(&path.with_file_name("backups")), <[&str; 0]>::default());
+        let snapshots = path.with_file_name("backups").join("pre-migration");
+        assert_eq!(names_in(&snapshots), <[&str; 0]>::default(), "{}", case.name);
         refused += 1;
     }
-    assert_eq!(refused, 5);
+    assert_eq!(refused, 6);
 }
 
 #[test]
@@ -373,4 +377,55 @@ fn what_is_left_of_the_memory_database_is_not_touched() {
     old.open("2026-12-06T10:00:00Z").unwrap();
     assert_eq!(state(), before);
     assert_eq!(contents_of(&old.path()).rows["collected_dataset_items"], items);
+}
+
+/// Another store takes the place of one that is being opened, at any moment. Whichever store is changed has a copy of
+/// what it was beside it, and no copy is of the other one.
+#[test]
+fn a_store_that_is_replaced_at_any_moment_is_not_changed_without_its_own_copy() {
+    let stores = OlderStores::load();
+    let olds = ["4088634a", "c60a6dd8"].map(|commit| stores.released(commit));
+    let mut kept_as_it_was = 0;
+    let mut took = Duration::ZERO;
+    for round in 0..=20 {
+        let root = TempDir::new().unwrap();
+        let directory = |name: &str| root.path().join(name);
+        let [path, other] = ["store", "other"].map(|name| directory(name).join("usage-store.sqlite"));
+        let befores = [stores.build(olds[0], &path), stores.build(olds[1], &other)];
+        if round == 0 {
+            let started = Instant::now();
+            open_at(&path, NOW).unwrap();
+            took = started.elapsed();
+            continue;
+        }
+        let opened = thread::scope(|scope| {
+            let opening = scope.spawn(|| open_at(&path, NOW));
+            thread::sleep(took * round / 20);
+            fs::rename(directory("store"), directory("replaced")).unwrap();
+            fs::rename(directory("other"), directory("store")).unwrap();
+            opening.join().unwrap()
+        });
+        for (name, before) in ["replaced", "store"].into_iter().zip(befores) {
+            let copies = directory(name).join("backups/pre-migration");
+            let copies: Vec<_> = names_in(&copies)
+                .into_iter()
+                .filter(|copy| copy.ends_with(".sqlite") && copies.join(copy).with_extension("json").exists())
+                .map(|copy| contents_of(&copies.join(copy)))
+                .collect();
+            let store = directory(name).join("usage-store.sqlite");
+            // What a stopped start left in a journal is put back by the next one that may write.
+            version_of(&Connection::open(&store).unwrap()).unwrap();
+            let is_changed = contents_of(&store) != before;
+            assert!(
+                !is_changed || !copies.is_empty(),
+                "round {round}: {name} was changed without a copy"
+            );
+            assert!(
+                copies.iter().all(|copy| *copy == before),
+                "round {round}: {name} has a copy of another store"
+            );
+            kept_as_it_was += u32::from(name == "replaced" && !is_changed && opened.is_err());
+        }
+    }
+    assert!(kept_as_it_was > 0, "no store was replaced while it was opened");
 }

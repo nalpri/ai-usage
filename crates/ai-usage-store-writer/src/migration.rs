@@ -86,9 +86,9 @@ impl Lacking {
 ///
 /// A store that already has it is only read, so opening one does not wait for another writer.
 ///
-/// `before_change` runs once, when a store that had tables was changed: after the last step and before the commit, so
-/// another connection still reads the store as it was. It is given the names of the steps that found work. When it fails,
-/// nothing is changed.
+/// `before_change` runs once, when a store that had tables was changed. It is the last thing before the commit, so another
+/// connection still reads the store as it was. It is given the names of the steps that found work. When it fails, nothing
+/// is changed.
 pub(crate) fn migrate(
     connection: &mut Connection,
     now: Timestamp,
@@ -105,11 +105,11 @@ pub(crate) fn migrate(
         .exists([])?;
     let lacking = Lacking::of(&transaction)?;
     let changed_by = run(&transaction, &STEPS, &lacking, now)?;
+    transaction.pragma_update(None, "user_version", USAGE_STORE_SCHEMA_VERSION)?;
     let is_changed = lacking.is_any || !changed_by.is_empty();
     if is_changed && had_tables {
         before_change(&changed_by)?;
     }
-    transaction.pragma_update(None, "user_version", USAGE_STORE_SCHEMA_VERSION)?;
     transaction.commit()?;
     Ok(is_changed)
 }
