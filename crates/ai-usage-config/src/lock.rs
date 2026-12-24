@@ -720,6 +720,7 @@ mod tests {
             name.replace(".lock", ""),
             name.replace("config", "machine"),
             name.replace(".lock", ".locks"),
+            name.replace(".lock.", ".lock"),
             name.replace(".tmp", ""),
             name.replace(".tmp", ".tmp.old"),
             name.replace(".1.", "."),
