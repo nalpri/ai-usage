@@ -2,8 +2,9 @@
 //! field-scoped updates under a file lock. The Rust counterpart of the configuration side of `packages/local-machine`.
 //!
 //! [`paths::RuntimePaths`] says where everything is, from the environment. [`files::ConfigFiles`] reads the two
-//! configuration files and the machine identity. What they say together is a [`config::Config`]. Only the engine calls
-//! [`files::ConfigFiles::ensure_machine`], which gives the machine its identity on the first start.
+//! configuration files and the machine identity. What they say together is a [`config::Config`]. Only the engine
+//! writes: [`files::ConfigFiles::ensure_machine`] gives the machine its identity on the first start, and
+//! [`files::ConfigFiles::update_home`] changes the home file, one section at a time.
 //!
 //! Reading histories belongs to `ai-usage-sources`. Any crate above the Skills workflows may depend on this one.
 
@@ -18,4 +19,5 @@ pub mod machine;
 pub mod paths;
 mod private_files;
 pub mod sections;
+pub mod update;
 mod vocabulary;

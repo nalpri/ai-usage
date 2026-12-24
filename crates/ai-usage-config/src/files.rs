@@ -5,7 +5,7 @@ mod installation;
 
 use std::path::{Path, PathBuf};
 
-use ai_usage_domain::json_input;
+use ai_usage_domain::{json_input, json_output};
 use ai_usage_platform::clock::Clock;
 use serde_json::{Map, Value};
 
@@ -16,6 +16,7 @@ use crate::lock::{ConfigLock, host_name};
 use crate::machine::Machine;
 use crate::paths::{PRIVATE_DIRECTORY, RuntimePaths, resolve_from, without_dots};
 use crate::private_files;
+use crate::update::{HomeDraft, UpdateError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConfigFiles {
@@ -71,13 +72,28 @@ impl ConfigFiles {
     /// What the operator configured in the home directory. Without a file, nothing is.
     pub fn read_home(&self) -> Result<Config, ConfigError> {
         let path = self.home_config();
-        let refused = |fault| ConfigError::new(Operation::ReadHome, &path, fault);
-        match private_files::read_text(&path).map_err(refused)? {
-            Some(text) => parse_document(&text, &path)
-                .and_then(|document| parse_config(document, &path))
-                .map_err(refused),
-            None => Ok(Config::default()),
-        }
+        home_at(&path).map_err(|fault| ConfigError::new(Operation::ReadHome, &path, fault))
+    }
+
+    /// Changes the home file and answers what it says now. `change` sees the file as it is, and no other writer comes in
+    /// before the new one is there, so a refusal of `change` may rest on what it saw. It must be quick: past a minute,
+    /// another writer takes over and this one fails.
+    ///
+    /// A file that cannot be used is refused and never replaced. This waits for another writer, for 15 s at most, so it
+    /// belongs on a thread that may block.
+    pub fn update_home<Refusal>(
+        &self,
+        clock: &Clock,
+        change: impl FnOnce(&mut HomeDraft) -> Result<(), Refusal>,
+    ) -> Result<Config, UpdateError<Refusal>> {
+        let path = self.home_config();
+        let failed = |fault| UpdateError::Config(ConfigError::new(Operation::UpdateHome, &path, fault));
+        let lock = ConfigLock::acquire(&path, clock).map_err(failed)?;
+        let mut draft = HomeDraft::new(home_at(&path).map_err(failed)?);
+        change(&mut draft).map_err(UpdateError::Refused)?;
+        let next = parse_config(draft.into_document(), &path).map_err(failed)?;
+        lock.replace(&text_of(next.document())).map_err(failed)?;
+        Ok(next)
     }
 
     /// What the installation is configured to do. Without a file, nothing is. An installation that only has the module of
@@ -126,10 +142,25 @@ impl ConfigFiles {
                 return Ok(machine);
             }
             let machine = Machine::new(&host_name());
-            lock.replace(&text_of(machine.document())?)?;
+            lock.replace(&text_of(machine.document()))?;
             Ok(machine)
         });
         ensured.map_err(|fault| ConfigError::new(Operation::WriteMachine, &path, fault))
+    }
+
+    /// Writes the identity the engine runs under, once its label changed. Waits as [`Self::ensure_machine`] does.
+    pub fn write_machine(&self, machine: &Machine, clock: &Clock) -> Result<(), ConfigError> {
+        let path = self.machine_file();
+        ConfigLock::acquire(&path, clock)
+            .and_then(|lock| lock.replace(&text_of(machine.document())))
+            .map_err(|fault| ConfigError::new(Operation::WriteMachine, &path, fault))
+    }
+}
+
+fn home_at(path: &Path) -> Result<Config, ConfigFault> {
+    match private_files::read_text(path)? {
+        Some(text) => parse_config(parse_document(&text, path)?, path),
+        None => Ok(Config::default()),
     }
 }
 
@@ -148,10 +179,10 @@ fn machine_at(path: &Path) -> Result<Option<Machine>, ConfigFault> {
 }
 
 /// The text of a file that people also edit.
-fn text_of(document: &Map<String, Value>) -> Result<String, ConfigFault> {
-    let mut text = serde_json::to_string_pretty(document).map_err(|error| ConfigFault::Io(error.into()))?;
+fn text_of(document: &Map<String, Value>) -> String {
+    let mut text = json_output::pretty(document);
     text.push('\n');
-    Ok(text)
+    text
 }
 
 fn parse_config(document: Map<String, Value>, path: &Path) -> Result<Config, ConfigFault> {

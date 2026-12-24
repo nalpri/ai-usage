@@ -7,7 +7,7 @@ use std::io;
 
 use serde::Serialize;
 use serde_json::ser::Formatter;
-use serde_json::{Number, Serializer, Value};
+use serde_json::{Map, Number, Serializer, Value};
 
 use crate::json_input::is_out_of_range;
 
@@ -16,7 +16,14 @@ use crate::json_input::is_out_of_range;
 /// `null`.
 pub fn stringify(value: &Value) -> String {
     let mut text = String::new();
-    push_value(&mut text, value);
+    push_value(&mut text, value, Layout::Dense);
+    text
+}
+
+/// The text of a file that people also edit, which is `JSON.stringify(document, null, 2)`.
+pub fn pretty(document: &Map<String, Value>) -> String {
+    let mut text = String::new();
+    push_members(&mut text, document, Layout::Lines { depth: 0 });
     text
 }
 
@@ -28,40 +35,81 @@ pub fn to_vec<T: Serialize + ?Sized>(document: &T) -> Result<Vec<u8>, serde_json
     Ok(bytes)
 }
 
-fn push_value(text: &mut String, value: &Value) {
+#[derive(Clone, Copy)]
+enum Layout {
+    Dense,
+    /// Each item on a line of its own.
+    Lines {
+        depth: usize,
+    },
+}
+
+impl Layout {
+    fn inside(self) -> Self {
+        match self {
+            Self::Dense => Self::Dense,
+            Self::Lines { depth } => Self::Lines { depth: depth + 1 },
+        }
+    }
+
+    fn start_item(self, text: &mut String) {
+        if let Self::Lines { depth } = self {
+            text.push('\n');
+            text.push_str(&"  ".repeat(depth));
+        }
+    }
+}
+
+fn push_value(text: &mut String, value: &Value, layout: Layout) {
     match value {
         Value::Null => text.push_str("null"),
         Value::Bool(true) => text.push_str("true"),
         Value::Bool(false) => text.push_str("false"),
         Value::Number(number) => push_number(text, number),
         Value::String(string) => push_string(text, string),
+        Value::Array(items) if items.is_empty() => text.push_str("[]"),
         Value::Array(items) => {
+            let inside = layout.inside();
             text.push('[');
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
                     text.push(',');
                 }
-                push_value(text, item);
+                inside.start_item(text);
+                push_value(text, item, inside);
             }
+            layout.start_item(text);
             text.push(']');
         }
         Value::Object(_) if is_out_of_range(value) => text.push_str("null"),
-        Value::Object(members) => {
-            let mut members: Vec<(&String, &Value)> = members.iter().collect();
-            // The sort is stable, so the other names stay in the order they were written in.
-            members.sort_by_key(|(name, _)| index_of(name).unwrap_or(u32::MAX));
-            text.push('{');
-            for (index, (name, member)) in members.into_iter().enumerate() {
-                if index > 0 {
-                    text.push(',');
-                }
-                push_string(text, name);
-                text.push(':');
-                push_value(text, member);
-            }
-            text.push('}');
-        }
+        Value::Object(members) => push_members(text, members, layout),
     }
+}
+
+fn push_members(text: &mut String, members: &Map<String, Value>, layout: Layout) {
+    if members.is_empty() {
+        text.push_str("{}");
+        return;
+    }
+    let mut members: Vec<(&String, &Value)> = members.iter().collect();
+    // The sort is stable, so the other names stay in the order they were written in.
+    members.sort_by_key(|(name, _)| index_of(name).unwrap_or(u32::MAX));
+    let inside = layout.inside();
+    text.push('{');
+    for (index, (name, member)) in members.into_iter().enumerate() {
+        if index > 0 {
+            text.push(',');
+        }
+        inside.start_item(text);
+        push_string(text, name);
+        text.push_str(match layout {
+            Layout::Dense => ":",
+            Layout::Lines { .. } => ": ",
+        });
+        push_value(text, member, inside);
+    }
+    layout.start_item(text);
+    text.push('}');
 }
 
 fn push_number(text: &mut String, number: &Number) {
@@ -121,9 +169,9 @@ impl Formatter for Numbers {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::{Map, Value, json};
 
-    use super::{stringify, to_vec};
+    use super::{pretty, stringify, to_vec};
     use crate::json_input;
 
     /// What `JSON.stringify(JSON.parse(text))` answers in Bun.
@@ -165,6 +213,36 @@ mod tests {
         for (text, written) in WRITTEN {
             let value: Value = json_input::from_str(text).unwrap();
             assert_eq!(stringify(&value), written, "{text}");
+        }
+    }
+
+    /// What `JSON.stringify(JSON.parse(text), null, 2)` answers in Bun.
+    #[test]
+    fn a_file_has_a_line_for_each_item() {
+        for (text, written) in [
+            ("{}", "{}"),
+            (
+                r#"{"b":[],"a":{},"2":[1,[2.0,{"c":1e400}]],"1":{"d":"\n"}}"#,
+                r#"{
+  "1": {
+    "d": "\n"
+  },
+  "2": [
+    1,
+    [
+      2,
+      {
+        "c": null
+      }
+    ]
+  ],
+  "b": [],
+  "a": {}
+}"#,
+            ),
+        ] {
+            let document: Map<String, Value> = json_input::from_str(text).unwrap();
+            assert_eq!(pretty(&document), written, "{text}");
         }
     }
 

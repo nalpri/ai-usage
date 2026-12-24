@@ -23,6 +23,7 @@ pub enum Operation {
     ReadMachine,
     /// Any of the files, before anything in it was judged.
     ReadText,
+    UpdateHome,
     WriteMachine,
 }
 
@@ -33,6 +34,7 @@ impl std::fmt::Display for Operation {
             Self::ReadInstallation => "importAiUsageConfig",
             Self::ReadMachine => "readMachineConfig",
             Self::ReadText => "readText",
+            Self::UpdateHome => "updateAiUsageConfig",
             Self::WriteMachine => "writeMachineConfig",
         })
     }

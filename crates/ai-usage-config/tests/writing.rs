@@ -8,26 +8,16 @@
 //! ```
 #![allow(clippy::unwrap_used, reason = "a fixture that cannot be made fails its test")]
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::time::Duration;
+use std::path::Path;
 
 use ai_usage_config::error::ConfigFault;
-use ai_usage_config::files::ConfigFiles;
-use ai_usage_platform::clock::Clock;
 use serde_json::{Value, json};
+use support::{Writers, clock, files, private_names, turn};
 use tempfile::TempDir;
 
-fn files(home: &Path) -> ConfigFiles {
-    ConfigFiles::new(home, &home.join("installation"))
-}
-
-fn clock() -> Clock {
-    Clock::from_environment().unwrap()
-}
+mod support;
 
 fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().mode() & 0o777
@@ -61,13 +51,17 @@ fn a_first_start_gives_the_machine_an_identity_that_stays() {
 
     let written = fs::metadata(&path).unwrap();
     assert_eq!(files.ensure_machine(&clock()).unwrap(), machine);
-    assert_eq!(files.read_machine().unwrap(), Some(machine));
+    assert_eq!(files.read_machine().unwrap(), Some(machine.clone()));
     let now = fs::metadata(&path).unwrap();
     assert_eq!(
         (now.ino(), now.modified().unwrap()),
         (written.ino(), written.modified().unwrap())
     );
-    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+
+    let renamed = machine.with_label("Desk");
+    files.write_machine(&renamed, &clock()).unwrap();
+    assert_eq!(files.read_machine().unwrap(), Some(renamed));
+    assert_eq!(private_names(home.path()), ["machine.json"]);
 }
 
 #[test]
@@ -80,6 +74,11 @@ fn an_identity_that_is_there_is_kept_as_it_is() {
     assert_eq!(machine.document()["later"], json!([1]));
     assert_eq!(fs::read_to_string(files.machine_file()).unwrap(), text);
     assert_eq!(mode(files.machine_file().parent().unwrap()), 0o700);
+
+    files.write_machine(&machine.with_label("Desk"), &clock()).unwrap();
+    let written = fs::read_to_string(files.machine_file()).unwrap();
+    let expected = "{\n  \"label\": \"Desk\",\n  \"id\": \"machine-1\",\n  \"later\": [\n    1\n  ]\n}\n";
+    assert_eq!(written, expected);
 }
 
 #[test]
@@ -144,88 +143,53 @@ fn a_directory_that_cannot_be_written_leaves_nothing_behind() {
     }
 }
 
-const HOME_OF_A_START: &str = "AI_USAGE_TEST_HOME_OF_A_START";
-
-/// Starts processes that all wait for the file `go`, and gives the identity each one got.
-fn identities(home: &Path, starts: &mut [Child], count: usize) -> Vec<Value> {
-    let has = |prefix: &str| {
-        let entries = fs::read_dir(home).unwrap();
-        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
-        names.filter(|name| name.starts_with(prefix)).count()
+fn is_one(home: &Path, count: usize) {
+    let identity = |index| -> Value {
+        let result = fs::read_to_string(Writers::result(home, index)).unwrap();
+        serde_json::from_str(&result).unwrap()
     };
-    while has("ready-") < count {
-        assert!(starts.iter_mut().all(|start| start.try_wait().unwrap().is_none()));
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    fs::write(home.join("go"), "").unwrap();
-    for start in starts {
-        assert!(start.wait().unwrap().success());
-    }
-    let result = |index| fs::read_to_string(home.join(format!("result-{index}.json"))).unwrap();
-    (0..count)
-        .map(|index| serde_json::from_str(&result(index)).unwrap())
-        .collect()
-}
-
-fn start(home: &Path, index: usize) -> Child {
-    Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "processes_that_start_together_get_one_identity"])
-        .env(HOME_OF_A_START, home)
-        .env("AI_USAGE_TEST_START", index.to_string())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap()
-}
-
-fn is_one(identities: &[Value], home: &Path) {
-    let distinct: BTreeSet<String> = identities.iter().map(ToString::to_string).collect();
-    assert_eq!(distinct.len(), 1, "{distinct:?}");
     let stored = files(home).read_machine().unwrap().unwrap();
-    assert_eq!(Value::from(stored.document().clone()), identities[0]);
+    for index in 0..count {
+        assert_eq!(identity(index), Value::from(stored.document().clone()), "{index}");
+    }
     assert_eq!(mode(&files(home).machine_file()), 0o600);
-    assert_eq!(fs::read_dir(home.join(".config/ai-usage")).unwrap().count(), 1);
+    assert_eq!(private_names(home), ["machine.json"]);
 }
+
+const TOGETHER: &str = "processes_that_start_together_get_one_identity";
 
 #[test]
 fn processes_that_start_together_get_one_identity() {
-    // The processes run this test too.
-    if let Some(home) = std::env::var_os(HOME_OF_A_START).map(PathBuf::from) {
-        let index = std::env::var("AI_USAGE_TEST_START").unwrap();
-        fs::write(home.join(format!("ready-{index}")), "").unwrap();
-        while !home.join("go").exists() {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+    if let Some((home, index)) = turn() {
         let machine = files(&home).ensure_machine(&clock()).unwrap();
         let document = Value::from(machine.document().clone());
-        fs::write(home.join(format!("result-{index}.json")), document.to_string()).unwrap();
+        fs::write(Writers::result(&home, index), document.to_string()).unwrap();
         return;
     }
     let home = TempDir::new().unwrap();
-    let mut starts: Vec<Child> = (0..8).map(|index| start(home.path(), index)).collect();
-    is_one(&identities(home.path(), &mut starts, 8), home.path());
+    let mut writers = Writers::new(home.path());
+    for _ in 0..8 {
+        writers.start(TOGETHER);
+    }
+    writers.finish();
+    is_one(home.path(), 8);
 }
 
 /// The two applications share a home while one replaces the other.
 #[test]
 #[ignore = "runs the TypeScript application, which needs bun and the installed packages"]
 fn both_applications_get_one_identity() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/local-machine/src/testing/machine-identity-subprocess.ts");
-    let start_typescript = |home: &Path, index: usize| {
-        Command::new("bun")
-            .args(["--no-env-file".as_ref(), script.as_os_str()])
-            .args([home.to_path_buf(), home.join(format!("ready-{index}"))])
-            .args([home.join("go"), home.join(format!("result-{index}.json"))])
-            .env("HOME", home)
-            .spawn()
-            .unwrap()
-    };
     for _ in 0..5 {
         let home = TempDir::new().unwrap();
-        let mut starts: Vec<Child> = (0..4)
-            .map(|index| start(home.path(), index))
-            .chain((4..8).map(|index| start_typescript(home.path(), index)))
-            .collect();
-        is_one(&identities(home.path(), &mut starts, 8), home.path());
+        let mut writers = Writers::new(home.path());
+        for _ in 0..4 {
+            writers.start(TOGETHER);
+            writers.start_typescript("machine-identity-subprocess.ts", |index, ready, go| {
+                let ready = ready.join(index.to_string());
+                vec![ready, go.to_path_buf(), Writers::result(home.path(), index)]
+            });
+        }
+        writers.finish();
+        is_one(home.path(), 8);
     }
 }
