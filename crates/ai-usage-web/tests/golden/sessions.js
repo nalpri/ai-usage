@@ -615,13 +615,22 @@ const MAXIMUM_WRITTEN_BYTES = 1200;
 const lines = (items) => `[\n${items.map((item) => JSON.stringify(item)).join(',\n')}\n]`;
 
 const main = async () => {
-  const [{ handleWebRpcRequest }, { canonicalJson }, observability, registry, runtime, sinks] = await Promise.all([
+  const [
+    { handleWebRpcRequest },
+    { canonicalJson },
+    observability,
+    registry,
+    runtime,
+    sinks,
+    { resetSessionQueryTotalsCacheForTests },
+  ] = await Promise.all([
     load('apps/web/src/lib/server/rpc/handler.server.ts'),
     load('packages/report-core/src/delegation-request.ts'),
     load('apps/web/src/server/web-read-observability.server.ts'),
     load('apps/web/src/lib/server/observability/web-read-runtime-registry.server.ts'),
     load('packages/effect-runtime/src/index.ts'),
     load('packages/effect-runtime/src/node/index.ts'),
+    load('packages/usage-store/src/session-query-sqlite.ts'),
   ]);
   // The application starts this with its server. Without it `session.page` answers QueryFailed.
   registry.webReadObservabilityRuntimeRegistry.install(
@@ -660,13 +669,11 @@ const main = async () => {
     const canonical = canonicalJson(answer);
     return {
       procedure,
-      question:
-        text.length > 700 ? { digest: createHash('sha256').update(text).digest('hex'), length: text.length } : text,
+      question: text,
       status: response.status,
       ...(canonical.length > MAXIMUM_WRITTEN_BYTES
         ? { digest: createHash('sha256').update(canonical).digest('hex'), bytes: canonical.length }
         : { answer }),
-      fullQuestion: text,
     };
   };
 
@@ -718,10 +725,11 @@ const main = async () => {
 
     const exchanges = [];
     const ask = async (store, damage, dbPath, list) => {
+      // It keeps lists by the name of their revision, which the damaged copies share.
+      resetSessionQueryTotalsCacheForTests();
       process.env.AI_USAGE_DATABASE_PATH = dbPath;
       for (const [procedure, question] of list) {
-        const { fullQuestion: _, ...exchange } = await answered(procedure, question);
-        exchanges.push({ store, damage, ...exchange });
+        exchanges.push({ store, damage, ...(await answered(procedure, question)) });
       }
     };
     const knownOf = async (dbPath) => {
@@ -758,7 +766,7 @@ const main = async () => {
           (
             await handleWebRpcRequest(
               new Request(`${ORIGIN}/rpc/session/page`, {
-                body: `{"json":${first.fullQuestion}}`,
+                body: `{"json":${first.question}}`,
                 headers: { 'content-type': 'application/json', host: new URL(ORIGIN).host },
                 method: 'POST',
               }),

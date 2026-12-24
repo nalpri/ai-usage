@@ -36,6 +36,7 @@ use crate::pages::tests::directory_of_pages;
 use crate::services::Services;
 
 mod report;
+mod session;
 
 const HISTORY: &str = "/api/v1/quota/history";
 const ANNOUNCEMENTS: &str = "/api/v1/quota/announcements";
@@ -110,8 +111,13 @@ impl Store {
     }
 
     fn change(self, statement: &str) -> Self {
-        Connection::open(self.path()).unwrap().execute_batch(statement).unwrap();
+        self.alter(statement);
         self
+    }
+
+    /// Does what a publication does while the server reads the store.
+    fn alter(&self, statement: &str) {
+        Connection::open(self.path()).unwrap().execute_batch(statement).unwrap();
     }
 }
 
@@ -131,7 +137,7 @@ struct Server {
     client: Client,
     origin: String,
     /// Kept for as long as the server reads it.
-    _store: Option<Store>,
+    store: Option<Store>,
 }
 
 impl Server {
@@ -147,6 +153,20 @@ impl Server {
         let zone = TimeZone::get("America/New_York").unwrap();
         let services = Services::new(database, clock, zone, announcements).with_longest_read(longest_read);
         Self::serving(listener, application(Some(services), None, port), port)
+    }
+
+    /// A server that measures what the lists of Sessions take.
+    async fn measured(store: Store) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let clock = Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap());
+        let announcements = reader("http://127.0.0.1:1/", || 0);
+        let services = Services::new(store.path(), clock, TimeZone::UTC, announcements).measured();
+        let started = Self::serving(listener, application(Some(services), None, port), port);
+        Self {
+            store: Some(store),
+            ..started
+        }
     }
 
     async fn of_demo() -> Self {
@@ -175,7 +195,7 @@ impl Server {
         Self {
             client: Client::builder().no_proxy().build().unwrap(),
             origin: format!("http://127.0.0.1:{port}"),
-            _store: None,
+            store: None,
         }
     }
 
@@ -183,7 +203,7 @@ impl Server {
     async fn of(store: Store) -> Self {
         let started = Self::start(store.path(), reader("http://127.0.0.1:1/", || 0)).await;
         Self {
-            _store: Some(store),
+            store: Some(store),
             ..started
         }
     }
