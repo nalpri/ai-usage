@@ -6,6 +6,7 @@
 //! this crate, directly or not.
 
 mod cache;
+pub mod claude_sessions;
 mod codex_app_server;
 pub mod codex_sessions;
 pub mod input;
