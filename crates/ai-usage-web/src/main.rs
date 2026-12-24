@@ -24,6 +24,8 @@
 //!   as UTC here.
 //! - Half of a surrogate pair is read as U+FFFD. So a stored text with one in it is answered with that character, and a
 //!   question with one has the fingerprint, and takes the cursors, of the same question with that character.
+//! - The days of an Overview without its advanced part are those of the zone, whatever the year. Before 1970 and after 2037
+//!   the other server takes the clock changes of another year for them, but not for the advanced part.
 //! - With `AI_USAGE_PERF` the size of what the pages carry of the answers is always zero, for they are files and carry none.
 //!   A demo measures nothing.
 //! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
