@@ -12,20 +12,19 @@ const PROJECT = '.claude/projects/-work';
 /** A file. The later ones changed later, unless they say when. */
 const file = (path, text, more = {}) => ({ path, text, modified: SECOND, ...more });
 const transcript = (id, records, more = {}) => file(`${more.project ?? PROJECT}/${id}.jsonl`, lines(records), more);
-/** A Session with one answer of so many tokens. */
+/** A Session with one answer of so many tokens. One that names another Session than its file would be a repeat of it. */
 const worked = (id, { tokens = 100, seconds = 10, folder = '/work/alpha', ...more } = {}) => [
-  { ...ask(`${id}-q`, 0), cwd: folder, sessionId: id, ...more },
+  { ...ask(`${id}-q`, 0), cwd: folder, ...more },
   {
     ...answer(`${id}-a`, `${id}-q`, seconds, { usage: { input_tokens: tokens } }),
     cwd: folder,
-    sessionId: id,
     ...more,
   },
 ];
 const idle = () => [{ type: 'mode', timestamp: at(0) }];
 const home = (...passes) => ({ budget: {}, passes: passes.map((changes) => ({ changes })) });
 const agentOf = (agent, parent, more = {}) =>
-  transcript(`agent-${agent}`, worked(parent, { isSidechain: true, ...more }), {
+  transcript(`agent-${agent}`, worked(parent, { isSidechain: true, sessionId: parent, ...more }), {
     project: `${PROJECT}/${more.below ?? parent}/subagents`,
   });
 const launching = (id, ...agents) => [
