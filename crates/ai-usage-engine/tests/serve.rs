@@ -87,7 +87,7 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     // How many sources the answer tells, with the report that is served.
     let disabling = Command::SetSourceEnabled {
         enabled: false,
-        source_id: SourceId::OpencodeSessions,
+        source_id: savings,
     };
     for (command, expected) in [
         (Command::RunSource { source_id: CODEX }, Ok(None)),
@@ -119,9 +119,9 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             None
         };
         if command == Command::DetectAll {
-            let histories = machine.path("home/.local/share/opencode");
+            let histories = machine.path("home/.local/share/rtk");
             std::fs::create_dir_all(&histories).unwrap();
-            std::fs::write(histories.join("opencode.db"), "").unwrap();
+            std::fs::write(histories.join("history.db"), "").unwrap();
         }
         let run = Execution::new(command.clone(), 5);
         let ended = client.complete(&run, &CancellationToken::new()).await;
