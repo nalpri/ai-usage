@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { chmod, link, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { hostToolEnvironment, runCommand } from '../run-command';
 
 const PORT = 4180;
 const INSTALLATION = '/product';
-/** Each document that is wrong is waited for: it may be about to be right. */
+/** Each document that is wrong is waited for: it may still change. */
 const SLOW_TEST_MS = 30_000;
 
 let root: string;
@@ -50,6 +50,63 @@ test('a document that a client of the engine takes is waited for and accepted', 
   expect(await checked).toBeNull();
 });
 
+test('a document that is still being published is waited for, however slow the engine is', async () => {
+  // As the reference publishes it: written under another name, linked to its own, and the other name taken away.
+  const temporary = path.join(path.dirname(document), '.rendezvous.tmp');
+  await writeFile(temporary, JSON.stringify(right), { mode: 0o600 });
+  await link(temporary, document);
+  const checked = check();
+  await Bun.sleep(1500);
+  await unlink(temporary);
+  expect(await checked).toBeNull();
+});
+
+test('a document that is replaced while it is read is read again', async () => {
+  const text = JSON.stringify(right);
+  const checked = check();
+  const next = path.join(root, 'next');
+  // Never the same for long, and wrong in another way each time: cut short, that of another engine, and gone.
+  for (let round = 0; round < 60; round += 1) {
+    const { [round % 3]: content = '' } = [
+      text.slice(0, round),
+      JSON.stringify({ ...right, port: PORT + round + 1 }),
+      '',
+    ];
+    await writeFile(next, content, { mode: 0o600 });
+    await rename(next, document);
+    await Bun.sleep(20);
+    if (round % 3 === 2) {
+      await unlink(document);
+    }
+  }
+  await publish(right);
+  expect(await checked).toBeNull();
+});
+
+test('a document that is written slowly is waited for', async () => {
+  await publish('');
+  const checked = check();
+  await Bun.sleep(600);
+  await publish(JSON.stringify(right).slice(0, 40));
+  await Bun.sleep(600);
+  await publish(right);
+  expect(await checked).toBeNull();
+});
+
+test('a document that stays a directory or a link is no file', async () => {
+  await mkdir(document);
+  expect(await check()).toBe('not-a-file');
+  await rm(document, { recursive: true });
+  await symlink('nowhere', document);
+  expect(await check()).toBe('not-a-file');
+});
+
+test('a document whose publication never ends is refused', async () => {
+  await publish(right);
+  await link(document, path.join(path.dirname(document), '.rendezvous.tmp'));
+  expect(await check(600)).toBe('never-published');
+});
+
 test('a document that never comes is no document', async () => {
   expect(await check(50)).toBe('exited 1');
 });
@@ -73,7 +130,7 @@ test(
     };
     for (const [content, reason] of Object.entries(refused)) {
       await publish(content);
-      expect(await check()).toBe(reason);
+      expect(await check(1000)).toBe(reason);
     }
   },
   SLOW_TEST_MS,
