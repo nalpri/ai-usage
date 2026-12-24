@@ -538,6 +538,7 @@ async fn announcements_come_from_the_page_and_fail_as_one() {
     for (input, issues) in [
         ("", json!([{"path": [], "message": "Expected object"}])),
         ("[]", json!([{"path": [], "message": "Expected object"}])),
+        ("1e999", json!([{"path": [], "message": "Expected object"}])),
         (
             r#"{"a":1,"b":2}"#,
             json!([{"path": ["a"], "message": "Expected never"}, {"path": ["b"], "message": "Expected never"}]),

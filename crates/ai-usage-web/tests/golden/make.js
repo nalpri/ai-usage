@@ -181,6 +181,7 @@ const QUESTIONS = {
     `{"from":"9",${MORNING},"maximumPoints":1,"maximumPoints":3e1}`,
     `{${MORNING},"maximumPoints":2.0}`,
     `{${MORNING},"maximumPoints":1e999,"maximumPoints":20}`,
+    `{${MORNING},"maximumPoints":1e999}`,
     `{${MORNING},"machineId":"\\ud800"}`,
     ...['1', '5001', '2.5', '"30"', 'true', '-0', '[]'].map((value) => `{${MORNING},"maximumPoints":${value}}`),
     ...['null', '""', '" "', '3', '{}'].map((value) => `{${MORNING},"machineId":${value}}`),
@@ -190,7 +191,7 @@ const QUESTIONS = {
     `{${range('2026-02-30T00:00:00.000Z', at('09:00'))}}`,
     `{"from":"${at('09:00')}"}`,
     `["${at('09:00')}","machine-one",null,"codex","${at('11:00')}"]`,
-    ...['{}', '[]', 'null', '"text"', '3', '{', "{'a':1}", '{"a":1,}', 'NaN'],
+    ...['{}', '[]', 'null', '"text"', '3', '1e999', '{', "{'a':1}", '{"a":1,}', 'NaN'],
   ],
   dense: [2, 3, 4, 5, 6, 7, 9, 14, 25, 40, 77, 120, 153, 1000].flatMap((maximum) => [
     `{${DAY},"maximumPoints":${maximum}}`,

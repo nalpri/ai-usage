@@ -1,5 +1,6 @@
 //! Reading the body of a request.
 
+use ai_usage_domain::json_input::is_out_of_range;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -17,9 +18,10 @@ pub trait Request: Sized {
     /// Every request is an object. This is the one place that says so: serde would also take a list, of the values of the
     /// members in their order.
     fn decode(body: Value) -> Result<Self, Vec<Issue>> {
+        let is_a_number = is_out_of_range(&body);
         match body {
-            Value::Object(members) => Self::of_members(members),
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Value::Object(members) if !is_a_number => Self::of_members(members),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
                 Err(vec![Issue::of_whole(Self::NO_OBJECT)])
             }
         }

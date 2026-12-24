@@ -12,8 +12,7 @@
 //!   page. It answers 403, and not 400, to an `application/x-sveltekit-formdata` without an origin.
 //! - A `Content-Length` with leading zeros is a length. The other server refuses it with 413. A body without a length is
 //!   refused with 413 too, once it is past the limit.
-//! - JSON of more than 128 levels is no JSON: the code and the status are the same, the message is another. A number out of
-//!   the range of a double reads as null, which is refused as well, unless the member may be null.
+//! - JSON of more than 127 levels is no JSON: the code and the status are the same, the message is another.
 //! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
 //!   that sends a byte now and then can keep one.
 //! - A demo answers no operation, as there. The synthetic answers for end-to-end tests are not here: the server does not
