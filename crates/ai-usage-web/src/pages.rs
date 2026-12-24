@@ -139,15 +139,16 @@ impl Pages {
             return Redirect::permanent(&format!("{canonical}{query}")).into_response();
         }
 
-        let is_immutable = path.starts_with(IMMUTABLE);
+        // The files are looked up by the decoded path too.
+        let decoded = segments.join("/");
         let mut file = self.files.clone();
         let mut response = without_dates(file.try_call(plain(&request)).await);
-        if response.status() == StatusCode::NOT_FOUND && !path.starts_with(BUILT) {
+        if response.status() == StatusCode::NOT_FOUND && !decoded.starts_with(BUILT) {
             // The application says itself, in its own words, that there is no such page.
             return self.shell.answer(&request.headers, StatusCode::NOT_FOUND);
         }
         let cached = match response.status() {
-            StatusCode::OK if is_immutable => "public,max-age=31536000,immutable",
+            StatusCode::OK if decoded.starts_with(IMMUTABLE) => "public,max-age=31536000,immutable",
             StatusCode::OK => "no-cache",
             _ => "no-store",
         };

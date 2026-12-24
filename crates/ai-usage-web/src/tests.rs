@@ -638,6 +638,13 @@ async fn pages_are_one_document_and_files_are_themselves() {
             ("client/_app/immutable/a.js plain", None),
             immutable,
         ),
+        // Its address may be written another way, and it is the same file.
+        (
+            "/%5Fapp/immutable/a.js",
+            200,
+            ("client/_app/immutable/a.js plain", None),
+            immutable,
+        ),
         (
             "/favicon.svg",
             200,
@@ -652,6 +659,8 @@ async fn pages_are_one_document_and_files_are_themselves() {
         ),
         ("/_app/immutable/gone.js", 404, ("", None), Some("no-store")),
         ("/_app/gone.js", 404, ("", None), Some("no-store")),
+        ("/%5Fapp/immutable/gone.js", 404, ("", None), Some("no-store")),
+        ("/_app%2Fgone.js", 404, ("", None), Some("no-store")),
         ("/_app/immutable", 404, ("", None), Some("no-store")),
         // What describes the pages is no file of theirs.
         ("/shell.json", 404, SHELL, Some("no-cache")),
