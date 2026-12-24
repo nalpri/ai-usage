@@ -504,8 +504,8 @@ fn refreshing(machine: &Machine, script: &str) -> (Child, Pid) {
 fn an_interrupted_refresh_stops_its_engine() {
     for (signal, code) in [(Signal::INT, 130), (Signal::TERM, 143)] {
         let machine = Machine::new();
-        // It leaves the store in order before it goes, and says which signal it got.
-        let traps = "trap 'echo interrupted > \"$AI_USAGE_TEMP_ROOT/told\"; exit 0' INT\n\
+        // It has a last word, leaves the store in order before it goes, and says which signal it got.
+        let traps = "trap 'echo leaving >&2; echo interrupted > \"$AI_USAGE_TEMP_ROOT/told\"; exit 0' INT\n\
                      trap 'echo terminated > \"$AI_USAGE_TEMP_ROOT/told\"; exit 0' TERM\n";
         let (child, engine) = refreshing(&machine, &format!("{traps}{ENDLESS}"));
         kill_process(pid_of(&child), signal).unwrap();

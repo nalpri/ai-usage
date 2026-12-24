@@ -1,5 +1,6 @@
 //! An engine that is started for one command and ends with it.
 
+use std::future::pending;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -132,7 +133,8 @@ impl Foreground {
 
     /// Waits until the engine ended and closed both outputs.
     async fn ended(&mut self) -> Result<Ended, EngineError> {
-        let (mut output, mut errors) = (self.child.stdout.take(), self.child.stderr.take());
+        // Both stay with the child: an engine that is told to stop before this ends still has something to say.
+        let (output, errors) = (&mut self.child.stdout, &mut self.child.stderr);
         let answer = async {
             let mut answer = Vec::new();
             each_chunk(output.as_mut(), |chunk| {
@@ -169,9 +171,23 @@ impl Foreground {
         let Some(leader) = self.leader else {
             return;
         };
+        // Nobody listens to its last words any more, but an engine whose words find no reader dies of them, and leaves the
+        // store as it is.
+        let (mut output, mut errors) = (self.child.stdout.take(), self.child.stderr.take());
+        let unheard = async {
+            let _are_read = tokio::join!(
+                each_chunk(output.as_mut(), |_| Ok(())),
+                each_chunk(errors.as_mut(), |_| Ok(()))
+            );
+            pending::<()>().await;
+        };
         // The one failure is that it is gone.
         let _is_told = kill_process(leader, signal);
-        if timeout(GRACE, self.child.wait()).await.is_err() {
+        let has_stopped = tokio::select! {
+            stopped = timeout(GRACE, self.child.wait()) => stopped.is_ok(),
+            () = unheard => false,
+        };
+        if !has_stopped {
             let _is_killed = kill_process_group(leader, Signal::KILL);
             let _status = self.child.wait().await;
         }
