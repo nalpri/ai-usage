@@ -37,6 +37,9 @@ const privateFragment = (text: string): string | undefined => {
   return privateNames().some((name) => wholeWord(name).test(text)) ? 'the operator or the machine' : undefined;
 };
 
+/** A JSON pointer writes a `/` in a key as `~1` and a `~` as `~0`, and so may a text that quotes one. */
+const withoutPointerEscapes = (text: string): string => text.replaceAll('~1', '/').replaceAll('~0', '~');
+
 /** Every string of a value, object keys included, as it is and not as JSON escapes it. */
 const stringsIn = (value: JsonValue): string[] => {
   if (typeof value === 'string') {
@@ -57,6 +60,7 @@ export const assertPublishable = (label: string, evidence: JsonValue): void => {
     throw new VerificationRefusal('evidence.oversized', `${label} is larger than ${MAX_EVIDENCE_BYTES} bytes.`);
   }
   const fragment = stringsIn(evidence)
+    .flatMap((text) => [text, withoutPointerEscapes(text)])
     .map(privateFragment)
     .find((found) => found !== undefined);
   if (fragment !== undefined) {
