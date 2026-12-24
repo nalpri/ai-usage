@@ -158,7 +158,7 @@ impl PartialSchema for Name {
 impl ToSchema for Name {}
 
 /// What `String.trim` leaves: it removes the spaces of Unicode, less the "next line" control and with the byte order mark.
-fn trimmed(text: &str) -> &str {
+pub(crate) fn trimmed(text: &str) -> &str {
     text.trim_matches(|character: char| character == '\u{feff}' || (character.is_whitespace() && character != '\u{85}'))
 }
 
