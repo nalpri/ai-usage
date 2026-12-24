@@ -12,7 +12,7 @@ use ai_usage_sources::input::HistoryError;
 use futures_util::future::BoxFuture;
 
 use super::session_rows::{Collected, Unpublished};
-use super::{Detection, Host, Lane, Run, RunFailure, RunResult, Source};
+use super::{Detection, Host, Lane, Run, RunFailure, RunResult, Source, blocking};
 use crate::report;
 
 const SOURCE: SourceId = SourceId::CodexSessions;
@@ -49,14 +49,7 @@ impl CodexSessions {
             total: None,
         });
         let source = Arc::clone(&self);
-        let reading = tokio::task::spawn_blocking(move || (source.read(&run), run));
-        let (read, run) = reading.await.map_err(|error| {
-            if error.is_panic() {
-                report::source_failed(SOURCE, "collector-panicked");
-                return RunFailure::Failed;
-            }
-            RunFailure::Stopped
-        })?;
+        let (read, run) = blocking(SOURCE, move || (source.read(&run), run)).await?;
         run.go_on()?;
         let collection = read.map_err(|error| {
             report::source_failed(SOURCE, error.reason());
@@ -96,6 +89,8 @@ impl Source for CodexSessions {
 mod tests {
     use std::fs;
 
+    use ai_usage_config::catalogue::SourceGroup;
+
     use super::*;
     use crate::sources::fixture::{Fixture, run_of};
     use crate::sources::ported;
@@ -121,7 +116,8 @@ mod tests {
         let machine = Fixture::new().await;
         for source in ported(&machine.host) {
             let is_provider = source.lane() == Lane::Provider;
-            assert_eq!(is_provider, source.id() != SOURCE);
+            let asks_one = source.id().definition().group == SourceGroup::ProviderUsage;
+            assert_eq!(is_provider, asks_one, "{}", source.id());
         }
     }
 }

@@ -121,6 +121,22 @@ impl Publications {
         self.state.requested_generation
     }
 
+    /// What changed last is not to be published before it was asked what RTK saved there.
+    pub(crate) fn require_savings(&mut self) {
+        self.state.rtk_required_generation = self.state.dirty_generation;
+    }
+
+    pub(crate) fn awaits_savings(&self) -> bool {
+        self.state.rtk_required_generation > self.state.rtk_completed_generation
+    }
+
+    /// Notes that RTK was asked, whatever it said. Returns the last request when it waited for that.
+    pub(crate) fn note_savings(&mut self) -> Option<u64> {
+        let has_waited = self.awaits_savings();
+        self.state.rtk_completed_generation = self.state.rtk_required_generation;
+        (has_waited && self.state.pending_demand).then_some(self.state.requested_generation)
+    }
+
     /// Notes that somebody asked for a publication, and returns the number of the request.
     pub(crate) fn note_request(&mut self) -> u64 {
         self.has_request = true;

@@ -6,6 +6,7 @@
 mod codex_sessions;
 #[cfg(test)]
 mod fixture;
+mod rtk_savings;
 mod session_rows;
 mod usage_limits;
 mod warnings;
@@ -28,6 +29,7 @@ use crate::own_machine::OwnMachine;
 use crate::report;
 use crate::store::{Store, WriteError};
 use codex_sessions::CodexSessions;
+use rtk_savings::RtkSource;
 use usage_limits::UsageLimits;
 
 /// What the sources share.
@@ -43,19 +45,21 @@ pub(crate) struct Host {
 /// Every source this engine can collect, in the order of the catalogue. The others are told as not collected yet.
 pub(crate) fn ported(host: &Arc<Host>) -> Vec<Arc<dyn Source>> {
     let limits = LiveQuota::ALL.map(|quota| Arc::new(UsageLimits::new(quota, Arc::clone(host))) as Arc<dyn Source>);
-    let codex = Arc::new(CodexSessions::new(Arc::clone(host)));
-    std::iter::once(codex as Arc<dyn Source>).chain(limits).collect()
+    let mut sources: Vec<Arc<dyn Source>> = vec![Arc::new(CodexSessions::new(Arc::clone(host)))];
+    sources.extend(limits);
+    sources.push(Arc::new(RtkSource::new(Arc::clone(host))));
+    sources
 }
 
 impl Host {
     /// Whether one of these files or directories is there, where this platform or another one keeps it.
-    fn has_any(&self, paths: [fn(HarnessPaths) -> PathBuf; 2]) -> bool {
+    fn has_any(&self, paths: &[fn(HarnessPaths) -> PathBuf]) -> bool {
         let mut candidates = paths.iter().flat_map(|path| HarnessPaths::candidates(&self.home, path));
         candidates.any(|path| path.exists())
     }
 
     fn has_used_codex(&self) -> bool {
-        self.has_any([|paths| paths.codex.sessions, |paths| paths.codex.session_index])
+        self.has_any(&[|paths| paths.codex.sessions, |paths| paths.codex.session_index])
     }
 
     async fn write<T: Send + 'static>(
@@ -71,6 +75,20 @@ impl Host {
             }
         })
     }
+}
+
+/// Does work that waits for the disk, on a thread where it holds nobody up.
+async fn blocking<T: Send + 'static>(
+    source: SourceId,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, RunFailure> {
+    tokio::task::spawn_blocking(work).await.map_err(|error| {
+        if error.is_panic() {
+            report::source_failed(source, "collector-panicked");
+            return RunFailure::Failed;
+        }
+        RunFailure::Stopped
+    })
 }
 
 pub(crate) trait Source: Send + Sync {

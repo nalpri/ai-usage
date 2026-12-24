@@ -52,10 +52,10 @@ impl UsageLimits {
         match self.quota {
             LiveQuota::Codex => has_client || host.has_used_codex(),
             LiveQuota::Claude => {
-                has_client && host.has_any([|paths| paths.claude.projects, |paths| paths.claude.history])
+                has_client && host.has_any(&[|paths| paths.claude.projects, |paths| paths.claude.history])
             }
             LiveQuota::OpenCode => {
-                has_client && host.has_any([|paths| paths.opencode.live, |paths| paths.opencode.stable])
+                has_client && host.has_any(&[|paths| paths.opencode.live, |paths| paths.opencode.stable])
             }
         }
     }

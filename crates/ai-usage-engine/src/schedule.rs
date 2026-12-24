@@ -10,7 +10,8 @@
 //! A demand for a source that has a job joins it. Whoever asked can stop waiting, and the run goes on for the others.
 //!
 //! A publication has its turn among the sources that read histories, for it reads what they write. One that follows a
-//! change lets those that are due go first, so that their changes are published with it.
+//! change lets those that are due go first, so that their changes are published with it. And whenever Sessions changed,
+//! RTK is asked what it saved in them before they are published.
 
 #[cfg(test)]
 mod publication_tests;
@@ -39,7 +40,7 @@ use crate::publication::PublicationFailure;
 use crate::publication::demand::{Attempt, Next};
 use crate::report::{self, Miss};
 use crate::sources::{Detection, Lane, ProgressReport, Run, RunFailure, RunResult, Source};
-use state::{Job, Start, State};
+use state::{Finish, Job, Start, State};
 
 /// How long a run may take to end once it was stopped. Then it is dropped, which kills what it started.
 const ENDING: Duration = Duration::from_secs(10);
@@ -548,6 +549,10 @@ impl Scheduler {
 
     /// Publishes, unless something else is about to change the report again and nobody asked for it now.
     fn start_publication(&mut self, patience: u8) {
+        if self.waits_for_savings() {
+            self.lane(Lane::Heavy).queue.push_back(Queued::Publication { patience });
+            return;
+        }
         if let Some(patience) = patience.checked_sub(1)
             && !self.state.publications().has_request()
             && let Some(wait) = self.wait_for_others()
@@ -571,6 +576,14 @@ impl Scheduler {
             });
             EndedWork::Publication { attempt, result }
         });
+    }
+
+    /// Whether RTK is queued to be asked about Sessions that changed. No report shows them without its answer, whoever
+    /// asks for one.
+    fn waits_for_savings(&self) -> bool {
+        let [_, heavy] = &self.lanes;
+        let is_savings = |queued: &Queued| matches!(queued, Queued::Run(run) if run.job.source == SourceId::RtkSavings);
+        self.state.publications().awaits_savings() && heavy.queue.iter().any(is_savings)
     }
 
     /// How long a publication lets the sources go first that may change the report: not at all when one is queued, for
@@ -666,7 +679,11 @@ impl Scheduler {
         // A sleep during the run is over, and moves nothing that is set from here on.
         self.note_sleep();
         let now = self.clock.now();
-        let request = self.state.finish(source, &result, now);
+        let Finish { request, savings } = self.state.finish(source, &result, now);
+        if let Some(job) = savings {
+            self.timers.remove(&job.source);
+            self.queue(job, None);
+        }
         self.tell();
         // One that failed and is about to be tried again has this too.
         if request.is_some() && self.publication_due.is_none() {

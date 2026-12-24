@@ -30,11 +30,11 @@ pub(super) const NOT_RETIRED: &str = "rowRetirement.storeRefused";
 pub(super) struct Unpublished(Arc<AtomicBool>);
 
 impl Unpublished {
-    fn note(&self, is_changed: bool) {
+    pub(super) fn note(&self, is_changed: bool) {
         self.0.fetch_or(is_changed, Ordering::Relaxed);
     }
 
-    fn take(&self) -> bool {
+    pub(super) fn take(&self) -> bool {
         self.0.swap(false, Ordering::Relaxed)
     }
 }
@@ -164,7 +164,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
     }
 }
 
-fn count(length: usize) -> u64 {
+pub(super) fn count(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
 }
 

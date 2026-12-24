@@ -17,6 +17,7 @@ const READ: &str = "readLocalRows";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RowVersion {
     pub row_key: String,
+    /// Empty when the column holds no text, so nothing tells whether the row changed.
     pub content_hash: String,
 }
 
@@ -31,7 +32,8 @@ pub fn list_local_rows(writer: &mut StoreWriter, machine_id: &str) -> Result<Vec
         let mut rows = statement.query([machine_id])?;
         let mut versions = Vec::new();
         while let Some(row) = rows.next()? {
-            if let (Some(row_key), Some(content_hash)) = (text_of(row, 0)?, text_of(row, 1)?) {
+            if let Some(row_key) = text_of(row, 0)? {
+                let content_hash = text_of(row, 1)?.unwrap_or_default();
                 versions.push(RowVersion { row_key, content_hash });
             }
         }
@@ -59,14 +61,11 @@ pub fn read_local_rows<T>(
             let Some(row) = rows.next()? else {
                 continue;
             };
-            let Some(content_hash) = text_of(row, 1)? else {
-                continue;
-            };
             let json = row.get_ref(0)?.as_str().ok();
             let usage = json.and_then(|json| UsageRow::parse(json, &order));
             let version = RowVersion {
                 row_key: row_key.clone(),
-                content_hash,
+                content_hash: text_of(row, 1)?.unwrap_or_default(),
             };
             found.push((version, usage.as_ref().map(&read)));
         }

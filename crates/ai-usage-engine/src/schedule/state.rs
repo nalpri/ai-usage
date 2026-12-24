@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_config::sections::source_policies::SourcePolicies;
 use ai_usage_control::identity::{InstanceId, Instant};
 use ai_usage_control::output::Publication;
@@ -77,6 +77,15 @@ pub(crate) enum Start {
     Skip {
         again: Option<Job>,
     },
+}
+
+/// What follows a run that ended.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Finish {
+    /// The number of the publication request that whoever waits for the run waits for too.
+    pub(crate) request: Option<u64>,
+    /// The Sessions changed, so RTK is asked what it saved there. This job has to be queued.
+    pub(crate) savings: Option<Job>,
 }
 
 impl State {
@@ -230,11 +239,21 @@ impl State {
         }
     }
 
-    /// Notes how a run ended. When it changed what is stored, that asks for a publication: the number of the request is
-    /// returned.
-    pub(crate) fn finish(&mut self, id: SourceId, result: &RunResult, now: Timestamp) -> Option<u64> {
+    /// Notes how a run ended. When it changed what is stored, that asks for a publication.
+    ///
+    /// The sources of Sessions and RTK run one after the other, so no Session changes while RTK is asked.
+    pub(crate) fn finish(&mut self, id: SourceId, result: &RunResult, now: Timestamp) -> Finish {
         let has_changed = result.as_ref().is_ok_and(|report| report.has_changed);
-        let request = has_changed.then(|| self.publications.note_change());
+        let mut request = has_changed.then(|| self.publications.note_change());
+        let has_changed_sessions = has_changed && matches!(id.definition().group, SourceGroup::Sessions { .. });
+        let needs_savings = has_changed_sessions && self.is_eligible(SourceId::RtkSavings);
+        if needs_savings {
+            self.publications.require_savings();
+        }
+        if id == SourceId::RtkSavings {
+            let awaited = self.publications.note_savings();
+            request = request.or(awaited);
+        }
         let source = self.source_mut(id);
         if let JobPhase::Running { since } = source.phase {
             source.duration_ms = Some(milliseconds(since, now).min(LONGEST_RUN));
@@ -277,7 +296,12 @@ impl State {
             }
         };
         self.changed(now);
-        request
+        let savings = if needs_savings {
+            self.admit(SourceId::RtkSavings, now)
+        } else {
+            None
+        };
+        Finish { request, savings }
     }
 
     /// Says when the source is due next. `false` when it is not to be collected by itself.
