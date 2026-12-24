@@ -568,7 +568,7 @@ fn store_cursor(
 }
 
 /// An instant in any spelling with a zone, in milliseconds. A row may hold one that no version of the store writes.
-fn read_instant(text: &str) -> Option<i64> {
+pub(crate) fn read_instant(text: &str) -> Option<i64> {
     // A timestamp ends a day before the last one that can be written.
     instant_ms(text).or_else(|| text.parse().ok().map(Timestamp::as_millisecond))
 }
@@ -588,6 +588,7 @@ fn refused(writer: &StoreWriter, operation: &'static str, message: impl Into<Str
 
 #[cfg(test)]
 mod tests {
+    use ai_usage_platform::clock::Clock;
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -596,7 +597,8 @@ mod tests {
     #[test]
     fn thinning_goes_on_until_nothing_is_left_to_delete() {
         let directory = TempDir::new().unwrap();
-        let mut writer = StoreWriter::open(&directory.path().join("usage-store.sqlite")).unwrap();
+        let clock = Clock::from_environment().unwrap();
+        let mut writer = StoreWriter::open(&directory.path().join("usage-store.sqlite"), &clock).unwrap();
         let items = (10..20)
             .map(|minute| QuotaItem {
                 observation: json!({

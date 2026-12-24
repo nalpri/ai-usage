@@ -291,7 +291,7 @@ fn reset_credit_of(value: &Value) -> Option<ResetCredit> {
 }
 
 /// What `String.trim` removes: the spaces of Unicode, less the "next line" control and with the byte order mark.
-fn is_javascript_space(character: char) -> bool {
+pub fn is_javascript_space(character: char) -> bool {
     character == '\u{feff}' || (character.is_whitespace() && character != '\u{85}')
 }
 

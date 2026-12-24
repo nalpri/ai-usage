@@ -11,24 +11,16 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::path::Path;
+use std::process::Command;
 use std::sync::Barrier;
-use std::time::Duration;
 
 use ai_usage_config::error::ConfigFault;
-use ai_usage_config::files::ConfigFiles;
-use ai_usage_platform::clock::Clock;
 use serde_json::{Value, json};
+use support::{Writers, clock, files, private_names, turn};
 use tempfile::TempDir;
 
-fn files(home: &Path) -> ConfigFiles {
-    ConfigFiles::new(home, &home.join("installation"))
-}
-
-fn clock() -> Clock {
-    Clock::from_environment().unwrap()
-}
+mod support;
 
 fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().mode() & 0o777
@@ -62,13 +54,68 @@ fn a_first_start_gives_the_machine_an_identity_that_stays() {
 
     let written = fs::metadata(&path).unwrap();
     assert_eq!(files.ensure_machine(&clock()).unwrap(), machine);
-    assert_eq!(files.read_machine().unwrap(), Some(machine));
+    assert_eq!(files.read_machine().unwrap(), Some(machine.clone()));
     let now = fs::metadata(&path).unwrap();
     assert_eq!(
         (now.ino(), now.modified().unwrap()),
         (written.ino(), written.modified().unwrap())
     );
-    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+
+    for is_gone in [false, true] {
+        if is_gone {
+            fs::remove_file(files.machine_file()).unwrap();
+        }
+        let renamed = files.rename_machine(&machine, "Desk", &clock()).unwrap();
+        assert_eq!((&renamed.id, renamed.label.as_str()), (&machine.id, "Desk"));
+        assert_eq!(files.read_machine().unwrap(), Some(renamed));
+        assert_eq!(private_names(home.path()), ["machine.json"]);
+    }
+}
+
+#[test]
+fn another_name_leaves_the_rest_of_the_file_as_it_is_now() {
+    let home = home_with(r#"{"id":"machine-1 \ud800","label":"cut \udc00"}"#);
+    let files = files(home.path());
+    let machine = files.read_machine().unwrap().unwrap();
+    // A later version adds a member while the engine runs.
+    fs::write(
+        files.machine_file(),
+        r#"{"later":"\udc00","id":"machine-1 \ud800","label":""}"#,
+    )
+    .unwrap();
+    let renamed = files.rename_machine(&machine, "Desk \u{fdd0}", &clock()).unwrap();
+    assert_eq!(renamed.label, "Desk \u{fdd0}");
+    let renamed = files.rename_machine(&machine, "Desk", &clock()).unwrap();
+    assert_eq!((renamed.id, renamed.label.as_str()), (machine.id, "Desk"));
+    // What `JSON.stringify({ ...JSON.parse(text), label: 'Desk' }, null, 2)` makes of it.
+    let expected = "{\n  \"later\": \"\\udc00\",\n  \"id\": \"machine-1 \\ud800\",\n  \"label\": \"Desk\"\n}\n";
+    assert_eq!(fs::read_to_string(files.machine_file()).unwrap(), expected);
+}
+
+#[test]
+fn another_name_replaces_no_other_identity_and_no_damaged_file() {
+    let home = home_with(r#"{"id":"machine-1","label":""}"#);
+    let files = files(home.path());
+    let machine = files.read_machine().unwrap().unwrap();
+    for (text, expected) in [
+        (
+            r#"{"id":"machine-2","label":"private"}"#,
+            "machine config holds another identity than the one in use: ",
+        ),
+        ("{ private", "machine config is not valid JSON"),
+        (r#"{"id":"machine-1"}"#, "Invalid machine config: "),
+        ("", "machine config is not valid JSON"),
+    ] {
+        fs::write(files.machine_file(), text).unwrap();
+        let error = files
+            .rename_machine(&machine, "Desk", &clock())
+            .unwrap_err()
+            .to_string();
+        let start = format!("writeMachineConfig {}: {expected}", files.machine_file().display());
+        assert!(error.starts_with(&start) && !error.contains("private"), "{error}");
+        assert_eq!(fs::read_to_string(files.machine_file()).unwrap(), text);
+        assert_eq!(private_names(home.path()), ["machine.json"]);
+    }
 }
 
 #[test]
@@ -145,69 +192,36 @@ fn a_directory_that_cannot_be_written_leaves_nothing_behind() {
     }
 }
 
-const HOME_OF_A_START: &str = "AI_USAGE_TEST_HOME_OF_A_START";
-
-/// Starts processes that all wait for the file `go`, and gives the identity each one got.
-fn identities(home: &Path, starts: &mut [Child], count: usize) -> Vec<Value> {
-    let has = |prefix: &str| {
-        let entries = fs::read_dir(home).unwrap();
-        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
-        names.filter(|name| name.starts_with(prefix)).count()
+fn is_one(home: &Path, count: usize) {
+    let identity = |index| -> Value {
+        let result = fs::read_to_string(Writers::result(home, index)).unwrap();
+        serde_json::from_str(&result).unwrap()
     };
-    while has("ready-") < count {
-        assert!(starts.iter_mut().all(|start| start.try_wait().unwrap().is_none()));
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    fs::write(home.join("go"), "").unwrap();
-    for start in starts {
-        assert!(start.wait().unwrap().success());
-    }
-    let result = |index| fs::read_to_string(home.join(format!("result-{index}.json"))).unwrap();
-    (0..count)
-        .map(|index| serde_json::from_str(&result(index)).unwrap())
-        .collect()
-}
-
-fn start(home: &Path, index: usize) -> Child {
-    start_by(&mut Command::new(std::env::current_exe().unwrap()), home, index)
-}
-
-fn start_by(program: &mut Command, home: &Path, index: usize) -> Child {
-    program
-        .args(["--exact", "processes_that_start_together_get_one_identity"])
-        .env(HOME_OF_A_START, home)
-        .env("AI_USAGE_TEST_START", index.to_string())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap()
-}
-
-fn is_one(identities: &[Value], home: &Path) {
-    let distinct: BTreeSet<String> = identities.iter().map(ToString::to_string).collect();
-    assert_eq!(distinct.len(), 1, "{distinct:?}");
     let stored = files(home).read_machine().unwrap().unwrap();
-    assert_eq!(Value::from(stored.document().clone()), identities[0]);
+    for index in 0..count {
+        assert_eq!(identity(index), Value::from(stored.document().clone()), "{index}");
+    }
     assert_eq!(mode(&files(home).machine_file()), 0o600);
-    assert_eq!(fs::read_dir(home.join(".config/ai-usage")).unwrap().count(), 1);
+    assert_eq!(private_names(home), ["machine.json"]);
 }
+
+const TOGETHER: &str = "processes_that_start_together_get_one_identity";
 
 #[test]
 fn processes_that_start_together_get_one_identity() {
-    // The processes run this test too.
-    if let Some(home) = std::env::var_os(HOME_OF_A_START).map(PathBuf::from) {
-        let index = std::env::var("AI_USAGE_TEST_START").unwrap();
-        fs::write(home.join(format!("ready-{index}")), "").unwrap();
-        while !home.join("go").exists() {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+    if let Some((home, index)) = turn() {
         let machine = files(&home).ensure_machine(&clock()).unwrap();
         let document = Value::from(machine.document().clone());
-        fs::write(home.join(format!("result-{index}.json")), document.to_string()).unwrap();
+        fs::write(Writers::result(&home, index), document.to_string()).unwrap();
         return;
     }
     let home = TempDir::new().unwrap();
-    let mut starts: Vec<Child> = (0..8).map(|index| start(home.path(), index)).collect();
-    is_one(&identities(home.path(), &mut starts, 8), home.path());
+    let mut writers = Writers::new(home.path());
+    for _ in 0..8 {
+        writers.start(TOGETHER);
+    }
+    writers.finish();
+    is_one(home.path(), 8);
 }
 
 /// Each start may take the new lock of another one for the stale one that was there before it.
@@ -245,37 +259,30 @@ fn a_umask_that_closes_files_to_their_owner_does_no_harm() {
     shell
         .args(["-c", r#"umask 0477; exec "$@""#, "sh"])
         .arg(std::env::current_exe().unwrap());
-    let mut start = start_by(&mut shell, home.path(), 0);
-    fs::write(home.path().join("go"), "").unwrap();
-    assert!(start.wait().unwrap().success());
+    let mut writers = Writers::new(home.path());
+    writers.start_by(&mut shell, TOGETHER);
+    writers.finish();
     // The process could not read its own answer either.
-    let result = home.path().join("result-0.json");
+    let result = Writers::result(home.path(), 0);
     fs::set_permissions(&result, fs::Permissions::from_mode(0o600)).unwrap();
-    let identity: Value = serde_json::from_str(&fs::read_to_string(result).unwrap()).unwrap();
-    is_one(&[identity], home.path());
+    is_one(home.path(), 1);
 }
 
 /// The two applications share a home while one replaces the other.
 #[test]
 #[ignore = "runs the TypeScript application, which needs bun and the installed packages"]
 fn both_applications_get_one_identity() {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/local-machine/src/testing/machine-identity-subprocess.ts");
-    let start_typescript = |home: &Path, index: usize| {
-        Command::new("bun")
-            .args(["--no-env-file".as_ref(), script.as_os_str()])
-            .args([home.to_path_buf(), home.join(format!("ready-{index}"))])
-            .args([home.join("go"), home.join(format!("result-{index}.json"))])
-            .env("HOME", home)
-            .spawn()
-            .unwrap()
-    };
     for _ in 0..5 {
         let home = TempDir::new().unwrap();
-        let mut starts: Vec<Child> = (0..4)
-            .map(|index| start(home.path(), index))
-            .chain((4..8).map(|index| start_typescript(home.path(), index)))
-            .collect();
-        is_one(&identities(home.path(), &mut starts, 8), home.path());
+        let mut writers = Writers::new(home.path());
+        for _ in 0..4 {
+            writers.start(TOGETHER);
+            writers.start_typescript("machine-identity-subprocess.ts", |index, ready, go| {
+                let ready = ready.join(index.to_string());
+                vec![ready, go.to_path_buf(), Writers::result(home.path(), index)]
+            });
+        }
+        writers.finish();
+        is_one(home.path(), 8);
     }
 }

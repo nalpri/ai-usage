@@ -8,6 +8,8 @@ import path from 'node:path';
  * `--verification` compiles the same sources with what the verification harness steers from outside, in a target
  * directory of its own. A production program that contains any of it fails the build.
  *
+ * `web` holds the pages, as `apps/web` builds them for the Rust web server.
+ *
  * The output directory must be new or empty. The build removes nothing but its own staging directory, when it fails.
  */
 
@@ -71,6 +73,16 @@ const compile = async (root: string, isVerification: boolean): Promise<ReadonlyM
       return [name, executable];
     }),
   );
+};
+
+/** By the scripts of `apps/web`, which know what its build needs. They need the dependencies of the repository. */
+const buildPages = async (root: string, out: string): Promise<void> => {
+  const command = ['bun', '--no-env-file', 'run', '--cwd', 'apps/web', 'build:static', '--out', out];
+  const child = Bun.spawn(command, { cwd: root, stderr: 'inherit', stdin: 'ignore', stdout: 'ignore' });
+  const exitCode = await child.exited;
+  if (exitCode !== 0) {
+    throw new Error(`The build of the pages exited ${exitCode}.`);
+  }
 };
 
 const refuseVerificationIn = async (name: string, file: string): Promise<void> => {
@@ -162,6 +174,7 @@ export const buildCandidate = async (
         await refuseVerificationIn(name, staged);
       }
     }
+    await buildPages(root, path.join(staging, 'web'));
     if (isVerification) {
       await bundlePlot(root, path.join(staging, 'seams'));
     }

@@ -106,6 +106,7 @@ Set by tooling; do not set by hand:
 | `AI_USAGE_WEB_ADAPTER_*` | Owned by `apps/web/start.mjs`; inherited values are deleted |
 | `AI_USAGE_PRODUCTION_SMOKE`, `AI_USAGE_CODEX_FIXTURE_LOG` | The production smoke and the runtime I/O measurement |
 | `AI_USAGE_PRODUCTION_E2E_*`, `AI_USAGE_*_E2E`, `AI_USAGE_*_RECORD`, `AI_USAGE_NATIVE_CODEX_*`, `AI_USAGE_CODEX_NATIVE_REFUSAL`, `AI_USAGE_PLAN073_SMOKE_DIR`, `AI_USAGE_WORK_CAPTURES_DIR`, `AI_USAGE_SESSION_BENCHMARK_OUTPUT` | The browser suites and their fixtures (`apps/web/playwright.*.config.ts`, `apps/web/e2e/`) |
+| `AI_USAGE_STATIC_E2E_CANDIDATE` | Whoever runs the browser suite of the static pages: the candidate it opens |
 
 ## Implementation choices
 
@@ -234,12 +235,15 @@ Format with `cargo fmt --all`. The pre-commit hook leaves Rust alone, because
 `rustfmt` also rewrites the unstaged modules of a staged file.
 
 Neither command starts the TypeScript application, since its packages may not be
-installed. The tests of the engine protocol against the TypeScript engine and
-client run on request, in throwaway directories. They need `bun` and the
-installed packages:
+installed. The tests that run both applications together run on request, in
+throwaway directories: the engine protocol with either engine and client, and the
+configuration files that both write at once. They need `bun` and the installed
+packages. Run them when the protocol, the lock or the text of these files changes
+on either side:
 
 ```sh
 cargo test -p ai-usage-control --test live -- --ignored
+cargo test -p ai-usage-config --test writing --test updating -- --ignored
 ```
 
 Build the candidate into a directory of its own, always in release mode:
@@ -248,6 +252,10 @@ Build the candidate into a directory of its own, always in release mode:
 bun run build:rust --out /absolute/directory
 bun run build:rust --out /absolute/directory --verification
 ```
+
+The candidate holds the programs in `bin` and the pages of the application in
+`web`, where `bin/ai-usage-web` looks for them. The build of the pages needs the
+dependencies of the repository (`bun install`).
 
 `candidate.json` says what was built. Its `commit` is null when the checkout had
 uncommitted changes. The output directory must be new or empty: an earlier
@@ -291,6 +299,17 @@ bun run test:web-production
 bun run test:web-dev-build-isolation
 bun run test:e2e-production
 bun run --cwd apps/web benchmark:session-scroll
+```
+
+The scripts of `apps/web` read the generated API client. The commands at the root
+make it first; before one of those scripts by hand in a new checkout, run
+`bun run --cwd packages/api-client build`.
+
+Open the static pages of a production candidate, served by its Rust web server
+over a synthetic store:
+
+```sh
+AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

@@ -6,8 +6,8 @@
 //!
 //! What can still go wrong: between the last look at a lock and its removal, or between the last look and the write,
 //! another writer can come in. It takes a stall of a minute in the middle of a write, or three writers that meet on one
-//! stale lock. So the lock alone does not keep a file from being written twice, and [`ConfigLock::create`] never
-//! replaces one.
+//! stale lock. Then one update can be lost, and the file is still a whole one. What may never be written twice goes through
+//! [`ConfigLock::create`], which replaces nothing.
 //!
 //! A writer that dies between the creation of its lock and its signature leaves one that names nobody. The others then
 //! wait until it is a minute old.
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::error::ConfigFault;
-use crate::private_files::{create, ensure_private_directory};
+use crate::private_files::{create, ensure_private_directory, replace};
 
 const LONGEST_WAIT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(10);
@@ -91,16 +91,23 @@ impl ConfigLock {
         })
     }
 
-    /// Creates the file, unless another writer took the lock for a stale one meanwhile. A file that is there all the same
-    /// stays, and the answer is `false`.
+    /// Creates the file. One that is there all the same stays, and the answer is `false`.
     pub(crate) fn create(&self, text: &str) -> Result<bool, ConfigFault> {
+        self.require_right()?;
+        create(&self.file, text)
+    }
+
+    pub(crate) fn replace(&self, text: &str) -> Result<(), ConfigFault> {
+        self.require_right()?;
+        replace(&self.file, text)
+    }
+
+    /// Another writer may have taken the lock for a stale one meanwhile, and a link the place of the directory.
+    fn require_right(&self) -> Result<(), ConfigFault> {
         if !self.held.is_still(&self.path) {
             return Err(ConfigFault::LockLost(self.canonical.clone()));
         }
-        if let Some(directory) = self.file.parent() {
-            ensure_private_directory(directory)?;
-        }
-        create(&self.file, text)
+        self.file.parent().map_or(Ok(()), ensure_private_directory)
     }
 }
 
@@ -411,8 +418,9 @@ mod tests {
         let moved = root.path().join("moved");
         fs::rename(&directory, &moved).unwrap();
         symlink(&moved, &directory).unwrap();
-        let refused = lock.create("{}").unwrap_err();
-        assert!(matches!(refused, ConfigFault::UnsafeDirectory(_)), "{refused}");
+        for refused in [lock.create("{}").map(drop), lock.replace("{}")] {
+            assert!(matches!(refused, Err(ConfigFault::UnsafeDirectory(_))));
+        }
         assert!(!file.exists());
     }
 }

@@ -97,7 +97,7 @@
       "semicolons": "always",
       "trailingCommas": "all"
     },
-    "globals": ["Bun"]
+    "globals": ["Bun", "HTMLRewriter"]
   },
   "overrides": [
     {
