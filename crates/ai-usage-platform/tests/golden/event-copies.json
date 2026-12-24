@@ -169,9 +169,10 @@
    "annotations": {
     "warningCodes": [
      "a",
-     "b"
+     "b b"
     ],
-    "warningsCount": 2
+    "warningsCount": 2,
+    "claudeCodeVersion": "2.1.0 (a \"client\")"
    },
    "services": [
     {
@@ -229,8 +230,8 @@
     }
    ]
   },
-  "info": "04:14:40.179Z  \u001b[33m!\u001b[0m  source.run  8.0ms  event=7ed8d83d\n├─ \u001b[32m✓\u001b[0m two 7.0ms\n│  ├─ \u001b[33m!\u001b[0m quota.refresh 2.0ms\n│  │  └─ \u001b[33m!\u001b[0m last 1.0ms\n│  └─ \u001b[33m!\u001b[0m quota.refresh 3.0ms\n└─ \u001b[31m✗\u001b[0m three 1.0ms\nannotations warningCodes=[\"a\",\"b\"] warningsCount=2",
-  "debug": "04:14:40.179Z  \u001b[33m!\u001b[0m  source.run  8.0ms  event=7ed8d83d\n├─ \u001b[32m✓\u001b[0m one 1.0ms\n├─ \u001b[32m✓\u001b[0m two 7.0ms\n│  ├─ \u001b[32m✓\u001b[0m quota.refresh 1.0ms\n│  ├─ \u001b[33m!\u001b[0m quota.refresh 2.0ms\n│  │  └─ \u001b[33m!\u001b[0m last 1.0ms\n│  └─ \u001b[33m!\u001b[0m quota.refresh 3.0ms\n└─ \u001b[31m✗\u001b[0m three 1.0ms\nannotations warningCodes=[\"a\",\"b\"] warningsCount=2\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+  "info": "04:14:40.179Z  \u001b[33m!\u001b[0m  source.run  8.0ms  event=7ed8d83d\n├─ \u001b[32m✓\u001b[0m two 7.0ms\n│  ├─ \u001b[33m!\u001b[0m quota.refresh 2.0ms\n│  │  └─ \u001b[33m!\u001b[0m last 1.0ms\n│  └─ \u001b[33m!\u001b[0m quota.refresh 3.0ms\n└─ \u001b[31m✗\u001b[0m three 1.0ms\nannotations claudeCodeVersion=\"2.1.0 (a \\\"client\\\")\" warningCodes=[\"a\",\"b b\"] warningsCount=2",
+  "debug": "04:14:40.179Z  \u001b[33m!\u001b[0m  source.run  8.0ms  event=7ed8d83d\n├─ \u001b[32m✓\u001b[0m one 1.0ms\n├─ \u001b[32m✓\u001b[0m two 7.0ms\n│  ├─ \u001b[32m✓\u001b[0m quota.refresh 1.0ms\n│  ├─ \u001b[33m!\u001b[0m quota.refresh 2.0ms\n│  │  └─ \u001b[33m!\u001b[0m last 1.0ms\n│  └─ \u001b[33m!\u001b[0m quota.refresh 3.0ms\n└─ \u001b[31m✗\u001b[0m three 1.0ms\nannotations claudeCodeVersion=\"2.1.0 (a \\\"client\\\")\" warningCodes=[\"a\",\"b b\"] warningsCount=2\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
  },
  {
   "event": {
@@ -270,12 +271,12 @@
     "papa": 10,
     "Oscar": 11,
     "november": 12,
-    "commandId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    "commandId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc😀c"
    },
    "services": []
   },
-  "info": "04:14:40.179Z  \u001b[31m✗\u001b[0m  engine.command  3.0ms  event=7ed8d83d\nerror UsageStoreError/busy@publishServedReportRevision\nannotations commandId=ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc… november=12 Oscar=11 papa=10 Quebec=9 romeo=8 Sierra=7 tango=6 Uniform=5 victor=4 Whiskey=3 xray=2 +2 fields",
-  "debug": "04:14:40.179Z  \u001b[31m✗\u001b[0m  engine.command  3.0ms  event=7ed8d83d\nerror UsageStoreError/busy@publishServedReportRevision\nannotations commandId=ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc… november=12 Oscar=11 papa=10 Quebec=9 romeo=8 Sierra=7 tango=6 Uniform=5 victor=4 Whiskey=3 xray=2 Yankee=1 zulu=0\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+  "info": "04:14:40.179Z  \u001b[31m✗\u001b[0m  engine.command  3.0ms  event=7ed8d83d\nerror UsageStoreError/busy@publishServedReportRevision\nannotations commandId=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc�… november=12 Oscar=11 papa=10 Quebec=9 romeo=8 Sierra=7 tango=6 Uniform=5 victor=4 Whiskey=3 xray=2 +2 fields",
+  "debug": "04:14:40.179Z  \u001b[31m✗\u001b[0m  engine.command  3.0ms  event=7ed8d83d\nerror UsageStoreError/busy@publishServedReportRevision\nannotations commandId=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc�… november=12 Oscar=11 papa=10 Quebec=9 romeo=8 Sierra=7 tango=6 Uniform=5 victor=4 Whiskey=3 xray=2 Yankee=1 zulu=0\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
  },
  {
   "event": {

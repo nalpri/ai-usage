@@ -32,7 +32,7 @@ impl Executor {
         while let Some(turn) = commands.next(queue).await {
             let event = self.log.begin(events::COMMAND);
             let event = event.with("command", turn.command.name().as_str());
-            let event = event.with("commandId", Note::code(turn.command_id.as_str()));
+            let event = event.with("commandId", Note::text(turn.command_id.as_str()));
             // A command that is stopped no longer waits for its sources. They go on for whoever else waits.
             let outcome = tokio::select! {
                 biased;
@@ -42,14 +42,7 @@ impl Executor {
                     outcome.unwrap_or(Err(CommandFailure::Panicked))
                 }
             };
-            // It is told as stopped even when it was done by then.
-            let outcome = if turn.cancellation.is_cancelled() {
-                Err(CommandFailure::Stopping)
-            } else {
-                outcome
-            };
-            events::end_command(event, &outcome);
-            commands.finish(queue, turn, outcome);
+            commands.finish(queue, turn, outcome, |failure| events::end_command(event, failure));
         }
     }
 

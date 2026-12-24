@@ -344,7 +344,7 @@ impl Runtime {
         let recovered = store.write(move |writer| {
             let served = publication::remove_expired(writer, now);
             let observations = retain_observations(writer, now);
-            events::end_startup_retention(event, served, observations.as_ref().copied());
+            events::end_startup_retention(event, served.as_ref().copied(), observations.as_ref().copied());
             observations
         });
         let recovered = unless_stuck(stopping, recovered).await.ok_or(StartupFailure::Unnamed)?;

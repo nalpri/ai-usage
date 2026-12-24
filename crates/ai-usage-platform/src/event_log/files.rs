@@ -1,15 +1,16 @@
 //! The files of the log, `wide-events-<day>.ndjson`. Several programs append to them, those of the TypeScript application
 //! too, so each one takes the same lock for each line.
 
-use std::fs::{DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, Write as _};
+use std::fs::{DirBuilder, File, Metadata, OpenOptions, Permissions};
+use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, FileExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use jiff::{SignedDuration, Timestamp};
+use rustix::fs::OFlags;
 use rustix::io::Errno;
-use rustix::process::{Pid, test_kill_process};
+use rustix::process::{Pid, getuid, test_kill_process};
 
 use crate::clock::Clock;
 
@@ -21,6 +22,8 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(1);
 const LOCK_LOOK: Duration = Duration::from_millis(20);
 /// A lock this old whose program is gone holds nothing.
 const STALE_LOCK: SignedDuration = SignedDuration::from_secs(30);
+/// What is read of a lock. Its first line is the number of its program.
+const LOCK_HEAD: u64 = 1024;
 /// A day has another file when this one is full.
 const LARGEST_FILE: u64 = 50 * 1024 * 1024;
 const MOST_FILES: usize = 30;
@@ -46,10 +49,11 @@ pub(super) struct Files {
 }
 
 impl Files {
-    pub(super) fn in_directory(directory: PathBuf, clock: Clock) -> Self {
+    pub(super) fn in_directory(directory: &Path, clock: Clock) -> Self {
         Self {
             clock,
-            directory,
+            // A link with a `/` behind it would be followed.
+            directory: directory.components().collect(),
             largest: LARGEST_FILE,
             lock_patience: LOCK_PATIENCE,
             swept_for: None,
@@ -59,11 +63,11 @@ impl Files {
     /// Appends a line, whole or not at all.
     pub(super) fn append(&mut self, line: &[u8]) -> Result<(), AppendError> {
         self.make_directory()?;
-        let _lock = Lock::take(&self.directory, self.clock, self.lock_patience)?;
+        let lock = Lock::take(&self.directory, self.clock, self.lock_patience)?;
         let target = self.target(line.len())?;
-        append(&target, line)?;
+        append(&target, line, &lock)?;
         if self.swept_for.as_ref() != Some(&target) {
-            sweep(&self.directory).map_err(|_| AppendError::Unswept)?;
+            sweep(&self.directory, getuid().as_raw()).map_err(|_| AppendError::Unswept)?;
             self.swept_for = Some(target);
         }
         Ok(())
@@ -71,8 +75,9 @@ impl Files {
 
     fn make_directory(&self) -> io::Result<()> {
         DirBuilder::new().mode(0o700).recursive(true).create(&self.directory)?;
-        if !std::fs::symlink_metadata(&self.directory)?.is_dir() {
-            return Err(io::Error::from(io::ErrorKind::NotADirectory));
+        let metadata = std::fs::symlink_metadata(&self.directory)?;
+        if !metadata.is_dir() || metadata.uid() != getuid().as_raw() {
+            return Err(refused());
         }
         std::fs::set_permissions(&self.directory, Permissions::from_mode(0o700))
     }
@@ -80,7 +85,8 @@ impl Files {
     /// The last file of this day, or one after it when the line has no room there.
     fn target(&self, length: usize) -> io::Result<PathBuf> {
         let day = self.clock.now().strftime("%Y-%m-%d").to_string();
-        let files = listed(&self.directory)?.into_iter().filter(|file| file.name.day == day);
+        let files = listed(&self.directory, getuid().as_raw())?;
+        let files = files.into_iter().filter(|file| file.name.day == day);
         let last = files.max_by_key(|file| file.name.number);
         let (number, size) = last.map_or((0, 0), |file| (file.name.number, file.size));
         let has_room = size.saturating_add(u64::try_from(length).unwrap_or(u64::MAX)) <= self.largest;
@@ -137,8 +143,8 @@ struct Listed {
     size: u64,
 }
 
-/// The files of the log. What only has such a name, like a link, is left alone.
-fn listed(directory: &Path) -> io::Result<Vec<Listed>> {
+/// The files of the log that are those of `user`. What only has such a name, like a link, is left alone.
+fn listed(directory: &Path, user: u32) -> io::Result<Vec<Listed>> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
@@ -150,7 +156,7 @@ fn listed(directory: &Path) -> io::Result<Vec<Listed>> {
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if metadata.is_file() && metadata.nlink() == 1 {
+        if is_plain(&metadata) && metadata.uid() == user {
             files.push(Listed {
                 changed_at: metadata.modified().ok(),
                 name,
@@ -162,8 +168,8 @@ fn listed(directory: &Path) -> io::Result<Vec<Listed>> {
     Ok(files)
 }
 
-fn sweep(directory: &Path) -> io::Result<()> {
-    let mut files = listed(directory)?;
+fn sweep(directory: &Path, user: u32) -> io::Result<()> {
+    let mut files = listed(directory, user)?;
     files.sort_by(|left, right| (left.changed_at, &left.name).cmp(&(right.changed_at, &right.name)));
     let too_many = files.len().saturating_sub(MOST_FILES);
     for file in files.iter().take(too_many) {
@@ -172,18 +178,27 @@ fn sweep(directory: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn append(path: &Path, line: &[u8]) -> io::Result<()> {
+/// A file that nothing else stands for.
+fn is_plain(metadata: &Metadata) -> bool {
+    metadata.is_file() && metadata.nlink() == 1
+}
+
+fn refused() -> io::Error {
+    io::Error::from(io::ErrorKind::InvalidInput)
+}
+
+fn append(path: &Path, line: &[u8], lock: &Lock) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .append(true)
         .create(true)
         // Its last byte is looked at. This also keeps a pipe from holding the program up.
         .read(true)
         .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
         .open(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.nlink() != 1 {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    if !is_plain(&metadata) {
+        return Err(refused());
     }
     file.set_permissions(Permissions::from_mode(0o600))?;
     let size = metadata.len();
@@ -195,7 +210,9 @@ fn append(path: &Path, line: &[u8]) -> io::Result<()> {
     };
     written.inspect_err(|_| {
         // A disk that is full may have taken a part. Whoever has the lock is the only one to write.
-        drop(file.set_len(size));
+        if lock.is_ours() {
+            drop(file.set_len(size));
+        }
     })
 }
 
@@ -209,7 +226,10 @@ fn ends_a_line(file: &File, size: u64) -> io::Result<bool> {
 }
 
 /// The right to write, which ends when this is dropped.
-struct Lock(PathBuf);
+struct Lock {
+    file: File,
+    path: PathBuf,
+}
 
 impl Lock {
     fn take(directory: &Path, clock: Clock, patience: Duration) -> Result<Self, AppendError> {
@@ -218,48 +238,81 @@ impl Lock {
         loop {
             let made = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path);
             match made {
-                Ok(mut file) => {
-                    let lock = Self(path);
-                    writeln!(file, "{}\n{}", std::process::id(), clock.now().as_millisecond())?;
+                Ok(file) => {
+                    let mut lock = Self { file, path };
+                    writeln!(lock.file, "{}\n{}", std::process::id(), clock.now().as_millisecond())?;
                     return Ok(lock);
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
             }
-            if is_stale(&path, clock.now()) {
-                // Somebody else may have deleted it already.
-                drop(std::fs::remove_file(&path));
-            } else if since.elapsed() < patience {
-                std::thread::sleep(LOCK_LOOK);
-            } else {
+            if remove_stale(&path, clock.now())? {
+                continue;
+            }
+            if since.elapsed() >= patience {
                 return Err(AppendError::Locked);
             }
+            std::thread::sleep(LOCK_LOOK);
         }
+    }
+
+    /// Whoever takes this lock for a stale one replaces it.
+    fn is_ours(&self) -> bool {
+        self.file.metadata().is_ok_and(|own| is_still(&self.path, &own))
     }
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        drop(std::fs::remove_file(&self.0));
+        if self.is_ours() {
+            drop(std::fs::remove_file(&self.path));
+        }
     }
 }
 
-/// Whether a lock was left by a program that is gone.
-fn is_stale(path: &Path, now: Timestamp) -> bool {
-    let Ok(metadata) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    let made_at = metadata.modified().ok().and_then(|at| Timestamp::try_from(at).ok());
-    let is_old = made_at.is_some_and(|at| now.duration_since(at) > STALE_LOCK);
-    is_old && metadata.is_file() && !is_held(path)
+/// Whether the file at a place is still the one that was looked at. A new one may have got its number, so its age counts
+/// as well.
+fn is_still(path: &Path, looked_at: &Metadata) -> bool {
+    let marks = |file: &Metadata| (file.dev(), file.ino(), file.mtime(), file.mtime_nsec());
+    std::fs::symlink_metadata(path).is_ok_and(|now| marks(&now) == marks(looked_at))
 }
 
-fn is_held(path: &Path) -> bool {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let owner = text.lines().next().and_then(|line| line.parse().ok());
-    owner
-        .and_then(Pid::from_raw)
-        .is_some_and(|owner| test_kill_process(owner) != Err(Errno::SRCH))
+/// Removes a lock that was left by a program that is gone. What is no file of its own is refused.
+fn remove_stale(path: &Path, now: Timestamp) -> io::Result<bool> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        // It was given back meanwhile.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !is_plain(&metadata) {
+        return Err(refused());
+    }
+    let made_at = Timestamp::try_from(metadata.modified()?).map_err(io::Error::other)?;
+    if now.duration_since(made_at) <= STALE_LOCK || owner_of(path).is_some_and(is_running) {
+        return Ok(false);
+    }
+    // Another program may have been faster, and hold a new one there.
+    Ok(is_still(path, &metadata) && std::fs::remove_file(path).is_ok())
+}
+
+/// The program that a lock names. One that cannot be read names nobody.
+fn owner_of(lock: &Path) -> Option<Pid> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed())
+        .open(lock)
+        .ok()?;
+    let mut head = Vec::new();
+    file.take(LOCK_HEAD).read_to_end(&mut head).ok()?;
+    let line = head.split(|byte| *byte == b'\n').next()?;
+    let owner: i32 = str::from_utf8(line).ok()?.parse().ok()?;
+    // Any other number stands for several programs.
+    if owner > 0 { Pid::from_raw(owner) } else { None }
+}
+
+fn is_running(program: Pid) -> bool {
+    test_kill_process(program) != Err(Errno::SRCH)
 }
 
 #[cfg(test)]
@@ -274,7 +327,7 @@ mod tests {
         let clock = Clock::frozen("2026-12-24T23:59:59.999Z".parse().unwrap());
         Files {
             lock_patience: Duration::ZERO,
-            ..Files::in_directory(directory.to_owned(), clock)
+            ..Files::in_directory(directory, clock)
         }
     }
 
@@ -337,6 +390,9 @@ mod tests {
         for name in others {
             std::fs::write(directory.join(name), "").unwrap();
         }
+        // Those of somebody else stay.
+        sweep(directory, getuid().as_raw() + 1).unwrap();
+        assert_eq!(names(directory).len(), 38 + others.len());
         let mut files = Files {
             largest: 8,
             ..files_in(directory)
@@ -378,6 +434,11 @@ mod tests {
             std::fs::remove_dir(logs).unwrap();
             symlink(root.path(), logs).unwrap();
         });
+        // Not even with a `/` behind it.
+        let link = root.path().join("link");
+        symlink(tempfile::tempdir_in(root.path()).unwrap().keep(), &link).unwrap();
+        let refused = files_in(&link.join("")).append(b"one\n");
+        assert!(matches!(refused, Err(AppendError::Refused(_))), "{refused:?}");
         assert_eq!(std::fs::read(&elsewhere).unwrap(), b"kept");
     }
 
@@ -396,7 +457,7 @@ mod tests {
     fn a_lock_is_respected_until_its_program_is_gone_for_a_while() {
         let directory = tempfile::tempdir().unwrap();
         let lock = directory.path().join(LOCK);
-        let hold = |owner: u32, age: u64| {
+        let hold = |owner: &str, age: u64| {
             std::fs::write(&lock, format!("{owner}\n0\n")).unwrap();
             let now = SystemTime::UNIX_EPOCH + Duration::from_millis(1_798_156_799_999);
             let file = File::options().write(true).open(&lock).unwrap();
@@ -404,15 +465,74 @@ mod tests {
         };
         let mut gone = std::process::Command::new("true").spawn().unwrap();
         gone.wait().unwrap();
+        let own = std::process::id().to_string();
+        let gone = gone.id().to_string();
         for (owner, age, is_free) in [
-            (std::process::id(), 3600, false),
-            (gone.id(), 29, false),
-            (gone.id(), 31, true),
+            (own.as_str(), 3600, false),
+            // It is there, and belongs to somebody else.
+            ("1", 3600, false),
+            (gone.as_str(), 29, false),
+            (gone.as_str(), 31, true),
+            ("0", 31, true),
+            ("-1", 31, true),
+            ("", 31, true),
         ] {
             hold(owner, age);
             let appended = files_in(directory.path()).append(b"one\n");
-            assert_eq!(appended.is_ok(), is_free, "{age}: {appended:?}");
+            assert_eq!(appended.is_ok(), is_free, "{owner} {age}: {appended:?}");
             assert_eq!(lock.exists(), !is_free);
         }
+        // Only its first line is read.
+        hold(&gone, 31);
+        let file = File::options().write(true).open(&lock).unwrap();
+        file.set_len(1 << 40).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        files_in(directory.path()).append(b"one\n").unwrap();
+    }
+
+    #[test]
+    fn a_lock_that_cannot_be_removed_is_waited_for_and_one_that_is_no_file_is_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let lock = directory.join(LOCK);
+        File::create(&lock)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        let clock = Clock::frozen("2026-12-24T12:00:00Z".parse().unwrap());
+        std::fs::set_permissions(directory, Permissions::from_mode(0o500)).unwrap();
+        let taken = Lock::take(directory, clock, Duration::from_millis(30));
+        std::fs::set_permissions(directory, Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(taken, Err(AppendError::Locked)));
+
+        let is_refused = || {
+            // Longer than a test may take.
+            let taken = Lock::take(directory, clock, Duration::from_secs(3600));
+            assert!(matches!(taken, Err(AppendError::Refused(_))));
+        };
+        std::fs::hard_link(&lock, directory.join("other")).unwrap();
+        is_refused();
+        std::fs::remove_file(&lock).unwrap();
+        symlink("other", &lock).unwrap();
+        is_refused();
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        is_refused();
+    }
+
+    #[test]
+    fn a_lock_that_somebody_replaced_is_left_to_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(LOCK);
+        let clock = Clock::frozen(Timestamp::UNIX_EPOCH);
+        let lock = Lock::take(directory.path(), clock, Duration::ZERO).unwrap();
+        assert_eq!(mode(&path), 0o600);
+        assert!(lock.is_ours());
+        // The lock has its file open, so no other file gets the number of that one.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "theirs").unwrap();
+        assert!(!lock.is_ours());
+        drop(lock);
+        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
     }
 }

@@ -1,13 +1,14 @@
 //! The log of what a program of the product did: one JSON object on a line for each execution, once it ended.
 //!
-//! Such an event holds closed words, numbers, and identifiers. There is no way to put another text into one, so no path,
-//! prompt, account or message of an error gets there.
+//! Such an event holds closed words, numbers, and the few [texts](text) that its program gives it: identifiers, dates and
+//! versions. A path, a prompt, an account or the message of an error is none of them.
 //!
 //! Nothing waits for the log, and nothing fails with it. A thread of its own writes the [files](files), and what finds no
 //! room meanwhile is lost and counted. A program that has a journal gets a [copy](copy) of the events there.
 
 pub mod copy;
 mod files;
+mod text;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -23,6 +24,7 @@ use uuid::Uuid;
 use crate::clock::Clock;
 use copy::Copying;
 use files::{AppendError, Files};
+use text::Text;
 
 /// The events that may wait for the disk.
 const WAITING: usize = 128;
@@ -30,14 +32,14 @@ const WAITING: usize = 128;
 const LAST_EVENTS: Duration = Duration::from_secs(2);
 /// The same loss is not told again before.
 const TOLD_AGAIN: Duration = Duration::from_secs(30);
-/// The longest identifier an event has.
-const LONGEST_CODE: usize = 128;
+/// The most texts of a list.
+const LONGEST_LIST: usize = 128;
 
 /// The program that writes.
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Origin {
-    instance_id: Note,
+    instance_id: Text,
     runtime_mode: &'static str,
     service_name: &'static str,
     service_version: &'static str,
@@ -48,7 +50,7 @@ impl Origin {
     /// `surface` is the kind of program. `node_environment` is what `NODE_ENV` says.
     pub fn new(surface: &'static str, instance_id: &str, node_environment: Option<&str>) -> Self {
         Self {
-            instance_id: Note::code(instance_id),
+            instance_id: Text::of(instance_id),
             runtime_mode: match node_environment {
                 Some("production") => "production",
                 Some("test") => "test",
@@ -68,31 +70,38 @@ pub enum Note {
     Count(u64),
     Change(i64),
     Word(&'static str),
-    Code(String),
-    Codes(Vec<String>),
+    Text(Text),
+    Texts {
+        texts: Vec<Text>,
+        /// There were more.
+        is_cut: bool,
+    },
 }
 
 impl Note {
-    /// An identifier, a date or a version. Whatever else a text holds is replaced, so that none says anything.
-    pub fn code(text: &str) -> Self {
-        Self::Code(code(text))
+    /// An identifier, a date or a version. Whoever calls it knows that the text says nothing of a person.
+    pub fn text(text: &str) -> Self {
+        Self::Text(Text::of(text))
     }
 
-    /// Identifiers in their order, each of them once.
-    pub fn codes<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut codes: Vec<String> = texts.into_iter().map(code).collect();
-        codes.sort_unstable();
-        codes.dedup();
-        Self::Codes(codes)
+    /// The same for several, in their order and each of them once.
+    pub fn texts<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut texts: Vec<&str> = texts.into_iter().collect();
+        texts.sort_unstable();
+        texts.dedup();
+        Self::Texts {
+            is_cut: texts.len() > LONGEST_LIST,
+            texts: texts.into_iter().take(LONGEST_LIST).map(Text::of).collect(),
+        }
     }
-}
 
-fn code(text: &str) -> String {
-    let is_safe = |letter: &char| letter.is_ascii_alphanumeric() || matches!(letter, '-' | '_' | '.' | ':' | '+');
-    let letters = text.chars().take(LONGEST_CODE);
-    letters
-        .map(|letter| if is_safe(&letter) { letter } else { '-' })
-        .collect()
+    fn is_cut(&self) -> bool {
+        match self {
+            Self::Flag(_) | Self::Count(_) | Self::Change(_) | Self::Word(_) => false,
+            Self::Text(text) => text.is_cut(),
+            Self::Texts { texts, is_cut } => *is_cut || texts.iter().any(Text::is_cut),
+        }
+    }
 }
 
 impl From<bool> for Note {
@@ -126,8 +135,8 @@ impl Serialize for Note {
             Self::Count(count) => serializer.serialize_u64(*count),
             Self::Change(change) => serializer.serialize_i64(*change),
             Self::Word(word) => serializer.serialize_str(word),
-            Self::Code(code) => serializer.serialize_str(code),
-            Self::Codes(codes) => codes.serialize(serializer),
+            Self::Text(text) => text.serialize(serializer),
+            Self::Texts { texts, is_cut: _ } => texts.serialize(serializer),
         }
     }
 }
@@ -146,6 +155,10 @@ impl Notes {
 
     fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    fn are_cut(&self) -> bool {
+        self.0.iter().any(|(_, note)| note.is_cut())
     }
 }
 
@@ -248,6 +261,10 @@ impl Drop for Execution {
         let (outcome, error) = self.ended.unwrap_or_else(|| (unended(), None));
         let id = Uuid::new_v4();
         let trace_id = Uuid::new_v4().simple().to_string();
+        let services = self.steps.ended(&trace_id);
+        if self.notes.are_cut() || services.iter().any(Service::is_cut) {
+            self.notes.add("observabilityTruncated", true.into());
+        }
         let event = Event {
             schema_version: 2,
             event: "wide-event",
@@ -262,7 +279,7 @@ impl Drop for Execution {
             error,
             resource: &log.origin,
             annotations: &self.notes,
-            services: self.steps.ended(&trace_id),
+            services,
         };
         // It is made of texts and numbers, which always have a JSON.
         if let Ok(line) = serde_json::to_string(&event) {
@@ -447,6 +464,12 @@ struct Service {
     children: Vec<Self>,
 }
 
+impl Service {
+    fn is_cut(&self) -> bool {
+        self.annotations.are_cut() || self.children.iter().any(Self::is_cut)
+    }
+}
+
 fn in_milliseconds<S: Serializer>(duration: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
     let whole = Duration::from_secs(duration.as_secs()).as_secs_f64() * 1000.0;
     serializer.serialize_f64(whole + f64::from(duration.subsec_nanos()) / 1_000_000.0)
@@ -557,7 +580,7 @@ impl EventLog {
             drop(
                 std::thread::Builder::new()
                     .name("event-log".to_owned())
-                    .spawn(move || written.write(Files::in_directory(directory, clock))),
+                    .spawn(move || written.write(Files::in_directory(&directory, clock))),
             );
             writing
         });
@@ -742,12 +765,12 @@ mod tests {
             .with("changed", false);
         let outer = execution.step("source.execute");
         let mut inner = outer.within().step("quota.refresh");
-        inner.note("claudeCodeVersion", Note::code("2.1.0"));
+        inner.note("claudeCodeVersion", Note::text("2.1.0"));
         inner.end(Outcome::Degraded);
         drop(outer.within().step("quota.refresh"));
         outer.end(Outcome::Success);
         execution.note("changed", true);
-        execution.note("warningCodes", Note::codes(["b", "a", "b"]));
+        execution.note("warningCodes", Note::texts(["b", "a", "b"]));
         execution.end(Outcome::Failure, Some(Cause::new("UsageStoreError").with_code("busy")));
 
         let inner = json!({
@@ -821,15 +844,50 @@ mod tests {
     }
 
     #[test]
-    fn a_text_that_is_no_identifier_says_nothing() {
-        for (text, expected) in [
-            ("7ed8d83d-708d:1.2+3_4", "7ed8d83d-708d:1.2+3_4"),
-            ("/home/person/a b", "-home-person-a-b"),
-            ("é\n\"", "---"),
+    fn an_origin_says_how_its_program_runs() {
+        for (named, expected) in [
+            (None, "development"),
+            (Some("staging"), "development"),
+            (Some("test"), "test"),
+            (Some("production"), "production"),
         ] {
-            assert_eq!(Note::code(text), Note::Code(expected.to_owned()));
+            assert_eq!(Origin::new("engine", "one", named).runtime_mode, expected);
         }
-        assert_eq!(code(&"a".repeat(1000)).len(), LONGEST_CODE);
+    }
+
+    #[test]
+    fn an_event_says_when_something_of_it_is_cut() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = log_in(directory.path());
+        let (long, whole) = ("a".repeat(5000), "a".repeat(4096));
+        let many: Vec<String> = (0..200).map(|index| format!("{index:03}")).collect();
+        let mut execution = log.begin("source.run");
+        execution.note("whole", Note::text(&whole));
+        let mut step = execution.step("source.execute");
+        step.note("whole", 1_u64);
+        let mut part = step.within().step("quota.refresh");
+        part.note("claudeCodeVersion", Note::text(&long));
+        part.end(Outcome::Success);
+        step.end(Outcome::Success);
+        execution.end(Outcome::Success, None);
+        let codes = Note::texts(many.iter().map(String::as_str));
+        log.begin("source.run")
+            .with("warningCodes", codes)
+            .end(Outcome::Success, None);
+
+        let events = events(&log, directory.path());
+        assert_eq!(
+            events[0]["annotations"],
+            json!({"whole": whole, "observabilityTruncated": true})
+        );
+        let step = &events[0]["services"][0];
+        assert_eq!(step["annotations"], json!({"whole": 1}));
+        let part = &step["children"][0]["annotations"];
+        assert_eq!(part, &json!({"claudeCodeVersion": whole}));
+        assert_eq!(
+            events[1]["annotations"],
+            json!({"warningCodes": many[..LONGEST_LIST], "observabilityTruncated": true})
+        );
     }
 
     #[test]

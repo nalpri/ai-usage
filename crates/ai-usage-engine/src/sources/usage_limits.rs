@@ -11,11 +11,11 @@ use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_control::source_control::{Progress, ProgressPhase, Warning};
 use ai_usage_domain::quota::reading::Reading;
-use ai_usage_domain::quota::status::{QuotaHead, without_superseded_heads};
 use ai_usage_platform::event_log::{Note, Outcome, Step};
 use ai_usage_platform::time_zone;
 use ai_usage_sources::quota::{LiveQuota, QuotaErrorReason};
 use ai_usage_store::StoreError;
+use ai_usage_store::quota_read::{QuotaFilter, latest_observations_in};
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, QuotaSourceKey, import_answer, record_attempt};
 use futures_util::future::BoxFuture;
@@ -131,7 +131,7 @@ impl UsageLimits {
         let answer = match self.quota.read(&host.quota, reading, &run.cancellation).await {
             Ok(reading) => {
                 if let Some(version) = &reading.client_version {
-                    step.note("claudeCodeVersion", Note::code(version));
+                    step.note("claudeCodeVersion", Note::text(version));
                 }
                 serde_json::to_value(reading.observation).map_err(|_| QuotaErrorReason::MalformedResult)
             }
@@ -338,40 +338,16 @@ fn last_asked(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result<Asked, S
     })
 }
 
-/// An observation that may be the latest one of its account.
-struct Head {
-    account_scope: Option<String>,
-    last_observed_at: String,
-    machine_id: String,
-    provider_key: String,
-}
-
-/// How many observations of the provider this machine shows: one for each account.
+/// How many observations of the provider this machine shows: one for each account. One that no reader takes is none.
 fn latest_observations(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result<u64, StoreError> {
-    let heads: Vec<Head> = writer.transaction("countLatestQuotaObservations", |transaction| {
-        let mut statement = transaction.prepare_cached(
-            "SELECT observations.account_scope, observations.last_observed_at, heads.machine_id, heads.provider_key
-             FROM provider_quota_latest_heads AS heads
-             JOIN provider_quota_observations AS observations ON observations.id = heads.observation_id
-             WHERE heads.provider_key = ? AND heads.machine_id = ?",
-        )?;
-        let rows = statement.query_map([&key.provider_key, &key.machine_id], |row| {
-            Ok(Head {
-                account_scope: row.get(0)?,
-                last_observed_at: row.get(1)?,
-                machine_id: row.get(2)?,
-                provider_key: row.get(3)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+    let filter = QuotaFilter {
+        machine_id: Some(&key.machine_id),
+        provider_key: Some(&key.provider_key),
+    };
+    let latest = writer.transaction("queryLatestProviderQuotaObservations", |transaction| {
+        latest_observations_in(transaction, filter, &time_zone::of_host())
     })?;
-    let latest = without_superseded_heads(heads, &time_zone::of_host(), |head| QuotaHead {
-        account_scope: head.account_scope.as_deref(),
-        last_observed_at: &head.last_observed_at,
-        machine_id: &head.machine_id,
-        provider_key: &head.provider_key,
-    });
-    Ok(u64::try_from(latest.len()).unwrap_or(u64::MAX))
+    Ok(u64::try_from(latest.observations.len()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

@@ -1,11 +1,19 @@
-// Writes event-copies.json: events, and what the TypeScript programs show of each of them on a terminal.
+// Writes what the TypeScript programs make of the events of their log:
 //
-//   bun crates/ai-usage-platform/tests/golden/make-copies.js
+// - event-copies.json: what they show of each event on a terminal. The tests of src/event_log/copy.rs make the same events.
+// - event-texts.json: what becomes of a text in an event.
 //
-// The tests of src/event_log/copy.rs make the same events.
+//   bun crates/ai-usage-platform/tests/golden/make-events.js
 
 import path from 'node:path';
-import { renderPrettyWideEvent } from '../../../../packages/effect-runtime/src/node/console-sink';
+
+const root = path.resolve(import.meta.dirname, '../../../..');
+const runtime = path.join(root, 'packages/effect-runtime/src');
+const { renderPrettyWideEvent } = await import(path.join(runtime, 'node/console-sink.ts'));
+const { sanitizeWideEventAnnotations } = await import(path.join(runtime, 'sanitize.ts'));
+
+const write = async (name, value) =>
+  await Bun.write(path.join(import.meta.dirname, name), `${JSON.stringify(value, null, 1)}\n`);
 
 const span = '0123456789abcdef';
 const traceId = `${span}${span}`;
@@ -56,7 +64,7 @@ const events = [
     ],
   }),
   event('source.run', 'degraded', 8, {
-    annotations: { warningCodes: ['a', 'b'], warningsCount: 2 },
+    annotations: { warningCodes: ['a', 'b b'], warningsCount: 2, claudeCodeVersion: '2.1.0 (a "client")' },
     services: [
       step('one', 'success', 1),
       step('two', 'success', 7, {
@@ -71,7 +79,10 @@ const events = [
   }),
   event('engine.command', 'failure', 3, {
     error: { tag: 'UsageStoreError', code: 'busy', operation: 'publishServedReportRevision' },
-    annotations: Object.fromEntries([...names.map((name, index) => [name, index]), ['commandId', 'c'.repeat(128)]]),
+    annotations: Object.fromEntries([
+      ...names.map((name, index) => [name, index]),
+      ['commandId', `${'c'.repeat(118)}😀c`],
+    ]),
   }),
   event('engine.command', 'interrupted', 3, { error: { tag: 'AbortError' } }),
   // More steps than are shown.
@@ -80,9 +91,33 @@ const events = [
   }),
 ];
 
+// Half a character is written as the sign for a character that is not one.
 const copies = events.map((each) => ({
   event: each,
-  info: renderPrettyWideEvent(each, { detail: 'info' }),
-  debug: renderPrettyWideEvent(each, { detail: 'debug' }),
+  info: renderPrettyWideEvent(each, { detail: 'info' }).toWellFormed(),
+  debug: renderPrettyWideEvent(each, { detail: 'debug' }).toWellFormed(),
 }));
-await Bun.write(path.join(import.meta.dirname, 'event-copies.json'), `${JSON.stringify(copies, null, 1)}\n`);
+await write('event-copies.json', copies);
+
+const texts = [
+  '',
+  '2.1.0 (Claude Code)',
+  '/a/place é\n"',
+  '2.1.0?token=EXAMPLE',
+  'Authorization: bearer abc.def, next; Basic dXNlcjpw',
+  'BEARER\u00a0one\ufefftwo Bearer\u0085three Bearer \t\u2003four',
+  'bearerx five, xbasic six, éBasic seven, Basic Bearer eight, Bearer ,nine',
+  'https://a.test/?access_token=a&api_key=b#c&x=1&APIKEY=d e&password=é/f&secret=&token=g',
+  '?\u017fecret=one ?to\u212aen=two ?secret=a?token=b ?token=[REDACTED]',
+  `${'a'.repeat(4095)}é`,
+  'a'.repeat(4096),
+  `${'a'.repeat(4080)} Bearer ${'b'.repeat(100)}`,
+  `${'a'.repeat(4000)}?token=${'b'.repeat(100)}`,
+];
+await write(
+  'event-texts.json',
+  texts.map((text) => {
+    const { text: expected, observabilityTruncated: isCut = false } = sanitizeWideEventAnnotations({ text });
+    return { text, expected, isCut };
+  }),
+);

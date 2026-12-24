@@ -270,12 +270,25 @@ impl Commands {
         }
     }
 
-    /// Tells how the command of a turn ended. One that was cancelled has failed, whatever it did meanwhile.
-    pub(crate) fn finish(&self, queue: Queue, turn: Turn, outcome: Result<Output, CommandFailure>) {
+    /// Tells how the command of a turn ended. One that was cancelled has failed, whatever it did meanwhile. `tell` gets
+    /// the same before anybody else does.
+    pub(crate) fn finish(
+        &self,
+        queue: Queue,
+        turn: Turn,
+        outcome: Result<Output, CommandFailure>,
+        tell: impl FnOnce(Option<CommandFailure>),
+    ) {
         // Under the lock, or a cancellation that comes now would be promised and not kept.
         let mut table = self.table();
+        let is_cancelled = turn.cancellation.is_cancelled();
+        tell(if is_cancelled {
+            Some(CommandFailure::Stopping)
+        } else {
+            outcome.as_ref().err().copied()
+        });
         let outcome = match outcome {
-            _ if turn.cancellation.is_cancelled() => Err(aborted(NOT_COMPLETED)),
+            _ if is_cancelled => Err(aborted(NOT_COMPLETED)),
             Ok(output) => Ok(output),
             Err(failure) => {
                 report::command_failed(turn.command.name(), failure.as_str());
@@ -583,7 +596,7 @@ mod tests {
         for index in 0..=KNOWN {
             admit(&commands, &format!("command-{index}"), RUN).unwrap();
             let turn = commands.next(Queue::Ordinary).await.unwrap();
-            commands.finish(Queue::Ordinary, turn, Ok(Output::None));
+            commands.finish(Queue::Ordinary, turn, Ok(Output::None), |_| ());
         }
         assert_eq!(admit(&commands, "command-1", RUN), Ok(Admission::Coalesced));
         assert_eq!(admit(&commands, "command-0", RUN), Ok(Admission::Accepted));
@@ -601,14 +614,14 @@ mod tests {
         assert_eq!(commands.cancel(&id("run")), Cancellation::Cancelling);
         assert!(running.cancellation.is_cancelled());
         // What it did meanwhile does not count.
-        commands.finish(Queue::Ordinary, running, Ok(Output::None));
+        commands.finish(Queue::Ordinary, running, Ok(Output::None), |_| ());
         assert_eq!(commands.cancel(&id("run")), Cancellation::AlreadyCompleted);
 
         let labelling = commands.next(Queue::Ordinary).await.unwrap();
         assert_eq!(commands.cancel(&id("label")), Cancellation::Finishing);
         commands.close();
         assert!(!labelling.cancellation.is_cancelled());
-        commands.finish(Queue::Ordinary, labelling, Err(CommandFailure::NotPorted));
+        commands.finish(Queue::Ordinary, labelling, Err(CommandFailure::NotPorted), |_| ());
         assert_eq!(
             completions(&commands),
             ["aborted", "command-failed"].map(|code| Some(code.to_owned()))
@@ -624,19 +637,22 @@ mod tests {
             let both = std::sync::Barrier::new(2);
             admit(&commands, "run", RUN).unwrap();
             let running = commands.next(Queue::Ordinary).await.unwrap();
+            let mut told = None;
             let cancelled = std::thread::scope(|scope| {
                 let cancelling = scope.spawn(|| {
                     both.wait();
                     commands.cancel(&id("run"))
                 });
                 both.wait();
-                commands.finish(Queue::Ordinary, running, Ok(Output::None));
+                commands.finish(Queue::Ordinary, running, Ok(Output::None), |failure| told = failure);
                 cancelling.join().unwrap()
             });
             assert_ne!(cancelled, Cancellation::Finishing);
             let is_promised = cancelled == Cancellation::Cancelling;
             let expected = is_promised.then(|| "aborted".to_owned());
             assert_eq!(completions(&commands), [expected]);
+            // The log of events says the same.
+            assert_eq!(matches!(told, Some(CommandFailure::Stopping)), is_promised);
         }
     }
 
@@ -649,7 +665,7 @@ mod tests {
         commands.close();
         let mut settled = std::pin::pin!(commands.settled());
         assert!(futures_util::poll!(settled.as_mut()).is_pending());
-        commands.finish(Queue::Ordinary, running, Ok(Output::None));
+        commands.finish(Queue::Ordinary, running, Ok(Output::None), |_| ());
         settled.await;
     }
 

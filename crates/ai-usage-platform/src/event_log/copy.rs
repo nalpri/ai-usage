@@ -3,6 +3,9 @@
 
 use std::fmt::{self, Write as _};
 
+use serde_json::Value;
+
+use super::text::is_blank;
 use super::{Event, Note, Notes, Outcome, Service};
 
 const RED: &str = "\u{1b}[31m";
@@ -137,7 +140,7 @@ fn pretty(event: &Event<'_>, level: Level) -> String {
             from.runtime_mode,
             from.service_name,
             from.service_version,
-            shown(&from.instance_id)
+            cut(from.instance_id.as_str().to_owned())
         ));
     }
     lines.join("\n")
@@ -241,34 +244,36 @@ impl fmt::Display for Fields<'_> {
     }
 }
 
-/// A value on a line. It is cut when it is long, and no word or code in it has a blank.
+/// A value on a line. A text with a blank in it is quoted.
 fn shown(note: &Note) -> String {
-    let text = match note {
+    let quoted = |text: &str| Value::from(text).to_string();
+    let shown = match note {
         Note::Flag(flag) => flag.to_string(),
         Note::Count(count) => count.to_string(),
         Note::Change(change) => change.to_string(),
         Note::Word(word) => (*word).to_owned(),
-        Note::Code(code) => code.clone(),
-        Note::Codes(codes) => format!(
-            "[{}]",
-            codes
-                .iter()
-                .map(|code| format!("\"{code}\""))
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
+        Note::Text(text) if text.as_str().contains(is_blank) => quoted(text.as_str()),
+        Note::Text(text) => text.as_str().to_owned(),
+        Note::Texts { texts, is_cut: _ } => {
+            let texts: Vec<String> = texts.iter().map(|text| quoted(text.as_str())).collect();
+            format!("[{}]", texts.join(","))
+        }
     };
-    if text.chars().count() <= LONGEST_VALUE {
-        return text;
+    cut(shown)
+}
+
+/// A long text is cut where JavaScript cuts it, which may be within a character.
+fn cut(text: String) -> String {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    match units.get(..LONGEST_VALUE - 1) {
+        Some(first) if units.len() > LONGEST_VALUE => String::from_utf16_lossy(first) + "…",
+        Some(_) | None => text,
     }
-    text.chars().take(LONGEST_VALUE - 1).chain(['…']).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
-
-    use serde_json::Value;
 
     use super::*;
     use crate::event_log::{Cause, Origin};
@@ -317,7 +322,7 @@ mod tests {
             event("publication", Success, 100_000, nothing, services)
         };
         let mut read = step("quota.refresh", Success, 6, vec![]);
-        read.annotations = notes([("claudeCodeVersion", Note::code("2.1.0"))]);
+        read.annotations = notes([("claudeCodeVersion", Note::text("2.1.0"))]);
         let parts = vec![
             step("quota.refresh", Success, 1, vec![]),
             step("quota.refresh", Degraded, 2, vec![step("last", TimedOut, 1, vec![])]),
@@ -377,10 +382,11 @@ mod tests {
                 ("rowsBytesDelta", (-5_i64).into()),
             ]),
             notes([
-                ("warningCodes", Note::codes(["a", "b"])),
+                ("warningCodes", Note::texts(["a", "b b"])),
                 ("warningsCount", 2_u64.into()),
+                ("claudeCodeVersion", Note::text("2.1.0 (a \"client\")")),
             ]),
-            notes(many.chain([("commandId", Note::code(&"c".repeat(128)))])),
+            notes(many.chain([("commandId", Note::text(&format!("{}😀c", "c".repeat(118))))])),
         ];
         let origin = Origin::new("engine", "10000000-0000-4000-8000-000000000001", None);
         let events = events(&origin, &annotations);

@@ -3,7 +3,6 @@
 //! that whoever reads the log needs not know which engine wrote it.
 
 use ai_usage_control::identity::Instant;
-use ai_usage_control::output::Output;
 use ai_usage_control::source_control::{LastOutcome, ReasonCode, Warning};
 use ai_usage_platform::event_log::{Cause, Execution, Note, Outcome};
 use ai_usage_store::StoreError;
@@ -83,25 +82,24 @@ pub(crate) fn end(event: Execution, failure: Option<Cause>) {
     event.end(outcome, failure);
 }
 
-/// `observations` are the quota readings that were deleted. What only takes room stops no start.
+/// `observations` are the quota readings that were deleted. Both have to succeed to be counted, although what only takes
+/// room stops no start.
 pub(crate) fn end_startup_retention(
     mut event: Execution,
-    served: Result<RetainedRevisions, StoreError>,
+    served: Result<RetainedRevisions, &StoreError>,
     observations: Result<usize, &StoreError>,
 ) {
-    if let Ok(deleted) = observations {
-        event.note("quotaObservationsDeleted", u64::try_from(deleted).unwrap_or(u64::MAX));
-    }
-    if let Ok(served) = served {
-        event.note("servedBytesDeleted", served.deleted_bytes);
-        event.note("servedRevisionsDeleted", served.deleted);
-        event.note("servedRowsDeleted", served.deleted_rows);
-    }
-    match (observations, served) {
-        (Err(error), _) => event.end(Outcome::Failure, Some(of_store(error))),
-        (Ok(_), Err(error)) => event.end(Outcome::Degraded, Some(of_store(&error))),
-        (Ok(_), Ok(_)) => event.end(Outcome::Success, None),
-    }
+    let failure = match (served, observations) {
+        (Err(error), _) | (Ok(_), Err(error)) => Some(of_store(error)),
+        (Ok(served), Ok(deleted)) => {
+            event.note("quotaObservationsDeleted", u64::try_from(deleted).unwrap_or(u64::MAX));
+            event.note("servedBytesDeleted", served.deleted_bytes);
+            event.note("servedRevisionsDeleted", served.deleted);
+            event.note("servedRowsDeleted", served.deleted_rows);
+            None
+        }
+    };
+    end(event, failure);
 }
 
 pub(crate) fn end_retention(mut event: Execution, served: Result<RetainedRevisions, StoreError>) {
@@ -127,9 +125,9 @@ pub(crate) fn note_publication(event: &mut Execution, publication: &Publication,
     } = publication;
     event.note("changed", *outcome == PublicationOutcome::New);
     if !is_first {
-        event.note("publishedAt", Note::code(Instant::from(*published_at).as_str()));
+        event.note("publishedAt", Note::text(Instant::from(*published_at).as_str()));
     }
-    event.note("revision", Note::code(revision));
+    event.note("revision", Note::text(revision));
     if *desktop_titles_skipped > 0 {
         event.note("claudeDesktopTitlesSkipped", *desktop_titles_skipped);
     }
@@ -196,12 +194,12 @@ fn note_counts(event: &mut Execution, inputs: u64, outputs: u64, warnings: &[War
     event.note("warningsCount", u64::try_from(warnings.len()).unwrap_or(u64::MAX));
     if !warnings.is_empty() {
         let codes = warnings.iter().map(|warning| warning.code.as_str());
-        event.note("warningCodes", Note::codes(codes));
+        event.note("warningCodes", Note::texts(codes));
     }
 }
 
-pub(crate) fn end_command(event: Execution, outcome: &Result<Output, CommandFailure>) {
-    end(event, outcome.as_ref().err().copied().map(of_command));
+pub(crate) fn end_command(event: Execution, failure: Option<CommandFailure>) {
+    end(event, failure.map(of_command));
 }
 
 fn of_command(failure: CommandFailure) -> Cause {
