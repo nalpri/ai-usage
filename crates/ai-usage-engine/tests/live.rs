@@ -271,7 +271,8 @@ fn with_store(statement: &str) -> Machine {
 #[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
 async fn both_engines_tell_the_same_events() {
     // Half a character takes more bytes in a report of the TypeScript engine.
-    let machine = || with_store(r"UPDATE usage_rows SET row_json = replace(row_json, '\ud83d', '')");
+    let whole_characters = r"UPDATE usage_rows SET row_json = replace(row_json, '\ud83d', '');";
+    let machine = || with_store(&format!("{whole_characters} {}", story::OLD_SKILLS));
     let mut attempts = 0;
     let reference = loop {
         let reference = machine();

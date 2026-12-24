@@ -1,5 +1,5 @@
 migration success {"phase":"startup"}
-retention success {"phase":"startup","quotaObservationsDeleted":0,"servedBytesDeleted":2,"servedRevisionsDeleted":1,"servedRowsDeleted":1,"skillObservationsDeleted":0}
+retention success {"phase":"startup","quotaObservationsDeleted":0,"servedBytesDeleted":2,"servedRevisionsDeleted":1,"servedRowsDeleted":1,"skillObservationsDeleted":2}
 retention success {"phase":"publication","deletedBytes":0,"deletedRevisions":0,"deletedRows":0,"expiredRevisions":0}
 publication success {"phase":"startup","changed":true,"revision":null,"claudeDesktopTitlesSkipped":1,"renewed":false,"rowCount":7,"rowsBytes":5331}
 source.run success {"queueDelayMs":null,"sourceId":"codex.usage-limits","trigger":"detection","changed":true,"domainOutcome":"success","servedProjectionChanged":false,"inputCount":1,"outputCount":1,"warningsCount":0} > source.execute success {} > quota.refresh success {}
