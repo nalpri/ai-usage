@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import type { JsonValue } from '../digest';
+import { VerificationRefusal } from '../refusal';
 import type { ActionRecord, Observation } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import { compareRuns } from './compare';
+import { judgeRuns } from './judge';
 
 const action = (name: string, result: JsonValue): ActionRecord => ({
   calls: [],
@@ -86,5 +88,18 @@ describe('two runs of a candidate', () => {
     expect(rejected(reference, reference, slow)).toEqual(always());
     expect(rejected(slow, slow, slow)).toEqual(always());
     expect(rejected(reference, slow, { ...slow, slowLogs: ['list'] })).toEqual(always('candidate.slow-log test'));
+  });
+});
+
+describe('two runs that give nothing to compare', () => {
+  const unreadable = { error: new VerificationRefusal('replay.store-unreadable', 'The store cannot be read.') };
+  const unknown = { error: new Error('The disk is full.') };
+  const verdictOf = (first: typeof unknown, second: typeof unknown): string =>
+    judgeRuns(scenario, { candidate: [first, second], reference: { observation: observation({ list: 2 }) } }, [])
+      .verdict;
+
+  test('fail the candidate for what is held against it, whichever run came first', () => {
+    expect([verdictOf(unreadable, unknown), verdictOf(unknown, unreadable)]).toEqual(['fail', 'fail']);
+    expect(verdictOf(unknown, unknown)).toBe('invalid');
   });
 });

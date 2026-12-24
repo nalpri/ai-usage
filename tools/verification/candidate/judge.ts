@@ -78,13 +78,18 @@ const withoutComparison = (error: unknown): Verdict => {
 };
 
 /** Whatever goes wrong in one scenario is said of that one. */
-const judgeRuns = (
+export const judgeRuns = (
   scenario: Scenario,
   { candidate: [first, second], reference }: Runs,
   approvals: JudgeOptions['approvals'],
 ): Verdict => {
   if ('error' in reference) {
     return invalid({ ofTheReference: describeError(reference.error) });
+  }
+  if ('error' in first && 'error' in second) {
+    // What is held against the candidate in either run counts, whatever kept the other one from being observed.
+    const verdict = withoutComparison(first.error);
+    return verdict.verdict === 'fail' ? verdict : withoutComparison(second.error);
   }
   if ('error' in first) {
     return withoutComparison(first.error);

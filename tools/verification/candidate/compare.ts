@@ -27,13 +27,7 @@ const foundInEither = (
   runs: readonly [Observation, Observation],
 ): Discrepancy[] => {
   const found = runs.flatMap((run) => compareObservations(scenario, reference, run));
-  const named = new Map<string, Discrepancy>();
-  for (const discrepancy of found) {
-    const { caseId, path, reason } = discrepancy;
-    const name = JSON.stringify([caseId, reason, path]);
-    named.set(name, named.get(name) ?? discrepancy);
-  }
-  return [...named.values()];
+  return [...new Map(found.map((discrepancy) => [JSON.stringify(discrepancy), discrepancy])).values()];
 };
 
 /**
