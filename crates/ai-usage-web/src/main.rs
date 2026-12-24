@@ -22,7 +22,8 @@
 //! - A date in an answer of the public page is one of ISO 8601 or of RFC 2822. The other server also reads the older form
 //!   of HTTP, `Wednesday, 15-Jul-26 13:00:00 GMT`, and refuses the names of zones that RFC 2822 does not know, which count
 //!   as UTC here.
-//! - The fingerprint of a question with half of a surrogate pair in it is another one: here the half is read as U+FFFD.
+//! - Half of a surrogate pair is read as U+FFFD. So a stored text with one in it is answered with that character, and a
+//!   question with one has the fingerprint, and takes the cursors, of the same question with that character.
 //! - With `AI_USAGE_PERF` the size of what the pages carry of the answers is always zero, for they are files and carry none.
 //!   A demo measures nothing.
 //! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
@@ -56,6 +57,7 @@ mod services;
 mod session;
 mod settings;
 mod source_control;
+mod store_readers;
 #[cfg(test)]
 mod tests;
 mod trust;
@@ -148,7 +150,7 @@ async fn run() -> Result<(), StartError> {
                 clock,
                 TimeZone::system(),
                 AnnouncementReader::of_public_page(clock),
-            );
+            )?;
             Some(if is_measured { services.measured() } else { services })
         }
         None => None,

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use ai_usage_contract::answer::to_json;
+use ai_usage_contract::answer::Unwritten;
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
 use ai_usage_contract::operation::Operation;
@@ -19,33 +19,32 @@ use ai_usage_store::session_filter::{LocalTimeCell, SessionFilter, SessionSort};
 use ai_usage_store::session_read::{ServedCampaign, SessionSource};
 use ai_usage_store::session_row::SessionRow;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::operation::{Answer, Failure};
+use crate::operation::{Answer, Encoded, Failure};
 use crate::output::tell_failure;
 use crate::services::Services;
 
 impl Answer<contract::Page> for Services {
-    async fn answer(&self, request: contract::SessionQuery) -> Result<contract::SessionPageResult, Failure> {
+    async fn answer(&self, request: contract::SessionQuery) -> Result<Encoded<contract::Page>, Failure> {
         let query = query_of(request);
         let question = Question::new(query.page_fingerprint(), query.revision());
         let lists = Arc::clone(&self.sessions);
-        let page = self
-            .read_sessions(move |snapshot, now| lists.page(snapshot, &query, now))
-            .await?;
-        Ok(
-            match question.settle::<contract::Page, _, _>(page, |page| page_of(page, &question))? {
-                Ok(data) => contract::SessionPageResult::Read(contract::ReadSessionPage {
-                    data,
+        self.read_sessions(
+            question,
+            move |snapshot, now| lists.page(snapshot, &query, now),
+            |page, question| {
+                Ok(contract::SessionPageResult::Read(contract::ReadSessionPage {
+                    data: page_of(page, question)?,
                     ok: Is,
-                    request_fingerprint: question.fingerprint,
-                    revision: question.revision,
-                }),
-                Err(failed) => contract::SessionPageResult::Failed(failed),
+                    request_fingerprint: question.fingerprint.clone(),
+                    revision: question.revision.clone(),
+                }))
             },
+            contract::SessionPageResult::Failed,
         )
+        .await
     }
 }
 
@@ -53,64 +52,62 @@ impl Answer<contract::CampaignChildren> for Services {
     async fn answer(
         &self,
         request: contract::SessionCampaignChildrenRequest,
-    ) -> Result<contract::SessionCampaignChildrenResult, Failure> {
+    ) -> Result<Encoded<contract::CampaignChildren>, Failure> {
         let contract::SessionCampaignChildrenRequest { campaign_key, query } = request;
         let query = query_of(query);
         let question = Question::new(query.children_fingerprint(&campaign_key), query.revision());
         let key = campaign_key.clone();
-        let page = self
-            .read_sessions(move |snapshot, now| campaign_children(snapshot, &query, &key, now))
-            .await?;
-        let data = question
-            .settle::<contract::CampaignChildren, _, _>(page, |page| children_of(page, campaign_key, &question))?;
-        Ok(match data {
-            Ok(data) => contract::SessionCampaignChildrenResult::Read(contract::ReadSessionCampaignChildren {
-                data,
-                ok: Is,
-                request_fingerprint: question.fingerprint,
-                revision: question.revision,
-            }),
-            Err(failed) => contract::SessionCampaignChildrenResult::Failed(failed),
-        })
+        self.read_sessions(
+            question,
+            move |snapshot, now| campaign_children(snapshot, &query, &key, now),
+            |page, question| {
+                Ok(contract::SessionCampaignChildrenResult::Read(
+                    contract::ReadSessionCampaignChildren {
+                        data: children_of(page, campaign_key, question)?,
+                        ok: Is,
+                        request_fingerprint: question.fingerprint.clone(),
+                        revision: question.revision.clone(),
+                    },
+                ))
+            },
+            contract::SessionCampaignChildrenResult::Failed,
+        )
+        .await
     }
 }
 
 impl Answer<contract::Neighbors> for Services {
-    async fn answer(
-        &self,
-        request: contract::SessionNeighborRequest,
-    ) -> Result<contract::SessionNeighborResult, Failure> {
+    async fn answer(&self, request: contract::SessionNeighborRequest) -> Result<Encoded<contract::Neighbors>, Failure> {
         let contract::SessionNeighborRequest { query, row_id } = request;
         let query = query_of(query);
         let question = Question::new(query.neighbors_fingerprint(&row_id), query.revision());
-        let neighbors = self
-            .read_sessions(move |snapshot, now| session_neighbors(snapshot, &query, &row_id, now))
-            .await?;
-        let data = question.settle::<contract::Neighbors, _, _>(neighbors, |neighbors| {
-            let found = neighbors.is_some();
-            let (previous, next) = neighbors.map_or((None, None), |neighbors| (neighbors.previous, neighbors.next));
-            Ok(contract::SessionNeighbors {
-                found,
-                next: next.map(row_of).transpose()?.map(Box::new),
-                previous: previous.map(row_of).transpose()?.map(Box::new),
-                request_fingerprint: question.fingerprint.clone(),
-                revision: question.revision.clone(),
-            })
-        })?;
-        Ok(match data {
-            Ok(data) => contract::SessionNeighborResult::Read(contract::ReadSessionNeighbors {
-                data,
-                ok: Is,
-                request_fingerprint: question.fingerprint,
-                revision: question.revision,
-            }),
-            Err(failed) => contract::SessionNeighborResult::Failed(failed),
-        })
+        self.read_sessions(
+            question,
+            move |snapshot, now| session_neighbors(snapshot, &query, &row_id, now),
+            |neighbors, question| {
+                let found = neighbors.is_some();
+                let (previous, next) = neighbors.map_or((None, None), |neighbors| (neighbors.previous, neighbors.next));
+                Ok(contract::SessionNeighborResult::Read(contract::ReadSessionNeighbors {
+                    data: contract::SessionNeighbors {
+                        found,
+                        next: next.map(row_of).transpose()?.map(Box::new),
+                        previous: previous.map(row_of).transpose()?.map(Box::new),
+                        request_fingerprint: question.fingerprint.clone(),
+                        revision: question.revision.clone(),
+                    },
+                    ok: Is,
+                    request_fingerprint: question.fingerprint.clone(),
+                    revision: question.revision.clone(),
+                }))
+            },
+            contract::SessionNeighborResult::Failed,
+        )
+        .await
     }
 }
 
 impl Answer<contract::Lookup> for Services {
-    async fn answer(&self, request: contract::SessionLookupRequest) -> Result<contract::SessionLookupResult, Failure> {
+    async fn answer(&self, request: contract::SessionLookupRequest) -> Result<Encoded<contract::Lookup>, Failure> {
         let question = Question::new(reference_to(&request).fingerprint(), &request.revision);
         // The request takes any text for a revision, and the store only the names it gives.
         if Revision::parse(&request.revision).is_none() {
@@ -119,42 +116,53 @@ impl Answer<contract::Lookup> for Services {
                 "the revision that it names is none",
             ));
         }
-        let found = self
-            .read_sessions(move |snapshot, now| session(snapshot, reference_to(&request), now))
-            .await?;
-        let data = question.settle::<contract::Lookup, _, _>(found, |row| {
-            Ok(contract::FoundSession {
-                found: row.is_some(),
-                request_fingerprint: question.fingerprint.clone(),
-                revision: question.revision.clone(),
-                row: row.map(row_of).transpose()?.map(Box::new),
-            })
-        })?;
-        Ok(match data {
-            Ok(data) => contract::SessionLookupResult::Read(contract::ReadSession {
-                data,
-                ok: Is,
-                request_fingerprint: question.fingerprint,
-                revision: question.revision,
-            }),
-            Err(failed) => contract::SessionLookupResult::Failed(failed),
-        })
+        self.read_sessions(
+            question,
+            move |snapshot, now| session(snapshot, reference_to(&request), now),
+            |row, question| {
+                Ok(contract::SessionLookupResult::Read(contract::ReadSession {
+                    data: contract::FoundSession {
+                        found: row.is_some(),
+                        request_fingerprint: question.fingerprint.clone(),
+                        revision: question.revision.clone(),
+                        row: row.map(row_of).transpose()?.map(Box::new),
+                    },
+                    ok: Is,
+                    request_fingerprint: question.fingerprint.clone(),
+                    revision: question.revision.clone(),
+                }))
+            },
+            contract::SessionLookupResult::Failed,
+        )
+        .await
     }
 }
 
 impl Services {
-    /// Reads the store with the time it is.
-    async fn read_sessions<T: Send + 'static>(
+    /// Reads the store with the time it is, and writes the answer: `describe` makes it of what was read, `failed` of why
+    /// nothing was.
+    async fn read_sessions<O: Operation<Answer: 'static> + 'static, T>(
         &self,
+        question: Question,
         read: impl FnOnce(&StoreSnapshot, i64) -> Result<T, SessionReadError> + Send + 'static,
-    ) -> Result<Result<T, SessionReadError>, Failure> {
+        describe: impl FnOnce(T, &Question) -> Result<O::Answer, Failure> + Send + 'static,
+        failed: fn(contract::FailedSessionRead) -> O::Answer,
+    ) -> Result<Encoded<O>, Failure> {
         let clock = self.clock;
-        self.read_served(move |snapshot| read(snapshot, clock.now().as_millisecond()))
-            .await
+        let asked = question.clone();
+        let read = self.read_served(move |snapshot| {
+            let read = read(snapshot, clock.now().as_millisecond())?;
+            Ok(describe(read, &question).and_then(|answer| question.encoded(&answer, failed)))
+        });
+        match read.await? {
+            Ok(answer) => answer,
+            Err(error) => Encoded::of(&failed(asked.failed::<O>(&error))),
+        }
     }
 }
 
 /// What an answer repeats of its question.
+#[derive(Clone)]
 struct Question {
     fingerprint: String,
     revision: String,
@@ -168,33 +176,30 @@ impl Question {
         }
     }
 
-    /// The data of the answer as the API describes it, unless there is none or it is too large. A page can ask for less when it is told so, which
-    /// it is not when the whole answer passes the limit.
-    fn settle<O: Operation, R, T: Serialize>(
+    /// Writes the answer, unless it is too large. When its data alone passes the limit, the page is told that the question
+    /// failed and can ask for less. When only the whole does, the operation refuses.
+    fn encoded<O: Operation>(
         &self,
-        read: Result<R, SessionReadError>,
-        describe: impl FnOnce(R) -> Result<T, Failure>,
-    ) -> Result<Result<T, contract::FailedSessionRead>, Failure> {
-        let data = match read {
-            Ok(read) => describe(read)?,
-            Err(error) => return Ok(Err(self.failed::<O>(&error))),
-        };
-        let bytes = to_json(&data)
-            .map_err(|error| Failure::new(Refusal::invalid_answer(), error))?
-            .len();
-        if bytes > O::MAXIMUM_ANSWER_BYTES {
-            tell_failure(O::ID, &format!("its data has {bytes} bytes"));
-            return Ok(Err(self.query_failed()));
-        }
+        answer: &O::Answer,
+        failed: fn(contract::FailedSessionRead) -> O::Answer,
+    ) -> Result<Encoded<O>, Failure> {
         // What stands around the data, whose length only depends on these two.
         let envelope = r#"{"data":,"ok":true,"requestFingerprint":,"revision":}"#.len()
             + Value::from(self.fingerprint.as_str()).to_string().len()
             + Value::from(self.revision.as_str()).to_string().len();
-        if bytes + envelope > O::MAXIMUM_ANSWER_BYTES {
-            let cause = format!("its answer has {} bytes", bytes + envelope);
-            return Err(Failure::new(unavailable::<O>(), cause));
+        match Encoded::within(answer, O::MAXIMUM_ANSWER_BYTES + envelope) {
+            Ok(encoded) if encoded.len() > O::MAXIMUM_ANSWER_BYTES => {
+                let cause = format!("its answer has {} bytes", encoded.len());
+                Err(Failure::new(unavailable::<O>(), cause))
+            }
+            Ok(encoded) => Ok(encoded),
+            Err(Unwritten::TooLarge(_)) => {
+                let cause = format!("its data has more than {} bytes", O::MAXIMUM_ANSWER_BYTES);
+                tell_failure(O::ID, &cause);
+                Encoded::of(&failed(self.query_failed()))
+            }
+            Err(Unwritten::Json(error)) => Err(Failure::new(Refusal::invalid_answer(), error)),
         }
-        Ok(Ok(data))
     }
 
     fn failed<O: Operation>(&self, error: &SessionReadError) -> contract::FailedSessionRead {

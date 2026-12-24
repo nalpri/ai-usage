@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 use ai_usage_domain::json_input::is_out_of_range;
 
+use crate::operation::MAXIMUM_BODY_BYTES;
 use crate::request::{Issue, Step};
 
 /// Where the reading is, and what was wrong before.
@@ -17,6 +18,8 @@ use crate::request::{Issue, Step};
 pub(crate) struct Reader {
     path: Vec<Step>,
     issues: Vec<Issue>,
+    /// How many bytes the issues take at least.
+    told_bytes: usize,
 }
 
 impl Reader {
@@ -33,7 +36,13 @@ impl Reader {
         None
     }
 
+    /// A list can have a defect in each of its millions of entries. A refusal that names more than an answer may hold is
+    /// withheld, so the rest of them is never told.
     fn note(&mut self, message: String) {
+        if self.told_bytes > MAXIMUM_BODY_BYTES {
+            return;
+        }
+        self.told_bytes += r#"{"path":[],"message":""}"#.len() + message.len();
         let path = self.path.clone();
         self.issues.push(Issue { path, message });
     }

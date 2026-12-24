@@ -323,6 +323,13 @@ export const publish = async ({ dbPath, sessions, revision, publishedAt, expires
   await chmod(dbPath, 0o600);
 };
 
+/** The Sessions that the campaign with the most of them shows below its root, the last active first. */
+const CHILDREN = `SELECT ordinal FROM served_report_rows
+  WHERE campaign_root = 0 AND campaign_key =
+    (SELECT campaign_key FROM served_report_rows WHERE campaign_root = 1 ORDER BY campaign_total_count DESC, ordinal LIMIT 1)
+  ORDER BY sort_date DESC, ordinal`;
+const changedRow = (change, row) => `UPDATE served_report_rows SET row_json = ${change} WHERE ordinal = ${row}`;
+
 /** What a store is changed into after its publication: what no version writes. `:row` is the ordinal of a Session. */
 export const DAMAGES = {
   'a row that is no JSON': "UPDATE served_report_rows SET row_json = '{' WHERE ordinal = :row",
@@ -342,6 +349,18 @@ export const DAMAGES = {
     'UPDATE served_session_model_segments SET ordinal = ordinal + 1000000 WHERE ordinal = (SELECT MIN(ordinal) FROM served_session_model_segments)',
   'a number without an end':
     "UPDATE served_report_rows SET row_json = substr(row_json, 1, instr(row_json, '\"costApprox\":') + 12) || '1e400' || substr(row_json, instr(row_json, ',\"costKnown\"')) WHERE ordinal = :row",
+  'a child whose list of models is empty': changedRow(
+    "json_set(row_json, '$.modelSegments', json('[]'))",
+    `(SELECT ordinal FROM (${CHILDREN}) JOIN served_report_rows USING (ordinal) WHERE json_extract(row_json, '$.costApprox') > 0 LIMIT 1)`,
+  ),
+  'a child whose end is no instant': changedRow("json_set(row_json, '$.endDate', 'broken')", `(${CHILDREN} LIMIT 1)`),
+  'a second child that is no JSON': changedRow("'{'", `(${CHILDREN} LIMIT 1 OFFSET 1)`),
+  'a Session that stands for a campaign under another name': changedRow(
+    "json_set(row_json, '$.rowId', 'another', '$.campaignTotalCount', 2)",
+    ':row',
+  ),
+  'rows that no page of 200 holds':
+    "UPDATE served_report_rows SET row_json = json_set(row_json, '$.source.sourcePath', hex(zeroblob(40000)))",
 };
 
 /** A copy of the store at `from` with one damage, at `to`. */
@@ -667,12 +686,13 @@ const main = async () => {
     const { json } = await response.json();
     const answer = response.ok ? json : { error: { code: json.code, message: json.message, data: json.data ?? null } };
     const canonical = canonicalJson(answer);
+    const bytes = Buffer.byteLength(canonical);
     return {
       procedure,
       question: text,
       status: response.status,
-      ...(canonical.length > MAXIMUM_WRITTEN_BYTES
-        ? { digest: createHash('sha256').update(canonical).digest('hex'), bytes: canonical.length }
+      ...(bytes > MAXIMUM_WRITTEN_BYTES
+        ? { digest: createHash('sha256').update(canonical).digest('hex'), bytes }
         : { answer }),
     };
   };
@@ -750,6 +770,11 @@ const main = async () => {
           `SELECT campaign_key FROM served_report_rows WHERE ${here} AND campaign_root = 1 ORDER BY campaign_total_count DESC, ordinal`,
         ),
         damaged: one(`SELECT row_id FROM served_report_rows WHERE ${here} AND ordinal = 3`),
+        damagedSource: database
+          .query(
+            `SELECT harness, machine_id AS machineId, json_extract(row_json, '$.source.sourceSessionId') AS sourceSessionId FROM served_report_rows WHERE ${here} AND ordinal = 3`,
+          )
+          .get(),
         first: one(`SELECT row_id FROM served_report_rows WHERE ${here} ORDER BY sort_date DESC, ordinal`),
         orphans: one(
           `SELECT campaign_key FROM served_report_rows WHERE ${here} GROUP BY campaign_key HAVING SUM(campaign_root) = 0 AND COUNT(*) > 1 ORDER BY MIN(ordinal)`,
@@ -810,6 +835,8 @@ const main = async () => {
         ['lookup', { revision: REVISION, rowId: known.damaged }],
         ['neighbors', { query: query(), rowId: known.damaged }],
         ['campaign-children', { campaignKey: known.campaign, query: query() }],
+        ['campaign-children', { campaignKey: known.campaign, query: query({ pageSize: 1 }) }],
+        ['lookup', { revision: REVISION, rowId: known.damaged, source: known.damagedSource }],
       ]);
     }
     await Bun.write(

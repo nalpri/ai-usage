@@ -168,6 +168,7 @@ impl Server {
             zone,
             announcements,
         )
+        .unwrap()
         .with_longest_read(longest_read);
         Self::serving(listener, application(Some(services), None, port), port)
     }
@@ -184,6 +185,7 @@ impl Server {
             TimeZone::UTC,
             reader("http://127.0.0.1:1/", || 0),
         )
+        .unwrap()
         .measured();
         let started = Self::serving(listener, application(Some(services), None, port), port);
         Self {
@@ -209,7 +211,8 @@ impl Server {
             Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
             TimeZone::UTC,
             reader("http://127.0.0.1:1/", || 0),
-        );
+        )
+        .unwrap();
         let pages = Pages::open(directory.path()).unwrap();
         assert!(pages.is_some());
         Self::serving(listener, application(Some(services), pages, port), port)
@@ -226,7 +229,8 @@ impl Server {
             Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
             TimeZone::UTC,
             reader("http://127.0.0.1:1/", || 0),
-        );
+        )
+        .unwrap();
         Self::serving(listener, application(Some(services), None, port), port)
     }
 

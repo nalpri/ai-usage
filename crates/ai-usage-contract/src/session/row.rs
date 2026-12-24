@@ -10,6 +10,8 @@ use crate::request::not_null;
 ///
 /// A campaign has a `campaignKey`. Its counters, costs and lines are the sums of its Sessions that pass the filter and of
 /// its automated reviews. What names it is of its first Session.
+///
+/// A date in a year before 0 or after 9999 has a sign and six digits for it, which `date-time` does not know.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionRow {

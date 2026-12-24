@@ -1,6 +1,7 @@
 //! What a benchmark reads of the work of the server. It is there only when `AI_USAGE_PERF` asks for it.
 
 use ai_usage_contract::answer::to_json;
+use ai_usage_contract::operation::MAXIMUM_BODY_BYTES;
 use ai_usage_reports::sessions::SessionPerfReport;
 use axum::Json;
 use axum::extract::State;
@@ -78,7 +79,7 @@ pub(crate) async fn serve(State(application): State<Application>, method: Method
 }
 
 fn told(report: &Report) -> Response {
-    match to_json(report) {
+    match to_json(report, MAXIMUM_BODY_BYTES) {
         Ok(json) => ([(CONTENT_TYPE, "application/json; charset=utf-8")], json).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
