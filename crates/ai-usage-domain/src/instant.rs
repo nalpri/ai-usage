@@ -33,7 +33,10 @@ impl Instant {
     }
 
     /// The difference as JavaScript gives it, negative when `earlier` is later.
-    #[expect(clippy::cast_precision_loss, reason = "the range of dates is within the exact doubles, twice")]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the range of dates is within the exact doubles, twice"
+    )]
     pub fn ms_since(self, earlier: Self) -> f64 {
         (self.0 - earlier.0) as f64
     }

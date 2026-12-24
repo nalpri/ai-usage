@@ -60,7 +60,6 @@ pub(super) const FIXED: &[(&str, Rates)] = &[
     ("gpt-4.1", rates(2.0, 8.0, 0.5, 2.0)),
     ("gpt-4o-mini", rates(0.15, 0.6, 0.075, 0.15)),
     ("gpt-4o", rates(2.5, 10.0, 1.25, 2.5)),
-
     // Anthropic. Cache reads are 0.1x base input, except on Fable and
     // Mythos 5.1 and 5.2 (0.025x) and Opus 5.5 and Sonnet 5.5 (0.05x). `cw` is the
     // 5-minute write price; the 1-hour write price (2x input) and fast mode are
@@ -91,7 +90,6 @@ pub(super) const FIXED: &[(&str, Rates)] = &[
     ("claude-haiku-5-5", rates(0.1, 0.5, 0.01, 0.125)),
     ("claude-haiku-4-5", rates(1.0, 5.0, 0.1, 1.25)),
     ("claude-haiku-3-5", rates(0.8, 4.0, 0.08, 1.0)),
-
     // Z.AI / GLM text
     ("glm-5.3-flashx", rates(0.37, 1.25, 0.075, 0.0)),
     ("glm-5.3-flash", rates(0.15, 0.5, 0.03, 0.0)),
@@ -111,7 +109,6 @@ pub(super) const FIXED: &[(&str, Rates)] = &[
     ("glm-4.5-x", rates(2.2, 8.9, 0.45, 0.0)),
     ("glm-4.5", rates(0.6, 2.2, 0.11, 0.0)),
     ("glm-4-32b-0414-128k", rates(0.1, 0.1, 0.0, 0.0)),
-
     // Z.AI / GLM vision-language
     ("glm-5v-turbo", rates(1.2, 4.0, 0.24, 0.0)),
     ("glm-4.6v-flashx", rates(0.04, 0.4, 0.004, 0.0)),
@@ -119,7 +116,6 @@ pub(super) const FIXED: &[(&str, Rates)] = &[
     ("glm-4.6v", rates(0.3, 0.9, 0.05, 0.0)),
     ("glm-4.5v", rates(0.6, 1.8, 0.11, 0.0)),
     ("glm-ocr", rates(0.03, 0.03, 0.0, 0.0)),
-
     // Google Gemini Developer API. Context-cache storage is not included, and the
     // above-200k long-context tier is not represented.
     ("gemini-3.5-flash-lite", rates(0.3, 2.5, 0.03, 0.3)),
@@ -130,7 +126,6 @@ pub(super) const FIXED: &[(&str, Rates)] = &[
     ("gemini-3-pro", rates(2.0, 12.0, 0.2, 2.0)),
     ("gemini-2.5-flash", rates(0.3, 2.5, 0.03, 0.3)),
     ("gemini-2.5-flash-lite", rates(0.1, 0.4, 0.01, 0.1)),
-
     // xAI. The above-200k long-context tier is not represented.
     ("grok-4.7", rates(2.0, 6.0, 0.5, 2.0)),
     ("grok-4.6", rates(2.0, 6.0, 0.5, 2.0)),
@@ -139,14 +134,12 @@ pub(super) const FIXED: &[(&str, Rates)] = &[
     ("grok-4.20", rates(1.25, 2.5, 0.2, 1.25)),
     ("grok-build-0.1", rates(1.0, 2.0, 0.2, 1.0)),
     ("grok-code-fast-1", rates(0.2, 1.5, 0.02, 0.2)),
-
     // Cursor first-party models. Only the current generation is published; the
     // retired Composer 1, 1.5, and 2 rates are no longer first-party sourceable.
     // Fast is a separately priced tier, so it needs its own exact key — the
     // identity parser would otherwise strip `-fast` down to the standard tier.
     ("composer-2.5-fast", rates(3.0, 15.0, 0.5, 3.0)),
     ("composer-2.5", rates(0.5, 2.5, 0.2, 0.5)),
-
     // Moonshot AI / Kimi. The K3 family publishes a distinct 5-minute cache-write price.
     ("kimi-k3.1-pro", rates(2.0, 10.0, 0.2, 2.0)),
     ("kimi-k3.1-pro-highspeed", rates(4.0, 20.0, 0.2, 4.0)),
@@ -158,7 +151,6 @@ pub(super) const FIXED: &[(&str, Rates)] = &[
     ("moonshot-v1-8k", rates(0.2, 2.0, 0.0, 0.2)),
     ("moonshot-v1-32k", rates(1.0, 3.0, 0.0, 1.0)),
     ("moonshot-v1-128k", rates(2.0, 5.0, 0.0, 2.0)),
-
     // Alibaba Qwen (Model Studio international). List prices; limited-time
     // discounts are not represented. Qwen 3.8 cache rates are estimates using the general
     // explicit-cache ratios (0.1x read, 1.25x write). Alibaba lists exceptions
@@ -167,7 +159,6 @@ pub(super) const FIXED: &[(&str, Rates)] = &[
     ("qwen3.8-flash", rates(0.15, 0.47, 0.015, 0.1875)),
     ("qwen3.7-max", rates(2.5, 7.5, 0.25, 3.125)),
     ("qwen3.7-plus", rates(0.4, 1.6, 0.04, 0.5)),
-
     // MiniMax
     ("minimax-m4", rates(0.8, 3.1, 0.05, 0.8)),
     ("minimax-m3.1-flash", rates(0.15, 0.6, 0.015, 0.15)),

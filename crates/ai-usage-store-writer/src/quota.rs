@@ -1,9 +1,9 @@
 //! What the quota sources read, kept as intervals: an observation that says the same as the previous one of its source
 //! and account extends it, and one that differs begins another.
 
+use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::quota::observation::{QuotaConfidence, QuotaObservation};
 use ai_usage_platform::interruption::{InterruptionPoint, interruption_point};
-use ai_usage_store::json::stringify;
 use ai_usage_store::quota_observation::{fingerprint, instant_ms, parse, reset_credits_text};
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::{SignedDuration, Timestamp};

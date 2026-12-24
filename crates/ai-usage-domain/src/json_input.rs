@@ -114,25 +114,31 @@ impl ExactJson {
 
     /// JSON that was written from this value or a part of it, with each half spelled as JavaScript spells it: `\ud800`.
     pub fn spelled<'a>(&self, json: &'a str) -> Cow<'a, str> {
-        match self.mark {
-            Some(mark) if json.contains(mark) => Cow::Owned(json.replace(mark, "\\u")),
-            _ => Cow::Borrowed(json),
-        }
+        self.unmarked(json, &|half| format!("\\u{half}"))
     }
 
     /// A text of this value as SQLite holds it: U+FFFD for each half.
     pub fn stored<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        self.unmarked(text, &|_| "\u{fffd}".to_owned())
+    }
+
+    /// The text without its marks. `in_place_of` gives what stands for a half, from its four digits.
+    fn unmarked<'a>(&self, text: &'a str, in_place_of: &dyn Fn(&str) -> String) -> Cow<'a, str> {
         let Some(mark) = self.mark.filter(|mark| text.contains(*mark)) else {
             return Cow::Borrowed(text);
         };
         let mut parts = text.split(mark);
-        let mut stored = parts.next().unwrap_or_default().to_owned();
+        let mut unmarked = parts.next().unwrap_or_default().to_owned();
         for part in parts {
-            let is_adopted = part.starts_with(&digits_of(mark));
-            stored.push(if is_adopted { mark } else { '\u{fffd}' });
-            stored.push_str(part.get(4..).unwrap_or_default());
+            let (digits, rest) = part.split_at_checked(4).unwrap_or((part, ""));
+            if digits == digits_of(mark) {
+                unmarked.push(mark);
+            } else {
+                unmarked.push_str(&in_place_of(digits));
+            }
+            unmarked.push_str(rest);
         }
-        Cow::Owned(stored)
+        Cow::Owned(unmarked)
     }
 }
 
@@ -327,8 +333,9 @@ mod tests {
         let other = json!({ "\u{fdd0}d83d": ["\u{fdd0}", "\u{fdd1}", 1, null, true] });
         let both = json!([half, json.adopted(other.clone())]).to_string();
         let written = json.spelled(&both);
-        let expected = r#"["\ud83d",{"\ufdd0d83d":["\ufdd0","@",1,null,true]}]"#;
-        assert_eq!(written, expected.replace('@', "\u{fdd1}"));
+        // As JavaScript writes them: only a half is escaped.
+        let expected = r#"["\ud83d",{"@d83d":["@","+",1,null,true]}]"#;
+        assert_eq!(written, expected.replace('@', "\u{fdd0}").replace('+', "\u{fdd1}"));
         assert_eq!(from_str::<Value>(&written).unwrap()[1], other);
         let adopted = json.adopted("a\u{fdd0}b".into());
         assert_eq!(json.stored(adopted.as_str().unwrap()), "a\u{fdd0}b");

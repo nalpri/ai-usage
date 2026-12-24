@@ -108,13 +108,17 @@ fn price_of(name: &str) -> Option<Price> {
 fn without_snapshot(id: &str) -> &str {
     let without = |id: &'_ str, pattern: &str| {
         let start = id.len().checked_sub(pattern.len())?;
-        let matches = id.get(start..)?.chars().zip(pattern.chars()).all(|(character, expected)| {
-            if expected == '#' {
-                character.is_ascii_digit()
-            } else {
-                character == expected
-            }
-        });
+        let matches = id
+            .get(start..)?
+            .chars()
+            .zip(pattern.chars())
+            .all(|(character, expected)| {
+                if expected == '#' {
+                    character.is_ascii_digit()
+                } else {
+                    character == expected
+                }
+            });
         matches.then_some(start)
     };
     let id = without(id, "-20##-##-##").and_then(|end| id.get(..end)).unwrap_or(id);
@@ -134,7 +138,11 @@ fn is_deepseek_peak(epoch_ms: i64) -> bool {
 /// The start of an hour in UTC, for the dates of the tables: 1970 and later.
 const fn utc(year: i64, month: i64, day: i64, hour: i64) -> i64 {
     // The year begins in March, so that the leap day is its last.
-    let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let (year, month) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
     let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day - 719_469;
     (days * 24 + hour) * 3_600_000
 }
@@ -161,7 +169,11 @@ mod tests {
 
     #[test]
     fn every_name_is_in_the_tables_once_and_every_alias_has_a_price() {
-        let priced: Vec<&str> = tables::FIXED.iter().map(|(id, _)| *id).chain(tables::DATED.iter().map(|(id, _)| *id)).collect();
+        let priced: Vec<&str> = tables::FIXED
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(tables::DATED.iter().map(|(id, _)| *id))
+            .collect();
         let names: HashSet<&str> = priced.iter().copied().collect();
         assert_eq!(names.len(), priced.len());
         let aliases: HashSet<&str> = tables::ALIASES.iter().map(|(alias, _)| *alias).collect();

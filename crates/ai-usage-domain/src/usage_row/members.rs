@@ -64,9 +64,17 @@ impl Serialize for SourceMembers<'_> {
         write_if_there(&mut to, "launchMode", source.launch_mode.as_ref())?;
         to.serialize_entry("sourceSessionId", &source.source_session_id)?;
         write_if_there(&mut to, "delegatedSessions", source.delegated_sessions.as_ref())?;
-        write_if_there(&mut to, "parentSourceSessionId", source.parent_source_session_id.as_ref())?;
+        write_if_there(
+            &mut to,
+            "parentSourceSessionId",
+            source.parent_source_session_id.as_ref(),
+        )?;
         let declared = source.root_source_session_id.as_ref().map(Option::as_deref);
-        write_if_there(&mut to, "rootSourceSessionId", declared.map(|root| self.resolved_root.unwrap_or(root)).as_ref())?;
+        write_if_there(
+            &mut to,
+            "rootSourceSessionId",
+            declared.map(|root| self.resolved_root.unwrap_or(root)).as_ref(),
+        )?;
         write_if_there(&mut to, "sourcePath", source.source_path.as_ref())?;
         write_if_there(&mut to, "artifactPath", source.artifact_path.as_ref())?;
         write_if_there(&mut to, "vcs", source.vcs.as_ref())?;
@@ -79,6 +87,10 @@ impl Serialize for SourceMembers<'_> {
     }
 }
 
-fn write_if_there<M: SerializeMap, T: Serialize>(to: &mut M, name: &'static str, value: Option<&T>) -> Result<(), M::Error> {
+fn write_if_there<M: SerializeMap, T: Serialize>(
+    to: &mut M,
+    name: &'static str,
+    value: Option<&T>,
+) -> Result<(), M::Error> {
     value.map_or(Ok(()), |value| to.serialize_entry(name, value))
 }

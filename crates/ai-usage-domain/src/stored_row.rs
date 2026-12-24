@@ -1,10 +1,13 @@
 //! The row of a Session as the store keeps it: with the machine it comes from, the key that names it for ever and a digest
 //! that says whether something in it changed. The Rust counterpart of `packages/report-core/src/merge-bundle.ts`.
 
+use std::borrow::Cow;
+
 use serde::Serialize;
-use serde::ser::{SerializeMap as _, Serializer};
+use serde::ser::{Error as _, SerializeMap as _, Serializer};
 use serde_json::{Map, Value, json};
 
+use crate::json_input::ExactJson;
 use crate::json_output::{canonical, sha256_hex, stringify, to_string};
 use crate::usage_row::members::{SourceMembers, write_derived, write_facts};
 use crate::usage_row::{RowSource, UsageRow};
@@ -47,7 +50,11 @@ pub struct StoredRow {
 }
 
 impl StoredRow {
-    /// The row of this machine. Its RTK savings are left out: the store keeps them in a table of their own.
+    /// What a collector read, as a row of this machine. Its RTK savings are left out: the store keeps them in a table of
+    /// their own.
+    ///
+    /// A row that is stored already has its key and its digests, which [`StoredJson`] gives. Made again from an
+    /// [`UsageRow`], they are others when a text was cut inside a character.
     pub fn new(mut row: UsageRow, machine: &RowMachine, status: RowStatus) -> Result<Self, serde_json::Error> {
         row.source.machine_id = Some(machine.id.clone());
         row.source.machine_label = Some(machine.label.clone());
@@ -121,10 +128,11 @@ impl Serialize for Members<'_> {
         write_derived(&mut to, row)?;
         to.serialize_entry("sourceFingerprint", source_fingerprint)?;
         to.serialize_entry("rowKey", row_key)?;
+        to.serialize_entry(STATUS, status)?;
+        // Whoever changes a row takes its digest off, and puts another one at the end.
         if self.has_content_hash {
             to.serialize_entry(CONTENT_HASH, content_hash)?;
         }
-        to.serialize_entry(STATUS, status)?;
         to.end()
     }
 }
@@ -169,53 +177,72 @@ fn digest(value: &Value) -> String {
     sha256_hex(&canonical(value))
 }
 
-/// The digest of a row that is stored already, whatever version of the application wrote it. The one it carries does not
-/// count.
-pub fn content_hash(stored: &Map<String, Value>) -> String {
-    digest(&Value::Object(without_hash(stored)))
+/// A row that is stored already, whatever version of the application wrote it: its members as they are, but for the digest
+/// it carries. Whoever stored it before may have cut a text inside a character, which its digest knows.
+#[derive(Clone, Debug)]
+pub struct StoredJson {
+    exact: ExactJson,
+    members: Map<String, Value>,
 }
 
-/// A stored row after a change.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Rewritten {
-    pub json: String,
-    pub content_hash: String,
-}
-
-/// The stored row with another status.
-pub fn with_status(stored: &Map<String, Value>, status: RowStatus) -> Rewritten {
-    let mut row = without_hash(stored);
-    row.insert(STATUS.to_owned(), status.as_str().into());
-    rewritten(row)
-}
-
-/// The stored row under another name of its machine.
-pub fn with_machine_label(stored: &Map<String, Value>, label: &str) -> Rewritten {
-    let mut row = without_hash(stored);
-    if let Some(Value::Object(source)) = row.get_mut("source") {
-        source.insert("machineLabel".to_owned(), label.into());
+impl StoredJson {
+    /// Reads the text of a row that was checked: `ai_usage_store::usage_row` knows the rules.
+    pub fn read(json: &str) -> Result<Self, serde_json::Error> {
+        let exact = ExactJson::read(json)?;
+        let members = exact.value().as_object();
+        let mut members = members
+            .cloned()
+            .ok_or_else(|| serde_json::Error::custom("a row that is no object"))?;
+        members.shift_remove(CONTENT_HASH);
+        Ok(Self { exact, members })
     }
-    rewritten(row)
-}
 
-/// The digest that the row has, or had, while it is active. The records of the turns of a Session name it.
-pub fn active_content_hash(stored: &Map<String, Value>) -> String {
-    let mut row = without_hash(stored);
-    row.insert(STATUS.to_owned(), RowStatus::Active.as_str().into());
-    digest(&Value::Object(row))
-}
+    pub fn set_status(&mut self, status: RowStatus) {
+        self.members.insert(STATUS.to_owned(), status.as_str().into());
+    }
 
-fn without_hash(stored: &Map<String, Value>) -> Map<String, Value> {
-    let mut row = stored.clone();
-    row.shift_remove(CONTENT_HASH);
-    row
-}
+    /// Gives the row another name of its machine.
+    pub fn set_machine_label(&mut self, label: &str) {
+        let label = self.exact.adopted(label.into());
+        if let Some(Value::Object(source)) = self.members.get_mut("source") {
+            source.insert("machineLabel".to_owned(), label);
+        }
+    }
 
-fn rewritten(mut row: Map<String, Value>) -> Rewritten {
-    let content_hash = content_hash(&row);
-    row.insert(CONTENT_HASH.to_owned(), content_hash.clone().into());
-    Rewritten {
-        json: stringify(&Value::Object(row)),
-        content_hash,
+    /// What names the Session, as it was stored.
+    pub fn row_key(&self) -> Cow<'_, str> {
+        self.text_of("rowKey")
+    }
+
+    pub fn source_fingerprint(&self) -> Cow<'_, str> {
+        self.text_of("sourceFingerprint")
+    }
+
+    fn text_of(&self, name: &str) -> Cow<'_, str> {
+        let text = self.members.get(name).and_then(Value::as_str);
+        self.exact.stored(text.unwrap_or_default())
+    }
+
+    pub fn content_hash(&self) -> String {
+        self.digest(&self.members)
+    }
+
+    /// The digest that the row has, or had, while it is active. The records of the turns of a Session name it.
+    pub fn active_content_hash(&self) -> String {
+        let mut active = self.members.clone();
+        active.insert(STATUS.to_owned(), RowStatus::Active.as_str().into());
+        self.digest(&active)
+    }
+
+    /// The text of the row after a change, with its digest at the end.
+    pub fn to_json(&self) -> String {
+        let mut row = self.members.clone();
+        row.insert(CONTENT_HASH.to_owned(), self.content_hash().into());
+        self.exact.spelled(&stringify(&Value::Object(row))).into_owned()
+    }
+
+    fn digest(&self, members: &Map<String, Value>) -> String {
+        let text = canonical(&Value::Object(members.clone()));
+        sha256_hex(&self.exact.spelled(&text))
     }
 }

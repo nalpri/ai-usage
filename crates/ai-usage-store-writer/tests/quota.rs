@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use ai_usage_domain::json_output::stringify;
 use ai_usage_platform::clock::Clock;
-use ai_usage_store::json::stringify;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{

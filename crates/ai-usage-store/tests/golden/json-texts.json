@@ -66,8 +66,8 @@
     "text": "{\"toString\": 1, \"constructor\": 2}"
   },
   {
-    "canonical": "{\"a\":2,\"b\":{\"a\":1},\"c\":[{}]}",
-    "digest": "e4a215c58dd93487d09c136394dabc1833583baca899683fd1ffd1bd3d6e4042",
+    "canonical": "{\"__proto__\":1,\"a\":2,\"b\":{\"__proto__\":{\"c\":1},\"a\":1},\"c\":[{\"__proto__\":null}]}",
+    "digest": "3bc0903f69f3e35bb954b426427f48e4eba4b003a86b867788974238bacdbd26",
     "stringified": "{\"b\":{\"__proto__\":{\"c\":1},\"a\":1},\"__proto__\":1,\"a\":2,\"c\":[{\"__proto__\":null}]}",
     "text": "{\"b\": {\"__proto__\": {\"c\": 1}, \"a\": 1}, \"__proto__\": 1, \"a\": 2, \"c\": [{\"__proto__\": null}]}"
   },
