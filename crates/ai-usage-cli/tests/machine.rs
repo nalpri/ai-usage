@@ -5,6 +5,7 @@ mod support;
 
 use std::fs::read_to_string;
 
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use support::{Answer, INSTANCE, Machine, answering, status};
 
@@ -70,6 +71,38 @@ fn an_engine_is_asked_to_publish_a_machine_that_is_not_known() {
         answer.stderr
     );
     assert_eq!(asked(&machine), Some(json!({ "command": "publish" })));
+
+    // The same for a store that no engine wrote its machine in, or none of this version. A newer one is not for it.
+    machine.fill();
+    for (change, refusal, is_asked) in [
+        (
+            "DELETE FROM usage_local_machine",
+            "The usage engine has not published its local machine identity.",
+            true,
+        ),
+        (
+            "PRAGMA user_version = 4",
+            "Usage store schema 4 is older than required schema 5",
+            true,
+        ),
+        (
+            "PRAGMA user_version = 99",
+            "Usage store schema 99 is newer than supported schema 5",
+            false,
+        ),
+    ] {
+        let store = Connection::open(machine.paths().database).unwrap();
+        store.execute_batch(change).unwrap();
+        drop(store);
+        let answer = machine.run("machine");
+        assert_eq!((answer.code, answer.stdout.as_str()), (Some(1), ""), "{change}");
+        assert!(
+            answer.stderr.ends_with(&format!(": {refusal}\n")),
+            "{change}: {}",
+            answer.stderr
+        );
+        assert_eq!(asked(&machine).is_some(), is_asked, "{change}");
+    }
 }
 
 #[test]
