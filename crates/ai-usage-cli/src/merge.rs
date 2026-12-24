@@ -11,25 +11,30 @@ use ai_usage_store::text_order::TextOrder;
 use crate::error::CliError;
 use crate::output::Output;
 use crate::program::Program;
-use crate::report::arguments::View;
 use crate::snapshot_file::merge_files;
 use crate::stream::stream;
+use arguments::MergeArguments;
 
 impl Program<'_> {
-    /// Reports the Sessions in these files. The names and groups of projects are the ones of this machine, if it has
-    /// published any.
+    /// Reports the Sessions in these files, and the ones of this machine when they are asked for. The names and groups of
+    /// projects are the ones of this machine, if it has published any.
     pub(crate) async fn merge(
         &self,
-        files: Vec<String>,
-        view: &View,
+        MergeArguments { files, is_local, view }: MergeArguments,
         output: &Output,
         errors: &Output,
     ) -> Result<(), CliError> {
-        let writing = self.writing(view);
-        let merged = self
+        let writing = self.writing(&view);
+        let mut merged = self
             .unless_cancelled(|| Ok(merge_files(files, &TextOrder::new()?)?))
             .await?;
-        let settings = self.project_settings().await?;
+        let settings = if is_local {
+            let local = self.local_snapshot(view.selection).await?;
+            merged.add(local.snapshot);
+            local.settings
+        } else {
+            self.project_settings().await?
+        };
         let (writer, reader) = stream();
         let writing = tokio::task::spawn_blocking(move || writing.write_files(merged, &settings, writer));
         let written = async { writing.await.map_err(|_| CliError::UnfinishedRead)? };

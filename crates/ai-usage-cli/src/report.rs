@@ -9,7 +9,6 @@ mod table;
 
 use std::io::Write as _;
 
-use ai_usage_control::command::Command;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::provenance::InvalidPrice;
 use ai_usage_domain::time_zone::ReportTimeZone;
@@ -20,7 +19,6 @@ use ai_usage_store::StoreSnapshot;
 use ai_usage_store::served::ServedRevision;
 use ai_usage_store::text_order::TextOrder;
 use jiff::tz::TimeZone;
-use serde_json::Value;
 
 use crate::error::{CliError, OutputError};
 use crate::output::Output;
@@ -29,15 +27,8 @@ use crate::stream::{StreamReader, StreamWriter, stream};
 use crate::style::{Colours, Style};
 use crate::warnings;
 use arguments::{Format, NoSuchDay, ReportArguments, View};
+use collection::Published;
 use table::Table;
-
-/// What was published for this report, and what its sources said.
-#[derive(Default)]
-struct Published {
-    /// `None` for the revision that is current.
-    revision: Option<String>,
-    warnings: Vec<Value>,
-}
 
 /// How the report is written.
 pub(crate) struct Writing {
@@ -64,7 +55,7 @@ impl Program<'_> {
         let published = if arguments.is_stored {
             Published::default()
         } else {
-            self.collect(&arguments.view).await?
+            self.collect(arguments.view.selection).await?
         };
         let (writer, reader) = stream();
         let (cancelled, has_begun) = (self.cancelled.clone(), reader.has_begun());
@@ -106,15 +97,6 @@ impl Program<'_> {
         // Whoever reads the output left first, when the other end only says that nobody is there.
         copied.map_err(OutputError::from)?;
         written
-    }
-
-    async fn collect(&self, view: &View) -> Result<Published, CliError> {
-        let command = Command::CollectFreshReport {
-            harness: view.harness,
-            include_cursor: view.has_cursor,
-        };
-        let output = self.engine().run(command, self.cancelled).await?;
-        Ok(collection::published(output, view.harness, view.has_cursor)?)
     }
 }
 

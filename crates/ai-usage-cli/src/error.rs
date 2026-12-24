@@ -4,6 +4,7 @@ use std::io;
 
 use ai_usage_config::paths::PathsError;
 use ai_usage_platform::clock::ClockError;
+use ai_usage_reports::portable::ExportError;
 use ai_usage_reports::report::ReportError;
 use ai_usage_store::{StoreError, StoreFailure};
 
@@ -13,6 +14,7 @@ use crate::machine::MachineError;
 use crate::quota::refresh::RefreshError;
 use crate::report::arguments::NoSuchDay;
 use crate::report::collection::CollectionError;
+use crate::snapshot::ExportFileError;
 use crate::snapshot_file::SnapshotFileError;
 
 #[derive(Debug, thiserror::Error)]
@@ -27,6 +29,10 @@ pub(crate) enum CliError {
     Day(#[from] NoSuchDay),
     #[error(transparent)]
     Engine(#[from] EngineError),
+    #[error(transparent)]
+    Export(#[from] ExportError),
+    #[error(transparent)]
+    ExportFile(#[from] ExportFileError),
     /// The person stopped the program, and knows it.
     #[error("The command was interrupted.")]
     Interrupted,

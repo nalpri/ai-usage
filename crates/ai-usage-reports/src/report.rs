@@ -62,12 +62,18 @@ impl ReportSort {
     }
 }
 
+/// The harnesses whose Sessions a person asks for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Selection {
+    /// The key of the only one, such as `codex`.
+    pub harness: Option<&'static str>,
+    pub has_cursor: bool,
+}
+
 /// Which Sessions a person asks for, and in which order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReportQuery {
-    /// The key of the only harness, such as `codex`.
-    pub harness: Option<&'static str>,
-    pub has_cursor: bool,
+    pub selection: Selection,
     pub since: Option<Instant>,
     /// A part of the name of the project, in lower case.
     pub project: Option<String>,
@@ -214,7 +220,8 @@ impl<'a> Report<'a> {
         let mut ids = Ids::default();
         let mut grouped = Vec::new();
         visit_source_rows(revision, &TextOrder::new()?, |row| {
-            if query.has_harness_of(&row) {
+            let harness = row.source_text("harnessKey");
+            if query.selection.has_harness(harness.as_deref().unwrap_or_default()) {
                 let named = |name: &str| row.text(name).filter(|name| !name.is_empty());
                 grouped.extend(named("projectGroupId").map(|group| Membership {
                     ordinal: row.ordinal,
@@ -224,10 +231,7 @@ impl<'a> Report<'a> {
                 candidates.push(Candidate::of(&row, &query, &mut ids));
             }
         })?;
-        let warnings = warnings_in(&support)
-            .chain(warnings.into_iter().map(|warning| support.adopted(warning)))
-            .filter(|warning| query.has_warning(warning))
-            .collect();
+        let warnings = selected_warnings(&support, warnings, query.selection);
         Ok(Self {
             rows: entries_of(candidates, &ids, query.sort, Lineage::OfThoseLeft),
             query,
@@ -349,6 +353,22 @@ fn warnings_in(support: &ExactJson) -> impl Iterator<Item = Value> {
     warnings.into_iter().flatten().cloned()
 }
 
+/// The warnings of a support and the ones that came since, about the harnesses that were asked for.
+pub(crate) fn selected_warnings(support: &ExactJson, since: Vec<Value>, selection: Selection) -> Vec<Value> {
+    warnings_in(support)
+        .chain(since.into_iter().map(|warning| support.adopted(warning)))
+        .filter(|warning| selection.has_warning(warning))
+        .collect()
+}
+
+/// When the report was made that a support belongs to.
+pub(crate) fn generated_at(support: &ExactJson) -> Result<Instant, StoreFailure> {
+    let written = support.value().get("generatedAt").and_then(Value::as_str);
+    written
+        .and_then(Instant::parse)
+        .ok_or_else(|| StoreFailure::corrupt("Report revision has no date"))
+}
+
 impl ReportRow<'_> {
     pub fn usage(&self) -> Result<UsageRow, StoreFailure> {
         usage_of(self.json)
@@ -397,18 +417,13 @@ impl From<Savings> for RtkSavings {
     }
 }
 
-impl ReportQuery {
-    fn has_harness_of(&self, row: &SourceRow) -> bool {
-        let key = row.source_text("harnessKey");
-        self.has_harness(key.as_deref().unwrap_or_default())
-    }
-
-    fn has_harness(&self, key: &str) -> bool {
+impl Selection {
+    pub(crate) fn has_harness(&self, key: &str) -> bool {
         self.harness.is_none_or(|harness| key == harness) && (self.has_cursor || key != CURSOR)
     }
 
     /// A warning that names no harness is for everybody.
-    fn has_warning(&self, warning: &Value) -> bool {
+    pub(crate) fn has_warning(&self, warning: &Value) -> bool {
         let named = warning.get("harness").and_then(Value::as_str).unwrap_or_default();
         let named = named.to_lowercase();
         !HARNESSES.contains(&named.as_str()) || self.has_harness(&named)

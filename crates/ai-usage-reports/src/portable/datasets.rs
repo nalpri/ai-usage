@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::spelled;
 
-const PROVIDER_STATUS: &str = "providerStatus";
+pub(super) const PROVIDER_STATUS: &str = "providerStatus";
 /// A JavaScript object keeps no member under this name.
 const NO_MEMBER: &str = "__proto__";
 

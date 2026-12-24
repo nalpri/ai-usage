@@ -1,9 +1,10 @@
-//! Usage that a machine exported to a file, for others to read beside theirs. The Rust counterpart of `parseUsageSnapshot`
+//! Usage that a machine exports to a file, for others to read beside theirs. The Rust counterpart of `parseUsageSnapshot`
 //! and `mergeUsageSnapshotsWithProvenance` of `packages/report-core/src/snapshot.ts`.
 //!
 //! Such a file comes from anywhere, so nothing of it is used when one part breaks a rule.
 
 mod datasets;
+mod local;
 mod parts;
 mod projects;
 mod report;
@@ -24,7 +25,8 @@ use crate::report::Warning;
 use crate::support::stored::{
     has_exactly, has_some, is_filled, is_finite, is_list, is_one_of, is_provider_status, is_warning,
 };
-use datasets::Datasets;
+use datasets::{Datasets, PROVIDER_STATUS};
+pub use local::{ExportError, LocalSnapshot};
 pub use projects::ProjectSource;
 pub use settings::ProjectSettings;
 
@@ -48,6 +50,8 @@ const MEMBERS: [&str; 9] = [
 #[derive(Debug)]
 pub struct Snapshot {
     generated_at: Instant,
+    /// Whether this machine read the Sessions itself. Only then can their directories be looked at.
+    is_local: bool,
     rows: Vec<Row>,
     warnings: Vec<Exported>,
     datasets: Option<ExactJson>,
@@ -69,15 +73,28 @@ impl Snapshot {
     pub fn parse(text: &str, order: &TextOrder) -> Result<Self, InvalidSnapshot> {
         read(text, order).ok_or(InvalidSnapshot)
     }
+
+    pub fn warnings(&self) -> Vec<Warning> {
+        self.warnings.iter().map(|exported| exported.said.clone()).collect()
+    }
 }
 
 /// The Sessions of several snapshots, each once.
 #[derive(Debug, Default)]
 pub struct Merged {
-    /// By their keys: when the snapshot of a row was made, and the row.
-    rows: IndexMap<String, (Instant, String)>,
+    /// By their keys.
+    rows: IndexMap<String, Kept>,
     warnings: Vec<MergeWarning>,
     datasets: Datasets,
+}
+
+/// The one row that is kept of a Session.
+#[derive(Debug)]
+struct Kept {
+    /// When its snapshot was made.
+    generated_at: Instant,
+    is_local: bool,
+    json: String,
 }
 
 /// A warning that a snapshot came with.
@@ -107,18 +124,21 @@ impl Merged {
             self.datasets.add(datasets, snapshot.generated_at);
         }
         for Row { key, json } in snapshot.rows {
+            let row = Kept {
+                generated_at: snapshot.generated_at,
+                is_local: snapshot.is_local,
+                json,
+            };
             match self.rows.entry(key) {
                 Entry::Vacant(place) => {
-                    place.insert((snapshot.generated_at, json));
+                    place.insert(row);
                 }
                 Entry::Occupied(mut place) => {
-                    let (generated_at, existing) = place.get();
-                    let is_newest = snapshot.generated_at >= *generated_at;
-                    if *existing != json {
+                    if place.get().json != row.json {
                         self.warnings.push(MergeWarning::Differs(place.key().clone()));
                     }
-                    if is_newest {
-                        place.insert((snapshot.generated_at, json));
+                    if row.generated_at >= place.get().generated_at {
+                        place.insert(row);
                     }
                 }
             }
@@ -127,6 +147,15 @@ impl Merged {
 
     pub fn warnings(&self) -> Vec<Warning> {
         self.warnings.iter().map(MergeWarning::warning).collect()
+    }
+}
+
+impl Exported {
+    fn of(json: &ExactJson, warning: &Value) -> Self {
+        Self {
+            said: Warning::of(json, warning),
+            json: json.spelled(&stringify(warning)).into_owned(),
+        }
     }
 }
 
@@ -196,14 +225,11 @@ fn read(text: &str, order: &TextOrder) -> Option<Snapshot> {
     let warnings = optional("warnings", |value| is_list(value, is_warning))?;
     let warnings = warnings.map(|json| {
         let warnings = json.value().as_array().into_iter().flatten();
-        let exported = warnings.map(|warning| Exported {
-            said: Warning::of(&json, warning),
-            json: json.spelled(&stringify(warning)).into_owned(),
-        });
-        exported.collect()
+        warnings.map(|warning| Exported::of(&json, warning)).collect()
     });
     Some(Snapshot {
         generated_at,
+        is_local: false,
         rows,
         warnings: warnings.unwrap_or_default(),
         datasets,
@@ -285,5 +311,5 @@ fn is_json_object(value: &Value) -> bool {
 }
 
 fn are_datasets(value: &Value) -> bool {
-    is_json_object(value) && value.get("providerStatus").is_none_or(is_provider_status)
+    is_json_object(value) && value.get(PROVIDER_STATUS).is_none_or(is_provider_status)
 }

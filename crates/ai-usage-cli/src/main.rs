@@ -13,6 +13,7 @@ mod program;
 mod projects;
 mod quota;
 mod report;
+mod snapshot;
 mod snapshot_file;
 mod stream;
 mod style;

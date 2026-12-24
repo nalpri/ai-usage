@@ -16,9 +16,9 @@ use indexmap::IndexSet;
 use serde_json::Value;
 
 use super::parts::members;
-use super::projects::project_of;
+use super::projects::{Repositories, project_of};
 use super::settings::{ProjectSettings, aliases_of, groups_of};
-use super::{MergeWarning, Merged};
+use super::{Kept, MergeWarning, Merged};
 use crate::report::{FileRow, Report, ReportError, ReportQuery};
 
 /// What a row takes from an exported one, in the order of `deserializeSnapshotRow`.
@@ -71,13 +71,20 @@ impl Merged {
         (generated_at, zone): (Instant, &ReportTimeZone),
         order: &TextOrder,
     ) -> Result<Report<'static>, ReportError> {
-        let texts = ProjectTexts::of(self.rows.values().map(|(_, json)| json.as_str()), settings)?;
+        let texts = ProjectTexts::of(self.rows.values().map(|row| row.json.as_str()), settings)?;
         let mut sources = Sources::default();
         let mut source_of = Vec::with_capacity(self.rows.len());
-        for ((_, json), place) in self.rows.values().zip(&texts.place_of) {
+        let mut repositories = Repositories::default();
+        for (Kept { is_local, json, .. }, place) in self.rows.values().zip(&texts.place_of) {
             let mut row = usage_of(json)?;
             texts.put_into(&mut row, *place);
-            // A path of another machine is only a name here.
+            let own = [row.project.as_str(), row.source.path().unwrap_or_default()];
+            let repository = is_local.then(|| repositories.of_worktree(&texts.exact, own)).flatten();
+            if let Some([project, path]) = repository {
+                row.project = project;
+                row.source.source_path = Some(Some(path));
+            }
+            // From here on a path is only a name, as it is for the Sessions of another machine.
             source_of.push(sources.add(&row, false)?);
         }
         let configs = texts.member("groups");
@@ -110,7 +117,7 @@ impl Merged {
             .rows
             .into_values()
             .zip(source_of)
-            .filter_map(|((_, json), source)| {
+            .filter_map(|(Kept { json, .. }, source)| {
                 let project = assigned.get(source)?;
                 Some(project.row(&json))
             });

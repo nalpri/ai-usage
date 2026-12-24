@@ -17,7 +17,7 @@ const MANAGED_WORKTREES: &str = "/.claude/worktrees/";
 const LARGEST_FILE: u64 = 64 * 1024;
 
 /// The directory of the repository that `directory` is a worktree of, or `None` when it is none.
-pub(super) fn repository_of_worktree(directory: &str) -> Option<String> {
+pub fn repository_of_worktree(directory: &str) -> Option<String> {
     linked_worktree_parent(directory).or_else(|| managed_worktree_parent(directory))
 }
 
