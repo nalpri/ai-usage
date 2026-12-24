@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use ai_usage_contract::refusal::Refusal;
 use ai_usage_platform::clock::Clock;
+use ai_usage_reports::sessions::{SessionLists, SessionPerf};
 use ai_usage_store::{StoreError, StoreSnapshot};
 use jiff::tz::TimeZone;
 use tokio::sync::Semaphore;
@@ -21,6 +22,7 @@ const MAX_STORE_READS: usize = 4;
 pub(crate) struct Services {
     pub(crate) announcements: AnnouncementReader,
     pub(crate) clock: Clock,
+    pub(crate) sessions: Arc<SessionLists>,
     /// How long one use of the store may last. Nobody waits longer for an answer.
     longest_read: Duration,
     /// The one of this machine, for a time that names no offset.
@@ -34,11 +36,24 @@ impl Services {
         Self {
             announcements,
             clock,
+            sessions: Arc::default(),
             longest_read: IDLE,
             zone,
             database: Arc::new(database),
             store_reads: Arc::new(Semaphore::new(MAX_STORE_READS)),
         }
+    }
+
+    /// Measures what the lists of Sessions take.
+    pub(crate) fn measured(self) -> Self {
+        Self {
+            sessions: Arc::new(SessionLists::new(SessionPerf::measuring())),
+            ..self
+        }
+    }
+
+    pub(crate) fn is_measured(&self) -> bool {
+        self.sessions.perf().is_measuring()
     }
 
     #[cfg(test)]
@@ -60,10 +75,10 @@ impl Services {
     }
 
     /// The same for an operation whose answer tells why the store was not read.
-    pub(crate) async fn read_served<T: Send + 'static>(
+    pub(crate) async fn read_served<T: Send + 'static, E: From<StoreError> + Send + 'static>(
         &self,
-        read: impl FnOnce(&StoreSnapshot) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<Result<T, StoreError>, Failure> {
+        read: impl FnOnce(&StoreSnapshot) -> Result<T, E> + Send + 'static,
+    ) -> Result<Result<T, E>, Failure> {
         let database = Arc::clone(&self.database);
         let Ok(turn) = Arc::clone(&self.store_reads).acquire_owned().await else {
             return Err(Failure::from(Refusal::not_run()));

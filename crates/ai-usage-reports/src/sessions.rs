@@ -23,8 +23,8 @@ use ai_usage_store::{StoreError, StoreFailure, StoreSnapshot};
 use serde_json::{Map, Value, json};
 
 use cache::{Cache, ListIdentity};
-pub use perf::{SessionPerf, SessionPerfReport};
 use perf::{Counter, Phase};
+pub use perf::{SessionPerf, SessionPerfReport};
 
 const CURSOR: &str = "sq1";
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -139,10 +139,7 @@ impl SessionQuery {
         filters.insert("fields".to_owned(), Value::Object(fields));
         filters.insert("harness".to_owned(), json!(harnesses));
         if let Some(LocalTimeCell { hour, weekday }) = local_time {
-            filters.insert(
-                "localTimeCell".to_owned(),
-                json!({ "hour": hour, "weekday": weekday }),
-            );
+            filters.insert("localTimeCell".to_owned(), json!({ "hour": hour, "weekday": weekday }));
         }
         filters.insert("machine".to_owned(), json!(machine_ids));
         let origins: Vec<&str> = origins.iter().map(|origin| origin_name(*origin)).collect();
@@ -219,7 +216,11 @@ const fn origin_name(origin: SessionOrigin) -> &'static str {
 fn base36(mut number: u64) -> String {
     let mut digits = Vec::new();
     loop {
-        digits.push(u32::try_from(number % 36).ok().and_then(|digit| char::from_digit(digit, 36)));
+        digits.push(
+            u32::try_from(number % 36)
+                .ok()
+                .and_then(|digit| char::from_digit(digit, 36)),
+        );
         number /= 36;
         if number == 0 {
             return digits.into_iter().rev().flatten().collect();
@@ -294,6 +295,11 @@ impl SessionLists {
             Ok((totals, campaigns, shown < items.len() as u64))
         })?;
         require_covered(totals.campaigns, totals.sessions, campaigns.len())?;
+        if campaigns.iter().any(|campaign| !campaign.is_whole()) {
+            return Err(SessionReadError::Answer(
+                "A campaign does not have the number of Sessions that its rows name",
+            ));
+        }
         Ok(SessionPage {
             totals,
             campaigns,
@@ -400,12 +406,7 @@ impl SessionReference<'_> {
         match self.source {
             None => format!("session-lookup-v1:{}", fnv1a64(self.row_id)),
             Some(source) => {
-                let names = json!([
-                    self.row_id,
-                    source.machine_id,
-                    source.harness,
-                    source.source_session_id
-                ]);
+                let names = json!([self.row_id, source.machine_id, source.harness, source.source_session_id]);
                 format!("session-lookup-source-v1:{}", fnv1a64(&stringify(&names)))
             }
         }

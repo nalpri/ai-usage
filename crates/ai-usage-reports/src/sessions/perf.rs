@@ -83,6 +83,10 @@ impl SessionPerf {
         }
     }
 
+    pub const fn is_measuring(&self) -> bool {
+        self.taken.is_some()
+    }
+
     /// `None` when nothing is measured.
     pub fn report(&self) -> Option<SessionPerfReport> {
         let taken = self.taken.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner);
@@ -91,7 +95,9 @@ impl SessionPerf {
             counters: Counter::ALL
                 .map(|counter| (counter, taken.counters.get(&counter).copied().unwrap_or_default()))
                 .into(),
-            phases: Phase::ALL.map(|phase| (phase, PhaseReport::of(samples_of(phase)))).into(),
+            phases: Phase::ALL
+                .map(|phase| (phase, PhaseReport::of(samples_of(phase))))
+                .into(),
             samples: Phase::ALL.iter().map(|phase| samples_of(*phase).len()).sum(),
         })
     }

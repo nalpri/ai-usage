@@ -22,6 +22,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::operation::serve;
 use crate::pages::{Pages, is_of_api};
+use crate::perf;
 use crate::services::Services;
 use crate::trust;
 
@@ -38,6 +39,7 @@ pub(crate) fn application(services: Option<Services>, pages: Option<Pages>, port
     let description = Bytes::from(openapi::document().to_pretty_json().unwrap_or_default());
     let description = get(async || answered(description))
         .fallback(async || wrong_method(&Refusal::description_is_read(), "GET, HEAD"));
+    let is_measured = services.as_ref().is_some_and(Services::is_measured);
     let routes = match services {
         Some(services) => operations(Application {
             origin: origin_of(port).into(),
@@ -45,7 +47,7 @@ pub(crate) fn application(services: Option<Services>, pages: Option<Pages>, port
         }),
         None => Router::new().fallback(refuse_in_demo),
     };
-    let pages = pages.map(Arc::new);
+    let pages = pages.map(Arc::new).map(|pages| (pages, is_measured));
     routes
         .route(openapi::PATH, description)
         .layer(middleware::from_fn(require_trust))
@@ -76,6 +78,9 @@ fn operations(application: Application) -> Router {
         };
     }
     ai_usage_contract::for_each_operation!(serve_each);
+    if application.services.is_measured() {
+        routes = routes.route(perf::PATH, any(perf::serve));
+    }
     routes
         .fallback(async || rejected(&Refusal::unknown_operation()))
         .with_state(application)
@@ -110,9 +115,13 @@ async fn require_trust(request: Request, next: Next) -> Response {
 }
 
 /// Whatever is no page goes on, and so does a request without trust, to be refused as every other.
-async fn give_page(State(pages): State<Option<Arc<Pages>>>, request: Request, next: Next) -> Response {
+async fn give_page(State(pages): State<Option<(Arc<Pages>, bool)>>, request: Request, next: Next) -> Response {
     match pages {
-        Some(pages) if !is_of_api(request.uri().path()) && trust::check(request.headers()).is_ok() => {
+        Some((pages, is_measured))
+            if !is_of_api(request.uri().path())
+                && !(is_measured && request.uri().path() == perf::PATH)
+                && trust::check(request.headers()).is_ok() =>
+        {
             pages.answer(request).await
         }
         _ => next.run(request).await,

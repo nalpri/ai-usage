@@ -55,6 +55,10 @@ impl ToSchema for Instant {}
 pub struct Revision(String);
 
 impl Revision {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         let is_part = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
         let is_named = text.bytes().all(is_part) && text.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric);

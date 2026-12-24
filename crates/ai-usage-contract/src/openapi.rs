@@ -15,7 +15,7 @@ use crate::refusal::{Code, LISTENER};
 use crate::request::Issue;
 
 /// Its major number changes when a page written for an earlier description could no longer use this one.
-const VERSION: &str = "1.0.0";
+const VERSION: &str = "2.0.0";
 
 /// Where the description is served.
 pub const PATH: &str = "/api/v1/openapi.json";

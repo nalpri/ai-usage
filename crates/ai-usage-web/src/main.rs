@@ -38,9 +38,11 @@ mod listener;
 mod operation;
 mod output;
 mod pages;
+mod perf;
 mod quota;
 mod report;
 mod services;
+mod session;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -101,7 +103,11 @@ fn main() -> ExitCode {
 
 async fn run() -> Result<(), StartError> {
     let clock = Clock::from_environment()?;
-    let Settings { database, port } = Settings::from_environment()?;
+    let Settings {
+        database,
+        port,
+        is_measured,
+    } = Settings::from_environment()?;
     // The application reads the store of the user. It has no synthetic form for a demo yet.
     let pages = match database {
         Some(_) => {
@@ -115,12 +121,13 @@ async fn run() -> Result<(), StartError> {
         None => None,
     };
     let services = database.map(|database| {
-        Services::new(
+        let services = Services::new(
             database,
             clock,
             TimeZone::system(),
             AnnouncementReader::of_public_page(clock),
-        )
+        );
+        if is_measured { services.measured() } else { services }
     });
 
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))

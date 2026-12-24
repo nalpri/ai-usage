@@ -1,5 +1,6 @@
 //! `report.revisionManifest` and `report.revisionBootstrap`.
 
+use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
 use ai_usage_contract::operation::Operation;
 use ai_usage_contract::refusal::Refusal;
@@ -25,7 +26,7 @@ impl Answer<contract::RevisionManifest> for Services {
         };
         Ok(contract::ReportManifestResult::Available(contract::AvailableManifest {
             manifest,
-            ok: contract::Is,
+            ok: Is,
             request_fingerprint: contract::CurrentFingerprint::Current,
         }))
     }
@@ -46,7 +47,7 @@ impl Answer<contract::RevisionBootstrap> for Services {
             contract::AvailableBootstrap {
                 bootstrap,
                 manifest: manifest_of(manifest).map_err(unanswerable)?,
-                ok: contract::Is,
+                ok: Is,
                 request_fingerprint: contract::CurrentFingerprint::Current,
             },
         ))
@@ -74,7 +75,7 @@ fn unavailable<O: Operation>(error: &StoreError) -> contract::UnavailableReport 
             reason: reason_of(error.reason()),
             tag: contract::RevisionUnavailableTag::RevisionUnavailable,
         },
-        ok: contract::Is,
+        ok: Is,
         request_fingerprint: contract::CurrentFingerprint::Current,
     }
 }

@@ -1,10 +1,11 @@
 //! The report as a whole: its current revision, and what a page shows of it before it asks for any list.
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use utoipa::openapi::schema::{Discriminator, ObjectBuilder, OneOfBuilder, Type};
-use utoipa::openapi::{Ref, RefOr, Schema};
-use utoipa::{PartialSchema, ToSchema};
+use serde::{Deserialize, Deserializer, Serialize};
+use utoipa::ToSchema;
+use utoipa::openapi::schema::{ObjectBuilder, Type};
+use utoipa::openapi::{RefOr, Schema};
 
+use crate::choice::{Is, choice};
 use crate::number::{Amount, Count, Percent};
 use crate::operation::{Access, Operation};
 use crate::quota::{ProviderState, ProviderStatusSource, QuotaWindow};
@@ -52,41 +53,6 @@ impl Operation for RevisionBootstrap {
     type Answer = ReportBootstrapResult;
 }
 
-/// Declares a choice between types that one member of theirs tells apart.
-macro_rules! choice {
-    ($(#[$attribute:meta])* $name:ident by $tag:literal { $($value:literal => $variant:ident($type:ty)),+ $(,)? }) => {
-        $(#[$attribute])*
-        #[derive(Clone, Debug, PartialEq, Serialize)]
-        #[serde(untagged)]
-        pub enum $name {
-            $($variant($type)),+
-        }
-
-        impl PartialSchema for $name {
-            fn schema() -> RefOr<Schema> {
-                let variants = [$(($value, <$type>::name())),+];
-                let mapping = variants
-                    .iter()
-                    .map(|(value, name)| (*value, format!("#/components/schemas/{name}")));
-                variants
-                    .iter()
-                    .fold(OneOfBuilder::new(), |choices, (_, name)| choices.item(Ref::from_schema_name(name.as_ref())))
-                    .discriminator(Some(Discriminator::with_mapping($tag, mapping)))
-                    .into()
-            }
-        }
-
-        impl ToSchema for $name {
-            fn schemas(schemas: &mut Vec<(String, RefOr<Schema>)>) {
-                $(
-                    schemas.push((<$type>::name().into_owned(), <$type>::schema()));
-                    <$type>::schemas(schemas);
-                )+
-            }
-        }
-    };
-}
-
 choice!(ReportManifestResult by "ok" {
     "true" => Available(AvailableManifest),
     "false" => Unavailable(UnavailableReport),
@@ -127,27 +93,6 @@ pub struct UnavailableReport {
     #[schema(inline)]
     pub request_fingerprint: CurrentFingerprint,
 }
-
-/// A member that has one value, which tells the type of the object.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Is<const VALUE: bool>;
-
-impl<const VALUE: bool> Serialize for Is<VALUE> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bool(VALUE)
-    }
-}
-
-impl<const VALUE: bool> PartialSchema for Is<VALUE> {
-    fn schema() -> RefOr<Schema> {
-        ObjectBuilder::new()
-            .schema_type(Type::Boolean)
-            .enum_values(Some([VALUE]))
-            .into()
-    }
-}
-
-impl<const VALUE: bool> ToSchema for Is<VALUE> {}
 
 /// The question for the current revision. It has no parts, so it is always the same.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, ToSchema)]

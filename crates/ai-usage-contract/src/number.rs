@@ -66,6 +66,19 @@ impl PartialSchema for Seconds {
 
 impl ToSchema for Seconds {}
 
+/// Any number that JSON can write.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Finite(f64);
+
+impl PartialSchema for Finite {
+    fn schema() -> RefOr<Schema> {
+        ObjectBuilder::new().schema_type(Type::Number).into()
+    }
+}
+
+impl ToSchema for Finite {}
+
 /// Zero or more.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(transparent)]
@@ -129,6 +142,15 @@ impl PartialSchema for Count {
 }
 
 impl ToSchema for Count {}
+
+/// Describes a whole number within its bounds.
+pub(crate) fn described_whole<const MINIMUM: u32, const MAXIMUM: u32>() -> RefOr<Schema> {
+    ObjectBuilder::new()
+        .schema_type(Type::Integer)
+        .minimum(Some(MINIMUM))
+        .maximum(Some(MAXIMUM))
+        .into()
+}
 
 /// Reads a whole number however JSON spells it: `30`, `30.0` and `3e1` are one number.
 pub(crate) fn whole_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {

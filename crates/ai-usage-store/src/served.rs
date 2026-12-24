@@ -318,11 +318,14 @@ fn of_served_read(failure: StoreFailure) -> StoreFailure {
 }
 
 /// A text column. Bytes that are no character read as U+FFFD, as in the TypeScript application.
-pub(crate) fn text<'a>(row: &'a Row<'_>, column: impl RowIndex + Display + Copy) -> Result<Cow<'a, str>, StoreFailure> {
+pub(crate) fn text<'a>(row: &'a Row<'_>, column: impl RowIndex + Display) -> Result<Cow<'a, str>, StoreFailure> {
     optional_text(row, column)?.ok_or_else(|| no_value(column))
 }
 
-pub(crate) fn optional_text<'a>(row: &'a Row<'_>, column: impl RowIndex + Display + Copy) -> Result<Option<Cow<'a, str>>, StoreFailure> {
+pub(crate) fn optional_text<'a>(
+    row: &'a Row<'_>,
+    column: impl RowIndex + Display,
+) -> Result<Option<Cow<'a, str>>, StoreFailure> {
     match row.get_ref(column)? {
         ValueRef::Null => Ok(None),
         ValueRef::Text(text) => Ok(Some(String::from_utf8_lossy(text))),
@@ -331,12 +334,12 @@ pub(crate) fn optional_text<'a>(row: &'a Row<'_>, column: impl RowIndex + Displa
 }
 
 /// A number column, whole or not.
-pub(crate) fn number(row: &Row<'_>, column: impl RowIndex + Display + Copy) -> Result<f64, StoreFailure> {
+pub(crate) fn number(row: &Row<'_>, column: impl RowIndex + Display) -> Result<f64, StoreFailure> {
     optional_number(row, column)?.ok_or_else(|| no_value(column))
 }
 
 #[expect(clippy::cast_precision_loss, reason = "JavaScript reads the integers of SQLite so")]
-pub(crate) fn optional_number(row: &Row<'_>, column: impl RowIndex + Display + Copy) -> Result<Option<f64>, StoreFailure> {
+pub(crate) fn optional_number(row: &Row<'_>, column: impl RowIndex + Display) -> Result<Option<f64>, StoreFailure> {
     match row.get_ref(column)? {
         ValueRef::Null => Ok(None),
         ValueRef::Integer(number) => Ok(Some(number as f64)),

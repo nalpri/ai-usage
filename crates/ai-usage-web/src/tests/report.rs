@@ -1,6 +1,6 @@
 //! The current revision of the report. `tests/golden/report.js` says how the TypeScript application answered.
 
-use ai_usage_store::json::{canonical, sha256_hex};
+use ai_usage_domain::json_output::{canonical, sha256_hex};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;

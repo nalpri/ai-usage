@@ -6,15 +6,15 @@
 use std::collections::HashMap;
 use std::fmt::Display;
 
-use rusqlite::{Row, RowIndex};
-use rusqlite::types::Value as Binding;
-use serde_json::{Map, Value};
 use ai_usage_domain::campaigns::CampaignChronology;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input::from_str;
 use ai_usage_domain::provenance::{ApiPrice, ApiPriceState};
 use ai_usage_domain::served_row::SortField;
 use ai_usage_domain::usage_row::ModelSegment;
+use rusqlite::types::Value as Binding;
+use rusqlite::{Row, RowIndex};
+use serde_json::{Map, Value};
 
 use crate::StoreFailure;
 use crate::served::{ServedRevision, number, optional_number, optional_text, text};
@@ -87,6 +87,15 @@ pub struct ServedCampaign {
     pub chronology: CampaignChronology,
     /// The root, with the sums of the campaign in place of its own.
     pub row: SessionRow,
+}
+
+impl ServedCampaign {
+    /// Whether its rows say how many Sessions it has, and it has as many.
+    pub fn is_whole(&self) -> bool {
+        let counted = u32::try_from(self.chronology.session_count).ok().map(f64::from);
+        let named = self.row.members().get("campaignTotalCount").and_then(Value::as_f64);
+        named.is_some() && named == counted
+    }
 }
 
 /// Some Sessions of a campaign, other than its root.
@@ -314,7 +323,8 @@ impl Summary {
     }
 
     fn add(&mut self, row: &Row<'_>) -> Result<(), StoreFailure> {
-        let date = |column: &str| Ok::<_, StoreFailure>(optional_text(row, column)?.and_then(|date| Instant::parse(&date)));
+        let date =
+            |column: &str| Ok::<_, StoreFailure>(optional_text(row, column)?.and_then(|date| Instant::parse(&date)));
         self.chronology.add(date("member_date")?, date("member_end_date")?);
         if optional_number(row, "contributes_to_totals")? != Some(1.0) {
             return Ok(());
@@ -351,9 +361,7 @@ impl Summary {
 /// The price of one Session: of each of its models, or of all of it when it does not tell them apart.
 fn price_of(row: &Row<'_>) -> Result<ApiPrice, StoreFailure> {
     let segments = match optional_text(row, "model_segments_json")? {
-        Some(json) => {
-            from_str::<Vec<ModelSegment>>(&json).map_err(|error| StoreFailure::corrupt(error.to_string()))?
-        }
+        Some(json) => from_str::<Vec<ModelSegment>>(&json).map_err(|error| StoreFailure::corrupt(error.to_string()))?,
         None => vec![ModelSegment {
             cost_approx: number(row, "cost_approx")?,
             cost_known: number(row, "cost_known")? == 1.0,
@@ -378,11 +386,13 @@ fn combined(prices: impl IntoIterator<Item = ApiPrice>) -> Result<ApiPrice, Stor
     clippy::cast_sign_loss,
     reason = "a whole number within the exact doubles"
 )]
-fn whole(row: &Row<'_>, column: impl RowIndex + Display + Copy) -> Result<u64, StoreFailure> {
+fn whole(row: &Row<'_>, column: impl RowIndex + Display) -> Result<u64, StoreFailure> {
     const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
     let value = number(row, column)?;
     if value.fract() != 0.0 || !(0.0..=MAX_SAFE_INTEGER).contains(&value) {
-        return Err(StoreFailure::corrupt(format!("Served report revision holds no usable {column}")));
+        return Err(StoreFailure::corrupt(format!(
+            "Served report revision holds no usable {column}"
+        )));
     }
     Ok(value as u64)
 }
@@ -500,7 +510,9 @@ pub fn session_by_id(
     match rows.as_slice() {
         [] => Ok(None),
         [json] => SessionRow::parse(json, text_order).map(Some),
-        _ => Err(StoreFailure::corrupt("Report revision session row identity is not unique")),
+        _ => Err(StoreFailure::corrupt(
+            "Report revision session row identity is not unique",
+        )),
     }
 }
 
