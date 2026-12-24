@@ -1,0 +1,409 @@
+import type { JsonValue } from '../digest';
+import { type Action, type Conversation, type Observation, recordOf } from '../replay/action';
+import type { Scenario } from '../replay/replay';
+import {
+  ALL_SOURCES,
+  allowing,
+  asking,
+  collecting,
+  reasonIn,
+  reportBetween,
+  sourceStateIn,
+  warningsIn,
+} from './collections';
+import { pick, type Row, rowsOf } from './projections';
+import { sharedCases } from './shared-cases';
+import { MACHINE, machineFiles } from './synthetic';
+import {
+  CLAUDE_SESSIONS,
+  EARLIER,
+  FIRST,
+  HEAD,
+  LATER,
+  LONG_HEAD,
+  MANY,
+  MOST_NEW_FILES,
+  NO_LONGER_THERE,
+  readingGit,
+  SECOND_CHECKOUT,
+} from './synthetic-checkouts';
+
+const SOURCE = 'checkouts.status';
+const DESKTOP = 'claude.desktop-sessions';
+const POLICY = '<home>/.config/ai-usage/config.json';
+
+/** Five minutes after the action before it. */
+const pass = (number: number): string => new Date(Date.UTC(2026, 6, 15, 10, number * 5)).toISOString();
+/** When the clock of the machine was set back: after the first look, and before the second one. */
+const SET_BACK = '2026-07-15T10:17:00.000Z';
+
+const caseId = (name: string): string => `collection.checkouts/${name}`;
+const nameOf = (directory: JsonValue | undefined): string => String(directory).replace('/work/', '');
+
+/** What an action found of each directory, by its name. */
+const foundIn = (observation: Observation, action: string): Readonly<Record<string, Row>> => {
+  const { at } = recordOf(observation, action).clock;
+  const rows = rowsOf(observation, action, 'checkout_status_observations');
+  const found = rows.filter(({ observed_at }) => observed_at === at);
+  return Object.fromEntries(found.map((row) => [nameOf(row.checkout_path), row]));
+};
+
+/** Every look at a directory that is still kept, the oldest one first. */
+const keptOf = (observation: Observation, action: string, name: string): Row[] =>
+  rowsOf(observation, action, 'checkout_status_observations')
+    .filter(({ checkout_path }) => nameOf(checkout_path) === name)
+    .sort((left, right) => String(left.observed_at).localeCompare(String(right.observed_at)));
+
+const WHAT_GIT_SAYS = [
+  'ahead',
+  'behind',
+  'branch',
+  'dirty',
+  'head_sha',
+  'last_commit_at',
+  'modified_count',
+  'staged_count',
+  'untracked_count',
+  'upstream',
+];
+const told = (more: Row = {}): Row => ({
+  ahead: null,
+  behind: null,
+  branch: 'main',
+  dirty: 0,
+  head_sha: HEAD,
+  last_commit_at: '2026-07-13T16:00:00.000Z',
+  modified_count: 0,
+  staged_count: 0,
+  untracked_count: 0,
+  upstream: null,
+  ...more,
+});
+const NOTHING_TOLD = Object.fromEntries(WHAT_GIT_SAYS.map((column) => [column, null]));
+
+const directoryOf = ({ arguments: given }: Conversation): string => given[given.indexOf('-C') + 1] ?? '';
+const questionOf = ({ arguments: given }: Conversation): string => given[given.indexOf('-C') + 2] ?? '';
+/** The directories in which Git was asked for something, once for each time. */
+const askedFor = (observation: Observation, action: string, question: string): string[] =>
+  recordOf(observation, action)
+    .calls.filter((call) => questionOf(call) === question)
+    .map((call) => nameOf(directoryOf(call)))
+    .sort();
+const eachOnce = (values: readonly JsonValue[]): JsonValue =>
+  [...new Set(values.map((value) => JSON.stringify(value)))].sort().map((text) => JSON.parse(text) as JsonValue);
+
+const state = (sessions: number | string, more: Row = {}): Row => ({
+  availability: 'detected',
+  outcome: 'success',
+  reason: 'none',
+  sessions,
+  ...more,
+});
+const ran = (action: string, observed: number, failed: number, message: string | null): Row => ({
+  disabled: 0,
+  failed,
+  machine_id: MACHINE.id,
+  message,
+  observed,
+  outcome_code: null,
+  ran_at: action,
+  source_id: SOURCE,
+});
+
+/** The checkouts that are there in every look. */
+const EVERY_TIME = ['beds', 'changed', 'detached', 'fields', SECOND_CHECKOUT, 'gardens', 'gardens/packages/web'];
+
+export const collectionCheckouts: Scenario = {
+  cases: [
+    ...sharedCases('collection.checkouts', {
+      endings: [{ action: 'disabled', ending: 'exited 1', process: 'command' }],
+      files: [
+        {
+          action: 'disable',
+          change: 'added',
+          content: { sourcePolicies: { [SOURCE]: { enabled: false } } },
+          kind: 'file',
+          mode: '600',
+          path: POLICY,
+        },
+        { action: 'enable', change: 'modified', content: {}, kind: 'file', mode: '600', path: POLICY },
+      ],
+    }),
+    {
+      // A file with a conflict counts as changed, and one that is staged and changed again counts twice.
+      expected: {
+        changed: told({
+          ahead: 2,
+          behind: 1,
+          dirty: 1,
+          modified_count: 3,
+          staged_count: 3,
+          untracked_count: 1,
+          upstream: 'origin/main',
+        }),
+        clean: told(),
+        detached: told({ branch: null, head_sha: LONG_HEAD, last_commit_at: null }),
+        most: told({ dirty: 1, untracked_count: MOST_NEW_FILES }),
+        unborn: told({ dirty: 1, head_sha: null, last_commit_at: null, untracked_count: 1 }),
+        undated: told({ last_commit_at: null }),
+      },
+      id: caseId('what-git-says'),
+      project: (observation) => {
+        const found = foundIn(observation, 'first');
+        const names = ['changed', 'clean', 'detached', 'most', 'unborn', 'undated'];
+        return Object.fromEntries(names.map((name) => [name, pick(found[name] ?? {}, WHAT_GIT_SAYS)]));
+      },
+    },
+    {
+      // Nothing is said of what could not be told, not even what Git said of it before it was cut.
+      expected: {
+        apart: 'invalid',
+        endless: 'invalid',
+        file: 'missing',
+        gone: 'missing',
+        hangs: 'timeout',
+        missing: 'missing',
+        nameless: 'invalid',
+        odd: 'invalid',
+        plain: 'not-a-repository',
+        refused: 'invalid',
+        short: 'invalid',
+      },
+      id: caseId('what-cannot-be-told'),
+      project: (observation) =>
+        Object.fromEntries(
+          Object.entries(foundIn(observation, 'first'))
+            .filter(([, row]) => row.outcome !== 'observed')
+            .map(([name, row]) => {
+              const said = pick(row, WHAT_GIT_SAYS);
+              return [
+                name,
+                Bun.deepEquals(said, NOTHING_TOLD) ? (row.outcome ?? null) : { ...said, outcome: row.outcome ?? null },
+              ];
+            }),
+        ),
+    },
+    {
+      // What Desktop knows of the last two weeks, and what is in the report. A directory that is not there needs no Git.
+      expected: {
+        first: [
+          ...EVERY_TIME,
+          ...['clean', 'undated'],
+          ...['apart', 'endless', 'hangs', 'long', 'most', 'nameless', 'odd', 'plain', 'refused', 'short', 'unborn'],
+        ].sort(),
+        later: [...EVERY_TIME, 'clean', 'missing', 'undated'].sort(),
+        nothing: [],
+      },
+      id: caseId('which-checkouts-git-is-asked-about'),
+      project: (observation) =>
+        Object.fromEntries(
+          ['nothing', 'first', 'later'].map((action) => [action, askedFor(observation, action, 'status')]),
+        ),
+    },
+    {
+      // Nothing it is asked changes a checkout, goes to a server, or waits for a person. Without a commit there is no date.
+      expected: {
+        dated: [...EVERY_TIME, 'clean', 'long', 'most', 'undated'].sort(),
+        directories: ['/work'],
+        questions: ['log -1 --format=%cI', 'status --porcelain=v2 --branch --untracked-files=normal'],
+        settings: ['--no-optional-locks -c core.fsmonitor=false -c maintenance.auto=false -c gc.auto=0'],
+        variables: [
+          {
+            GIT_CONFIG_GLOBAL: null,
+            GIT_NO_LAZY_FETCH: '1',
+            GIT_OPTIONAL_LOCKS: '0',
+            GIT_TERMINAL_PROMPT: '0',
+            HOME: '<home>',
+            LANG: 'C.UTF-8',
+            LC_ALL: 'C',
+            TMPDIR: null,
+            XDG_CONFIG_HOME: '<home>/.config',
+          },
+        ],
+      },
+      id: caseId('how-git-is-asked'),
+      project: (observation) => {
+        const { calls } = recordOf(observation, 'first');
+        const started = calls.flatMap(({ requests }) => requests.filter(({ method }) => method === 'started'));
+        const surroundings = started.map(({ parameters }) => parameters as Row);
+        return {
+          dated: askedFor(observation, 'first', 'log'),
+          directories: eachOnce(surroundings.map(({ directory }) => directory ?? null)),
+          questions: eachOnce(calls.map(({ arguments: given }) => given.slice(given.indexOf('-C') + 2).join(' '))),
+          settings: eachOnce(calls.map(({ arguments: given }) => given.slice(0, given.indexOf('-C')).join(' '))),
+          variables: eachOnce(surroundings.map(({ directory: _, ...variables }) => variables)),
+        };
+      },
+    },
+    {
+      // Neither another commit nor a count that was unknown before is a change of the counts. The date outlives the look
+      // that found it, and one that is made with an earlier clock does not move it.
+      expected: {
+        changed: { first: null, later: pass(4), many: pass(4), 'set back': pass(4) },
+        clean: { first: null, later: null, many: null, 'set back': null },
+        undated: { first: null, later: null, many: null, 'set back': null },
+      },
+      id: caseId('when-counts-changed'),
+      project: (observation) =>
+        Object.fromEntries(
+          ['changed', 'clean', 'undated'].map((name) => [
+            name,
+            Object.fromEntries(
+              ['first', 'later', 'many', 'set back'].map((action) => [
+                action,
+                keptOf(observation, action, name).at(-1)?.counts_changed_at ?? null,
+              ]),
+            ),
+          ]),
+        ),
+    },
+    {
+      // Five, and the last one that told something.
+      expected: {
+        changed: [7, 8, 9, 10, 12].map((look) => [pass(look), 'observed']),
+        detached: [[pass(3), 'observed'], ...[7, 8, 9, 10, 12].map((look) => [pass(look), 'not-a-repository'])],
+      },
+      id: caseId('how-many-looks-are-kept'),
+      project: (observation) =>
+        Object.fromEntries(
+          ['changed', 'detached'].map((name) => [
+            name,
+            keptOf(observation, 'many', name).map(({ observed_at, outcome }) => [observed_at ?? null, outcome ?? null]),
+          ]),
+        ),
+    },
+    {
+      // A branch whose name is too long to be stored counts as observed all the same.
+      expected: {
+        first: ran(pass(3), 12, 7, '3 known paths no longer exist. 1 known path is not a repository.'),
+        later: ran(pass(4), 9, 0, '1 known path no longer exists. 1 known path is not a repository.'),
+        many: ran(
+          pass(12),
+          7,
+          0,
+          'Observed the first 100 of 110 candidate checkouts. 92 known paths no longer exist. 1 known path is not a repository.',
+        ),
+        nothing: ran(pass(0), 0, 0, null),
+      },
+      id: caseId('what-a-run-says'),
+      project: (observation) =>
+        Object.fromEntries(
+          ['nothing', 'first', 'later', 'many'].map((action) => [
+            action,
+            rowsOf(observation, action, 'work_fact_run_state').find(({ source_id }) => source_id === SOURCE) ?? null,
+          ]),
+        ),
+    },
+    {
+      expected: {
+        disabled: state('<absent>', { outcome: 'not-run', reason: 'policy-disabled' }),
+        first: state(23),
+        many: state(100, { outcome: 'warning', warnings: ['checkouts-truncated: 100'] }),
+        nothing: state(0),
+      },
+      id: caseId('source-states'),
+      project: (observation) =>
+        Object.fromEntries(
+          ['nothing', 'first', 'disabled', 'many'].map((action) => {
+            const warnings = warningsIn(observation, action, SOURCE, ALL_SOURCES);
+            const found = sourceStateIn(observation, action, SOURCE, ALL_SOURCES);
+            return [action, warnings.length === 0 ? found : { ...found, warnings }];
+          }),
+        ),
+    },
+    {
+      // First those that are there, then the ones that Desktop worked in last, then the ones of the report.
+      expected: {
+        looks: 100,
+        missing: Array.from({ length: 92 }, (_, index) => `many-${109 + index}`),
+        there: [...EVERY_TIME, 'last'].sort(),
+      },
+      id: caseId('too-many-directories'),
+      project: (observation) => {
+        const found = Object.entries(foundIn(observation, 'many'));
+        const named = (isMissing: boolean): string[] =>
+          found
+            .filter(([, { outcome }]) => (outcome === 'missing') === isMissing)
+            .map(([name]) => name)
+            .sort();
+        return { looks: found.length, missing: named(true), there: named(false) };
+      },
+    },
+    {
+      // Work reads these facts by themselves, so no report is made for them.
+      expected: { revision: 'the same', store: 'the same' },
+      id: caseId('no-look-makes-another-report'),
+      project: (observation) => reportBetween(observation, 'registry', 'sixth'),
+    },
+  ],
+  fixture: {
+    files: { ...machineFiles, ...CLAUDE_SESSIONS },
+    id: 'collection.checkouts',
+    tools: { git: readingGit },
+    version: 1,
+  },
+  id: 'collection.checkouts',
+  perform: async ({ play, remove, write }) => {
+    let done = 0;
+    const next = async (name: string, action: (sequence: number) => Action, time?: string): Promise<void> => {
+      const planned = pass(done);
+      done += 1;
+      await play(name, action(done), time ?? planned);
+    };
+    const run = (name: string, sourceId = SOURCE, time?: string) =>
+      next(name, (sequence) => asking(sequence, { command: 'run-source', sourceId }), time);
+    await run('nothing');
+    await next('histories', (sequence) => collecting(sequence, 'claude'));
+    await write(FIRST);
+    await run('registry', DESKTOP);
+    await run('first');
+    await write(LATER);
+    await remove(NO_LONGER_THERE);
+    await run('later');
+    await next('disable', (sequence) => allowing(sequence, SOURCE, false));
+    await run('disabled');
+    await next('enable', (sequence) => allowing(sequence, SOURCE, true));
+    await run('fourth');
+    await run('fifth');
+    await run('sixth');
+    await write(MANY);
+    await run('registry again', DESKTOP);
+    await run('many');
+    await write(EARLIER);
+    await run('set back', SOURCE, SET_BACK);
+  },
+};
+
+/** A machine on which Git is not installed. */
+export const collectionCheckoutsWithoutGit: Scenario = {
+  cases: [
+    ...sharedCases('collection.checkouts-without-git', {
+      endings: [{ action: 'asked', ending: 'exited 1', process: 'command' }],
+    }),
+    {
+      expected: {
+        availability: 'not-detected',
+        message: 'git was not found on PATH, so checkouts cannot be observed.',
+        outcome: 'not-run',
+        rows: 0,
+        runs: 0,
+      },
+      id: 'collection.checkouts-without-git/nothing-is-looked-at',
+      project: (observation) => {
+        const { availability, outcome } = sourceStateIn(observation, 'asked', SOURCE, ALL_SOURCES);
+        return {
+          availability: availability ?? null,
+          message: reasonIn(observation, 'asked', SOURCE),
+          outcome: outcome ?? null,
+          rows: rowsOf(observation, 'asked', 'checkout_status_observations').length,
+          runs: rowsOf(observation, 'asked', 'work_fact_run_state').length,
+        };
+      },
+    },
+  ],
+  fixture: { files: machineFiles, id: 'collection.checkouts-without-git', tools: {}, version: 1 },
+  id: 'collection.checkouts-without-git',
+  perform: async ({ play }) => {
+    await play('asked', asking(1, { command: 'run-source', sourceId: SOURCE }), pass(0));
+  },
+};
