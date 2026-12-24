@@ -24,8 +24,12 @@
 //!   as UTC here.
 //! - Half of a surrogate pair is read as U+FFFD. So a stored text with one in it is answered with that character, and a
 //!   question with one has the fingerprint, and takes the cursors, of the same question with that character.
-//! - The days of an Overview without its advanced part are those of the zone, whatever the year. Before 1970 and after 2037
-//!   the other server takes the clock changes of another year for them, but not for the advanced part.
+//! - The days of an Overview without its advanced part, and the days and hours of `report.activityRange`, are those of the
+//!   zone, whatever the year. Before 1970 and after 2037 the other server takes the clock changes of another year for them,
+//!   but not for the advanced part.
+//! - The clocks of a zone are not known after 9999-12-30T22:00Z. `report.focusedOverview` reads a later bound with the
+//!   offset of that moment. `report.activityRange` leaves a later Session out, and fails when every Session is asked for.
+//!   About a report that was made after the year 9999 it answers for a period that has an end, where the other server fails.
 //! - With `AI_USAGE_PERF` the size of what the pages carry of the answers is always zero, for they are files and carry none.
 //!   A demo measures nothing.
 //! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
@@ -46,6 +50,7 @@
 //!   here: the server does not start when it is asked for them.
 
 mod announcements;
+mod campaign;
 mod idle;
 mod json_body;
 mod listener;
@@ -70,6 +75,7 @@ use std::process::{ExitCode, exit};
 use std::thread;
 use std::time::Duration;
 
+use ai_usage_config::files::ConfigFiles;
 use ai_usage_control::client::Client;
 use ai_usage_control::error::ControlError;
 use ai_usage_platform::clock::{Clock, ClockError};
@@ -150,6 +156,7 @@ async fn run() -> Result<(), StartError> {
         Some(paths) => {
             let services = Services::new(
                 paths.database.clone(),
+                ConfigFiles::of(&paths),
                 // The engine is on this machine, and one without certificates has one too.
                 Client::of_builder(reqwest::Client::builder().tls_certs_only([]), &paths)?,
                 stopping.clone(),

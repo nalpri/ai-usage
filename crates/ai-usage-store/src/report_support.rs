@@ -7,7 +7,7 @@ use ai_usage_domain::json_input::from_str;
 use serde_json::Value;
 
 use crate::StoreFailure;
-use crate::served::{ServedRevision, optional_number, text};
+use crate::served::{ServedRevision, finite_number, text};
 use crate::session_row::SessionRow;
 use crate::text_order::TextOrder;
 
@@ -107,7 +107,7 @@ impl Summary {
             FROM session_rows",
             Vec::new(),
             |row| {
-                let times = [optional_number(row, "first_time")?, optional_number(row, "last_time")?];
+                let times = [finite_number(row, "first_time")?, finite_number(row, "last_time")?];
                 Ok(Self {
                     dates: dates_of(times)?,
                     harnesses: row.get("harness_count")?,
@@ -123,9 +123,10 @@ impl Summary {
     }
 }
 
-/// A number that is no date fails the read.
-fn dates_of(times: [Option<f64>; 2]) -> Result<Option<[Instant; 2]>, StoreFailure> {
-    let [Some(first), Some(last)] = times else {
+/// A number that is no date fails the read. The last time is no number when any is a text, and the first one stands for
+/// both then.
+fn dates_of([first, last]: [Option<f64>; 2]) -> Result<Option<[Instant; 2]>, StoreFailure> {
+    let Some((first, last)) = first.or(last).zip(last.or(first)) else {
         return Ok(None);
     };
     let instant = |time: f64| {

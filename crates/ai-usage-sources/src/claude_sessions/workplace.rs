@@ -28,7 +28,8 @@ pub struct Workplace {
     pub pull_requests: Vec<PullRequest>,
     /// Its records name a branch or a pull request, understood or not.
     pub has_versions: bool,
-    /// Some of them could not be understood, or were too many.
+    /// Some of the branches or pull requests could not be understood, or were too many. Several folders say so only when
+    /// they are not of one repository, which the records do not tell.
     pub is_partial: bool,
 }
 

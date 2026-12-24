@@ -1,5 +1,6 @@
-import { test as base, expect, type Page } from '@playwright/test';
-import { ENGINES, Machine } from './machine';
+import { expect, type Page } from '@playwright/test';
+import { ENGINES, type Machine } from './machine';
+import { test } from './machine-test';
 
 /** Longer than two probes of an engine that left, and than the first waits of a page before it asks again. */
 const SOON_ENOUGH = { timeout: 45_000 };
@@ -7,24 +8,6 @@ const SOON_ENOUGH = { timeout: 45_000 };
 const OUT_OF_REACH = /^Collection status: (?:Reconnecting|Unavailable)$/;
 const STATUS = /^Collection status: /;
 
-/** A machine with its web server, for each test. */
-const test = base.extend<{ machine: Machine }>({
-  // Playwright reads the fixtures a fixture needs from this pattern.
-  // biome-ignore lint/correctness/noEmptyPattern: it needs none.
-  machine: async ({}, use) => {
-    const machine = await Machine.create();
-    try {
-      await machine.codexUses(57);
-      await machine.startWeb();
-      await use(machine);
-    } finally {
-      await machine.dispose();
-    }
-  },
-  baseURL: async ({ machine }, use) => {
-    await use(machine.origin);
-  },
-});
 test.setTimeout(120_000);
 
 const errorsOf = (page: Page): readonly string[] => {

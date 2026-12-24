@@ -87,11 +87,10 @@ test('Quotas follows the provider, the machine and the period of its address', a
 });
 
 const NOT_ANSWERED = [
-  ['/', 'This server does not answer report.revisionBootstrap yet.'],
-  ['/sessions/unknown', 'This server does not answer report.revisionBootstrap yet.'],
-  ['/campaigns/unknown', 'This server does not answer report.revisionBootstrap yet.'],
-  ['/campaigns', 'This server does not answer report.revisionBootstrap yet.'],
-  ['/observatory', 'This server does not answer report.revisionBootstrap yet.'],
+  ['/', 'This server does not answer report.focusedOverview yet.'],
+  ['/sessions/unknown', 'This server does not answer report.focusedOverview yet.'],
+  ['/campaigns/unknown', 'This server does not answer report.focusedOverview yet.'],
+  ['/observatory', 'This server does not answer report.focusedBreakdown yet.'],
   ['/delegation', 'This server does not answer delegation.settings yet.'],
   ['/work', 'This server does not answer workThreads.list yet.'],
   ['/work/sessions', 'This server does not answer delegation.jobs yet.'],

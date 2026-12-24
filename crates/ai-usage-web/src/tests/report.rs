@@ -40,6 +40,28 @@ async fn the_current_revision_is_told_as_the_typescript_application_tells_it() {
 }
 
 #[tokio::test]
+async fn a_revision_that_is_named_has_the_support_of_the_current_one() {
+    let server = Server::of(Store::new(&sessions(), "varied")).await;
+    let (_, _, current) = answer_of(server.post("/api/v1/report/revisionBootstrap", "{}")).await;
+    let support = async |revision: &str| {
+        let question = json!({ "revision": revision }).to_string();
+        answer_of(server.post("/api/v1/report/focusedSupport", &question)).await
+    };
+    let (status, _, body) = support("revision-current").await;
+    assert_eq!(status, StatusCode::OK);
+    let data = &current["bootstrap"];
+    let fingerprint = &data["requestFingerprint"];
+    assert_eq!(
+        body,
+        json!({ "data": data, "ok": true, "requestFingerprint": fingerprint, "revision": "revision-current" })
+    );
+    let (status, _, body) = support("revision-gone").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["error"]["tag"], "RevisionExpired");
+}
+
+#[tokio::test]
 async fn a_machine_without_a_store_has_no_report() {
     let directory = TempDir::new().unwrap();
     let missing = directory.path().join("usage-store.sqlite");

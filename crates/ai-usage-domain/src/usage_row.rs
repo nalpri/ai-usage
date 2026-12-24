@@ -311,7 +311,7 @@ impl UsageRow {
     pub fn line_delta(&self) -> Option<u64> {
         match (self.lines_added, self.lines_deleted) {
             (None, None) => None,
-            (added, deleted) => Some(added.unwrap_or(0) + deleted.unwrap_or(0)),
+            (added, deleted) => Some(added.unwrap_or(0).saturating_add(deleted.unwrap_or(0))),
         }
     }
 
@@ -458,7 +458,7 @@ fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::ModelSegment;
+    use super::{Instant, ModelSegment, UsageRowInput};
 
     #[test]
     fn a_sum_past_all_counters_is_the_largest_number() {
@@ -473,5 +473,11 @@ mod tests {
         sum.add(&full);
         assert_eq!(sum, full);
         assert_eq!((sum.tokens().fresh(), sum.tokens().total()), (u64::MAX, u64::MAX));
+        let row = UsageRowInput {
+            lines_added: Some(u64::MAX),
+            lines_deleted: Some(1),
+            ..UsageRowInput::default()
+        };
+        assert_eq!(row.normalize(Instant::from_ms(0).unwrap()).line_delta(), Some(u64::MAX));
     }
 }

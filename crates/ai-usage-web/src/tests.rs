@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ai_usage_config::files::ConfigFiles;
 use ai_usage_control::client::Client as Engine;
 use ai_usage_control::identity::TargetId;
 use ai_usage_domain::json_output::{canonical, sha256_hex};
@@ -38,8 +39,9 @@ use crate::pages::Pages;
 use crate::pages::tests::directory_of_pages;
 use crate::services::Services;
 
-mod overview;
+mod campaign;
 mod report;
+mod revision;
 mod session;
 
 const HISTORY: &str = "/api/v1/quota/history";
@@ -142,6 +144,11 @@ fn no_engine() -> Engine {
     Engine::new(Path::new("/no-engine/rendezvous.json"), target).unwrap()
 }
 
+/// The configuration of a home without one.
+fn no_configuration() -> ConfigFiles {
+    ConfigFiles::new(Path::new("/no-home"), Path::new("/no-installation"))
+}
+
 /// A server of its own on a port of its own. It ends with the runtime of the test.
 pub(crate) struct Server {
     client: Client,
@@ -156,13 +163,23 @@ impl Server {
     }
 
     async fn start_with(database: PathBuf, announcements: AnnouncementReader, longest_read: Duration) -> Self {
+        // The golden answers are made in this zone, which is not the one of the machine that runs the tests.
+        Self::start_in("America/New_York", database, announcements, longest_read).await
+    }
+
+    async fn start_in(
+        zone: &str,
+        database: PathBuf,
+        announcements: AnnouncementReader,
+        longest_read: Duration,
+    ) -> Self {
         let clock = Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        // The golden answers are made in this zone, which is not the one of the machine that runs the tests.
-        let zone = TimeZone::get("America/New_York").unwrap();
+        let zone = TimeZone::get(zone).unwrap();
         let services = Services::new(
             database,
+            no_configuration(),
             no_engine(),
             CancellationToken::new(),
             clock,
@@ -180,6 +197,7 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
             store.path(),
+            no_configuration(),
             no_engine(),
             CancellationToken::new(),
             Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
@@ -207,6 +225,7 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
             directory.path().join("no-store.sqlite"),
+            no_configuration(),
             no_engine(),
             CancellationToken::new(),
             Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
@@ -219,12 +238,30 @@ impl Server {
         Self::serving(listener, application(Some(services), pages, port), port)
     }
 
+    /// What this home configures, over a store that does not exist.
+    async fn of_configuration(configuration: ConfigFiles) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let services = Services::new(
+            "/no-store.sqlite".into(),
+            configuration,
+            no_engine(),
+            CancellationToken::new(),
+            Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
+            TimeZone::UTC,
+            reader("http://127.0.0.1:1/", || 0),
+        )
+        .unwrap();
+        Self::serving(listener, application(Some(services), None, port), port)
+    }
+
     /// The commands and events of this engine, over a store that does not exist.
     pub(crate) async fn of_engine(engine: Engine, stopping: CancellationToken) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
             "/no-store.sqlite".into(),
+            no_configuration(),
             engine,
             stopping,
             Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
@@ -247,6 +284,14 @@ impl Server {
     /// A server whose announcements fail: no test of it asks for them.
     async fn of(store: Store) -> Self {
         let started = Self::start(store.path(), reader("http://127.0.0.1:1/", || 0)).await;
+        Self {
+            store: Some(store),
+            ..started
+        }
+    }
+
+    async fn of_zone(zone: &str, store: Store) -> Self {
+        let started = Self::start_in(zone, store.path(), reader("http://127.0.0.1:1/", || 0), IDLE).await;
         Self {
             store: Some(store),
             ..started

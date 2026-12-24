@@ -502,6 +502,7 @@ const workplaces = () => {
       ),
     ),
     of(mode(1, { gitBranch: null })),
+    of(...['main', 'next', 'main'].map((gitBranch) => mode(1, { gitBranch }))),
     of(...many(40, (index) => mode(index, { gitBranch: `b${index}` })), mode(50, { gitBranch: 'b39' })),
     of(
       link(3, page(2)),
@@ -586,9 +587,40 @@ const launches = () => {
     ...[254, 255].map((length) =>
       transcript([ask('q', 0), calls('a', 'q', 1, to(`${'x'.repeat(length)}😀`), to('one'))]),
     ),
-    ...[254, 255].map((length) =>
-      transcript([ask('q', 0), calls('a', 'q', 1, uses('Agent', `${'x'.repeat(length)}😀`))], {
-        beside: [beside('one', { toolUseId: `${'x'.repeat(length)}😀` })],
+    // What is left of it may be the whole name of another one.
+    transcript([ask('q', 0), calls('a', 'q', 1, uses('Agent', `${'x'.repeat(255)}\u{fffd}`))], {
+      beside: [beside('one', { toolUseId: `${'x'.repeat(255)}😀` })],
+    }),
+    transcript([ask('q', 0), calls('a', 'q', 1, uses('Agent', `${'x'.repeat(254)}😀`))], {
+      beside: [beside('one', { toolUseId: `${'x'.repeat(254)}😀` })],
+    }),
+    transcript([
+      ask('q', 0),
+      calls('a', 'q', 1, to(`${'x'.repeat(255)}😀`), uses('Agent', 't')),
+      result('r', 'a', 2, 't', 'done', { outcome: { agentId: `${'x'.repeat(255)}\u{fffd}` } }),
+    ]),
+    // It counts among those of a Session. Past the limit only the launch is left, whatever the name was.
+    ...[510, 511, 512].map((others) =>
+      transcript([], {
+        parts: [
+          [1, lines([ask('q', 0), calls('a', 'q', 1, to(`${'x'.repeat(255)}😀`))])],
+          ...crowded(calls('b', 'a', 2, '@'), others, uses('SendMessage', 'm{n}', { to: 'other{n}' })),
+          [
+            1,
+            lines([
+              calls('c', 'b', 3, uses('Agent', 't')),
+              result('r', 'c', 4, 't', 'done', { outcome: { agentId: `${'x'.repeat(255)}\u{fffd}` } }),
+              calls('d', 'r', 5, to(`${'x'.repeat(255)}😀`), to(`${'y'.repeat(255)}😀`)),
+            ]),
+          ],
+        ],
+      }),
+    ),
+    // Names that a path takes for something else.
+    ...['', '.', '..'].map((name) =>
+      transcript([ask('q', 0), calls('a', 'q', 1, uses('Agent', 't'))], {
+        name,
+        beside: [beside('one', { toolUseId: 't' })],
       }),
     ),
     // Nothing is missing, so the evidence is complete. A name is an agent too, for all that is known.

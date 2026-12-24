@@ -9,6 +9,7 @@
  */
 import { Database } from 'bun:sqlite';
 
+import { activityConversations } from './activity.js';
 import { differences } from './differences.js';
 import { overviewConversations } from './overview.js';
 import { randomOf } from './random.js';
@@ -16,9 +17,13 @@ import { reportConversations } from './report.js';
 import { sessionConversations } from './session.js';
 
 /** The conversations about each kind of operation. */
-const NAMESPACES = [reportConversations, sessionConversations, overviewConversations];
+const CONVERSATIONS = [reportConversations, sessionConversations, overviewConversations, activityConversations];
 
 const SESSION_FINGERPRINT = /^session-query-v1:[\da-f]{16}$/u;
+const OMITTED_MACHINES = {
+  'report.focusedSupport': '$.data.machineFreshness.omittedMachines',
+  'report.revisionBootstrap': '$.bootstrap.machineFreshness.omittedMachines',
+};
 
 /**
  * The differences that are accepted, each only where its cause can show. One that is never met has to leave the list:
@@ -35,8 +40,7 @@ const KNOWN = [
   },
   {
     isSeen: ({ operation }, { path, reference, candidate }) =>
-      operation === 'report.revisionBootstrap' &&
-      path === '$.bootstrap.machineFreshness.omittedMachines' &&
+      path === OMITTED_MACHINES[operation] &&
       Number.isInteger(reference) &&
       Number.isInteger(candidate) &&
       reference >= Number.MAX_SAFE_INTEGER - 1 &&
@@ -129,7 +133,7 @@ const supportWith = (support) => {
   database.query('UPDATE served_report_support SET support_json = ?').run(support);
 };
 
-const waiting = NAMESPACES.flatMap((conversations) => conversations({ count, random, store }));
+const waiting = CONVERSATIONS.flatMap((conversations) => conversations({ count, random, store }));
 const converse = async () => {
   for (let conversation = waiting.shift(); conversation !== undefined; conversation = waiting.shift()) {
     let next = conversation.next();

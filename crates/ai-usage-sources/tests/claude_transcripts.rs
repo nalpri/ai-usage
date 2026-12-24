@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use ai_usage_domain::json_input;
 use ai_usage_domain::json_output::{canonical, sha256_hex};
@@ -52,8 +53,11 @@ fn numbered(text: &str, time: usize) -> String {
 
 impl Golden {
     fn read(&self) -> Transcript {
-        let directory = TempDir::new().unwrap();
-        let path = directory.path().join(format!("{}.jsonl", self.name));
+        let temporary = TempDir::new().unwrap();
+        // A name of two dots leads one directory up.
+        let directory = temporary.path().join("projects/work");
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(format!("{}.jsonl", self.name));
         let mut text = String::new();
         for (times, part) in &self.parts {
             text.extend((0..*times).map(|time| numbered(part, time)));
@@ -61,7 +65,7 @@ impl Golden {
         fs::write(&path, text).unwrap();
         for sidecar in &self.beside {
             for time in 0..sidecar.times {
-                let below = directory.path().join(&self.name).join(numbered(&sidecar.path, time));
+                let below = directory.join(&self.name).join(numbered(&sidecar.path, time));
                 fs::create_dir_all(below.parent().unwrap()).unwrap();
                 fs::write(below, numbered(&sidecar.text, time)).unwrap();
             }
@@ -125,6 +129,41 @@ fn differences(golden: &str) -> Vec<String> {
 fn the_transcripts_that_are_kept_are_read_as_the_typescript_application_does() {
     let differences = differences(include_str!("golden/claude-transcripts.json"));
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+/// Going over all threads for each result would take minutes.
+#[test]
+fn many_results_of_a_command_with_many_threads_are_read_at_once() {
+    const COUNT: usize = 50_000;
+    let thread = |index: usize| format!("00000000-0000-4000-8000-{index:012}");
+    let command: String = (0..COUNT)
+        .map(|index| format!("codex exec resume {} a;", thread(index)))
+        .collect();
+    let time = "2026-08-20T10:00:00Z";
+    let call = json!({ "type": "tool_use", "id": "t", "name": "Bash", "input": { "command": command } });
+    let result = |is_error: bool, content: &str| json!({ "type": "tool_result", "tool_use_id": "t", "is_error": is_error, "content": content });
+    let named = format!("session id: {}", thread(7));
+    let silent = (0..5 * COUNT).map(|index| result(index < COUNT, ""));
+    let results: Vec<Value> = silent.chain((0..COUNT).map(|_| result(true, &named))).collect();
+    let records = [
+        json!({ "type": "user", "timestamp": time, "message": { "content": "Fix the login" } }),
+        json!({ "type": "assistant", "timestamp": time, "message": { "content": [call] } }),
+        json!({ "type": "user", "timestamp": time, "message": { "content": results } }),
+    ];
+    let golden = Golden {
+        name: "session".to_owned(),
+        parts: vec![(1, records.map(|record| format!("{record}\n")).concat())],
+        beside: Vec::new(),
+        record_bytes: None,
+        expected: None,
+        digest: None,
+    };
+    let start = Instant::now();
+    let Outcome::Session(session) = golden.read().outcome else {
+        panic!("it holds a request");
+    };
+    assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
+    assert_eq!(session.codex_threads, [thread(COUNT - 1), thread(7)]);
 }
 
 #[test]

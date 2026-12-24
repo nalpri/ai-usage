@@ -3,8 +3,10 @@
 //! For `<session>.jsonl` they are `<session>/subagents/agent-<id>.meta.json`, and in `workflows/<run>/` below that for the
 //! agents of a workflow. They name the call that started the agent, which its result may not do.
 
+use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
@@ -70,7 +72,10 @@ pub(super) fn is_agent(session_id: &str) -> bool {
 impl SidecarFiles {
     /// `transcript` is the path of a file whose name ends in `.jsonl`.
     pub(super) fn beside(transcript: &Path, order: &TextOrder) -> Self {
-        let directory = transcript.with_extension("").join("subagents");
+        let name = transcript.file_name().unwrap_or_default().as_bytes();
+        let stem = OsStr::from_bytes(name.strip_suffix(b".jsonl").unwrap_or(name));
+        // The name may be nothing but dots, which a path takes for something else than a name with an extension.
+        let directory = transcript.with_file_name(stem).join("subagents");
         // What cannot be looked at may be there. Nothing is in a file.
         if let Err(error) = directory.metadata()
             && matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
