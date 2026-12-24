@@ -110,4 +110,6 @@ try {
   await rm(home, { force: true, recursive: true });
 }
 const text = `[\n${steps.map((step) => JSON.stringify(step)).join(',\n')}\n]\n`;
-await (process.argv.length > 2 ? Bun.write(Bun.stdout, text) : Bun.write(path.join(import.meta.dir, 'launches.json'), text));
+await (process.argv.length > 2
+  ? Bun.write(Bun.stdout, text)
+  : Bun.write(path.join(import.meta.dir, 'launches.json'), text));

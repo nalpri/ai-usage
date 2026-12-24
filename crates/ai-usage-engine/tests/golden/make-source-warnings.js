@@ -65,8 +65,9 @@ const warnings = [
   { operation: 'somethingNew', rejectedRecords: 2 },
   { operation: 'somethingNew' },
 ];
+const OF_THE_ENGINE = /^(rowRetirement|launchEvidence)\./;
 /** What the engine says comes before what a collector says, and a source shows only the first eight. */
-const collector = COUNTED.filter((operation) => !/^(rowRetirement|launchEvidence)\./.test(operation)).map((operation, index) => ({
+const collector = COUNTED.filter((operation) => !OF_THE_ENGINE.test(operation)).map((operation, index) => ({
   operation,
   rejectedRecords: index + 1,
 }));
