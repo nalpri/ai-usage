@@ -340,6 +340,14 @@ cargo test -p ai-usage-sources --test claude_sessions -- --include-ignored
 The engine keeps what it read of each transcript, with its price. After a change of what is read, or of the prices in
 `ai-usage-domain`, raise `CACHE_VERSION` in `claude_sessions.rs`. A test fails until that is done for the prices.
 
+The registry of Claude Desktop is compared from its files to the rows of the store, over several looks at each.
+`SEED` and `REGISTRIES` choose the random ones. A case for a rule belongs in `desktop-registry-cases.js`:
+
+```sh
+bun crates/ai-usage-engine/tests/golden/make-desktop-registries.js golden
+cargo test -p ai-usage-engine --test desktop_registries -- --include-ignored
+```
+
 The Skills that the Sessions used are read with the transcripts, and `claude-fixed-skills.js` has the rules about them.
 What the store keeps of them (`packages/usage-store/src/skill-observation-store.ts`) is compared after each of many
 passes. `SEED` chooses other passes:
@@ -392,18 +400,20 @@ So does the collection of a report on a machine with a history that the engine d
 not collect yet. Its source is `unsupported` then, and `not-detected` where there is
 nothing to collect.
 
-When the quota of a provider is old, the state of its source on `/sources` says whether the provider gave an
-answer that can be used. The journal of the engine says the rest:
+Why any other command, publication or run of a source failed is in the
+[log of events](architecture.md#reading-the-logs), as with the TypeScript engine.
+
+These lines on standard error are only of this engine:
 
 | Line on standard error | What happened |
 | --- | --- |
-| `usage-engine sourceFailure=<source> reason=<word>` | A run of any source failed: a history cannot be read, the store cannot be written, or a client says of itself what cannot be stored. A quota that cannot be stored is a warning of its source instead, like every other answer that cannot be used. |
-| `usage-engine sourceMissed=<source> reason=engine-stopped cadences=<n>` | No engine ran when `n` readings were due, or the source was disabled then. |
-| `… reason=machine-asleep …` | The machine was suspended for most of the delay. |
-| `… reason=lane-busy …` | Another provider, or an installed client, was still being asked. |
-| `… reason=engine-held-up …` | The engine came late for another reason. |
+| `usage-engine sourceFailure=<source> reason=<word>` | A defect of the engine ended a run of any source, or the look for its input: the word ends in `panicked`. |
+| `usage-engine commandFailure=<command> reason=panicked`, `usage-engine publicationFailure=panicked` | A defect of the engine ended a command, or a publication. |
+| `usage-engine publicationFailure=invalid-input detail=<text>` | The store has more Sessions than a report may. The text says how many. |
 
-Missed readings are not repeated. One reading follows soon after.
+When the quota of a provider is old, the state of its source on `/sources` says whether the provider gave an
+answer that can be used. Readings that were due while the machine slept, or while no engine ran, are not repeated.
+One reading follows soon after.
 
 `crates/parity.json` lists the scenarios of the harness the candidate claims to
 pass. CI will compare the candidate with the reference on each of them once the

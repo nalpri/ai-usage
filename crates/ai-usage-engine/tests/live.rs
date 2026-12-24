@@ -280,7 +280,11 @@ fn with_store(statement: &str) -> Machine {
 async fn both_engines_tell_the_same_events() {
     // Half a character takes more bytes in a report of the TypeScript engine.
     let whole_characters = r"UPDATE usage_rows SET row_json = replace(row_json, '\ud83d', '');";
-    let machine = || with_store(&format!("{whole_characters} {}", story::OLD_SKILLS));
+    let machine = || {
+        let machine = with_store(&format!("{whole_characters} {}", story::OLD_SKILLS));
+        story::spoil_registry(&machine);
+        machine
+    };
     let mut attempts = 0;
     let reference = loop {
         let reference = machine();
@@ -304,7 +308,7 @@ async fn both_engines_tell_the_same_events() {
         assert_eq!(frame(&found[of_kind(&found)]), frame(&expected[of_kind(&expected)]));
     }
     let (expected, found) = (told_by(expected), told_by(found));
-    assert_eq!(expected.len(), 12, "one for each command, and the stop");
+    assert_eq!(expected.len(), 13, "one for each command, and the stop");
     for (found, expected) in found.iter().zip(&expected) {
         assert_eq!(found, expected);
     }
