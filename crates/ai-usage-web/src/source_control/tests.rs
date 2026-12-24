@@ -168,12 +168,12 @@ impl Engine {
     }
 
     /// Nobody asks this engine for its status beside the events.
-    fn follower(&self) -> Follower {
-        Follower::new(self.client(), NEVER)
+    fn follower(&self) -> Arc<Follower> {
+        Arc::new(Follower::new(self.client(), NEVER))
     }
 
-    fn probed(&self) -> Follower {
-        Follower::new(self.client(), PROBE)
+    fn probed(&self) -> Arc<Follower> {
+        Arc::new(Follower::new(self.client(), PROBE))
     }
 
     fn commands(&self) -> Vec<Value> {
@@ -527,8 +527,8 @@ type Told = (String, String, Value);
 struct Page(BoxStream<'static, Result<Bytes, Infallible>>);
 
 /// A page that is told no heartbeat, so that a test sees only what it wrote down.
-fn page(follower: &Follower) -> Page {
-    Page(of(follower, NEVER, CancellationToken::new()).boxed())
+fn page(follower: &Arc<Follower>) -> Page {
+    Page(of(Arc::clone(follower), NEVER, CancellationToken::new()).boxed())
 }
 
 impl Page {
@@ -756,7 +756,9 @@ async fn all_pages_follow_the_engine_together_and_leave_it_with_the_last_one() {
         Events::Told(vec![status_event("event-1", 1, &live(0))], vec![change]),
         Events::Told(vec![status_event("event-1", 1, &live(2))], Vec::new()),
     ];
-    let statuses = [Some(live(0)), Some(live(0)), Some(live(2))];
+    // One question for each page and one for the events, then the ones of the two pages that come later.
+    let mut statuses = vec![Some(live(0)); 101];
+    statuses.extend([Some(live(1)), Some(live(2))]);
     let engine = Engine::telling(statuses, events, None).await;
     let follower = engine.follower();
     let mut pages: Vec<_> = (0..100).map(|_| page(&follower)).collect();
@@ -787,7 +789,7 @@ async fn a_page_that_reads_nothing_leaves_the_engine_when_the_server_stops() {
     let events = Events::Told(vec![status_event("event-1", 1, &live(0))], Vec::new());
     let engine = Engine::telling([Some(live(0))], [events], None).await;
     let stopping = CancellationToken::new();
-    let _unread = of(&engine.follower(), NEVER, stopping.clone());
+    let _unread = of(engine.follower(), NEVER, stopping.clone());
     engine.is_followed(1, 1).await;
     stopping.cancel();
     engine.is_followed(1, 0).await;
@@ -795,29 +797,62 @@ async fn a_page_that_reads_nothing_leaves_the_engine_when_the_server_stops() {
 
 #[tokio::test]
 async fn a_page_that_finds_no_engine_is_told_so_and_the_stream_ends() {
-    let gone = Engine::start([None, Some(live(0))]).await;
-    let follower = gone.follower();
-    let _unread = page(&follower);
+    let gone = Engine::start([None]).await;
+    assert_eq!(
+        page(&gone.follower()).rest().await,
+        [state("disconnected", "usage-engine:initial-status-failed")]
+    );
+
+    let other = with(live(7), "storeSchemaVersion", json!(6));
+    let engine = Engine::start([Some(other.clone())]).await;
+    let ending = state("protocol-mismatch", &format!("{INSTANCE}:control:7"));
+    assert_eq!(page(&engine.follower()).rest().await, [snapshot(&other), ending]);
+}
+
+/// The page beside it still waits for the engine to come back.
+#[tokio::test]
+async fn a_page_that_opens_after_a_crash_is_not_told_what_the_others_know() {
+    let events = Events::Told(
+        vec![status_event("event-1", 1, &live(0))],
+        vec![status_event("event-2", 2, &live(1))],
+    );
+    let engine = Engine::telling([Some(live(0)), Some(live(0)), None], [events], None).await;
+    let follower = engine.follower();
+    let mut first = page(&follower);
+    first.until(&commanded(&live(0))).await;
+    engine.is_followed(1, 1).await;
     assert_eq!(
         page(&follower).rest().await,
         [state("disconnected", "usage-engine:initial-status-failed")]
     );
-    // The next page asks again.
-    assert_eq!(page(&follower).next().await, Some(snapshot(&live(0))));
+    engine.script.late.cancel();
+    assert_eq!(first.next().await, Some(snapshot(&live(1))));
 }
 
-/// Whichever thread comes first: the one that follows the engine, or the one that tells the page.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_engine_of_another_store_is_never_told_as_live() {
-    let other = with(live(7), "storeSchemaVersion", json!(6));
-    let engine = Engine::start([Some(other.clone())]).await;
-    let all = [
-        snapshot(&other),
-        state("protocol-mismatch", &format!("{INSTANCE}:control:7")),
+#[tokio::test]
+async fn a_page_that_opens_after_an_ending_follows_the_engine_anew() {
+    let events = [
+        Events::Told(
+            vec![status_event("event-1", 1, &live(0))],
+            vec![status_event("event-2", 2, &degraded_at(1))],
+        ),
+        Events::Told(vec![status_event("event-1", 1, &live(2))], Vec::new()),
     ];
-    for _ in 0..200 {
-        assert_eq!(page(&engine.follower()).rest().await, all);
-    }
+    let statuses = [Some(live(0)), Some(live(0)), Some(live(0)), Some(live(2))];
+    let engine = Engine::telling(statuses, events, None).await;
+    let follower = engine.follower();
+    // It was not told the ending yet.
+    let _unread = page(&follower);
+    engine.is_followed(1, 1).await;
+    let mut other = page(&follower);
+    other.until(&commanded(&live(0))).await;
+    engine.script.late.cancel();
+    let ending = state("disconnected", &format!("{INSTANCE}:control:1"));
+    assert_eq!(other.rest().await.last(), Some(&ending));
+
+    let mut next = page(&follower);
+    assert_eq!(next.next().await, Some(snapshot(&live(2))));
+    assert_eq!(next.next().await, Some(commanded(&live(2))));
 }
 
 #[tokio::test]
@@ -869,7 +904,7 @@ async fn an_engine_without_an_address_is_none_and_one_that_says_nothing_is_not_f
         Answer::Gone,
     ];
     let engine = Engine::telling(statuses, [events], None).await;
-    let follower = Follower::new(engine.client_that_waits(Duration::from_secs(1)), PROBE);
+    let follower = Arc::new(Follower::new(engine.client_that_waits(Duration::from_secs(1)), PROBE));
     assert_eq!(page(&follower).rest().await, all);
 }
 
@@ -877,7 +912,7 @@ async fn an_engine_without_an_address_is_none_and_one_that_says_nothing_is_not_f
 async fn the_stream_lives_on_while_nothing_happens_and_ends_with_the_server() {
     let engine = Engine::start([Some(live(0))]).await;
     let often = Duration::from_millis(5);
-    let mut page = Page(of(&engine.follower(), often, CancellationToken::new()).boxed());
+    let mut page = Page(of(engine.follower(), often, CancellationToken::new()).boxed());
     assert_eq!(page.frame().await.unwrap(), "retry: 3000\n\n");
     // One may come before the engine has answered.
     while !page.frame().await.unwrap().contains(r#"{"state":"live"}"#) {}

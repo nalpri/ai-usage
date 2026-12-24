@@ -26,7 +26,7 @@ pub(crate) struct Services {
     pub(crate) announcements: AnnouncementReader,
     pub(crate) clock: Clock,
     pub(crate) engine: Client,
-    pub(crate) follower: Follower,
+    pub(crate) follower: Arc<Follower>,
     /// Once the server has to stop. What has no end of its own ends then.
     pub(crate) stopping: CancellationToken,
     /// How long one use of the store may last. Nobody waits longer for an answer.
@@ -49,7 +49,7 @@ impl Services {
         Self {
             announcements,
             clock,
-            follower: Follower::new(engine.clone(), PROBE),
+            follower: Arc::new(Follower::new(engine.clone(), PROBE)),
             engine,
             stopping,
             longest_read: IDLE,

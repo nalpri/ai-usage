@@ -7,6 +7,7 @@
 mod events;
 pub(crate) mod following;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
@@ -54,7 +55,7 @@ async fn tell(State(application): State<Application>, request: Request) -> Respo
         ("x-accel-buffering", "no"),
     ];
     let services = &application.services;
-    let events = events::of(&services.follower, HEARTBEAT, services.stopping.clone());
+    let events = events::of(Arc::clone(&services.follower), HEARTBEAT, services.stopping.clone());
     (headers, Body::from_stream(events)).into_response()
 }
 

@@ -2,6 +2,7 @@
 //! what changes. A stream that ends says why first; the browser then asks for another one.
 
 use std::convert::Infallible;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ai_usage_control::identity::{InstanceId, PublicationRevision};
@@ -13,7 +14,6 @@ use serde::Serialize;
 use serde_json::json;
 use tokio::sync::mpsc::error::SendError;
 use tokio::sync::mpsc::{self, Sender};
-use tokio::sync::watch;
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tokio_util::sync::CancellationToken;
 
@@ -26,11 +26,10 @@ const RETRY: u32 = 3000;
 /// What one page is told, until it leaves or the server stops. A connection on which nothing moves is closed, here and
 /// elsewhere, so it is told a `heartbeat` that often.
 pub(super) fn of(
-    follower: &Follower,
+    follower: Arc<Follower>,
     heartbeat: Duration,
     stopping: CancellationToken,
 ) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
-    let following = follower.join();
     // One frame waits for a page that is slow. Only the latest state counts, so such a page skips the ones before.
     let (page, told) = mpsc::channel(1);
     tokio::spawn(async move {
@@ -39,19 +38,18 @@ pub(super) fn of(
             // Nobody asks for the next frame of a page that reads nothing, so the end of the stream would come too late.
             () = stopping.cancelled() => {}
             // It fails when the page has left, which ends the stream as well.
-            _ = tell(following.known.clone(), heartbeat, &page) => {}
+            _ = tell(&follower, heartbeat, &page) => {}
         }
     });
     stream::unfold(told, async |mut told| Some((Ok(told.recv().await?), told)))
 }
 
-async fn tell(
-    mut known: watch::Receiver<Known>,
-    heartbeat: Duration,
-    page: &Sender<Bytes>,
-) -> Result<(), SendError<()>> {
+async fn tell(follower: &Follower, heartbeat: Duration, page: &Sender<Bytes>) -> Result<(), SendError<()>> {
     let retry = Bytes::from(format!("retry: {RETRY}\n\n"));
     page.reserve().await?.send(retry);
+    // The engine is followed for as long as this is kept.
+    let following = follower.join().await;
+    let mut known = following.known.clone();
     let mut told = Told::default();
     let mut heartbeat = interval_at(Instant::now() + heartbeat, heartbeat);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);

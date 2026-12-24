@@ -39,20 +39,31 @@ impl Follower {
         }
     }
 
-    /// With the pages that are there already. The first one, and the one after an ending, asks the engine anew.
-    pub(super) fn join(&self) -> Arc<Following> {
-        let mut followed = self.followed.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(following) = followed.upgrade()
-            && following.known.borrow().ending.is_none()
-        {
-            return following;
+    /// For a page that opens. It asks once whether the engine is there: what the other pages know may be from before it
+    /// left. Where it is not, the page is told so and nobody is followed. The first page, and the one after an ending,
+    /// follows it from this answer on.
+    pub(super) async fn join(&self) -> Arc<Following> {
+        let mut first = Known::default();
+        match self.engine.status().await {
+            Ok(status) => first.learn_status(status),
+            Err(error) => first.end(&error, "usage-engine:initial-status-failed"),
         }
-        let (known, told) = watch::channel(Known::default());
+        let is_there = first.ending.is_none();
+        let (known, told) = watch::channel(first);
         let is_left = CancellationToken::new();
         let following = Arc::new(Following {
             known: told,
             _is_left: is_left.clone().drop_guard(),
         });
+        if !is_there {
+            return following;
+        }
+        let mut followed = self.followed.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(others) = followed.upgrade()
+            && others.known.borrow().ending.is_none()
+        {
+            return others;
+        }
         let (engine, probe) = (self.engine.clone(), self.probe);
         tokio::spawn(async move {
             tokio::select! {
@@ -125,12 +136,11 @@ impl Known {
 /// Keeps `known` up to date until there is a reason to end.
 async fn follow(engine: &Client, probe: Duration, known: &watch::Sender<Known>) {
     let end = |error: &ControlError, id| known.send_modify(|known| known.end(error, id));
-    let first = match engine.status().await {
-        Ok(status) => status,
-        Err(error) => return end(&error, "usage-engine:initial-status-failed"),
+    let is_another = |status: &Status| {
+        let known = known.borrow();
+        let last = known.snapshot.as_ref();
+        last.is_none_or(|last| last.instance_id != *status.instance_id())
     };
-    let mut followed = first.instance_id().clone();
-    known.send_modify(|known| known.learn_status(first));
     // It holds the read that is under way, so nothing is lost when another branch comes first.
     let subscribe = || {
         stream::unfold(engine.changes(), async |mut changes| {
@@ -152,7 +162,7 @@ async fn follow(engine: &Client, probe: Duration, known: &watch::Sender<Known>) 
         let status = tokio::select! {
             Some(change) = changes.next() => match change.map(|event| event.payload) {
                 Ok(Payload::Status(status)) => {
-                    if *status.instance_id() != followed {
+                    if is_another(&status) {
                         probed.set(ask());
                     }
                     *status
@@ -172,7 +182,7 @@ async fn follow(engine: &Client, probe: Duration, known: &watch::Sender<Known>) 
                 probed.set(ask());
                 match answer {
                     Ok(status) => {
-                        if *status.instance_id() != followed {
+                        if is_another(&status) {
                             changes.set(subscribe());
                         }
                         status
@@ -186,7 +196,6 @@ async fn follow(engine: &Client, probe: Duration, known: &watch::Sender<Known>) 
             }
         };
         was_unreachable = false;
-        followed.clone_from(status.instance_id());
         known.send_modify(|known| known.learn_status(status));
     }
 }

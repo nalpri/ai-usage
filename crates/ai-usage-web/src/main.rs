@@ -31,7 +31,7 @@
 //!   environment again for each request. Both programs find each other by their store and their installation, so they are
 //!   started in the same directory or with the same `AI_USAGE_ROOT_DIR`.
 //! - One subscription to the engine serves all the pages. The other server takes one for each, of the 64 that an engine
-//!   gives. A page that opens beside another one is told the state that one knows.
+//!   gives. A page that opens beside another one asks the engine once by itself, and is then told what that one knows.
 //! - The state of the engine that a page is told never goes back to an older one, to an engine that was replaced, or to a
 //!   report before the last. In the other server a late answer or event can bring them back.
 //! - A request for the engine without trust is refused in the words of the API, and not in those of the commands.
