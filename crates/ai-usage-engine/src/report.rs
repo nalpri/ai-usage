@@ -1,13 +1,21 @@
 //! What the engine says on standard error, for whoever reads its journal: one line for each failure, made of closed
 //! words. No line holds a path, an answer of a provider or the text of an error.
 
-use std::fmt;
-use std::io::Write;
-use std::os::fd::AsFd;
+use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use std::{fmt, thread};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::CommandName;
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+/// The lines that may wait for whoever reads standard error.
+const WAITING: usize = 256;
+/// How long the end of the process waits for its last lines to be read.
+const LAST_LINES: Duration = Duration::from_secs(1);
+
+static JOURNAL: LazyLock<Arc<Journal>> = LazyLock::new(|| Journal::writing_to(io::stderr()));
 
 /// A step of a start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,18 +93,74 @@ impl fmt::Display for Cleanup {
     }
 }
 
-pub(crate) fn line(text: impl fmt::Display) {
-    write_at_once(std::io::stderr().lock(), &format!("{text}\n"));
+/// Written by a thread of its own. Whoever started the engine may read nothing, and nothing the engine does may wait for
+/// that: a line that finds no room is dropped.
+struct Journal {
+    /// The first one is being written.
+    lines: Mutex<VecDeque<String>>,
+    has_changed: Condvar,
 }
 
-/// Drops the text when there is no room for it now. Whoever started the engine may read nothing, and nothing the engine
-/// does may wait for that. An engine whose standard error is closed goes on too.
-fn write_at_once(mut output: impl AsFd + Write, text: &str) {
-    // A pipe that says it can be written to has room for 512 bytes at least, and for 4096 on Linux.
-    let has_room = poll(&mut [PollFd::new(&output, PollFlags::OUT)], Some(&Timespec::default()));
-    if has_room.is_ok_and(|ready| ready > 0) {
-        let _written = output.write_all(text.as_bytes());
+impl Journal {
+    fn writing_to(output: impl Write + Send + 'static) -> Arc<Self> {
+        let journal = Arc::new(Self {
+            lines: Mutex::default(),
+            has_changed: Condvar::new(),
+        });
+        let writing = Arc::clone(&journal);
+        // An engine without this thread says nothing, and goes on.
+        drop(
+            thread::Builder::new()
+                .name("journal".to_owned())
+                .spawn(move || writing.write(output)),
+        );
+        journal
     }
+
+    fn write(&self, mut output: impl Write) {
+        let mut lines = self.lines();
+        loop {
+            let Some(line) = lines.front().cloned() else {
+                lines = self.has_changed.wait(lines).unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            drop(lines);
+            // An engine whose standard error is closed goes on.
+            let _written = output.write_all(line.as_bytes());
+            lines = self.lines();
+            lines.pop_front();
+            self.has_changed.notify_all();
+        }
+    }
+
+    fn add(&self, line: String) {
+        let mut lines = self.lines();
+        if lines.len() < WAITING {
+            lines.push_back(line);
+            self.has_changed.notify_all();
+        }
+    }
+
+    fn finish(&self) {
+        let is_waiting = |lines: &mut VecDeque<String>| !lines.is_empty();
+        drop(
+            self.has_changed
+                .wait_timeout_while(self.lines(), LAST_LINES, is_waiting),
+        );
+    }
+
+    fn lines(&self) -> MutexGuard<'_, VecDeque<String>> {
+        self.lines.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+pub(crate) fn line(text: impl fmt::Display) {
+    JOURNAL.add(format!("{text}\n"));
+}
+
+/// Waits a moment for what was said to be written, before the process ends.
+pub(crate) fn finish() {
+    JOURNAL.finish();
 }
 
 pub(crate) fn cleanup_failed(cleanup: Cleanup) {
@@ -120,23 +184,58 @@ pub(crate) fn command_failed(command: CommandName, reason: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
+
+    /// Takes nothing while `held` has a sender, like a pipe that is full.
+    struct Unread {
+        held: mpsc::Receiver<()>,
+        said: mpsc::Sender<String>,
+    }
+
+    impl Write for Unread {
+        fn write(&mut self, text: &[u8]) -> io::Result<usize> {
+            assert!(self.held.recv().is_err());
+            self.said.send(String::from_utf8_lossy(text).into_owned()).unwrap();
+            Ok(text.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn an_output_that_nobody_reads_holds_nothing_up() {
-        let (mut read, write) = std::io::pipe().unwrap();
-        for _ in 0..10_000 {
-            write_at_once(&write, "one line of a journal that nobody reads\n");
+        let (release, held) = mpsc::channel();
+        let (said, heard) = mpsc::channel();
+        let journal = Journal::writing_to(Unread { held, said });
+        let line = |index: usize| format!("line {index}");
+        for index in 0..10_000 {
+            journal.add(line(index));
         }
-        drop(write);
-        let mut said = String::new();
-        std::io::Read::read_to_string(&mut read, &mut said).unwrap();
-        let count = said.lines().count();
-        assert!((100..10_000).contains(&count), "{count}");
-        assert!(
-            said.lines()
-                .all(|line| line == "one line of a journal that nobody reads")
-        );
+        // The end of the process does not wait for ever either.
+        journal.finish();
+        assert_eq!(journal.lines().len(), WAITING);
+        assert!(heard.try_recv().is_err());
+
+        // Whoever reads it then gets the first ones.
+        drop(release);
+        journal.finish();
+        assert!(heard.try_iter().eq((0..WAITING).map(line)));
+    }
+
+    #[test]
+    fn the_last_line_is_written_before_the_end() {
+        let (mut read, write) = io::pipe().unwrap();
+        let journal = Journal::writing_to(write);
+        journal.add("the last line".to_owned());
+        journal.finish();
+        assert!(journal.lines().is_empty());
+        let mut said = [0; 13];
+        io::Read::read_exact(&mut read, &mut said).unwrap();
+        assert_eq!(&said, b"the last line");
     }
 
     #[test]
