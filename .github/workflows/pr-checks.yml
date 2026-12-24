@@ -93,6 +93,8 @@ jobs:
               # The Rust programs share the protocol and the machine with these.
               packages/usage-engine-control/*|packages/local-machine/*|apps/usage-engine/*)
                 code=true; browser=true; rust=true ;;
+              packages/report-core/src/source-control.ts|packages/usage-engine-runtime/src/runtime.ts)
+                code=true; browser=true; rust=true ;;
               # The verification candidate draws the Quotas chart with these.
               apps/web/src/lib/features/quotas/plot.ts|apps/web/src/lib/features/quotas/analysis.ts)
                 code=true; browser=true; rust=true ;;

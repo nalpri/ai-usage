@@ -110,6 +110,16 @@ describe('PR Checks change scope', () => {
     ],
     ['the engine itself', ['apps/usage-engine/src/control-server.ts'], { ...APPLICATION, rust: 'true' }],
     [
+      'the state that the engine tells',
+      ['packages/report-core/src/source-control.ts'],
+      { ...APPLICATION, rust: 'true' },
+    ],
+    [
+      'the events that the engine tells',
+      ['packages/usage-engine-runtime/src/runtime.ts'],
+      { ...APPLICATION, rust: 'true' },
+    ],
+    [
       'the identity of the machine, which a Rust test compares',
       ['packages/local-machine/src/machine-config.ts'],
       { ...APPLICATION, rust: 'true' },
