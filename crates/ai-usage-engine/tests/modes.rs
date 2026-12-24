@@ -8,6 +8,7 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
+use ai_usage_control::status::Readiness;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
@@ -153,6 +154,26 @@ async fn one_command_ends_with_the_program_that_asked_for_it() {
     }
 }
 
+/// The host sends the signal of the end of a parent for less than that, and anybody else can.
+#[tokio::test]
+async fn an_engine_goes_on_while_the_program_that_started_it_does() {
+    let machine = Machine::new(WAITING);
+    let command = run_codex();
+    let engine = machine.start(&["once", &command]);
+    machine.has("home/arrived").await;
+    engine.signal(Signal::USR2);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // It would tell 143 if it had stopped already.
+    engine.signal(Signal::INT);
+    assert_eq!(engine.ended().await, (Some(130), String::new()));
+
+    let engine = machine.serve().await;
+    engine.signal(Signal::USR2);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(machine.status().await.readiness, Readiness::Ready);
+    assert_eq!(engine.stop().await.0, Some(0));
+}
+
 #[tokio::test]
 async fn a_check_tells_what_there_is_and_changes_nothing() {
     let machine = Machine::new(&answering());
@@ -244,11 +265,16 @@ async fn a_copy_that_is_interrupted_is_finished() {
 
     let copying = machine.start_with(&["backup", "--to", "copies"], Stdio::null());
     let deadline = Instant::now() + LONGEST;
-    while machine.names_in("copies").is_empty() {
+    let is_partial = || machine.names_in("copies").iter().any(|name| name.contains("partial"));
+    while !is_partial() {
         assert!(Instant::now() < deadline, "no copy begins");
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
+    // It is held, so that it is certain to be still at it when the signal comes.
+    copying.signal(Signal::STOP);
     copying.signal(Signal::TERM);
+    assert!(is_partial(), "the copy ended before the signal");
+    copying.signal(Signal::CONT);
     assert_eq!(copying.ended().await, (Some(0), String::new()));
     let names = machine.names_in("copies");
     assert_eq!(names.len(), 2, "{names:?}");

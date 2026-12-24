@@ -40,7 +40,7 @@ use tokio_util::sync::CancellationToken;
 use arguments::Mode;
 use engine::Settings;
 use report::StartupFailure;
-use termination::Signals;
+use termination::{Parent, Signals};
 
 const INSTANCE: &str = "AI_USAGE_ENGINE_INSTANCE_ID";
 /// One for the schedule and one for the clients. What takes long has threads of its own.
@@ -73,18 +73,18 @@ fn run() -> Result<ExitCode, StartupFailure> {
 
 fn serve(port: u16) -> Result<ExitCode, StartupFailure> {
     let settings = settings()?;
-    until_stopped(async |stopping, _| {
+    until_stopped(None, async |stopping, _| {
         engine::serve(settings, port, stopping).await?;
         Ok(ExitCode::SUCCESS)
     })
 }
 
 fn once(request: CommandRequest) -> Result<ExitCode, StartupFailure> {
-    if !termination::end_with_parent().map_err(|_| StartupFailure::Unnamed)? {
-        return Err(StartupFailure::Unnamed);
-    }
+    let parent = termination::end_with_parent()
+        .map_err(|_| StartupFailure::Unnamed)?
+        .ok_or(StartupFailure::Unnamed)?;
     let settings = settings()?;
-    until_stopped(async |stopping, stopped_by| {
+    until_stopped(Some(parent), async |stopping, stopped_by| {
         let has_succeeded = engine::once(settings, request, stopping).await?;
         Ok(match has_succeeded {
             Some(true) => ExitCode::SUCCESS,
@@ -95,8 +95,9 @@ fn once(request: CommandRequest) -> Result<ExitCode, StartupFailure> {
     })
 }
 
-/// Runs what a signal stops. The second one ends the process, whatever is still being done.
+/// Runs what a signal stops, and the end of `parent` too. The second signal ends the process, whatever is still being done.
 fn until_stopped(
+    parent: Option<Parent>,
     work: impl AsyncFnOnce(CancellationToken, &Cell<Option<u8>>) -> Result<ExitCode, StartupFailure>,
 ) -> Result<ExitCode, StartupFailure> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -110,7 +111,7 @@ fn until_stopped(
         let stopped_by = Cell::new(None);
         tokio::select! {
             ended = Box::pin(work(stopping.clone(), &stopped_by)) => ended,
-            code = signals.watch(stopping, &stopped_by) => Ok(ExitCode::from(code)),
+            code = signals.watch(parent, stopping, &stopped_by) => Ok(ExitCode::from(code)),
         }
     });
     runtime.shutdown_timeout(LAST_THREADS);
@@ -150,7 +151,7 @@ impl Answer {
 fn to_its_end(
     work: impl FnOnce() -> Result<Answer, StartupFailure> + Send + 'static,
 ) -> Result<ExitCode, StartupFailure> {
-    until_stopped(async |stopping, _| {
+    until_stopped(None, async |stopping, _| {
         let done = tokio::task::spawn_blocking(work).await;
         let Answer { document, is_ok } = done.map_err(|_| StartupFailure::Unnamed)??;
         let told = report::answer(document, stopping).await;

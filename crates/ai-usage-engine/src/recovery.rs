@@ -91,14 +91,15 @@ pub(crate) fn remove_leftovers(
         changed_ms <= now.as_millisecond() - i64::try_from(GRACE.as_millis()).unwrap_or(i64::MAX)
     };
     let root = trusted_root(&paths.temporary_root)?;
-    remove_earlier_trees(&root, &places_in_use(paths, logs), is_old, &mut removed)?;
+    let in_use = places_in_use(paths, logs);
+    remove_earlier_trees(&root, &in_use, is_old, &mut removed)?;
     private_directory::require(&paths.inbox)?;
-    remove_forgotten_handoffs(&paths.inbox, is_old, &mut removed)?;
+    remove_forgotten_handoffs(&without_links(&paths.inbox), &in_use, is_old, &mut removed)?;
     Ok(removed)
 }
 
 /// Where this engine keeps something, or was told to look for it. The temporary root is above every tree, and its home
-/// may be: only a tree that holds one of them has to stay.
+/// may be: only what holds one of them, or is one, has to stay.
 fn places_in_use(paths: &RuntimePaths, logs: Option<&Path>) -> Vec<PathBuf> {
     let RuntimePaths {
         database,
@@ -283,6 +284,7 @@ fn read_owner(path: &Path) -> Option<Owner> {
 /// Files a client handed over to an engine that never took them.
 fn remove_forgotten_handoffs(
     inbox: &Path,
+    in_use: &[PathBuf],
     is_old: impl Fn(&Metadata) -> bool,
     removed: &mut Removed,
 ) -> io::Result<()> {
@@ -300,7 +302,8 @@ fn remove_forgotten_handoffs(
         let Some(judged) = std::fs::symlink_metadata(&path).ok().filter(&is_old) else {
             continue;
         };
-        if remove_file(&path, identity(&judged)) {
+        // Somebody may have told the engine to keep its store under such a name.
+        if !in_use.contains(&path) && remove_file(&path, identity(&judged)) {
             removed.inbox_files += 1;
             removed.inbox_bytes += judged.len();
         } else {
@@ -534,6 +537,22 @@ mod tests {
         // Another process has the number now.
         owned_by("reused", &format!(r#"{{"pid":{this},"processStartTimeTicks":"1"}}"#));
         assert_eq!(remove(&root, tomorrow()).unwrap().roots, 3);
+    }
+
+    #[test]
+    fn a_store_with_the_name_of_a_handoff_stays() {
+        let (_place, root) = place();
+        let inbox = root.join("state/inbox");
+        directory(&inbox);
+        file(&inbox.join("store.upload"), "a store");
+        symlink(&inbox, root.join("linked")).unwrap();
+        for database in [inbox.join("store.upload"), root.join("linked/store.upload")] {
+            let mut paths = paths(&root);
+            paths.database = database;
+            let removed = remove_leftovers(&paths, None, tomorrow()).unwrap();
+            assert_eq!((removed.inbox_files, removed.suspicious_in_inbox), (0, 1));
+        }
+        assert_eq!(remove(&root, tomorrow()).unwrap().inbox_files, 1);
     }
 
     #[test]

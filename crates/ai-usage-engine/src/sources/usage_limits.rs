@@ -237,13 +237,24 @@ impl Asked {
             return 0;
         };
         let since = u64::try_from(now.duration_since(attempt).as_secs()).unwrap_or(0);
-        // An engine that got no answer may have meant to wait longer. How long, it took with it.
-        let waited = if self.success == self.attempt {
+        (since / cadence.as_secs().max(1)).saturating_sub(self.failures(cadence).clamp(1, LONGEST_BACK_OFF).into())
+    }
+
+    /// How many attempts had no answer, at least: the second one comes no sooner than two cadences after the last answer.
+    /// The engine that made them took their number with it. When too much time went by to tell, it is taken for the one
+    /// that waited the longest, so that no reading is called missed that was not due.
+    fn failures(self, cadence: Duration) -> u32 {
+        let (Some(attempt), Some(success)) = (self.attempt, self.success) else {
+            return LONGEST_BACK_OFF;
+        };
+        let answered = Duration::try_from(attempt.duration_since(success)).unwrap_or_default();
+        if answered.is_zero() {
+            0
+        } else if answered < cadence * 2 {
             1
         } else {
             LONGEST_BACK_OFF
-        };
-        (since / cadence.as_secs().max(1)).saturating_sub(waited.into())
+        }
     }
 }
 
@@ -384,7 +395,8 @@ mod tests {
             attempt: Some(last),
             success,
         };
-        for (seconds, missed, missed_after_a_failure) in [
+        let before = |seconds| Some(last - jiff::SignedDuration::from_secs(seconds));
+        for (seconds, missed, missed_after_failures) in [
             (-60, 0, 0),
             (0, 0, 0),
             (599, 0, 0),
@@ -394,9 +406,12 @@ mod tests {
             (86_400, 287, 286),
         ] {
             let now = last + jiff::SignedDuration::from_secs(seconds);
-            assert_eq!(asked(Some(last)).missed(now, cadence), missed, "{seconds}");
-            for before in [None, Some(last - jiff::SignedDuration::from_secs(300))] {
-                assert_eq!(asked(before).missed(now, cadence), missed_after_a_failure, "{seconds}");
+            // After one failure the next reading is due as soon as after an answer.
+            for success in [before(0), before(301), before(599)] {
+                assert_eq!(asked(success).missed(now, cadence), missed, "{seconds}");
+            }
+            for success in [None, before(602), before(86_400)] {
+                assert_eq!(asked(success).missed(now, cadence), missed_after_failures, "{seconds}");
             }
         }
         assert_eq!(Asked::default().missed(last, cadence), 0);
