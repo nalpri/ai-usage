@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
 use crate::commands::{Commands, Queue};
-use crate::configuration::Configuration;
+use crate::configuration::{Configuration, ConfigurationWriter};
 use crate::control::{Control, ControlServer};
 use crate::executor::Executor;
 use crate::publication::Publisher;
@@ -402,6 +402,7 @@ impl Runtime {
         });
         let executor = Arc::new(Executor {
             board: Arc::clone(&board),
+            configuration: ConfigurationWriter::new(*clock, ConfigFiles::of(paths)),
             schedule,
         });
         let executing = [Queue::Ordinary, Queue::Overtaking]

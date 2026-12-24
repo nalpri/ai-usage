@@ -1,5 +1,9 @@
 //! The engine as a program: what it answers, what it stores and what it leaves behind.
-#![allow(clippy::panic, reason = "an answer nobody expects fails its test")]
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "an answer nobody expects fails its test"
+)]
 
 mod support;
 
@@ -10,10 +14,10 @@ use ai_usage_control::event::Payload;
 use ai_usage_control::execution::Execution;
 use ai_usage_control::identity::CommandId;
 use ai_usage_control::output::Output;
-use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle, PublicationOutcome};
+use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle, Policy, PublicationOutcome, SourceEntry};
 use ai_usage_store::StoreSnapshot;
 use rustix::process::Signal;
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::{LONGEST, Machine, answering};
 use tokio_util::sync::CancellationToken;
 
@@ -81,9 +85,8 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             Err(ErrorCode::CommandFailed),
         ),
         (
-            Command::SetSourceEnabled {
-                enabled: false,
-                source_id: CODEX,
+            Command::SetMachineLabel {
+                label: "Another name".into(),
             },
             Err(ErrorCode::CommandFailed),
         ),
@@ -137,9 +140,60 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     let failure = |command: &str, reason: &str| format!("usage-engine commandFailure={command} reason={reason}\n");
     let said = [
         failure("run-source", "source-not-collected"),
-        failure("set-source-enabled", "configuration-not-writable"),
+        failure("set-machine-label", "configuration-not-writable"),
     ];
     assert_eq!(engine.stop().await, (Some(0), said.concat()));
+}
+
+#[tokio::test]
+async fn a_source_stays_disabled_until_somebody_enables_it() {
+    let machine = Machine::new(&answering());
+    let config = machine.path("home/.config/ai-usage/config.json");
+    let kept = || -> Value { serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap() };
+    let set = async |enabled| {
+        let command = Command::SetSourceEnabled {
+            enabled,
+            source_id: CODEX,
+        };
+        let run = Execution::new(command, 5);
+        let ended = machine.client().complete(&run, &CancellationToken::new()).await;
+        ended.map(|completed| completed.output).map_err(|error| error.code())
+    };
+    let shown = async || {
+        let status = machine.status().await;
+        let of_codex = |entry: &SourceEntry| entry.id == CODEX;
+        status.source_control.sources.into_iter().find(of_codex).unwrap()
+    };
+    std::fs::write(
+        &config,
+        r#"{"later": [1], "sourcePolicies": {"rtk.savings": {"enabled": false}}}"#,
+    )
+    .unwrap();
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    assert_eq!(set(false).await, Ok(Output::None));
+    let disabled = json!({"codex.usage-limits": {"enabled": false}, "rtk.savings": {"enabled": false}});
+    assert_eq!(kept(), json!({"later": [1], "sourcePolicies": disabled}));
+    let entry = shown().await;
+    assert_eq!((entry.policy, entry.next_due_at), (Policy::Disabled, None));
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+
+    let asked = machine.noted("processes").len();
+    let engine = machine.serve().await;
+    assert_eq!(shown().await.policy, Policy::Disabled);
+    assert_eq!(machine.noted("processes").len(), asked);
+    // It runs at once, and whoever enabled it waits for that.
+    assert_eq!(set(true).await, Ok(Output::None));
+    assert_eq!(machine.noted("processes").len(), asked + 1);
+    assert_eq!(kept()["sourcePolicies"], json!({"rtk.savings": {"enabled": false}}));
+
+    // What cannot be read is not written over, and the source stays as it is.
+    std::fs::write(&config, "{").unwrap();
+    assert_eq!(set(false).await, Err(ErrorCode::CommandFailed));
+    assert_eq!(shown().await.policy, Policy::Enabled);
+    assert_eq!(std::fs::read(&config).unwrap(), b"{");
+    let said = "usage-engine commandFailure=set-source-enabled reason=configuration-refused\n";
+    assert_eq!(engine.stop().await, (Some(0), said.to_owned()));
 }
 
 #[tokio::test]

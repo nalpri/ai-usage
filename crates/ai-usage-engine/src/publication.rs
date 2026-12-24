@@ -1,7 +1,7 @@
 //! The report that is served: how it is published, and in [`demand`] when.
 //!
 //! It is made of what the store holds, so nothing that is wrong with a published one keeps an engine from starting. A
-//! quota reading asks for none: the report does not say what it read.
+//! quota reading asks for none: whoever shows quotas reads them from the store, and the next report says them too.
 
 pub(crate) mod demand;
 
@@ -90,9 +90,10 @@ impl Publisher {
     }
 }
 
-/// Deletes the revisions no reader can use any more. They only take room, so nothing waits for them.
+/// Deletes the revisions no reader can use any more, and gives back the memory that this took and a publication before
+/// it. They only take room, so nothing waits for them.
 pub(crate) fn remove_expired(writer: &mut StoreWriter, now: Timestamp) {
-    if let Err(error) = served::retain(writer, now) {
+    if let Err(error) = served::retain(writer, now).and_then(|_| writer.release_memory()) {
         report::revisions_kept(error.reason());
     }
 }

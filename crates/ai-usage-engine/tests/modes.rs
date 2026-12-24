@@ -62,13 +62,13 @@ async fn one_command_runs_and_leaves_nothing_but_what_it_stored() {
     assert_eq!(machine.stored(), ["usage.sqlite"]);
     assert!(!machine.path("state/rendezvous.json").exists());
 
-    let disabling = json!({ "command": "set-source-enabled", "enabled": false, "sourceId": "codex.usage-limits" });
-    let failed = machine.run(&["once", &request(&disabling)]).await;
+    let renaming = json!({ "command": "set-machine-label", "label": "Another name" });
+    let failed = machine.run(&["once", &request(&renaming)]).await;
     assert_eq!(failed.status.code(), Some(1), "{failed:?}");
     let outcome = document(&failed);
     assert_eq!(outcome["completion"]["state"], "failed");
     assert_eq!(outcome["completion"]["error"]["code"], "command-failed");
-    let expected = "usage-engine commandFailure=set-source-enabled reason=configuration-not-writable\n";
+    let expected = "usage-engine commandFailure=set-machine-label reason=configuration-not-writable\n";
     assert!(errors(&failed).contains(expected), "{failed:?}");
 
     let engine = machine.serve().await;

@@ -112,12 +112,12 @@ type Waiter = oneshot::Sender<Result<Ended, PublicationFailure>>;
 
 struct Request {
     demand: Demand,
-    answer: oneshot::Sender<Answer>,
+    answer: oneshot::Sender<Asked>,
 }
 
-/// What a demand led to.
+/// What a demand led to, which may still run.
 #[derive(Default)]
-struct Answer {
+pub(crate) struct Asked {
     runs: Vec<oneshot::Receiver<Result<Ended, PublicationFailure>>>,
     publication: Option<oneshot::Receiver<Published>>,
 }
@@ -180,12 +180,23 @@ impl Schedule {
         (Self(requests), tokio::spawn(scheduler.serve(received, progress_told)))
     }
 
-    /// Waits until everything asked for has ended, and the report has it.
-    pub(crate) async fn ask(&self, demand: Demand) -> Result<Vec<Ended>, Unanswered> {
+    /// Has the schedule do it, and waits for nothing that this leads to.
+    pub(crate) async fn demand(&self, demand: Demand) -> Result<Asked, Unanswered> {
         let (answer, answered) = oneshot::channel();
         let asked = self.0.send(Request { demand, answer }).await;
         asked.map_err(|_| Unanswered::Stopped)?;
-        let Answer { runs, publication } = answered.await.map_err(|_| Unanswered::Stopped)?;
+        answered.await.map_err(|_| Unanswered::Stopped)
+    }
+
+    pub(crate) async fn ask(&self, demand: Demand) -> Result<Vec<Ended>, Unanswered> {
+        self.demand(demand).await?.ended().await
+    }
+}
+
+impl Asked {
+    /// Waits until everything asked for has ended, and the report has it.
+    pub(crate) async fn ended(self) -> Result<Vec<Ended>, Unanswered> {
+        let Self { runs, publication } = self;
         let mut ended = Vec::with_capacity(runs.len());
         for waiting in runs {
             let run = waiting.await.map_err(|_| Unanswered::Stopped)?;
@@ -395,7 +406,7 @@ impl Scheduler {
         };
         // Whoever is answered finds this in the status. It may also have given up.
         self.tell();
-        drop(answer.send(Answer { runs, publication }));
+        drop(answer.send(Asked { runs, publication }));
     }
 
     /// Joins the job of the source, or queues one.

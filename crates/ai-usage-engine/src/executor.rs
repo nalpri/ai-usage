@@ -11,11 +11,12 @@ use futures_util::FutureExt as _;
 
 use crate::board::Board;
 use crate::commands::{CommandFailure, Commands, Queue};
-use crate::configuration::{self, ConfigurationError};
-use crate::schedule::{Demand, Ended, Schedule, Unanswered};
+use crate::configuration::{ConfigurationError, ConfigurationWriter};
+use crate::schedule::{Asked, Demand, Ended, Schedule, Unanswered};
 
 pub(crate) struct Executor {
     pub(crate) board: Arc<Board>,
+    pub(crate) configuration: ConfigurationWriter,
     pub(crate) schedule: Schedule,
 }
 
@@ -58,7 +59,7 @@ impl Executor {
                 self.schedule.ask(Demand::DetectAll).await?;
                 Ok(Output::None)
             }
-            Command::RunAllEnabled => self.run(Demand::RunAllEnabled).await,
+            Command::RunAllEnabled => run(self.schedule.demand(Demand::RunAllEnabled).await?).await,
             Command::RunSource { source_id } => {
                 let ended = self.schedule.ask(Demand::Run(*source_id)).await?;
                 if ended.iter().any(|ended| !ended.has_run || ended.has_failed()) {
@@ -67,7 +68,7 @@ impl Executor {
                 Ok(Output::None)
             }
             Command::SetMachineLabel { label } => {
-                let machine = configuration::write_machine_label(label)?;
+                let machine = self.configuration.write_machine_label(label)?;
                 self.schedule.ask(Demand::Publish).await?;
                 Ok(Output::Machine {
                     machine: MachineIdentity {
@@ -77,8 +78,9 @@ impl Executor {
                 })
             }
             Command::SetSourceEnabled { enabled, source_id } => {
-                configuration::write_source_policy(*source_id, *enabled)?;
-                self.run(Demand::SetEnabled(*source_id, *enabled)).await
+                let demand = self.schedule.demand(Demand::SetEnabled(*source_id, *enabled));
+                let asked = self.configuration.keep_source_policy(*source_id, *enabled, demand);
+                run(asked.await??).await
             }
             Command::CancelDelegation { .. }
             | Command::ConfirmMerge { .. }
@@ -98,15 +100,6 @@ impl Executor {
             | Command::UpdateDelegationConfig { .. }
             | Command::WorkThread { .. } => Err(CommandFailure::NotPorted),
         }
-    }
-
-    /// Waits for the runs that a demand leads to. One that failed fails the command.
-    async fn run(&self, demand: Demand) -> Outcome {
-        let ended = self.schedule.ask(demand).await?;
-        if ended.iter().any(Ended::has_failed) {
-            return Err(CommandFailure::SourceNotCollected);
-        }
-        Ok(Output::None)
     }
 
     /// Reads the sources one after the other. One that cannot be read, or fails, is told in the output and does not keep
@@ -130,6 +123,15 @@ impl Executor {
     }
 }
 
+/// Waits for the runs that were asked for. One that failed fails the command.
+async fn run(asked: Asked) -> Outcome {
+    let ended = asked.ended().await?;
+    if ended.iter().any(Ended::has_failed) {
+        return Err(CommandFailure::SourceNotCollected);
+    }
+    Ok(Output::None)
+}
+
 impl From<Unanswered> for CommandFailure {
     fn from(unanswered: Unanswered) -> Self {
         match unanswered {
@@ -144,6 +146,7 @@ impl From<ConfigurationError> for CommandFailure {
         match error {
             ConfigurationError::NotWritable => Self::ConfigurationNotWritable,
             ConfigurationError::Refused(_) => Self::ConfigurationRefused,
+            ConfigurationError::Unwritten => Self::Panicked,
         }
     }
 }
