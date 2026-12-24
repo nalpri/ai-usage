@@ -1,6 +1,7 @@
 //! The project groups that a revision was published with: as they were configured, and what each of them came to.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
@@ -19,10 +20,7 @@ pub(super) fn are_configs(value: &Value) -> bool {
     groups
         .iter()
         .all(|group| is_config(group) && ids.insert(group.get("id").and_then(Value::as_str)))
-        && groups
-            .iter()
-            .enumerate()
-            .all(|(index, left)| groups.iter().skip(index + 1).all(|right| !do_overlap(left, right)))
+        && !do_share_a_source(groups)
 }
 
 fn is_config(value: &Value) -> bool {
@@ -37,9 +35,44 @@ fn is_selector(value: &Value) -> bool {
     !named.is_empty() && named.into_iter().all(is_filled)
 }
 
-fn do_overlap(left: &Value, right: &Value) -> bool {
-    sources_of(left)
-        .any(|left| sources_of(right).any(|right| SELECTOR_MEMBERS.iter().all(|name| do_agree(name, left, right))))
+/// What a selector names, in the order of [`SELECTOR_MEMBERS`]. It takes any value of the others.
+type Named<'a> = [Option<Cow<'a, str>>; SELECTOR_MEMBERS.len()];
+/// Which members a selector names, a bit for each.
+type Shape = usize;
+
+/// Whether selectors of two groups agree on every member that both name.
+///
+/// A configuration may hold tens of thousands of selectors, too many to compare each with each. So each is noted by what it
+/// shares with every shape that occurs, and looked for among those of the groups before.
+fn do_share_a_source(groups: &[Value]) -> bool {
+    let selectors: Vec<(usize, Named<'_>)> = (0..)
+        .zip(groups)
+        .flat_map(|(group, config)| sources_of(config).map(move |source| (group, named_by(source))))
+        .collect();
+    let shapes: BTreeSet<Shape> = selectors.iter().map(|(_, named)| shape_of(named)).collect();
+    // The first group with a selector of this shape that names these values.
+    let mut owners: HashMap<(Shape, [Option<&str>; SELECTOR_MEMBERS.len()]), usize> = HashMap::new();
+    for (group, named) in &selectors {
+        let shape = shape_of(named);
+        let shared_with = |other: Shape| {
+            let mut index = 0..;
+            named.each_ref().map(|value| {
+                let is_shared = index.next().is_some_and(|index: usize| other & (1 << index) != 0);
+                value.as_deref().filter(|_| is_shared)
+            })
+        };
+        let is_taken = |other: &Shape| {
+            let owner = owners.get(&(*other, shared_with(*other)));
+            owner.is_some_and(|owner| owner != group)
+        };
+        if shapes.iter().any(is_taken) {
+            return true;
+        }
+        for other in &shapes {
+            owners.entry((shape, shared_with(*other))).or_insert(*group);
+        }
+    }
+    false
 }
 
 fn sources_of(group: &Value) -> impl Iterator<Item = &Map<String, Value>> {
@@ -47,20 +80,20 @@ fn sources_of(group: &Value) -> impl Iterator<Item = &Map<String, Value>> {
     sources.into_iter().flatten().filter_map(Value::as_object)
 }
 
-/// Whether one source could have both: a selector that does not name the member takes any.
-fn do_agree(name: &str, left: &Map<String, Value>, right: &Map<String, Value>) -> bool {
-    let text_of = |selector: &Map<String, Value>| {
+fn named_by(selector: &Map<String, Value>) -> Named<'_> {
+    SELECTOR_MEMBERS.map(|name| {
         let text = selector.get(name)?.as_str()?;
         Some(if name == "project" {
-            text.to_lowercase()
+            Cow::Owned(text.to_lowercase())
         } else {
-            text.to_owned()
+            Cow::Borrowed(text)
         })
-    };
-    match (text_of(left), text_of(right)) {
-        (Some(left), Some(right)) => left == right,
-        _ => true,
-    }
+    })
+}
+
+fn shape_of(named: &Named<'_>) -> Shape {
+    let bits = named.iter().enumerate().filter(|(_, value)| value.is_some());
+    bits.map(|(index, _)| 1 << index).sum()
 }
 
 pub(super) fn is_group(value: &Value) -> bool {
@@ -110,4 +143,59 @@ fn is_source(value: &Value) -> bool {
             _ => value.is_string(),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn configs(groups: &[&[Value]]) -> Value {
+        let group = |(index, sources): (usize, &&[Value])| json!({ "id": index.to_string(), "name": "A group", "sources": sources });
+        groups.iter().enumerate().map(group).collect()
+    }
+
+    #[test]
+    fn no_two_groups_take_the_same_source() {
+        let on = |machine: &str, path: &str| json!({ "machineId": machine, "sourcePath": path });
+        for (groups, is_apart) in [
+            (
+                configs(&[&[on("a", "/1"), on("a", "/1")], &[on("a", "/2")], &[on("b", "/1")]]),
+                true,
+            ),
+            (configs(&[&[on("a", "/1")], &[on("b", "/1"), on("a", "/1")]]), false),
+            // One that names less takes more, wherever it stands.
+            (configs(&[&[json!({ "machineId": "a" })], &[on("b", "/1")]]), true),
+            (configs(&[&[json!({ "machineId": "a" })], &[on("a", "/1")]]), false),
+            (configs(&[&[on("a", "/1")], &[json!({ "machineId": "a" })]]), false),
+            // What one names and the other does not keeps nothing apart.
+            (
+                configs(&[&[json!({ "gitRemote": "g" })], &[json!({ "project": "p" })]]),
+                false,
+            ),
+            (
+                configs(&[&[json!({ "project": "Same" })], &[json!({ "project": "sAME" })]]),
+                false,
+            ),
+            // Of two selectors that agree on a part, the first one is noted. The other counts too.
+            (
+                configs(&[&[on("a", "/1")], &[on("a", "/2")], &[json!({ "sourcePath": "/2" })]]),
+                false,
+            ),
+        ] {
+            assert_eq!(are_configs(&groups), is_apart, "{groups}");
+        }
+    }
+
+    #[test]
+    fn a_large_configuration_takes_no_time() {
+        let group = |id: &str| {
+            let sources: Vec<Value> = (0..50_000)
+                .map(|index| json!({ "sourcePath": format!("/{id}/{index}") }))
+                .collect();
+            json!({ "id": id, "name": id, "sources": sources })
+        };
+        assert!(are_configs(&json!([group("a"), group("b")])));
+    }
 }

@@ -10,13 +10,13 @@ use ai_usage_domain::usage_row::SessionOrigin;
 use ai_usage_reports::scope::ReadError;
 use ai_usage_store::StoreSnapshot;
 use ai_usage_store::session_filter::{LocalTimeCell, SessionFilter};
-use serde_json::Value;
 
-use crate::operation::Failure;
+use crate::operation::{Encoded, Failure};
 use crate::output::tell_failure;
 use crate::services::Services;
 
 /// What an answer repeats of its question.
+#[derive(Clone)]
 pub(crate) struct Question {
     pub(crate) fingerprint: String,
     pub(crate) revision: String,
@@ -30,14 +30,7 @@ impl Question {
         }
     }
 
-    /// What stands around the data of an answer. Its length only depends on these two.
-    pub(crate) fn bytes_around(&self) -> usize {
-        r#"{"data":,"ok":true,"requestFingerprint":,"revision":}"#.len()
-            + Value::from(self.fingerprint.as_str()).to_string().len()
-            + Value::from(self.revision.as_str()).to_string().len()
-    }
-
-    pub(crate) fn failed<O: Operation>(&self, error: &ReadError) -> FailedRead {
+    fn failed<O: Operation>(&self, error: &ReadError) -> FailedRead {
         tell_failure(O::ID, &error.to_string());
         if error.is_of_gone_revision() {
             return self.failure(
@@ -67,14 +60,25 @@ impl Question {
 }
 
 impl Services {
-    /// Reads a revision with the time it is.
-    pub(crate) async fn read_revision<T: Send + 'static>(
+    /// Reads a revision with the time it is. Of what was read `write` makes the answer, on the thread that read it, and
+    /// `failed` makes one of why nothing was.
+    pub(crate) async fn answer_from_revision<O: Operation<Answer: 'static> + 'static, T>(
         &self,
+        question: Question,
         read: impl FnOnce(&StoreSnapshot, i64) -> Result<T, ReadError> + Send + 'static,
-    ) -> Result<Result<T, ReadError>, Failure> {
+        write: impl FnOnce(T, &Question) -> Result<Encoded<O>, Failure> + Send + 'static,
+        failed: fn(FailedRead) -> O::Answer,
+    ) -> Result<Encoded<O>, Failure> {
         let clock = self.clock;
-        self.read_served(move |snapshot| read(snapshot, clock.now().as_millisecond()))
-            .await
+        let asked = question.clone();
+        let read = self.read_served(move |snapshot| {
+            let read = read(snapshot, clock.now().as_millisecond())?;
+            Ok(write(read, &question))
+        });
+        match read.await? {
+            Ok(answer) => answer,
+            Err(error) => Encoded::of(&failed(asked.failed::<O>(&error))),
+        }
     }
 }
 

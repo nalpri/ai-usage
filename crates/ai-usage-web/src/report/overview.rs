@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use ai_usage_contract::answer::to_json;
+use ai_usage_contract::answer::Unwritten;
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::{Amount, Count, Finite};
 use ai_usage_contract::operation::Operation;
@@ -21,7 +21,7 @@ use ai_usage_reports::overview::{
 use ai_usage_reports::scope::ReportScope;
 use ai_usage_store::report_overview::sums::TimelineDimension;
 
-use crate::operation::{Answer, Failure};
+use crate::operation::{Answer, Encoded, Failure};
 use crate::output::tell_failure;
 use crate::question::{Question, filter_of};
 use crate::services::Services;
@@ -30,7 +30,7 @@ use crate::session::row_of;
 type Id = contract::FocusedOverview;
 
 impl Answer<Id> for Services {
-    async fn answer(&self, request: contract::OverviewRequest) -> Result<contract::OverviewResult, Failure> {
+    async fn answer(&self, request: contract::OverviewRequest) -> Result<Encoded<Id>, Failure> {
         let contract::OverviewRequest {
             include_advanced,
             include_counter_coverage,
@@ -50,42 +50,41 @@ impl Answer<Id> for Services {
         };
         let question = Question::new(query.fingerprint(), query.scope.revision());
         let zone = self.zone.clone();
-        let read = self
-            .read_revision(move |snapshot, now| overview(snapshot, &query, &zone, now))
-            .await?;
-        let read = match read {
-            Ok(read) => read,
-            Err(error) => return Ok(contract::OverviewResult::Failed(question.failed::<Id>(&error))),
-        };
-        let data = match overview_of(read, timeline, &question) {
-            Ok(data) => data,
-            Err(Unanswerable::OutOfBounds) => {
-                tell_failure(Id::ID, "a sum of the report is out of its bounds");
-                return Ok(contract::OverviewResult::Failed(question.query_failed()));
-            }
-            Err(Unanswerable::Undescribed(failure)) => return Err(failure),
-        };
-        let bytes = to_json(&data)
-            .map_err(|error| Failure::new(Refusal::invalid_answer(), error))?
-            .len()
-            + question.bytes_around();
-        if bytes > Id::MAXIMUM_ANSWER_BYTES {
-            return Err(Failure::new(
-                Refusal::of_operation::<Id>(
-                    Family::IncompatibleStore,
-                    "The requested report overview is unavailable.",
-                    None,
-                ),
-                format!("its answer has {bytes} bytes"),
-            ));
-        }
-        Ok(contract::OverviewResult::Read(contract::ReadOverview {
-            data: Box::new(data),
-            ok: Is,
-            request_fingerprint: question.fingerprint,
-            revision: question.revision,
-        }))
+        self.answer_from_revision(
+            question,
+            move |snapshot, now| overview(snapshot, &query, &zone, now),
+            move |read, question| written(read, timeline, question),
+            contract::OverviewResult::Failed,
+        )
+        .await
     }
+}
+
+fn written(read: Overview, options: contract::TimelineOptions, question: &Question) -> Result<Encoded<Id>, Failure> {
+    let data = match overview_of(read, options, question) {
+        Ok(data) => data,
+        Err(Unanswerable::OutOfBounds) => {
+            tell_failure(Id::ID, "a sum of the report is out of its bounds");
+            return Encoded::of(&contract::OverviewResult::Failed(question.query_failed()));
+        }
+        Err(Unanswerable::Undescribed(failure)) => return Err(failure),
+    };
+    let answer = contract::OverviewResult::Read(contract::ReadOverview {
+        data: Box::new(data),
+        ok: Is,
+        request_fingerprint: question.fingerprint.clone(),
+        revision: question.revision.clone(),
+    });
+    Encoded::within(&answer, Id::MAXIMUM_ANSWER_BYTES).map_err(|error| match error {
+        Unwritten::TooLarge(_) => {
+            let message = "The requested report overview is unavailable.";
+            Failure::new(
+                Refusal::of_operation::<Id>(Family::IncompatibleStore, message, None),
+                error,
+            )
+        }
+        Unwritten::Json(error) => Failure::new(Refusal::invalid_answer(), error),
+    })
 }
 
 /// Why what was read makes no answer.

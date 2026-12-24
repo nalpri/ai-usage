@@ -106,6 +106,8 @@ pub struct CampaignChildren {
     /// Only the ones that pass the filter.
     pub matched: u64,
     pub rows: Vec<SessionRow>,
+    /// Whether more Sessions follow.
+    pub has_more: bool,
     pub root: Option<SessionRow>,
 }
 
@@ -323,9 +325,15 @@ impl Summary {
     }
 
     fn add(&mut self, row: &Row<'_>) -> Result<(), StoreFailure> {
-        let date =
-            |column: &str| Ok::<_, StoreFailure>(optional_text(row, column)?.and_then(|date| Instant::parse(&date)));
-        self.chronology.add(date("member_date")?, date("member_end_date")?);
+        let date = |column: &str| {
+            let date = optional_text(row, column)?;
+            Ok::<_, StoreFailure>(date.map(|date| Instant::parse(&date)))
+        };
+        match (date("member_date")?, date("member_end_date")?) {
+            // With one date that is no instant, the other says nothing either. The Session still counts.
+            (Some(None), _) | (_, Some(None)) => self.chronology.add(None, None),
+            (start, end) => self.chronology.add(start.flatten(), end.flatten()),
+        }
         if optional_number(row, "contributes_to_totals")? != Some(1.0) {
             return Ok(());
         }
@@ -360,9 +368,12 @@ impl Summary {
 
 /// The price of one Session: of each of its models, or of all of it when it does not tell them apart.
 fn price_of(row: &Row<'_>) -> Result<ApiPrice, StoreFailure> {
-    let segments = match optional_text(row, "model_segments_json")? {
+    let mut segments = match optional_text(row, "model_segments_json")? {
         Some(json) => from_str::<Vec<ModelSegment>>(&json).map_err(|error| StoreFailure::corrupt(error.to_string()))?,
-        None => vec![ModelSegment {
+        None => Vec::new(),
+    };
+    if segments.is_empty() {
+        segments.push(ModelSegment {
             cost_approx: number(row, "cost_approx")?,
             cost_known: number(row, "cost_known")? == 1.0,
             model: String::new(),
@@ -370,8 +381,8 @@ fn price_of(row: &Row<'_>) -> Result<ApiPrice, StoreFailure> {
             tok_cw: whole(row, "tok_cw")?,
             tok_in: whole(row, "tok_in")?,
             tok_out: whole(row, "tok_out")?,
-        }],
-    };
+        });
+    }
     let prices: Result<Vec<ApiPrice>, _> = segments.iter().map(ModelSegment::api_price).collect();
     combined(prices.map_err(|error| StoreFailure::corrupt(error.to_string()))?)
 }
@@ -397,13 +408,13 @@ pub(crate) fn whole(row: &Row<'_>, column: impl RowIndex + Display) -> Result<u6
     Ok(value as u64)
 }
 
-/// The Sessions of a campaign after the first `offset` ones, in order, and at most `limit`.
+/// The Sessions of a campaign after the first `offset` ones, in order, and at most `page_size`.
 pub fn campaign_children(
     revision: &ServedRevision<'_>,
     campaign_key: &str,
     filter: &SessionFilter,
     sort: &[SessionSort],
-    (limit, offset): (u32, u64),
+    (page_size, offset): (u32, u64),
     text_order: &TextOrder,
 ) -> Result<CampaignChildren, StoreFailure> {
     let Condition { sql: matches, bindings } = filter.condition();
@@ -430,9 +441,20 @@ pub fn campaign_children(
     );
     let mut row_bindings = vec![key()];
     row_bindings.extend(bindings);
-    row_bindings.push(Binding::Integer(limit.into()));
+    // One more than the page holds says whether there is another.
+    row_bindings.push(Binding::Integer(i64::from(page_size) + 1));
     row_bindings.push(Binding::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
-    let rows = revision.query(&rows, row_bindings, |row| SessionRow::parse(&text(row, 0)?, text_order))?;
+    let mut has_more = false;
+    let mut place = 0;
+    let rows = revision.query(&rows, row_bindings, |row| {
+        place += 1;
+        if place > page_size {
+            // Only the page that holds it judges it.
+            has_more = true;
+            return Ok(None);
+        }
+        SessionRow::parse(&text(row, 0)?, text_order).map(Some)
+    })?;
     let root = revision.query(
         "SELECT row_json FROM session_rows WHERE campaign_key = ? AND campaign_root = 1 LIMIT 1",
         vec![key()],
@@ -441,7 +463,8 @@ pub fn campaign_children(
     Ok(CampaignChildren {
         shown,
         matched,
-        rows,
+        rows: rows.into_iter().flatten().collect(),
+        has_more,
         root: root.into_iter().next(),
     })
 }

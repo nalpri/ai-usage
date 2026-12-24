@@ -1205,7 +1205,8 @@
           {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             },
             "maxItems": 100,
             "minItems": 1
@@ -2929,7 +2930,7 @@
       },
       "SessionFilters": {
         "type": "object",
-        "description": "Which Sessions a list holds. A list of values that is empty leaves nothing out.",
+        "description": "Which Sessions a list holds. A list of values that is empty leaves nothing out.\n\nIn a list, the spaces around a value count for nothing. No text has more than 512 UTF-16 units: a character such as an emoji has two.",
         "required": ["fields", "harness", "machine", "query"],
         "properties": {
           "fields": {
@@ -2938,7 +2939,8 @@
           "harness": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             },
             "description": "Harnesses, as they are shown.",
             "maxItems": 100
@@ -2949,7 +2951,8 @@
           "machine": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             },
             "description": "Identities of machines.",
             "maxItems": 100
@@ -3289,7 +3292,7 @@
       },
       "SessionRow": {
         "type": "object",
-        "description": "A Session, or a whole campaign in the place of the Session it began with. Costs are in US dollars.\n\nA campaign has a `campaignKey`. Its counters, costs and lines are the sums of its Sessions that pass the filter and of\nits automated reviews. What names it is of its first Session.",
+        "description": "A Session, or a whole campaign in the place of the Session it began with. Costs are in US dollars.\n\nA campaign has a `campaignKey`. Its counters, costs and lines are the sums of its Sessions that pass the filter and of\nits automated reviews. What names it is of its first Session.\n\nA date in a year before 0 or after 9999 has a sign and six digits for it, which `date-time` does not know.",
         "required": [
           "activeDate",
           "activeTime",

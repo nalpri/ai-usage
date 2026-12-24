@@ -1,5 +1,6 @@
 //! What the operations work with.
 
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,16 +11,14 @@ use ai_usage_platform::clock::Clock;
 use ai_usage_reports::sessions::{SessionLists, SessionPerf};
 use ai_usage_store::{StoreError, StoreSnapshot};
 use jiff::tz::TimeZone;
-use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::announcements::AnnouncementReader;
 use crate::idle::IDLE;
 use crate::operation::Failure;
 use crate::source_control::following::Follower;
+use crate::store_readers::StoreReaders;
 
-/// Each connection to the store may keep 64 MiB of it in memory. More requests than this wait for their turn.
-const MAX_STORE_READS: usize = 4;
 /// How often the engine is asked whether it is there, for as long as a page wants to know.
 const PROBE: Duration = Duration::from_secs(5);
 
@@ -36,7 +35,7 @@ pub(crate) struct Services {
     /// The one of this machine, for a time that names no offset.
     pub(crate) zone: TimeZone,
     database: Arc<PathBuf>,
-    store_reads: Arc<Semaphore>,
+    store_readers: StoreReaders,
 }
 
 impl Services {
@@ -47,8 +46,8 @@ impl Services {
         clock: Clock,
         zone: TimeZone,
         announcements: AnnouncementReader,
-    ) -> Self {
-        Self {
+    ) -> io::Result<Self> {
+        Ok(Self {
             announcements,
             clock,
             sessions: Arc::default(),
@@ -58,8 +57,8 @@ impl Services {
             longest_read: IDLE,
             zone,
             database: Arc::new(database),
-            store_reads: Arc::new(Semaphore::new(MAX_STORE_READS)),
-        }
+            store_readers: StoreReaders::start()?,
+        })
     }
 
     /// Measures what the lists of Sessions take.
@@ -98,23 +97,16 @@ impl Services {
         read: impl FnOnce(&StoreSnapshot) -> Result<T, E> + Send + 'static,
     ) -> Result<Result<T, E>, Failure> {
         let database = Arc::clone(&self.database);
-        let Ok(turn) = Arc::clone(&self.store_reads).acquire_owned().await else {
-            return Err(Failure::from(Refusal::not_run()));
-        };
         let is_left = CancellationToken::new();
         let _leaves = is_left.clone().drop_guard();
         let longest_read = self.longest_read;
-        let task = tokio::task::spawn_blocking(move || {
-            // The turn ends with the read.
-            let _turn = turn;
+        let read = self.store_readers.run(move || {
             let begun = Instant::now();
             let mut snapshot = StoreSnapshot::open(&database)?;
             snapshot.interrupt_when(move || is_left.is_cancelled() || begun.elapsed() > longest_read)?;
             read(&snapshot)
         });
-        match task.await {
-            Ok(read) => Ok(read),
-            Err(error) => Err(Failure::new(Refusal::not_run(), error)),
-        }
+        read.await
+            .ok_or_else(|| Failure::new(Refusal::not_run(), "the read of the store did not come to its end"))
     }
 }

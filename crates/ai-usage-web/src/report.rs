@@ -13,63 +13,69 @@ use ai_usage_reports::support::{ReportBootstrap, report_bootstrap, report_manife
 use ai_usage_store::served::ServedManifest;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 
-use crate::operation::{Answer, Failure};
+use crate::operation::{Answer, Encoded, Failure};
 use crate::output::tell_failure;
 use crate::services::Services;
 
 impl Answer<contract::RevisionManifest> for Services {
-    async fn answer(&self, _request: EmptyRequest) -> Result<contract::ReportManifestResult, Failure> {
-        let manifest = match self.read_current(report_manifest).await? {
-            Ok(manifest) => manifest_of(manifest).map_err(unanswerable)?,
-            Err(error) => {
-                let unavailable = unavailable::<contract::RevisionManifest>(&error);
-                return Ok(contract::ReportManifestResult::Unavailable(unavailable));
-            }
-        };
-        Ok(contract::ReportManifestResult::Available(contract::AvailableManifest {
-            manifest,
-            ok: Is,
-            request_fingerprint: contract::CurrentFingerprint::Current,
-        }))
+    async fn answer(&self, _request: EmptyRequest) -> Result<Encoded<contract::RevisionManifest>, Failure> {
+        self.read_current(
+            report_manifest,
+            |manifest| {
+                Ok(contract::ReportManifestResult::Available(contract::AvailableManifest {
+                    manifest: manifest_of(manifest).map_err(unanswerable)?,
+                    ok: Is,
+                    request_fingerprint: contract::CurrentFingerprint::Current,
+                }))
+            },
+            contract::ReportManifestResult::Unavailable,
+        )
+        .await
     }
 }
 
 impl Answer<contract::RevisionBootstrap> for Services {
-    async fn answer(&self, _request: EmptyRequest) -> Result<contract::ReportBootstrapResult, Failure> {
-        let ReportBootstrap { manifest, support } = match self.read_current(report_bootstrap).await? {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                let unavailable = unavailable::<contract::RevisionBootstrap>(&error);
-                return Ok(contract::ReportBootstrapResult::Unavailable(unavailable));
-            }
-        };
-        let bootstrap: Box<contract::ReportSupport> =
-            serde_json::from_value(support).map_err(|error| unanswerable(&error.to_string()))?;
-        Ok(contract::ReportBootstrapResult::Available(
-            contract::AvailableBootstrap {
-                bootstrap,
-                manifest: manifest_of(manifest).map_err(unanswerable)?,
-                ok: Is,
-                request_fingerprint: contract::CurrentFingerprint::Current,
+    async fn answer(&self, _request: EmptyRequest) -> Result<Encoded<contract::RevisionBootstrap>, Failure> {
+        self.read_current(
+            report_bootstrap,
+            |ReportBootstrap { manifest, support }| {
+                Ok(contract::ReportBootstrapResult::Available(
+                    contract::AvailableBootstrap {
+                        bootstrap: serde_json::from_value(support).map_err(|error| unanswerable(&error.to_string()))?,
+                        manifest: manifest_of(manifest).map_err(unanswerable)?,
+                        ok: Is,
+                        request_fingerprint: contract::CurrentFingerprint::Current,
+                    },
+                ))
             },
-        ))
+            contract::ReportBootstrapResult::Unavailable,
+        )
+        .await
     }
 }
 
 impl Services {
-    async fn read_current<T: Send + 'static>(
+    async fn read_current<O: Operation<Answer: 'static> + 'static, T: 'static>(
         &self,
         read: fn(&StoreSnapshot, i64) -> Result<T, StoreError>,
-    ) -> Result<Result<T, StoreError>, Failure> {
+        available: fn(T) -> Result<O::Answer, Failure>,
+        unavailable: fn(contract::UnavailableReport) -> O::Answer,
+    ) -> Result<Encoded<O>, Failure> {
         let clock = self.clock;
-        self.read_served(move |snapshot| read(snapshot, clock.now().as_millisecond()))
-            .await
+        let read = self.read_served(move |snapshot| {
+            let read = read(snapshot, clock.now().as_millisecond())?;
+            Ok(available(read).and_then(|answer| Encoded::of(&answer)))
+        });
+        match read.await? {
+            Ok(answer) => answer,
+            Err(error) => Encoded::of(&unavailable(unavailable_report::<O>(&error))),
+        }
     }
 }
 
 /// A store without a report is an answer too. The page is told the reason, and the output of the server the cause, which
 /// names paths of the machine.
-fn unavailable<O: Operation>(error: &StoreError) -> contract::UnavailableReport {
+fn unavailable_report<O: Operation>(error: &StoreError) -> contract::UnavailableReport {
     tell_failure(O::ID, &error.to_string());
     contract::UnavailableReport {
         error: contract::RevisionUnavailable {
