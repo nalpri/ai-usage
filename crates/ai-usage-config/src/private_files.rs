@@ -1,13 +1,14 @@
 //! The configuration files belong to one user. One that is a link, or that has a second name, is refused: what is
-//! written to it would also land elsewhere. They are never written in place: a power loss leaves the file as it was or
-//! the whole new one.
+//! written to it would also land elsewhere. They are never written in place: a power loss leaves nothing or the whole
+//! file.
 
 use std::fs::{DirBuilder, File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{CWD, Mode, OFlags, RenameFlags};
+use rustix::io::Errno;
 use uuid::Uuid;
 
 use crate::error::ConfigFault;
@@ -48,12 +49,24 @@ pub(crate) fn read_shared_text(path: &Path) -> Result<Option<String>, ConfigFaul
     Ok(Some(text))
 }
 
-/// Creates a directory that is missing, with what is missing above it, and closes it to other people.
+/// Creates a directory that is missing, with what is missing above it, and closes it to other people. A link in its place
+/// is refused, and what it points at stays as it is.
 pub(crate) fn ensure_private_directory(directory: &Path) -> Result<(), ConfigFault> {
     if metadata_of(directory)?.is_some_and(|metadata| !metadata.is_dir()) {
         return Err(ConfigFault::UnsafeDirectory(directory.to_path_buf()));
     }
-    create_missing(directory).map_err(ConfigFault::Io)
+    create_missing(directory).map_err(ConfigFault::Io)?;
+    close_to_others(directory)
+}
+
+/// Changes the directory that was opened, since a link may have taken its name after any look at it.
+fn close_to_others(directory: &Path) -> Result<(), ConfigFault> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match rustix::fs::open(directory, flags, Mode::empty()) {
+        Ok(opened) => rustix::fs::fchmod(opened, Mode::RWXU).map_err(|error| ConfigFault::Io(error.into())),
+        Err(Errno::LOOP | Errno::NOTDIR) => Err(ConfigFault::UnsafeDirectory(directory.to_path_buf())),
+        Err(error) => Err(ConfigFault::Io(error.into())),
+    }
 }
 
 fn create_missing(directory: &Path) -> io::Result<()> {
@@ -63,10 +76,11 @@ fn create_missing(directory: &Path) -> io::Result<()> {
         match DirBuilder::new().mode(0o700).create(path) {
             // Another process that starts at the same moment.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
-            created => created?,
+            Err(error) => return Err(error),
+            // The umask may have closed it to its owner too.
+            Ok(()) => std::fs::set_permissions(path, Permissions::from_mode(0o700))?,
         }
     }
-    std::fs::set_permissions(directory, Permissions::from_mode(0o700))?;
     // The entry of a directory is in its parent. Without it, a file that was flushed would be nowhere.
     missing
         .iter()
@@ -78,21 +92,41 @@ fn sync_directory(directory: &Path) -> io::Result<()> {
     File::open(directory)?.sync_all()
 }
 
-/// Puts a new file in the place of a private one, or where there is none.
-pub(crate) fn replace(path: &Path, text: &str) -> Result<(), ConfigFault> {
-    if let Some(metadata) = metadata_of(path)? {
-        require_private(path, &metadata)?;
-    }
+/// Puts a private file where there is none. When somebody else's is there it stays, and the answer is `false`.
+pub(crate) fn create(path: &Path, text: &str) -> Result<bool, ConfigFault> {
+    create_by(rename_to_new, path, text)
+}
+
+type Publish = fn(&Path, &Path) -> Result<(), Errno>;
+
+fn create_by(publish: Publish, path: &Path, text: &str) -> Result<bool, ConfigFault> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(format!(".{}.{}.tmp", std::process::id(), Uuid::new_v4()));
     let temporary = PathBuf::from(temporary);
-    let replaced = write_synced(&temporary, text).and_then(|()| std::fs::rename(&temporary, path));
-    if let Err(error) = replaced {
-        // The first failure is the one to tell. Often there is nothing to remove.
-        drop(std::fs::remove_file(&temporary));
-        return Err(ConfigFault::Io(error));
+    let published = write_synced(&temporary, text).and_then(|()| match publish(&temporary, path) {
+        Ok(()) => Ok(true),
+        Err(Errno::EXIST) => Ok(false),
+        Err(error) => Err(error.into()),
+    });
+    // After a rename there is nothing to remove, and a failure to write is the one to tell.
+    drop(std::fs::remove_file(&temporary));
+    let is_new = published.map_err(ConfigFault::Io)?;
+    // Also for the file of somebody else, who may not have come that far.
+    path.parent().map_or(Ok(()), sync_directory).map_err(ConfigFault::Io)?;
+    Ok(is_new)
+}
+
+fn rename_to_new(temporary: &Path, path: &Path) -> Result<(), Errno> {
+    match rustix::fs::renameat_with(CWD, temporary, CWD, path, RenameFlags::NOREPLACE) {
+        // Not every file system can.
+        Err(Errno::INVAL | Errno::NOTSUP) => link_to_new(temporary, path),
+        renamed => renamed,
     }
-    path.parent().map_or(Ok(()), sync_directory).map_err(ConfigFault::Io)
+}
+
+/// Never replaces a file either. Until the temporary name is removed the file has two, and whoever reads it refuses it.
+fn link_to_new(temporary: &Path, path: &Path) -> Result<(), Errno> {
+    rustix::fs::link(temporary, path)
 }
 
 fn write_synced(path: &Path, text: &str) -> io::Result<()> {
@@ -180,6 +214,38 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[test]
+    fn a_file_that_is_there_is_never_replaced() {
+        for publish in [rename_to_new as Publish, link_to_new] {
+            let directory = TempDir::new().unwrap();
+            let path = directory.path().join("machine.json");
+            let created: Vec<String> = std::thread::scope(|scope| {
+                let path = &path;
+                let write =
+                    |index: usize| move || create_by(publish, path, &index.to_string()).unwrap().then_some(index);
+                let writers: Vec<_> = (0..8).map(|index| scope.spawn(write(index))).collect();
+                let created = writers.into_iter().filter_map(|writer| writer.join().unwrap());
+                created.map(|index| index.to_string()).collect()
+            });
+            assert_eq!(created, [std::fs::read_to_string(&path).unwrap()]);
+            assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+            assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn a_directory_that_became_a_link_is_left_as_it_is() {
+        let root = TempDir::new().unwrap();
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, Permissions::from_mode(0o755)).unwrap();
+        let directory = root.path().join("directory");
+        std::os::unix::fs::symlink(&elsewhere, &directory).unwrap();
+        let refused = close_to_others(&directory);
+        assert!(matches!(refused, Err(ConfigFault::UnsafeDirectory(_))));
+        assert_eq!(std::fs::metadata(&elsewhere).unwrap().mode() & 0o777, 0o755);
+    }
 
     #[test]
     fn a_file_replaced_while_it_is_read_is_refused() {
