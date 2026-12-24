@@ -1,9 +1,15 @@
 /** The questions about `report.*`. */
-import { asking, separately } from './questions.js';
+import { asking, refused, separately } from './questions.js';
 import { supportsOf, written } from './supports.js';
 
 const manifest = asking('report.revisionManifest');
 const bootstrap = asking('report.revisionBootstrap');
+const focused = asking('report.focusedSupport');
+/** Two operations answer with the support, each in a member of another name. */
+const CURRENT_SUPPORT = [
+  { ask: (label) => bootstrap(label, {}), member: 'bootstrap' },
+  { ask: (label) => focused(label, { revision: 'revision-current' }), member: 'data' },
+];
 
 /** The largest answer, in bytes. Lists are cut to stay below it. */
 const MAXIMUM_BYTES = 512 * 1024;
@@ -80,13 +86,13 @@ const cases = ({ machines, plain, small, statuses, warnings }, generatedAt) => {
 const bytesOf = (value) => Buffer.byteLength(JSON.stringify(value));
 
 /** Fills an answer to within two bytes of the budget: the support in it, then the whole of it. */
-function* filled(ask, label, support) {
+function* filled(ask, label, support, member) {
   const answer = yield ask(label, support);
-  if (answer.bootstrap === undefined) {
+  if (answer[member] === undefined) {
     return;
   }
   for (const [part, bytes] of [
-    ['its bootstrap', bytesOf(answer.bootstrap)],
+    ['its support', bytesOf(answer[member])],
     ['all of it', bytesOf(answer)],
   ]) {
     for (const more of [-2, -1, 0, 1, 2]) {
@@ -105,20 +111,26 @@ function* filled(ask, label, support) {
 /** Gives the store one support after another, so nothing else may be asked meanwhile. */
 function* supported({ store, count, random }) {
   const supports = supportsOf(random, store.generatedAt);
-  const ask = (label, support) => after(support, bootstrap(label, {}));
+  const both = function* both(label, support) {
+    for (const { ask } of CURRENT_SUPPORT) {
+      yield after(support, ask(label));
+    }
+  };
   for (const [label, support] of Object.entries(cases(supports, store.generatedAt))) {
-    yield ask(label, support);
+    yield* both(label, support);
   }
   for (let round = 0; round < count / 4; round += 1) {
-    yield ask(`support ${round}`, supports.varied());
-    yield ask(`support ${round}, large`, supports.around());
+    yield* both(`support ${round}`, supports.varied());
+    yield* both(`support ${round}, large`, supports.around());
     const damaged = supports.varied();
     const damage = supports.damage(damaged);
-    yield ask(`support ${round}, ${damage}`, damaged);
+    yield* both(`support ${round}, ${damage}`, damaged);
   }
   for (let round = 0; round < count / 40; round += 1) {
     const support = { ...supports.varied(), warnings: supports.warnings(1 + random.below(12), supports.small) };
-    yield* filled(ask, `support ${round} that is filled`, support);
+    for (const { ask, member } of CURRENT_SUPPORT) {
+      yield* filled((label, filling) => after(filling, ask(label)), `support ${round} that is filled`, support, member);
+    }
   }
 }
 
@@ -127,10 +139,13 @@ export const reportConversations = (asked) => {
     return [supported(asked)];
   }
   const requests = asked.store.kind === 'whole' ? ['null', '[]', '"a"', '{"a":1}', '{"a":1,"b":null}'] : [];
-  return separately(
-    [manifest, bootstrap].flatMap((ask) => [
+  const revisions = [...asked.store.revisions.map(({ revision }) => revision), 'revision-unknown', 'r'.repeat(160)];
+  return separately([
+    ...revisions.map((revision) => focused(`of ${revision}`, { revision })),
+    ...(asked.store.kind === 'whole' ? refused(focused, { revision: 'revision-current' }) : []),
+    ...[manifest, bootstrap].flatMap((ask) => [
       ask('the current one', {}),
       ...requests.map((body) => ask(`the request ${body}`, body)),
     ]),
-  );
+  ]);
 };

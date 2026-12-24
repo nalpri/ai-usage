@@ -16,11 +16,12 @@ use crate::operation::{Access, Operation};
 use crate::reader::Reader;
 use crate::refusal::Family;
 use crate::request::{Issue, Request};
-use crate::session::request::{
-    exact_fields, filter_values, harnesses, local_time_cell, machines, revision, text_query,
-};
+use crate::session::request::{exact_fields, filter_values, harnesses, local_time_cell, machines, text_query};
 use crate::session::{LocalTimeCell, SessionFieldFilters, SessionOrigin};
 use crate::text::{Day, Instant, Revision};
+
+/// The last whole number that a double holds with every one before it.
+const MAX_EXACT_INTEGER: i64 = (1 << 53) - 1;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ActivityRange;
@@ -170,7 +171,13 @@ impl Request for ReportActivitySelection {
                 "range",
             ],
         );
-        let revision = reader.optional_member(&mut members, "revision", |reader, value| revision(reader, &value));
+        let revision = reader.optional_member(&mut members, "revision", |reader, value| {
+            match value.as_str().and_then(Revision::parse) {
+                Some(revision) => Some(revision),
+                // The words of the TypeScript application, which says more for the other operations.
+                None => reader.refuse("<Declaration>"),
+            }
+        });
         let fields = reader.optional_member(&mut members, "fields", exact_fields);
         let query = reader.optional_member(&mut members, "query", text_query);
         let local_time_cell = reader.optional_member(&mut members, "localTimeCell", local_time_cell);
@@ -247,7 +254,12 @@ pub struct ReportActivityRange {
 
 fn hour_boundaries() -> RefOr<Schema> {
     ArrayBuilder::new()
-        .items(ObjectBuilder::new().schema_type(Type::Integer))
+        .items(
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .minimum(Some(-MAX_EXACT_INTEGER))
+                .maximum(Some(MAX_EXACT_INTEGER)),
+        )
         .min_items(Some(25))
         .max_items(Some(25))
         .description(Some(
@@ -278,7 +290,7 @@ impl Serialize for ReportActivityCell {
 impl PartialSchema for ReportActivityCell {
     fn schema() -> RefOr<Schema> {
         ArrayBuilder::new()
-            .items(ObjectBuilder::new().schema_type(Type::Integer).minimum(Some(0)))
+            .items(Count::schema())
             .min_items(Some(3))
             .max_items(Some(3))
             .description(Some(

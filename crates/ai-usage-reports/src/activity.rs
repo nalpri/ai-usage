@@ -70,12 +70,12 @@ pub struct ActivityCell {
 }
 
 /// The Session that was active last.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ActivityLatest {
     pub day: u64,
     pub hour: u8,
     /// How long before the report was made, never less than nothing.
-    pub minutes_ago: f64,
+    pub minutes_ago: u64,
 }
 
 /// `zone` is the one of the machine, and `now` is in milliseconds since 1970.
@@ -210,11 +210,13 @@ fn hour_boundaries(day: i64, calendar: &Calendar) -> Vec<i64> {
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "the range of dates is within the exact doubles"
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "dates and what is between them are exact doubles"
 )]
-fn minutes_between(earlier: f64, later: Instant) -> f64 {
+fn minutes_between(earlier: f64, later: Instant) -> u64 {
     let minutes = (later.ms() as f64 - earlier) / 60_000.0;
-    (minutes + 0.5).floor().max(0.0)
+    (minutes + 0.5).floor().max(0.0) as u64
 }
 
 fn day_number(day: &str) -> Result<i64, StoreFailure> {
@@ -295,9 +297,9 @@ mod tests {
     #[test]
     fn minutes_are_rounded_and_never_negative() {
         let later = Instant::from_ms(600_000).unwrap();
-        assert_eq!(minutes_between(0.0, later), 10.0);
-        assert_eq!(minutes_between(570_000.0, later), 1.0);
-        assert_eq!(minutes_between(570_001.0, later), 0.0);
-        assert_eq!(minutes_between(900_000.0, later), 0.0);
+        assert_eq!(minutes_between(0.0, later), 10);
+        assert_eq!(minutes_between(570_000.0, later), 1);
+        assert_eq!(minutes_between(570_001.0, later), 0);
+        assert_eq!(minutes_between(900_000.0, later), 0);
     }
 }

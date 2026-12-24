@@ -5,13 +5,13 @@
 //! that the answer would have if every list ended there.
 
 use ai_usage_domain::json_output::stringify;
-use ai_usage_domain::served_row::fnv1a64;
 use ai_usage_domain::usage_row::MAX_EXACT_INTEGER;
 use ai_usage_store::StoreFailure;
 use ai_usage_store::report_support::{MAX_SUPPORT_ITEMS, ReportSupport};
 use serde_json::{Map, Value, json};
 
 use super::stored::StoredSupport;
+use super::support_fingerprint;
 
 const MAX_BYTES: usize = 512 * 1024;
 /// The text that the report was filtered by may be as long as somebody wrote it.
@@ -222,7 +222,7 @@ impl<'a> Draft<'a> {
             },
             "machineFreshness": self.machine_freshness(items(&self.seen_machines)),
             "providerRows": items(&self.provider_rows),
-            "requestFingerprint": fingerprint(self.revision),
+            "requestFingerprint": support_fingerprint(self.revision),
             "revision": self.revision,
             "support": support,
             "truncation": {
@@ -265,14 +265,6 @@ impl<'a> Draft<'a> {
         }
         freshness
     }
-}
-
-/// Names the question that the answer belongs to. Pages that are open hold it, so it never changes.
-fn fingerprint(revision: &str) -> String {
-    format!(
-        "focused-support-v1:{}",
-        fnv1a64(&stringify(&json!({ "revision": revision })))
-    )
 }
 
 #[cfg(test)]
