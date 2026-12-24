@@ -41,6 +41,9 @@ pub struct ProcessCommand {
 pub enum ProcessError {
     #[error("the program could not be started")]
     Unavailable,
+    /// Its file is there: it may be empty, cut off, for another machine, or still being written.
+    #[error("the system does not run the program")]
+    Refused,
     #[error("the program did not finish in time")]
     TimedOut,
     #[error("the program wrote more than it may")]

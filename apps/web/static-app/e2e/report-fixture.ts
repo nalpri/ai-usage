@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { calculateAnalytics } from '@ai-usage/report-core/analytics';
@@ -192,6 +193,13 @@ export const staticSessions = (now: Date): readonly UsageRowWithOptionalSource[]
 export const createStore = async (dbPath: string, now: Date): Promise<void> => {
   await mkdir(path.dirname(dbPath), { mode: 0o700, recursive: true });
   await runPromise(updateUsageMachineLabel({ dbPath, machine: LOCAL_MACHINE, updatedAt: now }));
+};
+
+/** Gives the store a version that no application of today reads. */
+export const upgradeStore = (dbPath: string): void => {
+  const store = new Database(dbPath);
+  store.run('PRAGMA user_version = 1000');
+  store.close(true);
 };
 
 /** Stores Sessions as a collector does. The engine makes its report of them. */

@@ -1,5 +1,6 @@
 //! A child and its descendants, ended together.
 
+use std::io;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -58,7 +59,7 @@ impl ProcessGroup {
         }
         // Before the child exists, so that its end cannot be missed.
         let child_ends = signal(SignalKind::child()).map_err(|_| ProcessError::Unavailable)?;
-        let child = process.spawn().map_err(|_| ProcessError::Unavailable)?;
+        let child = process.spawn().map_err(|error| why_not_started(&error))?;
         let leader = child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
         Ok(Self {
             child,
@@ -149,6 +150,15 @@ impl Drop for ProcessGroup {
     }
 }
 
+/// A program that is not there, that this user may not run, or that the system has no process for now is unavailable.
+/// After every other error the program is there, and was not started.
+fn why_not_started(error: &io::Error) -> ProcessError {
+    match Errno::from_io_error(error) {
+        None | Some(Errno::ACCESS | Errno::AGAIN | Errno::NOENT) => ProcessError::Unavailable,
+        Some(_) => ProcessError::Refused,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a child that cannot be started fails the test")]
 mod tests {
@@ -156,6 +166,18 @@ mod tests {
 
     use super::super::environment::Environment;
     use super::*;
+
+    /// An installed client must not be called missing because this program has too many files open.
+    #[test]
+    fn a_program_is_unavailable_only_when_its_file_or_a_process_is_missing() {
+        let why = |error: Errno| why_not_started(&error.into());
+        for error in [Errno::ACCESS, Errno::AGAIN, Errno::NOENT] {
+            assert_eq!(why(error), ProcessError::Unavailable, "{error}");
+        }
+        for error in [Errno::MFILE, Errno::NFILE, Errno::NOEXEC, Errno::TXTBSY] {
+            assert_eq!(why(error), ProcessError::Refused, "{error}");
+        }
+    }
 
     /// The first step of a session is like this for a moment.
     #[tokio::test]

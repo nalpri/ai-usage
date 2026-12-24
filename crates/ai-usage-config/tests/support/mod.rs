@@ -81,6 +81,20 @@ impl<'a> Writers<'a> {
         self.processes.push(process.unwrap());
     }
 
+    /// Lets the last one write, and kills it so long after.
+    pub fn kill_last(&mut self, after: Duration) {
+        fs::write(self.home.join("go"), "").unwrap();
+        let ready = self.home.join("ready").join((self.processes.len() - 1).to_string());
+        let process = self.processes.last_mut().unwrap();
+        while !ready.exists() {
+            assert!(process.try_wait().unwrap().is_none());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(after);
+        process.kill().unwrap();
+        process.wait().unwrap();
+    }
+
     /// Lets them all write, and waits until they have.
     pub fn finish(mut self) {
         while fs::read_dir(self.home.join("ready")).unwrap().count() < self.processes.len() {

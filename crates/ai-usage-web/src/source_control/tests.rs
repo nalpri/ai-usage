@@ -34,7 +34,7 @@ use crate::tests::{Server, answer_of};
 
 /// The documents of an engine, as the tests of its client have them.
 #[path = "../../../ai-usage-control/tests/support/mod.rs"]
-mod documents;
+pub(crate) mod documents;
 
 use documents::{INSTANCE, NEXT_INSTANCE, QUICK, frame, respond, status_event};
 

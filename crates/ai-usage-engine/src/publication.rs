@@ -2,10 +2,15 @@
 //!
 //! It is made of what the store holds, so nothing that is wrong with a published one keeps an engine from starting. A
 //! quota reading asks for none: whoever shows quotas reads them from the store, and the next report says them too.
+//!
+//! A report that says something new also says which Session worked on which branch, and the tasks of Work follow it.
 
+mod branches;
 pub(crate) mod demand;
 
+use std::cell::RefCell;
 use std::error::Error as _;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -16,12 +21,17 @@ use ai_usage_platform::clock::Clock;
 use ai_usage_platform::event_log::{Cause, EventLog, Execution, Outcome};
 use ai_usage_store::{StoreError, StoreErrorReason};
 use ai_usage_store_writer::StoreWriter;
-use ai_usage_store_writer::served::{self, Findings, PublishError, ReportSettings, RetainedRevisions};
+use ai_usage_store_writer::served::{
+    self, Findings, PublicationOutcome, PublishError, ReportSettings, RetainedRevisions,
+};
+use ai_usage_store_writer::work::has_reconciled_branches;
 use jiff::Timestamp;
 
 use crate::events;
+use crate::own_machine::OwnMachine;
 use crate::report;
 use crate::store::{Store, WriteError};
+use branches::LocalBranches;
 use demand::FirstPublication;
 
 /// Why there is no new report. Readers get the one before.
@@ -48,6 +58,7 @@ impl PublicationFailure {
 /// Publishes what the store holds.
 #[derive(Clone)]
 pub(crate) struct Publisher {
+    branches: LocalBranches,
     clock: Clock,
     files: ConfigFiles,
     log: EventLog,
@@ -59,8 +70,17 @@ pub(crate) struct Publisher {
 }
 
 impl Publisher {
-    pub(crate) fn new(clock: Clock, files: ConfigFiles, log: EventLog, store: Store) -> Self {
+    /// `machine` is the one it runs on, and `home` the home of whoever uses it.
+    pub(crate) fn new(
+        clock: Clock,
+        files: ConfigFiles,
+        home: PathBuf,
+        log: EventLog,
+        machine: OwnMachine,
+        store: Store,
+    ) -> Self {
         Self {
+            branches: LocalBranches { home, machine },
             clock,
             files,
             log,
@@ -105,14 +125,22 @@ impl Publisher {
         conclude(event, published)
     }
 
-    /// Publishes with the configuration of this moment, then deletes the revisions no reader can use any more. It is not
-    /// interrupted: whoever waits for it no more leaves it to its end.
+    /// Publishes with the configuration of this moment, then deletes the revisions no reader can use any more. The tasks
+    /// of Work follow a report that says something new, or that they could not follow before. Neither of the two makes a
+    /// publication fail. It is not interrupted: whoever waits for it no more leaves it to its end.
     async fn publish_now(&self) -> Result<served::Publication, Unpublished> {
         let (clock, files, findings) = (self.clock, self.files.clone(), Arc::clone(&self.findings));
-        let log = self.log.clone();
+        let (branches, log) = (self.branches.clone(), self.log.clone());
         let published = self.store.write(move |writer| {
             let now = clock.now();
-            let read_settings = || files.read_effective().map(|config| ReportSettings::of(&config));
+            let github = RefCell::new(None);
+            let read_settings = || {
+                files.read_effective().map(|config| {
+                    let settings = ReportSettings::of(&config);
+                    github.replace(config.github);
+                    settings
+                })
+            };
             let mut findings = findings.lock().unwrap_or_else(PoisonError::into_inner);
             let published = match served::publish(writer, read_settings, now, &mut findings) {
                 Ok(published) => published,
@@ -121,6 +149,13 @@ impl Publisher {
             };
             let event = log.begin(events::RETENTION).with(events::PHASE, "publication");
             events::end_retention(event, remove_expired(writer, now));
+            // The look at this report may have failed when it was new. One that cannot tell fails too, and says so.
+            if published.outcome == PublicationOutcome::New
+                || !has_reconciled_branches(writer, &published.revision).unwrap_or(false)
+            {
+                let event = log.begin(events::WORK_BRANCHES).with(events::PHASE, "publication");
+                events::end_work_branches(event, branches.reconcile(writer, github.take(), now));
+            }
             Ok(Some(published))
         });
         let published = published.await.map_err(|error| Unpublished {
