@@ -7,6 +7,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use ai_usage_domain::json_input;
 use rustix::fs::{Mode, OFlags};
 use rustix::process::getuid;
 use serde_json::{Value, json};
@@ -124,7 +125,7 @@ pub fn stale_owner(path: &Path) -> Result<InstanceId, RendezvousError> {
 fn read_document(path: &Path) -> Result<Value, RendezvousError> {
     let text = String::from_utf8(read_private(path)?).map_err(|_| RendezvousError::NotText)?;
     // The error of the parser quotes the file, and the file holds the token.
-    serde_json::from_str(&text).map_err(|_| RendezvousError::NotJson)
+    json_input::from_str(&text).map_err(|_| RendezvousError::NotJson)
 }
 
 fn read_private(path: &Path) -> Result<Vec<u8>, RendezvousError> {

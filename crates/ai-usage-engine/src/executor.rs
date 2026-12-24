@@ -4,7 +4,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
-use ai_usage_control::command::{Command, fresh_report_sources};
+use ai_usage_control::command::Command;
 use ai_usage_control::output::{MachineIdentity, Output};
 use ai_usage_control::status::Status;
 use futures_util::FutureExt as _;
@@ -44,10 +44,6 @@ impl Executor {
                 let is_quota = |source: &SourceId| source.definition().group == SourceGroup::ProviderUsage;
                 self.collect(SourceId::ALL.into_iter().filter(is_quota).collect()).await
             }
-            Command::CollectFreshReport {
-                harness,
-                include_cursor,
-            } => self.collect(fresh_report_sources(*harness, *include_cursor)).await,
             Command::DetectAll => {
                 self.schedule.ask(Demand::DetectAll).await?;
                 Ok(Output::None)
@@ -74,6 +70,7 @@ impl Executor {
                 self.run(Demand::SetEnabled(*source_id, *enabled)).await
             }
             Command::CancelDelegation { .. }
+            | Command::CollectFreshReport { .. }
             | Command::ConfirmMerge { .. }
             | Command::ImportCursor { .. }
             | Command::PreviewMerge { .. }
@@ -128,7 +125,7 @@ impl From<ConfigurationError> for CommandFailure {
     fn from(error: ConfigurationError) -> Self {
         match error {
             ConfigurationError::NotWritable => Self::ConfigurationNotWritable,
-            ConfigurationError::Refused(_) | ConfigurationError::NoMachine => Self::ConfigurationRefused,
+            ConfigurationError::Refused(_) => Self::ConfigurationRefused,
         }
     }
 }

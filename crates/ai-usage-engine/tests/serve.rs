@@ -8,10 +8,13 @@ use ai_usage_control::command::Command;
 use ai_usage_control::error::ErrorCode;
 use ai_usage_control::event::Payload;
 use ai_usage_control::execution::Execution;
+use ai_usage_control::identity::CommandId;
 use ai_usage_control::output::Output;
 use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle};
+use ai_usage_store::StoreSnapshot;
 use rustix::process::Signal;
-use support::{Machine, answering};
+use serde_json::Value;
+use support::{LONGEST, Machine, answering};
 use tokio_util::sync::CancellationToken;
 
 const CODEX: SourceId = SourceId::CodexUsageLimits;
@@ -76,6 +79,13 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         ),
         (Command::Publish, Err(ErrorCode::CommandFailed)),
         (
+            Command::CollectFreshReport {
+                harness: None,
+                include_cursor: false,
+            },
+            Err(ErrorCode::CommandFailed),
+        ),
+        (
             Command::SetSourceEnabled {
                 enabled: false,
                 source_id: CODEX,
@@ -103,6 +113,7 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     let said = [
         failure("run-source", "source-not-collected"),
         failure("publish", "not-ported"),
+        failure("collect-fresh-report", "not-ported"),
         failure("set-source-enabled", "configuration-not-writable"),
         failure("collect-fresh-quota", "no-publication"),
     ];
@@ -193,6 +204,72 @@ async fn there_is_one_engine_for_a_store() {
 }
 
 #[tokio::test]
+async fn a_machine_gets_its_identity_and_the_store_knows_it() {
+    let machine = Machine::new(&answering());
+    let identity = machine.path("home/.config/ai-usage/machine.json");
+    assert!(std::fs::remove_file(&identity).is_ok());
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+
+    let written: Value = serde_json::from_slice(&std::fs::read(&identity).unwrap_or_default()).unwrap_or_default();
+    let store = StoreSnapshot::open(&machine.path("store/usage.sqlite"));
+    let store = store.unwrap_or_else(|error| panic!("{error}"));
+    let known = store.read("machine", |connection| {
+        let of = "SELECT machine_id, machine_label, (SELECT COUNT(*) FROM provider_quota_latest_heads heads
+                    WHERE heads.machine_id = usage_local_machine.machine_id) FROM usage_local_machine";
+        Ok(connection.query_row(of, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?)
+    });
+    let (id, label, readings): (String, String, i64) = known.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        (written["id"].as_str(), written["label"].as_str()),
+        (Some(&*id), Some(&*label))
+    );
+    assert_eq!(readings, 1);
+}
+
+#[tokio::test]
+async fn a_command_that_a_stop_ends_is_told_so() {
+    let machine = Machine::new(STUBBORN);
+    let engine = machine.serve().await;
+    machine.has("home/arrived").await;
+    let client = machine.client();
+    let mut changes = client.changes();
+    let opened = changes.next().await;
+    assert!(opened.is_ok_and(|event| matches!(event.payload, Payload::Status(_))));
+    let id = CommandId::random();
+    let admitted = client.execute(&Command::RunSource { source_id: CODEX }, &id).await;
+    assert!(admitted.is_ok_and(|result| result.admission.is_ok()));
+    let told = async {
+        loop {
+            let event = changes.next().await;
+            let Ok(event) = event else { panic!("{event:?}") };
+            if let Payload::CommandCompleted(completion) = event.payload {
+                break completion.outcome.map_err(|error| error.code);
+            }
+        }
+    };
+    let (told, stopped) = tokio::join!(tokio::time::timeout(LONGEST, told), engine.stop());
+    assert_eq!(told, Ok(Err(ErrorCode::Aborted)));
+    assert_eq!(stopped, (Some(0), String::new()));
+}
+
+#[tokio::test]
+async fn a_setting_that_no_engine_takes_is_refused_before_anything_is_made() {
+    let machine = Machine::new("");
+    let mut engine = machine.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+    let ended = engine.args(["serve", "--port", "0"]).env("LOG_LEVEL", "loud").output();
+    let ended = ended.unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(ended.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert_eq!(
+        said,
+        format!("{FAILED}startup-failure startupReason=log-level-invalid\n")
+    );
+    assert!(!machine.path("store").exists());
+}
+
+#[tokio::test]
 async fn an_engine_that_cannot_start_says_where_and_leaves_nothing() {
     let machine = Machine::new(&answering());
     let write = |name: &str, text: &str| {
@@ -206,7 +283,7 @@ async fn an_engine_that_cannot_start_says_where_and_leaves_nothing() {
 
     write(identity, "{");
     assert_eq!(refused().await, (Some(1), validation.clone()));
-    assert!(std::fs::remove_file(machine.path(identity)).is_ok());
+    write(identity, r#"{"id":"","label":"Machine one"}"#);
     assert_eq!(refused().await, (Some(1), validation));
     write(identity, &known);
 

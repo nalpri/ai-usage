@@ -22,16 +22,15 @@ use crate::schedule::state::State as ScheduleState;
 /// Longer than any answer takes, so that a server that says nothing fails its test.
 const LONGEST: Duration = Duration::from_secs(20);
 
-struct Served {
+/// An engine that is ready and runs no command by itself.
+struct Ready {
     board: Arc<Board>,
     commands: Arc<Commands>,
-    server: ControlServer,
     token: Token,
 }
 
-impl Served {
-    /// A server of an engine that is ready and runs no command by itself.
-    async fn new() -> Self {
+impl Ready {
+    fn new() -> Self {
         let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
         let instance_id = InstanceId::parse("engine-one").unwrap();
         let state = ScheduleState::new(
@@ -43,26 +42,51 @@ impl Served {
         );
         let board = Arc::new(Board::new(clock, state.snapshot(), 5));
         let commands = Arc::new(Commands::new(Arc::clone(&board), clock));
-        let token = Token::random();
-        let server = ControlServer::start(0, token.clone(), instance_id, Arc::clone(&board), Arc::clone(&commands));
-        let server = server.await.unwrap();
         board.is_now(Readiness::Ready);
         Self {
             board,
             commands,
-            server,
-            token,
+            token: Token::random(),
         }
     }
 
-    fn headers(&self) -> Vec<(String, String)> {
+    fn control(&self) -> Control {
+        let instance_id = InstanceId::parse("engine-one").unwrap();
+        let (board, commands) = (Arc::clone(&self.board), Arc::clone(&self.commands));
+        Control::new(self.token.clone(), instance_id, board, commands)
+    }
+
+    fn headers(&self, port: u16) -> Vec<(String, String)> {
         [
-            ("host", format!("127.0.0.1:{}", self.server.port())),
+            ("host", format!("127.0.0.1:{port}")),
             (PROTOCOL_HEADER, ai_usage_control::PROTOCOL_VERSION.to_string()),
             ("authorization", format!("Bearer {}", document_of(&self.token))),
         ]
         .map(|(name, value)| (name.to_owned(), value))
         .to_vec()
+    }
+}
+
+struct Served {
+    board: Arc<Board>,
+    commands: Arc<Commands>,
+    ready: Ready,
+    server: ControlServer,
+}
+
+impl Served {
+    async fn new() -> Self {
+        let ready = Ready::new();
+        Self {
+            board: Arc::clone(&ready.board),
+            commands: Arc::clone(&ready.commands),
+            server: ControlServer::start(0, ready.control()).await.unwrap(),
+            ready,
+        }
+    }
+
+    fn headers(&self) -> Vec<(String, String)> {
+        self.ready.headers(self.server.port())
     }
 
     /// What one request gets, sent as it is and with nothing added.
@@ -80,12 +104,8 @@ impl Served {
         let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, self.server.port()))
             .await
             .unwrap();
-        let mut request = format!("{method} {path} HTTP/1.1\r\nconnection: close\r\n");
-        for (name, value) in headers {
-            request.push_str(&format!("{name}: {value}\r\n"));
-        }
-        request.push_str("\r\n");
-        connection.write_all(request.as_bytes()).await.unwrap();
+        let head = head_of(method, path, headers);
+        connection.write_all(head.as_bytes()).await.unwrap();
         connection.write_all(body).await.unwrap();
         connection
     }
@@ -118,6 +138,15 @@ impl Served {
         let turn = self.commands.next(Queue::Ordinary).await.unwrap();
         self.commands.finish(Queue::Ordinary, turn, Ok(Output::None));
     }
+}
+
+fn head_of(method: &str, path: &str, headers: &[(String, String)]) -> String {
+    let mut head = format!("{method} {path} HTTP/1.1\r\nconnection: close\r\n");
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    head
 }
 
 /// The token as a client reads it from the rendezvous file.
@@ -262,6 +291,21 @@ async fn a_request_without_the_right_address_version_and_token_is_refused() {
             assert_eq!(answer.refusal(), expected, "{name}: {value:?}, {method} {path}");
         }
     }
+    // A client of a proxy names the whole address.
+    for (place, host, expected) in [
+        ("http://127.0.0.1", "127.0.0.1", 200),
+        ("https://127.0.0.1", "127.0.0.1", 403),
+        ("ftp://127.0.0.1", "127.0.0.1", 403),
+        ("http://127.0.0.1", "attacker.test", 403),
+        ("http://attacker.test", "127.0.0.1", 403),
+    ] {
+        let mut headers = served.headers();
+        headers.retain(|(name, _)| name != "host");
+        headers.push(("host".to_owned(), format!("{host}:{port}")));
+        let target = format!("{place}:{port}/v1/status");
+        let answer = served.send("GET", &target, &headers, b"").await;
+        assert_eq!(answer.status, expected, "{target}, {host}");
+    }
     // Two of them are as good as none.
     for (name, expected) in [(PROTOCOL_HEADER, 426), ("authorization", 401)] {
         let mut headers = served.headers();
@@ -315,6 +359,16 @@ async fn a_command_that_cannot_be_read_is_refused() {
         assert_eq!(served.command(&body).await.refusal(), expected, "{name}");
     }
     assert_eq!(served.command(&padded(bounds::COMMAND)).await.status, 200);
+
+    // The length alone is enough: none of these bytes ever comes.
+    let mut headers = served.headers();
+    headers.push(("content-type".to_owned(), "application/json".to_owned()));
+    headers.push(("content-length".to_owned(), (bounds::COMMAND + 1).to_string()));
+    let mut connection = served.open("POST", COMMANDS, &headers, b"").await;
+    let mut said = vec![0; 1024];
+    let read = tokio::time::timeout(REQUEST / 2, connection.read(&mut said)).await;
+    let read = read.unwrap().unwrap();
+    assert!(said.get(..read).unwrap().starts_with(b"HTTP/1.1 413 "));
 
     let answer = served.send("POST", COMMANDS, &served.headers(), b"").await;
     let expected = "Usage engine commands require JSON.".to_owned();
@@ -467,4 +521,90 @@ async fn a_client_that_reads_nothing_does_not_hold_the_end_up() {
         .unwrap()
         .unwrap();
     drop((idle, half));
+}
+
+/// What a server says on one connection until it closes it, and when that was. The time is the one of the test.
+async fn alone(ready: &Ready, sent: &[u8], reads: bool) -> (String, Duration) {
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let begun = tokio::time::Instant::now();
+    let peer = Ipv4Addr::LOCALHOST.into();
+    let answered = connections::answer_on(server, peer, Arc::new(ready.control()), CancellationToken::new());
+    let answered = tokio::spawn(answered);
+    client.write_all(sent).await.unwrap();
+    let mut said = String::new();
+    if reads {
+        client.read_to_string(&mut said).await.unwrap();
+    }
+    answered.await.unwrap();
+    (said, begun.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_asks_nothing_loses_its_connection() {
+    let ready = Ready::new();
+    for sent in ["", "GET /v1/status HTTP/1.1\r\nhost: 127"] {
+        let (said, after) = alone(&ready, sent.as_bytes(), true).await;
+        assert!(!said.contains("200 OK"), "{said}");
+        assert!((9..=11).contains(&after.as_secs()), "{after:?}");
+    }
+    // One that asked, and may ask again, keeps it as long.
+    let asked = head_of("GET", "/v1/status", &ready.headers(1)).replace("close", "keep-alive");
+    let (said, after) = alone(&ready, asked.as_bytes(), true).await;
+    assert!(said.starts_with("HTTP/1.1 200 OK"), "{said}");
+    assert!((9..=11).contains(&after.as_secs()), "{after:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_follower_that_reads_nothing_loses_its_place() {
+    let ready = Ready::new();
+    let mut headers = ready.headers(1);
+    headers.push(("accept".to_owned(), "text/event-stream".to_owned()));
+    let asked = head_of("GET", "/v1/events", &headers);
+    let board = Arc::clone(&ready.board);
+    let telling = tokio::spawn(async move {
+        loop {
+            for readiness in [Readiness::Stopping, Readiness::Ready] {
+                board.is_now(readiness);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    });
+    let ended = tokio::time::timeout(Duration::from_secs(120), alone(&ready, asked.as_bytes(), false)).await;
+    telling.abort();
+    assert!(ended.is_ok(), "the follower keeps its place");
+}
+
+#[tokio::test]
+async fn one_connection_too_many_is_closed_and_the_others_go_on() {
+    let served = Served::new().await;
+    let connect = async || {
+        TcpStream::connect((Ipv4Addr::LOCALHOST, served.server.port()))
+            .await
+            .unwrap()
+    };
+    let mut follower = served.follow(None).await;
+    follower.events(1).await;
+    let mut idle = Vec::new();
+    for _ in 1..connections::CONNECTIONS {
+        idle.push(connect().await);
+    }
+    let mut one_more = connect().await;
+    let closed = tokio::time::timeout(LONGEST, one_more.read(&mut [0; 1])).await;
+    assert!(matches!(closed, Ok(Ok(0) | Err(_))), "{closed:?}");
+
+    served.board.is_now(Readiness::Stopping);
+    follower.events(2).await;
+    idle.pop();
+    let deadline = tokio::time::Instant::now() + LONGEST;
+    loop {
+        let mut connection = connect().await;
+        let head = head_of("GET", "/v1/status", &served.headers());
+        let mut said = String::new();
+        let sent = connection.write_all(head.as_bytes()).await;
+        if sent.is_ok() && connection.read_to_string(&mut said).await.is_ok() && said.starts_with("HTTP/1.1 200") {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the place was not given back");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }

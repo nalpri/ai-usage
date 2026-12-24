@@ -11,6 +11,7 @@ mod configuration;
 mod control;
 mod engine;
 mod executor;
+mod log_settings;
 mod maintenance;
 mod private_directory;
 mod publication;
@@ -48,20 +49,26 @@ const THREADS: usize = 2;
 const LAST_THREADS: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
-    let ended = match Mode::parse(std::env::args_os().skip(1)) {
-        Ok(Mode::Serve { port }) => serve(port),
-        Ok(Mode::Once(request)) => once(*request),
-        Ok(Mode::Check) => check(),
-        Ok(Mode::BackUp { directory }) => back_up(&directory),
-        Err(error) => {
-            report::line(error);
-            Err(StartupFailure::Unnamed)
-        }
-    };
-    ended.unwrap_or_else(|failure| {
+    run().unwrap_or_else(|failure| {
         report::line(failure);
         ExitCode::FAILURE
     })
+}
+
+fn run() -> Result<ExitCode, StartupFailure> {
+    let mode = Mode::parse(std::env::args_os().skip(1)).map_err(|error| {
+        report::line(error);
+        StartupFailure::Unnamed
+    })?;
+    if let Some(reason) = log_settings::refusal(|name| std::env::var_os(name)) {
+        return Err(StartupFailure::Setting(reason));
+    }
+    match mode {
+        Mode::Serve { port } => serve(port),
+        Mode::Once(request) => once(*request),
+        Mode::Check => check(),
+        Mode::BackUp { directory } => back_up(&directory),
+    }
 }
 
 fn serve(port: u16) -> Result<ExitCode, StartupFailure> {

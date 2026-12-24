@@ -91,7 +91,8 @@ pub enum Retry {
     Reconnect,
     /// Ask again: the request changes nothing.
     SafeRequest,
-    /// Send the command again under the same identifier. The engine runs it once.
+    /// Send the command again under the same identifier. An engine that still knows the identifier does not run the
+    /// command twice. It remembers the last commands only, and an engine that was started again remembers none.
     SameCommandId,
 }
 

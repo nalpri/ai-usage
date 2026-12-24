@@ -4,6 +4,7 @@
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_config::paths::RuntimePaths;
@@ -18,16 +19,16 @@ use ai_usage_platform::process::environment::Environment;
 use ai_usage_sources::quota::QuotaHost;
 use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
 use ai_usage_store_writer::quota::retain_observations;
-use ai_usage_store_writer::{LeaseError, LeaseRequest, WriterLease};
+use ai_usage_store_writer::{LeaseError, LeaseRequest, WriterLease, record_local_machine};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
 use crate::commands::{Commands, Queue};
 use crate::configuration::Configuration;
-use crate::control::ControlServer;
+use crate::control::{Control, ControlServer};
 use crate::executor::Executor;
-use crate::rendezvous_file::PublishedRendezvous;
+use crate::rendezvous_file::{PublishedRendezvous, RendezvousFileError};
 use crate::report::{self, Cleanup, Phase, StartupFailure};
 use crate::schedule::state::State;
 use crate::schedule::{Collecting, Schedule, Setup};
@@ -36,6 +37,10 @@ use crate::{private_directory, publication, recovery, sources, suspension};
 
 /// Empty, for the clients that are asked for a quota. They must find no project where they start.
 const QUOTA_HELPERS: &str = "quota-helpers";
+/// How long what blocks on the disk may go on once the engine was told to stop. SQLite undoes what is not done then.
+const GIVING_UP: Duration = Duration::from_secs(20);
+/// How long the commands may take to end when the engine stops: longer than the source they wait for.
+const SETTLING: Duration = Duration::from_secs(15);
 
 /// What an engine is started with.
 pub(crate) struct Settings {
@@ -106,10 +111,10 @@ async fn hold_lease<Done>(
 ) -> Result<Option<Done>, StartupFailure> {
     // A lease that is dropped is given back. This one is not: when the engine is forced to end, or leaves something
     // behind, its lock stays. The next start sees from it that this process is gone, and recovers what it left.
-    let lease = match acquire_lease(settings).await {
-        Ok(lease) => ManuallyDrop::new(lease),
-        Err(_) if stopping.is_cancelled() => return Ok(None),
-        Err(failure) => return Err(failure),
+    let lease = match unless_stuck(stopping, acquire_lease(settings)).await {
+        Some(Ok(lease)) => ManuallyDrop::new(lease),
+        Some(Err(failure)) if !stopping.is_cancelled() => return Err(failure),
+        Some(Err(_)) | None => return Ok(None),
     };
     let (done, left) = hold_store(settings, collecting, lease.database().to_owned(), stopping, work).await;
     let is_given_back = match left {
@@ -128,6 +133,18 @@ async fn hold_lease<Done>(
     }
 }
 
+/// Waits for a step. Nothing can stop one that blocks on the disk, so after `stopping` it only has a moment left to end.
+/// `None` when it may still run.
+async fn unless_stuck<T>(stopping: &CancellationToken, step: impl Future<Output = T>) -> Option<T> {
+    let mut step = std::pin::pin!(step);
+    tokio::select! {
+        biased;
+        done = &mut step => return Some(done),
+        () = stopping.cancelled() => {}
+    }
+    tokio::time::timeout(GIVING_UP, step).await.ok()
+}
+
 /// What an engine that ended could not take away.
 enum Left {
     Nothing,
@@ -143,21 +160,27 @@ async fn hold_store<Done>(
     stopping: &CancellationToken,
     work: impl AsyncFnOnce(&Runtime) -> (Result<Done, StartupFailure>, Left),
 ) -> (Result<Done, StartupFailure>, Left) {
-    let store = match Store::open(database, settings.clock).await {
-        Ok(store) => store,
-        Err(error) => return (Err(of_store(Phase::StoreInitialization, &error)), Left::Nothing),
+    // A store that is opened can be made or migrated, which there is no way back from.
+    if stopping.is_cancelled() {
+        return (Err(StartupFailure::Unnamed), Left::Nothing);
+    }
+    let store = match unless_stuck(stopping, Store::open(database, settings.clock)).await {
+        Some(Ok(store)) => store,
+        Some(Err(error)) => return (Err(of_store(Phase::StoreInitialization, &error)), Left::Nothing),
+        None => return (Err(StartupFailure::Unnamed), Left::OpenStore),
     };
     let (done, left) = match Runtime::start(settings, collecting, &store, stopping).await {
         Ok(runtime) => {
-            let done = work(&runtime).await;
-            runtime.stop().await;
-            done
+            let (done, left) = work(&runtime).await;
+            // What still runs then can still write.
+            let is_over = tokio::time::timeout(GIVING_UP, runtime.stop()).await.is_ok();
+            (done, if is_over { left } else { Left::OpenStore })
         }
         Err(failure) => (Err(failure), Left::Nothing),
     };
-    match store.close().await {
-        Ok(()) => (done, left),
-        Err(_) => (done, Left::OpenStore),
+    match tokio::time::timeout(GIVING_UP, store.close()).await {
+        Ok(Ok(())) => (done, left),
+        Ok(Err(_)) | Err(_) => (done, Left::OpenStore),
     }
 }
 
@@ -169,14 +192,13 @@ async fn serve_clients(
     stopping: &CancellationToken,
 ) -> (Result<(), StartupFailure>, Left) {
     let token = Token::random();
-    let server = ControlServer::start(
-        port,
+    let control = Control::new(
         token.clone(),
         settings.instance_id.clone(),
         Arc::clone(&runtime.board),
         Arc::clone(&runtime.commands),
     );
-    let Ok(server) = server.await else {
+    let Ok(server) = ControlServer::start(port, control).await else {
         return (Err(StartupFailure::Unnamed), Left::Nothing);
     };
     let rendezvous = Rendezvous {
@@ -185,9 +207,10 @@ async fn serve_clients(
         target: TargetId::of(&settings.paths),
         token,
     };
-    let published = PublishedRendezvous::publish(&settings.paths.rendezvous, &rendezvous, &settings.clock);
-    let ended = match published {
-        Ok(published) => {
+    let publish = || PublishedRendezvous::publish(&settings.paths.rendezvous, &rendezvous, &settings.clock);
+    let ended = match (!stopping.is_cancelled()).then(publish) {
+        None => (Ok(()), Left::Nothing),
+        Some(Ok(published)) => {
             stopping.cancelled().await;
             if published.remove().is_ok() {
                 (Ok(()), Left::Nothing)
@@ -196,11 +219,15 @@ async fn serve_clients(
                 (Ok(()), Left::RendezvousFile)
             }
         }
-        Err(_) => (Err(StartupFailure::Unnamed), Left::Nothing),
+        Some(Err(RendezvousFileError::Left(_))) => {
+            report::cleanup_failed(Cleanup::Rendezvous);
+            (Err(StartupFailure::Unnamed), Left::RendezvousFile)
+        }
+        Some(Err(_)) => (Err(StartupFailure::Unnamed), Left::Nothing),
     };
     // Whoever follows is told how its commands ended, then that there is nothing more.
     runtime.board.is_now(Readiness::Stopping);
-    runtime.commands.close();
+    runtime.settle().await;
     runtime.board.close();
     if server.stop().await.is_err() {
         report::cleanup_failed(Cleanup::ControlServer);
@@ -241,19 +268,31 @@ impl Runtime {
         };
 
         go_on()?;
-        let Configuration { machine, policies } =
-            Configuration::read(&ConfigFiles::of(paths)).map_err(|_| failed_in(Phase::ConfigValidation))?;
+        let (files, own_clock) = (ConfigFiles::of(paths), *clock);
+        let configuration = tokio::task::spawn_blocking(move || Configuration::read(&files, &own_clock));
+        let configuration = unless_stuck(stopping, configuration).await;
+        let Some(Ok(Ok(Configuration { machine, policies }))) = configuration else {
+            return Err(failed_in(Phase::ConfigValidation));
+        };
 
         go_on()?;
         let now = clock.now();
+        let own = machine.clone();
+        // Readers find the readings of this machine by the identity in the store.
+        let recorded = store.write(move |writer| record_local_machine(writer, &own.id, &own.label, now));
+        let recorded = unless_stuck(stopping, recorded).await.ok_or(StartupFailure::Unnamed)?;
+        recorded.map_err(|error| of_store(Phase::ConfigValidation, &error))?;
+
+        go_on()?;
         let recovered = store.write(move |writer| {
             retain_observations(writer, now)?;
             publication::stored(writer)
         });
-        let published = recovered.await.map_err(|error| of_store(Phase::Recovery, &error))?;
+        let recovered = unless_stuck(stopping, recovered).await.ok_or(StartupFailure::Unnamed)?;
+        let published = recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
         let places = paths.clone();
-        let removed = tokio::task::spawn_blocking(move || recovery::remove_leftovers(&places, now)).await;
-        let Ok(Ok(removed)) = removed else {
+        let removing = tokio::task::spawn_blocking(move || recovery::remove_leftovers(&places, now));
+        let Some(Ok(Ok(removed))) = unless_stuck(stopping, removing).await else {
             return Err(failed_in(Phase::Recovery));
         };
         report::line(removed);
@@ -283,7 +322,7 @@ impl Runtime {
         let commands = Arc::new(Commands::new(Arc::clone(&board), *clock));
         let halting = CancellationToken::new();
         let told = Arc::clone(&board);
-        let (schedule, scheduling) = Schedule::start(Setup {
+        let starting = Schedule::start(Setup {
             clock: *clock,
             collecting,
             slept: Box::new(suspension::slept),
@@ -291,8 +330,12 @@ impl Runtime {
             state,
             stopping: halting.clone(),
             tell: Box::new(move |snapshot| told.follow_schedule(snapshot)),
-        })
-        .await;
+        });
+        // It only looks for the input of the sources, which can be left at any time.
+        let (schedule, scheduling) = tokio::select! {
+            started = starting => started,
+            () = stopping.cancelled() => return Err(StartupFailure::Unnamed),
+        };
         let told = Arc::clone(&board);
         let scheduling = tokio::spawn(async move {
             if scheduling.await.is_err() {
@@ -315,10 +358,17 @@ impl Runtime {
         })
     }
 
-    /// Stops the sources, waits for the programs they started, and lets the commands that cannot be stopped end.
-    async fn stop(self) {
+    /// Stops the sources and takes no more commands. Returns once those that ran were told to have ended, unless one of
+    /// them does not end.
+    async fn settle(&self) {
         self.commands.close();
         self.halting.cancel();
+        drop(tokio::time::timeout(SETTLING, self.commands.settled()).await);
+    }
+
+    /// Waits for the programs the sources started, and for the commands that cannot be stopped.
+    async fn stop(self) {
+        self.settle().await;
         let [ordinary, overtaking] = self.executing;
         // None of them fails: what a command or a source does wrong ends with it.
         drop(tokio::join!(self.scheduling, ordinary, overtaking));
@@ -399,16 +449,35 @@ mod tests {
             paths: paths.clone(),
         };
         let stopping = CancellationToken::new();
-        // This home has no identity, which fails the start of an engine that goes on.
+        // The identity of this machine cannot be read, which fails the start of an engine that goes on.
+        private_directory::ensure(&place.join("home/.config/ai-usage")).unwrap();
+        std::fs::write(place.join("home/.config/ai-usage/machine.json"), "{}").unwrap();
         let failure = StartupFailure::In {
             phase: Phase::ConfigValidation,
             reason: None,
         };
         assert_eq!(serve(settings(), 0, stopping.clone()).await, Err(failure));
+        let left = || {
+            let left = std::fs::read_dir(place.join("store")).unwrap();
+            left.map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>()
+        };
+        assert_eq!(left(), ["usage.sqlite"]);
+
+        // It made no store either.
+        std::fs::remove_file(place.join("store/usage.sqlite")).unwrap();
         stopping.cancel();
         assert_eq!(serve(settings(), 0, stopping).await, Ok(()));
-        let left = std::fs::read_dir(place.join("store")).unwrap();
-        let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
-        assert_eq!(left, ["usage.sqlite"]);
+        assert!(left().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_step_that_blocks_is_not_waited_for_for_ever() {
+        let stopping = CancellationToken::new();
+        let slow = |time| async move { tokio::time::sleep(time).await };
+        assert!(unless_stuck(&stopping, slow(10 * GIVING_UP)).await.is_some());
+        stopping.cancel();
+        assert!(unless_stuck(&stopping, async {}).await.is_some());
+        assert!(unless_stuck(&stopping, slow(GIVING_UP / 2)).await.is_some());
+        assert!(unless_stuck(&stopping, slow(2 * GIVING_UP)).await.is_none());
     }
 }

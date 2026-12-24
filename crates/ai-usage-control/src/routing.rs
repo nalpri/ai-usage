@@ -1,10 +1,11 @@
 //! Which executor may run a review, as the engine judged it from what it observed and what was declared.
 
+use ai_usage_domain::json_output;
 use serde::Serialize;
 
 use crate::bounds::{self, LARGEST_INTEGER};
 use crate::identity::{Instant, is_lower_case_hexadecimal};
-use crate::reading::{Field, Read, count, each, flag, phrase, shaped, size_of, word, written};
+use crate::reading::{Field, Read, count, each, flag, phrase, shaped, word, written};
 use crate::vocabulary::vocabulary;
 
 const CANDIDATES: usize = 8;
@@ -112,7 +113,7 @@ pub struct Recommendation {
 
 impl RoutingQualification {
     pub(crate) fn read(field: &Field<'_>) -> Read<Self> {
-        if size_of(field.value()) > bounds::QUALIFICATION {
+        if json_output::stringify(field.value()).len() > bounds::QUALIFICATION {
             return field.refused(format!("Expected at most {} bytes", bounds::QUALIFICATION));
         }
         let members = field.members(&[

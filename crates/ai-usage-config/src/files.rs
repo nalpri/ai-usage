@@ -6,11 +6,13 @@ mod installation;
 use std::path::{Path, PathBuf};
 
 use ai_usage_domain::json_input;
+use ai_usage_platform::clock::Clock;
 use serde_json::{Map, Value};
 
 use crate::config::Config;
 use crate::error::{ConfigError, ConfigFault, Operation};
 use crate::field::{InvalidField, Parsed};
+use crate::lock::{ConfigLock, host_name};
 use crate::machine::Machine;
 use crate::paths::{PRIVATE_DIRECTORY, RuntimePaths, resolve_from, without_dots};
 use crate::private_files;
@@ -109,19 +111,47 @@ impl ConfigFiles {
     /// The identity of this machine, or `None` before the engine gave it one.
     pub fn read_machine(&self) -> Result<Option<Machine>, ConfigError> {
         let path = self.machine_file();
-        let refused = |fault| ConfigError::new(Operation::ReadMachine, &path, fault);
-        let Some(text) = private_files::read_text(&path).map_err(refused)? else {
-            return Ok(None);
-        };
-        let document = json_input::from_str(&text).map_err(|_| refused(ConfigFault::MachineNotJson))?;
-        let parsed = object(document).and_then(Machine::parse);
-        parsed.map(Some).map_err(|InvalidField(field)| {
-            refused(ConfigFault::InvalidMachine {
-                path: path.clone(),
-                field,
-            })
-        })
+        machine_at(&path).map_err(|fault| ConfigError::new(Operation::ReadMachine, &path, fault))
     }
+
+    /// The identity of this machine, which gets one when it has none. Everything the machine records from then on carries
+    /// it, so a file that holds something else is refused and never replaced.
+    ///
+    /// Processes that start together all get the same identity. This waits for another writer, for 15 s at most, so it
+    /// belongs on a thread that may block.
+    pub fn ensure_machine(&self, clock: &Clock) -> Result<Machine, ConfigError> {
+        let path = self.machine_file();
+        let ensured = ConfigLock::acquire(&path, clock).and_then(|lock| {
+            if let Some(machine) = machine_at(&path)? {
+                return Ok(machine);
+            }
+            let machine = Machine::new(&host_name());
+            lock.replace(&text_of(machine.document())?)?;
+            Ok(machine)
+        });
+        ensured.map_err(|fault| ConfigError::new(Operation::WriteMachine, &path, fault))
+    }
+}
+
+fn machine_at(path: &Path) -> Result<Option<Machine>, ConfigFault> {
+    let Some(text) = private_files::read_text(path)? else {
+        return Ok(None);
+    };
+    let document = json_input::from_str(&text).map_err(|_| ConfigFault::MachineNotJson)?;
+    let parsed = object(document).and_then(Machine::parse);
+    parsed
+        .map(Some)
+        .map_err(|InvalidField(field)| ConfigFault::InvalidMachine {
+            path: path.to_path_buf(),
+            field,
+        })
+}
+
+/// The text of a file that people also edit.
+fn text_of(document: &Map<String, Value>) -> Result<String, ConfigFault> {
+    let mut text = serde_json::to_string_pretty(document).map_err(|error| ConfigFault::Io(error.into()))?;
+    text.push('\n');
+    Ok(text)
 }
 
 fn parse_config(document: Map<String, Value>, path: &Path) -> Result<Config, ConfigFault> {

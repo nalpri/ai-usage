@@ -457,3 +457,14 @@ async fn an_engine_for_one_command_reads_what_it_is_asked_for_and_nothing_else()
     assert!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.is_empty());
     assert_eq!(quota.started(), 2);
 }
+
+#[test]
+fn whoever_gave_up_is_not_remembered() {
+    let mut waiting = Vec::new();
+    let stays = join(&mut waiting);
+    for _ in 0..1000 {
+        drop(join(&mut waiting));
+    }
+    assert_eq!(waiting.len(), 2);
+    drop(stays);
+}

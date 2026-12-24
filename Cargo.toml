@@ -31,6 +31,9 @@ base64 = "0.23.1"
 csv = "1.4.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 hex = "0.4.3"
+# What axum serves with. The engine uses it directly for the limits that `axum::serve` has no setting for.
+hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
 # The order of `localeCompare`, and NFKC from the same Unicode data.
 icu_collator = "2.4.1"
 icu_normalizer = "2.4.0"

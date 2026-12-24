@@ -227,7 +227,8 @@ fn is_known(case: &Case, answer: &Answer) -> bool {
         ("parseUsageEngineProjectGroupReferenceCommand", Answer::Accepted(command)) => {
             command["command"] != "replace-project-groups-by-reference"
         }
-        // TypeScript takes whatever `Date.parse` takes, such as "March 2 2026".
+        // Here it is a day or an instant with its offset, and one that exists. TypeScript takes whatever `Date.parse`
+        // takes: the 30 February it was given is the 2 March.
         ("parseWorkThreadCommand", Answer::Refused { message, .. }) => {
             message.as_ref().unwrap().contains(": input.waitingOn.since Expected")
         }

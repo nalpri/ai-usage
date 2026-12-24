@@ -121,6 +121,8 @@ dependencies = [
  "ai-usage-work",
  "axum",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "jiff",
  "reqwest",
  "rustix",
