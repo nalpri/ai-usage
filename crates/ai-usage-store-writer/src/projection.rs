@@ -17,10 +17,10 @@ use ai_usage_domain::lineage::{LineageFact, root_session_ids};
 use ai_usage_domain::provenance::InvalidPrice;
 use ai_usage_domain::served_row::{ProjectAssignment, ServedRow};
 use ai_usage_domain::time_zone::ReportTimeZone;
+use ai_usage_platform::time_zone;
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::{StoreErrorReason, StoreFailure};
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{Map, Number, Value, json};
@@ -90,7 +90,7 @@ impl Report {
         drop(lineage);
 
         // Days and hours are told on the clocks of this host.
-        let zone = ReportTimeZone::of_host(&TimeZone::system());
+        let zone = ReportTimeZone::of_host(&time_zone::of_host());
         let generated_at = format!("{now:.3}");
         let projects = Projects::of(
             sources,

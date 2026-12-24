@@ -8,11 +8,11 @@ use ai_usage_domain::quota::instant::instant_ms;
 use ai_usage_domain::quota::status::ProviderStatus;
 use ai_usage_domain::text::trimmed;
 use ai_usage_domain::usage_row::{MAX_EXACT_INTEGER, RtkSavings, UsageRow};
+use ai_usage_platform::time_zone;
 use ai_usage_store::StoreFailure;
 use ai_usage_store::quota_read::{QuotaFilter, latest_observations_in};
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::usage_row as stored;
-use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Value, json};
 
@@ -216,7 +216,7 @@ pub(super) fn provider_status(
     machine_id: &str,
     generated_at: &str,
 ) -> Result<Option<Value>, StoreFailure> {
-    let zone = TimeZone::system();
+    let zone = time_zone::of_host();
     let filter = QuotaFilter {
         machine_id: Some(machine_id),
         provider_key: None,

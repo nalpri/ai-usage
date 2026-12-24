@@ -240,14 +240,18 @@ fn a_report_is_published_the_same_in_both_languages() {
     }
 }
 
-/// The days and hours of a report are those of the host, whose zone may have an older name than reports use.
+/// The days and hours of a report are those of the host, whose zone may have an older name than reports use, and one that
+/// its own database lacks.
 #[test]
 #[ignore = "needs the dependencies of the TypeScript application"]
 fn a_host_in_another_zone_publishes_the_same_in_both_languages() {
+    let zones = tempfile::tempdir().unwrap();
+    std::fs::write(zones.path().join("UTC"), "TZif").unwrap();
     let mut test = Command::new(std::env::current_exe().unwrap());
     test.args(["--exact", "--include-ignored"])
         .arg("reports::a_report_is_published_the_same_in_both_languages")
-        .env("TZ", "Asia/Calcutta");
+        .env("TZ", "Asia/Calcutta")
+        .env("TZDIR", zones.path());
     let ran = test.output().unwrap();
     let said = String::from_utf8_lossy(&ran.stdout);
     assert!(ran.status.success() && said.contains("1 passed"), "{said}");
