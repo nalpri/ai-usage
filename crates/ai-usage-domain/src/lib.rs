@@ -20,6 +20,7 @@ pub mod quota;
 pub mod served_row;
 pub mod stored_row;
 pub mod text;
+pub mod text_order;
 pub mod time_zone;
 pub mod usage_row;
 pub mod work_observation;

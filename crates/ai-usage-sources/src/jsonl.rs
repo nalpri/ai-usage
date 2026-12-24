@@ -8,7 +8,7 @@ use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
 use self::archive::Archive;
-use crate::input::{HistoryError, HistoryFault, OpenFile};
+use crate::input::{HistoryError, HistoryFault, OpenFile, go_on};
 
 const CHUNK_BYTES: usize = 64 * 1024;
 
@@ -38,7 +38,7 @@ pub(crate) fn read_records(
         let is_archive = path.extension().is_some_and(|extension| extension == "zst");
         let oversized = if is_archive {
             let bound = limits.archive_content_bytes.min(limits.file_bytes);
-            let mut archive = Archive::open(&opened.file, opened.size, bound)?;
+            let mut archive = Archive::open(&opened.file, opened.size, bound, cancellation)?;
             let read = records.read_all(&mut archive, bound, cancellation);
             // Why the archive is damaged says more than the end of its text.
             archive.finish(read)?
@@ -85,9 +85,7 @@ impl<Visit: FnMut(&str)> Records<Visit> {
         let mut read = 0_u64;
         let mut is_at_start = true;
         loop {
-            if cancellation.is_cancelled() {
-                return Err(HistoryFault::Cancelled);
-            }
+            go_on(cancellation)?;
             let free = chunk.get_mut(kept..).unwrap_or_default();
             let count = match source.read(free) {
                 Ok(count) => count,
@@ -171,7 +169,7 @@ impl<Visit: FnMut(&str)> Records<Visit> {
 #[allow(clippy::unwrap_used, reason = "a test that stops says where")]
 mod tests {
     use std::fs;
-    use std::io;
+    use std::io::{self, Seek as _};
 
     use tempfile::TempDir;
 
@@ -294,6 +292,26 @@ mod tests {
                 Err(HistoryFault::TooLarge(99_999))
             ));
         }
+    }
+
+    #[test]
+    fn an_archive_is_looked_at_no_further_than_its_size() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("history.jsonl.zst");
+        // Blocks that hold nothing, one after the other, which somebody goes on writing.
+        let mut blocks = zstd::encode_all(&b""[..], 3).unwrap();
+        blocks.truncate(6);
+        blocks.extend([0; 30_000]);
+        fs::write(&path, &blocks).unwrap();
+        let mut file = fs::File::open(&path).unwrap();
+        let running = CancellationToken::new();
+        let refused = Archive::open(&file, 1000, 1000, &running).err().unwrap();
+        assert!(matches!(refused, HistoryFault::Archive(_)));
+        assert!(file.stream_position().unwrap() < 2000);
+
+        running.cancel();
+        let failure = read_records(&path, LIMITS, &running, |_| {}).unwrap_err();
+        assert!(failure.is_cancelled());
     }
 
     #[test]

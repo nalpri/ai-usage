@@ -1,13 +1,14 @@
 //! The files of a history that another program writes. That program may append to them, compress them, move them or
 //! delete them at any moment, and it never waits for a reader.
 
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{DirEntry, File, Metadata, OpenOptions, ReadDir};
 use std::io;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
+use ai_usage_domain::text_order::{TextOrder, TextOrderError};
 use rustix::fs::OFlags;
-use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 /// What could not be read, and why. The text is for the log of this machine: it holds a path.
 #[derive(Debug, thiserror::Error)]
@@ -40,8 +41,18 @@ pub enum HistoryFault {
     TooLarge(u64),
     #[error("more than {0} directories deep")]
     TooDeep(usize),
-    #[error("more than {0} files")]
-    TooManyFiles(usize),
+    #[error("more than {0} files and directories")]
+    TooManyEntries(usize),
+    #[error(transparent)]
+    TextOrder(#[from] TextOrderError),
+}
+
+/// Fails once the collection is cancelled.
+pub(crate) fn go_on(cancellation: &CancellationToken) -> Result<(), HistoryFault> {
+    if cancellation.is_cancelled() {
+        return Err(HistoryFault::Cancelled);
+    }
+    Ok(())
 }
 
 impl HistoryFault {
@@ -81,11 +92,16 @@ impl HistoryError {
 }
 
 /// What tells that a file is the one that was read before.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+///
+/// A program can give a file back the size and the date that it had. It cannot choose the moment of its last change, nor
+/// the number of the file that takes the place of another one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Stamp {
     pub(crate) size: u64,
-    /// Nanoseconds since 1970.
+    /// Nanoseconds since 1970, as the next one.
     pub(crate) modified: i64,
+    pub(crate) changed: i64,
+    pub(crate) inode: u64,
 }
 
 impl Stamp {
@@ -95,16 +111,19 @@ impl Stamp {
         metadata.is_file().then(|| Self {
             size: metadata.size(),
             modified: modified(&metadata),
+            changed: nanoseconds(metadata.ctime(), metadata.ctime_nsec()),
+            inode: metadata.ino(),
         })
     }
 }
 
 fn modified(metadata: &Metadata) -> i64 {
-    // A file from after 2262 is as old as any other one that late.
-    metadata
-        .mtime()
-        .saturating_mul(1_000_000_000)
-        .saturating_add(metadata.mtime_nsec())
+    nanoseconds(metadata.mtime(), metadata.mtime_nsec())
+}
+
+/// Whatever comes after 2262 is one moment.
+const fn nanoseconds(seconds: i64, rest: i64) -> i64 {
+    seconds.saturating_mul(1_000_000_000).saturating_add(rest)
 }
 
 /// A regular file that is open, and still has to have its name when it was read.
@@ -172,8 +191,8 @@ pub(crate) struct WalkLimits {
     pub(crate) depth: usize,
     /// The files it keeps, the latest ones.
     pub(crate) files: usize,
-    /// The files it looks at before it gives up.
-    pub(crate) visited_files: usize,
+    /// The files and directories it goes over before it gives up, whatever their names.
+    pub(crate) entries: usize,
 }
 
 #[derive(Debug, Default)]
@@ -190,20 +209,18 @@ pub(crate) struct NewestFiles {
 pub(crate) fn newest_files(
     root: &Path,
     limits: WalkLimits,
+    cancellation: &CancellationToken,
     is_wanted: impl Fn(&str) -> bool,
 ) -> Result<NewestFiles, HistoryError> {
-    let mut found: Vec<(i64, PathBuf)> = Vec::new();
-    let mut omitted = Vec::new();
-    let mut keep_newest = |found: &mut Vec<(i64, PathBuf)>| {
-        found.sort_unstable_by(|(left, left_path), (right, right_path)| {
-            right.cmp(left).then_with(|| left_path.cmp(right_path))
-        });
-        let names = found.drain(limits.files.min(found.len())..);
-        omitted.extend(names.filter_map(|(_, path)| Some(path.file_name()?.to_str()?.to_owned())));
-    };
     if !root.exists() {
         return Ok(NewestFiles::default());
     }
+    let mut newest = Newest {
+        most: limits.files,
+        order: TextOrder::new().map_err(|error| HistoryFault::from(error).at(root))?,
+        found: Vec::new(),
+        omitted: Vec::new(),
+    };
     let mut visited = 0;
     let mut directories = vec![(0, root.to_path_buf())];
     while let Some((depth, directory)) = directories.pop() {
@@ -215,45 +232,93 @@ pub(crate) fn newest_files(
             Err(HistoryFault::Io(error)) if error.kind() == io::ErrorKind::NotFound && depth > 0 => continue,
             Err(fault) => return Err(fault.at(&directory)),
         };
-        for (name, metadata) in entries {
+        for entry in entries {
+            go_on(cancellation).map_err(|fault| fault.at(&directory))?;
+            visited += 1;
+            if visited > limits.entries {
+                return Err(HistoryFault::TooManyEntries(limits.entries).at(root));
+            }
+            let Some((name, metadata)) = entry
+                .map_or_else(unless_gone, |entry| named(&entry))
+                .map_err(|fault| fault.at(&directory))?
+            else {
+                continue;
+            };
             if metadata.is_dir() {
                 directories.push((depth + 1, directory.join(name)));
             } else if metadata.is_file() && is_wanted(&name) {
-                visited += 1;
-                if visited > limits.visited_files {
-                    return Err(HistoryFault::TooManyFiles(limits.visited_files).at(root));
-                }
-                found.push((modified(&metadata), directory.join(name)));
-                if found.len() >= limits.files.saturating_mul(2).max(1) {
-                    keep_newest(&mut found);
-                }
+                newest.add(modified(&metadata), directory.join(name));
             }
         }
     }
-    keep_newest(&mut found);
-    Ok(NewestFiles {
-        paths: found.into_iter().map(|(_, path)| path).collect(),
-        omitted,
-    })
+    Ok(newest.finish())
 }
 
-fn entries_of(directory: &Path) -> Result<Vec<(String, Metadata)>, HistoryFault> {
+/// The files that were changed last, of the ones that were found until now.
+struct Newest {
+    most: usize,
+    order: TextOrder,
+    found: Vec<(i64, PathBuf)>,
+    omitted: Vec<String>,
+}
+
+impl Newest {
+    fn add(&mut self, modified: i64, path: PathBuf) {
+        self.found.push((modified, path));
+        if self.found.len() >= self.most.saturating_mul(2).max(1) {
+            self.leave_out();
+        }
+    }
+
+    fn leave_out(&mut self) {
+        let order = &self.order;
+        self.found.sort_by(|(left, left_path), (right, right_path)| {
+            let by_path = || order.compare(&left_path.to_string_lossy(), &right_path.to_string_lossy());
+            right
+                .cmp(left)
+                .then_with(by_path)
+                .then_with(|| left_path.cmp(right_path))
+        });
+        let names = self.found.drain(self.most.min(self.found.len())..);
+        self.omitted
+            .extend(names.filter_map(|(_, path)| Some(path.file_name()?.to_str()?.to_owned())));
+    }
+
+    fn finish(mut self) -> NewestFiles {
+        self.leave_out();
+        NewestFiles {
+            paths: self.found.into_iter().map(|(_, path)| path).collect(),
+            omitted: self.omitted,
+        }
+    }
+}
+
+/// Whether a directory is there, and no link to one.
+pub(crate) fn is_directory(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|metadata| metadata.is_dir())
+}
+
+fn entries_of(directory: &Path) -> Result<ReadDir, HistoryFault> {
     if !directory.symlink_metadata()?.is_dir() {
         return Err(HistoryFault::NotADirectory);
     }
-    let mut entries = Vec::new();
-    for entry in directory.read_dir()? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        match entry.metadata() {
-            Ok(metadata) => entries.push((name, metadata)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+    Ok(directory.read_dir()?)
+}
+
+fn named(entry: &DirEntry) -> Result<Option<(String, Metadata)>, HistoryFault> {
+    let Ok(name) = entry.file_name().into_string() else {
+        return Ok(None);
+    };
+    entry
+        .metadata()
+        .map_or_else(unless_gone, |metadata| Ok(Some((name, metadata))))
+}
+
+fn unless_gone<Found>(error: io::Error) -> Result<Option<Found>, HistoryFault> {
+    if error.kind() == io::ErrorKind::NotFound {
+        return Ok(None);
     }
-    Ok(entries)
+    Err(error.into())
 }
 
 #[cfg(test)]
@@ -270,11 +335,15 @@ mod tests {
     const LIMITS: WalkLimits = WalkLimits {
         depth: 2,
         files: 100,
-        visited_files: 100,
+        entries: 100,
     };
 
     fn is_history(name: &str) -> bool {
         name.ends_with(".jsonl")
+    }
+
+    fn newest(root: &Path, limits: WalkLimits) -> Result<NewestFiles, HistoryError> {
+        newest_files(root, limits, &CancellationToken::new(), is_history)
     }
 
     fn write(root: &Path, name: &str, seconds: u64) {
@@ -293,7 +362,7 @@ mod tests {
         }
         write(root.path(), "newest.txt", 9000);
         let limits = WalkLimits { files: 4, ..LIMITS };
-        let found = newest_files(root.path(), limits, is_history).unwrap();
+        let found = newest(root.path(), limits).unwrap();
         let mut names: Vec<_> = found.paths.iter().map(|path| path.file_name().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["16.jsonl", "17.jsonl", "18.jsonl", "19.jsonl"]);
@@ -306,17 +375,20 @@ mod tests {
         for name in ["a/b/1.jsonl", "a/b/2.jsonl", "a/b/no history"] {
             write(root.path(), name, 1);
         }
-        let fault = |limits| newest_files(root.path(), limits, is_history).unwrap_err().fault;
-        assert!(newest_files(root.path(), LIMITS, is_history).is_ok());
+        let fault = |limits| newest(root.path(), limits).unwrap_err().fault;
+        // Two directories, and the file that is no history.
+        let enough = WalkLimits { entries: 5, ..LIMITS };
+        assert!(newest(root.path(), enough).is_ok());
         assert!(matches!(
             fault(WalkLimits { depth: 1, ..LIMITS }),
             HistoryFault::TooDeep(1)
         ));
-        let few = WalkLimits {
-            visited_files: 1,
-            ..LIMITS
-        };
-        assert!(matches!(fault(few), HistoryFault::TooManyFiles(1)));
+        let few = WalkLimits { entries: 4, ..LIMITS };
+        assert!(matches!(fault(few), HistoryFault::TooManyEntries(4)));
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let failure = newest_files(root.path(), LIMITS, &cancelled, is_history).unwrap_err();
+        assert!(failure.is_cancelled());
     }
 
     #[test]
@@ -326,19 +398,14 @@ mod tests {
         let linked = root.path().join("linked");
         symlink(root.path().join("real"), &linked).unwrap();
         symlink(root.path().join("real/1.jsonl"), root.path().join("2.jsonl")).unwrap();
-        let found = newest_files(root.path(), LIMITS, is_history).unwrap();
+        let found = newest(root.path(), LIMITS).unwrap();
         assert_eq!(found.paths, [root.path().join("real/1.jsonl")]);
-        let failure = newest_files(&linked, LIMITS, is_history).unwrap_err();
+        let failure = newest(&linked, LIMITS).unwrap_err();
         assert!(matches!(failure.fault, HistoryFault::NotADirectory));
         assert!(matches!(
             OpenFile::open(&root.path().join("2.jsonl"), 100).err(),
             Some(HistoryFault::NotAFile)
         ));
-        assert!(
-            newest_files(&root.path().join("nowhere"), LIMITS, is_history)
-                .unwrap()
-                .paths
-                .is_empty()
-        );
+        assert!(newest(&root.path().join("nowhere"), LIMITS).unwrap().paths.is_empty());
     }
 }

@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used, reason = "a test that stops says where")]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::usage_row::UsageRow;
 use ai_usage_sources::codex_sessions::{Budget, CodexCollection, CodexPlaces, collect};
 use ai_usage_sources::input::HistoryFault;
-use rusqlite::Connection;
+use rusqlite::{Connection, Row};
 use serde_json::json;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
@@ -54,10 +54,16 @@ impl Home {
     }
 
     fn cached(&self) -> BTreeSet<PathBuf> {
+        self.entries().into_keys().collect()
+    }
+
+    /// The files of the cache with their places in it. A file that is read again gets another one.
+    fn entries(&self) -> BTreeMap<PathBuf, i64> {
         let cache = Connection::open(&self.places.cache).unwrap();
-        let mut statement = cache.prepare("SELECT path FROM readings").unwrap();
-        let paths = statement.query_map((), |row| row.get::<_, String>(0)).unwrap();
-        paths.map(|path| PathBuf::from(path.unwrap())).collect()
+        let mut statement = cache.prepare("SELECT path, rowid FROM readings").unwrap();
+        let read = |row: &Row<'_>| Ok((PathBuf::from(row.get::<_, String>(0)?), row.get(1)?));
+        let entries = statement.query_map((), read).unwrap();
+        entries.collect::<Result<_, _>>().unwrap()
     }
 }
 
@@ -97,15 +103,20 @@ fn operations(collection: &CodexCollection) -> Vec<&'static str> {
 #[test]
 fn a_file_is_read_again_only_when_it_changed() {
     let home = Home::new();
-    home.write("a", "gpt-5.5");
-    assert_eq!(models(home.collect()), ["gpt-5.5"]);
-    // Nothing tells that this one changed: neither its size nor its date.
-    let path = home.write("a", "gpt-5.2");
-    assert_eq!(models(home.collect()), ["gpt-5.5"]);
-    set_modified(&path, 1_780_000_001);
+    let path = home.write("a", "gpt-5.5");
+    let expected: Vec<UsageRow> = home.collect().flatten().collect();
+    let entries = home.entries();
+    assert_eq!(home.collect().flatten().collect::<Vec<_>>(), expected);
+    assert_eq!(home.entries(), entries);
+    // It has the size and the date that it had.
+    home.write("a", "gpt-5.2");
     assert_eq!(models(home.collect()), ["gpt-5.2"]);
-    home.write("a", "gpt-5.6-sol");
-    assert_eq!(models(home.collect()), ["gpt-5.6-sol"]);
+    // Another file takes its place, as old and as long.
+    let other = home.directory.path().join("other");
+    fs::write(&other, history("a", "gpt-5.1")).unwrap();
+    set_modified(&other, 1_780_000_000);
+    fs::rename(&other, &path).unwrap();
+    assert_eq!(models(home.collect()), ["gpt-5.1"]);
 }
 
 #[test]
@@ -220,32 +231,28 @@ fn a_cache_that_cannot_be_used_costs_time_and_nothing_else() {
 }
 
 #[test]
-fn a_cache_of_another_version_is_made_again() {
+fn a_file_is_read_again_under_other_limits() {
     let home = Home::new();
     home.write("a", "gpt-5.5");
-    home.collect();
-    let connection = Connection::open(&home.places.cache).unwrap();
-    connection.pragma_update(None, "user_version", 0).unwrap();
-    drop(connection);
-    home.write("a", "gpt-5.2");
-    let collection = home.collect();
-    assert_eq!(operations(&collection), Vec::<&str>::new());
-    assert_eq!(models(collection), ["gpt-5.2"]);
+    assert_eq!(operations(&home.collect()), Vec::<&str>::new());
+    let short = Budget {
+        record_bytes: 100,
+        ..Budget::default()
+    };
+    assert_eq!(operations(&home.collect_within(&short)), ["oversizedHistoryLine"]);
+    assert_eq!(operations(&home.collect()), Vec::<&str>::new());
 }
 
 #[test]
 fn a_collection_that_was_cancelled_goes_on_where_it_stopped() {
     const SESSIONS: usize = 1500;
     let home = Home::new();
-    let write_all = |model| {
-        for index in 0..SESSIONS {
-            home.write(&format!("{index:04}"), model);
-        }
-    };
-    write_all("gpt-5.5");
+    for index in 0..SESSIONS {
+        home.write(&format!("{index:04}"), "gpt-5.5");
+    }
     // It has to be cancelled between the first file and the last one, and nobody knows how long that takes here.
     let mut wait = Duration::from_millis(1);
-    let read = loop {
+    let stopped_at = (0..100).find_map(|_| {
         let cancellation = CancellationToken::new();
         let stopped = std::thread::scope(|scope| {
             let collection = scope.spawn(|| collect(&home.places, &Budget::default(), NOW, &cancellation));
@@ -253,26 +260,83 @@ fn a_collection_that_was_cancelled_goes_on_where_it_stopped() {
             cancellation.cancel();
             collection.join().unwrap()
         });
-        match stopped {
-            Ok(_) => {
-                fs::remove_file(&home.places.cache).unwrap();
-                wait /= 2;
-            }
-            Err(failure) => {
-                assert!(matches!(failure.fault, HistoryFault::Cancelled));
-                match home.cached().len() {
-                    0 => wait += wait / 2,
-                    count => break count,
-                }
-            }
+        let Err(failure) = stopped else {
+            fs::remove_file(&home.places.cache).unwrap();
+            wait /= 2;
+            return None;
+        };
+        assert!(matches!(failure.fault, HistoryFault::Cancelled));
+        let entries = if home.places.cache.exists() {
+            home.entries()
+        } else {
+            BTreeMap::new()
+        };
+        if entries.is_empty() {
+            wait += wait / 2 + Duration::from_micros(10);
         }
-    };
-    assert!(read < SESSIONS);
-    // The files that were read are the ones for which this is not seen.
-    write_all("gpt-5.2");
-    let models = models(home.collect());
-    assert_eq!(models.len(), SESSIONS);
-    assert_eq!(models.iter().filter(|model| *model == "gpt-5.5").count(), read);
+        (!entries.is_empty()).then_some(entries)
+    });
+    let read = stopped_at.expect("a collection that is cancelled keeps nothing of what it read");
+    assert!(read.len() < SESSIONS);
+    assert_eq!(home.collect().flatten().count(), SESSIONS);
+    let all = home.entries();
+    assert_eq!(all.len(), SESSIONS);
+    for (path, place) in read {
+        assert_eq!(all.get(&path), Some(&place), "{} was read again", path.display());
+    }
+}
+
+#[test]
+fn a_collection_that_is_cancelled_before_it_starts_says_so() {
+    let home = Home::new();
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    let collected = collect(&home.places, &Budget::default(), NOW, &cancellation);
+    assert!(matches!(collected.err().unwrap().fault, HistoryFault::Cancelled));
+}
+
+#[test]
+fn a_name_that_is_too_long_is_none() {
+    let home = Home::new();
+    home.write("a", &"x".repeat(1024));
+    let long = "x".repeat(1025);
+    home.write("b", &long);
+    let effort = format!(r#""model":"gpt-5.5","effort":"{long}""#);
+    let text = history("c", "gpt-5.5").replace(r#""model":"gpt-5.5""#, &effort);
+    fs::write(home.path("c"), text).unwrap();
+    // This one has its model from the database of Codex.
+    home.write("d", "codex");
+    let codex = Connection::open(&home.places.databases[0]).unwrap();
+    let schema =
+        "CREATE TABLE threads (id, cwd, first_user_message, source, thread_source, model, created_at, updated_at);
+        CREATE TABLE thread_spawn_edges (parent_thread_id, child_thread_id);";
+    codex.execute_batch(schema).unwrap();
+    codex
+        .execute("INSERT INTO threads (id, model) VALUES ('d', ?)", [&long])
+        .unwrap();
+    let collection = home.collect();
+    assert_eq!(collection.warnings.len(), 1);
+    assert_eq!(collection.warnings[0].rejected_records, Some(2));
+    let models: Vec<String> = models(collection);
+    assert_eq!(models, ["x".repeat(1024).as_str(), "codex", "codex", "codex"]);
+}
+
+/// As many as the TypeScript application follows. The histories that are kept would be too long with them.
+#[test]
+fn a_session_has_so_many_tasks_at_once() {
+    let home = Home::new();
+    let path = home.write("a", "gpt-5.5");
+    let mut text = fs::read_to_string(&path).unwrap();
+    for (index, kind) in (0..1100).flat_map(|index| [(index, "task_started"), (index, "turn_context")]) {
+        let kind = match kind {
+            "task_started" => format!(r#""event_msg","payload":{{"type":"task_started","turn_id":"{index}"}}"#),
+            _ => format!(r#""turn_context","payload":{{"turn_id":"{index}","model":"gpt-5.5"}}"#),
+        };
+        text += &format!("{{\"timestamp\":\"2026-05-01T10:00:01.000Z\",\"type\":{kind}}}\n");
+    }
+    fs::write(&path, text).unwrap();
+    let rows: Vec<UsageRow> = home.collect().flatten().collect();
+    assert_eq!(rows[0].turns, 1025);
 }
 
 #[test]

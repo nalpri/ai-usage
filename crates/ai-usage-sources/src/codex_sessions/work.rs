@@ -15,7 +15,7 @@ use ai_usage_domain::work_observation::{
 use regex::Regex;
 use serde_json::Value;
 
-use super::fields::{is, object};
+use super::fields::{is, is_object, object};
 use crate::pattern::pattern;
 
 /// Follows the requests of a Session while its records are read.
@@ -90,7 +90,7 @@ impl WorkObserver {
 
 fn begun(meta: &Value, at: Instant) -> Option<WorkObservation> {
     let source = match meta.get("source") {
-        Some(source) if source.is_object() => description(Some(&Value::String(stringify(source)))),
+        Some(source) if is_object(source) => description(Some(&Value::String(stringify(source)))),
         source => description(source),
     };
     Some(WorkObservation {
@@ -174,7 +174,7 @@ fn observe_outcome(observation: &mut WorkObservation, payload: &Value, at: Insta
         request.acknowledged_at = request.acknowledged_at.or(Some(at));
         request.rejected_at = None;
     } else if request.acknowledged_at.is_none() {
-        let is_refused = output.is_object() && output.get("error").is_some_and(has_text);
+        let is_refused = is_object(output) && output.get("error").is_some_and(has_text);
         let written = payload.get("output").and_then(Value::as_str).unwrap_or_default();
         if is_refused || UNAVAILABLE.is_match(trimmed(written)) {
             request.rejected_at = Some(at);

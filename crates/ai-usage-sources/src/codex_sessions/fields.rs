@@ -3,14 +3,23 @@
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input;
 use ai_usage_domain::quota::instant::instant_ms_in;
-use ai_usage_domain::text::trimmed;
+use ai_usage_domain::text::{is_longer, trimmed};
 use ai_usage_domain::usage_row::MAX_EXACT_INTEGER;
 use jiff::tz::TimeZone;
 use serde_json::Value;
 
+/// More than ten times what the longest known name has.
+const MAX_NAME_UNITS: usize = 1024;
+
 /// A text with something in it, without the blanks around it.
 pub(super) fn text<'a>(record: &'a Value, name: &str) -> Option<&'a str> {
     some_text(record.get(name)?.as_str()?)
+}
+
+/// Whether a text can be the name of a model or of an effort. A longer one is none, and would be kept once for each phase
+/// of a Session and each of its tasks.
+pub(super) fn is_name(text: &str) -> bool {
+    !is_longer(text, MAX_NAME_UNITS)
 }
 
 pub(super) fn some_text(text: &str) -> Option<&str> {
@@ -22,13 +31,23 @@ pub(super) fn is(record: &Value, name: &str, expected: &str) -> bool {
     record.get(name).and_then(Value::as_str) == Some(expected)
 }
 
+/// A number out of range is none, though a [`Value`] holds it as one.
+pub(super) fn is_object(value: &Value) -> bool {
+    value.is_object() && !json_input::is_out_of_range(value)
+}
+
+/// Whether `typeof` calls it a number.
+pub(super) fn is_number(value: &Value) -> bool {
+    value.is_number() || json_input::is_out_of_range(value)
+}
+
 pub(super) fn object<'a>(record: &'a Value, name: &str) -> Option<&'a Value> {
-    record.get(name).filter(|value| value.is_object())
+    record.get(name).filter(|value| is_object(value))
 }
 
 /// The object that a text holds.
 pub(super) fn object_in(text: &str) -> Option<Value> {
-    json_input::from_str(text).ok().filter(Value::is_object)
+    json_input::from_str(text).ok().filter(is_object)
 }
 
 /// A whole number that is not negative, and that JavaScript holds exactly.
