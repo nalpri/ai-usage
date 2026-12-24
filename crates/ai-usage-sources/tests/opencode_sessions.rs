@@ -19,8 +19,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
-/// A call without a date has the prices of then.
-const NOW_MS: i64 = 1_798_081_200_000;
+/// A call without a date has the prices of then. It is long after the databases were written, for what was read of one is
+/// not kept while it is new.
+const NOW_MS: i64 = 4_102_444_800_000;
 
 #[derive(Deserialize)]
 struct Home {

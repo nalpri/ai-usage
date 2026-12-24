@@ -7,6 +7,7 @@ use jiff::tz::TimeZone;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Row};
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 use super::database::Unread;
 use super::fields::{count_or_zero, some_text, text};
@@ -69,7 +70,7 @@ impl UnknownTypes {
 
 /// Everything that the layouts say, before the Sessions are made of it.
 #[derive(Default)]
-struct Records {
+pub(super) struct Records {
     descriptions: HashMap<String, Description>,
     /// The Sessions that have calls, in the order in which they are found.
     order: Vec<String>,
@@ -118,7 +119,8 @@ impl MessageIds {
     }
 }
 
-pub(super) fn read(connection: &Connection, now: Instant, zone: &TimeZone) -> Result<Reading, Unread> {
+/// Reads all that is needed of a database, which is not needed any more then.
+pub(super) fn read(connection: &Connection, zone: &TimeZone) -> Result<Records, Unread> {
     let mut tables = BTreeSet::new();
     each(connection, TABLES, |row| {
         tables.extend(text(row.get_ref(0)?).map(String::from));
@@ -133,7 +135,7 @@ pub(super) fn read(connection: &Connection, now: Instant, zone: &TimeZone) -> Re
         records.messages.begin_layout(std::ptr::eq(*layout, *last));
         records.read(connection, layout, zone)?;
     }
-    Ok(records.reading(now))
+    Ok(records)
 }
 
 fn each(
@@ -249,7 +251,8 @@ impl Records {
         Ok(())
     }
 
-    fn reading(self, now: Instant) -> Reading {
+    /// Makes the Sessions, unless it is cancelled.
+    pub(super) fn reading(self, now: Instant, cancellation: &CancellationToken) -> Result<Reading, Unread> {
         let Self {
             mut descriptions,
             order,
@@ -269,6 +272,9 @@ impl Records {
         };
         let count = |counts: &HashMap<String, u64>, id: &str| counts.get(id).copied().unwrap_or(0);
         for id in order {
+            if cancellation.is_cancelled() {
+                return Err(Unread::Cancelled);
+            }
             let mut own = calls.remove(&id).unwrap_or_default();
             let all = own.len();
             own.retain(|call| !call.is_of_another_harness());
@@ -293,7 +299,7 @@ impl Records {
                 id,
             });
         }
-        reading
+        Ok(reading)
     }
 }
 

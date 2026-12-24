@@ -4,10 +4,12 @@
 //! after which there is no log. A reader takes both as they are at one moment. It never makes that copy, also when it is
 //! the last one to close the database, since SQLite makes none through a file that was opened to be read.
 
-use std::io::Read as _;
+use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use ai_usage_domain::instant::Instant;
 use rusqlite::{Connection, OpenFlags};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -16,6 +18,8 @@ use crate::input::{HistoryFault, OpenFile, Stamp, database_path};
 
 /// OpenCode never holds its database for long.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
+/// How long ago something was written that is not being written any more.
+const SETTLED_AFTER_MS: i64 = 2000;
 /// Pages that SQLite keeps, as it counts them: a negative number is one of KiB.
 const CACHE_KIB: i32 = -16 * 1024;
 /// Instructions of SQLite between two looks at the cancellation.
@@ -32,6 +36,8 @@ pub(super) enum Unread {
     Cancelled,
     #[error("it changed each time that it was read")]
     Changed,
+    #[error("it is empty, and there is a log beside it")]
+    Emptied,
     #[error("it or its log cannot be taken for what it is: {0}")]
     Unfit(#[from] HistoryFault),
     #[error("it cannot be opened: {0}")]
@@ -47,7 +53,7 @@ impl Unread {
     pub(super) const fn operation(&self) -> &'static str {
         match self {
             Self::Cancelled | Self::Broken(_) => "sqlite.all",
-            Self::Changed => "sqlite.identityChanged",
+            Self::Changed | Self::Emptied => "sqlite.identityChanged",
             Self::Unfit(_) => "sqlite.identity",
             Self::Closed(_) => "openDatabase",
             Self::UnknownLayout(_) => "opencode.schema",
@@ -66,14 +72,27 @@ pub(super) struct Files {
 impl Files {
     /// Neither may be a link, which would lead to the database of somebody else.
     pub(super) fn of(path: &Path) -> Result<Self, Unread> {
-        let regular = |path: &Path| Stamp::of(path).ok_or(HistoryFault::NotAFile);
-        let database = regular(path)?;
-        let log = with_suffix(path, "-wal");
-        let log = match log.symlink_metadata() {
-            Ok(_) => Some(regular(&log)?).filter(|log| log.size > 0),
-            Err(_) => None,
-        };
+        let database = Stamp::of(path).ok_or(HistoryFault::NotAFile)?;
+        let path = with_suffix(path, "-wal");
+        let log = Stamp::of(&path);
+        if log.is_none() && !is_missing(&path)? {
+            return Err(HistoryFault::NotAFile.into());
+        }
+        let log = log.filter(|log| log.size > 0);
+        // SQLite takes such a log for a remnant and deletes it, and it may be all that is left of the Sessions.
+        if database.size == 0 && log.is_some() {
+            return Err(Unread::Emptied);
+        }
         Ok(Self { database, log })
+    }
+
+    /// Whether nobody wrote to them lately. A reader does not see what is written to the log until the index beside it says
+    /// so, and by then the log is as it was: a reading of that moment is an old one, and nothing tells.
+    pub(super) fn are_settled(&self, now: Instant) -> bool {
+        let written = self
+            .log
+            .map_or(self.database.modified, |log| log.modified.max(self.database.modified));
+        written / 1_000_000 <= now.ms() - SETTLED_AFTER_MS
     }
 }
 
@@ -83,15 +102,23 @@ impl Files {
 /// through a log, and makes them when OpenCode took them away. So it is told that such a database does not change. Should
 /// OpenCode start meanwhile and write to it all the same, nothing of what was read counts, and it is read again: then
 /// the log is there.
+///
+/// Who else reads one meanwhile waits. The locks of a file belong to the whole process, and end when any part of it closes
+/// the file, as is done here to look at the header. The program could write into the middle of the other reading then.
 pub(super) fn read<Reading>(
     path: &Path,
     cancellation: &CancellationToken,
     look: impl Fn(&Connection) -> Result<Reading, Unread>,
 ) -> Result<Reading, Unread> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    // It guards nothing that a panic could leave half done.
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let path = database_path(path).map_err(HistoryFault::from)?;
     for _ in 0..ATTEMPTS {
         let files = Files::of(&path)?;
-        let is_at_rest = files.log.is_none() && is_written_through_a_log(&path);
+        // A journal is what a crash left of a change that SQLite has to take back first. It says so when it is asked.
+        let has_journal = !is_missing(&with_suffix(&path, "-journal"))?;
+        let is_at_rest = files.log.is_none() && !has_journal && is_written_through_a_log(&path);
         let read = connect(&path, is_at_rest, cancellation).and_then(|mut connection| {
             let transaction = connection.transaction()?;
             look(&transaction)
@@ -136,6 +163,15 @@ fn is_written_through_a_log(path: &Path) -> bool {
     matches!(read, Ok(Ok(()))) && header.ends_with(&[2])
 }
 
+fn is_missing(path: &Path) -> Result<bool, HistoryFault> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
+        // It may well be there.
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut path = path.as_os_str().to_owned();
     path.push(suffix);
@@ -147,7 +183,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 mod tests {
     use std::cell::Cell;
     use std::fs;
-    use std::time::Instant;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use tempfile::TempDir;
 
@@ -218,9 +254,11 @@ mod tests {
     }
 
     fn last(connection: &Connection) -> i64 {
-        connection
-            .query_row("SELECT max(value) FROM kept", (), |row| row.get(0))
-            .unwrap()
+        last_or_error(connection).unwrap()
+    }
+
+    fn last_or_error(connection: &Connection) -> Result<i64, rusqlite::Error> {
+        connection.query_row("SELECT max(value) FROM kept", (), |row| row.get(0))
     }
 
     #[test]
@@ -238,6 +276,27 @@ mod tests {
         fs::write(&written.path, database).unwrap();
         assert_eq!(written.read(last).unwrap(), 1);
         assert_eq!(written.files().len(), 1);
+
+        // Another reader may have left a log without anything in it.
+        fs::write(with_suffix(&written.path, "-wal"), "").unwrap();
+        let before = written.files();
+        assert_eq!(written.read(last).unwrap(), 1);
+        assert_eq!(written.files(), before);
+    }
+
+    #[test]
+    fn two_readings_do_not_go_on_together() {
+        let written = Written::new();
+        let is_read = AtomicBool::new(false);
+        let look = |_: &Connection| {
+            assert!(!is_read.swap(true, Ordering::SeqCst));
+            std::thread::sleep(Duration::from_millis(20));
+            is_read.store(false, Ordering::SeqCst);
+        };
+        std::thread::scope(|scope| {
+            let readings = [(); 4].map(|()| scope.spawn(|| written.read(look).unwrap()));
+            readings.into_iter().for_each(|reading| reading.join().unwrap());
+        });
     }
 
     #[test]
@@ -342,7 +401,7 @@ mod tests {
         let writer = written.writer();
         writer.execute_batch("PRAGMA locking_mode = EXCLUSIVE").unwrap();
         add(&writer);
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         let read = written.read(last);
         assert!(matches!(read, Err(Unread::Closed(_))), "{read:?}");
         assert!(start.elapsed() < BUSY_TIMEOUT * 5);
@@ -359,6 +418,61 @@ mod tests {
             Ok(connection.query_row(without_end, (), |row| row.get::<_, i64>(0))?)
         });
         assert!(matches!(read, Err(Unread::Cancelled)), "{read:?}");
+    }
+
+    /// SQLite deletes a log when it opens such a database, also to read it.
+    #[test]
+    fn a_log_that_outlived_its_database_is_left_alone() {
+        for ending in ["-wal", "-journal"] {
+            for beside in ["", "what is left of the Sessions"] {
+                let written = Written::new();
+                fs::write(&written.path, "").unwrap();
+                fs::write(with_suffix(&written.path, ending), beside).unwrap();
+                let before = written.files();
+                let read = written.read(last_or_error);
+                let is_refused = ending == "-wal" && !beside.is_empty();
+                assert_eq!(matches!(read, Err(Unread::Emptied)), is_refused, "{read:?}");
+                assert_eq!(written.files(), before);
+            }
+        }
+    }
+
+    /// The computer went down in the middle of a change, perhaps the one that made it a database with a log.
+    #[test]
+    fn a_change_that_was_not_finished_is_not_read() {
+        let written = Written::new();
+        let writer = Connection::open(&written.path).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode = DELETE; PRAGMA cache_size = 1; BEGIN;
+                WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+                INSERT INTO kept SELECT i || ' ' || hex(randomblob(100)) FROM n; UPDATE kept SET value = 0;",
+            )
+            .unwrap();
+        let journal = with_suffix(&written.path, "-journal");
+        let left = (fs::read(&written.path).unwrap(), fs::read(&journal).unwrap());
+        writer.execute_batch("ROLLBACK").unwrap();
+        writer.close().unwrap();
+        for versions in [[1, 1], [2, 2]] {
+            let mut database = left.0.clone();
+            database[HEADER_BYTES - 2..HEADER_BYTES].copy_from_slice(&versions);
+            fs::write(&written.path, database).unwrap();
+            fs::write(&journal, &left.1).unwrap();
+            let before = written.files();
+            let read = written.read(last_or_error);
+            assert!(matches!(read, Err(Unread::Closed(_))), "{versions:?} {read:?}");
+            assert_eq!(written.files(), before);
+        }
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_looked_at_may_be_there() {
+        let written = Written::new();
+        // The longest name of a file has 255 bytes, so the one of the log is too long.
+        let path = written.directory.path().join("d".repeat(253));
+        fs::rename(&written.path, &path).unwrap();
+        let read = read(&path, &CancellationToken::new(), |connection| Ok(last(connection)));
+        assert!(matches!(read, Err(Unread::Unfit(_))), "{read:?}");
     }
 
     #[test]

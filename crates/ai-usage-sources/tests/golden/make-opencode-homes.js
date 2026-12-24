@@ -27,7 +27,7 @@ if (!(Number.isSafeInteger(Number(count)) && Number(count) > 0)) {
 }
 seedWith(seed);
 // A call without a date has the price of now.
-Date.now = () => 1_798_081_200_000;
+Date.now = () => 4_102_444_800_000;
 
 const REMOTES = ['https://github.com/example/alpha', 'git@gitlab.com:Example/Beta.git', 'ssh://git@host/x/y', 'none'];
 const checkoutsOf = () =>

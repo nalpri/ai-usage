@@ -161,8 +161,9 @@ impl Pass {
         };
         for (kind, path) in &databases {
             go_on(cancellation).map_err(|fault| fault.at(path))?;
-            let reading = reading_of(path, &mut cache, |path| {
-                database::read(path, cancellation, |connection| reading::read(connection, now, zone))
+            let reading = reading_of(path, &mut cache, now, |path| {
+                let records = database::read(path, cancellation, |connection| reading::read(connection, zone))?;
+                records.reading(now, cancellation)
             });
             // Whatever failed, it may have failed for that.
             go_on(cancellation).map_err(|fault| {
@@ -270,9 +271,11 @@ impl Pass {
 fn reading_of(
     path: &Path,
     cache: &mut FileCache<CachedDatabase>,
+    now: Instant,
     read: impl FnOnce(&Path) -> Result<Reading, Unread>,
 ) -> Result<Reading, Unread> {
-    let Files { database, log } = Files::of(path)?;
+    let files = Files::of(path)?;
+    let Files { database, log } = files;
     let log = log.map(|log| {
         let Stamp {
             size,
@@ -290,7 +293,9 @@ fn reading_of(
         reading: read(path)?,
     };
     // Under the stamps from before it was read, so one that OpenCode writes to meanwhile is read again the next time.
-    cache.keep(path, database, &read);
+    if files.are_settled(now) {
+        cache.keep(path, database, &read);
+    }
     Ok(read.reading)
 }
 
@@ -305,6 +310,11 @@ mod tests {
 
     use super::*;
     use crate::input::HistoryFault;
+
+    /// The databases of the tests are written now, and what was read of them is to be kept.
+    fn long_after() -> Instant {
+        Instant::from_ms(4_102_444_800_000).unwrap()
+    }
 
     struct Home {
         _directory: TempDir,
@@ -337,7 +347,7 @@ mod tests {
         }
 
         fn collect(&self, cancellation: &CancellationToken) -> Result<OpencodeCollection, HistoryError> {
-            collect(&self.places, Instant::from_ms(1_798_081_200_000).unwrap(), cancellation)
+            collect(&self.places, long_after(), cancellation)
         }
 
         fn collected(&self) -> OpencodeCollection {
@@ -375,6 +385,10 @@ mod tests {
         let pass = Pass::over(&home.places, now, &TimeZone::UTC, &CancellationToken::new()).unwrap();
         assert_eq!(pass.sessions.len(), 1);
         assert!(pass.collection(&home.places, now, &cancellation).is_err());
+
+        let connection = Connection::open(&home.places.live[0]).unwrap();
+        let records = reading::read(&connection, &TimeZone::UTC).unwrap();
+        assert!(matches!(records.reading(now, &cancellation), Err(Unread::Cancelled)));
     }
 
     /// An exclusive lock is one that no reader gets past.
@@ -391,54 +405,99 @@ mod tests {
         assert_eq!((found.row_count(), found.warnings), (2, Vec::new()));
     }
 
+    /// A database, its cache, and how often it was read.
+    struct Kept<'home> {
+        path: &'home Path,
+        cache: FileCache<CachedDatabase>,
+        reads: usize,
+    }
+
+    impl<'home> Kept<'home> {
+        fn of(home: &'home Home) -> Self {
+            let limits = ReadLimits {
+                file_bytes: 0,
+                archive_content_bytes: 0,
+                record_bytes: 0,
+            };
+            Self {
+                path: &home.places.live[0],
+                cache: FileCache::open(&home.places.cache, Method::new(CACHE_VERSION, limits, &TimeZone::UTC)),
+                reads: 0,
+            }
+        }
+
+        /// Whether it is read when it is asked for, and `meanwhile` is what happens then.
+        fn is_read(&mut self, now: Instant, meanwhile: impl FnOnce()) -> bool {
+            let before = self.reads;
+            reading_of(self.path, &mut self.cache, now, |_| {
+                self.reads += 1;
+                meanwhile();
+                Ok(Reading::default())
+            })
+            .unwrap();
+            self.cache.save();
+            self.reads > before
+        }
+    }
+
     #[test]
     fn what_changes_while_it_is_read_is_read_again() {
         let home = Home::with_sessions(1);
-        let path = &home.places.live[0];
-        let limits = ReadLimits {
-            file_bytes: 0,
-            archive_content_bytes: 0,
-            record_bytes: 0,
-        };
-        let mut cache = FileCache::open(&home.places.cache, Method::new(CACHE_VERSION, limits, &TimeZone::UTC));
-        let write = || home.write("CREATE TABLE other (value)");
-        // Each time what happens while it is read.
-        let changes: [&dyn Fn(); 3] = [&write, &|| {}, &|| {}];
-        let mut read = 0;
-        for change in changes {
-            reading_of(path, &mut cache, |_| {
-                read += 1;
-                change();
-                Ok(Reading::default())
-            })
-            .unwrap();
-            cache.save();
-        }
-        assert_eq!(read, 2);
+        let mut kept = Kept::of(&home);
+        assert!(kept.is_read(long_after(), || home.write("CREATE TABLE other (value)")));
+        assert!(kept.is_read(long_after(), || {}));
+        assert!(!kept.is_read(long_after(), || {}));
+    }
 
-        // The log changes, and the database does not.
+    #[test]
+    fn a_log_changes_without_its_database() {
+        let home = Home::with_sessions(1);
+        let mut kept = Kept::of(&home);
+        let (path, log) = (kept.path, home.places.live[0].with_extension("db-wal"));
         let writer = Connection::open(path).unwrap();
         writer
-            .execute_batch("PRAGMA journal_mode = WAL; DROP TABLE other")
+            .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE other (value)")
             .unwrap();
-        for _ in 0..2 {
-            reading_of(path, &mut cache, |_| {
-                read += 1;
-                Ok(Reading::default())
-            })
-            .unwrap();
-            cache.save();
-        }
-        assert_eq!(read, 3);
+        assert!(kept.is_read(long_after(), || {}));
         let before = Stamp::of(path);
-        writer.execute_batch("CREATE TABLE another (value)").unwrap();
+        writer.execute_batch("INSERT INTO other VALUES (1)").unwrap();
+        assert!(kept.is_read(long_after(), || {}));
+        assert!(!kept.is_read(long_after(), || {}));
         assert_eq!(Stamp::of(path), before);
-        reading_of(path, &mut cache, |_| {
-            read += 1;
-            Ok(Reading::default())
-        })
-        .unwrap();
-        assert_eq!(read, 4);
+
+        // It begins again from its start once it was copied, and keeps its length.
+        writer
+            .query_row("PRAGMA wal_checkpoint(RESTART)", (), |_| Ok(()))
+            .unwrap();
+        assert!(kept.is_read(long_after(), || {}));
+        // Files have dates of a few milliseconds.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let (database, length) = (Stamp::of(path), fs::metadata(&log).unwrap().len());
+        writer.execute_batch("INSERT INTO other VALUES (2)").unwrap();
+        assert_eq!((Stamp::of(path), fs::metadata(&log).unwrap().len()), (database, length));
+        assert!(kept.is_read(long_after(), || {}));
+    }
+
+    /// The program may have written it, and not said so yet to those who read.
+    #[test]
+    fn a_database_that_was_just_written_is_not_kept() {
+        let home = Home::with_sessions(1);
+        let mut kept = Kept::of(&home);
+        let writer = Connection::open(kept.path).unwrap();
+        for statement in [
+            "DROP TABLE part",
+            "PRAGMA journal_mode = WAL; CREATE TABLE other (value)",
+        ] {
+            // The log is written last of both.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            writer.execute_batch(statement).unwrap();
+            let Files { database, log } = Files::of(kept.path).unwrap();
+            let written = log.map_or(database.modified, |log| log.modified) / 1_000_000;
+            for (after, is_read) in [(0, true), (1999, true), (2000, true), (2000, false), (0, false)] {
+                let now = Instant::from_ms(written + after).unwrap();
+                assert_eq!(kept.is_read(now, || {}), is_read, "{statement}, after {after} ms");
+            }
+        }
     }
 
     #[test]
