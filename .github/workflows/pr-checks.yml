@@ -188,6 +188,8 @@ jobs:
         run: cargo test --locked --package ai-usage-config --test writing --test updating -- --ignored
       - name: Speak the engine protocol with the TypeScript application
         run: cargo test --locked --package ai-usage-control --test live -- --ignored
+      - name: Compare the log of events with the one of the TypeScript engine
+        run: cargo test --locked --package ai-usage-engine --test live -- --ignored both_engines
 
   # Builds the production candidate, and opens its pages in a browser through its
   # own web server. The pages are those of the application, so a change of either

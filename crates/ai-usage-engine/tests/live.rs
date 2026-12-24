@@ -35,6 +35,8 @@ fn typescript(machine: &Machine, program: &str, arguments: &[&str]) -> std::proc
         .map(|directory| directory.join("bun"))
         .find(|program| program.is_file())
         .unwrap_or_else(|| panic!("bun is not on the PATH"));
+    // With such a directory, a library of the TypeScript engine starts a client of its own, and not the one of the tests.
+    assert!(!machine.path("home/.claude").exists());
     let mut process = machine.program(bun);
     process
         .arg("--no-env-file")
@@ -174,26 +176,29 @@ async fn the_typescript_command_line_drives_the_engine() {
     assert_eq!(engine.stop().await.0, Some(0));
 }
 
-/// Notes that only the TypeScript engine has, or that differ because it publishes after a quota reading.
+/// The notes that are not compared.
 const ONLY_THERE: [&str; 10] = [
+    // A quota reading changes no report of this engine, so it counts no change of the data for one, and publishes none.
     "dataTarget",
-    "deletedBytes",
-    "deletedRevisions",
-    "deletedRows",
-    "expiredRevisions",
     "previousPublishedGeneration",
     "publicationDataGeneration",
     "requestTarget",
     "servedProjectionChanged",
+    // Fewer reports are published, so fewer are deleted.
+    "deletedBytes",
+    "deletedRevisions",
+    "deletedRows",
+    "expiredRevisions",
+    // This engine observes no Skills yet.
     "skillObservationsDeleted",
 ];
 
 /// What an engine told, one text for the start and the first command, one for each other command, and one for the stop.
 ///
-/// It leaves out what only one engine does: the parts of the TypeScript engine that this one does not have, and the
-/// publications that follow a quota reading there. So the numbers of the changes and of the requests differ, and how
-/// many revisions there are to delete. A publication and a run that a command asks for go on together, so their order
-/// is not compared.
+/// It leaves out what only the TypeScript engine does: the index of Work branches, a source that this engine does not have,
+/// and the publications that follow a quota reading, each with its retention. Such a publication may also be the one that
+/// a command waits for, and is not left out then. A publication and a run that a command asks for go on together, so
+/// their order is not compared.
 fn told_by(mut events: Vec<Value>) -> Vec<String> {
     events.retain(|event| {
         event["boundary"] != "work.branches" && event["annotations"]["sourceId"] != "executors.capabilities"
@@ -204,10 +209,28 @@ fn told_by(mut events: Vec<Value>) -> Vec<String> {
             let command = event["annotations"]["command"].as_str();
             matches!(command, Some("publish" | "set-source-enabled"))
         });
+        let is_later =
+            |event: &Value, boundary| event["boundary"] == boundary && event["annotations"]["phase"] != "startup";
+        let follows_a_reading = |event: &Value| {
+            let count = |name: &str| event["annotations"][name].as_u64();
+            is_later(event, "publication") && count("dataTarget") > count("previousPublishedGeneration")
+        };
+        let published = events.iter().filter(|event| is_later(event, "publication")).count();
+        let not_asked_for = published.saturating_sub(usize::from(asks_for_one));
+        let after_readings = events.iter().filter(|event| follows_a_reading(event)).count();
+        let mut publications = after_readings.min(not_asked_for);
+        let mut retentions = publications;
         let mut lines = Vec::new();
         for event in events {
-            let of_a_publication = event["boundary"] == "publication" || event["boundary"] == "retention";
-            if of_a_publication && event["annotations"]["phase"] != "startup" && !asks_for_one {
+            let left_out = if follows_a_reading(event) {
+                &mut publications
+            } else if is_later(event, "retention") {
+                &mut retentions
+            } else {
+                &mut 0
+            };
+            if *left_out > 0 {
+                *left_out -= 1;
                 continue;
             }
             let notes = event["annotations"].as_object_mut().unwrap();
@@ -215,7 +238,6 @@ fn told_by(mut events: Vec<Value>) -> Vec<String> {
             lines.push(story::summary(event));
         }
         lines.sort();
-        lines.dedup();
         told.push(lines.join("\n"));
     }
     told
@@ -247,13 +269,20 @@ fn with_store(statement: &str) -> Machine {
 async fn both_engines_tell_the_same_events() {
     // Half a character takes more bytes in a report of the TypeScript engine.
     let machine = || with_store(r"UPDATE usage_rows SET row_json = replace(row_json, '\ud83d', '')");
-    let reference = machine();
-    let engine = typescript(&reference, "apps/usage-engine/src/main.ts", &["serve", "--port", "0"]);
-    let engine = reference.ready(reference.start_program(engine)).await;
-    story::tell(&reference, engine).await;
-    // When one write takes too long, it drops its events for half a minute.
-    let said = std::fs::read_to_string(reference.path("errors")).unwrap();
-    assert!(!said.contains("Wide-event file"), "the machine is too busy: {said}");
+    let mut attempts = 0;
+    let reference = loop {
+        let reference = machine();
+        let engine = typescript(&reference, "apps/usage-engine/src/main.ts", &["serve", "--port", "0"]);
+        let engine = reference.ready(reference.start_program(engine)).await;
+        story::tell(&reference, engine).await;
+        // When one write takes too long, it drops its events for half a minute.
+        let said = std::fs::read_to_string(reference.path("errors")).unwrap();
+        if !said.contains("Wide-event file") {
+            break reference;
+        }
+        attempts += 1;
+        assert!(attempts < 3, "the machine is too busy: {said}");
+    };
     let found = machine();
     let engine = found.serve().await;
     story::tell(&found, engine).await;
@@ -282,6 +311,19 @@ async fn both_engines_tell_the_same_of_a_single_command() {
         let told = told_by(story::events(&found));
         assert_eq!(told, told_by(story::events(&reference)));
         assert!(told.concat().contains("source.run"), "{told:?}");
+
+        // Then a stored reading cannot be read, and there is no new one.
+        for machine in [&reference, &found] {
+            let store = rusqlite::Connection::open(machine.path("store/usage.sqlite")).unwrap();
+            let damage = "UPDATE provider_quota_observations SET reset_credits_json = '{'";
+            store.execute(damage, []).unwrap();
+            machine.behaves("exit 3");
+        }
+        run(&reference, "apps/usage-engine/src/main.ts", &["once", ask]).await;
+        found.run(&["once", ask]).await;
+        let told = told_by(story::events(&found));
+        assert_eq!(told, told_by(story::events(&reference)));
+        assert!(told[1].contains(r#""inputCount":0"#), "{told:?}");
     }
 }
 
