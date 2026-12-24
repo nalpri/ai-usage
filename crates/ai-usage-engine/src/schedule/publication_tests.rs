@@ -7,7 +7,7 @@ use super::tests::{Fake, MOMENT, Reports, Scheduled, Start, pass};
 use super::*;
 use crate::publication::demand::tests::publication;
 use crate::publication::demand::{FirstPublication, Publications};
-use crate::sources::RunReport;
+use crate::sources::{RunFailure, RunReport, RunResult};
 
 /// A source whose runs take so long, and change what is stored.
 fn changing(id: SourceId, takes: Duration) -> Arc<Fake> {
@@ -24,6 +24,16 @@ fn changing(id: SourceId, takes: Duration) -> Arc<Fake> {
 
 fn unchanging(id: SourceId, lane: Lane) -> Arc<Fake> {
     Fake::new(id, lane, |_| Box::pin(async { Ok(RunReport::default()) }))
+}
+
+/// A source that takes so long to find that nothing changed.
+fn unchanging_for(id: SourceId, takes: Duration) -> Arc<Fake> {
+    Fake::new(id, Lane::Heavy, move |_| {
+        Box::pin(async move {
+            tokio::time::sleep(takes).await;
+            Ok(RunReport::default())
+        })
+    })
 }
 
 async fn publishing(reports: &Arc<Reports>, sources: Vec<Arc<Fake>>) -> Scheduled {
@@ -126,6 +136,125 @@ async fn a_change_waits_a_moment_for_the_source_that_is_due_and_a_request_does_n
         assert_eq!(ended.len(), 1);
         assert!(!scheduled.publication().queued);
     }
+}
+
+/// What each state said of RTK: the changes it was asked about, of those it has to be asked about, of all.
+fn told_of_savings(scheduled: &Scheduled) -> Vec<(u64, u64, u64)> {
+    let told = scheduled.told.lock().unwrap();
+    let publications = told.iter().map(|told| &told.publication);
+    let mut told: Vec<_> = publications
+        .map(|told| {
+            (
+                told.rtk_completed_generation,
+                told.rtk_required_generation,
+                told.dirty_generation,
+            )
+        })
+        .collect();
+    told.dedup();
+    told
+}
+
+#[tokio::test(start_paused = true)]
+async fn sessions_that_changed_are_published_with_what_rtk_saved_in_them() {
+    let seconds = Duration::from_secs;
+    // Whether RTK fails or not, and whether it changes the report or not, it was asked.
+    let results: [(RunResult, _); 3] = [
+        (Ok(RunReport::default()), 2),
+        (Err(RunFailure::Failed), 2),
+        (
+            Ok(RunReport {
+                has_changed: true,
+                ..RunReport::default()
+            }),
+            4,
+        ),
+    ];
+    for (result, changes) in results {
+        let reports = reports([]);
+        let sessions = changing(SourceId::CodexSessions, seconds(2));
+        let rtk = Fake::new(SourceId::RtkSavings, Lane::Heavy, {
+            let reports = Arc::clone(&reports);
+            move |_| {
+                let (result, published) = (result.clone(), reports.count());
+                let reports = Arc::clone(&reports);
+                Box::pin(async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    assert_eq!(reports.count(), published);
+                    result
+                })
+            }
+        });
+        let scheduled = publishing(&reports, vec![Arc::clone(&sessions), Arc::clone(&rtk)]).await;
+        pass(seconds(10)).await;
+        assert_eq!((rtk.started(), reports.count()), (1, 1));
+        // Somebody asks for a report while the Sessions are read, and gets the one that has them and their savings.
+        let (ran, (), published) = tokio::join!(
+            scheduled.ask(Demand::Run(sessions.id)),
+            async {
+                pass(seconds(4)).await;
+                assert_eq!((sessions.started(), rtk.started(), reports.count()), (2, 2, 1));
+            },
+            async {
+                pass(seconds(1)).await;
+                scheduled.ask(Demand::Publish).await
+            }
+        );
+        assert_eq!((ran.len(), published.len()), (1, 0));
+        assert_eq!((rtk.started(), reports.count()), (2, 2));
+        let told = scheduled.publication();
+        assert_eq!((told.pending_demand, told.dirty_generation), (false, changes));
+        let told = told_of_savings(&scheduled);
+        assert!(told.iter().all(|(asked, needed, all)| asked <= needed && needed <= all));
+        assert!(told.iter().any(|(asked, needed, _)| asked < needed));
+        assert!(told.last().is_some_and(|(asked, needed, _)| asked == needed));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn whoever_asks_rtk_waits_for_the_sessions_it_was_asked_about() {
+    let reports = reports([]);
+    let sessions = changing(SourceId::CodexSessions, MOMENT);
+    let rtk = unchanging(SourceId::RtkSavings, Lane::Heavy);
+    rtk.is_there.store(false, std::sync::atomic::Ordering::SeqCst);
+    let scheduled = publishing(&reports, vec![sessions, Arc::clone(&rtk)]).await;
+    pass(Duration::from_secs(10)).await;
+    // Without RTK nothing waits for it.
+    assert_eq!((rtk.started(), reports.count()), (0, 1));
+    assert_eq!(told_of_savings(&scheduled), [(0, 0, 0), (0, 0, 1)]);
+
+    rtk.is_there.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(scheduled.ask(Demand::DetectAll).await.len(), 2);
+    let published = reports.count();
+    assert_eq!((rtk.started(), published), (1, 2));
+    assert!(!scheduled.publication().pending_demand);
+    // Nothing changed, so nothing is published for it.
+    scheduled.ask(Demand::Run(rtk.id)).await;
+    assert_eq!((rtk.started(), reports.count()), (2, published));
+}
+
+#[tokio::test(start_paused = true)]
+async fn sessions_are_published_without_rtk_once_it_is_disabled() {
+    let reports = reports([]);
+    let sessions = changing(SourceId::CodexSessions, MOMENT);
+    let busy = unchanging_for(SourceId::ClaudeSessions, Duration::from_secs(5));
+    let rtk = unchanging(SourceId::RtkSavings, Lane::Heavy);
+    let scheduled = publishing(&reports, vec![Arc::clone(&sessions), busy, Arc::clone(&rtk)]).await;
+    pass(Duration::from_secs(10)).await;
+    let (asked, published) = (rtk.started(), reports.count());
+    // It is queued behind the other source when it is disabled, and queued again when it is enabled.
+    let (_, _, ()) = tokio::join!(
+        scheduled.ask(Demand::Run(SourceId::CodexSessions)),
+        scheduled.ask(Demand::Run(SourceId::ClaudeSessions)),
+        async {
+            pass(Duration::from_secs(1)).await;
+            scheduled.ask(Demand::SetEnabled(rtk.id, false)).await;
+        }
+    );
+    assert_eq!((rtk.started(), reports.count()), (asked, published + 1));
+    scheduled.ask(Demand::SetEnabled(rtk.id, true)).await;
+    assert_eq!(rtk.started(), asked + 1);
+    assert!(!scheduled.publication().pending_demand);
 }
 
 #[tokio::test(start_paused = true)]
