@@ -39,7 +39,9 @@ describe('a description', () => {
   });
 
   test.each([
-    ['a union without a tag', { oneOf: [{ type: 'string' }, { type: 'boolean' }] }, SCHEMA],
+    ['a choice of one', { oneOf: [{ type: 'string' }] }, SCHEMA],
+    ['a choice of null only', { oneOf: [{ type: 'null' }] }, SCHEMA],
+    ['a length of a list that is none', { items: { type: 'null' }, minItems: -1, type: 'array' }, `${SCHEMA}/minItems`],
     ['a construct it does not know', { allOf: [] }, SCHEMA],
     ['a bound it does not know', { multipleOf: 2, type: 'integer' }, `${SCHEMA}/multipleOf`],
     ['a format it does not check', { format: 'uuid', type: 'string' }, `${SCHEMA}/format`],
@@ -88,7 +90,81 @@ describe('a description', () => {
     );
   });
 
+  test('tells the variants of a union apart by a text or by a boolean, not by both', () => {
+    const variant = (ok: boolean | string) => objectOf({ ok: { enum: [ok], type: typeof ok } });
+    const answer = {
+      discriminator: {
+        mapping: { false: '#/components/schemas/Refused', true: '#/components/schemas/Given' },
+        propertyName: 'ok',
+      },
+      oneOf: [{ $ref: '#/components/schemas/Given' }, { $ref: '#/components/schemas/Refused' }],
+    };
+    const refusalWith = (given: unknown, refused: unknown): string =>
+      refusalOf({ answer, schemas: { Given: given, Refused: refused } });
+    expect(refusalWith(variant(true), variant(false))).toBe('accepted');
+    expect(refusalWith(variant('true'), variant('false'))).toBe('accepted');
+    expect(refusalWith(variant(true), variant('false'))).toEndWith(
+      'Expected the ok of each variant to be a text, or of each to be a boolean.',
+    );
+    expect(refusalWith(variant(false), variant(true))).toEndWith('Expected Refused to have false as its ok.');
+    expect(refusalWith(variant(true), objectOf({ ok: { type: 'boolean' } }))).toEndWith(
+      'Expected Refused to have false as its ok.',
+    );
+    expect(refusalWith(variant(true), objectOf({ ok: { enum: [false], type: 'boolean' } }, []))).toEndWith(
+      'Expected Refused to have false as its ok.',
+    );
+  });
+
+  describe('with a choice that has no tag', () => {
+    const list = { items: { type: 'string' }, type: 'array' };
+    const count = { maximum: 9, minimum: 0, type: 'integer' };
+    const none = { type: 'null' };
+    const code = { enum: ['one'], type: 'string' };
+    const schemas = {
+      Coded: {
+        discriminator: { mapping: { one: '#/components/schemas/Thing' }, propertyName: 'code' },
+        oneOf: [{ $ref: '#/components/schemas/Thing' }],
+      },
+      List: { $ref: '#/components/schemas/Texts' },
+      Maybe: { type: ['string', 'null'] },
+      None: none,
+      Texts: list,
+      Thing: objectOf({ code }),
+      Untagged: { oneOf: [code, count] },
+    };
+    const named = (name: keyof typeof schemas) => ({ $ref: `#/components/schemas/${name}` });
+
+    test.each([
+      ['a text and a list', [{ type: 'string' }, list]],
+      ['a text and a count', [{ type: 'string' }, count]],
+      ['a text, a list and null', [{ type: 'string' }, list, none]],
+      ['null before the others', [none, { type: 'string' }, list]],
+      ['a list by its name', [{ type: 'string' }, named('List')]],
+      ['null by its name', [{ type: 'string' }, named('None')]],
+      ['a choice by its name, and null', [named('Untagged'), none]],
+      ['each type', [code, count, { type: 'boolean' }, list, named('Coded'), named('None')]],
+    ])('is accepted for %s', (_, oneOf) => {
+      expect(refusalOf({ answer: { oneOf }, schemas })).toBe('accepted');
+    });
+
+    test.each([
+      ['two texts', [{ type: 'string' }, code], 'Expected choices of different types, and two are text.'],
+      ['two numbers', [{ type: 'number' }, count], 'Expected choices of different types, and two are number.'],
+      ['two lists', [list, named('List')], 'Expected choices of different types, and two are array.'],
+      ['two objects', [objectOf({}), named('Coded')], 'Expected choices of different types, and two are object.'],
+      ['a text or null, and a list', [named('Maybe'), list], 'Expected one type for each choice.'],
+      ['a choice, and a list', [named('Untagged'), list], 'Expected one type for each choice.'],
+      ['null twice by a name', [{ type: 'string' }, named('None'), none], 'Expected null once among the choices.'],
+    ])('is refused for %s', (_, oneOf, problem) => {
+      const whole = objectOf({ parts: { items: { oneOf }, type: 'array' } });
+      expect(refusalOf({ schemas: { ...schemas, Whole: whole } })).toBe(`/components/schemas/Whole: ${problem}`);
+    });
+  });
+
   test('is refused for null twice', () => {
+    expect(refusalOf({ answer: { oneOf: [{ type: 'string' }, { type: 'null' }, { type: 'null' }] } })).toBe(
+      `${SCHEMA}: Expected null once among the choices.`,
+    );
     const answer = { oneOf: [{ $ref: '#/components/schemas/Maybe' }, { type: 'null' }] };
     expect(refusalOf({ answer, schemas: { Maybe: { type: 'string' } } })).toBe('accepted');
     const schemas = { Maybe: { $ref: '#/components/schemas/Text' }, Text: { type: ['string', 'null'] } };

@@ -271,6 +271,36 @@ fn it_reads_nothing_in_a_demo_and_has_no_answers_for_end_to_end_tests() {
 }
 
 #[test]
+fn it_measures_only_for_a_benchmark_that_asks_clearly() {
+    let home = TempDir::new().unwrap();
+    let measured = |flag: &str| {
+        let port = free_port();
+        let mut server = server(&home, &port.to_string());
+        server.env("AI_USAGE_PERF", flag);
+        let _running = Running::spawn(server, port);
+        let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let head = "GET /__ai-usage/perf/session-query HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
+        connection.write_all(head.as_bytes()).unwrap();
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let answer = measured("true");
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    assert!(answer.contains(r#""identityChecks":0"#), "{answer}");
+    // Otherwise it is a page that does not exist.
+    let answer = measured("0");
+    assert!(answer.starts_with("HTTP/1.1 404 Not Found\r\n"), "{answer}");
+
+    let output = server(&home, "3000").env("AI_USAGE_PERF", "yes").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "AI_USAGE_PERF must be unset, empty, 0, false, 1 or true.\n"
+    );
+}
+
+#[test]
 fn it_does_not_start_on_a_port_that_is_none() {
     let home = TempDir::new().unwrap();
     let output = server(&home, "03000").output().unwrap();

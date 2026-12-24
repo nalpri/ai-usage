@@ -84,7 +84,7 @@ describe('PR Checks change scope', () => {
     ['the Claude Code hook configuration', ['.claude/settings.json'], { ...NOTHING, code: 'true' }],
     ['CLI code, which the crates are compared with', ['apps/cli/src/main.ts'], { ...RUST, code: 'true' }],
     ['the CLI beside its code', ['apps/cli/package.json'], { ...NOTHING, code: 'true' }],
-    ['workspace code', ['packages/web-contract/src/contract.ts'], APPLICATION],
+    ['workspace code', ['packages/mcp-adapter/src/server.ts'], APPLICATION],
     ['the verification harness', ['tools/verification/checks.ts'], HARNESS],
     ['a text of the verification harness', ['tools/verification/notes.md'], HARNESS],
     ['a name that Git would quote', ['tools/verification/né "x".json'], HARNESS],
@@ -127,6 +127,11 @@ describe('PR Checks change scope', () => {
       ['packages/local-collectors/src/collectors/codex.ts'],
       SPECIFICATION,
     ],
+    ...[
+      'packages/web-contract/src/session.ts',
+      'apps/web/src/server/report-observation.server.ts',
+      'apps/web/src/lib/server/rpc/router.ts',
+    ].map((file) => [`${file}, which the Rust web server has to answer as`, [file], SPECIFICATION] as const),
     [
       'the events that the engine tells',
       ['packages/usage-engine-runtime/src/runtime.ts'],

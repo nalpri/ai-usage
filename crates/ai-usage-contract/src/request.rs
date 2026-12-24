@@ -4,7 +4,9 @@ use ai_usage_domain::json_input::is_out_of_range;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
-use utoipa::ToSchema;
+use utoipa::openapi::schema::{ObjectBuilder, OneOfBuilder, Type};
+use utoipa::openapi::{RefOr, Schema};
+use utoipa::{PartialSchema, ToSchema};
 
 /// A request that decodes itself, or says what is wrong with it.
 pub trait Request: Sized {
@@ -32,10 +34,36 @@ pub trait Request: Sized {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Issue {
-    /// Where it is: the member names that lead to it. Empty for the request as a whole.
-    pub path: Vec<String>,
+    /// Where it is: the names of the members and the places in the lists that lead to it. Empty for the request as a whole.
+    #[schema(inline)]
+    pub path: Vec<Step>,
     pub message: String,
 }
+
+/// One step into a request.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Step {
+    Member(String),
+    /// Counted from zero.
+    Index(u32),
+}
+
+impl PartialSchema for Step {
+    fn schema() -> RefOr<Schema> {
+        OneOfBuilder::new()
+            .item(ObjectBuilder::new().schema_type(Type::String))
+            .item(
+                ObjectBuilder::new()
+                    .schema_type(Type::Integer)
+                    .minimum(Some(0))
+                    .maximum(Some(u32::MAX)),
+            )
+            .into()
+    }
+}
+
+impl ToSchema for Step {}
 
 impl Issue {
     pub fn of_whole(message: &str) -> Self {
@@ -61,7 +89,7 @@ impl Request for EmptyRequest {
         Err(members
             .into_iter()
             .map(|(member, _)| Issue {
-                path: vec![member],
+                path: vec![Step::Member(member)],
                 message: "Expected never".to_owned(),
             })
             .collect())
