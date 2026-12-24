@@ -65,6 +65,8 @@ pub enum ConfigFault {
     UnsafeDirectory(PathBuf),
     #[error("ai-usage config lock must not be a symlink: {}", .0.display())]
     LockIsLink(PathBuf),
+    #[error("ai-usage config lock needs a file system with hard links: {}", .0.display())]
+    NoHardLinks(PathBuf),
     /// Another writer kept the lock of the file for longer than any writer should.
     #[error("timed out waiting for ai-usage config lock: {}", .0.display())]
     LockTimeout(PathBuf),
