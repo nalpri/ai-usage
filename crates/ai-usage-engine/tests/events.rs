@@ -29,6 +29,7 @@ fn machine() -> Machine {
     stores.build(stores.released_ones().last().unwrap(), &store);
     let store = rusqlite::Connection::open(store).unwrap();
     store.execute_batch(story::OLD_SKILLS).unwrap();
+    story::spoil_registry(&machine);
     machine
 }
 

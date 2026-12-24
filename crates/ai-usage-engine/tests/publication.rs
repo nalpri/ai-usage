@@ -208,12 +208,8 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
         reason.is_some_and(|reason| reason.contains("50,000 Sessions")),
         "{answer}"
     );
-    let failed = "usage-engine commandFailure=collect-fresh-report reason=not-published\n";
-    assert_eq!(
-        (said.matches(FAILURE).count(), said.matches(failed).count()),
-        (1, 1),
-        "{said}"
-    );
+    assert_eq!(said.matches(FAILURE).count(), 1, "{said}");
+    assert!(!said.contains("commandFailure"), "{said}");
     std::fs::remove_file(history).unwrap();
 
     codex_worked(&machine);
@@ -264,5 +260,5 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
 
     let (code, said) = engine.stop().await;
     assert_eq!(code, Some(0));
-    assert_eq!(said, format!("{FAILURE}{failed}"));
+    assert_eq!(said, FAILURE);
 }

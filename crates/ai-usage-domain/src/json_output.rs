@@ -3,7 +3,6 @@
 //! The TypeScript application measures its limits in bytes and makes its digests of such texts, so another spelling of the
 //! same value is another size and another digest.
 
-use std::cmp::Ordering;
 use std::io;
 
 use serde::Serialize;
@@ -46,7 +45,7 @@ pub fn to_vec<T: Serialize + ?Sized>(document: &T) -> Result<Vec<u8>, serde_json
 }
 
 /// The text of a document of this program, as [`to_vec`].
-pub(crate) fn to_string<T: Serialize + ?Sized>(document: &T) -> Result<String, serde_json::Error> {
+pub fn to_string<T: Serialize + ?Sized>(document: &T) -> Result<String, serde_json::Error> {
     String::from_utf8(to_vec(document)?).map_err(serde_json::Error::custom)
 }
 
@@ -140,22 +139,29 @@ fn push_value(text: &mut String, value: &Value, layout: Layout<'_>) {
     }
 }
 
+/// The members of an object as JavaScript goes over them: integer keys first and ascending, then the others as they were
+/// written.
+pub fn members_in_order(members: &Map<String, Value>) -> Vec<(&String, &Value)> {
+    let mut members: Vec<(&String, &Value)> = members.iter().collect();
+    members.sort_by_key(|(name, _)| index_of(name).unwrap_or(u32::MAX));
+    members
+}
+
 fn push_members(text: &mut String, members: &Map<String, Value>, layout: Layout<'_>) {
     if members.is_empty() {
         text.push_str("{}");
         return;
     }
-    let mut members: Vec<(&String, &Value)> = members.iter().collect();
-    // The sort is stable, so the other names stay in the order they were written in.
-    members.sort_by(|(left, _), (right, _)| {
-        let indexes = [left, right].map(|name| index_of(name).unwrap_or(u32::MAX));
-        indexes[0].cmp(&indexes[1]).then_with(|| match layout {
-            Layout::Canonical => utf16_order(left, right),
-            Layout::Dense | Layout::Lines { .. } | Layout::ReadingOrder(_) => Ordering::Equal,
-        })
-    });
-    if let Layout::ReadingOrder(order) = layout {
-        members.sort_by(|(left, _), (right, _)| order.compare(left, right));
+    let mut members = members_in_order(members);
+    match layout {
+        Layout::Canonical => {
+            let after_indexes = members.partition_point(|(name, _)| index_of(name).is_some());
+            if let Some(names) = members.get_mut(after_indexes..) {
+                names.sort_by(|(left, _), (right, _)| utf16_order(left, right));
+            }
+        }
+        Layout::ReadingOrder(order) => members.sort_by(|(left, _), (right, _)| order.compare(left, right)),
+        Layout::Dense | Layout::Lines { .. } => {}
     }
     let inside = layout.inside();
     text.push('{');

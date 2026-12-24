@@ -93,7 +93,7 @@ pub(crate) struct Turn {
 }
 
 /// Why a command did not do what was asked. A client only learns that it failed, because every client shows a message of
-/// its own. The reason is for the journal.
+/// its own. The reason is for the event of the command.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommandFailure {
     /// The command belongs to a part that this engine does not have yet.
@@ -122,24 +122,6 @@ pub(crate) enum CommandFailure {
 }
 
 impl CommandFailure {
-    /// A closed word, for the journal.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::NotPorted => "not-ported",
-            Self::FileNotRead => "file-not-read",
-            Self::MergeRefused(code) => code.as_str(),
-            Self::NotAnswered => "not-answered",
-            Self::ConfigurationRefused(_) => "configuration-refused",
-            Self::NoPublication => "no-publication",
-            Self::NotPublished(_) => "not-published",
-            Self::NotStored(_) => "not-stored",
-            Self::SourceNotCollected(_) | Self::SourcesNotCollected => "source-not-collected",
-            Self::Stopping => "stopping",
-            Self::Panicked => "panicked",
-            Self::Inconsistent => "inconsistent",
-        }
-    }
-
     fn code(self) -> ErrorCode {
         if let Self::MergeRefused(code) = self {
             code
@@ -347,7 +329,22 @@ impl Commands {
             _ if is_cancelled => Err(aborted(NOT_COMPLETED)),
             Ok(output) => Ok(output),
             Err(failure) => {
-                report::command_failed(turn.command.name(), failure.as_str());
+                // The TypeScript engine cannot fail for one of these two reasons. For all others it says nothing here either.
+                match failure {
+                    CommandFailure::NotPorted => report::command_failed(turn.command.name(), "not-ported"),
+                    CommandFailure::Panicked => report::command_failed(turn.command.name(), "panicked"),
+                    CommandFailure::FileNotRead
+                    | CommandFailure::MergeRefused(_)
+                    | CommandFailure::NotAnswered
+                    | CommandFailure::ConfigurationRefused(_)
+                    | CommandFailure::NoPublication
+                    | CommandFailure::NotPublished(_)
+                    | CommandFailure::NotStored(_)
+                    | CommandFailure::SourceNotCollected(_)
+                    | CommandFailure::SourcesNotCollected
+                    | CommandFailure::Stopping
+                    | CommandFailure::Inconsistent => {}
+                }
                 Err(ErrorPayload {
                     code: failure.code(),
                     message: failure.message().to_owned(),
