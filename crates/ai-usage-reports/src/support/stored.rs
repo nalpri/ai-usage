@@ -332,7 +332,7 @@ pub(crate) fn is_provider_status(value: &Value) -> bool {
     )
 }
 
-fn is_provider(value: &Value) -> bool {
+pub(crate) fn is_provider(value: &Value) -> bool {
     has_some(
         value,
         &["generatedAt", "key", "label", "source", "state", "windows"],
@@ -451,7 +451,7 @@ fn is_instant(value: &Value) -> bool {
 }
 
 /// An instant in the spelling of a provider.
-fn is_timestamp(value: &Value) -> bool {
+pub(crate) fn is_timestamp(value: &Value) -> bool {
     value.as_str().is_some_and(is_rfc3339)
 }
 

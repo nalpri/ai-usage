@@ -3,15 +3,15 @@
 
 mod support;
 
-use std::fs::{File, write};
+use std::fs::write;
 use std::io::pipe;
 
 use rustix::fs::{CWD, FileType, Mode, mknodat};
-use serde_json::json;
+use serde_json::{Value, from_str, json};
 use support::{Answer, Machine};
 
 const LIST: &str = "projects list --paths desk.json";
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 fn refusal(file: &str) -> Answer {
     Answer {
@@ -33,6 +33,20 @@ fn snapshot_with(rows: &str) -> String {
         "warnings": [{ "message": "It said so." }],
     });
     snapshot.to_string().replace("\"<rows>\"", rows)
+}
+
+/// An export with a Session for each of these projects, all of one place. The names are written as they are in JSON, and the
+/// Sessions of another place are others.
+fn snapshot_of(place: &str, projects: &[&str]) -> String {
+    let golden: Value = from_str(include_str!("golden/files.json")).unwrap();
+    let mut row: Value = from_str(golden["many"]["row"].as_str().unwrap()).unwrap();
+    row["project"] = "<project>".into();
+    row["source"]["sourcePath"] = place.into();
+    row["source"]["sourceSessionId"] = format!("{place}/<id>").into();
+    let row = row.to_string();
+    let rows = projects.iter().enumerate();
+    let rows = rows.map(|(id, project)| row.replace("<id>", &id.to_string()).replace("<project>", project));
+    snapshot_with(&format!("[{}]", rows.collect::<Vec<_>>().join(",")))
 }
 
 #[test]
@@ -57,19 +71,60 @@ fn a_pipe_and_a_file_that_is_too_large_are_refused() {
     mknodat(CWD, machine.at("work/pipe"), FileType::Fifo, Mode::RUSR, 0).unwrap();
     assert_eq!(machine.run("projects list --paths pipe"), refusal("pipe"));
 
+    // Blanks at the end say nothing, so the size is all that is wrong with the first.
     let text = snapshot_with("[]");
-    let large = machine.at("work/desk.json");
-    write(&large, &text).unwrap();
-    File::options()
-        .write(true)
-        .open(&large)
-        .unwrap()
-        .set_len(MAX_BYTES + 1)
-        .unwrap();
+    let of_size = |bytes: usize| format!("{text}{}", " ".repeat(bytes - text.len()));
+    write(machine.at("work/desk.json"), of_size(MAX_BYTES + 1)).unwrap();
     assert_eq!(machine.run(LIST), refusal("desk.json"));
-    let spaces = " ".repeat(usize::try_from(MAX_BYTES).unwrap() - text.len());
-    write(&large, format!("{text}{spaces}")).unwrap();
+    write(machine.at("work/desk.json"), of_size(MAX_BYTES)).unwrap();
     assert_eq!(machine.run(LIST).code, Some(0));
+}
+
+/// An export has the name of a project in one of its Sessions, and all the others of the same place get it.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_sessions_of_a_place_share_the_name_of_its_project() {
+    let machine = Machine::new();
+    let mut projects = ["atlas"; 400];
+    let name = "A".repeat(1 << 20);
+    projects[0] = &name;
+    write(machine.at("work/desk.json"), snapshot_of("/synthetic/atlas", &projects)).unwrap();
+    // With a name for each Session, they would take 400 MB more.
+    let none = machine.run_within(200, "merge desk.json --json --min-tokens 6001");
+    assert_eq!((none.code, none.stdout.as_str()), (Some(0), "[]\n"), "{}", none.stderr);
+    let all = machine.run_within(200, "merge desk.json");
+    assert_eq!(all.code, Some(0), "{}", all.stderr);
+    assert!(all.stdout.contains("400 sessions"), "{}", all.stdout);
+}
+
+/// What nobody looks into takes no more than its text does.
+#[test]
+#[cfg(target_os = "linux")]
+fn what_is_beside_the_sessions_is_not_held_as_values() {
+    let machine = Machine::new();
+    for (member, item) in [("datasets", "0"), ("datasets", r#"{"":0}"#), ("facets", r#"{"":0}"#)] {
+        let items = vec![item; 8_000_000 / (item.len() + 1)].join(",");
+        let text = snapshot_with("[]").replacen('{', &format!(r#"{{"{member}":{{"x":[{items}]}},"#), 1);
+        write(machine.at("work/desk.json"), text).unwrap();
+        let answer = machine.run_within(200, "merge desk.json --payload-json");
+        assert_eq!(answer.code, Some(0), "{member} of {item}: {}", answer.stderr);
+        assert_eq!(answer.stdout.contains(&items), member == "datasets");
+    }
+}
+
+/// A text that was cut in the middle of a character needs a mark that no other text holds, and there are 32 of them.
+#[test]
+fn files_that_leave_no_mark_for_a_name_that_was_cut_are_refused_by_name() {
+    let machine = Machine::new();
+    let marks: String = ('\u{fdd0}'..='\u{fdef}').collect();
+    let (first, last) = marks.split_at(marks.len() / 2);
+    for (file, project) in [("one.json", first), ("two.json", last), ("cut.json", r"cut \ud83e")] {
+        write(machine.at(&format!("work/{file}")), snapshot_of(file, &[project])).unwrap();
+    }
+    assert_eq!(machine.run("merge one.json two.json --json").code, Some(0));
+    assert_eq!(machine.run("merge cut.json two.json --json").code, Some(0));
+    assert_eq!(machine.run("merge one.json two.json cut.json"), refusal("cut.json"));
+    assert_eq!(machine.run("merge cut.json one.json two.json"), refusal("two.json"));
 }
 
 #[test]

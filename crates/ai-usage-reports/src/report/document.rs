@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use super::analytics::Calculation;
 use super::groups::project_groups;
-use super::{Report, ReportError, ReportRow};
+use super::{Origin, Report, ReportError, ReportRow, RowText};
 
 /// The members that follow from others, or from the configuration of the projects.
 const DERIVED: [&str; 8] = [
@@ -85,9 +85,7 @@ impl Report<'_> {
             self.len() - shown
         )?;
         out.write_all(&analytics)?;
-        for (name, value) in self.other_members(groups) {
-            write!(out, r#","{name}":{}"#, self.support.spelled(&stringify(&value)))?;
-        }
+        self.write_other_members(groups, out)?;
         Ok(out.write_all(b"}")?)
     }
 
@@ -115,24 +113,49 @@ impl Report<'_> {
     }
 
     /// The members that a payload only has when there is something to say.
-    fn other_members(&self, groups: Option<Vec<Value>>) -> Vec<(&'static str, Value)> {
+    fn write_other_members(&self, groups: Option<Vec<Value>>, out: &mut impl Write) -> Result<(), ReportError> {
         let of_support = |name: &str| self.support.value().get(name).cloned();
-        let warnings = (!self.warnings.is_empty()).then(|| Value::Array(self.warnings.clone()));
-        let datasets = of_support("datasets").and_then(|mut datasets| {
-            let members = datasets.as_object_mut()?;
-            members.shift_remove(RETIRED_DATASET);
-            (!members.is_empty()).then_some(datasets)
-        });
+        let written = |value: &Value| self.support.spelled(&stringify(value)).into_owned();
+        let warnings: Vec<&str> = self.warnings.iter().map(|warning| warning.json.as_str()).collect();
+        let datasets = match &self.origin {
+            Origin::Published { .. } => of_support("datasets")
+                .and_then(without_retired_dataset)
+                .as_ref()
+                .map(written),
+            Origin::Files { datasets, .. } => datasets.clone(),
+        };
         let members = [
-            ("projectGroups", groups.map(Value::Array)),
-            ("projectGroupConfigs", of_support("projectGroupConfigs")),
-            ("warnings", warnings),
+            ("projectGroups", groups.map(|groups| written(&Value::Array(groups)))),
+            (
+                "projectGroupConfigs",
+                of_support("projectGroupConfigs").as_ref().map(written),
+            ),
+            (
+                "warnings",
+                (!warnings.is_empty()).then(|| format!("[{}]", warnings.join(","))),
+            ),
             ("datasets", datasets),
-            ("facets", of_support("facets").and_then(without_retired_facet)),
+            (
+                "facets",
+                of_support("facets")
+                    .and_then(without_retired_facet)
+                    .as_ref()
+                    .map(written),
+            ),
         ];
-        let known = members.into_iter().filter_map(|(name, value)| Some((name, value?)));
-        known.collect()
+        for (name, json) in members {
+            if let Some(json) = json {
+                write!(out, r#","{name}":{json}"#)?;
+            }
+        }
+        Ok(())
     }
+}
+
+fn without_retired_dataset(mut datasets: Value) -> Option<Value> {
+    let members = datasets.as_object_mut()?;
+    members.shift_remove(RETIRED_DATASET);
+    (!members.is_empty()).then_some(datasets)
 }
 
 fn without_retired_facet(mut facets: Value) -> Option<Value> {
@@ -151,18 +174,17 @@ impl ReportRow<'_> {
     /// The members of the row without the derived ones, and the text that they were read from.
     fn members(&self, root: Option<&str>) -> Result<(ExactJson, Map<String, Value>), StoreFailure> {
         let invalid = || StoreFailure::corrupt("Served report revision contains an invalid serialized row");
-        let json = ExactJson::read(self.json).map_err(|_| invalid())?;
+        let of_the_project = match self.text {
+            RowText::Published(_) => OF_A_PUBLISHED_PROJECT,
+            RowText::File(_) => OF_A_PROJECT_OF_FILES,
+        };
+        let json = ExactJson::read(&self.json()?).map_err(|_| invalid())?;
         let row = json.value().as_object().ok_or_else(invalid)?;
         let own = row.iter().filter(|(name, _)| !DERIVED.contains(&name.as_str()));
         let mut members: Map<String, Value> = own.map(|(name, value)| (name.clone(), value.clone())).collect();
         if let Some(source) = members.get_mut("source").and_then(Value::as_object_mut) {
             source.insert("rootSourceSessionId".to_owned(), root_value(&json, source, root));
         }
-        let of_the_project = if self.is_published {
-            OF_A_PUBLISHED_PROJECT
-        } else {
-            OF_A_PROJECT_OF_FILES
-        };
         for name in of_the_project {
             if let Some(value) = row.get(name) {
                 members.insert(name.to_owned(), value.clone());

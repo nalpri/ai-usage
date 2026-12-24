@@ -3,11 +3,14 @@
 //!
 //! Such a file comes from anywhere, so nothing of it is used when one part breaks a rule.
 
+mod cuts;
 mod datasets;
 mod parts;
 mod projects;
 mod report;
+pub(crate) mod rows;
 mod settings;
+mod written;
 
 use std::collections::HashMap;
 
@@ -20,13 +23,13 @@ use indexmap::IndexMap;
 use indexmap::map::Entry;
 use serde_json::{Map, Value};
 
-use crate::report::Warning;
-use crate::support::stored::{
-    has_exactly, has_some, is_filled, is_finite, is_list, is_one_of, is_provider_status, is_warning,
-};
+use crate::report::{Warning, WrittenWarning};
+use crate::support::stored::{has_exactly, has_some, is_filled, is_one_of, is_warning};
+use cuts::Cuts;
 use datasets::Datasets;
 pub use projects::ProjectSource;
 pub use settings::ProjectSettings;
+use written::written_again;
 
 /// The largest file that is read.
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -49,8 +52,10 @@ const MEMBERS: [&str; 9] = [
 pub struct Snapshot {
     generated_at: Instant,
     rows: Vec<Row>,
-    warnings: Vec<Exported>,
-    datasets: Option<ExactJson>,
+    /// Of the texts that tell which projects the Sessions belong to.
+    cuts: Cuts,
+    warnings: Vec<WrittenWarning>,
+    datasets: datasets::Exported,
 }
 
 #[derive(Debug)]
@@ -61,6 +66,7 @@ struct Row {
     json: String,
 }
 
+/// It is no snapshot, or none that can be read beside the others.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 #[error("The text is no usage snapshot.")]
 pub struct InvalidSnapshot;
@@ -76,21 +82,14 @@ impl Snapshot {
 pub struct Merged {
     /// By their keys: when the snapshot of a row was made, and the row.
     rows: IndexMap<String, (Instant, String)>,
+    cuts: Cuts,
     warnings: Vec<MergeWarning>,
     datasets: Datasets,
 }
 
-/// A warning that a snapshot came with.
-#[derive(Debug)]
-struct Exported {
-    said: Warning,
-    /// As `JSON.stringify` writes it.
-    json: String,
-}
-
 #[derive(Debug)]
 enum MergeWarning {
-    Exported(Exported),
+    Exported(WrittenWarning),
     /// Two snapshots say something else of the Session with this key.
     Differs(String),
 }
@@ -100,12 +99,16 @@ const DIFFERS: &str = "Duplicate source row differs; kept newest snapshot row";
 impl Merged {
     /// A Session that was there already keeps its place, and has the row of the newest snapshot. Of two that are equally
     /// new, that is the last one.
-    pub fn add(&mut self, snapshot: Snapshot) {
-        self.warnings
-            .extend(snapshot.warnings.into_iter().map(MergeWarning::Exported));
-        if let Some(datasets) = &snapshot.datasets {
-            self.datasets.add(datasets, snapshot.generated_at);
+    pub fn add(&mut self, snapshot: Snapshot) -> Result<(), InvalidSnapshot> {
+        self.cuts = self.cuts.with(snapshot.cuts).ok_or(InvalidSnapshot)?;
+        let said = snapshot.warnings.into_iter().map(MergeWarning::Exported);
+        if self.warnings.is_empty() {
+            // Otherwise a list of millions of them is there twice for a moment.
+            self.warnings = said.collect();
+        } else {
+            self.warnings.extend(said);
         }
+        self.datasets.add(snapshot.datasets, snapshot.generated_at);
         for Row { key, json } in snapshot.rows {
             match self.rows.entry(key) {
                 Entry::Vacant(place) => {
@@ -123,6 +126,7 @@ impl Merged {
                 }
             }
         }
+        Ok(())
     }
 
     pub fn warnings(&self) -> Vec<Warning> {
@@ -143,11 +147,14 @@ impl MergeWarning {
     }
 
     /// What a report says.
-    fn json(&self) -> String {
+    fn written(self) -> Result<WrittenWarning, serde_json::Error> {
         match self {
-            Self::Exported(exported) => exported.json.clone(),
+            Self::Exported(exported) => Ok(exported),
             // The parts of a key are spelled as in JSON already.
-            Self::Differs(key) => format!(r#"{{"operation":"mergeUsageSnapshots","message":"{DIFFERS}: {key}"}}"#),
+            Self::Differs(key) => {
+                let json = format!(r#"{{"operation":"mergeUsageSnapshots","message":"{DIFFERS}: {key}"}}"#);
+                WrittenWarning::read(&json)
+            }
         }
     }
 }
@@ -182,36 +189,34 @@ fn read(text: &str, order: &TextOrder) -> Option<Snapshot> {
         has_vcs: version > 2,
     };
     let rows = parts::items(members.get("rows")?, MAX_ROWS)?;
-    let rows = rows.into_iter().map(|json| origin.row(json));
+    let mut cuts = Cuts::default();
+    let rows = rows.into_iter().map(|json| origin.row(json, &mut cuts));
     let rows: Vec<Row> = rows.collect::<Option<_>>()?;
-    // Nothing when there is no such member, and no snapshot when there is a wrong one.
-    let optional = |name: &str, is_valid: fn(&Value) -> bool| {
-        if !members.contains_key(name) {
-            return Some(None);
-        }
-        part(name).filter(|json| is_valid(json.value())).map(Some)
-    };
-    let datasets = optional("datasets", are_datasets)?;
-    optional("facets", is_json_object)?;
-    let warnings = optional("warnings", |value| is_list(value, is_warning))?;
-    let warnings = warnings.map(|json| {
-        let warnings = json.value().as_array().into_iter().flatten();
-        let exported = warnings.map(|warning| Exported {
-            said: Warning::of(&json, warning),
-            json: json.spelled(&stringify(warning)).into_owned(),
-        });
-        exported.collect()
-    });
+    // A member that is missing says nothing, and one that is wrong makes it no snapshot.
+    let optional = |name: &str| members.get(name).copied();
+    if let Some(facets) = optional("facets") {
+        // Nobody reads them here.
+        written_again(facets).filter(|facets| facets.starts_with('{'))?;
+    }
+    let datasets =
+        optional("datasets").map_or_else(|| Some(datasets::Exported::default()), datasets::Exported::read)?;
+    let said = parts::items(optional("warnings").unwrap_or("[]"), usize::MAX)?;
+    let mut warnings = Vec::with_capacity(said.len());
+    for json in said {
+        let json = ExactJson::read(json).ok().filter(|json| is_warning(json.value()))?;
+        warnings.push(WrittenWarning::of(&json, json.value()));
+    }
     Some(Snapshot {
         generated_at,
         rows,
-        warnings: warnings.unwrap_or_default(),
+        cuts,
+        warnings,
         datasets,
     })
 }
 
 impl Origin<'_> {
-    fn row(&self, json: &str) -> Option<Row> {
+    fn row(&self, json: &str, cuts: &mut Cuts) -> Option<Row> {
         let json = ExactJson::read(json).ok()?;
         let row = json.value().as_object()?;
         let source = row.get("source")?.as_object()?;
@@ -220,7 +225,21 @@ impl Origin<'_> {
             && (self.has_model_segments || !row.contains_key("modelSegments"))
             && (self.has_vcs || !source.contains_key("vcs"))
             && machine == self.machine;
-        is_valid.then(|| Row {
+        if !is_valid {
+            return None;
+        }
+        let of_the_project = [row.get("project"), row.get("harness")];
+        let of_the_source = ["machineId", "machineLabel", "sourcePath"].map(|name| source.get(name));
+        for text in of_the_project
+            .iter()
+            .chain(&of_the_source)
+            .copied()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            cuts.add(&json, text);
+        }
+        Some(Row {
             key: key_of(&json, row, source),
             json: json.spelled(&stringify(json.value())).into_owned(),
         })
@@ -278,12 +297,4 @@ fn is_source(value: &Value) -> bool {
         "platform" => is_one_of(value, &["macos", "linux", "windows"]),
         _ => false,
     })
-}
-
-fn is_json_object(value: &Value) -> bool {
-    value.is_object() && is_finite(value)
-}
-
-fn are_datasets(value: &Value) -> bool {
-    is_json_object(value) && value.get("providerStatus").is_none_or(is_provider_status)
 }

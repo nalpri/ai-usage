@@ -29,7 +29,7 @@ impl Program<'_> {
     pub(crate) async fn projects(&self, files: Vec<String>, output: &Output, errors: &Output) -> Result<(), CliError> {
         let (sources, warnings) = self.unless_cancelled(move || read(files)).await?;
         // They have their colours even where nobody sees any.
-        let warnings = warnings::render(&warnings::lines_of(&warnings), Colours { are_shown: true });
+        let warnings = warnings::render(warnings::lines_of(warnings.iter()), Colours { are_shown: true });
         let told = errors.deliver(warnings).await;
         output.deliver(table(&sources)).await.map_err(OutputError::from)?;
         Ok(told.map_err(OutputError::from)?)
