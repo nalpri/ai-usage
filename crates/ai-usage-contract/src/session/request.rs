@@ -39,18 +39,18 @@ pub struct SessionQuery {
 }
 
 /// Which Sessions a list holds. A list of values that is empty leaves nothing out.
+///
+/// In a list, the spaces around a value count for nothing. No text has more than 512 UTF-16 units: a character such as an emoji has two.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SessionFilters {
     pub fields: SessionFieldFilters,
-    /// Harnesses, as they are shown.
-    #[schema(max_items = 100)]
+    #[schema(schema_with = harnesses)]
     pub harness: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub local_time_cell: Option<LocalTimeCell>,
-    /// Identities of machines.
-    #[schema(max_items = 100)]
+    #[schema(schema_with = machines)]
     pub machine: Vec<String>,
     /// A Session of unknown origin is never left out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,12 +106,25 @@ impl PartialSchema for ExactValues {
             .schema_type(Type::String)
             .min_length(Some(1))
             .max_length(Some(MAX_VALUE_UNITS));
-        let values = ArrayBuilder::new()
-            .items(ObjectBuilder::new().schema_type(Type::String))
-            .min_items(Some(1))
-            .max_items(Some(MAX_VALUES));
-        OneOfBuilder::new().item(value).item(values).into()
+        OneOfBuilder::new()
+            .item(value)
+            .item(filter_list().min_items(Some(1)))
+            .into()
     }
+}
+
+fn harnesses() -> RefOr<Schema> {
+    filter_list().description(Some("Harnesses, as they are shown.")).into()
+}
+
+fn machines() -> RefOr<Schema> {
+    filter_list().description(Some("Identities of machines.")).into()
+}
+
+fn filter_list() -> ArrayBuilder {
+    ArrayBuilder::new()
+        .items(ObjectBuilder::new().schema_type(Type::String).min_length(Some(1)))
+        .max_items(Some(MAX_VALUES))
 }
 
 impl ToSchema for ExactValues {}

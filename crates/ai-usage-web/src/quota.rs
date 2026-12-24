@@ -14,12 +14,12 @@ use ai_usage_domain::quota::window::{QuotaWindow, QuotaWindowScope};
 use ai_usage_reports::quota::{QuotaHistoryQuestion, quota_history};
 use ai_usage_store::quota_read::QuotaFilter;
 
-use crate::operation::{Answer, Failure};
+use crate::operation::{Answer, Encoded, Failure};
 use crate::services::Services;
 
 impl Answer<contract::Announcements> for Services {
-    async fn answer(&self, _request: EmptyRequest) -> Result<contract::ResetAnnouncements, Failure> {
-        self.announcements.read().await.map_err(|error| {
+    async fn answer(&self, _request: EmptyRequest) -> Result<Encoded<contract::Announcements>, Failure> {
+        let announcements = self.announcements.read().await.map_err(|error| {
             Failure::new(
                 Refusal::of_operation::<contract::Announcements>(
                     Family::Unavailable,
@@ -28,39 +28,40 @@ impl Answer<contract::Announcements> for Services {
                 ),
                 error,
             )
-        })
+        })?;
+        Encoded::of(&announcements)
     }
 }
 
 impl Answer<contract::History> for Services {
-    async fn answer(&self, request: contract::QuotaHistoryRequest) -> Result<contract::QuotaHistory, Failure> {
+    async fn answer(&self, request: contract::QuotaHistoryRequest) -> Result<Encoded<contract::History>, Failure> {
         let (clock, zone) = (self.clock, self.zone.clone());
         let unavailable = Refusal::of_operation::<contract::History>(
             Family::Unavailable,
             "Provider quota history is temporarily unavailable.",
             None,
         );
-        let history = self
-            .read_store(unavailable, move |snapshot| {
-                let question = QuotaHistoryQuestion {
-                    from: request.from.as_str(),
-                    to: request.to.as_str(),
-                    filter: QuotaFilter {
-                        machine_id: request.machine_id.as_ref().map(Name::trimmed),
-                        provider_key: request.provider_key.as_ref().map(Name::trimmed),
-                    },
-                    maximum_points: request.maximum_points.unwrap_or_default().get() as usize,
-                    zone: &zone,
-                };
-                quota_history(snapshot, question, || clock.now())
-            })
-            .await?;
-        answer_of(history).map_err(|member| {
-            Failure::new(
-                Refusal::invalid_answer(),
-                format!("the store holds a value that its answer does not allow as {member}"),
-            )
+        self.read_store(unavailable, move |snapshot| {
+            let question = QuotaHistoryQuestion {
+                from: request.from.as_str(),
+                to: request.to.as_str(),
+                filter: QuotaFilter {
+                    machine_id: request.machine_id.as_ref().map(Name::trimmed),
+                    provider_key: request.provider_key.as_ref().map(Name::trimmed),
+                },
+                maximum_points: request.maximum_points.unwrap_or_default().get() as usize,
+                zone: &zone,
+            };
+            let history = quota_history(snapshot, question, || clock.now())?;
+            let answer = answer_of(history).map_err(|member| {
+                Failure::new(
+                    Refusal::invalid_answer(),
+                    format!("the store holds a value that its answer does not allow as {member}"),
+                )
+            });
+            Ok(answer.and_then(|answer| Encoded::of(&answer)))
         })
+        .await?
     }
 }
 

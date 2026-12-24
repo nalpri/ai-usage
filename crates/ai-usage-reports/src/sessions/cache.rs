@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ai_usage_store::session_read::{CampaignItem, SessionTotals};
 
-/// Each may hold the 50,000 Sessions of a report.
 const MAX_LISTS: usize = 8;
+/// In all the lists. One of the largest report has 50,000, and takes some 20 MiB.
+const MAX_ITEMS: usize = 200_000;
 const MAX_TOTALS: usize = 64;
 
 pub(super) type Items = Arc<Vec<CampaignItem>>;
@@ -36,6 +37,7 @@ impl Cache {
         let items = Arc::new(items);
         let mut kept = self.items.lock().unwrap_or_else(PoisonError::into_inner);
         kept.keep(identity, Arc::clone(&items), MAX_LISTS);
+        kept.shrink(MAX_ITEMS, |items| items.len());
         items
     }
 
@@ -81,6 +83,13 @@ impl<T: Clone> Recent<T> {
             self.0.pop_front();
         }
     }
+
+    /// Leaves the oldest entries until the others are no larger than this together. The last one stays, however large.
+    fn shrink(&mut self, maximum: usize, size: impl Fn(&T) -> usize) {
+        while self.0.len() > 1 && self.0.iter().map(|(_, value)| size(value)).sum::<usize>() > maximum {
+            self.0.pop_front();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -105,6 +114,20 @@ mod tests {
         cache.keep_items(identity("one more"), Vec::new());
         assert!(cache.items(&identity("0")).is_some());
         assert!(cache.items(&identity("1")).is_none());
+    }
+
+    #[test]
+    fn large_lists_leave_earlier_but_for_the_last() {
+        let mut kept = Recent::default();
+        let mut lists_after = |list: &str, size: usize| {
+            kept.keep(identity(list), size, MAX_LISTS);
+            kept.shrink(10, |size| *size);
+            kept.0.iter().map(|(_, size)| *size).collect::<Vec<_>>()
+        };
+        assert_eq!(lists_after("a", 4), [4]);
+        assert_eq!(lists_after("b", 6), [4, 6]);
+        assert_eq!(lists_after("c", 5), [5]);
+        assert_eq!(lists_after("d", 11), [11]);
     }
 
     #[test]

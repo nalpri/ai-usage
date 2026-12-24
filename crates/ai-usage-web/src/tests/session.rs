@@ -61,7 +61,10 @@ async fn questions_are_answered_as_the_typescript_application_answers_them() {
         assert_eq!(status.as_u16(), exchange["status"], "{context}: {body}");
         match exchange.get("answer") {
             Some(expected) => assert_eq!(canonical(&body), canonical(expected), "{context}"),
-            None => assert_eq!(sha256_hex(&canonical(&body)), exchange["digest"], "{context}: {body}"),
+            None => {
+                assert_eq!(canonical(&body).len(), exchange["bytes"], "{context}: {body}");
+                assert_eq!(sha256_hex(&canonical(&body)), exchange["digest"], "{context}: {body}");
+            }
         }
     }
 }
@@ -142,4 +145,38 @@ async fn nothing_is_measured_unless_it_is_asked_for() {
     let server = Server::of(Store::new(&golden(), "empty")).await;
     let (status, _, _) = answer_of(server.request(Method::GET, perf::PATH)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A page that is told that a question failed can ask for less, which helps when the data is too large. The few bytes around
+/// it are no matter of the question.
+#[tokio::test]
+async fn an_answer_ends_at_the_limit_of_its_operation() {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let golden = golden();
+    let question = golden["exchanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|exchange| exchange["procedure"] == "lookup" && exchange["damage"] == "no support");
+    let question = question.unwrap()["question"].as_str().unwrap();
+    let ask = async |path_bytes: usize| {
+        let store = Store::new(&golden, "varied").change(&format!(
+            "UPDATE served_report_rows
+             SET row_json = json_set(row_json, '$.source.sourcePath', replace(hex(zeroblob({path_bytes})), '00', 'a'))"
+        ));
+        let server = Server::of(store).await;
+        let response = server.post("/api/v1/session/lookup", question).send().await.unwrap();
+        let status = response.status();
+        (status, response.text().await.unwrap())
+    };
+    let (_, short) = ask(1).await;
+    let longest = LIMIT - short.len() + 1;
+    let (status, body) = ask(longest).await;
+    assert_eq!((status, body.len()), (StatusCode::OK, LIMIT));
+    let (status, body) = ask(longest + 1).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body.contains("IncompatibleStore"), "{body}");
+    let (status, body) = ask(longest + 1000).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("QueryFailed"), "{body}");
 }

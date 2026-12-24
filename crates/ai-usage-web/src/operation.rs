@@ -1,8 +1,9 @@
 //! One request for an operation, from its body to its answer.
 
 use std::error::Error;
+use std::marker::PhantomData;
 
-use ai_usage_contract::answer::to_json;
+use ai_usage_contract::answer::{Unwritten, to_json};
 use ai_usage_contract::operation::{Access, MAXIMUM_BODY_BYTES, Operation};
 use ai_usage_contract::refusal::Refusal;
 use ai_usage_contract::request::Request as _;
@@ -25,20 +26,55 @@ const MAXIMUM_URL_BYTES: usize = 16 * 1024;
 
 /// How an operation is answered. Every operation of the contract needs one: the routes ask for it.
 pub(crate) trait Answer<O: Operation> {
-    fn answer(&self, request: O::Request) -> impl Future<Output = Result<O::Answer, Failure>> + Send;
+    fn answer(&self, request: O::Request) -> impl Future<Output = Result<Encoded<O>, Failure>> + Send;
+}
+
+/// An answer as it is sent. A large one takes long to write, so whoever reads the store for it writes it too, and not the
+/// threads that serve every request.
+pub(crate) struct Encoded<O> {
+    json: Vec<u8>,
+    operation: PhantomData<fn() -> O>,
+}
+
+impl<O: Operation> Encoded<O> {
+    pub(crate) fn of(answer: &O::Answer) -> Result<Self, Failure> {
+        if O::MAXIMUM_ANSWER_BYTES < MAXIMUM_BODY_BYTES {
+            return Self::within(answer, O::MAXIMUM_ANSWER_BYTES)
+                .map_err(|error| Failure::new(Refusal::invalid_answer(), error));
+        }
+        Self::within(answer, MAXIMUM_BODY_BYTES).map_err(|error| match error {
+            Unwritten::TooLarge(_) => Failure {
+                refused_by: Stopped::ByListener(Refusal::answer_too_large()),
+                cause: Some(error.into()),
+            },
+            Unwritten::Json(error) => Failure::new(Refusal::invalid_answer(), error),
+        })
+    }
+
+    /// For an operation that has more to say about its size than the limit.
+    pub(crate) fn within(answer: &O::Answer, maximum: usize) -> Result<Self, Unwritten> {
+        Ok(Self {
+            json: to_json(answer, maximum)?,
+            operation: PhantomData,
+        })
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.json.len()
+    }
 }
 
 /// A refusal, and what the client is not told.
 #[derive(Debug)]
 pub(crate) struct Failure {
-    refusal: Refusal,
+    refused_by: Stopped,
     cause: Option<Box<dyn Error + Send + Sync>>,
 }
 
 impl Failure {
     pub(crate) fn new(refusal: Refusal, cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
         Self {
-            refusal,
+            refused_by: Stopped::ByOperation(refusal),
             cause: Some(cause.into()),
         }
     }
@@ -46,7 +82,10 @@ impl Failure {
 
 impl From<Refusal> for Failure {
     fn from(refusal: Refusal) -> Self {
-        Self { refusal, cause: None }
+        Self {
+            refused_by: Stopped::ByOperation(refusal),
+            cause: None,
+        }
     }
 }
 
@@ -60,29 +99,33 @@ where
     }
     let input = match read_request::<O>(&application, request).await {
         Ok(input) => input,
-        Err(Stopped::ByListener(refusal)) => return rejected(&refusal),
-        Err(Stopped::ByOperation(refusal)) => return refused(&refusal),
+        Err(stopped) => return stopped.response(),
     };
-    let answer = application.services.answer(input).await;
-    match answer.and_then(|answer| encode::<O>(&answer)) {
-        Ok(body) if body.len() > MAXIMUM_BODY_BYTES => {
-            tell_failure(O::ID, &format!("its answer has {} bytes", body.len()));
-            rejected(&Refusal::answer_too_large())
-        }
-        Ok(body) => answered(body),
-        Err(Failure { refusal, cause }) => {
+    match application.services.answer(input).await {
+        Ok(answer) => answered(answer.json),
+        Err(Failure { refused_by, cause }) => {
             if let Some(cause) = cause {
                 tell_failure(O::ID, &told(cause.as_ref()));
             }
-            refused(&refusal)
+            refused_by.response()
         }
     }
 }
 
 /// Who refused a request. The two do not write their headers alike.
+#[derive(Debug)]
 enum Stopped {
     ByListener(Refusal),
     ByOperation(Refusal),
+}
+
+impl Stopped {
+    fn response(&self) -> Response {
+        match self {
+            Self::ByListener(refusal) => rejected(refusal),
+            Self::ByOperation(refusal) => refused(refusal),
+        }
+    }
 }
 
 async fn read_request<O: Operation>(application: &Application, request: Request) -> Result<O::Request, Stopped> {
@@ -160,15 +203,6 @@ pub(crate) async fn read_body(body: Body, maximum: usize) -> Result<Bytes, Unrea
         read.extend_from_slice(&chunk);
     }
     Ok(read.into())
-}
-
-fn encode<O: Operation>(answer: &O::Answer) -> Result<Vec<u8>, Failure> {
-    let body = to_json(answer).map_err(|error| Failure::new(Refusal::invalid_answer(), error))?;
-    if body.len() > O::MAXIMUM_ANSWER_BYTES && O::MAXIMUM_ANSWER_BYTES < MAXIMUM_BODY_BYTES {
-        let cause = format!("its answer has {} bytes", body.len());
-        return Err(Failure::new(Refusal::invalid_answer(), cause));
-    }
-    Ok(body)
 }
 
 /// An error with what it comes from: the outer one alone seldom says why.

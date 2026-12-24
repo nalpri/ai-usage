@@ -355,14 +355,10 @@ pub fn campaign_children(
 ) -> Result<ChildrenPage, SessionReadError> {
     let fingerprint = query.children_fingerprint(campaign_key);
     let offset = query.offset(&fingerprint)?;
-    let page_size = query.page_size as usize;
-    let mut children = read(snapshot, query.revision(), now, |revision, order| {
-        // One more than the page holds says whether there is another.
-        let window = (query.page_size + 1, offset);
+    let children = read(snapshot, query.revision(), now, |revision, order| {
+        let window = (query.page_size, offset);
         session_read::campaign_children(revision, campaign_key, &query.filter, &query.sort, window, order)
     })?;
-    let has_more = children.rows.len() > page_size;
-    children.rows.truncate(page_size);
     require_covered(children.shown, children.matched, children.rows.len())?;
     if children
         .root
@@ -374,8 +370,8 @@ pub fn campaign_children(
         ));
     }
     Ok(ChildrenPage {
+        next_cursor: children.has_more.then(|| query.next_cursor(&fingerprint, offset)),
         children,
-        next_cursor: has_more.then(|| query.next_cursor(&fingerprint, offset)),
     })
 }
 
@@ -413,9 +409,12 @@ impl SessionReference<'_> {
     }
 
     fn names(&self, row: &SessionRow) -> bool {
+        let sessions = row.members().get("campaignTotalCount").and_then(Value::as_f64);
         row.text("rowId") == Some(self.row_id)
             || self.source.is_some_and(|source| {
-                row.text("harness") == Some(source.harness)
+                // A row that stands for a campaign is no Session.
+                sessions.is_none_or(|sessions| sessions <= 1.0)
+                    && row.text("harness") == Some(source.harness)
                     && row.source_text("machineId") == Some(source.machine_id)
                     && row.source_text("sourceSessionId") == Some(source.source_session_id)
             })
