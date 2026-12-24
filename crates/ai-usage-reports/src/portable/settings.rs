@@ -29,19 +29,30 @@ impl Default for ProjectSettings {
 
 impl ProjectSettings {
     pub fn read(revision: &ServedRevision<'_>) -> Result<Self, StoreFailure> {
-        let context = local_context(revision)?;
-        if let Some(refusal) = refusal(&context) {
-            return Err(StoreFailure::corrupt(context.document.stored(&refusal)));
-        }
-        let member = |name: &str| {
-            let member = context.document.value().get(name).unwrap_or(&Value::Null);
-            context.document.spelled(&stringify(member)).into_owned()
-        };
-        Ok(Self {
-            aliases: member("projectAliases"),
-            groups: member("projectGroupConfigs"),
-        })
+        Ok(Self::of(&context_of(revision)?))
     }
+
+    pub(super) fn of(context: &LocalContext) -> Self {
+        Self {
+            aliases: member_of(context, "projectAliases"),
+            groups: member_of(context, "projectGroupConfigs"),
+        }
+    }
+}
+
+/// The context of a revision when it keeps every rule.
+pub(super) fn context_of(revision: &ServedRevision<'_>) -> Result<LocalContext, StoreFailure> {
+    let context = local_context(revision)?;
+    match refusal(&context) {
+        Some(refusal) => Err(StoreFailure::corrupt(context.document.stored(&refusal))),
+        None => Ok(context),
+    }
+}
+
+/// A member of the context as it was written.
+pub(super) fn member_of(context: &LocalContext, name: &str) -> String {
+    let member = context.document.value().get(name).unwrap_or(&Value::Null);
+    context.document.spelled(&stringify(member)).into_owned()
 }
 
 /// What is wrong with the context, if anything is.
