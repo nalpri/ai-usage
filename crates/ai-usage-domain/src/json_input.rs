@@ -18,6 +18,7 @@
 //! - A value nested deeper than 127 levels is refused. A number out of range counts as one level.
 //! - A whole number written `1.0` or `1e3` is no integer to a derived type. Read a double where that may come.
 
+use std::borrow::Cow;
 use std::hash::{BuildHasher as _, RandomState};
 use std::sync::LazyLock;
 
@@ -36,7 +37,7 @@ static OUT_OF_RANGE: LazyLock<String> = LazyLock::new(|| {
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error> {
     // Nearly every text is read at once. Only one that was refused is searched for what JavaScript accepts.
     serde_json::from_str(text).or_else(|refused| {
-        let replaced = replaced(text);
+        let replaced = replaced(text, &|_| "\u{fffd}".to_owned());
         // A derived type refuses a repeated member, and a value does not.
         match serde_json::from_str::<Value>(replaced.as_deref().unwrap_or(text)) {
             Ok(value) => serde_json::from_value(value),
@@ -53,6 +54,66 @@ pub fn is_out_of_range(value: &Value) -> bool {
         .is_some_and(|members| members.len() == 1 && members.contains_key(OUT_OF_RANGE.as_str()))
 }
 
+/// JSON whose digest JavaScript wrote, which can be written again byte for byte: the halves that a cut left are told
+/// apart, where [`from_str`] gives them all as U+FFFD.
+///
+/// In a text of the [`value`](Self::value), a half is a mark that the JSON does not hold anywhere else and the four digits
+/// of the half. Compare such texts only with each other, or through [`stored`](Self::stored).
+#[derive(Clone, Debug)]
+pub struct ExactJson {
+    value: Value,
+    /// `None` when nothing was cut.
+    mark: Option<char>,
+}
+
+impl ExactJson {
+    pub fn read(text: &str) -> Result<Self, serde_json::Error> {
+        // These characters are no text to anybody, so the first is free in all but a JSON made to hold it.
+        let is_free = |mark: &char| {
+            let escape = format!("\\u{:04x}", u32::from(*mark));
+            !text.contains(*mark) && !text.to_ascii_lowercase().contains(&escape)
+        };
+        let Some(mark) = text
+            .contains("\\u")
+            .then(|| ('\u{fdd0}'..='\u{fdef}').find(is_free))
+            .flatten()
+        else {
+            return from_str(text).map(|value| Self { value, mark: None });
+        };
+        let marked = replaced(text, &|half| format!("{mark}{half:04x}"));
+        Ok(Self {
+            value: from_str(marked.as_deref().unwrap_or(text))?,
+            mark: marked.is_some().then_some(mark),
+        })
+    }
+
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+
+    /// JSON that was written from this value or a part of it, with each half spelled as JavaScript spells it: `\ud800`.
+    pub fn spelled<'a>(&self, json: &'a str) -> Cow<'a, str> {
+        match self.mark {
+            Some(mark) if json.contains(mark) => Cow::Owned(json.replace(mark, "\\u")),
+            _ => Cow::Borrowed(json),
+        }
+    }
+
+    /// A text of this value as SQLite holds it: U+FFFD for each half.
+    pub fn stored<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        let Some(mark) = self.mark.filter(|mark| text.contains(*mark)) else {
+            return Cow::Borrowed(text);
+        };
+        let mut parts = text.split(mark);
+        let mut stored = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            stored.push('\u{fffd}');
+            stored.push_str(part.get(4..).unwrap_or_default());
+        }
+        Cow::Owned(stored)
+    }
+}
+
 fn without_position(error: &serde_json::Error) -> serde_json::Error {
     let position = format!(" at line {} column {}", error.line(), error.column());
     let message = error.to_string();
@@ -60,7 +121,8 @@ fn without_position(error: &serde_json::Error) -> serde_json::Error {
 }
 
 /// The text with what `serde_json` refuses replaced, or `None` when there is no such thing. What is no JSON stays so.
-fn replaced(text: &str) -> Option<String> {
+/// `in_place_of` gives what stands for a half.
+fn replaced(text: &str, in_place_of: &dyn Fn(u16) -> String) -> Option<String> {
     let bytes = text.as_bytes();
     let mut replaced = String::new();
     let mut copied = 0;
@@ -72,8 +134,17 @@ fn replaced(text: &str) -> Option<String> {
                 is_in_string = !is_in_string;
                 (1, None)
             }
-            b'\\' if is_in_string => escape_at(bytes.get(position..)?),
-            b'-' | b'0'..=b'9' if !is_in_string => number_at(text.get(position..)?),
+            b'\\' if is_in_string => {
+                let (length, half) = escape_at(bytes.get(position..)?);
+                (length, half.map(in_place_of))
+            }
+            b'-' | b'0'..=b'9' if !is_in_string => {
+                let (length, is_out_of_range) = number_at(text.get(position..)?);
+                (
+                    length,
+                    is_out_of_range.then(|| format!(r#"{{"{}":null}}"#, *OUT_OF_RANGE)),
+                )
+            }
             _ => (1, None),
         };
         if let Some(replacement) = replacement {
@@ -90,8 +161,8 @@ fn replaced(text: &str) -> Option<String> {
     Some(replaced)
 }
 
-/// The length of the escape that begins here, and what takes its place when it is half of a pair.
-fn escape_at(bytes: &[u8]) -> (usize, Option<String>) {
+/// The length of the escape that begins here, and its unit when it is half of a pair.
+fn escape_at(bytes: &[u8]) -> (usize, Option<u16>) {
     const HIGH: std::ops::RangeInclusive<u16> = 0xD800..=0xDBFF;
     const LOW: std::ops::RangeInclusive<u16> = 0xDC00..=0xDFFF;
     let Some(unit) = escaped_unit(bytes) else {
@@ -106,7 +177,7 @@ fn escape_at(bytes: &[u8]) -> (usize, Option<String>) {
         return (12, None);
     }
     let is_half = HIGH.contains(&unit) || LOW.contains(&unit);
-    (6, is_half.then(|| "\u{fffd}".to_owned()))
+    (6, is_half.then_some(unit))
 }
 
 /// The UTF-16 unit of an escape such as `\u00e9`.
@@ -118,16 +189,15 @@ fn escaped_unit(bytes: &[u8]) -> Option<u16> {
     u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
 
-/// The length of the number that begins here, and what takes its place when it is out of range.
-fn number_at(text: &str) -> (usize, Option<String>) {
+/// The length of the number that begins here, and whether it is out of range.
+fn number_at(text: &str) -> (usize, bool) {
     let is_part = |character: char| matches!(character, '0'..='9' | '-' | '+' | '.' | 'e' | 'E');
     let length = text.find(|character| !is_part(character)).unwrap_or(text.len());
     let number = text.get(..length).unwrap_or_default();
     let is_infinite = number.parse().is_ok_and(f64::is_infinite);
     // Rust reads numbers that are none in JSON, such as `01e400`.
     let is_json = || serde_json::from_str::<IgnoredAny>(number).is_ok();
-    let mark = || format!(r#"{{"{}":null}}"#, *OUT_OF_RANGE);
-    (length, (is_infinite && is_json()).then(mark))
+    (length, is_infinite && is_json())
 }
 
 #[cfg(test)]
@@ -135,7 +205,7 @@ mod tests {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
-    use super::{from_str, is_out_of_range};
+    use super::{ExactJson, from_str, is_out_of_range};
 
     #[test]
     fn half_of_a_surrogate_pair_reads_as_the_replacement_character() {
@@ -192,6 +262,36 @@ mod tests {
         ] {
             assert!(from_str::<Line>(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn exact_json_tells_the_halves_apart_and_spells_them_as_they_were() {
+        for text in [
+            r#"{"a":"cut \ud83d","b":["\udc00","é\ud83d\ude00"],"c":1}"#,
+            r#""\ud800\ud800ab""#,
+            r#""a text of its own that begins with the first mark \ufdd0d800, and a half \ud800""#,
+            r#"{"plain":"\u00e9"}"#,
+        ] {
+            let json = ExactJson::read(text).unwrap();
+            // As JavaScript writes it: only a half keeps its escape.
+            let expected = text
+                .replace(r"\ud83d\ude00", "\u{1f600}")
+                .replace(r"\ufdd0", "\u{fdd0}")
+                .replace(r"\u00e9", "é");
+            assert_eq!(json.spelled(&json.value().to_string()), expected);
+        }
+        let json = ExactJson::read(r#"["\ud83d", "a\udc00b\ud800", "whole"]"#).unwrap();
+        let texts: Vec<&str> = json
+            .value()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|text| text.as_str().unwrap())
+            .collect();
+        assert_ne!(texts[0], "\u{fffd}");
+        let stored: Vec<_> = texts.iter().map(|text| json.stored(text)).collect();
+        assert_eq!(stored, ["\u{fffd}", "a\u{fffd}b\u{fffd}", "whole"]);
+        assert!(ExactJson::read("{\"a\": ").is_err());
     }
 
     #[test]
