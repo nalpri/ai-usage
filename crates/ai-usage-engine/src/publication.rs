@@ -229,3 +229,49 @@ fn told(revision: &str, published_at: Timestamp) -> Option<Publication> {
         revision: PublicationRevision::parse(revision).ok()?,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use ai_usage_platform::event_log::Origin;
+    use serde_json::json;
+
+    use super::*;
+    use crate::schedule::event_tests::events_in;
+
+    /// Whoever asked for the report gets none then, so the event must not say that there is one.
+    #[tokio::test]
+    async fn a_revision_that_is_none_is_a_failed_publication() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = directory.path().join("logs");
+        let published_at = "2026-07-15T10:00:00Z".parse().unwrap();
+        let log = EventLog::start(
+            Some(place.clone()),
+            None,
+            Origin::new("engine", "engine-one", None),
+            Clock::frozen(published_at),
+            report::StandardError,
+        );
+        let concluded = ["revision-one", "no revision"].map(|revision| {
+            let published = served::Publication {
+                revision: revision.to_owned(),
+                published_at,
+                row_count: 1,
+                rows_bytes: 1,
+                outcome: PublicationOutcome::New,
+                previous: None,
+                desktop_titles_skipped: 0,
+            };
+            conclude(log.begin(events::PUBLICATION), Ok(published)).map(|published| published.revision.to_string())
+        });
+        assert_eq!(
+            concluded,
+            [Ok("revision-one".to_owned()), Err(PublicationFailure::Failed)]
+        );
+        log.finish();
+        let told: Vec<_> = events_in(&place)
+            .into_iter()
+            .map(|event| json!([event["outcome"], event["error"]["code"]]))
+            .collect();
+        assert_eq!(told, [json!(["success", null]), json!(["failure", "corrupt"])]);
+    }
+}

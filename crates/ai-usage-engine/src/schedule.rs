@@ -13,7 +13,7 @@
 //! change lets those that are due go first, so that their changes are published with it.
 
 #[cfg(test)]
-mod event_tests;
+pub(crate) mod event_tests;
 #[cfg(test)]
 mod publication_tests;
 pub(crate) mod state;
