@@ -12,20 +12,23 @@ use std::io::Write as _;
 use ai_usage_control::command::Command;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::provenance::InvalidPrice;
+use ai_usage_domain::time_zone::ReportTimeZone;
 use ai_usage_platform::clock::Clock;
+use ai_usage_reports::portable::{Merged, ProjectSettings};
 use ai_usage_reports::report::{Report, ReportError, ReportQuery};
 use ai_usage_store::StoreSnapshot;
 use ai_usage_store::served::ServedRevision;
+use ai_usage_store::text_order::TextOrder;
 use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use crate::error::{CliError, OutputError};
 use crate::output::Output;
 use crate::program::Program;
-use crate::stream::{StreamWriter, stream};
+use crate::stream::{StreamReader, StreamWriter, stream};
 use crate::style::{Colours, Style};
 use crate::warnings;
-use arguments::{Format, NoSuchDay, ReportArguments};
+use arguments::{Format, NoSuchDay, ReportArguments, View};
 use table::Table;
 
 /// What was published for this report, and what its sources said.
@@ -37,7 +40,7 @@ struct Published {
 }
 
 /// How the report is written.
-struct Writing {
+pub(crate) struct Writing {
     clock: Clock,
     colours: Colours,
     format: Format,
@@ -57,45 +60,61 @@ impl Program<'_> {
         errors: &Output,
     ) -> Result<(), CliError> {
         // The period ends when the person asks, not when the sources were read.
-        let asked_at = Instant::from(self.clock.now());
-        let since = arguments.since.map(|length| length.before(asked_at)).transpose();
+        let writing = self.writing(&arguments.view);
         let published = if arguments.is_stored {
             Published::default()
         } else {
-            self.collect(&arguments).await?
+            self.collect(&arguments.view).await?
         };
-        let writing = Writing {
-            clock: self.clock,
-            colours: Colours {
-                are_shown: arguments.colours.unwrap_or(self.is_terminal),
-            },
-            format: arguments.format,
-            query: arguments.query(since.unwrap_or_default()),
-            since: since.map(|_| ()),
-            zone: self.zone.clone(),
-        };
-        let (writer, mut reader) = stream();
+        let (writer, reader) = stream();
         let (cancelled, has_begun) = (self.cancelled.clone(), reader.has_begun());
         let is_given_up = move || cancelled.is_cancelled() && !has_begun();
         let reading = self.start_reading(is_given_up, move |snapshot| writing.write(snapshot, published, writer));
+        self.deliver(async { reading.await? }, reader, output, errors).await
+    }
+
+    /// How a report that is asked for now is written.
+    pub(crate) fn writing(&self, view: &View) -> Writing {
+        let asked_at = Instant::from(self.clock.now());
+        let since = view.since.map(|length| length.before(asked_at)).transpose();
+        Writing {
+            clock: self.clock,
+            colours: Colours {
+                are_shown: view.colours.unwrap_or(self.is_terminal),
+            },
+            format: view.format,
+            query: view.query(since.unwrap_or_default()),
+            since: since.map(|_| ()),
+            zone: self.zone.clone(),
+        }
+    }
+
+    /// Copies what is written to the outputs, from the moment on that there is any of it.
+    pub(crate) async fn deliver(
+        &self,
+        writing: impl Future<Output = Result<(), CliError>>,
+        mut reader: StreamReader,
+        output: &Output,
+        errors: &Output,
+    ) -> Result<(), CliError> {
         tokio::select! {
             biased;
             () = self.cancelled.cancelled() => return Err(CliError::Interrupted),
             () = reader.begin() => {}
         }
-        let (written, copied) = tokio::join!(reading, reader.copy_to(output, errors));
+        let (written, copied) = tokio::join!(writing, reader.copy_to(output, errors));
         // Whoever reads the output left first, when the other end only says that nobody is there.
         copied.map_err(OutputError::from)?;
-        written?
+        written
     }
 
-    async fn collect(&self, arguments: &ReportArguments) -> Result<Published, CliError> {
+    async fn collect(&self, view: &View) -> Result<Published, CliError> {
         let command = Command::CollectFreshReport {
-            harness: arguments.harness,
-            include_cursor: arguments.has_cursor,
+            harness: view.harness,
+            include_cursor: view.has_cursor,
         };
         let output = self.engine().run(command, self.cancelled).await?;
-        Ok(collection::published(output, arguments.harness, arguments.has_cursor)?)
+        Ok(collection::published(output, view.harness, view.has_cursor)?)
     }
 }
 
@@ -116,6 +135,18 @@ impl Writing {
                 Err(failure) => Ok(Err(failure.into())),
             }
         })
+    }
+
+    /// The same for the Sessions of files.
+    pub(crate) fn write_files(
+        self,
+        merged: Merged,
+        settings: &ProjectSettings,
+        mut writer: StreamWriter,
+    ) -> Result<(), CliError> {
+        let zone = ReportTimeZone::of_host(&self.zone);
+        let report = merged.into_report(self.query.clone(), settings, (self.now(), &zone), &TextOrder::new()?)?;
+        Ok(self.write_report(report, &mut writer)?)
     }
 
     fn now(&self) -> Instant {

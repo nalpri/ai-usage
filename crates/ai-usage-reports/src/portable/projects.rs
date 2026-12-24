@@ -74,8 +74,9 @@ impl Merged {
     }
 }
 
-/// A project without a name has the one of its directory.
-fn project_of(name: String, path: &str) -> String {
+/// A project without a name has the one of its directory. Give it the path as the store would hold it: the reference finds
+/// the name with a function that knows no halves of characters.
+pub(super) fn project_of(name: String, path: &str) -> String {
     if !name.is_empty() {
         return name;
     }

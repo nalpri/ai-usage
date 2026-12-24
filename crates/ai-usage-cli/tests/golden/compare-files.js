@@ -7,11 +7,12 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { randomFiles } from './exported-files.js';
-import { differenceOf, REFERENCE, randomOf, run } from './report-stores.js';
+import { randomFiles, randomSettings } from './exported-files.js';
+import { DATABASE, differenceOf, publish, REFERENCE, randomOf, randomView, run } from './report-stores.js';
 
 const AT_ONCE = 12;
 const MAX_SHOWN = 5;
+const ZONES = ['Europe/Paris', 'America/St_Johns', 'UTC', 'Asia/Kathmandu'];
 
 const [program, pairs = '1000', firstSeed = '1'] = process.argv.slice(2);
 if (program === undefined) {
@@ -30,8 +31,15 @@ const pairOf = async (seed) => {
     await Bun.write(path.join(home, `${index}.json`), text);
   }
   const files = random.chance(0.1) ? [...names, random.pick([...names, 'missing.json'])] : names;
-  const line = ['projects', 'list', '--paths', ...files];
-  const answers = await Promise.all([REFERENCE, [program]].map((one) => run(one, home, line, 'UTC')));
+  let line = ['projects', 'list', '--paths', ...files];
+  if (random.chance(0.7)) {
+    line = ['merge', ...files, ...randomView(random)];
+    if (random.chance(0.6)) {
+      await publish(path.join(home, DATABASE), randomSettings(random));
+    }
+  }
+  const zone = random.pick(ZONES);
+  const answers = await Promise.all([REFERENCE, [program]].map((one) => run(one, home, line, zone)));
   await rm(home, { recursive: true });
   return { answers, line, seed };
 };

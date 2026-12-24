@@ -29,13 +29,19 @@ pub(crate) struct Length(f64);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ReportArguments {
+    /// As it is in the store: no history is read, and no engine is started or contacted.
+    pub(crate) is_stored: bool,
+    pub(crate) view: View,
+}
+
+/// Which Sessions are shown, and how.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct View {
     /// `None` for colours on a terminal only.
     pub(crate) colours: Option<bool>,
     pub(crate) format: Format,
     pub(crate) harness: Option<Harness>,
     pub(crate) has_cursor: bool,
-    /// As it is in the store: no history is read, and no engine is started or contacted.
-    pub(crate) is_stored: bool,
     pub(crate) limit: Option<f64>,
     pub(crate) min_tokens: f64,
     /// In lower case.
@@ -51,13 +57,30 @@ pub(crate) struct NoSuchDay;
 
 impl ReportArguments {
     pub(crate) fn parse(options: &[String]) -> Result<Self, ArgumentError> {
+        let mut is_stored = false;
+        let view = View::parse(options, |other| {
+            if other != "--stored" {
+                return Err(ArgumentError(format!("Unknown option: {other}")));
+            }
+            is_stored = true;
+            Ok(())
+        })?;
+        Ok(Self { is_stored, view })
+    }
+}
+
+impl View {
+    /// `other` takes the words that are no option of a view.
+    pub(crate) fn parse(
+        options: &[String],
+        mut other: impl FnMut(&str) -> Result<(), ArgumentError>,
+    ) -> Result<Self, ArgumentError> {
         let refused = |message: &str| ArgumentError(message.to_owned());
-        let mut arguments = Self {
+        let mut view = Self {
             colours: None,
             format: Format::Table { is_wide: false },
             harness: None,
             has_cursor: true,
-            is_stored: false,
             limit: None,
             min_tokens: 1.0,
             project: None,
@@ -71,16 +94,16 @@ impl ReportArguments {
                 "--since" => {
                     let written = value_of(option, options.next())?;
                     let length = Length::parse(written);
-                    arguments.since = Some(length.ok_or_else(|| refused("--since expects e.g. 24h, 30d, 12w"))?);
+                    view.since = Some(length.ok_or_else(|| refused("--since expects e.g. 24h, 30d, 12w"))?);
                 }
                 "--harness" => {
                     let written = value_of(option, options.next())?.to_lowercase();
                     let expected = "--harness expects one of: claude|codex|opencode|cursor";
-                    arguments.harness = Some(Harness::parse(&written).ok_or_else(|| refused(expected))?);
+                    view.harness = Some(Harness::parse(&written).ok_or_else(|| refused(expected))?);
                 }
-                "--project" => arguments.project = Some(value_of(option, options.next())?.to_lowercase()),
-                "--limit" => arguments.limit = Some(count_of(option, options.next())?),
-                "--min-tokens" => arguments.min_tokens = count_of(option, options.next())?,
+                "--project" => view.project = Some(value_of(option, options.next())?.to_lowercase()),
+                "--limit" => view.limit = Some(count_of(option, options.next())?),
+                "--min-tokens" => view.min_tokens = count_of(option, options.next())?,
                 "--json" | "--csv" | "--payload-json" => {
                     let format = match option {
                         "--json" => Format::Json,
@@ -91,22 +114,21 @@ impl ReportArguments {
                         return Err(refused("--json, --csv, and --payload-json are mutually exclusive"));
                     }
                 }
-                "--no-cursor" => arguments.has_cursor = false,
-                "--stored" => arguments.is_stored = true,
-                "--no-color" => arguments.colours = Some(false),
-                "--color" => arguments.colours = Some(true),
+                "--no-cursor" => view.has_cursor = false,
+                "--no-color" => view.colours = Some(false),
+                "--color" => view.colours = Some(true),
                 "--wide" => is_wide = true,
                 "--sort" => {
                     let written = value_of(option, options.next())?;
                     let sorts = [ReportSort::Date, ReportSort::Tokens, ReportSort::Cost];
                     let sort = sorts.into_iter().find(|sort| sort.as_str() == written);
-                    arguments.sort = sort.ok_or_else(|| refused("--sort expects one of: date, tokens, cost"))?;
+                    view.sort = sort.ok_or_else(|| refused("--sort expects one of: date, tokens, cost"))?;
                 }
-                other => return Err(ArgumentError(format!("Unknown option: {other}"))),
+                word => other(word)?,
             }
         }
-        arguments.format = document.unwrap_or(Format::Table { is_wide });
-        Ok(arguments)
+        view.format = document.unwrap_or(Format::Table { is_wide });
+        Ok(view)
     }
 
     /// What it asks of a report that is read at this moment.
@@ -163,9 +185,10 @@ fn is_digits(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn parse(line: &str) -> Result<ReportArguments, String> {
+    fn parse(line: &str) -> Result<View, String> {
         let options: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
-        ReportArguments::parse(&options).map_err(|error| error.0)
+        let arguments = ReportArguments::parse(&options).map_err(|error| error.0)?;
+        Ok(arguments.view)
     }
 
     #[test]

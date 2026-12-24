@@ -6,11 +6,11 @@
  * of arguments the exit code and the bytes of both outputs at a stated instant. Synthetic data only, in a directory made
  * for the run and removed after it.
  */
-import { Database } from 'bun:sqlite';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
+  contentOf,
   DATABASE,
   groupsOf,
   MEASURED,
@@ -207,26 +207,6 @@ const linesOf = (store, content) => [
   ...optionsOf(store, content).map((options) => ['report', '--stored', ...options]),
   ...(store === 'three' ? WHOLE_LINES : []),
 ];
-
-/** What the reference left in the tables of its reports, as statements for a store of the same version. */
-const contentOf = (file) => {
-  const database = new Database(file, { readonly: true });
-  try {
-    const [{ user_version: version }] = database.query('PRAGMA user_version').all();
-    const tables = database
-      .query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name GLOB 'served_*' ORDER BY name")
-      .all();
-    const statements = tables.flatMap(({ name }) => {
-      const columns = database.query('SELECT name FROM pragma_table_info(?) ORDER BY cid').all(name);
-      const values = columns.map((column) => `quote("${column.name}")`).join(" || ',' || ");
-      const rows = database.query(`SELECT ${values} AS row FROM "${name}"`).all();
-      return rows.map(({ row }) => `INSERT INTO "${name}" VALUES (${row})`);
-    });
-    return { statements, version };
-  } finally {
-    database.close();
-  }
-};
 
 const directory = await mkdtemp(path.join(tmpdir(), 'cli-golden-'));
 try {

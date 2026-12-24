@@ -123,7 +123,7 @@ export const withoutSource = (rows) =>
   `UPDATE served_report_rows SET source_row_json = json_remove(source_row_json, '$.source') WHERE ${rows}; ${MEASURED}`;
 
 /** Publishes the rows as the one revision of a new store. */
-export const publish = async (dbPath, { damage, rows, support = supportOf() }) => {
+export const publish = async (dbPath, { aliases = [], damage, rows, support = supportOf() }) => {
   await mkdir(path.dirname(dbPath), { mode: PRIVATE, recursive: true });
   await effect.runPromise(updateUsageMachineLabel({ dbPath, machine: MACHINE, updatedAt: new Date(NOW) }));
   if (rows !== undefined) {
@@ -132,7 +132,7 @@ export const publish = async (dbPath, { damage, rows, support = supportOf() }) =
         assemble: () => ({
           configFingerprint: 'c'.repeat(64),
           generatedAt: support.generatedAt,
-          projectAliases: [],
+          projectAliases: aliases,
           projectGroupConfigs: support.projectGroupConfigs ?? [],
           rows,
           sourceAuthorities: rows.map(() => 'local-observed'),
@@ -148,6 +148,26 @@ export const publish = async (dbPath, { damage, rows, support = supportOf() }) =
   if (damage !== undefined) {
     const database = new Database(dbPath);
     database.run(damage);
+    database.close();
+  }
+};
+
+/** What the reference left in the tables of its reports, as statements for a store of the same version. */
+export const contentOf = (file) => {
+  const database = new Database(file, { readonly: true });
+  try {
+    const [{ user_version: version }] = database.query('PRAGMA user_version').all();
+    const tables = database
+      .query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name GLOB 'served_*' ORDER BY name")
+      .all();
+    const statements = tables.flatMap(({ name }) => {
+      const columns = database.query('SELECT name FROM pragma_table_info(?) ORDER BY cid').all(name);
+      const values = columns.map((column) => `quote("${column.name}")`).join(" || ',' || ");
+      const rows = database.query(`SELECT ${values} AS row FROM "${name}"`).all();
+      return rows.map(({ row }) => `INSERT INTO "${name}" VALUES (${row})`);
+    });
+    return { statements, version };
+  } finally {
     database.close();
   }
 };
@@ -363,6 +383,27 @@ export const randomRow = (random, index, count) => {
     tools: random.below(300),
     turns: random.below(90),
   });
+};
+
+/** Options that say which Sessions are shown, and how. */
+export const randomView = (random) => {
+  const line = [];
+  const maybe = (share, ...options) => {
+    if (random.chance(share)) {
+      line.push(...options);
+    }
+  };
+  maybe(0.6, random.pick(['--json', '--csv', '--payload-json']));
+  maybe(0.3, '--sort', random.pick(['date', 'tokens', 'cost']));
+  maybe(0.25, '--limit', String(1 + random.below(40)));
+  maybe(0.2, '--min-tokens', String(random.pick([1, 500, 100_000, 5_000_000])));
+  maybe(0.2, '--since', random.pick(['5h', '30d', '3w', '1d', '0h', '900w']));
+  maybe(0.2, '--project', random.pick(['atlas', 'ATLAS', 'étude', '=', '🦀', 'nothing']));
+  maybe(0.2, '--harness', random.pick(['claude', 'codex', 'opencode', 'CURSOR']));
+  maybe(0.15, '--no-cursor');
+  maybe(0.4, random.pick(['--color', '--no-color']));
+  maybe(0.3, '--wide');
+  return line;
 };
 
 const WARNINGS = [

@@ -16,6 +16,7 @@ import {
   REFERENCE,
   randomOf,
   randomStore,
+  randomView,
   run,
   withoutSource,
 } from './report-stores.js';
@@ -30,22 +31,7 @@ if (program === undefined) {
 }
 
 const linesOf = (random) => {
-  const line = ['--stored'];
-  const maybe = (share, ...options) => {
-    if (random.chance(share)) {
-      line.push(...options);
-    }
-  };
-  maybe(0.6, random.pick(['--json', '--csv', '--payload-json']));
-  maybe(0.3, '--sort', random.pick(['date', 'tokens', 'cost']));
-  maybe(0.25, '--limit', String(1 + random.below(40)));
-  maybe(0.2, '--min-tokens', String(random.pick([1, 500, 100_000, 5_000_000])));
-  maybe(0.2, '--since', random.pick(['5h', '30d', '3w', '1d', '0h', '900w']));
-  maybe(0.2, '--project', random.pick(['atlas', 'ATLAS', 'étude', '=', '🦀', 'nothing']));
-  maybe(0.2, '--harness', random.pick(['claude', 'codex', 'opencode', 'CURSOR']));
-  maybe(0.15, '--no-cursor');
-  maybe(0.4, random.pick(['--color', '--no-color']));
-  maybe(0.3, '--wide');
+  const line = ['--stored', ...randomView(random)];
   return random.chance(0.5) ? ['report', ...line] : line;
 };
 

@@ -73,16 +73,60 @@ fn a_pipe_and_a_file_that_is_too_large_are_refused() {
 }
 
 #[test]
-fn a_table_that_nobody_reads_is_a_failure() {
+fn what_nobody_reads_is_a_failure() {
     let machine = Machine::new();
     write(machine.at("work/desk.json"), snapshot_with("[]")).unwrap();
-    let (reader, writer) = pipe().unwrap();
-    drop(reader);
-    let answer = Answer::of(machine.command(LIST).stdout(writer).output().unwrap());
-    assert_eq!(answer.code, Some(1));
-    assert!(
-        answer.stderr.ends_with("Error: EPIPE: broken pipe, write\n"),
-        "{}",
-        answer.stderr
-    );
+    for line in [LIST, "merge desk.json", "merge desk.json --payload-json"] {
+        let (reader, writer) = pipe().unwrap();
+        drop(reader);
+        let answer = Answer::of(machine.command(line).stdout(writer).output().unwrap());
+        assert_eq!(answer.code, Some(1), "{line}");
+        assert!(
+            answer.stderr.ends_with("Error: EPIPE: broken pipe, write\n"),
+            "{line}: {}",
+            answer.stderr
+        );
+    }
+}
+
+/// The names that this machine gave to projects are the only thing it adds, and it may have none.
+#[test]
+fn files_are_merged_without_a_store_and_without_an_engine() {
+    let machine = Machine::new();
+    machine.engine("exit 9");
+    write(machine.at("work/desk.json"), snapshot_with("[]")).unwrap();
+    let before = machine.files();
+    let answer = machine.run("merge desk.json --json");
+    assert_eq!((answer.code, answer.stdout.as_str()), (Some(0), "[]\n"));
+    assert_eq!(answer.stderr, "\nWarnings:\n  ! It said so.\n");
+    assert_eq!(machine.files(), before);
+
+    // A store with other things in it but no report has none either, and stays as it was.
+    machine.fill();
+    let before = machine.files();
+    assert_eq!(machine.run("merge desk.json --json"), answer);
+    assert_eq!(machine.files(), before);
+}
+
+/// The Sessions of this machine would be missing from it, and nobody could tell.
+#[test]
+fn files_are_not_merged_with_this_machine_yet() {
+    let machine = Machine::new();
+    machine.engine("exit 9");
+    write(machine.at("work/desk.json"), snapshot_with("[]")).unwrap();
+    let refused = Answer {
+        code: Some(64),
+        stdout: String::new(),
+        stderr:
+            "The Rust command line does not have the command `merge --local` yet. Use the TypeScript application.\n"
+                .to_owned(),
+    };
+    for line in [
+        "merge --local",
+        "merge desk.json --local --json",
+        "merge missing.json --local",
+    ] {
+        assert_eq!(machine.run(line), refused, "{line}");
+    }
+    assert!(!machine.paths().database.exists());
 }

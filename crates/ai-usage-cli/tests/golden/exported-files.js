@@ -2,7 +2,7 @@
  * Synthetic files that a machine exported its usage to. `make-files.js` and `compare-files.js` use them. Synthetic data
  * only.
  */
-import { HALF, LAPTOP, MACHINE, NOW, randomRow } from './report-stores.js';
+import { HALF, LAPTOP, MACHINE, NOW, randomRow, supportOf } from './report-stores.js';
 
 const HOUR = 3_600_000;
 const NEWEST = 3;
@@ -43,6 +43,36 @@ const DATASETS = [
   { providerStatus: { generatedAt: NOW, providers: [{ ...PROVIDER, state: 'unheard of' }], schemaVersion: 1 } },
 ];
 const PATHS = ['', '/', '/synthetic/atlas', '/synthetic/atlas/', '/synthetic/ÉTUDE', 'relative', `/cut/${HALF}`, null];
+
+/** Groups that have a source in common are refused, so each of these lists tells them apart by one thing. */
+const GROUPS = [
+  [
+    { id: 'a', name: 'Group "A"', sources: [{ project: 'ATLAS' }, { project: 'nowhere' }] },
+    { id: 'b', name: `Cut ${HALF}`, sources: [{ machineId: LAPTOP.id, project: 'Atlas Web' }] },
+    { id: 'c', name: 'The étude', sources: [{ project: 'étude', sourcePath: '/synthetic/ÉTUDE' }] },
+    { id: 'd', name: 'Nothing', sources: [{ gitRemote: 'somebody/atlas', project: '=project' }] },
+  ],
+  [
+    { id: 'e', name: 'atlas', sources: [{ sourcePath: '/synthetic/atlas/' }] },
+    { id: 'f', name: 'Halves', sources: [{ sourcePath: `/cut/${HALF}` }, { sourcePath: '/' }] },
+  ],
+  [{ id: 'g', name: 'All of the laptop', sources: [{ machineId: LAPTOP.id }] }],
+];
+const ALIASES = [
+  { match: ['*atlas*'], name: 'Everything atlas' },
+  { match: ['/SYNTHETIC/*', 'one, two'], name: 'Synthetic, "quoted"' },
+  { match: [`*${HALF}`, '=project'], name: `Alias ${HALF}` },
+  { match: [], name: 'Nobody' },
+];
+
+/** A store of a machine that gave its projects names and groups. It has no Sessions of its own. */
+export const randomSettings = (random) => ({
+  aliases: ALIASES.filter(() => random.chance(0.4)),
+  rows: [],
+  support: supportOf({
+    projectGroupConfigs: random.pick(GROUPS).filter(() => random.chance(0.6)),
+  }),
+});
 
 /** What a member may be instead of itself. */
 const ODD = [

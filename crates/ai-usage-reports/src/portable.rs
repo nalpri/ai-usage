@@ -3,8 +3,11 @@
 //!
 //! Such a file comes from anywhere, so nothing of it is used when one part breaks a rule.
 
+mod datasets;
 mod parts;
 mod projects;
+mod report;
+mod settings;
 
 use std::collections::HashMap;
 
@@ -21,7 +24,9 @@ use crate::report::Warning;
 use crate::support::stored::{
     has_exactly, has_some, is_filled, is_finite, is_list, is_one_of, is_provider_status, is_warning,
 };
+use datasets::Datasets;
 pub use projects::ProjectSource;
+pub use settings::ProjectSettings;
 
 /// The largest file that is read.
 pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -44,7 +49,8 @@ const MEMBERS: [&str; 9] = [
 pub struct Snapshot {
     generated_at: Instant,
     rows: Vec<Row>,
-    warnings: Vec<Warning>,
+    warnings: Vec<Exported>,
+    datasets: Option<ExactJson>,
 }
 
 #[derive(Debug)]
@@ -70,38 +76,79 @@ impl Snapshot {
 pub struct Merged {
     /// By their keys: when the snapshot of a row was made, and the row.
     rows: IndexMap<String, (Instant, String)>,
-    warnings: Vec<Warning>,
+    warnings: Vec<MergeWarning>,
+    datasets: Datasets,
 }
+
+/// A warning that a snapshot came with.
+#[derive(Debug)]
+struct Exported {
+    said: Warning,
+    /// As `JSON.stringify` writes it.
+    json: String,
+}
+
+#[derive(Debug)]
+enum MergeWarning {
+    Exported(Exported),
+    /// Two snapshots say something else of the Session with this key.
+    Differs(String),
+}
+
+const DIFFERS: &str = "Duplicate source row differs; kept newest snapshot row";
 
 impl Merged {
     /// A Session that was there already keeps its place, and has the row of the newest snapshot. Of two that are equally
     /// new, that is the last one.
     pub fn add(&mut self, snapshot: Snapshot) {
-        self.warnings.extend(snapshot.warnings);
+        self.warnings
+            .extend(snapshot.warnings.into_iter().map(MergeWarning::Exported));
+        if let Some(datasets) = &snapshot.datasets {
+            self.datasets.add(datasets, snapshot.generated_at);
+        }
         for Row { key, json } in snapshot.rows {
             match self.rows.entry(key) {
                 Entry::Vacant(place) => {
                     place.insert((snapshot.generated_at, json));
                 }
                 Entry::Occupied(mut place) => {
-                    let (generated_at, existing) = place.get_mut();
+                    let (generated_at, existing) = place.get();
+                    let is_newest = snapshot.generated_at >= *generated_at;
                     if *existing != json {
-                        self.warnings.push(Warning {
-                            harness: String::new(),
-                            message: "Duplicate source row differs; kept newest snapshot row".to_owned(),
-                        });
+                        self.warnings.push(MergeWarning::Differs(place.key().clone()));
                     }
-                    if snapshot.generated_at >= *generated_at {
-                        *generated_at = snapshot.generated_at;
-                        *existing = json;
+                    if is_newest {
+                        place.insert((snapshot.generated_at, json));
                     }
                 }
             }
         }
     }
 
-    pub fn warnings(&self) -> &[Warning] {
-        &self.warnings
+    pub fn warnings(&self) -> Vec<Warning> {
+        self.warnings.iter().map(MergeWarning::warning).collect()
+    }
+}
+
+impl MergeWarning {
+    /// What a list of projects says. It does not name the Session.
+    fn warning(&self) -> Warning {
+        match self {
+            Self::Exported(exported) => exported.said.clone(),
+            Self::Differs(_) => Warning {
+                harness: String::new(),
+                message: DIFFERS.to_owned(),
+            },
+        }
+    }
+
+    /// What a report says.
+    fn json(&self) -> String {
+        match self {
+            Self::Exported(exported) => exported.json.clone(),
+            // The parts of a key are spelled as in JSON already.
+            Self::Differs(key) => format!(r#"{{"operation":"mergeUsageSnapshots","message":"{DIFFERS}: {key}"}}"#),
+        }
     }
 }
 
@@ -137,23 +184,29 @@ fn read(text: &str, order: &TextOrder) -> Option<Snapshot> {
     let rows = parts::items(members.get("rows")?, MAX_ROWS)?;
     let rows = rows.into_iter().map(|json| origin.row(json));
     let rows: Vec<Row> = rows.collect::<Option<_>>()?;
-    let holds = |name: &str, is_valid: fn(&Value) -> bool| {
-        !members.contains_key(name) || part(name).is_some_and(|json| is_valid(json.value()))
+    // Nothing when there is no such member, and no snapshot when there is a wrong one.
+    let optional = |name: &str, is_valid: fn(&Value) -> bool| {
+        if !members.contains_key(name) {
+            return Some(None);
+        }
+        part(name).filter(|json| is_valid(json.value())).map(Some)
     };
-    if !(holds("datasets", are_datasets) && holds("facets", is_json_object)) {
-        return None;
-    }
-    let warnings = if members.contains_key("warnings") {
-        let json = part("warnings").filter(|json| is_list(json.value(), is_warning))?;
+    let datasets = optional("datasets", are_datasets)?;
+    optional("facets", is_json_object)?;
+    let warnings = optional("warnings", |value| is_list(value, is_warning))?;
+    let warnings = warnings.map(|json| {
         let warnings = json.value().as_array().into_iter().flatten();
-        warnings.map(|warning| Warning::of(&json, warning)).collect()
-    } else {
-        Vec::new()
-    };
+        let exported = warnings.map(|warning| Exported {
+            said: Warning::of(&json, warning),
+            json: json.spelled(&stringify(warning)).into_owned(),
+        });
+        exported.collect()
+    });
     Some(Snapshot {
         generated_at,
         rows,
-        warnings,
+        warnings: warnings.unwrap_or_default(),
+        datasets,
     })
 }
 

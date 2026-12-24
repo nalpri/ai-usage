@@ -11,6 +11,7 @@
 
 mod coverage;
 mod error;
+pub mod local_context;
 pub mod local_machine;
 mod local_time;
 pub mod private_files;

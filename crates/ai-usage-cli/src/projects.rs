@@ -27,12 +27,7 @@ const COLUMNS: [(&str, usize, bool); 6] = [
 impl Program<'_> {
     /// Shows the places of the Sessions in these files. No store is opened.
     pub(crate) async fn projects(&self, files: Vec<String>, output: &Output, errors: &Output) -> Result<(), CliError> {
-        let reading = tokio::task::spawn_blocking(move || read(files));
-        let (sources, warnings) = tokio::select! {
-            biased;
-            () = self.cancelled.cancelled() => return Err(CliError::Interrupted),
-            read = reading => read.map_err(|_| CliError::UnfinishedRead)??,
-        };
+        let (sources, warnings) = self.unless_cancelled(move || read(files)).await?;
         // They have their colours even where nobody sees any.
         let warnings = warnings::render(&warnings::lines_of(&warnings), Colours { are_shown: true });
         let told = errors.deliver(warnings).await;
@@ -44,7 +39,7 @@ impl Program<'_> {
 fn read(files: Vec<String>) -> Result<(Vec<ProjectSource>, Vec<Warning>), CliError> {
     let order = TextOrder::new()?;
     let merged = merge_files(files, &order)?;
-    Ok((merged.project_sources(&order)?, merged.warnings().to_vec()))
+    Ok((merged.project_sources(&order)?, merged.warnings()))
 }
 
 fn table(sources: &[ProjectSource]) -> String {

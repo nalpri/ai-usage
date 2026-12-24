@@ -24,8 +24,9 @@ const DERIVED: [&str; 8] = [
     "sessionLabel",
     "tokenTotal",
 ];
-/// The ones of them that every row ends with.
-const OF_THE_PROJECT: [&str; 3] = ["rawProject", "projectGroupId", "projectSourceId"];
+/// The ones of them that a row ends with, whether it was published or comes from a file.
+const OF_A_PUBLISHED_PROJECT: [&str; 3] = ["rawProject", "projectGroupId", "projectSourceId"];
+const OF_A_PROJECT_OF_FILES: [&str; 3] = ["projectGroupId", "projectSourceId", "rawProject"];
 
 /// The members that a payload no longer has. Older revisions still do.
 const RETIRED_DATASET: &str = "cursorCommitAttribution";
@@ -52,7 +53,8 @@ impl Report<'_> {
 
     /// Writes the payload as `JSON.stringify(payload)`. `since` is what was asked for.
     pub fn write_payload(&mut self, out: &mut impl Write) -> Result<(), ReportError> {
-        let generated_at = self.support.member("generatedAt").clone();
+        let of_support = |name: &str| self.support.value().get(name).cloned().unwrap_or_default();
+        let (generated_at, time_zone) = (of_support("generatedAt"), of_support("timeZone"));
         let calculated_at = generated_at.as_str().and_then(Instant::parse);
         let calculated_at = calculated_at.ok_or_else(|| StoreFailure::corrupt("Report revision has no date"))?;
         let filters = json!({
@@ -79,12 +81,12 @@ impl Report<'_> {
         write!(
             out,
             r#"],"timeZone":{},"omittedRows":{},"analytics":"#,
-            stringify(self.support.member("timeZone")),
+            stringify(&time_zone),
             self.len() - shown
         )?;
         out.write_all(&analytics)?;
         for (name, value) in self.other_members(groups) {
-            write!(out, r#","{name}":{}"#, self.exact.spelled(&stringify(&value)))?;
+            write!(out, r#","{name}":{}"#, self.support.spelled(&stringify(&value)))?;
         }
         Ok(out.write_all(b"}")?)
     }
@@ -114,7 +116,7 @@ impl Report<'_> {
 
     /// The members that a payload only has when there is something to say.
     fn other_members(&self, groups: Option<Vec<Value>>) -> Vec<(&'static str, Value)> {
-        let of_support = |name: &str| self.exact.value().get(name).cloned();
+        let of_support = |name: &str| self.support.value().get(name).cloned();
         let warnings = (!self.warnings.is_empty()).then(|| Value::Array(self.warnings.clone()));
         let datasets = of_support("datasets").and_then(|mut datasets| {
             let members = datasets.as_object_mut()?;
@@ -156,7 +158,12 @@ impl ReportRow<'_> {
         if let Some(source) = members.get_mut("source").and_then(Value::as_object_mut) {
             source.insert("rootSourceSessionId".to_owned(), root_value(&json, source, root));
         }
-        for name in OF_THE_PROJECT {
+        let of_the_project = if self.is_published {
+            OF_A_PUBLISHED_PROJECT
+        } else {
+            OF_A_PROJECT_OF_FILES
+        };
+        for name in of_the_project {
             if let Some(value) = row.get(name) {
                 members.insert(name.to_owned(), value.clone());
             }

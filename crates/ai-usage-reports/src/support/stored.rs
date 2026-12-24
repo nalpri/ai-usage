@@ -2,7 +2,7 @@
 //! breaks a rule. The Rust counterpart of `FocusedReportSupportSchema` and `isProviderStatusDataset` of
 //! `packages/report-core`.
 
-mod project_groups;
+pub(crate) mod project_groups;
 
 use std::collections::HashSet;
 

@@ -13,6 +13,7 @@ mod groups;
 mod ids;
 mod number;
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::io;
 use std::sync::Arc;
@@ -95,14 +96,28 @@ pub enum ReportError {
 pub struct Report<'a> {
     query: ReportQuery,
     rows: Vec<Entry>,
-    /// The Sessions of the harness that are in a project group, whatever else was asked for.
-    grouped: Vec<Membership>,
-    source: SourceRows<'a>,
-    support: StoredSupport,
-    /// The same with its texts as they were published, for a document.
-    exact: ExactJson,
-    /// Parts of the exact support, or written like them.
+    origin: Origin<'a>,
+    /// What there is beside the Sessions, with its texts as they were published.
+    support: ExactJson,
+    /// Parts of the support, or written like them.
     warnings: Vec<Value>,
+}
+
+/// Where the Sessions are read again.
+enum Origin<'a> {
+    Published {
+        rows: SourceRows<'a>,
+        /// The Sessions of the harness that are in a project group, whatever else was asked for.
+        grouped: Vec<Membership>,
+    },
+    /// By their ordinals. The support says what their project groups come to.
+    Files(Vec<String>),
+}
+
+/// A Session that is in no store, as a revision would hold it.
+pub(crate) struct FileRow {
+    pub(crate) row_id: String,
+    pub(crate) json: String,
 }
 
 /// What a source or the publication said against a report.
@@ -163,6 +178,8 @@ struct Candidate {
     tokens: f64,
     cost: f64,
     is_kept: bool,
+    /// The name of its root among all the Sessions, once that is known.
+    first_root: Option<String>,
     identity: Identity,
     /// With the short names of [`Ids`].
     lineage: LineageFact,
@@ -172,6 +189,8 @@ struct Candidate {
 pub struct ReportRow<'a> {
     json: &'a str,
     entry: &'a Entry,
+    /// Otherwise it comes from a file.
+    is_published: bool,
 }
 
 /// What a table says below its rows.
@@ -189,8 +208,8 @@ impl<'a> Report<'a> {
         query: ReportQuery,
         warnings: Vec<Value>,
     ) -> Result<Self, StoreFailure> {
-        let exact = whole_support(revision)?;
-        let support = StoredSupport::of_report(&exact)?;
+        let support = whole_support(revision)?;
+        StoredSupport::of_report(&support)?;
         let mut candidates = Vec::new();
         let mut ids = Ids::default();
         let mut grouped = Vec::new();
@@ -205,22 +224,45 @@ impl<'a> Report<'a> {
                 candidates.push(Candidate::of(&row, &query, &mut ids));
             }
         })?;
-        let published = exact.value().get("warnings").and_then(Value::as_array);
-        let warnings = published
-            .into_iter()
-            .flatten()
-            .cloned()
-            .chain(warnings.into_iter().map(|warning| exact.adopted(warning)))
+        let warnings = warnings_in(&support)
+            .chain(warnings.into_iter().map(|warning| support.adopted(warning)))
             .filter(|warning| query.has_warning(warning))
             .collect();
         Ok(Self {
-            rows: entries_of(candidates, &ids, query.sort),
+            rows: entries_of(candidates, &ids, query.sort, Lineage::OfThoseLeft),
             query,
-            grouped,
-            source: SourceRows::of(revision)?,
+            origin: Origin::Published {
+                rows: SourceRows::of(revision)?,
+                grouped,
+            },
             support,
-            exact,
             warnings,
+        })
+    }
+
+    /// All of these are in the report, whatever harness the query names. `support` is JSON and has what a revision has
+    /// beside its rows, except for what is calculated again.
+    pub(crate) fn of_files(
+        query: ReportQuery,
+        rows: Vec<FileRow>,
+        support: &str,
+        order: &TextOrder,
+    ) -> Result<Self, StoreFailure> {
+        let support = ExactJson::read(support).map_err(|error| StoreFailure::corrupt(error.to_string()))?;
+        let mut ids = Ids::default();
+        let mut candidates = Vec::with_capacity(rows.len());
+        let mut texts = Vec::with_capacity(rows.len());
+        for (ordinal, FileRow { row_id, json }) in (0..).zip(rows) {
+            let row = SourceRow::parse(ordinal, row_id, &json, order)?;
+            candidates.push(Candidate::of(&row, &query, &mut ids));
+            texts.push(json);
+        }
+        Ok(Self {
+            rows: entries_of(candidates, &ids, query.sort, Lineage::OfAll),
+            query,
+            origin: Origin::Files(texts),
+            warnings: warnings_in(&support).collect(),
+            support,
         })
     }
 
@@ -245,7 +287,7 @@ impl<'a> Report<'a> {
 
     pub fn warnings(&self) -> Vec<Warning> {
         let warnings = self.warnings.iter();
-        warnings.map(|warning| Warning::of(&self.exact, warning)).collect()
+        warnings.map(|warning| Warning::of(&self.support, warning)).collect()
     }
 
     /// Shows the rows of a table, and calculates what stands below it from all the Sessions.
@@ -276,12 +318,35 @@ impl<'a> Report<'a> {
         count: usize,
         mut visit: impl FnMut(&ReportRow<'_>) -> Result<(), ReportError>,
     ) -> Result<(), ReportError> {
+        let is_published = matches!(self.origin, Origin::Published { .. });
         for entry in self.rows.iter().take(count) {
-            let json = self.source.read(entry.ordinal)?;
-            visit(&ReportRow { json: &json, entry })?;
+            let json = self.origin.read(entry.ordinal)?;
+            visit(&ReportRow {
+                json: &json,
+                entry,
+                is_published,
+            })?;
         }
         Ok(())
     }
+}
+
+impl Origin<'_> {
+    fn read(&mut self, ordinal: i64) -> Result<Cow<'_, str>, StoreFailure> {
+        match self {
+            Self::Published { rows, .. } => rows.read(ordinal).map(Cow::Owned),
+            Self::Files(rows) => {
+                let row = usize::try_from(ordinal).ok().and_then(|ordinal| rows.get(ordinal));
+                row.map(|row| Cow::Borrowed(row.as_str()))
+                    .ok_or_else(|| StoreFailure::corrupt("The report has no such row"))
+            }
+        }
+    }
+}
+
+fn warnings_in(support: &ExactJson) -> impl Iterator<Item = Value> {
+    let warnings = support.value().get("warnings").and_then(Value::as_array);
+    warnings.into_iter().flatten().cloned()
 }
 
 impl ReportRow<'_> {
@@ -399,6 +464,7 @@ impl Candidate {
             is_kept: !(tokens < query.min_tokens && is_measured)
                 && query.since.is_none_or(|since| active_at.is_some_and(|at| at >= since))
                 && query.project.as_ref().is_none_or(is_in_project),
+            first_root: None,
             identity,
             lineage,
         }
@@ -415,27 +481,39 @@ impl Candidate {
     }
 }
 
+/// Among which Sessions the campaigns are resolved again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Lineage {
+    OfAll,
+    /// A Session whose parent is gone is a root of its own.
+    OfThoseLeft,
+}
+
 /// The Sessions of the report, in its order.
 ///
 /// Their campaigns are resolved twice, as the reference does. The first time a Session finds its root among all the ones of
-/// the harness, which is what a payload says. The second time it is asked again among the ones that are left, where a
-/// Session whose parent is gone is a root of its own.
-fn entries_of(mut candidates: Vec<Candidate>, ids: &Ids, sort: ReportSort) -> Vec<Entry> {
+/// the harness, which is what a payload says.
+fn entries_of(mut candidates: Vec<Candidate>, ids: &Ids, sort: ReportSort, again: Lineage) -> Vec<Entry> {
     resolve_roots(&mut candidates);
+    for candidate in &mut candidates {
+        candidate.first_root.clone_from(&candidate.lineage.declared_root);
+    }
+    if again == Lineage::OfAll {
+        resolve_roots(&mut candidates);
+    }
     candidates.retain(|candidate| candidate.is_kept);
     candidates.sort_by(|left, right| left.compare(right, sort));
-    let root_of = |candidate: &Candidate| ids.id(candidate.lineage.declared_root.as_deref()?);
-    let of_harness: Vec<_> = candidates.iter().map(root_of).collect();
-    resolve_roots(&mut candidates);
-    let entries = candidates.into_iter().zip(of_harness);
-    entries
-        .map(|(candidate, root_of_harness)| Entry {
-            ordinal: candidate.ordinal,
-            root_of_harness,
-            root: root_of(&candidate),
-            identity: candidate.identity,
-        })
-        .collect()
+    if again == Lineage::OfThoseLeft {
+        resolve_roots(&mut candidates);
+    }
+    let id_of = |name: &Option<String>| ids.id(name.as_deref()?);
+    let entries = candidates.into_iter().map(|candidate| Entry {
+        ordinal: candidate.ordinal,
+        root_of_harness: id_of(&candidate.first_root),
+        root: id_of(&candidate.lineage.declared_root),
+        identity: candidate.identity,
+    });
+    entries.collect()
 }
 
 /// Puts the root that each Session has among these in the place of the one that it names.

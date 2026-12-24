@@ -6,59 +6,46 @@ use std::os::unix::fs::symlink;
 
 use jiff::Timestamp;
 use serde::Deserialize;
-use tokio_util::sync::CancellationToken;
 
-use super::{private_place, program_at, run};
+use super::published::{Answer, Content, assert_same_answers, make};
+use super::{homes_of, private_place};
 
 #[derive(Deserialize)]
 struct Golden {
     answers: Vec<Answer>,
-    files: BTreeMap<String, Content>,
+    files: BTreeMap<String, File>,
     now: Timestamp,
+    /// `None` where no store was ever made.
+    stores: BTreeMap<String, Option<Content>>,
 }
 
+/// What is at a path.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum Content {
+enum File {
     Bytes(Vec<u8>),
     Directory,
     Link(String),
     Text(String),
 }
 
-#[derive(Deserialize)]
-struct Answer {
-    arguments: Vec<String>,
-    code: u8,
-    stderr: String,
-    stdout: String,
-}
-
 #[test]
 fn files_of_other_machines_are_read_as_the_reference_reads_them() {
     let golden: Golden = serde_json::from_str(include_str!("../../tests/golden/files.json")).unwrap();
     let place = private_place();
-    for (name, content) in golden.files {
-        let file = place.path().join(name);
-        match content {
-            Content::Bytes(bytes) => write(file, bytes).unwrap(),
-            Content::Directory => create_dir(file).unwrap(),
-            Content::Link(to) => symlink(to, file).unwrap(),
-            Content::Text(text) => write(file, text).unwrap(),
+    let homes = homes_of(place.path(), golden.stores, |database, content: Content| {
+        make(database, &content, golden.now);
+    });
+    for home in homes.values() {
+        for (name, file) in &golden.files {
+            let path = home.join(name);
+            match file {
+                File::Bytes(bytes) => write(path, bytes).unwrap(),
+                File::Directory => create_dir(path).unwrap(),
+                File::Link(to) => symlink(to, path).unwrap(),
+                File::Text(text) => write(path, text).unwrap(),
+            }
         }
     }
-    let home = place.path().to_str().unwrap();
-    let cancelled = CancellationToken::new();
-    let program = program_at(place.path(), golden.now, "UTC", &cancelled);
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    for answer in golden.answers {
-        let words = answer.arguments.iter().map(|word| word.replace("<home>", home));
-        let (code, [stdout, stderr]) = runtime.block_on(run(&program, &words.collect::<Vec<_>>()));
-        assert_eq!(
-            (code, stdout, stderr.replace(home, "<home>")),
-            (answer.code, answer.stdout, answer.stderr),
-            "{:?}",
-            answer.arguments
-        );
-    }
+    assert_same_answers(&golden.answers, &homes, golden.now);
 }

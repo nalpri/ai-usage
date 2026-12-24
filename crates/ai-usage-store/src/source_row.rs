@@ -30,7 +30,7 @@ pub struct SourceRow {
 }
 
 impl SourceRow {
-    fn parse(ordinal: i64, row_id: String, json: &str, order: &TextOrder) -> Result<Self, StoreFailure> {
+    pub fn parse(ordinal: i64, row_id: String, json: &str, order: &TextOrder) -> Result<Self, StoreFailure> {
         ExactJson::read(json)
             .ok()
             .filter(|json| json.value().as_object().is_some_and(|row| is_source_row(row, order)))
