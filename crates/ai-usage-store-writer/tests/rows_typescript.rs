@@ -1,8 +1,8 @@
 //! The import of rows beside that of the TypeScript application, on stores that it filled.
 //!
 //! These tests start the TypeScript code with `bun`, and need its dependencies: `bun install --frozen-lockfile`, then
-//! `cargo test --package ai-usage-store-writer --test rows_typescript -- --include-ignored`. `ROWS_SEED` and
-//! `ROWS_SEQUENCES` choose other stores, and more of them.
+//! `cargo test --package ai-usage-store-writer --test rows_typescript -- --include-ignored`. `SEED` makes
+//! the stores of an earlier run again, and `STORES` says how many.
 #![allow(clippy::unwrap_used, reason = "the helpers of these tests fail with the test")]
 
 #[path = "older_stores/mod.rs"]
@@ -57,13 +57,15 @@ fn bun(home: &Path) -> Command {
 #[test]
 #[ignore = "needs the dependencies of the TypeScript application"]
 fn stores_hold_what_the_typescript_store_would_hold() {
-    let given = |name: &str, otherwise: &str| std::env::var(name).unwrap_or_else(|_| otherwise.to_owned());
+    let seed = std::env::var("SEED").unwrap_or_else(|_| std::process::id().to_string());
+    let stores = std::env::var("STORES").unwrap_or_else(|_| "20".to_owned());
+    eprintln!("SEED={seed} STORES={stores}");
     let directory = TempDir::new().unwrap();
     let home = directory.path().canonicalize().unwrap();
     let mut typescript = bun(&home)
         .arg("compare")
         .arg(home.join("stores"))
-        .args([given("ROWS_SEED", "163"), given("ROWS_SEQUENCES", "40")])
+        .args([seed, stores])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

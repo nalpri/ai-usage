@@ -177,6 +177,19 @@ jobs:
       - name: Share a store with the TypeScript application
         # Left out of test:rust, which needs no dependency of that application.
         run: cargo test --locked --package ai-usage-store-writer --test typescript -- --include-ignored
+      - name: Drive the engine with the TypeScript application
+        run: cargo test --locked --package ai-usage-engine --test live -- --include-ignored
+      - name: Compare random data with the TypeScript application
+        # Data that stays the same, and data that each run makes anew. A test that
+        # fails prints its seed.
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          for seed in 163 "$RUN"; do
+            export SEED="$seed"
+            cargo test --locked --package ai-usage-domain --test session_facts -- --include-ignored
+            cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --include-ignored
+          done
 
   # Builds the production candidate, and opens its pages in a browser through its
   # own web server. The pages are those of the application, so a change of either
