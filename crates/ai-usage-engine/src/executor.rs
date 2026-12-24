@@ -8,7 +8,7 @@ use ai_usage_control::command::{Command, fresh_report_sources};
 use ai_usage_control::output::{MachineIdentity, Output, Publication};
 use ai_usage_control::source_control::SourceEntry;
 use ai_usage_control::status::Status;
-use ai_usage_platform::event_log::{EventLog, Note};
+use ai_usage_platform::event_log::{EventLog, Execution, Note};
 use futures_util::FutureExt as _;
 use tokio_util::sync::CancellationToken;
 
@@ -16,6 +16,8 @@ use crate::board::Board;
 use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{ConfigurationError, ConfigurationWriter};
 use crate::events;
+use crate::handed_files::HandedFiles;
+use crate::merges::Merges;
 use crate::own_machine::OwnMachine;
 use crate::schedule::{Demand, Ended, Schedule, Unanswered, is_left_out};
 use crate::store::{Store, WriteError};
@@ -23,7 +25,9 @@ use crate::store::{Store, WriteError};
 pub(crate) struct Executor {
     pub(crate) board: Arc<Board>,
     pub(crate) configuration: ConfigurationWriter,
+    pub(crate) files: Arc<HandedFiles>,
     pub(crate) machine: OwnMachine,
+    pub(crate) merges: Merges,
     pub(crate) log: EventLog,
     pub(crate) schedule: Schedule,
     pub(crate) store: Store,
@@ -39,16 +43,20 @@ impl Executor {
         while let Some(turn) = commands.next(queue).await {
             let event = self.log.begin(events::COMMAND);
             let event = event.with("command", turn.command.name().as_str());
-            let event = event.with("commandId", Note::text(turn.command_id.as_str()));
+            let mut event = event.with("commandId", Note::text(turn.command_id.as_str()));
             // A command that is stopped no longer waits for its sources. They go on for whoever else waits.
             let outcome = tokio::select! {
                 biased;
                 () = turn.cancellation.cancelled() => Err(CommandFailure::Stopping),
                 // Whatever one command does, the next ones have their turn.
-                outcome = AssertUnwindSafe(self.execute(&turn.command)).catch_unwind() => {
+                outcome = AssertUnwindSafe(self.execute(&turn.command, &mut event)).catch_unwind() => {
                     outcome.unwrap_or(Err(CommandFailure::Panicked))
                 }
             };
+            if outcome.is_err() {
+                // One that was stopped may not have read its file.
+                self.files.discard(&turn.command);
+            }
             let needs_recovery = outcome == Err(CommandFailure::Inconsistent);
             commands.finish(queue, turn, outcome, |failure| events::end_command(event, failure));
             if needs_recovery {
@@ -57,8 +65,20 @@ impl Executor {
         }
     }
 
-    async fn execute(&self, command: &Command) -> Outcome {
+    async fn execute(&self, command: &Command, event: &mut Execution) -> Outcome {
         match command {
+            Command::PreviewMerge { .. } => self.merges.preview(command).await.map(Output::MergePreview),
+            Command::ConfirmMerge {
+                confirmation_token,
+                document_digest,
+                ..
+            } => {
+                let confirming = self.merges.confirm(command, confirmation_token, document_digest, event);
+                confirming.await?;
+                // What was taken in stays, and is in the next report.
+                drop(self.schedule.ask(Demand::Publish).await);
+                Ok(Output::None)
+            }
             Command::CollectFreshQuota => {
                 let is_quota = |source: &SourceId| source.definition().group == SourceGroup::ProviderUsage;
                 let quotas = SourceId::ALL.into_iter().filter(is_quota).collect();
@@ -123,9 +143,7 @@ impl Executor {
                 uncollected.map_or(Ok(Output::None), |why| Err(CommandFailure::SourceNotCollected(why)))
             }
             Command::CancelDelegation { .. }
-            | Command::ConfirmMerge { .. }
             | Command::ImportCursor { .. }
-            | Command::PreviewMerge { .. }
             | Command::QualifyDelegation { .. }
             | Command::QualifyReviewRouting { .. }
             | Command::RecordDelegationEvaluation { .. }

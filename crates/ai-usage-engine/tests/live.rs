@@ -7,6 +7,9 @@
 //! ```
 #![allow(clippy::panic, clippy::unwrap_used, reason = "helpers of the tests below")]
 
+mod handed;
+#[path = "live/merges.rs"]
+mod merges;
 #[path = "../../ai-usage-store-writer/tests/older_stores/mod.rs"]
 mod older_stores;
 mod story;

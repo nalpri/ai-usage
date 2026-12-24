@@ -17,11 +17,11 @@ use ai_usage_domain::json_input;
 use ai_usage_platform::process::owner::{MAX_SAFE_INTEGER, Owner, is_start};
 use jiff::{SignedDuration, Timestamp};
 use rustix::fs::OFlags;
-use rustix::process::getuid;
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::private_directory::{self, PrivateDirectoryError};
+use crate::private_file::{self, Identity, identity, is_closed_to_others, is_own, is_private_file};
 
 /// What is younger may still be in use.
 const GRACE: SignedDuration = SignedDuration::from_mins(5);
@@ -303,7 +303,7 @@ fn remove_forgotten_handoffs(
             continue;
         };
         // Somebody may have told the engine to keep its store under such a name.
-        if !in_use.contains(&path) && remove_file(&path, identity(&judged)) {
+        if !in_use.contains(&path) && private_file::remove(&path, identity(&judged)) {
             removed.inbox_files += 1;
             removed.inbox_bytes += judged.len();
         } else {
@@ -313,12 +313,6 @@ fn remove_forgotten_handoffs(
     Ok(())
 }
 
-/// Takes the file away unless another one has its name now, or somebody else could read or change it.
-fn remove_file(path: &Path, judged: Identity) -> bool {
-    let is_judged = |found: Metadata| is_private_file(&found) && identity(&found) == judged;
-    std::fs::symlink_metadata(path).is_ok_and(is_judged) && std::fs::remove_file(path).is_ok()
-}
-
 fn is_handoff(name: &str) -> bool {
     let is_allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte);
     name.strip_suffix(HANDOFF).is_some_and(|name| {
@@ -326,25 +320,6 @@ fn is_handoff(name: &str) -> bool {
             && name.bytes().all(is_allowed)
             && name.starts_with(|first: char| first.is_ascii_alphanumeric())
     })
-}
-
-/// The device and the number of the file on it.
-type Identity = (u64, u64);
-
-fn identity(metadata: &Metadata) -> Identity {
-    (metadata.dev(), metadata.ino())
-}
-
-fn is_private_file(metadata: &Metadata) -> bool {
-    metadata.is_file() && metadata.nlink() == 1 && is_own(metadata) && is_closed_to_others(metadata)
-}
-
-fn is_own(metadata: &Metadata) -> bool {
-    metadata.uid() == getuid().as_raw()
-}
-
-fn is_closed_to_others(metadata: &Metadata) -> bool {
-    metadata.mode() & 0o077 == 0
 }
 
 #[cfg(test)]
@@ -488,9 +463,9 @@ mod tests {
         let judged = judge(&handoff);
         std::fs::rename(&handoff, root.join("state/moved")).unwrap();
         file(&handoff, "another");
-        assert!(!remove_file(&handoff, judged));
+        assert!(!private_file::remove(&handoff, judged));
         assert!(handoff.exists());
-        assert!(remove_file(&handoff, judge(&handoff)));
+        assert!(private_file::remove(&handoff, judge(&handoff)));
     }
 
     #[test]

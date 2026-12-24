@@ -31,6 +31,8 @@ use crate::commands::{Commands, Queue};
 use crate::configuration::{Configuration, ConfigurationWriter};
 use crate::control::{Control, ControlServer};
 use crate::executor::Executor;
+use crate::handed_files::HandedFiles;
+use crate::merges::Merges;
 use crate::own_machine::OwnMachine;
 use crate::publication::Publisher;
 use crate::publication::demand::Publications;
@@ -398,7 +400,8 @@ impl Runtime {
         let state = State::new(instance_id.clone(), &policies, Publications::new(published), now);
         let schema_version = u64::try_from(USAGE_STORE_SCHEMA_VERSION).map_err(|_| StartupFailure::Unnamed)?;
         let board = Arc::new(Board::new(*clock, state.snapshot(), schema_version));
-        let commands = Arc::new(Commands::new(Arc::clone(&board), *clock));
+        let files = Arc::new(HandedFiles::new(paths.inbox.clone(), log.clone()));
+        let commands = Arc::new(Commands::new(Arc::clone(&board), *clock, Arc::clone(&files)));
         let halting = CancellationToken::new();
         let told = Arc::clone(&board);
         let starting = Schedule::start(Setup {
@@ -430,6 +433,13 @@ impl Runtime {
         let executor = Arc::new(Executor {
             board: Arc::clone(&board),
             configuration: ConfigurationWriter::new(*clock, ConfigFiles::of(paths)),
+            merges: Merges {
+                clock: *clock,
+                files: Arc::clone(&files),
+                machine: machine.clone(),
+                store: store.clone(),
+            },
+            files,
             machine,
             store: store.clone(),
             log: log.clone(),
@@ -530,6 +540,7 @@ mod tests {
 
     use super::*;
     use crate::commands::tests::{board, clock};
+    use crate::handed_files::tests::no_files;
 
     #[tokio::test]
     async fn an_engine_that_is_told_to_stop_while_it_starts_has_not_failed() {
@@ -597,7 +608,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn commands_that_do_not_end_are_waited_for_once() {
         let board = board();
-        let commands = Arc::new(Commands::new(Arc::clone(&board), clock()));
+        let commands = Arc::new(Commands::new(Arc::clone(&board), clock(), no_files()));
         let request = CommandRequest {
             command: Command::Publish,
             command_id: CommandId::random(),

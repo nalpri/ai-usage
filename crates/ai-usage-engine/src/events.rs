@@ -2,6 +2,7 @@
 //! run of a source, each publication, each look at the branches of Work and each command. The names and the words are
 //! those of the TypeScript engine, so that whoever reads the log needs not know which engine wrote it.
 
+use ai_usage_control::command::CommandName;
 use ai_usage_control::identity::Instant;
 use ai_usage_control::source_control::{LastOutcome, ReasonCode, Warning};
 use ai_usage_platform::event_log::{Cause, Execution, Note, Outcome};
@@ -16,6 +17,7 @@ use crate::sources::{RunFailure, RunResult};
 use crate::store::WriteError;
 
 pub(crate) const COMMAND: &str = "engine.command";
+pub(crate) const HANDOFF_CLEANUP: &str = "handoff.cleanup";
 pub(crate) const MIGRATION: &str = "migration";
 pub(crate) const PUBLICATION: &str = "publication";
 pub(crate) const RETENTION: &str = "retention";
@@ -230,6 +232,16 @@ fn note_counts(event: &mut Execution, inputs: u64, outputs: u64, warnings: &[War
     }
 }
 
+/// The file that a command left in the inbox stays there.
+pub(crate) fn end_handoff_cleanup(event: Execution, command: CommandName) {
+    let operation = if command == CommandName::ImportCursor {
+        "cursor-import"
+    } else {
+        command.as_str()
+    };
+    end(event.with("operation", operation), Some(Cause::new(ERROR)));
+}
+
 pub(crate) fn end_command(event: Execution, failure: Option<CommandFailure>) {
     end(event, failure.map(of_command));
 }
@@ -237,7 +249,7 @@ pub(crate) fn end_command(event: Execution, failure: Option<CommandFailure>) {
 fn of_command(failure: CommandFailure) -> Cause {
     let refused = |code| Cause::new("UsageEngineCommandError").with_code(code);
     match failure {
-        CommandFailure::NotPorted => refused(failure.as_str()),
+        CommandFailure::NotPorted | CommandFailure::MergeRefused(_) => refused(failure.as_str()),
         CommandFailure::ConfigurationRefused(cause) | CommandFailure::NotStored(cause) => cause,
         CommandFailure::Inconsistent => Cause::new("UsageEngineFatalConsistencyError"),
         CommandFailure::SourceNotCollected(uncollected) => {
@@ -249,9 +261,11 @@ fn of_command(failure: CommandFailure) -> Cause {
                 Uncollected::TimedOut => "timed-out",
             })
         }
-        CommandFailure::NoPublication | CommandFailure::NotPublished(_) | CommandFailure::SourcesNotCollected => {
-            Cause::new(ERROR)
-        }
+        CommandFailure::FileNotRead
+        | CommandFailure::NoPublication
+        | CommandFailure::NotAnswered
+        | CommandFailure::NotPublished(_)
+        | CommandFailure::SourcesNotCollected => Cause::new(ERROR),
         CommandFailure::Stopping => Cause::new("AbortError"),
         CommandFailure::Panicked => panicked(),
     }
