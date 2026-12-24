@@ -44,7 +44,9 @@ async fn a_quota_is_read_and_stored_and_leads_to_no_report() {
     for entry in &status.source_control.sources {
         let expected = if entry.id == CODEX {
             Availability::Detected
-        } else if entry.id == SourceId::CodexSessions || entry.id.definition().group == SourceGroup::ProviderUsage {
+        } else if matches!(entry.id, SourceId::ClaudeSessions | SourceId::CodexSessions)
+            || entry.id.definition().group == SourceGroup::ProviderUsage
+        {
             Availability::NotDetected
         } else {
             Availability::Unsupported

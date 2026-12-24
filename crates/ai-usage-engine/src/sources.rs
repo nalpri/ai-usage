@@ -3,6 +3,7 @@
 //!
 //! To add one: write its module, then add its line to [`ported`].
 
+mod claude_sessions;
 mod codex_sessions;
 #[cfg(test)]
 mod fixture;
@@ -29,6 +30,7 @@ use crate::events;
 use crate::own_machine::OwnMachine;
 use crate::report;
 use crate::store::{Store, WriteError};
+use claude_sessions::ClaudeSessions;
 use codex_sessions::CodexSessions;
 use usage_limits::UsageLimits;
 
@@ -45,8 +47,10 @@ pub(crate) struct Host {
 /// Every source this engine can collect, in the order of the catalogue. The others are told as not collected yet.
 pub(crate) fn ported(host: &Arc<Host>) -> Vec<Arc<dyn Source>> {
     let limits = LiveQuota::ALL.map(|quota| Arc::new(UsageLimits::new(quota, Arc::clone(host))) as Arc<dyn Source>);
+    let claude = Arc::new(ClaudeSessions::new(Arc::clone(host)));
     let codex = Arc::new(CodexSessions::new(Arc::clone(host)));
-    std::iter::once(codex as Arc<dyn Source>).chain(limits).collect()
+    let sessions: [Arc<dyn Source>; 2] = [claude, codex];
+    sessions.into_iter().chain(limits).collect()
 }
 
 impl Host {
@@ -54,6 +58,10 @@ impl Host {
     fn has_any(&self, paths: [fn(HarnessPaths) -> PathBuf; 2]) -> bool {
         let mut candidates = paths.iter().flat_map(|path| HarnessPaths::candidates(&self.home, path));
         candidates.any(|path| path.exists())
+    }
+
+    fn has_used_claude(&self) -> bool {
+        self.has_any([|paths| paths.claude.projects, |paths| paths.claude.history])
     }
 
     fn has_used_codex(&self) -> bool {
