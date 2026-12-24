@@ -40,7 +40,7 @@ struct Started {
     key: Name,
     kind: LaunchKind,
     at: Instant,
-    /// Its place among those that were found.
+    /// Its place among those that were found, which may have been too many to keep.
     child: Option<usize>,
     /// It is known by a part of its name only, which ends inside a character.
     is_name_broken: bool,
@@ -89,7 +89,7 @@ impl Launches {
                 key: *id,
                 kind,
                 at: *at,
-                child: child.filter(|place| *place < MAX_CHILDREN),
+                child,
                 is_name_broken,
             });
         }

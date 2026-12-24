@@ -689,7 +689,7 @@ const FLAGS = [
 
 /** `THREAD` is another one for each command. */
 const COMMANDS = [
-  ...['printf a', 'grep a b', 'false', 'true', 'cat a'].map((last) => `codex exec resume THREAD a; ${last}`),
+  ...['printf a', 'grep a b', 'false', 'true', 'cat a'].map((first) => `${first}; codex exec resume THREAD a`),
   'codex exec "Review it"',
   "codex exec 'a' 2>&1",
   'codex exec a > log 2>&1',
@@ -719,6 +719,7 @@ const COMMANDS = [
   'c\\odex exec a',
   'A=1 codex exec a',
   '"A"=1 codex exec a',
+  'A=1 "B"=1 codex exec a',
   'A="b c" codex exec a',
   'A\\=1 codex exec a',
   '1A=1 codex exec a',
