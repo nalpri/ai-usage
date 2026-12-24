@@ -17,20 +17,27 @@ import { sessionConversations } from './session.js';
 /** The conversations about the operations of each namespace. */
 const NAMESPACES = [reportConversations, sessionConversations];
 
+const SESSION_FINGERPRINT = /^session-query-v1:[\da-f]{16}$/u;
+
 /**
  * The differences that are accepted, each only where its cause can show. One that is never met has to leave the list:
  * it would hide the next difference in the same place.
  */
 const KNOWN = [
   {
-    isSeen: ({ body, operation }, { path }) =>
-      operation === 'session.page' && body.includes('"\\ud800"') && path.endsWith('.requestFingerprint'),
+    isSeen: ({ body, operation }, { path, reference, candidate }) =>
+      operation === 'session.page' &&
+      body.includes('"\\ud800"') &&
+      ['$.requestFingerprint', '$.data.requestFingerprint'].includes(path) &&
+      [reference, candidate].every((value) => typeof value === 'string' && SESSION_FINGERPRINT.test(value)),
     name: 'a fingerprint of half of a surrogate pair: serde_json cannot hold one and U+FFFD takes its place',
   },
   {
     isSeen: ({ operation }, { path, reference, candidate }) =>
       operation === 'report.revisionBootstrap' &&
-      path.endsWith('.omittedMachines') &&
+      path === '$.bootstrap.machineFreshness.omittedMachines' &&
+      Number.isInteger(reference) &&
+      Number.isInteger(candidate) &&
       reference >= Number.MAX_SAFE_INTEGER - 1 &&
       Math.abs(reference - candidate) <= 2,
     name: 'omittedMachines close to 2^53: JavaScript rounds the sum',
@@ -102,8 +109,8 @@ const compared = async (question) => {
     { ...candidate.value, 'HTTP status': candidate.status },
   );
   const found = all.filter((difference) => !isKnown(question, difference));
-  // Equal values are written in as many bytes. The budget of an answer counts them.
-  if (all.length === 0 && reference.bytes !== candidate.bytes) {
+  // Equal values are written in as many bytes, and so are those that are accepted. The budget of an answer counts them.
+  if (found.length === 0 && reference.bytes !== candidate.bytes) {
     found.push({ candidate: candidate.bytes, path: 'the length in bytes', reference: reference.bytes });
   }
   if (found.length > 0) {

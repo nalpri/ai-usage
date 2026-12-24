@@ -193,6 +193,8 @@ jobs:
         run: cargo test --locked --package ai-usage-config --test writing --test updating -- --ignored
       - name: Speak the engine protocol with the TypeScript application
         run: cargo test --locked --package ai-usage-control --test live -- --ignored
+      - name: Answer as the web server of the TypeScript application
+        run: cargo test --locked --package ai-usage-web --test compare -- --ignored
       - name: Drive the engine with the TypeScript application
         run: cargo test --locked --package ai-usage-engine --test live -- --ignored
       - name: Compare random data with the TypeScript application
