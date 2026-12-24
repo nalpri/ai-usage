@@ -1,37 +1,23 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Rejection } from '../checks';
 import { concurrently } from '../concurrently';
 import type { JsonValue } from '../digest';
 import { AT_ONCE, type Implementation, runnerOf } from '../packets/comparisons';
 import { errorCode, errorMessage, VerificationRefusal } from '../refusal';
 import type { Observation } from '../replay/action';
-import { compareObservations, describeDiscrepancies, rejectionsOf } from '../replay/comparison';
-import {
-  describeDifferences,
-  isMisreading,
-  missedCases,
-  observationDifferences,
-  rejectDisagreement,
-} from '../replay/judge';
+import { isMisreading } from '../replay/judge';
 import { comparedAdapter } from '../replay/native-adapter';
 import type { Scenario } from '../replay/replay';
 import type { ProductTree } from '../sandbox/namespace';
 import { SCENARIOS } from '../scenarios/scenarios';
-import { type ApprovedChange, judgeByApprovals } from '../traceability/approvals';
+import type { ApprovedChange } from '../traceability/approvals';
 import { heldToByPort, withApprovedBehaviours } from '../traceability/approved-behaviours';
 import { unsoundExpectations } from '../traceability/closure';
-import { parityCaseOf } from '../traceability/proof';
 import type { Outcome } from '../verify';
+import { compareRuns, invalid, type Verdict } from './compare';
 
-export interface Judgement {
-  /** What was looked at. A verdict that leaves out a case the scenario states is none. */
-  readonly cases: readonly string[];
-  /** The first differences and the facts missed, or why there is no verdict. Nothing when the scenario passes. */
-  readonly evidence?: JsonValue;
-  readonly rejections: readonly Rejection[];
+export interface Judgement extends Verdict {
   readonly scenario: string;
-  readonly verdict: Outcome;
 }
 
 export interface JudgeOptions {
@@ -55,10 +41,6 @@ interface Runs {
   readonly candidate: readonly [Seen, Seen];
   readonly reference: Seen;
 }
-
-type Verdict = Omit<Judgement, 'scenario'>;
-
-const invalid = (evidence: JsonValue): Verdict => ({ cases: [], evidence, rejections: [], verdict: 'invalid' });
 
 const UNREADABLE = 'candidate.unreadable-answer';
 
@@ -95,58 +77,19 @@ const withoutComparison = (error: unknown): Verdict => {
     : invalid(describeError(error));
 };
 
-const compare = (
-  scenario: Scenario,
-  reference: Observation,
-  [candidate, again]: readonly [Observation, Observation],
-  approvals: JudgeOptions['approvals'],
-): Verdict => {
-  const unfounded = missedCases(scenario, reference);
-  if (unfounded.length > 0) {
-    // A fact that is untrue of what a port must be is no reason to reject the port.
-    const missed = unfounded.map(({ differences, id }) => ({
-      caseId: id,
-      differences: describeDifferences(differences),
-    }));
-    return invalid({ code: 'candidate.unfounded-case', missed });
-  }
-  const cases = [
-    ...scenario.cases.map(({ id }) => id),
-    ...candidate.actions.map(({ name }) => parityCaseOf(scenario.id, name)),
-  ];
-  const disagreement = rejectDisagreement(candidate, again);
-  if (disagreement.length > 0) {
-    const evidence = {
-      differences: describeDifferences(observationDifferences(candidate, again)),
-      rejections: disagreement.map((rejection) => ({ ...rejection })),
-    };
-    return { cases, evidence, rejections: disagreement, verdict: 'fail' };
-  }
-  const ofScenario = approvals.filter(({ caseId }) => caseId.startsWith(`${scenario.id}/`));
-  const { open, unused } = judgeByApprovals(compareObservations(scenario, reference, candidate), ofScenario);
-  const rejections = [
-    ...rejectionsOf(open),
-    ...unused.map(({ id }) => ({ code: 'coverage.approval-unused', identity: id })),
-  ];
-  if (rejections.length === 0) {
-    return { cases, rejections, verdict: 'pass' };
-  }
-  const evidence = {
-    differences: describeDiscrepancies(open),
-    found: open.length,
-    rejections: rejections.map((rejection) => ({ ...rejection })),
-  };
-  return { cases, evidence, rejections, verdict: 'fail' };
-};
-
 /** Whatever goes wrong in one scenario is said of that one. */
-const judgeRuns = (
+export const judgeRuns = (
   scenario: Scenario,
   { candidate: [first, second], reference }: Runs,
   approvals: JudgeOptions['approvals'],
 ): Verdict => {
   if ('error' in reference) {
     return invalid({ ofTheReference: describeError(reference.error) });
+  }
+  if ('error' in first && 'error' in second) {
+    // What is held against the candidate in either run counts, whatever kept the other one from being observed.
+    const verdict = withoutComparison(first.error);
+    return verdict.verdict === 'fail' ? verdict : withoutComparison(second.error);
   }
   if ('error' in first) {
     return withoutComparison(first.error);
@@ -155,7 +98,7 @@ const judgeRuns = (
     return withoutComparison(second.error);
   }
   try {
-    return compare(scenario, reference.observation, [first.observation, second.observation], approvals);
+    return compareRuns(scenario, reference.observation, [first.observation, second.observation], approvals);
   } catch (error) {
     return withoutComparison(error);
   }
