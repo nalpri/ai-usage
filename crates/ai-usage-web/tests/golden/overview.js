@@ -87,6 +87,18 @@ const row = (change) => `UPDATE served_report_rows SET row_json = ${change} WHER
 const member = (name, value) => row(`json_set(row_json, '$.${name}', ${value})`);
 const everyTime = (time) =>
   `UPDATE served_report_rows SET active_time = ${time}, row_json = json_set(row_json, '$.activeTime', ${time}) WHERE active_time IS NOT NULL`;
+/** The hours of New York from November 2025 to March 2026 and just around, as a publication writes them. */
+const LOCAL_TIMES = `UPDATE served_report_rows SET
+  local_time_hour = (active_time / 3600000 + local.hours) % 24,
+  local_time_weekday = ((active_time / 3600000 + local.hours) / 24 + 3) % 7
+  FROM (
+    SELECT ordinal AS at, CASE
+      WHEN active_time < unixepoch('2025-11-02T06:00:00Z') * 1000 THEN -4
+      WHEN active_time < unixepoch('2026-03-08T07:00:00Z') * 1000 THEN -5
+      ELSE -4 END AS hours
+    FROM served_report_rows
+  ) AS local
+  WHERE local.at = ordinal AND active_time IS NOT NULL`;
 /** What a store is changed into before it is asked, each a statement of SQLite. */
 const CHANGES = {
   ...Object.fromEntries(Object.entries(DAMAGES).map(([name, statement]) => [name, statement.replaceAll(':row', '3')])),
@@ -114,9 +126,9 @@ const CHANGES = {
     "UPDATE served_report_support SET support_json = json_set(support_json, '$.timeZone', 'Pacific/Apia')",
   'a report of another time':
     "UPDATE served_report_support SET support_json = json_set(support_json, '$.generatedAt', '2026-06-25T00:00:00.000Z')",
-  'Sessions on the Sundays when the clocks change': everyTime(
+  'Sessions on the Sundays when the clocks change': `${everyTime(
     "CASE ordinal % 2 WHEN 0 THEN unixepoch('2025-11-02T03:00:00Z') ELSE unixepoch('2026-03-08T04:00:00Z') END * 1000 + ordinal * 1800000",
-  ),
+  )}; ${LOCAL_TIMES}`,
   'more days than an answer can hold': everyTime(
     "unixepoch('1900-01-01T12:00:00Z') * 1000 + ordinal * 2 * 365 * 86400000",
   ),
@@ -131,6 +143,10 @@ const CHANGES = {
     "UPDATE served_report_rows SET usage_unavailable = 1, active_time = unixepoch('2026-06-20T12:00:00Z') * 1000, row_json = json_set(row_json, '$.usageUnavailable', json('true'), '$.activeTime', unixepoch('2026-06-20T12:00:00Z') * 1000); UPDATE served_session_model_segments SET model_key = model_key || ordinal, ordinal = 1 WHERE ordinal > 20",
 };
 
+/** The sums of its Sessions that pass are finite. Only the row of the campaign counts its automated reviews too. */
+const OF_REVIEWED = [{}, { fields: { campaign: 'machine-a:opencode:opencode-root-8' } }].flatMap((filters) =>
+  both({ filters: { ...filters, origin: ['human', 'subagent'] } }),
+);
 /** The other questions about some of these stores. */
 const ASKED_OF = {
   'more Sessions without counters than Sessions': [question(FORMS[3])],
@@ -140,10 +156,8 @@ const ASKED_OF = {
     ...both({ granularity: 'day', range: { from: '2026-03-08T05:00:00.000Z', to: '2026-03-09T03:59:59.999Z' } }),
     ...[0, 1, 2, 3].flatMap((hour) => both({ filters: { localTimeCell: { hour, weekday: 6 } } })),
   ],
-  'automated reviews that cost too much together': both({ filters: { origin: ['human', 'subagent'] } }),
-  'automated reviews that cost too much of a subscription together': both({
-    filters: { origin: ['human', 'subagent'] },
-  }),
+  'automated reviews that cost too much together': OF_REVIEWED,
+  'automated reviews that cost too much of a subscription together': OF_REVIEWED,
   'more days than an answer can hold': GRANULARITIES.flatMap((granularity) => both({ granularity })),
   'the last days of the calendar': GRANULARITIES.flatMap((granularity) => both({ granularity })),
 };
