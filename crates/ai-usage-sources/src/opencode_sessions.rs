@@ -28,11 +28,12 @@ use tokio_util::sync::CancellationToken;
 
 use self::database::{Files, Unread};
 use self::reading::{Reading, UnknownTypes};
-use self::repository::Repositories;
+use self::repository::versions_of;
 use self::session::Session;
 use crate::cache::{CacheTrouble, FileCache, Method};
 use crate::input::{HistoryError, Stamp, go_on};
 use crate::jsonl::ReadLimits;
+use crate::local_git::Repositories;
 use crate::warning::CollectionWarning;
 
 /// Of what [`CachedDatabase`] holds and of how it is read. Another number makes the next collection read every database.
@@ -96,7 +97,8 @@ impl Iterator for OpencodeCollection {
     fn next(&mut self) -> Option<Vec<UsageRow>> {
         let sessions = self.sessions.by_ref().take(ROWS_IN_A_BATCH);
         let rows = sessions.map(|session| {
-            let versions = session.folder().and_then(|folder| self.repositories.of(folder));
+            let repository = session.folder().and_then(|folder| self.repositories.of(folder));
+            let versions = repository.map(|repository| versions_of(&repository));
             session.row(versions, self.now)
         });
         let rows: Vec<UsageRow> = rows.collect();
@@ -217,7 +219,7 @@ impl Pass {
         for folder in sessions.iter().filter_map(Session::folder) {
             // A folder may be slow to look at.
             is_wanted()?;
-            repositories.look_at(folder);
+            repositories.of(folder);
         }
         // One database may have work of a Session that is all of another harness in the other.
         let mut retired_session_ids: Vec<String> =
