@@ -76,6 +76,8 @@ jobs:
                 code=true; rust=true ;;
               # The TypeScript client is tested against these answers too.
               crates/ai-usage-web/tests/golden/quota-history.json) code=true; rust=true ;;
+              # The export tool of the configuration is tested against the schema.
+              crates/ai-usage-config/ai-usage.config.schema.json) code=true; rust=true ;;
               crates/*|.cargo/config.toml|.cargo/config) rust=true ;;
               Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|clippy.toml) rust=true ;;
               # A tools test runs the hook command this file declares.

@@ -108,6 +108,11 @@ describe('PR Checks change scope', () => {
       ['crates/ai-usage-web/tests/golden/quota-history.json'],
       { ...RUST, code: 'true' },
     ],
+    [
+      'the schema of the configuration, which its export tool is tested against',
+      ['crates/ai-usage-config/ai-usage.config.schema.json'],
+      { ...RUST, code: 'true' },
+    ],
     ['what checks the crates', ['tools/check-rust-boundaries.ts'], { ...APPLICATION, rust: 'true' }],
     [
       'Rust and application code',
