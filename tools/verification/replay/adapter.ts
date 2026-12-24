@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { JsonValue } from '../digest';
+import { byCodeUnit, canonicalJson, type JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import type { Found } from '../sandbox/discovery';
 import { type Clock, DEFAULT_LAYOUT, INNER, INTERRUPTED_LOG, type Layout } from '../sandbox/environment';
@@ -164,13 +164,14 @@ const databaseIn = (places: Places): string => path.posix.join(configurationIn(p
 
 /** What every writer of the name of the machine waits for, the reference and a port alike: they share that file. */
 const lockOfMachine = (places: Places): string => path.posix.join(configurationIn(places), 'machine.json.lock');
-/** How long a command that was taken may wait for its turn before the engine is told to end all the same. */
-const BEGINS_WITHIN_MS = 10_000;
+/** How long a command may wait for its turn, from before it is sent, until the engine is told to end all the same. */
+const BEGINS_WITHIN_MS = 15_000;
 /** How long an engine that was told to end may still listen before the file it waits for is let go. */
 const LISTENS_AFTER_END_MS = 3000;
 /**
  * An engine that gives its command up sooner than this after it stopped listening is noticed, one with more patience is
- * not. Together with the time before, it is well below the 15 s after which a writer gives up by itself.
+ * not. One that listens for longer than it may has as much less. Both times together are well below the 15 s after which
+ * a writer gives up by itself.
  */
 const HELD_AFTER_END_MS = 6000;
 
@@ -227,6 +228,22 @@ const commandsTaken = (requests: readonly HttpRequest[], responses: readonly Res
 
 const isEndOf = (end: JsonValue, commandId: string): boolean => valueAt(end, ['commandId']) === commandId;
 
+/** By what they say: they came in any order, and the names of the commands that others sent are drawn at random. */
+const inOrder = (ends: readonly JsonValue[], taken: readonly string[]): JsonValue[] => {
+  const said = (end: JsonValue): string =>
+    canonicalJson(taken.some((commandId) => isEndOf(end, commandId)) ? end : { ...(end as object), commandId: null });
+  return ends.toSorted((left, right) => byCodeUnit(said(left), said(right)));
+};
+
+interface Asking {
+  readonly ask: AskServer;
+  /**
+   * Every end that the server has told since it started, or nothing where it took no command through `ask`. A command
+   * line beside it sends some of its own, and an end may be told again later, so that this is asked once all is done.
+   */
+  readonly everyEnd: () => Promise<JsonValue>;
+}
+
 /**
  * A server is asked through `send`, which waits for what its status tells of. `endsOf` waits for commands, and answers
  * with every end that the server told since it started.
@@ -235,9 +252,9 @@ const askingThrough = (
   { response: received }: Transport,
   send: (requests: readonly HttpRequest[]) => Promise<readonly Response[]>,
   endsOf: (commandIds: readonly string[]) => Promise<readonly JsonValue[]>,
-): AskServer => {
+): Asking => {
   const taken: string[] = [];
-  return async (requests, isLeftAtWork = false) => {
+  const ask: AskServer = async (requests, isLeftAtWork = false) => {
     const sent = await send(requests);
     const responses = requests.map((request, index) => describeResponse(received(request, sent[index] as Response)));
     const commandIds = commandsTaken(requests, sent);
@@ -248,15 +265,11 @@ const askingThrough = (
     const ends = await endsOf(commandIds);
     // What a command that is over has left to do, such as the run of a source it enabled.
     await send([]);
-    return {
-      ends: {
-        // One each, unless it never ended, or more than once.
-        ofCommands: commandIds.map((commandId) => ends.filter((end) => isEndOf(end, commandId))),
-        ofOthers: ends.filter((end) => !taken.some((commandId) => isEndOf(end, commandId))),
-      },
-      responses,
-    };
+    // One for each command, unless it never ended, or more than once.
+    return { ends: commandIds.map((commandId) => ends.filter((end) => isEndOf(end, commandId))), responses };
   };
+  const everyEnd = async (): Promise<JsonValue> => (taken.length === 0 ? null : inOrder(await endsOf(taken), taken));
+  return { ask, everyEnd };
 };
 
 const TOLD_TO_END: ServerEnding = { env: {}, signal: 'SIGTERM' };
@@ -363,11 +376,12 @@ const endingAmidRenaming = (places: Places, hold: (plan: JsonValue) => Promise<S
   return {
     during: async (ask, requests) => {
       await ask([]);
-      await printedBy(what, hold({ take: lock }));
+      const isWaiting = printedBy(what, hold({ take: lock, timeoutMs: BEGINS_WITHIN_MS }));
+      // The lock is watched from the moment it is there. Should its holder fail, that is told and not waited for.
+      await Promise.race([printedBy(what, hold({ awaited: lock, timeoutMs: BEGINS_WITHIN_MS })), isWaiting]);
       isHeld = true;
       const answers = await ask(requests, true);
-      const isWaiting = await printedBy(what, hold({ timeoutMs: BEGINS_WITHIN_MS, watch: lock }));
-      return { ...answers, isWaitingForFile: readWire(isWaiting) };
+      return { ...answers, isWaitingForFile: readWire(await isWaiting) };
     },
     ending: {
       ...TOLD_TO_END,
@@ -452,7 +466,7 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests: requests.map(transport.request) };
         return JSON.parse(await probe('The HTTP client', ['http-client.ts'], plan));
       };
-      const ask = askingThrough(transport, send, async (commandIds) => {
+      const { ask, everyEnd } = askingThrough(transport, send, async (commandIds) => {
         const plan = { ...reached, commandIds, timeoutMs: endingTime.get(sandbox.world) ?? READY_TIMEOUT_MS };
         const ends: JsonValue[] = JSON.parse(
           await probe('The reader of the ends of commands', ['command-ends.ts'], plan),
@@ -479,6 +493,7 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
       };
       let result: Result | null = null;
       let discovery: string | null = null;
+      let ends: JsonValue = null;
       try {
         const { canBeAsked, refusal } = await find(reached);
         discovery = refusal;
@@ -486,6 +501,7 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         // Only without a token there is nothing to ask it with. The action then has no answers, and says why.
         if (canBeAsked) {
           result = await during(ask);
+          ends = await everyEnd();
         }
       } catch (error) {
         // A server that ended by itself is a fact about the application. Any other failure is the harness's own.
@@ -498,7 +514,14 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         await finished;
       }
       const server = describeServer(await finished);
-      return { result, server: discovery === null ? server : { ...server, discovery } };
+      return {
+        result,
+        server: {
+          ...server,
+          ...(discovery === null ? {} : { discovery }),
+          ...(ends === null ? {} : { ends }),
+        },
+      };
     };
 
     const database = databaseIn(places);

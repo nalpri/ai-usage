@@ -78,6 +78,18 @@ export const VARIATIONS: readonly Variation[] = [
     scenario: engineToldToEnd,
   },
   {
+    // It then only waits until the lock is gone. Who looked is known all the same: the lock is watched from the start.
+    change: {
+      file: 'packages/local-machine/src/machine-config.ts',
+      from: 'if (await removeStaleConfigLock(lockPath)) {',
+      kind: 'source',
+      to: `const looked: Set<string> = ((globalThis as { looked?: Set<string> }).looked ??= new Set());
+      if (!looked.has(lockPath) && looked.add(lockPath) && (await removeStaleConfigLock(lockPath))) {`,
+    },
+    id: 'writer-that-looks-at-a-lock-once',
+    scenario: engineToldToEnd,
+  },
+  {
     // As on a disk that a busy machine keeps waiting: the log gives the write up and says so.
     change: {
       file: 'packages/effect-runtime/src/node/file-sink.ts',

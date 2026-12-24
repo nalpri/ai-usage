@@ -122,11 +122,16 @@ const FOUND: Found = { canBeAsked: true, refusal: null, thereMs: 0 };
 test('how a command ended is told with the answers, however often and whichever it was', async () => {
   const end = { command: 'publish', commandId: 'first', state: 'succeeded' };
   const other = { ...end, commandId: 'another' };
-  const endsAfter = async (ends: readonly JsonValue[]) =>
-    valueAt(await perform(sandboxFinding([FOUND], ends).sandbox, COMMAND), ['ends']);
-  expect(await endsAfter([end])).toEqual({ ofCommands: [[end]], ofOthers: [] });
-  expect(await endsAfter([other, end, end])).toEqual({ ofCommands: [[end, end]], ofOthers: [other] });
-  expect(await endsAfter([])).toEqual({ ofCommands: [[]], ofOthers: [] });
+  const third = { ...end, command: 'detect-all', commandId: 'a third' };
+  const endsAfter = async (ends: readonly JsonValue[]) => {
+    const result = await perform(sandboxFinding([FOUND], ends).sandbox, COMMAND);
+    return { ofCommands: valueAt(result, ['ends']), told: valueAt(result, ['server', 'ends']) };
+  };
+  expect(await endsAfter([end])).toEqual({ ofCommands: [[end]], told: [end] });
+  expect(await endsAfter([other, end, end])).toEqual({ ofCommands: [[end, end]], told: [end, end, other] });
+  // Two commands that others sent may end in any order.
+  expect(await endsAfter([other, third])).toEqual({ ofCommands: [[]], told: [third, other] });
+  expect(await endsAfter([])).toEqual({ ofCommands: [[]], told: [] });
 });
 
 test('one replay waits only once for a command that never ends', async () => {
@@ -136,5 +141,6 @@ test('one replay waits only once for a command that never ends', async () => {
   const given = started
     .filter(({ command }) => command.some((part) => part.endsWith('/command-ends.ts')))
     .map(({ stdin = '' }) => (JSON.parse(stdin) as { readonly timeoutMs: number }).timeoutMs);
-  expect(given).toEqual([20_000, 1000]);
+  // Each asks a second time once all is done, for every end there was.
+  expect(given).toEqual([20_000, 1000, 1000, 1000]);
 });

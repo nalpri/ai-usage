@@ -56,6 +56,15 @@ export const REFUSAL_MUTATIONS: readonly Mutation[] = [
     `    dependencies.onCompletion(completion);
     dependencies.onCompletion(completion);`,
   ),
+  // Later than one who waits for the end listens on, and before all is done.
+  tellingOtherwise(
+    'command-ends-again-later-as-failed',
+    `    dependencies.onCompletion(completion);
+    const { command, commandId, completedAt } = completion;
+    const error = { code: 'command-failed' as const, message: 'It failed.' };
+    const again = { command, commandId, completedAt, error, state: 'failed' as const };
+    setTimeout(() => dependencies.onCompletion(again), 250);`,
+  ),
   // All that was seen before it, and all that comes after, is still compared.
   tellingOtherwise('command-that-is-carried-out-never-ends', '', HEARD_BY_PAGES),
   {
