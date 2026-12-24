@@ -130,7 +130,7 @@ async fn a_check_and_a_backup_say_what_the_typescript_engine_says() {
 #[ignore = "runs the TypeScript engine and command line, which need bun and the installed packages"]
 async fn the_typescript_command_line_drives_the_engine() {
     let machine = Machine::new("exit 3");
-    // The report that this engine cannot make yet, made by the engine that can.
+    // The other engine made the report.
     let publish = r#"{"command":{"command":"publish"},"commandId":"command-1","protocolVersion":5}"#;
     let published = run(&machine, "apps/usage-engine/src/main.ts", &["once", publish]).await;
     assert!(published.status.success(), "{published:?}");
@@ -157,10 +157,12 @@ async fn the_typescript_command_line_drives_the_engine() {
     assert_eq!(stored["providers"][0]["windows"][0]["usedPercent"], 20);
     assert_eq!(machine.noted("processes").len(), asked);
 
-    let label = run(&machine, "apps/cli/src/main.ts", &["machine", "set-label", "Desk"]).await;
-    assert!(!label.status.success(), "{label:?}");
     assert!(machine.ran(SourceId::CodexUsageLimits).await.last_success_at.is_some());
     // Two readings, and the same report.
     assert_eq!(machine.status().await.source_control.publication.revision, revision);
+
+    let label = run(&machine, "apps/cli/src/main.ts", &["machine", "set-label", "Desk"]).await;
+    assert!(label.status.success(), "{label:?}");
+    assert!(text(&label.stdout).contains("Desk"), "{label:?}");
     assert_eq!(engine.stop().await.0, Some(0));
 }

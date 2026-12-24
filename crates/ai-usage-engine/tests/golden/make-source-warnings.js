@@ -3,7 +3,9 @@
  * `src/sources/warnings.rs`. `docs/development.md` has the command.
  */
 import path from 'node:path';
-import { sanitizeSourceWarnings } from '../../../../packages/usage-engine-runtime/src/source-warnings';
+
+const runtime = path.resolve(import.meta.dir, '../../../../packages/usage-engine-runtime');
+const { sanitizeSourceWarnings } = await import(path.join(runtime, 'src/source-warnings.ts'));
 
 const NOW = new Date('2026-07-15T10:00:00.000Z');
 const COUNTED = [
