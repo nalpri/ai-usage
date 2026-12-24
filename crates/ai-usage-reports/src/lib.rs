@@ -4,6 +4,8 @@
 //!
 //! It reads through `ai-usage-store`. Applying a merge belongs to the engine.
 
+pub mod activity;
+mod calendar;
 pub mod overview;
 pub mod quota;
 pub mod scope;

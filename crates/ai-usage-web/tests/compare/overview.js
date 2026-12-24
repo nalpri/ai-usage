@@ -1,6 +1,6 @@
 /** The questions about `report.focusedOverview`. */
 import { asking, refused, separately } from './questions.js';
-import { ALWAYS, CELLS, filters, RANGES, SEARCHES } from './session.js';
+import { ALWAYS, filters, filtersOf, RANGES, SEARCHES } from './session.js';
 
 const overview = asking('report.focusedOverview');
 
@@ -28,21 +28,6 @@ const request = ({ filter, range = ALWAYS, revision = 'revision-current', form =
   timeline: { dimension: 'harness', granularity: 'day', ...timeline },
 });
 
-const filtered = ({ campaigns, harnesses, machines, models, projects, providers }) => {
-  const usable = (values) => values.filter((value) => value.trim() === value && value !== '').slice(0, 6);
-  return [
-    ...usable(harnesses).map((value) => ({ harness: [value] })),
-    ...usable(machines).map((value) => ({ machine: [value] })),
-    ...usable(campaigns).map((campaign) => ({ fields: { campaign } })),
-    ...usable(models).map((model) => ({ fields: { model } })),
-    ...usable(projects).map((project) => ({ fields: { project } })),
-    ...usable(providers).map((provider) => ({ fields: { provider } })),
-    ...[['human'], ['subagent'], ['classifier'], ['human', 'classifier']].map((origin) => ({ origin })),
-    ...CELLS.map((localTimeCell) => ({ localTimeCell })),
-    { query: 'zzz-nothing' },
-  ];
-};
-
 const mixed = (choices, count, { chance, pick }) =>
   Array.from({ length: count }, (_, number) => {
     const [first, second] = [pick(choices), pick(choices)];
@@ -69,7 +54,7 @@ export const overviewConversations = ({ store, count, random }) => {
     return [];
   }
   const some = (questions) => questions.filter(() => random.chance(10));
-  const choices = filtered(store);
+  const choices = filtersOf(store);
   const answered = [
     ...DIMENSIONS.flatMap((dimension) =>
       GRANULARITIES.flatMap((granularity) =>

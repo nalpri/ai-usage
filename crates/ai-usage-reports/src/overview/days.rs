@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use ai_usage_domain::provenance::ApiPrice;
 use ai_usage_store::StoreFailure;
 
-use super::calendar::{Calendar, Day};
 use super::{BusiestDay, OverviewItem, OverviewRecords};
+use crate::calendar::{Calendar, Day};
 
 /// The Sessions of one day.
 #[derive(Clone, Copy, Debug, PartialEq)]

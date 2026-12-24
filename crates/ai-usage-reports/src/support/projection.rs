@@ -5,13 +5,13 @@
 //! that the answer would have if every list ended there.
 
 use ai_usage_domain::json_output::stringify;
-use ai_usage_domain::served_row::fnv1a64;
 use ai_usage_domain::usage_row::MAX_EXACT_INTEGER;
 use ai_usage_store::StoreFailure;
 use ai_usage_store::report_support::{MAX_SUPPORT_ITEMS, ReportSupport};
 use serde_json::{Map, Value, json};
 
 use super::stored::StoredSupport;
+use super::support_fingerprint;
 
 const MAX_BYTES: usize = 512 * 1024;
 /// The text that the report was filtered by may be as long as somebody wrote it.
@@ -19,28 +19,37 @@ const MAX_PROJECT_BYTES: usize = 4096;
 
 /// The members of the answer, each list as long as [`MAX_BYTES`] allows.
 pub(super) fn project(revision: &str, support: ReportSupport) -> Result<Value, StoreFailure> {
-    let stored = StoredSupport::of(support.stored)?;
+    let ReportSupport {
+        dates,
+        harnesses,
+        machines,
+        provider_rows,
+        stored,
+    } = support;
+    let stored = StoredSupport::of(stored)?;
     let mut draft = Draft::new(revision, &stored);
-    draft.dates = json!(
-        support
-            .dates
-            .map(|[first, last]| json!({ "first": first, "last": last }))
-    );
-    draft.harnesses.omitted = support.harnesses.omitted;
-    draft.machines.omitted = support.machines.omitted;
-    draft.provider_rows.omitted = support.provider_rows.omitted;
-
+    draft.dates = json!(dates.map(|[first, last]| json!({ "first": first, "last": last })));
+    // These counts have a length too, so they stand before anything is admitted.
+    draft.harnesses.omitted = harnesses.omitted;
+    draft.machines.omitted = machines.omitted;
+    draft.provider_rows.omitted = provider_rows.omitted;
     if let Some(machines) = stored.seen_machines() {
         draft.admit_seen_machines(machines);
     }
-    let harnesses = support.harnesses.items.into_iter();
-    draft.admit(|draft| &mut draft.harnesses, harnesses.map(Value::from));
-    let machines = support.machines.items.into_iter();
+    if draft.is_hopeless() {
+        return Err(too_large());
+    }
+
+    draft.admit(
+        |draft| &mut draft.harnesses,
+        harnesses.items.into_iter().map(Value::from),
+    );
+    let machines = machines.items.into_iter();
     draft.admit(
         |draft| &mut draft.machines,
         machines.map(|machine| json!({ "label": machine.label, "value": machine.id })),
     );
-    let rows = support.provider_rows.items.into_iter();
+    let rows = provider_rows.items.into_iter();
     draft.admit(
         |draft| &mut draft.provider_rows,
         rows.map(|row| Value::Object(row.into_members())),
@@ -51,14 +60,16 @@ pub(super) fn project(revision: &str, support: ReportSupport) -> Result<Value, S
     draft.admit(|draft| &mut draft.warnings, warnings.cloned());
 
     if !draft.fits() {
-        return Err(StoreFailure::corrupt(
-            "The fixed focused bootstrap fields exceed the served bootstrap byte budget",
-        ));
+        return Err(too_large());
     }
     if !is_answer(&stored, draft.seen_machines.omitted) {
         return Err(StoreFailure::corrupt("Report revision support cannot be answered with"));
     }
     Ok(draft.answer(|list| Value::Array(list.items.clone())))
+}
+
+fn too_large() -> StoreFailure {
+    StoreFailure::corrupt("The fixed focused bootstrap fields exceed the served bootstrap byte budget")
 }
 
 /// Whether the answer may say what the support does. These rules are not of every support that is stored.
@@ -180,6 +191,16 @@ impl<'a> Draft<'a> {
     }
 
     fn fits(&self) -> bool {
+        self.bytes() <= MAX_BYTES
+    }
+
+    /// Whether it is so large that no item needs to be tried, each of which would write the whole of it once more. Close to
+    /// the limit nothing is said: a refused item can make the answer a byte shorter.
+    fn is_hopeless(&self) -> bool {
+        self.bytes() > 2 * MAX_BYTES
+    }
+
+    fn bytes(&self) -> usize {
         let lists = [
             &self.seen_machines,
             &self.harnesses,
@@ -189,7 +210,7 @@ impl<'a> Draft<'a> {
             &self.warnings,
         ];
         let items: usize = lists.into_iter().map(|list| list.bytes).sum();
-        stringify(&self.answer(|_| json!([]))).len() + items <= MAX_BYTES
+        stringify(&self.answer(|_| json!([]))).len() + items
     }
 
     fn answer(&self, items: impl Fn(&List) -> Value) -> Value {
@@ -222,7 +243,7 @@ impl<'a> Draft<'a> {
             },
             "machineFreshness": self.machine_freshness(items(&self.seen_machines)),
             "providerRows": items(&self.provider_rows),
-            "requestFingerprint": fingerprint(self.revision),
+            "requestFingerprint": support_fingerprint(self.revision),
             "revision": self.revision,
             "support": support,
             "truncation": {
@@ -267,14 +288,6 @@ impl<'a> Draft<'a> {
     }
 }
 
-/// Names the question that the answer belongs to. Pages that are open hold it, so it never changes.
-fn fingerprint(revision: &str) -> String {
-    format!(
-        "focused-support-v1:{}",
-        fnv1a64(&stringify(&json!({ "revision": revision })))
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use ai_usage_store::report_support::{Beginning, Machine};
@@ -283,9 +296,13 @@ mod tests {
     use super::*;
 
     fn none<T>() -> Beginning<T> {
+        left_out(0)
+    }
+
+    fn left_out<T>(omitted: u64) -> Beginning<T> {
         Beginning {
             items: Vec::new(),
-            omitted: 0,
+            omitted,
         }
     }
 
@@ -405,17 +422,40 @@ mod tests {
     }
 
     #[test]
+    fn a_seen_machine_is_measured_beside_the_counts_of_what_the_store_leaves_out() {
+        // The two counts are two bytes longer than zeros, and `true` is one shorter than `false`.
+        let with = |label: usize| bootstrap(left_out(30), left_out(30), &freshness(&[1, label]));
+        let room = MAX_BYTES - size(&with(1)) + 1;
+        let full = with(room);
+        assert_eq!(size(&full), MAX_BYTES);
+        assert_eq!(full["machineFreshness"]["omittedMachines"], 2);
+        // One byte more, and it is left out instead of the whole answer.
+        assert_eq!(with(room + 1)["machineFreshness"]["omittedMachines"], 3);
+    }
+
+    fn with_an_instant_of(digits: usize) -> Value {
+        let generated_at = format!("2026-07-01T00:00:00.{}Z", "1".repeat(digits));
+        let status = json!({ "generatedAt": generated_at, "providers": [], "schemaVersion": 1 });
+        support_with(&json!({ "datasets": { "providerStatus": status } }))
+    }
+
+    #[test]
+    fn only_a_support_far_above_the_limit_is_given_up_before_its_lists_are_tried() {
+        for (digits, hopeless) in [(1, false), (MAX_BYTES + 1, false), (2 * MAX_BYTES, true)] {
+            let stored = StoredSupport::of(with_an_instant_of(digits)).unwrap();
+            assert_eq!(Draft::new("revision", &stored).is_hopeless(), hopeless, "{digits}");
+        }
+    }
+
+    #[test]
     fn a_support_that_cannot_be_answered_with_fails_the_read() {
         let mut other_time = freshness(&[1]);
         other_time["machineFreshness"]["observedAt"] = json!("2026-07-01T00:00:00.000Z");
         let mut below_zero = support_with(&json!({}));
         below_zero["analytics"]["meanCost"] = json!(-1);
-        let status = json!({ "generatedAt": format!("2026-07-01T00:00:00.{}Z", "1".repeat(MAX_BYTES)), "providers": [], "schemaVersion": 1 });
-        for stored in [
-            support_with(&other_time),
-            below_zero,
-            support_with(&json!({ "datasets": { "providerStatus": status } })),
-        ] {
+        let too_large = [MAX_BYTES, 2 * MAX_BYTES].map(with_an_instant_of);
+        let damaged = [support_with(&other_time), below_zero];
+        for stored in damaged.into_iter().chain(too_large) {
             let support = ReportSupport {
                 dates: None,
                 harnesses: none(),
