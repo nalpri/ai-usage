@@ -1,0 +1,196 @@
+/**
+ * Writes `local.json`: what the reference says of the Sessions of this machine, alone and beside files of other machines,
+ * and the files that it exports them to. An engine that runs answers it, which reads no history. Synthetic data only.
+ *
+ * Run it with `bun crates/ai-usage-cli/tests/golden/make-local.js` at the commit that the port follows.
+ */
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { snapshotOf } from './exported-files.js';
+import {
+  contentOf,
+  DATABASE,
+  groupsOf,
+  HALF,
+  LAPTOP,
+  NOW,
+  publish,
+  REFERENCE,
+  session,
+  supportOf,
+  WRONG_TOTAL,
+  withoutSource,
+} from './report-stores.js';
+import { outcomeOf, runForFile, startEngine } from './stand-in-engine.js';
+
+const ZONE = 'Europe/Paris';
+const at = (sourcePath, options) => ({ ...options, source: { ...options?.source, sourcePath } });
+// None is so new that the table says it: the program under test has the clock of its machine.
+const LOCAL = [
+  session('atlas', 8, at('/synthetic/atlas')),
+  session('worktree', 15, at('/synthetic/atlas/.claude/worktrees/one/inner', { project: 'one' })),
+  session('of the root', 20, at('/.claude/worktrees/of the root', { project: 'nameless' })),
+  session('claude', 25, at('/synthetic/tool', { harnessKey: 'claude', project: 'tool', extra: { rawProject: 'raw' } })),
+  session('cursor', 35, at('/synthetic/étude', { harnessKey: 'cursor', project: 'étude' })),
+  session('cut', 45, at(`/cut/${HALF}`, { name: `Cut ${HALF} here`, project: `cut ${HALF}` })),
+  session('nowhere', 60 * 24 * 40, { project: 'atlas' }),
+];
+const OTHERS = [
+  session('laptop', 10, at('/synthetic/atlas/.claude/worktrees/one', { machine: LAPTOP })),
+  session('imported', 30, at('/synthetic/imported', { project: 'imported' })),
+];
+const WARNINGS = [
+  { harness: 'Codex', message: 'Codex said "no", é 🦀.', path: '/synthetic', sql: 'SELECT 1' },
+  { harness: 'Cursor', message: 'Cursor was not read.' },
+  { message: `Of nobody ${HALF}.` },
+  ...['broad-selector', 'legacy-alias', 'partial-group', 'unmatched-group', undefined].map((reason) => ({
+    groupId: 'tools',
+    groupName: 'Tools',
+    message: `Tools (${reason}) matched /synthetic/tool.`,
+    operation: 'projectGrouping',
+    ...(reason === undefined ? {} : { reason }),
+    selectors: [{ sourcePath: '/synthetic/tool' }],
+  })),
+];
+const PROVIDER = { generatedAt: NOW, key: 'codex', label: 'Codex', source: 'live-api', state: 'ok', windows: [] };
+const providerStatus = (state) => ({ generatedAt: NOW, providers: [{ ...PROVIDER, state }], schemaVersion: 1 });
+const BOTH = [...LOCAL, ...OTHERS];
+
+const storeOf = ({ aliases = [{ match: ['*/tool'], name: 'Renamed' }], rows = BOTH, ...support } = {}) => ({
+  aliases,
+  authorities: rows.map((row) => (OTHERS.includes(row) ? 'portable-opaque' : 'local-observed')),
+  rows,
+  support: supportOf({
+    projectGroupConfigs: [
+      { id: 'tools', name: 'Tools', sources: [{ project: 'tool' }, { project: 'nowhere' }] },
+      { id: 'atlas', name: 'Everything atlas', sources: [{ project: 'atlas' }] },
+    ],
+    projectGroups: groupsOf({ 'group:a': ['source:0'] }),
+    warnings: WARNINGS,
+    ...support,
+  }),
+});
+const STORES = {
+  published: storeOf({
+    datasets: { kept: { b: [1.5, HALF] }, providerStatus: providerStatus('ok') },
+    facets: { cursor: { commitAttribution: 1, kept: `é ${HALF}` }, last: null },
+  }),
+  'no Sessions': storeOf({ rows: [] }),
+  'Sessions of others': storeOf({ rows: OTHERS, warnings: [] }),
+  'a provider that is none': storeOf({ datasets: { providerStatus: providerStatus('unheard of') } }),
+  'a row without a source': { ...storeOf(), damage: withoutSource('ordinal = 0') },
+  'a row that is wrong': { ...storeOf(), damage: WRONG_TOTAL },
+};
+
+const FILES = {
+  'laptop.json': snapshotOf([session('elsewhere', 12), session('atlas', 6)], { machine: LAPTOP }),
+  // The same machine, before and after what the store has of it.
+  'older.json': snapshotOf([session('atlas', 500), session('gone', 600)], { hoursAgo: 9, warnings: WARNINGS }),
+  'newer.json': snapshotOf([session('atlas', 7, { name: 'To come' })], { hoursAgo: -9 }),
+  'nothing.json': '',
+};
+
+/** Sources that were not read, or not all of them. */
+const FAILED = { lastOutcome: 'failed', reason: { code: 'run-failed', message: 'It could not be read, é 🦀.' } };
+const CHANGES = { 'codex.sessions': FAILED, 'claude.sessions': { policy: 'disabled' } };
+const VIEWS = [
+  [],
+  ['--json'],
+  ['--csv'],
+  ['--payload-json'],
+  ['--sort', 'cost', '--limit', '2'],
+  ['--project', 'atlas', '--json'],
+];
+const HISTORIES = [['--harness', 'claude'], ['--harness', 'cursor', '--no-cursor'], ['--no-cursor']];
+const SNAPSHOT = ['snapshot', '--out', 'out.json'];
+const LIST = ['projects', 'list', '--local', '--paths'];
+
+const cases = [
+  ...VIEWS.map((view) => ({ line: ['merge', '--local', ...view] })),
+  ...VIEWS.map((view) => ({ line: ['merge', 'laptop.json', '--local', 'older.json', ...view] })),
+  { line: ['merge', '--local', 'newer.json', '--payload-json'] },
+  { line: ['merge', '--local', 'older.json', '--harness', 'claude', '--json'] },
+  { line: ['merge', '--local', 'nothing.json'] },
+  { line: LIST },
+  { line: [...LIST, 'laptop.json', 'older.json'] },
+  { line: SNAPSHOT },
+  ...HISTORIES.map((options) => ({ line: [...SNAPSHOT, ...options] })),
+  ...[
+    'new/directory/out.json',
+    './/new/../out.json',
+    // The link is replaced, and what it leads to is read again further on.
+    'link.json',
+    'laptop.json/out.json',
+    'laptop.json/new/directory/out.json',
+    'dangling/out.json',
+    'dangling/new/out.json',
+    'directory',
+    'other/',
+    '.',
+    '..',
+    `${'long'.repeat(70)}.json`,
+    `directory/${'long'.repeat(70)}/out.json`,
+  ].map((out) => ({ line: ['snapshot', '--out', out] })),
+  ...[['merge', '--local', '--json'], LIST, SNAPSHOT].map((line) => ({ changes: CHANGES, line })),
+  ...Object.keys(STORES)
+    .slice(1)
+    .flatMap((store) =>
+      [['merge', '--local', '--payload-json'], ['merge', '--local', 'laptop.json'], LIST, SNAPSHOT].map((line) => ({
+        line,
+        store,
+      })),
+    ),
+  ...[
+    ['snapshot'],
+    ['snapshot', '--out'],
+    ['snapshot', '--out', '--no-cursor'],
+    ['snapshot', '--out', ''],
+    ['snapshot', '--out', 'out.json', '--harness'],
+    ['snapshot', '--out', 'out.json', '--harness', 'vim'],
+    ['snapshot', '--out', 'out.json', '--json'],
+    ['snapshot', 'out.json'],
+    ['snapshot', '--help'],
+    ['projects', 'list', '--paths', '--local', '--json'],
+  ].map((line) => ({ line })),
+];
+
+const directory = await mkdtemp(path.join(tmpdir(), 'cli-golden-'));
+try {
+  const homes = {};
+  const stores = {};
+  for (const [index, [store, content]] of Object.entries(STORES).entries()) {
+    const home = path.join(directory, String(index));
+    homes[store] = home;
+    await mkdir(home, { mode: 0o700 });
+    for (const [name, file] of Object.entries(FILES)) {
+      await Bun.write(path.join(home, name), file === '' ? '' : JSON.stringify(file));
+    }
+    await mkdir(path.join(home, 'directory'));
+    await symlink('nowhere', path.join(home, 'dangling'));
+    await symlink('laptop.json', path.join(home, 'link.json'));
+    await publish(path.join(home, DATABASE), content);
+    stores[store] = contentOf(path.join(home, DATABASE));
+  }
+  const answers = [];
+  for (const { changes, line, store = 'published' } of cases) {
+    // Without a command, nothing was asked of the engine.
+    let command = null;
+    const dispose = await startEngine(homes[store], changes, (asked) => {
+      command = asked;
+    });
+    const answer = await runForFile(REFERENCE, homes[store], line, ZONE);
+    await dispose();
+    const outcome = command && outcomeOf(command, changes);
+    answers.push({ arguments: line, ...answer, command, outcome, store, zone: ZONE });
+  }
+  const files = Object.fromEntries(
+    Object.entries(FILES).map(([name, file]) => [name, file === '' ? '' : JSON.stringify(file)]),
+  );
+  await Bun.write(
+    path.join(import.meta.dir, 'local.json'),
+    `${JSON.stringify({ answers, files, now: NOW, stores })}\n`,
+  );
+} finally {
+  await rm(directory, { force: true, recursive: true });
+}

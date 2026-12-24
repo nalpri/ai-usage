@@ -14,6 +14,7 @@
 mod support;
 
 use std::fmt::Write as _;
+use std::fs::{read_to_string, remove_file, write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -99,19 +100,31 @@ impl Both<'_> {
     fn answers(&self, change: impl Fn(&mut Command)) -> [Answer; 2] {
         self.commands().map(|mut command| {
             change(&mut command);
-            Answer::of(command.output().unwrap())
+            let mut answer = Answer::of(command.output().unwrap());
+            // What it wrote for the person is a part of its answer.
+            let out = self.machine.at("work/out.json");
+            if let Ok(text) = read_to_string(&out) {
+                remove_file(out).unwrap();
+                answer.stdout.push_str(&text);
+            }
+            answer
         })
     }
 }
 
-/// The moment when a feed was made is the one thing that two runs do not share.
+/// The moment when a feed or an export was made, and the id of an export, are all that two runs do not share.
 fn without_moment(mut answer: Answer) -> Answer {
-    let made_at = "\n  \"generatedAt\": \"";
-    if let Some(start) = answer.stdout.find(made_at) {
-        let start = start + made_at.len();
-        let end = start + "2026-07-29T12:00:00.000Z".len();
-        assert_eq!(answer.stdout.get(end..end + 2), Some("\","));
-        answer.stdout.replace_range(start..end, "<now>");
+    for (member, example) in [
+        ("generatedAt", "2026-07-29T12:00:00.000Z"),
+        ("snapshotId", "11111111-1111-4111-8111-111111111111"),
+    ] {
+        let begin = format!("\n  \"{member}\": \"");
+        if let Some(start) = answer.stdout.find(&begin) {
+            let start = start + begin.len();
+            let end = start + example.len();
+            assert_eq!(answer.stdout.get(end..end + 2), Some("\","));
+            answer.stdout.replace_range(start..end, "<new>");
+        }
     }
     answer
 }
@@ -279,6 +292,17 @@ fn codex_wrote(machine: &Machine, id: &str, input: u64) {
     std::fs::write(file, text.concat()).unwrap();
 }
 
+/// An export of another machine.
+const LAPTOP: &str = r#"{
+    "schemaVersion": 3,
+    "snapshotId": "snapshot-1",
+    "generatedAt": "2026-05-01T12:00:00.000Z",
+    "machine": { "id": "machine-2", "label": "Portable" },
+    "source": { "appVersion": null, "platform": "linux" },
+    "rows": [],
+    "warnings": [{ "message": "Of the laptop." }]
+}"#;
+
 /// Both ask the TypeScript engine, which has every source, to read the histories first. Each of them publishes a report, so
 /// they are compared in what does not tell when.
 #[test]
@@ -288,12 +312,19 @@ fn both_collect_through_the_same_engine() {
     codex_wrote(&machine, "11111111-1111-4111-8111-111111111111", 1200);
     codex_wrote(&machine, "22222222-2222-4222-8222-222222222222", 34_000);
     machine.engine(&format!("{} \"$0\" \"$@\"\n", typescript_engine()));
+    write(machine.at("work/laptop.json"), LAPTOP).unwrap();
     let collect = |what: &str| {
-        for line in [
-            "report --json",
-            "--csv --no-cursor",
-            "--harness codex --color",
-            "report --harness opencode",
+        for (line, told) in [
+            ("report --json", "codex 11111111"),
+            ("--csv --no-cursor", "codex 11111111"),
+            ("--harness codex --color", "codex 11111111"),
+            ("report --harness opencode", "  0 sessions "),
+            ("snapshot --out out.json", "codex 11111111"),
+            ("snapshot --out out.json --harness codex --no-cursor", "codex 11111111"),
+            ("snapshot --out out.json --harness claude", "\"rows\": []"),
+            ("merge --local --csv", "codex 11111111"),
+            ("merge laptop.json --local", "Of the laptop"),
+            ("projects list --local --paths laptop.json", "\nwork "),
         ] {
             let both = Both {
                 machine: &machine,
@@ -308,12 +339,8 @@ fn both_collect_through_the_same_engine() {
                     break answers;
                 }
             };
-            let shown = answers[0].stdout.contains("codex 11111111");
-            assert_eq!(
-                (answers[0].code, shown),
-                (Some(0), !line.contains("opencode")),
-                "{what}: {answers:?}"
-            );
+            let shown = answers[0].stdout.contains(told);
+            assert_eq!((answers[0].code, shown), (Some(0), true), "{line}, {what}: {answers:?}");
             assert_same(&format!("{line}, {what}"), answers);
         }
     };

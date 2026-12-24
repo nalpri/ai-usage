@@ -7,6 +7,8 @@
     reason = "each test binary uses a part of it, and a fixture that cannot be made fails its test"
 )]
 
+pub mod content;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{DirBuilder, Permissions, hard_link, read_dir, set_permissions, write};

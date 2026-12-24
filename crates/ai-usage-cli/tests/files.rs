@@ -107,26 +107,3 @@ fn files_are_merged_without_a_store_and_without_an_engine() {
     assert_eq!(machine.run("merge desk.json --json"), answer);
     assert_eq!(machine.files(), before);
 }
-
-/// The Sessions of this machine would be missing from it, and nobody could tell.
-#[test]
-fn files_are_not_merged_with_this_machine_yet() {
-    let machine = Machine::new();
-    machine.engine("exit 9");
-    write(machine.at("work/desk.json"), snapshot_with("[]")).unwrap();
-    let refused = Answer {
-        code: Some(64),
-        stdout: String::new(),
-        stderr:
-            "The Rust command line does not have the command `merge --local` yet. Use the TypeScript application.\n"
-                .to_owned(),
-    };
-    for line in [
-        "merge --local",
-        "merge desk.json --local --json",
-        "merge missing.json --local",
-    ] {
-        assert_eq!(machine.run(line), refused, "{line}");
-    }
-    assert!(!machine.paths().database.exists());
-}
