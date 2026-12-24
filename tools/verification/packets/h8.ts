@@ -218,10 +218,20 @@ const judgesEachScenarioAlone: Check = {
       {
         expected: [
           { code: 'fail', identity: quotaTwoAccounts.id },
-          { code: 'replay.runs-disagree', identity: 'quota.two-accounts/feed' },
+          { code: 'replay.runs-disagree', identity: 'quota.two-accounts/parity/feed' },
         ],
         fault: 'command that never does the same twice',
         observed: await rejectionsWith('unrepeatable', [UNREPEATABLE_LOG], [quotaTwoAccounts]),
+      },
+      {
+        expected: [
+          { code: 'fail', identity: quotaTwoAccounts.id },
+          { code: 'replay.runs-disagree', identity: 'quota.two-accounts/parity/feed' },
+          { code: 'invariant', identity: 'quota.two-accounts/history' },
+          { code: 'parity.result', identity: 'quota.two-accounts/parity/history' },
+        ],
+        fault: 'command that never does the same twice beside one with another answer',
+        observed: await rejectionsWith('both', [UNREPEATABLE_LOG, ...UNREADABLE_ANSWERS], [quotaTwoAccounts]),
       },
       {
         expected: [
@@ -252,7 +262,7 @@ const judgesEachScenarioAlone: Check = {
       },
     ]);
   },
-  timeoutMs: timeoutFor(8 * RUNS_PER_JUDGEMENT),
+  timeoutMs: timeoutFor(9 * RUNS_PER_JUDGEMENT),
 };
 
 const loadsNativePrograms: Check = {

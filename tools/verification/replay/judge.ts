@@ -43,7 +43,8 @@ export interface MissedCase {
 export const isMisreading = (error: unknown): error is Error =>
   error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError;
 
-const projected = ({ project }: Scenario['cases'][number], observation: Observation): JsonValue => {
+/** What a stated case reads from an observation. An answer that it cannot read is a finding as well. */
+export const projected = ({ project }: Scenario['cases'][number], observation: Observation): JsonValue => {
   try {
     return project(observation);
   } catch (error) {

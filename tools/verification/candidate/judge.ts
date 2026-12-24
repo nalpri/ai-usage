@@ -7,13 +7,7 @@ import { AT_ONCE, type Implementation, runnerOf } from '../packets/comparisons';
 import { errorCode, errorMessage, VerificationRefusal } from '../refusal';
 import type { Observation } from '../replay/action';
 import { compareObservations, describeDiscrepancies, rejectionsOf } from '../replay/comparison';
-import {
-  describeDifferences,
-  isMisreading,
-  missedCases,
-  observationDifferences,
-  rejectDisagreement,
-} from '../replay/judge';
+import { describeDifferences, isMisreading, missedCases, observationDifferences } from '../replay/judge';
 import { comparedAdapter } from '../replay/native-adapter';
 import type { Scenario } from '../replay/replay';
 import type { ProductTree } from '../sandbox/namespace';
@@ -23,6 +17,7 @@ import { heldToByPort, withApprovedBehaviours } from '../traceability/approved-b
 import { unsoundExpectations } from '../traceability/closure';
 import { parityCaseOf } from '../traceability/proof';
 import type { Outcome } from '../verify';
+import { disputedCases } from './disputed-cases';
 
 export interface Judgement {
   /** What was looked at. A verdict that leaves out a case the scenario states is none. */
@@ -114,17 +109,14 @@ const compare = (
     ...scenario.cases.map(({ id }) => id),
     ...candidate.actions.map(({ name }) => parityCaseOf(scenario.id, name)),
   ];
-  const disagreement = rejectDisagreement(candidate, again);
-  if (disagreement.length > 0) {
-    const evidence = {
-      differences: describeDifferences(observationDifferences(candidate, again)),
-      rejections: disagreement.map((rejection) => ({ ...rejection })),
-    };
-    return { cases, evidence, rejections: disagreement, verdict: 'fail' };
-  }
+  const disputed = disputedCases(scenario, candidate, again);
+  const isSettled = ({ caseId }: { readonly caseId: string }): boolean => !disputed.includes(caseId);
   const ofScenario = approvals.filter(({ caseId }) => caseId.startsWith(`${scenario.id}/`));
-  const { open, unused } = judgeByApprovals(compareObservations(scenario, reference, candidate), ofScenario);
+  // With every case in dispute, nothing says that the runs can be compared with anything.
+  const found = cases.every((id) => disputed.includes(id)) ? [] : compareObservations(scenario, reference, candidate);
+  const { open, unused } = judgeByApprovals(found.filter(isSettled), ofScenario.filter(isSettled));
   const rejections = [
+    ...disputed.map((id) => ({ code: 'replay.runs-disagree', identity: id })),
     ...rejectionsOf(open),
     ...unused.map(({ id }) => ({ code: 'coverage.approval-unused', identity: id })),
   ];
@@ -133,6 +125,9 @@ const compare = (
   }
   const evidence = {
     differences: describeDiscrepancies(open),
+    ...(disputed.length === 0
+      ? {}
+      : { differencesOfItsRuns: describeDifferences(observationDifferences(candidate, again)) }),
     found: open.length,
     rejections: rejections.map((rejection) => ({ ...rejection })),
   };
