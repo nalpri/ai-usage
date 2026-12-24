@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test';
+import { showsTitles } from './campaign-list';
 import { quietMachineTest, test } from './machine-test';
 import { answersReader } from './quiet-page';
 import { NAMED_CAMPAIGNS, ROUTINE_CAMPAIGNS, staticSessions } from './report-fixture';
@@ -33,6 +34,8 @@ for (const [name, message] of [
     await answersReader(page);
     await expect(page.getByText(message)).toBeVisible();
     await expect(page.locator('[data-report-revision]')).toHaveCount(0);
+    await expect(page.getByText(NOTHING)).toHaveCount(0);
+    await expect(page.getByText('End of results')).toHaveCount(0);
 
     await machine.publish('revision-one', staticSessions);
     await page.getByRole('button', { name: 'Retry', exact: true }).press('Enter');
@@ -57,15 +60,18 @@ quietMachineTest('a newer report waits until the reader takes it', async ({ mach
   await answersReader(page);
   await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-one');
   await expect(campaigns(page)).toContainText('2 of 2 campaigns');
+  await showsTitles(page, ['Rebuild the parser', 'Plan the release']);
 
   await machine.publish('revision-two', staticSessions);
   await page.clock.fastForward(STALE_MS);
   await lookAgain(page);
   await expect(main(page)).toContainText(NEWER);
   await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-one');
+  await showsTitles(page, ['Rebuild the parser', 'Plan the release']);
   await main(page).getByRole('button', { name: 'Apply new data' }).click();
   await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-two');
   await expect(campaigns(page)).toContainText('3 of 3 campaigns');
+  await showsTitles(page, ['Rebuild the parser', 'Plan the release', 'Read the logs']);
   await expect(main(page)).not.toContainText(NEWER);
 });
 

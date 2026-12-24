@@ -5,6 +5,17 @@ import path from 'node:path';
  * it is the application in use as `bun run build` made it, which holds the expectations about a page to both.
  */
 
+const isCurrentApplication = (): boolean => {
+  const application = process.env.AI_USAGE_STATIC_E2E_APPLICATION;
+  if (application !== undefined && application !== 'TypeScript') {
+    throw new Error('AI_USAGE_STATIC_E2E_APPLICATION is TypeScript, or is not set for the Rust candidate.');
+  }
+  return application === 'TypeScript';
+};
+
+/** The application in use answers operations that the static pages do not have yet, and reads the files of a Session. */
+export const IS_CURRENT_APPLICATION = isCurrentApplication();
+
 export const REPOSITORY_DIRECTORY = path.resolve(import.meta.dirname, '../../../..');
 
 export const candidateDirectory = (): string => {
@@ -17,6 +28,6 @@ export const candidateDirectory = (): string => {
 
 /** What starts the web server. It listens on the port that `PORT` names. */
 export const webCommand = (): readonly [string, ...string[]] =>
-  process.env.AI_USAGE_STATIC_E2E_APPLICATION === 'TypeScript'
+  IS_CURRENT_APPLICATION
     ? [process.execPath, '--no-env-file', path.join(REPOSITORY_DIRECTORY, 'apps/web/start.mjs')]
     : [path.join(candidateDirectory(), 'bin/ai-usage-web')];

@@ -1,8 +1,5 @@
 import { test as base, expect, type Page } from '@playwright/test';
 
-/** The application in use answers operations that the static pages do not have yet, and reads the files of a Session. */
-export const IS_CURRENT_APPLICATION = process.env.AI_USAGE_STATIC_E2E_APPLICATION === 'TypeScript';
-
 /** The application in use shows a page before it answers to anybody, so a key or a click that comes at once is lost. */
 export const answersReader = (page: Page): Promise<void> =>
   expect(page.locator('[data-hydrated="true"]').first()).toBeAttached();

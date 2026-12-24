@@ -52,6 +52,55 @@ describe('the client of the static pages', () => {
     expect(requests).toEqual([{ body: request, owner: null, path: '/api/v1/quota/history' }]);
   });
 
+  // No page that works on the static pages asks for these two yet, so no scenario in a browser sees them.
+  test('asks for the Sessions beside one', async () => {
+    const request = {
+      query: {
+        cursor: null,
+        filters: { fields: {}, harness: [], machine: [], query: '' },
+        pageSize: 40,
+        range: { from: null, to: null },
+        revision: 'revision-one',
+        sort: [{ desc: true, id: 'date' as const }],
+      },
+      rowId: 'row-one',
+    };
+    const neighbors = {
+      data: {
+        found: false,
+        next: null,
+        previous: null,
+        requestFingerprint: 'fingerprint',
+        revision: 'revision-one',
+      },
+      ok: true,
+      requestFingerprint: 'fingerprint',
+      revision: 'revision-one',
+    };
+    answer = () => Promise.resolve(Response.json(neighbors));
+    expect<unknown>(await createBrowserWebRpcClient().session.neighbors(request)).toEqual(neighbors);
+    expect(requests).toEqual([{ body: request, owner: null, path: '/api/v1/session/neighbors' }]);
+  });
+
+  test('asks for the revision that is served', async () => {
+    const current = {
+      manifest: {
+        captureFingerprint: 'capture',
+        expiresAt: 2,
+        generatedAt: '2026-07-15T12:00:00.000Z',
+        publishedAt: 1,
+        revision: 'revision-one',
+        rowsBytes: 1,
+        supportBytes: 1,
+      },
+      ok: true,
+      requestFingerprint: 'report-manifest:v1:{}',
+    };
+    answer = () => Promise.resolve(Response.json(current));
+    expect<unknown>(await createBrowserWebRpcClient().report.revisionManifest({})).toEqual(current);
+    expect(requests).toEqual([{ body: {}, owner: null, path: '/api/v1/report/revisionManifest' }]);
+  });
+
   test('says who asks, as the current client does', async () => {
     await createBrowserWebRpcClient('web-query-browser').quota.history(RANGE);
     expect(requests).toMatchObject([{ owner: 'web-query-browser' }]);

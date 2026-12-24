@@ -1,6 +1,8 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import { answersReader, IS_CURRENT_APPLICATION, test } from './quiet-page';
+import { cards, showsTitles, titlesFromStartToEnd } from './campaign-list';
+import { answersReader, test } from './quiet-page';
 import { NAMED_CAMPAIGNS, ROUTINE_CAMPAIGNS, STEPS } from './report-fixture';
+import { IS_CURRENT_APPLICATION } from './web-program';
 
 const PARSER = 'machine-one:codex:parser';
 const RELEASE = 'machine-two:claude-code:release';
@@ -8,18 +10,14 @@ const MIGRATION = 'machine-one:codex:migration';
 const LOGS = 'machine-one:opencode:logs';
 const FILTER = 'Filter sessions by title, project, model, provider, or harness';
 const OF_RELEASE = /[?&]selectedCampaign=machine-two(?::|%3A)claude-code(?::|%3A)release\b/;
+const REPORT_START = /\/report\/revisionBootstrap\b/;
 const OF_A_CAMPAIGN = /[?&]selectedCampaign=/;
 const OF_A_SESSION = /[?&]selectedSession=/;
 
 const campaigns = (page: Page) => page.getByRole('region', { name: 'Recent campaigns' });
-const cards = (page: Page) => page.locator('[data-campaign-card]');
 const card = (page: Page, key: string) => page.locator(`[data-campaign-card][data-campaign-key="${key}"]`);
 const agents = (page: Page) => page.getByRole('region', { name: 'Agent Map' });
 const drawer = (page: Page) => page.getByRole('dialog');
-
-/** Every card that is in the page, by its title and in its order. */
-const showsTitles = (page: Page, titles: readonly string[]) =>
-  expect(cards(page).locator('> span:first-child')).toHaveText([...titles]);
 
 const open = async (page: Page, address = '/campaigns'): Promise<void> => {
   const response = await page.goto(address);
@@ -93,22 +91,21 @@ test('the period chooses the campaigns, and stays in the address', async ({ page
   await expect(campaigns(page)).toContainText('4 of 4 campaigns · most recent first');
 });
 
-/** The day it was so long ago, as the page writes it in its own time zone. */
-const dayBefore = (page: Page, days: number): Promise<string> =>
-  page.evaluate((count) => {
-    const day = new Date();
-    day.setDate(day.getDate() - count);
-    return [day.getFullYear(), day.getMonth() + 1, day.getDate()]
-      .map((part) => String(part).padStart(2, '0'))
-      .join('-');
-  }, days);
+/** So many days before a day, both written as 2026-12-24. */
+const dayBefore = (day: string, days: number): string => {
+  const date = new Date(`${day}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() - days);
+  return date.toISOString().slice(0, 10);
+};
 
 test("a period of one's own is written, then moved with the brush, by the keyboard", async ({ page }) => {
   await open(page);
   await choosePeriod(page, 'Choose a custom report period');
   const from = page.getByLabel('From', { exact: true });
   await expect(from).toBeFocused();
-  await from.fill(await dayBefore(page, 47));
+  // The page writes the first day of the last thirty there. Every day of the test follows from it.
+  const written = await from.inputValue();
+  await from.fill(dayBefore(written, 17));
   await page.keyboard.press('Tab');
   await expect(campaigns(page)).toContainText('4 of 4 campaigns · most recent first');
 
@@ -117,8 +114,8 @@ test("a period of one's own is written, then moved with the brush, by the keyboa
   for (let day = 0; day < 5; day += 1) {
     await page.keyboard.press('ArrowRight');
   }
-  await expect(from).toHaveValue(await dayBefore(page, 42));
-  await expect(page).toHaveURL(new RegExp(`[?&]range=${await dayBefore(page, 42)}\\.\\.`));
+  await expect(from).toHaveValue(dayBefore(written, 12));
+  await expect(page).toHaveURL(new RegExp(`[?&]range=${dayBefore(written, 12)}\\.\\.`));
   await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
   await expect(start).toBeFocused();
 });
@@ -286,12 +283,56 @@ test('the list of thousands goes to its end, in order, with few of them in the p
   await expect(cards(page).last()).toContainText(`Routine ${ROUTINE_CAMPAIGNS}`);
   expect(await cards(page).count()).toBeLessThan(60);
 
-  const shown = await cards(page).count();
-  const first = ROUTINE_CAMPAIGNS - shown + 1;
-  await showsTitles(
-    page,
-    Array.from({ length: shown }, (_, index) => `Routine ${String(first + index).padStart(4, '0')}`),
-  );
+  expect(await titlesFromStartToEnd(list)).toEqual([
+    'Rebuild the parser',
+    'The spring release',
+    'Read the logs',
+    'Move the store',
+    ...Array.from({ length: ROUTINE_CAMPAIGNS }, (_, index) => `Routine ${String(index + 1).padStart(4, '0')}`),
+  ]);
+});
+
+test('a list that was read far comes back whole after a reload, with the campaign that is open', async ({ page }) => {
+  await open(page, `/campaigns?range=all&selectedCampaign=${encodeURIComponent(PARSER)}`);
+  const list = page.locator('[data-campaign-scroll="list"]');
+  const loaded = async (): Promise<number> => {
+    await page.waitForLoadState('networkidle');
+    return Number(await list.getAttribute('data-loaded-rows'));
+  };
+  // The application restores 32 pages of 40 after the first ones. A gesture asks for two at most.
+  await wheelUntilLoaded(page, list, 1120);
+  await list.hover();
+  while ((await loaded()) < 1280) {
+    await page.mouse.wheel(0, 1_000_000);
+  }
+  const before = await loaded();
+  await page.reload();
+  await answersReader(page);
+  await expect(list).toHaveAttribute('data-loaded-rows', String(before));
+  await expect(agents(page).getByRole('heading', { name: 'Rebuild the parser' })).toBeVisible();
+  await expect(agents(page)).toContainText('End of campaign · 4 sessions');
+  await expect(page.locator('main')).not.toContainText('unavailable');
+});
+
+test('campaigns that are on their way are not told as none', async ({ page }) => {
+  let answer = (): void => undefined;
+  const isAnswered = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await page.route(REPORT_START, async (route) => {
+    await isAnswered;
+    await route.continue();
+  });
+  await page.goto('/skills');
+  await answersReader(page);
+  await page.getByRole('link', { name: 'Campaigns', exact: true }).first().click();
+  const main = page.locator('main');
+  await expect(main).toContainText('Loading campaigns…');
+  await expect(main).toContainText('Loading campaign hierarchy…');
+  await expect(main).not.toContainText('No campaigns match');
+  await expect(main).not.toContainText('End of results');
+  answer();
+  await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
 });
 
 test('back returns to the place in the list that was left', async ({ page }) => {
