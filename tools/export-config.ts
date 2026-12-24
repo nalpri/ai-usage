@@ -104,7 +104,9 @@ const evaluate = async (module: string, answer: string): Promise<never> => {
     const loaded: { readonly config?: unknown; readonly default?: unknown } = await import(pathToFileURL(module).href);
     const problems: string[] = [];
     evaluated = { config: plainCopy(loaded.default ?? loaded.config, '', [], problems), problems };
-  } catch (error) {
+  } catch (thrown) {
+    // Several mistakes in the syntax come together.
+    const error: unknown = thrown instanceof AggregateError ? thrown.errors[0] : thrown;
     // The message may quote something private.
     const kind = error instanceof Error && PLAIN_NAME.test(error.name) ? error.name : 'a value was thrown';
     evaluated = { failure: `${kind}${lineOf(error)}` };
@@ -228,21 +230,27 @@ const readModule = async (
 
 /** What `find` answers, or `undefined` when there is no such file. Any other failure is one. */
 const ifThere = async <Found>(find: Promise<Found>): Promise<Found | undefined> =>
-  await find.catch((error: NodeJS.ErrnoException) => {
+  await find.catch((error: NodeJS.ErrnoException): undefined => {
     if (error.code === 'ENOENT') {
       return;
     }
     throw error;
   });
 
-const publish = async (file: string, bytes: Uint8Array, mode: number, previous: Buffer | undefined): Promise<void> => {
+/** Puts `bytes` in the place of `previous`, or where there was no file. Whatever came there meanwhile stays. */
+export const publish = async (
+  file: string,
+  bytes: Uint8Array,
+  mode: number,
+  previous: Uint8Array | undefined,
+): Promise<void> => {
   const temporary = `${file}.${randomUUID()}.tmp`;
-  await writeFile(temporary, bytes, { flag: 'wx', flush: true, mode });
   try {
+    await writeFile(temporary, bytes, { flag: 'wx', flush: true, mode });
     if (previous === undefined) {
       // Unlike a rename, this fails when somebody else's file came meanwhile.
       await link(temporary, file);
-    } else if (previous.equals(await readFile(file))) {
+    } else if ((await readFile(file)).equals(previous)) {
       await rename(temporary, file);
     } else {
       throw new Error(`${file} was changed meanwhile. Nothing was replaced.`);
