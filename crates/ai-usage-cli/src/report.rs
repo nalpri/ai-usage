@@ -46,8 +46,9 @@ struct Writing {
 }
 
 impl Program<'_> {
-    /// Nothing is written before every Session was read and judged. All of it is a document: a reader that leaves before
-    /// its end makes the command fail, whatever the format.
+    /// Nothing is written before every Session was read and judged, and a person who stops the program before that gets
+    /// nothing. From then on it is written to its end, also after a first signal. All of it is a document: a reader that
+    /// leaves before its end makes the command fail, whatever the format.
     pub(crate) async fn report(
         &self,
         arguments: ReportArguments,
@@ -72,13 +73,16 @@ impl Program<'_> {
             since: since.map(|_| ()),
             zone: self.zone.clone(),
         };
-        let (writer, reader) = stream();
-        let reading = self.read_store(move |snapshot| writing.write(snapshot, published, writer));
-        let (written, copied) = tokio::select! {
+        let (writer, mut reader) = stream();
+        let (cancelled, has_begun) = (self.cancelled.clone(), reader.has_begun());
+        let is_given_up = move || cancelled.is_cancelled() && !has_begun();
+        let reading = self.start_reading(is_given_up, move |snapshot| writing.write(snapshot, published, writer));
+        tokio::select! {
             biased;
             () = self.cancelled.cancelled() => return Err(CliError::Interrupted),
-            both = async { tokio::join!(reading, reader.copy_to(output, errors)) } => both,
-        };
+            () = reader.begin() => {}
+        }
+        let (written, copied) = tokio::join!(reading, reader.copy_to(output, errors));
         // Whoever reads the output left first, when the other end only says that nobody is there.
         copied.map_err(OutputError::from)?;
         written?
@@ -115,7 +119,7 @@ impl Writing {
 
     fn write_report(&self, mut report: Report<'_>, writer: &mut StreamWriter) -> Result<(), ReportFailure> {
         self.since?;
-        let warnings = warnings::render(&warnings::lines_of(report.warnings()), self.colours);
+        let warnings = warnings::render(&warnings::lines_of(&report.warnings()), self.colours);
         if matches!(self.format, Format::Json | Format::Csv) && !warnings.is_empty() {
             writer.remark(warnings.clone()).map_err(ReportError::from)?;
         }

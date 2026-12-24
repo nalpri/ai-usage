@@ -52,11 +52,11 @@ const STORES = {
       warnings: [
         { harness: 'codex', message: 'Codex said so.' },
         { harness: 'cursor', message: 'No key.' },
-        { message: 'All.' },
+        { message: `All of it ${'🦀'.slice(0, 1)}` },
       ],
     }),
   },
-  ...Object.fromEntries([11, 15, 19, 24, 27, 31].map((seed) => [`random ${seed}`, randomStore(randomOf(seed))])),
+  ...Object.fromEntries([11, 15, 23, 24, 31].map((seed) => [`random ${seed}`, randomStore(randomOf(seed))])),
   'an older version': damaged('PRAGMA user_version = 4'),
   'the first version': damaged('PRAGMA user_version = 1'),
   'a newer version': damaged('PRAGMA user_version = 99'),

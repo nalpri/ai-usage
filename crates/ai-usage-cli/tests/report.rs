@@ -15,6 +15,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
+use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use support::{Answer, INSTANCE, Machine, answering, source, status};
 
@@ -169,7 +170,8 @@ fn a_report_that_nobody_reads_whole_is_a_failure() {
     }
 }
 
-/// More than a pipe holds, for a reader that begins late.
+/// More than a pipe holds, for a reader that begins late. A person who stops the program meanwhile still gets the rest of
+/// it, and the exit code tells the signal.
 #[test]
 fn a_slow_reader_gets_all_of_it() {
     let machine = Machine::new();
@@ -177,16 +179,35 @@ fn a_slow_reader_gets_all_of_it() {
     let line = "report --stored --payload-json";
     let expected = machine.run(line).stdout;
     assert!(expected.len() > 64 * 1024, "{}", expected.len());
-    let mut child = machine
-        .command(line)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    sleep(Duration::from_millis(300));
-    assert!(child.try_wait().unwrap().is_none(), "it did not wait");
-    let mut text = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut text).unwrap();
-    assert!(child.wait().unwrap().success());
-    assert!(text == expected);
+    for (signal, code) in [(None, 0), (Some(Signal::INT), 130), (Some(Signal::TERM), 143)] {
+        let mut child = machine
+            .command(line)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        sleep(Duration::from_millis(300));
+        if let Some(signal) = signal {
+            kill_process(Pid::from_child(&child), signal).unwrap();
+            sleep(Duration::from_millis(100));
+        }
+        assert!(child.try_wait().unwrap().is_none(), "it did not wait");
+        let mut text = String::new();
+        child.stdout.take().unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(code));
+        assert!(text == expected, "{signal:?}: {} of {}", text.len(), expected.len());
+    }
+}
+
+/// The report is whole without them, and the exit code says that something was not told.
+#[test]
+fn warnings_that_nobody_can_be_told_do_not_keep_the_report() {
+    let machine = Machine::new();
+    machine.publish("three with warnings");
+    let line = "report --stored --json";
+    let expected = machine.run(line);
+    assert!(expected.stderr.contains("Codex said so."), "{}", expected.stderr);
+    let device = OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let answer = Answer::of(machine.command(line).stderr(device).output().unwrap());
+    assert_eq!((answer.code, &answer.stdout), (Some(1), &expected.stdout));
 }

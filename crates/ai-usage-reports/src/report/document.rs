@@ -84,7 +84,7 @@ impl Report<'_> {
         )?;
         out.write_all(&analytics)?;
         for (name, value) in self.other_members(groups) {
-            write!(out, r#","{name}":{}"#, stringify(&value))?;
+            write!(out, r#","{name}":{}"#, self.exact.spelled(&stringify(&value)))?;
         }
         Ok(out.write_all(b"}")?)
     }
@@ -114,7 +114,7 @@ impl Report<'_> {
 
     /// The members that a payload only has when there is something to say.
     fn other_members(&self, groups: Option<Vec<Value>>) -> Vec<(&'static str, Value)> {
-        let of_support = |name: &str| self.support.optional(name).cloned();
+        let of_support = |name: &str| self.exact.value().get(name).cloned();
         let warnings = (!self.warnings.is_empty()).then(|| Value::Array(self.warnings.clone()));
         let datasets = of_support("datasets").and_then(|mut datasets| {
             let members = datasets.as_object_mut()?;

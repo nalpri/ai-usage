@@ -1,7 +1,7 @@
 //! What a person has to know of sources that were asked and did not answer well.
 
 use ai_usage_control::source_control::{LastOutcome, Policy, ReasonCode, SourceEntry};
-use serde_json::Value;
+use ai_usage_reports::report::Warning;
 
 use crate::style::{Colours, Style};
 
@@ -45,13 +45,10 @@ pub(crate) fn messages_of(source: &SourceEntry) -> Vec<&str> {
 }
 
 /// One line for each warning of a report, whether it was published or is of a source that was just read.
-pub(crate) fn lines_of(warnings: &[Value]) -> Vec<String> {
-    let line = |warning: &Value| {
-        let of = |name: &str| warning.get(name).and_then(Value::as_str).unwrap_or_default();
-        match of("harness") {
-            "" => of("message").to_owned(),
-            harness => format!("{harness}: {}", of("message")),
-        }
+pub(crate) fn lines_of(warnings: &[Warning]) -> Vec<String> {
+    let line = |warning: &Warning| match warning.harness.as_str() {
+        "" => warning.message.clone(),
+        harness => format!("{harness}: {}", warning.message),
     };
     warnings.iter().map(line).collect()
 }

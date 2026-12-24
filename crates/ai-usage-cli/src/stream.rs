@@ -5,6 +5,7 @@
 //! it waits for a few seconds in all, and then goes on: what nobody took yet is kept here.
 
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -33,13 +34,19 @@ pub(crate) fn stream() -> (StreamWriter, StreamReader) {
         queue: Arc::clone(&queue),
         sender,
     };
-    (writer, StreamReader { parts, queue })
+    let reader = StreamReader {
+        first: None,
+        parts,
+        queue,
+    };
+    (writer, reader)
 }
 
 /// How much is on its way.
 #[derive(Default)]
 struct Queue {
     bytes: Mutex<usize>,
+    has_begun: AtomicBool,
     has_room: Condvar,
 }
 
@@ -79,6 +86,7 @@ impl StreamWriter {
     }
 
     fn send(&self, part: Part) -> io::Result<()> {
+        self.queue.has_begun.store(true, Ordering::Release);
         self.sender.send(part).map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
 }
@@ -105,16 +113,39 @@ impl Write for StreamWriter {
 
 /// The end of the output.
 pub(crate) struct StreamReader {
+    first: Option<Part>,
     parts: UnboundedReceiver<Part>,
     queue: Arc<Queue>,
 }
 
 impl StreamReader {
-    /// Writes everything that comes, in its order.
+    /// Whether anything was sent, which the other thread may ask.
+    pub(crate) fn has_begun(&self) -> impl Fn() -> bool + Send + 'static {
+        let queue = Arc::clone(&self.queue);
+        move || queue.has_begun.load(Ordering::Acquire)
+    }
+
+    /// Waits for the first part, or for a writer that leaves without one.
+    pub(crate) async fn begin(&mut self) {
+        if self.first.is_none() {
+            self.first = self.parts.recv().await;
+        }
+    }
+
+    async fn next(&mut self) -> Option<Part> {
+        match self.first.take() {
+            Some(part) => Some(part),
+            None => self.parts.recv().await,
+        }
+    }
+
+    /// Writes everything that comes, in its order. A remark that nobody can be told fails it as well, but only after the
+    /// rest was written.
     pub(crate) async fn copy_to(mut self, output: &Output, errors: &Output) -> io::Result<()> {
-        while let Some(part) = self.parts.recv().await {
+        let mut told = Ok(());
+        while let Some(part) = self.next().await {
             match part {
-                Part::Remark(text) => errors.deliver(text).await?,
+                Part::Remark(text) => told = errors.deliver(text).await,
                 Part::Text(chunk) => {
                     let bytes = chunk.len();
                     output.deliver(chunk).await?;
@@ -122,7 +153,7 @@ impl StreamReader {
                 }
             }
         }
-        Ok(())
+        told
     }
 }
 

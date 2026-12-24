@@ -113,12 +113,12 @@ impl ServedRevision<'_> {
     }
 
     /// The statement that [`query`](Self::query) runs, for a read of the whole report. It answers with as many rows as were
-    /// published, so whoever runs it keeps none of them. The revision is its first parameter.
+    /// published, so whoever runs it counts them and keeps little of each. The revision is its first parameter.
     pub(crate) fn prepare(&self, sql: &str) -> Result<Statement<'_>, StoreFailure> {
         Ok(self.connection.prepare(&with_tables(sql))?)
     }
 
-    fn count_row(&self) -> Result<(), StoreFailure> {
+    pub(crate) fn count_row(&self) -> Result<(), StoreFailure> {
         let left = self.rows_left.get().checked_sub(1).ok_or_else(|| {
             StoreFailure::stated(
                 StoreErrorReason::InvalidInput,

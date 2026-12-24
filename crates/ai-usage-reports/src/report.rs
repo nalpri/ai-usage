@@ -17,7 +17,7 @@ use std::io;
 
 use ai_usage_domain::campaigns::{CampaignFact, OrphanReview};
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::json_input::from_str;
+use ai_usage_domain::json_input::{ExactJson, from_str};
 use ai_usage_domain::lineage::{LineageFact, root_session_ids};
 use ai_usage_domain::provenance::InvalidPrice;
 use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
@@ -26,6 +26,7 @@ use ai_usage_store::report_support::whole_support;
 use ai_usage_store::served::ServedRevision;
 use ai_usage_store::source_row::{SourceRow, SourceRows, visit_source_rows};
 use ai_usage_store::text_order::TextOrder;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::support::stored::StoredSupport;
@@ -93,7 +94,18 @@ pub struct Report<'a> {
     grouped: Vec<Membership>,
     source: SourceRows<'a>,
     support: StoredSupport,
+    /// The same with its texts as they were published, for a document.
+    exact: ExactJson,
+    /// Parts of the exact support, or written like them.
     warnings: Vec<Value>,
+}
+
+/// What a source or the publication said against a report.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Warning {
+    /// Empty when it is about none.
+    pub harness: String,
+    pub message: String,
 }
 
 /// What is kept of a row.
@@ -145,7 +157,8 @@ impl<'a> Report<'a> {
         query: ReportQuery,
         warnings: Vec<Value>,
     ) -> Result<Self, StoreFailure> {
-        let support = StoredSupport::of_report(whole_support(revision)?)?;
+        let exact = whole_support(revision)?;
+        let support = StoredSupport::of_report(&exact)?;
         let mut candidates = Vec::new();
         let mut grouped = Vec::new();
         visit_source_rows(revision, &TextOrder::new()?, |row| {
@@ -159,9 +172,12 @@ impl<'a> Report<'a> {
                 candidates.push(Candidate::of(&row, &query));
             }
         })?;
-        let published = support.warnings().into_iter().flatten().cloned();
+        let published = exact.value().get("warnings").and_then(Value::as_array);
         let warnings = published
-            .chain(warnings)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .chain(warnings.into_iter().map(|warning| exact.adopted(warning)))
             .filter(|warning| query.has_warning(warning))
             .collect();
         Ok(Self {
@@ -170,6 +186,7 @@ impl<'a> Report<'a> {
             grouped,
             source: SourceRows::of(revision)?,
             support,
+            exact,
             warnings,
         })
     }
@@ -193,9 +210,16 @@ impl<'a> Report<'a> {
         limit.unwrap_or(usize::MAX).min(self.len())
     }
 
-    /// What the sources and the publication said against it, each with a `message` and maybe the `harness` it is about.
-    pub fn warnings(&self) -> &[Value] {
-        &self.warnings
+    pub fn warnings(&self) -> Vec<Warning> {
+        let text = |warning: &Value, name: &str| {
+            let text = warning.get(name).and_then(Value::as_str).unwrap_or_default();
+            self.exact.stored(text).into_owned()
+        };
+        let warnings = self.warnings.iter().map(|warning| Warning {
+            harness: text(warning, "harness"),
+            message: text(warning, "message"),
+        });
+        warnings.collect()
     }
 
     /// Shows the rows of a table, and calculates what stands below it from all the Sessions.
@@ -246,9 +270,36 @@ fn usage_of(json: &str) -> Result<UsageRow, StoreFailure> {
     let mut row = UsageRow::from_stored(json).map_err(corrupt)?;
     // A published row has the savings among its members, unlike the row that it was made from.
     if json.contains("\"rtkSavedTokens\"") {
-        row.rtk = from_str::<RtkSavings>(json).ok();
+        row.rtk = Some(from_str::<Savings>(json).map_err(corrupt)?.into());
     }
     Ok(row)
+}
+
+/// The savings of a published row. Each of them stands alone there, and one that is missing counts nothing.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Savings {
+    rtk_command_count: f64,
+    rtk_input_tokens: f64,
+    rtk_output_tokens: f64,
+    rtk_saved_tokens: f64,
+}
+
+impl From<Savings> for RtkSavings {
+    fn from(savings: Savings) -> Self {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a whole counter, which was judged"
+        )]
+        let count = |counter: f64| counter as u64;
+        Self {
+            command_count: count(savings.rtk_command_count),
+            input_tokens: count(savings.rtk_input_tokens),
+            output_tokens: count(savings.rtk_output_tokens),
+            saved_tokens: count(savings.rtk_saved_tokens),
+        }
+    }
 }
 
 impl ReportQuery {

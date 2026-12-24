@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+use ai_usage_domain::json_input::ExactJson;
 use serde_json::{Map, Value, json};
 
 use super::number::count;
@@ -32,7 +33,8 @@ struct SourceSums {
 
 /// `None` when the report was published without groups.
 pub(super) fn project_groups(report: &mut Report<'_>) -> Result<Option<Vec<Value>>, ReportError> {
-    let Some(published) = report.support.optional("projectGroups").and_then(Value::as_array) else {
+    let exact = &report.exact;
+    let Some(published) = exact.value().get("projectGroups").and_then(Value::as_array) else {
         return Ok(None);
     };
     let mut sums: HashMap<String, Sums> = HashMap::new();
@@ -58,8 +60,8 @@ pub(super) fn project_groups(report: &mut Report<'_>) -> Result<Option<Vec<Value
     let mut groups: Vec<(Value, &Sums)> = published
         .iter()
         .filter_map(|group| {
-            let sums = sums.get(group.get("id")?.as_str()?)?;
-            Some((with_sums(group.as_object()?.clone(), sums), sums))
+            let sums = sums.get(&*exact.stored(group.get("id")?.as_str()?))?;
+            Some((with_sums(group.as_object()?.clone(), sums, exact), sums))
         })
         .collect();
     groups.sort_by(|(_, left), (_, right)| {
@@ -70,11 +72,11 @@ pub(super) fn project_groups(report: &mut Report<'_>) -> Result<Option<Vec<Value
 }
 
 /// The group with these sums in the places of the ones that it was published with.
-fn with_sums(mut group: Map<String, Value>, sums: &Sums) -> Value {
+fn with_sums(mut group: Map<String, Value>, sums: &Sums, exact: &ExactJson) -> Value {
     let sources = group.get("sources").and_then(Value::as_array).into_iter().flatten();
     let sources = sources.filter_map(|source| {
         let mut source = source.as_object()?.clone();
-        let sums = sums.sources.get(source.get("id")?.as_str()?)?;
+        let sums = sums.sources.get(&*exact.stored(source.get("id")?.as_str()?))?;
         source.insert("sessions".to_owned(), sums.sessions.into());
         source.insert("tokens".to_owned(), json!(sums.tokens));
         Some(Value::Object(source))

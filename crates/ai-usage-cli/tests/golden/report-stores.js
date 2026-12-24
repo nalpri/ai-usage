@@ -196,6 +196,9 @@ export const randomOf = (seed) => {
   return { below, chance: (share) => next() < share, next, pick: (items) => items[below(items.length)] };
 };
 
+/** What a cut in the middle of a character leaves. */
+const HALF = '🦀'.slice(0, 1);
+
 const NAMES = [
   'Fix the parser',
   '=SUM(A1:A9)',
@@ -209,7 +212,7 @@ const NAMES = [
   '🦀'.repeat(20),
   '修复解析器的错误',
   `${'x'.repeat(32)}🦀 cut in two`,
-  `half ${'🦀'.slice(0, 1)}`,
+  `half ${HALF}`,
   'e\u0301 combined \u200d joined',
 ];
 const MODELS = [
@@ -290,12 +293,8 @@ const savingsOf = (random) => {
   }
   const input = random.pick([0, 10, random.below(100_000)]);
   const saved = random.below(input + 1);
-  return {
-    rtkCommandCount: random.below(9),
-    rtkInputTokens: input,
-    rtkOutputTokens: input - saved,
-    rtkSavedTokens: saved,
-  };
+  const shown = { rtkInputTokens: input, rtkSavedTokens: saved };
+  return random.chance(0.8) ? { rtkCommandCount: random.below(9), rtkOutputTokens: input - saved, ...shown } : shown;
 };
 
 const rowOf = (random, index, count) => {
@@ -346,6 +345,7 @@ const WARNINGS = [
   { harness: 'codex', message: 'Codex said so.', operation: 'codex.sessions' },
   { harness: 'Cursor', message: 'Cursor said "no", é 🦀.' },
   { harness: 'RTK', message: 'No key.' },
+  { harness: 'claude', message: `A name that was cut: ${HALF}` },
 ];
 
 /** A store of any shape that the reference accepts. */
@@ -365,7 +365,7 @@ export const randomStore = (random) => {
             datasets: random.pick([
               {},
               { cursorCommitAttribution: { a: 1 } },
-              { cursorCommitAttribution: 1, other: { b: [1.5] } },
+              { cursorCommitAttribution: 1, other: { b: [1.5, HALF] } },
             ]),
           }
         : {}),
@@ -374,7 +374,7 @@ export const randomStore = (random) => {
             facets: random.pick([
               {},
               { cursor: { commitAttribution: 1 } },
-              { cursor: { commitAttribution: 1, kept: 'é' }, last: null },
+              { cursor: { commitAttribution: 1, kept: `é ${HALF}` }, last: null },
               { cursor: { commitAttribution: 1 }, last: [] },
             ]),
           }

@@ -60,17 +60,28 @@ impl Program<'_> {
         &self,
         read: impl FnOnce(&StoreSnapshot) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, CliError> {
-        let (path, cancelled) = (self.paths.database.clone(), self.cancelled.clone());
-        let reading = tokio::task::spawn_blocking(move || {
-            let mut snapshot = StoreSnapshot::open(&path)?;
-            snapshot.interrupt_when(move || cancelled.is_cancelled())?;
-            read(&snapshot)
-        });
+        let cancelled = self.cancelled.clone();
+        let reading = self.start_reading(move || cancelled.is_cancelled(), read);
         tokio::select! {
             biased;
             () = self.cancelled.cancelled() => Err(CliError::Interrupted),
-            read = reading => Ok(read.map_err(|_| CliError::UnfinishedRead)??),
+            read = reading => read,
         }
+    }
+
+    /// The same for whoever knows when a read is given up. It has started when this returns.
+    pub(crate) fn start_reading<T: Send + 'static>(
+        &self,
+        is_given_up: impl Fn() -> bool + Send + 'static,
+        read: impl FnOnce(&StoreSnapshot) -> Result<T, StoreError> + Send + 'static,
+    ) -> impl Future<Output = Result<T, CliError>> {
+        let path = self.paths.database.clone();
+        let reading = tokio::task::spawn_blocking(move || {
+            let mut snapshot = StoreSnapshot::open(&path)?;
+            snapshot.interrupt_when(is_given_up)?;
+            read(&snapshot)
+        });
+        async move { Ok(reading.await.map_err(|_| CliError::UnfinishedRead)??) }
     }
 }
 

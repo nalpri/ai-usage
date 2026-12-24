@@ -7,7 +7,8 @@ mod project_groups;
 use std::collections::HashSet;
 
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::json_input::is_out_of_range;
+use ai_usage_domain::json_input::{ExactJson, from_str, is_out_of_range};
+use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::text::trimmed;
 use ai_usage_domain::time_zone::ReportTimeZone;
 use ai_usage_store::StoreFailure;
@@ -55,7 +56,9 @@ impl StoredSupport {
     }
 
     /// The same for a read of the whole report, which says a little more of what is wrong.
-    pub(crate) fn of_report(stored: Value) -> Result<Self, StoreFailure> {
+    pub(crate) fn of_report(exact: &ExactJson) -> Result<Self, StoreFailure> {
+        // Every value of it is fit to be read again, and a cut text is judged as SQLite holds it.
+        let stored = from_str(&exact.stored(&stringify(exact.value()))).map_err(|_| Self::invalid())?;
         let Value::Object(members) = &stored else {
             return Err(StoreFailure::corrupt("focused report support must be an object"));
         };
@@ -76,11 +79,6 @@ impl StoredSupport {
 
     fn invalid() -> StoreFailure {
         StoreFailure::corrupt("Report revision contains an invalid support context")
-    }
-
-    /// A member that a support may have.
-    pub(crate) fn optional(&self, name: &str) -> Option<&Value> {
-        self.members.get(name)
     }
 
     /// A member that every support has.
