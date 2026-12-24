@@ -31,6 +31,11 @@ const RENDEZVOUS = '<home>/.config/ai-usage/engine/rendezvous.json';
 /** What keeps a second writer out. It names a process, and an engine that is killed leaves it to the next one. */
 const WRITER_LOCK = '<home>/.config/ai-usage/usage-store.sqlite.engine.lock';
 const TOLD_WITHOUT_CONTENT: ReadonlySet<string> = new Set([RENDEZVOUS, WRITER_LOCK]);
+/**
+ * The index of the log of a database of OpenCode. SQLite draws a number at random for it and counts its readers there, so
+ * that its content says nothing. That it was made, or changed, is told. The database and its log are told in full.
+ */
+const INDEX_OF_OPENCODE = /^<home>\/\.local\/share\/opencode\/opencode(?:-[a-z]+)?\.db-shm$/;
 
 /** Mode bits that let the group or anybody else in. */
 const OTHERS = 0o77;
@@ -61,6 +66,9 @@ export const isPrivateFile = ({ mode, path: place }: Pick<FileRecord, 'mode' | '
   }
   return place === CACHES || (PRIVATE_FILES.test(place) && place !== RENDEZVOUS);
 };
+
+const isToldWithoutContent = (place: string): boolean =>
+  TOLD_WITHOUT_CONTENT.has(place) || INDEX_OF_OPENCODE.test(place);
 
 const contentOf = (text: string): JsonValue =>
   text.length > MAX_CONTENT_LENGTH
@@ -105,7 +113,7 @@ const describe = async (work: string, change: FileChange, placed: string, after:
     return { ...file, content: { unread: Number(unread) } };
   }
   // Only what the walk found to be a regular file is opened: a link could lead out of the sandbox.
-  return kind !== 'file' || TOLD_WITHOUT_CONTENT.has(placed) || isPrivateFile(file)
+  return kind !== 'file' || isToldWithoutContent(placed) || isPrivateFile(file)
     ? file
     : { ...file, content: contentOf(await readFile(path.join(work, change.path), 'utf8')) };
 };

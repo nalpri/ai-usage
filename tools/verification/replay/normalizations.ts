@@ -128,14 +128,22 @@ type WrittenFiles = Readonly<Record<string, WrittenFile>>;
 const CONFIGURATION = 'home/.config/ai-usage';
 const MACHINE = { [`${CONFIGURATION}/machine.json`]: { content: '{"label":"a"}' } };
 const RENDEZVOUS = `${CONFIGURATION}/engine/rendezvous.json`;
+const HISTORIES = 'home/.local/share/opencode/opencode.db';
+/** A database of OpenCode with its log and the index of that log. */
+const OPENCODE = {
+  [HISTORIES]: { content: 'pages' },
+  [`${HISTORIES}-shm`]: { content: 'drawn once' },
+  [`${HISTORIES}-wal`]: { content: 'later pages' },
+};
 
 /** What is compared of the files that one action wrote below the working directory. */
 const compareWritten = async (scratch: string, written: WrittenFiles): Promise<JsonValue> => {
   const work = await mkdtemp(path.join(scratch, 'files-'));
   await Promise.all(
-    [`${CONFIGURATION}/engine`, 'home/.cache/bun', 'home/.cache/other', 'logs'].map((directory) =>
-      mkdir(path.join(work, directory), { recursive: true }),
-    ),
+    [
+      ...[`${CONFIGURATION}/engine`, 'home/.cache/bun', 'home/.cache/other', 'logs'],
+      ...[path.dirname(HISTORIES), 'home/.local/share/other'],
+    ].map((directory) => mkdir(path.join(work, directory), { recursive: true })),
   );
   const before = await captureManifest(work);
   await Promise.all(
@@ -286,6 +294,21 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       'one more file of the engine': { ...MACHINE, [`${CONFIGURATION}/engine/lock.json`]: { content: '{}' } },
       'one more log': { ...MACHINE, 'logs/today.ndjson': { content: '{}' } },
     },
+  })),
+  normalization<WrittenFiles>('index-of-a-log', 'replay/files.ts', (scratch) => ({
+    from: OPENCODE,
+    near: {
+      'a changed database': { ...OPENCODE, [HISTORIES]: { content: 'other pages' } },
+      'a log that lost its content': { ...OPENCODE, [`${HISTORIES}-wal`]: { content: '' } },
+      'an index that others can read': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: 'drawn once', mode: 0o644 } },
+      'no index': {
+        [HISTORIES]: OPENCODE[HISTORIES] ?? { content: '' },
+        [`${HISTORIES}-wal`]: { content: 'later pages' },
+      },
+      'one more index, of another program': { ...OPENCODE, 'home/.local/share/other/x.db-shm': { content: 'drawn' } },
+    },
+    normalize: (written) => compareWritten(scratch, written),
+    permitted: { 'another index of the same log': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: 'drawn again' } } },
   })),
   normalization('telemetry', 'replay/telemetry.ts', () => ({
     from: 'Refused.\n',
