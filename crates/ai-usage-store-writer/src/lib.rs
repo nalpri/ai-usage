@@ -5,10 +5,12 @@
 //! store they read.
 
 mod lease;
+mod machine;
 mod migration;
 mod private_store;
 pub mod quota;
 mod writer;
 
 pub use lease::{LeaseError, LeaseInspection, LeaseRequest, LeaseState, WriterLease, inspect_lease};
+pub use machine::record_local_machine;
 pub use writer::StoreWriter;

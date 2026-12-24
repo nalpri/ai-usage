@@ -11,7 +11,7 @@ publish.workspace = true
 ai-usage-domain.workspace = true
 ai-usage-platform.workspace = true
 ai-usage-skills.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["system"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
