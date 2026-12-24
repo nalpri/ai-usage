@@ -639,7 +639,7 @@ impl Scheduler {
 
     fn start_run(&mut self, &QueuedRun { job, at, due, trigger }: &QueuedRun, lane: Lane) {
         let now = self.clock.now();
-        if self.closing.is_cancelled() && !self.is_wanted(job.source, trigger) {
+        if self.closing.is_cancelled() && !self.is_awaited(job.source) {
             self.state.withdraw(job, now);
             self.release(job.source, None);
             return;
@@ -659,13 +659,10 @@ impl Scheduler {
         }
     }
 
-    /// Whether somebody asked for the run, or joined one that the engine queued by itself.
-    fn is_wanted(&self, source: SourceId, trigger: Trigger) -> bool {
-        let is_waiting = |waiters: &Vec<Waiter>| waiters.iter().any(|waiter| !waiter.is_closed());
-        match trigger {
-            Trigger::Manual => true,
-            Trigger::Cadence | Trigger::Detection => self.waiting.get(&source).is_some_and(is_waiting),
-        }
+    /// Whether somebody still waits for the source to run.
+    fn is_awaited(&self, source: SourceId) -> bool {
+        let waiters = self.waiting.get(&source);
+        waiters.is_some_and(|waiters| waiters.iter().any(|waiter| !waiter.is_closed()))
     }
 
     /// Publishes, unless something else is about to change the report again and nobody asked for it now.

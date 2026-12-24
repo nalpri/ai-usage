@@ -512,6 +512,31 @@ async fn what_the_engine_queued_by_itself_does_not_run_once_it_ends() {
     }
 }
 
+/// Whoever gave up, or was stopped by the end itself, leaves its runs in the queue.
+#[tokio::test(start_paused = true)]
+async fn what_a_command_queued_that_is_gone_does_not_run_once_the_engine_ends() {
+    let permits = Arc::new(Semaphore::new(2));
+    let running = held(SourceId::ClaudeSessions, Lane::Heavy, &permits);
+    let queued = held(SourceId::CodexSessions, Lane::Heavy, &permits);
+    let scheduled = Scheduled::new(vec![Arc::clone(&running), Arc::clone(&queued)]).await;
+    pass(MOMENT).await;
+    assert_eq!((running.started(), queued.started()), (1, 1));
+    let of_all = scheduled.schedule.demand(Demand::RunAllEnabled).await.unwrap();
+    pass(MOMENT).await;
+    assert_eq!((running.started(), queued.started()), (2, 1));
+    let ending = async {
+        pass(MOMENT).await;
+        drop(of_all);
+        scheduled.closing.cancel();
+        permits.add_permits(2);
+    };
+    let (published, ()) = tokio::join!(scheduled.ask(Demand::Publish), ending);
+    assert!(published.is_empty());
+    assert_eq!((running.started(), queued.started()), (2, 1));
+    assert_eq!(scheduled.entry(queued.id).last_outcome, LastOutcome::Success);
+    assert_eq!(scheduled.told.lock().unwrap().last().unwrap().queue_depth, 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_run_that_does_not_end_does_not_hold_the_stop_up() {
     let endless = Fake::new(SourceId::ClaudeUsageLimits, Lane::Provider, |_| {

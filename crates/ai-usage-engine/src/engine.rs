@@ -46,8 +46,8 @@ const QUOTA_HELPERS: &str = "quota-helpers";
 /// How long each step may take once the engine was told to stop, which is longer than a source takes to end. SQLite undoes
 /// what is not done then.
 ///
-/// There are five at most: the rendezvous file, the commands with the sources, what runs without them, the store and the
-/// lease. With the open requests they take less than the 90 seconds after which systemd kills a service.
+/// Once it serves, there are five at most: the rendezvous file, the commands with the sources, what runs without them, the
+/// store and the lease. With the open requests they take less than the 90 seconds after which systemd kills a service.
 const GIVING_UP: Duration = Duration::from_secs(15);
 
 /// What an engine is started with.
