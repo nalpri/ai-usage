@@ -1,15 +1,13 @@
 //! Which Skills the Sessions invoked, and which ones they were offered. The counterpart of `skill-observation-store.ts` in
-//! `packages/usage-store`, and of what the TypeScript engine leaves out before it stores a pass.
+//! `packages/usage-store`.
 //!
 //! An invocation is kept for ever, also when a later pass no longer sees it. That a Skill was offered says less, and every
 //! Session says it of many Skills, so it is only kept for a while.
 
-use std::cmp::Reverse;
-
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::skill_observation::{Missed, SkillEvidence, SkillObservation};
+use ai_usage_domain::skill_observation::{EXPOSURE_RETENTION, SkillEvidence, SkillObservation};
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use rusqlite::{Connection, params};
 
 use crate::StoreWriter;
@@ -18,9 +16,6 @@ use crate::rows::advance_generation;
 const RECORD: &str = "importSkillObservations";
 const RETAIN: &str = "retainSkillObservations";
 
-/// Observations that one pass may store.
-const MAX_OBSERVATIONS: usize = 100_000;
-const EXPOSURE_RETENTION: SignedDuration = SignedDuration::from_hours(400 * 24);
 /// Each batch is a transaction of its own, which bounds the write-ahead log.
 const RETENTION_BATCH: u32 = 20_000;
 
@@ -31,65 +26,22 @@ pub fn record_skills(
     writer: &mut StoreWriter,
     machine_id: &str,
     harness_key: &str,
-    evidence: SkillEvidence,
+    evidence: &SkillEvidence,
     now: Timestamp,
 ) -> Result<bool, StoreError> {
-    record_at_most(MAX_OBSERVATIONS, writer, [machine_id, harness_key], evidence, now)
-}
-
-fn record_at_most(
-    most: usize,
-    writer: &mut StoreWriter,
-    of: [&str; 2],
-    evidence: SkillEvidence,
-    now: Timestamp,
-) -> Result<bool, StoreError> {
-    let oldest_exposure = written(now.checked_sub(EXPOSURE_RETENTION).unwrap_or(Timestamp::MIN));
-    let evidence = limited(evidence, &oldest_exposure, most);
+    let of = [machine_id, harness_key];
     let now = written(now);
     writer.transaction(RECORD, |transaction| {
-        let mut has_changed = has_missed_something_else(transaction, of, &evidence)?;
+        let mut has_changed = has_missed_something_else(transaction, of, evidence)?;
         for observation in &evidence.observations {
             has_changed |= record(transaction, of, observation, &now)?;
         }
-        record_pass(transaction, of, &evidence, &now)?;
+        record_pass(transaction, of, evidence, &now)?;
         if has_changed {
             advance_generation(transaction)?;
         }
         Ok(has_changed)
     })
-}
-
-/// Without the exposures that are too old. When there are too many observations, the latest ones stay, and no exposure takes
-/// the place of an invocation.
-fn limited(evidence: SkillEvidence, oldest_exposure: &str, most: usize) -> SkillEvidence {
-    // The store compares the texts of the dates, and that is not their order after the year 9999.
-    let date = |observation: &SkillObservation| observation.at.to_string();
-    let SkillEvidence {
-        mut observations,
-        mut invocations,
-        mut exposures,
-    } = evidence;
-    observations.retain(|observation| observation.tier.is_invocation() || *date(observation) >= *oldest_exposure);
-    if observations.len() > most {
-        let (mut invoked, mut offered): (Vec<_>, Vec<_>) = observations
-            .into_iter()
-            .partition(|observation| observation.tier.is_invocation());
-        let keep_latest = |observations: &mut Vec<SkillObservation>, most: usize, missed: &mut Missed| {
-            observations.sort_by_cached_key(|observation| Reverse(date(observation)));
-            missed.is_cut |= observations.len() > most;
-            observations.truncate(most);
-        };
-        keep_latest(&mut invoked, most, &mut invocations);
-        keep_latest(&mut offered, most - invoked.len(), &mut exposures);
-        invoked.append(&mut offered);
-        observations = invoked;
-    }
-    SkillEvidence {
-        observations,
-        invocations,
-        exposures,
-    }
 }
 
 /// Whether the last pass had missed more, or less, or there was none.

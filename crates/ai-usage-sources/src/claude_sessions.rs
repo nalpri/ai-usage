@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::launch_evidence::LaunchEvidence;
-use ai_usage_domain::skill_observation::{Missed, SkillEvidence};
+use ai_usage_domain::skill_observation::{Missed, SkillEvidence, SkillGathering};
 use ai_usage_domain::text_order::TextOrder;
 use ai_usage_domain::usage_row::UsageRow;
 use jiff::tz::TimeZone;
@@ -236,7 +236,7 @@ impl Found {
             old_sessions,
         } = self;
         let sessions = Sessions::of(pass.readings, &order, cancellation)?;
-        let mut collected = Collected::of(sessions.readings, &files, &pass.failures, cancellation)?;
+        let mut collected = Collected::of(sessions.readings, &files, &pass.failures, now, cancellation)?;
         collected
             .entries
             .extend(old_sessions.into_iter().map(|(id, session)| Entry {
@@ -416,12 +416,14 @@ impl Collected {
         readings: Vec<Reading>,
         files: &NewestFiles,
         failures: &[HistoryError],
+        now: Instant,
         cancellation: &CancellationToken,
     ) -> Result<Self, HistoryError> {
         let omitted: HashSet<&str> = files.omitted.iter().map(|name| session_id_of(name)).collect();
         let unread: HashSet<String> = failures.iter().map(|failure| id_of(&failure.path)).collect();
         let mut checkouts = Checkouts::default();
         let mut collected = Self::default();
+        let mut skills = SkillGathering::at(now);
         for Reading { path, id, transcript } in readings {
             // The checkouts may be slow to look at.
             input::go_on(cancellation).map_err(|fault| fault.at(&path))?;
@@ -429,7 +431,11 @@ impl Collected {
                 continue;
             };
             collected.lost.add(&transcript);
-            collected.skills.observations.extend(transcript.skills.observations);
+            transcript
+                .skills
+                .observations
+                .into_iter()
+                .for_each(|skill| skills.add(skill));
             let Outcome::Session(mut session) = transcript.outcome else {
                 continue;
             };
@@ -449,11 +455,13 @@ impl Collected {
                 });
             }
         }
-        collected.skills.invocations = Missed {
+        let missed = Missed {
             // A file that was not read may hold a call too.
             rejected: collected.lost.refused_skills() + (failures.len() + files.omitted.len()) as u64,
             is_cut: collected.lost.has_more_skills,
         };
+        // Claude Code does not say which Skills it offers.
+        collected.skills = skills.finish(missed, Missed::default());
         Ok(collected)
     }
 }
@@ -635,9 +643,9 @@ mod tests {
             id: "one".to_owned(),
             transcript: None,
         };
-        let sessions = Collected::of(vec![reading], &files, &[], &cancellation);
-        assert!(sessions.err().unwrap().is_cancelled());
         let at = Instant::from_ms(0).unwrap();
+        let sessions = Collected::of(vec![reading], &files, &[], at, &cancellation);
+        assert!(sessions.err().unwrap().is_cancelled());
         let session = OldSession {
             start: at,
             end: at,

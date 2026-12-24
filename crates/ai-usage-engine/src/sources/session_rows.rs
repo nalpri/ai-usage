@@ -177,7 +177,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             let (sharing, noting) = (Arc::clone(host), unpublished.clone());
             let record = move |writer: &mut StoreWriter| {
                 let machine = sharing.machine.of_rows();
-                let has_other_facts = record_skills(writer, &machine.id, harness_key, skills, sharing.clock.now())?;
+                let has_other_facts = record_skills(writer, &machine.id, harness_key, &skills, sharing.clock.now())?;
                 noting.note(Changes {
                     has_other_facts,
                     has_other_machine: false,

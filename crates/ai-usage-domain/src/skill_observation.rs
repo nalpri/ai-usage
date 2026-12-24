@@ -3,6 +3,9 @@
 //!
 //! They hold no text of a person. Of the arguments of a Skill, only whether there were any is known.
 
+use std::cmp::Reverse;
+
+use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
 use crate::instant::Instant;
@@ -14,6 +17,10 @@ pub const MAX_OBSERVATIONS: usize = 4096;
 const MAX_NAME_UNITS: usize = 512;
 /// In UTF-16 units: a path, and a key, which may have one in it.
 const MAX_PATH_UNITS: usize = 4096;
+/// Of all Sessions of a harness, in one pass over its histories.
+const MAX_OBSERVATIONS_OF_A_PASS: usize = 100_000;
+/// Every Session says of many Skills that they were offered, which soon says nothing any more.
+pub const EXPOSURE_RETENTION: SignedDuration = SignedDuration::from_hours(400 * 24);
 
 /// How strong the evidence is. A report never adds up observations of two tiers.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -108,8 +115,9 @@ fn optional_path(path: Option<&str>) -> Option<Option<String>> {
     path.map_or(Some(None), |path| bounded(path, MAX_PATH_UNITS).map(Some))
 }
 
-/// What a pass over the histories of a harness found, and what it may have missed.
+/// What a pass over the histories of a harness found, and what it may have missed. A [`SkillGathering`] makes it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct SkillEvidence {
     pub observations: Vec<SkillObservation>,
     pub invocations: Missed,
@@ -123,6 +131,82 @@ pub struct Missed {
     pub rejected: u64,
     /// There were more than are read.
     pub is_cut: bool,
+}
+
+/// Takes the observations of a pass, and holds at most twice as many as may be stored of it.
+#[derive(Debug)]
+pub struct SkillGathering {
+    most: usize,
+    oldest_exposure: String,
+    evidence: SkillEvidence,
+}
+
+impl SkillGathering {
+    pub fn at(now: Instant) -> Self {
+        Self::of_at_most(MAX_OBSERVATIONS_OF_A_PASS, now)
+    }
+
+    pub fn of_at_most(most: usize, now: Instant) -> Self {
+        let oldest = i64::try_from(EXPOSURE_RETENTION.as_millis()).ok();
+        let oldest = oldest.and_then(|retention| Instant::from_ms(now.ms() - retention));
+        Self {
+            most,
+            // Every date comes after no date.
+            oldest_exposure: oldest.map(|oldest| oldest.to_string()).unwrap_or_default(),
+            evidence: SkillEvidence::default(),
+        }
+    }
+
+    /// An exposure that is too old is left out.
+    pub fn add(&mut self, observation: SkillObservation) {
+        if observation.tier.is_invocation() || *date_of(&observation) >= *self.oldest_exposure {
+            self.evidence.observations.push(observation);
+            if self.evidence.observations.len() > 2 * self.most {
+                self.evidence.keep_latest(self.most);
+            }
+        }
+    }
+
+    /// What the pass has missed otherwise is known to whoever reads the histories.
+    pub fn finish(self, invocations: Missed, exposures: Missed) -> SkillEvidence {
+        let mut evidence = self.evidence;
+        if evidence.observations.len() > self.most {
+            evidence.keep_latest(self.most);
+        }
+        evidence.invocations.add(invocations);
+        evidence.exposures.add(exposures);
+        evidence
+    }
+}
+
+impl SkillEvidence {
+    /// No exposure takes the place of an invocation.
+    fn keep_latest(&mut self, most: usize) {
+        let (mut invoked, mut offered): (Vec<_>, Vec<_>) = std::mem::take(&mut self.observations)
+            .into_iter()
+            .partition(|observation| observation.tier.is_invocation());
+        let keep_latest = |observations: &mut Vec<SkillObservation>, most: usize, missed: &mut Missed| {
+            observations.sort_by_cached_key(|observation| Reverse(date_of(observation)));
+            missed.is_cut |= observations.len() > most;
+            observations.truncate(most);
+        };
+        keep_latest(&mut invoked, most, &mut self.invocations);
+        keep_latest(&mut offered, most - invoked.len(), &mut self.exposures);
+        invoked.append(&mut offered);
+        self.observations = invoked;
+    }
+}
+
+impl Missed {
+    pub fn add(&mut self, other: Self) {
+        self.rejected += other.rejected;
+        self.is_cut |= other.is_cut;
+    }
+}
+
+/// The store compares the texts of the dates, and that is not their order after the year 9999.
+fn date_of(observation: &SkillObservation) -> String {
+    observation.at.to_string()
 }
 
 #[cfg(test)]

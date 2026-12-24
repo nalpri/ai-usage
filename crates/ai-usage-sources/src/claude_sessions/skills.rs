@@ -70,9 +70,6 @@ struct After {
 impl SkillReader {
     /// `index` is the place of the record among all those of the file.
     pub(super) fn visit(&mut self, record: &Value, index: usize, session_id: &str, zone: &TimeZone) {
-        if self.found.is_cut {
-            return;
-        }
         if !self.waiting.is_empty() {
             let after = Rc::new(After::of(record));
             for calls in &mut self.waiting {
@@ -100,7 +97,7 @@ impl SkillReader {
 
     fn settle(&mut self, calls: &Calls) {
         for call in &calls.calls {
-            if self.found.is_cut || self.found.observations.len() == MAX_OBSERVATIONS {
+            if self.found.observations.len() == MAX_OBSERVATIONS {
                 self.found.is_cut = true;
                 return;
             }
@@ -189,6 +186,6 @@ fn directory_in(text: &str) -> Option<&str> {
     let mut lines = text.split(['\n', '\r', '\u{2028}', '\u{2029}']);
     lines.find_map(|line| {
         let directory = line.strip_prefix(DIRECTORY)?.trim_start_matches([' ', '\t']);
-        (!directory.is_empty() && !directory.starts_with(is_blank)).then(|| trimmed(directory))
+        (!directory.is_empty() && !directory.starts_with(is_blank)).then_some(directory)
     })
 }

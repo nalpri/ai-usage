@@ -46,6 +46,7 @@ const directories = () => {
     'Base directory for this skill: \t /skills/a b \u00a0\r\nmore',
     'One\nBase directory for this skill: /skills/b\nBase directory for this skill: /skills/c',
     'One\u2028Base directory for this skill: /skills/b\u2029more',
+    'One\rBase directory for this skill: /skills/b\rmore',
     'One\u0085Base directory for this skill: /skills/b',
     ' Base directory for this skill: /skills/a',
     'Base directory for this skill:\u00a0/skills/a',
@@ -87,7 +88,7 @@ const inputs = () => {
     // Without an id it is known by its place, among the records that could be read.
     {
       name: 'session',
-      parts: [[1, `{\n${lines([ask('q', 0), one({ type: 'text' }, skill(undefined), skill('', {}))])}`]],
+      parts: [[1, `{\n${lines([ask('q', 0), one({ type: 'text' }, skill(undefined), skill('', {}), skill(''))])}`]],
     },
     transcript([one(skill(undefined), skill(7), skill(' '), skill('t'.repeat(4097))), skillText(2, 'other')]),
     transcript([one({ ...skill('t'), type: 'server_tool_use' }, { ...skill('u'), name: 'skill' }, 'Skill', null)]),

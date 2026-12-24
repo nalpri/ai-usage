@@ -241,6 +241,32 @@ fn the_homes_that_are_kept_are_collected_as_the_typescript_application_does() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
+/// Whichever transcript it is that calls more Skills than are read of one.
+#[test]
+fn a_transcript_with_too_many_skills_leaves_the_others_as_they_are() {
+    let directory = TempDir::new().unwrap();
+    let places = ClaudePlaces::below(directory.path());
+    let project = places.projects.join("-work-alpha");
+    fs::create_dir_all(&project).unwrap();
+    let call = |index: usize| {
+        let input =
+            json!({ "type": "tool_use", "id": format!("t{index}"), "name": "Skill", "input": { "skill": "deploy" } });
+        let message = json!({ "id": format!("m{index}"), "role": "assistant", "content": [input] });
+        json!({ "type": "assistant", "timestamp": "2026-07-01T10:00:00.000Z", "message": message }).to_string() + "\n"
+    };
+    for (name, count) in [("a", 1), ("b", 4097), ("c", 1)] {
+        let transcript: String = (0..count).map(call).collect();
+        fs::write(project.join(name).with_extension("jsonl"), transcript).unwrap();
+    }
+    let now = Instant::from_ms(NOW_MS).unwrap();
+    let found = collect(&places, &Budget::default(), now, &CancellationToken::new()).unwrap();
+    assert_eq!(found.skill_evidence.observations.len(), 4098);
+    let missed = found.skill_evidence.invocations;
+    assert_eq!((missed.rejected, missed.is_cut), (0, true));
+    let warnings: Vec<_> = found.warnings.iter().map(|warning| warning.operation).collect();
+    assert_eq!(warnings, ["skillObservationTruncated", "claude.settings"]);
+}
+
 #[test]
 #[ignore = "runs the TypeScript application, whose packages may not be installed"]
 fn other_homes_are_collected_as_the_typescript_application_does() {

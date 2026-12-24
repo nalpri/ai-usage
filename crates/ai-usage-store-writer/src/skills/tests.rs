@@ -3,14 +3,17 @@
 use std::path::Path;
 use std::process::Command;
 
-use ai_usage_domain::skill_observation::{Sighting, Tier};
+use ai_usage_domain::skill_observation::{Missed, Sighting, SkillGathering, Tier};
 use ai_usage_platform::clock::Clock;
+use jiff::SignedDuration;
 use rusqlite::types::ValueRef;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::*;
+
+const DAY: &str = "2025-01-01T00:00:00Z";
 
 #[derive(Deserialize)]
 struct Step {
@@ -89,14 +92,18 @@ fn compare(steps: &str) {
         let answer = match step.evidence {
             None => json!(retain_exposures(&mut store.writer, step.now).unwrap()),
             Some(evidence) => {
+                let mut gathering = SkillGathering::of_at_most(step.most, step.now.into());
+                evidence.observations.into_iter().for_each(|found| gathering.add(found));
                 let missed = |(rejected, is_cut)| Missed { rejected, is_cut };
-                let evidence = SkillEvidence {
-                    observations: evidence.observations,
-                    invocations: missed(evidence.invocations),
-                    exposures: missed(evidence.exposures),
-                };
-                let of = [step.machine_id.as_str(), &step.harness_key];
-                json!(record_at_most(step.most, &mut store.writer, of, evidence, step.now).unwrap())
+                let evidence = gathering.finish(missed(evidence.invocations), missed(evidence.exposures));
+                let recorded = record_skills(
+                    &mut store.writer,
+                    &step.machine_id,
+                    &step.harness_key,
+                    &evidence,
+                    step.now,
+                );
+                json!(recorded.unwrap())
             }
         };
         assert_eq!(answer, step.answer, "step {index}");
@@ -129,39 +136,49 @@ fn other_observations_become_the_rows_the_typescript_store_makes() {
     compare(std::str::from_utf8(&made.stdout).unwrap());
 }
 
+/// Of the first day of 2025.
 fn evidence(tier: Tier, count: usize) -> SkillEvidence {
-    let observation = |index: usize| {
+    let mut gathering = SkillGathering::at(DAY.parse::<Timestamp>().unwrap().into());
+    for index in 0..count {
         let sighting = Sighting {
             session_id: "session",
             tier,
             key: &format!("key-{index}"),
             skill: "deploy",
-            at: "2025-01-01T00:00:00Z".parse::<Timestamp>().unwrap().into(),
+            at: DAY.parse::<Timestamp>().unwrap().into(),
             project_path: None,
             resolved_path: None,
             has_arguments: None,
             has_succeeded: None,
         };
-        sighting.observation().unwrap()
-    };
-    SkillEvidence {
-        observations: (0..count).map(observation).collect(),
-        ..SkillEvidence::default()
+        gathering.add(sighting.observation().unwrap());
     }
+    gathering.finish(Missed::default(), Missed::default())
 }
 
 #[test]
 fn what_is_too_old_is_deleted_in_batches() {
     for count in [0, 2, 3, 7] {
         let mut store = Store::new();
-        let now = "2025-01-01T00:00:00Z".parse().unwrap();
+        let now = DAY.parse().unwrap();
         for found in [evidence(Tier::Exposed, count), evidence(Tier::Inferred, 1)] {
-            record_skills(&mut store.writer, "machine", "codex", found, now).unwrap();
+            record_skills(&mut store.writer, "machine", "codex", &found, now).unwrap();
         }
         let later = "2026-12-01T00:00:00Z".parse().unwrap();
         assert_eq!(retain_in_batches(&mut store.writer, later, 3).unwrap(), count);
         assert_eq!(store.observations().len(), 1);
     }
+}
+
+#[test]
+fn an_exposure_stays_for_400_days() {
+    let mut store = Store::new();
+    let now = DAY.parse::<Timestamp>().unwrap();
+    record_skills(&mut store.writer, "machine", "codex", &evidence(Tier::Exposed, 1), now).unwrap();
+    let last = now.checked_add(EXPOSURE_RETENTION).unwrap();
+    assert_eq!(retain_exposures(&mut store.writer, last).unwrap(), 0);
+    let later = last.checked_add(SignedDuration::from_millis(1)).unwrap();
+    assert_eq!(retain_exposures(&mut store.writer, later).unwrap(), 1);
 }
 
 #[test]
