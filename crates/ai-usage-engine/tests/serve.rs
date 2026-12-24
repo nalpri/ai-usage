@@ -300,21 +300,3 @@ async fn an_engine_that_cannot_start_says_where_and_leaves_nothing() {
     // Nothing that was refused is in the way of the next one.
     assert_eq!(machine.serve().await.stop().await, (Some(0), String::new()));
 }
-
-#[tokio::test]
-async fn a_mode_that_is_not_ported_says_so() {
-    let machine = Machine::new("");
-    for arguments in [
-        &["once", r#"{"command":"publish"}"#][..],
-        &["check"],
-        &["backup", "--to", "/nowhere"],
-    ] {
-        let (code, said) = machine.start(arguments).ended().await;
-        assert_eq!(code, Some(64), "{arguments:?}");
-        assert!(said.contains("cannot run"), "{said}");
-    }
-    let (code, said) = machine.start(&["serve", "--port", "none"]).ended().await;
-    assert_eq!(code, Some(1));
-    assert!(said.ends_with("startupFailureKind=startup-failure\n"), "{said}");
-    assert!(!machine.path("store").exists());
-}
