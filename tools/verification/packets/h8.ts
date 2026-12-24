@@ -7,6 +7,7 @@ import { type Check, type CheckContext, failed, judgeChallenges, passed, refusal
 import type { JsonValue } from '../digest';
 import {
   CANDIDATE_MUTATIONS,
+  LOG_THAT_LOSES_ALL,
   SILENT_SERVER,
   STORE_DESTROYED,
   STORE_REPLACED_BY_DIRECTORY,
@@ -235,6 +236,14 @@ const judgesEachScenarioAlone: Check = {
       },
       {
         expected: [
+          { code: 'fail', identity: quotaTwoAccounts.id },
+          { code: 'candidate.slow-log', identity: quotaTwoAccounts.id },
+        ],
+        fault: 'log that loses every record',
+        observed: await rejectionsWith('lost-log', [LOG_THAT_LOSES_ALL], [quotaTwoAccounts]),
+      },
+      {
+        expected: [
           { code: 'fail', identity: storeMissing.id },
           { code: 'replay.probe-failed' },
           // It asks no page.
@@ -262,7 +271,7 @@ const judgesEachScenarioAlone: Check = {
       },
     ]);
   },
-  timeoutMs: timeoutFor(9 * RUNS_PER_JUDGEMENT),
+  timeoutMs: timeoutFor(10 * RUNS_PER_JUDGEMENT),
 };
 
 const loadsNativePrograms: Check = {

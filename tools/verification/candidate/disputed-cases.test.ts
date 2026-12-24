@@ -21,6 +21,7 @@ const observation = (read: JsonValue, listed: JsonValue): Observation => ({
   fixtureSha256: '0',
   inputsSha256: '0',
   scenario: 'test',
+  slowLogs: [],
 });
 
 const scenario: Scenario = {

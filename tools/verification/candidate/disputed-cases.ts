@@ -24,5 +24,7 @@ export const disputedCases = (scenario: Scenario, left: Observation, right: Obse
   const isComparable = !differ(conditionsOf(left), conditionsOf(right));
   const stated = scenario.cases.filter((one) => !isComparable || differ(projected(one, left), projected(one, right)));
   const actions = left.actions.filter((action, index) => !isComparable || differ(action, right.actions[index]));
-  return [...stated.map(({ id }) => id), ...actions.map(({ name }) => parityCaseOf(scenario.id, name))];
+  // An action that only one of them performed is in dispute as well, whichever it was.
+  const names = new Set([...actions, ...(isComparable ? [] : right.actions)].map(({ name }) => name));
+  return [...stated.map(({ id }) => id), ...[...names].map((name) => parityCaseOf(scenario.id, name))];
 };

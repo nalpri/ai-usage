@@ -169,6 +169,8 @@ export interface Observation {
   /** Of what the scenario asked and added on the way, and of the time zone. What an answer decided is not in it. */
   readonly inputsSha256: string;
   readonly scenario: string;
+  /** The actions in which a log says that a write was slow. What it says is not compared: a busy machine does that. */
+  readonly slowLogs: readonly string[];
 }
 
 /** The record of a named action. A missing one is an error of the harness, not an observation. */

@@ -8,9 +8,12 @@ import type { Scenario } from './replay';
 /** Differences shown for one case or one pair of runs. The first ones tell what went wrong. */
 const SHOWN = 5;
 
-/** Where two observations differ, whatever they were made on. What was exercised only repeats what the actions hold. */
+/**
+ * Where two observations differ, whatever they were made on. What was exercised only repeats what the actions hold, and
+ * a slow log tells how busy the machine was.
+ */
 export const observationDifferences = (left: Observation, right: Observation): Difference[] => {
-  const [expected, observed] = [left, right].map(({ exercised: _, ...observation }) => observation);
+  const [expected, observed] = [left, right].map(({ exercised: _, slowLogs: __, ...observation }) => observation);
   return differences(expected as unknown as JsonValue, observed as unknown as JsonValue);
 };
 
