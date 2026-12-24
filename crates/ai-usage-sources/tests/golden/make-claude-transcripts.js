@@ -195,7 +195,9 @@ try {
   for (let index = 0; index < fixed.length + Number(count); index += 1) {
     const { recordBytes, ...transcript } = fixed[index] ?? randomTranscript();
     const reading = await read({ ...transcript, recordBytes });
-    const expected = expectedOf(transcript.name, reading);
+    // As a part of a path: `.jsonl` alone would be no name at all.
+    const id = path.basename(`/${transcript.name}.jsonl`, '.jsonl');
+    const expected = expectedOf(id, reading);
     sessions += Number(typeof expected.outcome === 'object');
     const text = JSON.stringify(ordered(expected));
     const kept = text.length > MOST_KEPT ? { digest: createHash('sha256').update(text).digest('hex') } : { expected };

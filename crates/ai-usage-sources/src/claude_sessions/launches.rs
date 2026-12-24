@@ -19,8 +19,8 @@ const MAX_CHILDREN: usize = 512;
 
 /// What a transcript and the files beside it say of other Sessions.
 pub(super) struct Launches {
-    /// The Sessions that it started or wrote to.
-    found: Vec<String>,
+    /// The Sessions that it started or wrote to. One whose name was cut inside a character counts, and is nobody.
+    found: Vec<Option<String>>,
     /// The places of those that a launch names.
     spawned: Vec<usize>,
     /// The places of those that only the files beside the transcript name. A copy of a Session has copies of them, so they
@@ -42,8 +42,6 @@ struct Started {
     at: Instant,
     /// Its place among those that were found, which may have been too many to keep.
     child: Option<usize>,
-    /// It is known by a part of its name only, which ends inside a character.
-    is_name_broken: bool,
 }
 
 impl Launches {
@@ -56,7 +54,6 @@ impl Launches {
         let mut launches = Vec::new();
         let mut omitted_calls = 0;
         for Called { at, id, call } in &calls {
-            let mut is_name_broken = false;
             let (child, kind) = match call {
                 Call::Command(_) => continue,
                 Call::Workflow => {
@@ -74,10 +71,13 @@ impl Launches {
                     (child, LaunchKind::Spawn)
                 }
                 Call::Message { to } => {
-                    is_name_broken = to.as_ref().is_some_and(|to| to.is_broken);
-                    let child = to
-                        .as_ref()
-                        .map(|Recipient { name, .. }| children.add_named(*name, names));
+                    let child = to.as_ref().map(|Recipient { name, is_broken }| {
+                        if *is_broken {
+                            children.add_broken(*name)
+                        } else {
+                            children.add_named(*name, names)
+                        }
+                    });
                     (child, LaunchKind::Message)
                 }
             };
@@ -90,7 +90,6 @@ impl Launches {
                 kind,
                 at: *at,
                 child,
-                is_name_broken,
             });
         }
         // Claude Code may have lost the launch, and kept the file.
@@ -108,7 +107,10 @@ impl Launches {
         let beside: HashSet<String> = sidecars.read.iter().map(Sidecar::session_id).collect();
         let named: HashSet<usize> = spawned.iter().copied().collect();
         let places = children.found.iter().enumerate();
-        let only_beside = places.filter(|(place, id)| beside.contains(*id) && !named.contains(place));
+        let only_beside = places.filter(|(place, id)| {
+            let is_beside = id.as_ref().is_some_and(|id| beside.contains(id));
+            is_beside && !named.contains(place)
+        });
         Self {
             beside: only_beside.map(|(place, _)| place).collect(),
             found: children.found,
@@ -126,12 +128,12 @@ impl Launches {
         let is_complete = !self.is_incomplete && self.calls_without_id == 0 && unread_records == 0;
         let mut evidence = LaunchEvidence::new(session_id, is_complete);
         for call in &self.calls {
-            if call.is_name_broken {
-                evidence.is_complete = false;
-                continue;
+            // Of one that is past the limit nothing is known, not even that its name is broken.
+            match call.child.and_then(|place| self.found.get(place)) {
+                Some(None) => evidence.is_complete = false,
+                Some(Some(child)) => evidence.add(names.text(call.key), call.kind, call.at, Some(child)),
+                None => evidence.add(names.text(call.key), call.kind, call.at, None),
             }
-            let child = call.child.and_then(|place| self.found.get(place));
-            evidence.add(names.text(call.key), call.kind, call.at, child.map(String::as_str));
         }
         evidence
     }
@@ -149,8 +151,7 @@ impl Launches {
     fn at(&self, places: &[usize]) -> Vec<String> {
         places
             .iter()
-            .filter_map(|place| self.found.get(*place))
-            .cloned()
+            .filter_map(|place| self.found.get(*place)?.clone())
             .collect()
     }
 }
@@ -194,13 +195,15 @@ struct Results {
     codex_threads: Vec<(Instant, String)>,
 }
 
-/// A command that goes on with threads of Codex, until its results say that it did.
+/// A command that goes on with threads of Codex. There may be many of them, and many results, so the threads are gone over
+/// twice at most.
 struct Resuming<'a> {
     at: Instant,
     command: &'a CodexCommand,
-    /// The thread that its output names.
-    named: Option<Name>,
-    waiting: Vec<&'a ResumedThread>,
+    /// A result says that it ended well.
+    has_succeeded: bool,
+    /// Its output names a thread. Only the first one counts.
+    has_named: bool,
 }
 
 impl Results {
@@ -217,8 +220,8 @@ impl Results {
             let resumed = Resuming {
                 at: *at,
                 command,
-                named: None,
-                waiting: command.resumed.iter().collect(),
+                has_succeeded: false,
+                has_named: false,
             };
             resuming.insert(*id, resumed);
         }
@@ -248,23 +251,23 @@ impl Results {
 }
 
 impl Resuming<'_> {
-    /// The threads that this result shows to have run, each once. They ran when the command was called.
+    /// The threads that this result shows to have run, and that no earlier one did. They ran when the command was called.
     fn confirmed_by(&mut self, result: &ToolResult, names: &Names) -> Vec<(Instant, String)> {
-        if self.command.names_resumed_threads {
-            self.named = self.named.or(result.codex_thread);
+        let succeeds = !result.is_error && !self.has_succeeded;
+        let named = result
+            .codex_thread
+            .filter(|_| self.command.names_resumed_threads && !self.has_named)
+            .map(|named| names.text(named));
+        if !succeeds && named.is_none() {
+            return Vec::new();
         }
-        let named = self.named.map(|named| names.text(named));
+        self.has_succeeded |= succeeds;
+        self.has_named |= named.is_some();
         // The exit status is the one of the last commands. For the others, Codex itself has to say it.
-        let is_confirmed = |thread: &&ResumedThread| {
-            (thread.shares_exit_status && !result.is_error) || Some(thread.id.as_str()) == named
-        };
-        let (confirmed, waiting) = self.waiting.iter().copied().partition(is_confirmed);
-        self.waiting = waiting;
-        let confirmed: Vec<&ResumedThread> = confirmed;
-        confirmed
-            .into_iter()
-            .map(|thread| (self.at, thread.id.clone()))
-            .collect()
+        let is_confirmed =
+            |thread: &&ResumedThread| (thread.shares_exit_status && succeeds) || Some(thread.id.as_str()) == named;
+        let confirmed = self.command.resumed.iter().filter(is_confirmed);
+        confirmed.map(|thread| (self.at, thread.id.clone())).collect()
     }
 }
 
@@ -285,10 +288,13 @@ fn distinct<T: Clone + Eq + Hash>(items: impl IntoIterator<Item = T>) -> Vec<T> 
 /// The Sessions of the agents, each once.
 #[derive(Default)]
 struct Children {
-    found: Vec<String>,
+    /// `None` for one whose name was cut inside a character.
+    found: Vec<Option<String>>,
     places: HashMap<String, usize>,
     /// The same by the names of the agents: many launches may have the same one, and it may be long.
     known: HashMap<Name, usize>,
+    /// The ones with a cut name. What is left of it may be the whole name of another one.
+    broken: HashMap<Name, usize>,
     /// A call started an agent, and nothing says which one.
     has_lost_results: bool,
 }
@@ -301,9 +307,16 @@ impl Children {
             return *place;
         }
         let place = self.found.len();
-        self.found.push(id.clone());
+        self.found.push(Some(id.clone()));
         self.places.insert(id, place);
         place
+    }
+
+    fn add_broken(&mut self, agent: Name) -> usize {
+        *self.broken.entry(agent).or_insert_with(|| {
+            self.found.push(None);
+            self.found.len() - 1
+        })
     }
 
     fn add_named(&mut self, agent: Name, names: &Names) -> usize {
