@@ -25,6 +25,11 @@ export const conforming = <T>(
 
 type OptionalMember<T> = { [Name in keyof T]-?: Partial<Pick<T, Name>> extends Pick<T, Name> ? Name : never }[keyof T];
 
+interface ListBounds {
+  readonly maximumItems?: number;
+  readonly minimumItems?: number;
+}
+
 interface NumberBounds {
   readonly above?: number;
   readonly maximum?: number;
@@ -119,13 +124,19 @@ export const nullable =
     value === null ? null : check(value);
 
 export const array =
-  <T>(check: Check<T>, maximumItems = Number.POSITIVE_INFINITY): Check<readonly T[]> =>
+  <T>(
+    check: Check<T>,
+    { maximumItems = Number.POSITIVE_INFINITY, minimumItems = 0 }: ListBounds = {},
+  ): Check<readonly T[]> =>
   (value) => {
     if (!Array.isArray(value)) {
       return { expected: 'a list', path: '' };
     }
     if (value.length > maximumItems) {
       return { expected: `a list of at most ${maximumItems} items`, path: '' };
+    }
+    if (value.length < minimumItems) {
+      return { expected: `a list of at least ${minimumItems} items`, path: '' };
     }
     for (const [index, item] of value.entries()) {
       const mismatch = check(item);
@@ -139,9 +150,9 @@ export const array =
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** An object with these members and no other. */
+/** An object with these members and no other. One that is left out has no value, so no check is of undefined. */
 export const object = <T extends object>(
-  members: { readonly [Name in keyof T]-?: Check<T[Name]> },
+  members: { readonly [Name in keyof T]-?: Check<Exclude<T[Name], undefined>> },
   optional: readonly OptionalMember<T>[] = [],
 ): Check<T> => {
   const checks = new Map<string, Check<unknown>>(Object.entries(members));
@@ -166,12 +177,11 @@ export const object = <T extends object>(
   };
 };
 
-/** One of several objects, told apart by the text in one member. */
-export const tagged = <Tag extends string, T extends { readonly [Name in Tag]: string }>(
-  tag: Tag,
-  variants: { readonly [Value in T[Tag]]: Check<Extract<T, { readonly [Name in Tag]: Value }>> },
-): Check<T> => {
-  const checks = new Map<unknown, Check<unknown>>(Object.entries(variants));
+/** Checks an object as the variant that the value of its tag names. */
+const variantCheck = (
+  tag: string,
+  checks: ReadonlyMap<unknown, Check<unknown>>,
+): ((value: unknown) => Mismatch | null) => {
   const expected = `one of ${[...checks.keys()].join(', ')}`;
   return (value) => {
     if (!isObject(value)) {
@@ -179,5 +189,67 @@ export const tagged = <Tag extends string, T extends { readonly [Name in Tag]: s
     }
     const check = checks.get(value[tag]);
     return check === undefined ? { expected, path: `.${tag}` } : check(value);
+  };
+};
+
+/** One of several objects, told apart by the text in one member. */
+export const tagged = <Tag extends string, T extends { readonly [Name in Tag]: string }>(
+  tag: Tag,
+  variants: { readonly [Value in T[Tag]]: Check<Extract<T, { readonly [Name in Tag]: Value }>> },
+): Check<T> => variantCheck(tag, new Map<unknown, Check<unknown>>(Object.entries(variants)));
+
+/** One of two objects, told apart by the boolean in one member. The text of a boolean is none. */
+export const flagged = <Tag extends string, T extends { readonly [Name in Tag]: boolean }>(
+  tag: Tag,
+  variants: {
+    readonly [Value in `${T[Tag]}`]: Check<Extract<T, { readonly [Name in Tag]: Value extends 'true' ? true : false }>>;
+  },
+): Check<T> => {
+  const checks = Object.entries<Check<unknown>>(variants);
+  return variantCheck(tag, new Map(checks.map(([value, check]) => [value === 'true', check])));
+};
+
+type JsonTypeOf<T> = T extends string
+  ? 'text'
+  : T extends number
+    ? 'number'
+    : T extends boolean
+      ? 'boolean'
+      : T extends null
+        ? 'null'
+        : T extends readonly unknown[]
+          ? 'array'
+          : 'object';
+
+type OfJsonType<T, Type> = T extends unknown ? (JsonTypeOf<T> extends Type ? T : never) : never;
+
+const jsonTypeOf = (value: unknown): string => {
+  if (value === null) {
+    return 'null';
+  }
+  if (Array.isArray(value)) {
+    return 'array';
+  }
+  if (typeof value === 'string') {
+    return 'text';
+  }
+  return typeof value;
+};
+
+/** One of several types that no tag tells apart: each has another JSON type, and that of a value says which it is. */
+export const choice = <T>(
+  choices: {
+    readonly [Type in JsonTypeOf<T>]: Check<OfJsonType<T, Type>>;
+  },
+): Check<T> => {
+  const checks = new Map<string, Check<unknown>>(Object.entries(choices));
+  return (value) => {
+    const check = checks.get(jsonTypeOf(value));
+    if (check !== undefined) {
+      return check(value);
+    }
+    // None of them is of this type, so each says what it expected.
+    const expected = [...checks.values()].flatMap((other) => other(value)?.expected ?? []);
+    return { expected: expected.join(' or '), path: '' };
   };
 };

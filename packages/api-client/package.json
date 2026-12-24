@@ -5,6 +5,8 @@
   "type": "module",
   "exports": {
     "./quota": "./generated/quota.ts",
+    "./report": "./generated/report.ts",
+    "./session": "./generated/session.ts",
     "./schemas": "./generated/schemas.ts"
   },
   "scripts": {

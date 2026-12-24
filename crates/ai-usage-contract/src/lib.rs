@@ -19,12 +19,16 @@
 //! and `bun run check:api` when a page written for an earlier description could no longer use this one.
 
 pub mod answer;
+pub mod choice;
 pub mod number;
 pub mod openapi;
 pub mod operation;
 pub mod quota;
+mod reader;
 pub mod refusal;
+pub mod report;
 pub mod request;
+pub mod session;
 pub mod text;
 
 /// Gives the list of operations to a macro, as `<namespace module>::<operation type>, ...`.
@@ -34,6 +38,12 @@ macro_rules! for_each_operation {
         $visit! {
             quota::Announcements,
             quota::History,
+            report::RevisionBootstrap,
+            report::RevisionManifest,
+            session::CampaignChildren,
+            session::Lookup,
+            session::Neighbors,
+            session::Page,
         }
     };
 }

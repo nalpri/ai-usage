@@ -52,12 +52,26 @@ export interface UnionShape {
   readonly kind: 'union';
   /** The member that says which variant a value is. */
   readonly tag: string;
-  /** The name of the schema of each value of the tag. */
+  /** The name of the schema of each value of the tag, by the text of that value: `true` may be a boolean. */
   readonly variants: ReadonlyMap<string, string>;
 }
 
+/** One of several shapes that no tag tells apart: each has one JSON type, and no two have the same. */
+export interface ChoiceShape {
+  readonly choices: readonly Shape[];
+  readonly kind: 'choice';
+}
+
+export interface ArrayShape {
+  readonly items: Shape;
+  readonly kind: 'array';
+  readonly maximumItems: number | null;
+  readonly minimumItems: number | null;
+}
+
 export type Shape =
-  | { readonly kind: 'array'; readonly items: Shape; readonly maximumItems: number | null }
+  | ArrayShape
+  | ChoiceShape
   | { readonly kind: 'boolean' }
   | { readonly kind: 'literals'; readonly values: readonly (boolean | string)[] }
   | { readonly kind: 'null' }
@@ -67,6 +81,9 @@ export type Shape =
   | ObjectShape
   | TextShape
   | UnionShape;
+
+/** The types that JSON tells apart: a whole number is a number. */
+export type JsonType = 'array' | 'boolean' | 'null' | 'number' | 'object' | 'text';
 
 export interface Schema {
   readonly description: string | null;
@@ -97,6 +114,7 @@ export interface Description {
   readonly schemas: ReadonlyMap<string, Schema>;
 }
 
+const NULL_TWICE = 'Expected null once among the choices.';
 const SCHEMA_REFERENCE = '#/components/schemas/';
 const RESPONSE_REFERENCE = '#/components/responses/';
 const TYPE_NAME = /^[A-Z][A-Za-z0-9]*$/;
@@ -268,11 +286,12 @@ const readObject = (place: Place): Shape => {
 const readTyped = (place: Place, type: unknown): Shape => {
   switch (type) {
     case 'array': {
-      const members = place.members(['type', 'description', 'items', 'maxItems']);
+      const members = place.members(['type', 'description', 'items', 'maxItems', 'minItems']);
       return {
         items: readShape(place.must(members, 'items')),
         kind: 'array',
         maximumItems: sizeOf(members.get('maxItems')),
+        minimumItems: sizeOf(members.get('minItems')),
       };
     }
     case 'boolean': {
@@ -334,11 +353,20 @@ const readChoice = (place: Place): Shape => {
   if (discriminator !== undefined) {
     return readUnion(discriminator, choices);
   }
-  const [choice, none, ...others] = choices.map(readShape);
-  if (choice === undefined || none?.kind !== 'null' || others.length > 0) {
-    return place.refuse('Expected a tagged union, or one schema and null.');
+  const shapes = choices.map(readShape);
+  const others = shapes.filter(({ kind }) => kind !== 'null');
+  const [first, second] = others;
+  if (first === undefined || shapes.length === 1) {
+    return place.refuse('Expected a tagged union, or several choices.');
   }
-  return { kind: 'nullable', shape: choice };
+  if (shapes.length > others.length + 1) {
+    return place.refuse(NULL_TWICE);
+  }
+  const shape: Shape = second === undefined ? first : { choices: others, kind: 'choice' };
+  if (shapes.length === others.length) {
+    return shape;
+  }
+  return { kind: 'nullable', shape };
 };
 
 const readShape = (place: Place): Shape => {
@@ -360,6 +388,8 @@ const shapesIn = (shape: Shape): readonly Shape[] => {
   switch (shape.kind) {
     case 'array':
       return [shape, ...shapesIn(shape.items)];
+    case 'choice':
+      return [shape, ...shape.choices.flatMap(shapesIn)];
     case 'nullable':
       return [shape, ...shapesIn(shape.shape)];
     case 'object':
@@ -378,25 +408,64 @@ const namesIn = (shape: Shape): readonly string[] =>
     return inner.kind === 'union' ? [...inner.variants.values()] : [];
   });
 
-/** Whether null is a value of this shape. */
-const allowsNull = (shape: Shape, schemas: ReadonlyMap<string, Schema>): boolean => {
-  const target = shape.kind === 'reference' ? schemas.get(shape.name) : undefined;
-  return target === undefined ? shape.kind === 'null' || shape.kind === 'nullable' : allowsNull(target.shape, schemas);
+/** The types of the values of a shape. */
+export const jsonTypesOf = (shape: Shape, schemas: ReadonlyMap<string, Schema>): readonly JsonType[] => {
+  switch (shape.kind) {
+    case 'choice':
+      return shape.choices.flatMap((choice) => jsonTypesOf(choice, schemas));
+    case 'literals':
+      return [typeof shape.values[0] === 'boolean' ? 'boolean' : 'text'];
+    case 'nullable':
+      return [...jsonTypesOf(shape.shape, schemas), 'null'];
+    case 'reference': {
+      const target = schemas.get(shape.name);
+      return target === undefined ? [] : jsonTypesOf(target.shape, schemas);
+    }
+    case 'union':
+      return ['object'];
+    default:
+      return [shape.kind];
+  }
 };
 
-/** Whether each value of this schema has this value in its tag, and no other. */
-const isVariant = (schema: Schema | undefined, tag: string, value: string): boolean => {
+/** The one value that each value of this schema has in its tag, if there is one. */
+const tagValueOf = (schema: Schema | undefined, tag: string): boolean | string | undefined => {
   const members = schema?.shape.kind === 'object' ? schema.shape.members : [];
   const member = members.find(({ name }) => name === tag);
   const values = member?.required === true && member.shape.kind === 'literals' ? member.shape.values : [];
-  return values.length === 1 && values[0] === value;
+  return values.length === 1 ? values[0] : undefined;
 };
 
-const requireVariants = (place: Place, { tag, variants }: UnionShape, schemas: ReadonlyMap<string, Schema>): void => {
+/** The types of the tags of a union: a text, or a boolean. */
+const tagTypesOf = ({ tag, variants }: UnionShape, schemas: ReadonlyMap<string, Schema>): ReadonlySet<string> =>
+  new Set([...variants.values()].map((name) => typeof tagValueOf(schemas.get(name), tag)));
+
+/** Whether a boolean tells the variants apart, and not the text of one. */
+export const hasBooleanTag = (union: UnionShape, schemas: ReadonlyMap<string, Schema>): boolean =>
+  tagTypesOf(union, schemas).has('boolean');
+
+const requireVariants = (place: Place, union: UnionShape, schemas: ReadonlyMap<string, Schema>): void => {
+  const { tag, variants } = union;
   for (const [value, name] of variants) {
-    if (!isVariant(schemas.get(name), tag, value)) {
+    const given = tagValueOf(schemas.get(name), tag);
+    // The mapping of OpenAPI has texts only, so it names a boolean by its text.
+    if (given === undefined || String(given) !== value) {
       place.refuse(`Expected ${name} to have ${value} as its ${tag}.`);
     }
+  }
+  if (tagTypesOf(union, schemas).size > 1) {
+    place.refuse(`Expected the ${tag} of each variant to be a text, or of each to be a boolean.`);
+  }
+};
+
+const requireChoices = (place: Place, { choices }: ChoiceShape, schemas: ReadonlyMap<string, Schema>): void => {
+  const types = choices.map((choice) => jsonTypesOf(choice, schemas));
+  if (types.some(({ length }) => length !== 1)) {
+    place.refuse('Expected one type for each choice.');
+  }
+  const repeated = types.flat().find((type, index, all) => all.indexOf(type) !== index);
+  if (repeated !== undefined) {
+    place.refuse(`Expected choices of different types, and two are ${repeated}.`);
   }
 };
 
@@ -408,8 +477,11 @@ const settled = (place: Place, shape: Shape, schemas: ReadonlyMap<string, Schema
   }
   for (const inner of shapesIn(shape)) {
     // A value that two choices of `oneOf` allow is none of it.
-    if (inner.kind === 'nullable' && allowsNull(inner.shape, schemas)) {
-      place.refuse('Expected null once among the choices.');
+    if (inner.kind === 'nullable' && jsonTypesOf(inner.shape, schemas).includes('null')) {
+      place.refuse(NULL_TWICE);
+    }
+    if (inner.kind === 'choice') {
+      requireChoices(place, inner, schemas);
     }
     if (inner.kind === 'union') {
       requireVariants(place, inner, schemas);

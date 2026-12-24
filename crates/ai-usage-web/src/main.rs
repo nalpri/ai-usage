@@ -22,6 +22,10 @@
 //! - A date in an answer of the public page is one of ISO 8601 or of RFC 2822. The other server also reads the older form
 //!   of HTTP, `Wednesday, 15-Jul-26 13:00:00 GMT`, and refuses the names of zones that RFC 2822 does not know, which count
 //!   as UTC here.
+//! - Half of a surrogate pair is read as U+FFFD. So a stored text with one in it is answered with that character, and a
+//!   question with one has the fingerprint, and takes the cursors, of the same question with that character.
+//! - With `AI_USAGE_PERF` the size of what the pages carry of the answers is always zero, for they are files and carry none.
+//!   A demo measures nothing.
 //! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
 //!   that sends a byte now and then can keep one.
 //! - The pages are files, the same document for each, with a policy that names its inline scripts by their hash instead of
@@ -46,10 +50,14 @@ mod listener;
 mod operation;
 mod output;
 mod pages;
+mod perf;
 mod quota;
+mod report;
 mod services;
+mod session;
 mod settings;
 mod source_control;
+mod store_readers;
 #[cfg(test)]
 mod tests;
 mod trust;
@@ -74,6 +82,9 @@ use crate::output::{tell_listening, tell_no_pages};
 use crate::pages::{Pages, PagesError};
 use crate::services::Services;
 use crate::settings::{Settings, SettingsError};
+
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// How long the requests under way may take to end once the server has to stop.
 const DRAIN: Duration = Duration::from_secs(2);
@@ -114,7 +125,11 @@ fn main() -> ExitCode {
 
 async fn run() -> Result<(), StartError> {
     let clock = Clock::from_environment()?;
-    let Settings { paths, port } = Settings::from_environment()?;
+    let Settings {
+        paths,
+        port,
+        is_measured,
+    } = Settings::from_environment()?;
     // The application reads the store of the user. It has no synthetic form for a demo yet.
     let pages = match paths {
         Some(_) => {
@@ -129,15 +144,18 @@ async fn run() -> Result<(), StartError> {
     };
     let stopping = CancellationToken::new();
     let services = match paths {
-        Some(paths) => Some(Services::new(
-            paths.database.clone(),
-            // The engine is on this machine, and one without certificates has one too.
-            Client::of_builder(reqwest::Client::builder().tls_certs_only([]), &paths)?,
-            stopping.clone(),
-            clock,
-            TimeZone::system(),
-            AnnouncementReader::of_public_page(clock),
-        )),
+        Some(paths) => {
+            let services = Services::new(
+                paths.database.clone(),
+                // The engine is on this machine, and one without certificates has one too.
+                Client::of_builder(reqwest::Client::builder().tls_certs_only([]), &paths)?,
+                stopping.clone(),
+                clock,
+                TimeZone::system(),
+                AnnouncementReader::of_public_page(clock),
+            )?;
+            Some(if is_measured { services.measured() } else { services })
+        }
         None => None,
     };
 

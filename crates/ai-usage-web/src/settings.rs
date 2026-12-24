@@ -10,12 +10,16 @@ pub(crate) struct Settings {
     /// user.
     pub(crate) paths: Option<RuntimePaths>,
     pub(crate) port: u16,
+    /// Whether a benchmark asks for what the work of the server takes.
+    pub(crate) is_measured: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SettingsError {
     #[error("PORT must be a canonical integer between 1 and 65535.")]
     Port,
+    #[error("AI_USAGE_PERF must be unset, empty, 0, false, 1 or true.")]
+    Perf,
     #[error(transparent)]
     Paths(#[from] PathsError),
     /// It would read the store of the user, which whoever asks for these answers does not expect.
@@ -42,14 +46,24 @@ impl Settings {
         let port = variable("PORT").map_or(Ok(DEFAULT_PORT), |text| {
             text.to_str().and_then(canonical_port).ok_or(SettingsError::Port)
         })?;
+        let is_measured = match variable("AI_USAGE_PERF").as_ref().map(|value| value.to_str()) {
+            None | Some(Some("" | "0" | "false")) => false,
+            Some(Some("1" | "true")) => true,
+            Some(_) => return Err(SettingsError::Perf),
+        };
         if is_set("VITE_AI_USAGE_DEMO") {
-            return Ok(Self { paths: None, port });
+            return Ok(Self {
+                paths: None,
+                port,
+                is_measured,
+            });
         }
         // The engine is found under the same installation, so both are started with the same one.
         let paths = RuntimePaths::resolve(environment, None)?;
         Ok(Self {
             paths: Some(paths),
             port,
+            is_measured,
         })
     }
 }
@@ -118,6 +132,17 @@ mod tests {
         for others in [&[store][..], &[store, ("VITE_AI_USAGE_DEMO", "1")]] {
             let variables = [others, &[("VITE_AI_USAGE_E2E", "1")]].concat();
             assert!(settings(&variables).unwrap_err().contains("unset VITE_AI_USAGE_E2E"));
+        }
+    }
+
+    #[test]
+    fn a_benchmark_asks_in_few_words() {
+        let perf = |value| settings(&[("HOME", "/a"), ("AI_USAGE_PERF", value)]);
+        for (value, is_measured) in [("", false), ("0", false), ("false", false), ("1", true), ("true", true)] {
+            assert_eq!(perf(value).unwrap().is_measured, is_measured, "{value:?}");
+        }
+        for value in ["yes", "TRUE", " 1"] {
+            assert_eq!(perf(value).unwrap_err(), SettingsError::Perf.to_string(), "{value:?}");
         }
     }
 
