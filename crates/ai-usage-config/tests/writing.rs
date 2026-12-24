@@ -14,6 +14,7 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Barrier;
+use std::time::{Duration, Instant};
 
 use ai_usage_config::error::ConfigFault;
 use serde_json::{Value, json};
@@ -216,6 +217,37 @@ fn processes_that_start_together_get_one_identity() {
     }
     writers.finish();
     is_one(home.path(), 8);
+}
+
+/// Whatever it was doing at that moment.
+#[test]
+fn a_process_that_is_killed_stops_no_other_one() {
+    if let Some((home, _)) = turn() {
+        loop {
+            files(&home).ensure_machine(&clock()).unwrap();
+        }
+    }
+    let home = TempDir::new().unwrap();
+    let files = files(home.path());
+    let mut writers = Writers::new(home.path());
+    for index in 0..40 {
+        writers.start("a_process_that_is_killed_stops_no_other_one");
+        writers.kill_last(Duration::from_micros(index * 370));
+        let start = Instant::now();
+        files.ensure_machine(&clock()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5), "after kill {index}");
+    }
+    // What does not say yet whose it is goes when it is a minute old.
+    for name in private_names(home.path()) {
+        let left = fs::File::options()
+            .write(true)
+            .open(files.machine_file().with_file_name(name));
+        let left = left.unwrap();
+        let written = left.metadata().unwrap().modified().unwrap();
+        left.set_modified(written - Duration::from_secs(61)).unwrap();
+    }
+    files.ensure_machine(&clock()).unwrap();
+    assert_eq!(private_names(home.path()), ["machine.json"]);
 }
 
 /// Each start may take the new lock of another one for the stale one that was there before it.

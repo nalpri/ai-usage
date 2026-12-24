@@ -9,11 +9,18 @@
 //! stale lock. Then one update can be lost, and the file is still a whole one. What may never be written twice goes through
 //! [`ConfigLock::create`], which replaces nothing.
 //!
-//! A writer that dies between the creation of its lock and its signature leaves one that names nobody. The others then
-//! wait until it is a minute old.
+//! A lock is written whole under a name that nobody else makes, and gets its own by a hard link, which replaces nothing.
+//! So whoever sees it knows whose it is, and a writer that is killed while it takes the lock stops nobody. It may leave
+//! the first name, which the next writer removes by the rule for a stale lock. On a file system without hard links nothing
+//! is written, and the error says so. The lease of the store needs them too.
+//!
+//! The TypeScript application creates the lock first and says then whose it is. When it is killed between the two, the
+//! others wait until that lock is a minute old.
 
+use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read as _, Write as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -26,12 +33,13 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::error::ConfigFault;
-use crate::private_files::{create, ensure_private_directory, replace};
+use crate::private_files::{create, ensure_private_directory, metadata_of, replace};
 
 const LONGEST_WAIT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(10);
 const EXPIRATION_MS: i64 = 60_000;
 const LARGEST: u64 = 1024;
+const PREPARED_SUFFIX: &str = ".tmp";
 
 /// When a writer that starts to wait now gives up.
 pub(crate) fn deadline() -> Instant {
@@ -59,30 +67,23 @@ impl ConfigLock {
         let mut path = canonical.clone().into_os_string();
         path.push(".lock");
         let path = PathBuf::from(path);
-        let created = loop {
-            match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
-                Ok(created) => break created,
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(ConfigFault::Io(error)),
-            }
-            if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_symlink()) {
-                return Err(ConfigFault::LockIsLink(path));
-            }
-            if Seen::at(&path).is_some_and(|seen| seen.is_stale(clock) && seen.remove(&path)) {
-                continue;
+        let held = loop {
+            match metadata_of(&path)? {
+                None => {
+                    if let Some(held) = take(&path, clock)? {
+                        break held;
+                    }
+                }
+                Some(metadata) if metadata.is_symlink() => return Err(ConfigFault::LockIsLink(path)),
+                Some(_) if remove_if_stale(&path, clock) => continue,
+                Some(_) => {}
             }
             if Instant::now() >= deadline {
                 return Err(ConfigFault::LockTimeout(canonical));
             }
             std::thread::sleep(POLL);
         };
-        let held = sign(&created, clock).map_err(|error| {
-            // Without its owner, only the file itself tells that it is still the one that was just created.
-            if let Ok(metadata) = created.metadata() {
-                Seen::new(&metadata, None).remove(&path);
-            }
-            ConfigFault::Io(error)
-        })?;
+        remove_abandoned(&path, clock);
         Ok(Self {
             file: file.to_path_buf(),
             canonical,
@@ -118,8 +119,69 @@ impl Drop for ConfigLock {
     }
 }
 
-/// Says in the lock whose it is.
-fn sign(mut lock: &File, clock: &Clock) -> io::Result<Seen> {
+/// The name under which a lock is written, for as long as this lives.
+struct Prepared(PathBuf);
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        // The next writer removes one that stays behind.
+        drop(std::fs::remove_file(&self.0));
+    }
+}
+
+/// Makes a lock that says whose it is and gives it the name that all writers know. `None` when another one has the name.
+fn take(path: &Path, clock: &Clock) -> Result<Option<Seen>, ConfigFault> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{}.{}{PREPARED_SUFFIX}", std::process::id(), Uuid::new_v4()));
+    let prepared = Prepared(PathBuf::from(name));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&prepared.0)
+        .map_err(ConfigFault::Io)?;
+    let owner = sign(&file, clock).map_err(ConfigFault::Io)?;
+    if !is_named(rustix::fs::link(&prepared.0, path), path)? {
+        return Ok(None);
+    }
+    // As the others see it: not every file system gives one inode number to both names.
+    Ok(Seen::at(path).filter(|seen| seen.is_of(&owner)))
+}
+
+/// Whether the lock got its name.
+fn is_named(linked: Result<(), Errno>, path: &Path) -> Result<bool, ConfigFault> {
+    match linked {
+        Ok(()) => Ok(true),
+        // The second is for a writer that was held up for so long that its first name was removed as abandoned.
+        Err(Errno::EXIST | Errno::NOENT) => Ok(false),
+        // The file was just created beside it, so it is not the directory that refuses.
+        Err(Errno::PERM | Errno::NOTSUP | Errno::NOSYS) => Err(ConfigFault::NoHardLinks(path.to_path_buf())),
+        Err(error) => Err(ConfigFault::Io(error.into())),
+    }
+}
+
+/// Removes what writers left that were killed while they made a lock. Whoever holds the lock does it. One that cannot be
+/// removed is in nobody's way, and the next writer tries again.
+fn remove_abandoned(lock: &Path, clock: &Clock) {
+    let (Some(directory), Some(name)) = (lock.parent(), lock.file_name()) else {
+        return;
+    };
+    let is_prepared = |found: &OsStr| {
+        let rest = found.as_bytes().strip_prefix(name.as_bytes());
+        rest.is_some_and(|rest| rest.starts_with(b".") && rest.ends_with(PREPARED_SUFFIX.as_bytes()))
+    };
+    let entries = std::fs::read_dir(directory).into_iter().flatten().flatten();
+    for entry in entries.filter(|entry| is_prepared(&entry.file_name())) {
+        remove_if_stale(&entry.path(), clock);
+    }
+}
+
+fn remove_if_stale(path: &Path, clock: &Clock) -> bool {
+    Seen::at(path).is_some_and(|seen| seen.is_stale(clock) && seen.remove(path))
+}
+
+/// Says in the lock whose it is, and answers the id of this owner.
+fn sign(mut lock: &File, clock: &Clock) -> io::Result<String> {
     let owner = Owner {
         host: host_name(),
         id: Uuid::new_v4().to_string(),
@@ -136,7 +198,7 @@ fn sign(mut lock: &File, clock: &Clock) -> io::Result<Seen> {
     lock.set_permissions(Permissions::from_mode(0o600))?;
     lock.write_all(format!("{line}\n").as_bytes())?;
     lock.sync_all()?;
-    Ok(Seen::new(&lock.metadata()?, Some(owner)))
+    Ok(owner.id)
 }
 
 pub(crate) fn host_name() -> String {
@@ -213,6 +275,10 @@ impl Seen {
         Some(Self::new(&metadata, owner))
     }
 
+    fn is_of(&self, owner_id: &str) -> bool {
+        self.owner.as_ref().is_some_and(|owner| owner.id == owner_id)
+    }
+
     fn is_stale(&self, clock: &Clock) -> bool {
         let (seconds, nanoseconds) = self.modified;
         let modified = seconds.saturating_mul(1000).saturating_add(nanoseconds / 1_000_000);
@@ -229,7 +295,7 @@ impl Seen {
         let is_same_file = (now.device, now.inode) == (self.device, self.inode);
         is_same_file
             && match &self.owner {
-                Some(owner) => now.owner.is_some_and(|now| now.id == owner.id),
+                Some(owner) => now.is_of(&owner.id),
                 None => (now.size, now.modified) == (self.size, self.modified),
             }
     }
@@ -244,6 +310,7 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
     use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use tempfile::TempDir;
 
@@ -268,6 +335,11 @@ mod tests {
 
         fn lock(&self) -> PathBuf {
             self.directory.path().join("config.json.lock")
+        }
+
+        /// Where a lock is before it has its name.
+        fn prepared(&self, middle: &str) -> PathBuf {
+            self.directory.path().join(format!("config.json.lock.{middle}.tmp"))
         }
 
         fn write_lock(&self, owner_id: &str, host: &str, pid: u32) {
@@ -337,7 +409,7 @@ mod tests {
             waiting.join().unwrap().unwrap();
         });
 
-        // A line that names nobody may be one that is just being written.
+        // A line that names nobody may be one that the TypeScript application is just writing.
         fs::write(fixture.lock(), r#"{"createdAt":"#).unwrap();
         assert!(matches!(fixture.acquire(), Err(ConfigFault::LockTimeout(_))));
         // Nothing is known of the processes of another host.
@@ -368,6 +440,108 @@ mod tests {
             fixture.acquire().unwrap();
         }
         assert!(fixture.names().is_empty());
+    }
+
+    /// Whoever looks at it, and whenever.
+    #[test]
+    fn a_lock_says_from_the_first_moment_whose_it_is() {
+        let fixture = Fixture::new();
+        let is_over = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let looking = scope.spawn(|| {
+                let (mut seen, mut unsigned) = (0, 0);
+                while !is_over.load(Ordering::Relaxed) {
+                    if let Some(lock) = Seen::at(&fixture.lock()) {
+                        seen += 1;
+                        unsigned += usize::from(lock.owner.is_none());
+                    }
+                }
+                (seen, unsigned)
+            });
+            for _ in 0..100 {
+                drop(fixture.acquire());
+            }
+            is_over.store(true, Ordering::Relaxed);
+            let (seen, unsigned) = looking.join().unwrap();
+            assert!(seen > 0);
+            assert_eq!(unsigned, 0, "of {seen}");
+        });
+        assert!(fixture.names().is_empty());
+    }
+
+    #[test]
+    fn a_name_that_is_taken_leaves_the_lock_that_has_it() {
+        let fixture = Fixture::new();
+        fixture.write_lock("another writer", &host_name(), std::process::id());
+        let written = fs::read_to_string(fixture.lock()).unwrap();
+        assert!(take(&fixture.lock(), &fixture.clock).unwrap().is_none());
+        assert_eq!(fs::read_to_string(fixture.lock()).unwrap(), written);
+        assert_eq!(fixture.names(), ["config.json.lock"]);
+    }
+
+    #[test]
+    fn a_lock_that_gets_no_name_says_why() {
+        let named = |error| is_named(Err(error), Path::new("/home/config.json.lock"));
+        assert!(!named(Errno::EXIST).unwrap());
+        assert!(!named(Errno::NOENT).unwrap());
+        for without in [Errno::PERM, Errno::NOTSUP, Errno::NOSYS] {
+            assert_eq!(
+                named(without).unwrap_err().to_string(),
+                "ai-usage config lock needs a file system with hard links: /home/config.json.lock"
+            );
+        }
+        assert!(matches!(named(Errno::NOSPC), Err(ConfigFault::Io(_))));
+    }
+
+    /// Of a writer that was killed before it removed the first one.
+    #[test]
+    fn a_stale_lock_with_both_names_is_replaced() {
+        let fixture = Fixture::new();
+        fixture.write_lock("killed", &host_name(), exited_process());
+        fs::hard_link(fixture.lock(), fixture.prepared("1.one")).unwrap();
+        fixture.acquire().unwrap();
+        assert!(fixture.names().is_empty());
+    }
+
+    #[test]
+    fn what_killed_writers_left_is_removed_by_the_next_one() {
+        let fixture = Fixture::new();
+        let leave = |name: &str, age: Duration| {
+            fixture.age_lock(age);
+            fs::rename(fixture.lock(), fixture.prepared(name)).unwrap();
+        };
+        let (gone, here) = (exited_process(), std::process::id());
+        for (name, pid, age) in [
+            ("1.killed", gone, Duration::ZERO),
+            ("1.held-up", here, MINUTE),
+            ("1.at-work", here, Duration::ZERO),
+        ] {
+            fixture.write_lock(name, &host_name(), pid);
+            leave(name, age);
+        }
+        for (name, age) in [("1.cut-off", MINUTE), ("1.begun", Duration::ZERO)] {
+            fs::write(fixture.lock(), "").unwrap();
+            leave(name, age);
+        }
+        symlink("elsewhere", fixture.prepared("1.link")).unwrap();
+        // What belongs to other files and other programs.
+        let others = [
+            "config.json.1.one.tmp",
+            "config.json.lock.old",
+            "config.json.locks.tmp",
+            "machine.json.lock.1.one.tmp",
+        ];
+        for name in others {
+            fs::copy(fixture.prepared("1.killed"), fixture.directory.path().join(name)).unwrap();
+        }
+
+        fixture.acquire().unwrap();
+        let mut names = fixture.names();
+        names.sort();
+        let stay = ["1.at-work", "1.begun", "1.link"].map(|name| format!("config.json.lock.{name}.tmp"));
+        let mut expected: Vec<String> = others.map(str::to_owned).into_iter().chain(stay).collect();
+        expected.sort();
+        assert_eq!(names, expected);
     }
 
     #[test]
