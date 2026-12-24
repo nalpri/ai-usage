@@ -1471,7 +1471,7 @@
       },
       "Breakdown": {
         "type": "object",
-        "description": "With a partition alone, the groups are empty and the context has nothing.",
+        "description": "With a partition and without `includeObservatory`, the groups are empty and the context has nothing.",
         "required": ["context", "groups", "requestFingerprint", "revision"],
         "properties": {
           "context": {
@@ -1722,12 +1722,12 @@
             "items": {
               "$ref": "#/components/schemas/ReportDimension"
             },
-            "description": "Asks how many Sessions each value has instead of the groups: the values of one dimension, or of the second one\nunder each of the first. An empty list asks for those of every dimension.",
+            "description": "Asks how many Sessions each value has: the values of one dimension, or those of the first of two and then those of\nthe second under each of them. The two are not the same. An empty list asks for the values of every dimension. The\ngroups are empty then, unless `includeObservatory` asks for them too.",
             "maxItems": 2
           },
           "partitionText": {
             "type": "string",
-            "description": "Only the values that contain it, in any case.",
+            "description": "Leaves out the values that do not contain it, in any case, in their key or their label. It leaves out no origin, and\nno value of a dimension whose name contains it. Without a partition it does nothing.",
             "maxLength": 512
           },
           "query": {
