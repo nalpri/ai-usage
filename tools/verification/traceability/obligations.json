@@ -112,10 +112,21 @@
       "source": "packages/local-machine/src/claude-session-facts.ts",
       "statement": "A call written twice in a transcript counts once"
     },
+    "report.work-handed-to-another-tool-is-not-counted": {
+      "evidence": [
+        "collection.opencode-histories/work-that-claude-code-tells",
+        "collection.opencode-histories/session-handed-over-later",
+        "collection.opencode-histories/session-in-both-databases"
+      ],
+      "packet": "C1",
+      "source": "packages/local-machine/src/opencode-session-facts.ts",
+      "statement": "What OpenCode hands to Claude Code is not counted as its own work, and what two databases of OpenCode tell counts once"
+    },
     "report.unchanged-capture-renews-only-its-term": {
       "evidence": [
         "collection.claude-histories/unchanged-histories-write-nothing",
-        "collection.codex-histories/unchanged-histories-write-nothing"
+        "collection.codex-histories/unchanged-histories-write-nothing",
+        "collection.opencode-histories/unchanged-histories-write-nothing"
       ],
       "packet": "P",
       "source": "packages/usage-store/src/served-report-store.ts",
@@ -258,6 +269,16 @@
       "packet": "Q",
       "source": "apps/usage-engine/src/control-server.ts",
       "statement": "A refused command leaves the store, the files and the machine as they were"
+    },
+    "engine.finishes-its-command": {
+      "evidence": [
+        "engine.told-to-end/taken",
+        "engine.told-to-end/carried-out",
+        "engine.told-to-end/after-the-next-start"
+      ],
+      "packet": "C1",
+      "source": "packages/usage-engine-runtime/src/runtime-lifecycle.ts",
+      "statement": "An engine that is told to end renames the machine it is renaming, publishes the report with that name, and starts no command that waits"
     },
     "work.privileged-actions-are-idempotent": {
       "evidence": [],
@@ -423,7 +444,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 143,
+      "covered": 164,
       "pending": 0
     },
     "cli.command": {
@@ -431,8 +452,8 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 12,
-      "pending": 53
+      "covered": 17,
+      "pending": 48
     },
     "engine.command": {
       "covered": 13,
@@ -507,7 +528,7 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 24,
+      "covered": 26,
       "pending": 32
     }
   },
@@ -889,11 +910,28 @@
       },
       "opencode.sessions": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": ["collection.opencode-histories/source-states"],
+          "degraded": [
+            "collection.opencode-histories/what-was-left-out-is-said",
+            "collection.opencode-histories/log-of-a-running-opencode",
+            "collection.opencode-histories/locked-database-is-read-later",
+            "collection.opencode-histories/session-no-longer-there",
+            "collection.opencode-histories/session-that-is-damaged-later"
+          ],
+          "disabled": [
+            "collection.opencode-histories/source-states",
+            "collection.opencode-histories/served-sessions"
+          ],
+          "healthy": [
+            "collection.opencode-histories/source-states",
+            "collection.opencode-histories/first-layout",
+            "collection.opencode-histories/later-layout",
+            "collection.opencode-histories/migrated-database",
+            "collection.opencode-histories/who-and-where",
+            "collection.opencode-histories/log-of-a-killed-opencode",
+            "collection.opencode-histories/engine-that-serves"
+          ],
+          "resumed": ["collection.opencode-histories/new-while-disabled"]
         },
         "packet": "C1"
       },

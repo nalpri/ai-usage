@@ -380,7 +380,7 @@ answer that can be used. The journal of the engine says the rest:
 
 | Line on standard error | What happened |
 | --- | --- |
-| `usage-engine sourceFailure=<source> reason=<word>` | A run of any source failed: a history cannot be read, the store cannot be written, or a client says of itself what cannot be stored. |
+| `usage-engine sourceFailure=<source> reason=<word>` | A run of any source failed: a history cannot be read, the store cannot be written, or a client says of itself what cannot be stored. A quota that cannot be stored is a warning of its source instead, like every other answer that cannot be used. |
 | `usage-engine sourceMissed=<source> reason=engine-stopped cadences=<n>` | No engine ran when `n` readings were due, or the source was disabled then. |
 | `… reason=machine-asleep …` | The machine was suspended for most of the delay. |
 | `… reason=lane-busy …` | Another provider, or an installed client, was still being asked. |

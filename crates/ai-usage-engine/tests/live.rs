@@ -14,6 +14,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::time::{Duration, Instant};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
@@ -22,7 +23,7 @@ use ai_usage_control::execution::Execution;
 use ai_usage_control::identity::TargetId;
 use older_stores::OlderStores;
 use serde_json::{Value, json};
-use support::{Engine, Machine, answering};
+use support::{Engine, LONGEST, Machine, answering};
 use tokio_util::sync::CancellationToken;
 
 fn repository() -> PathBuf {
@@ -503,6 +504,7 @@ async fn both_engines_observe_the_same_clients_at_each_start() {
                 machine.ran(EXECUTORS).await
             } else {
                 // Every source was looked for once the last one was.
+                let deadline = Instant::now() + LONGEST;
                 loop {
                     let sources = machine.status().await.source_control.sources;
                     let entry = |id| sources.iter().find(|entry| entry.id == id).unwrap().clone();
@@ -510,7 +512,8 @@ async fn both_engines_observe_the_same_clients_at_each_start() {
                     if last != Some("Source detection has not completed.".to_owned()) {
                         break entry(EXECUTORS);
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    assert!(Instant::now() < deadline, "{sources:?}");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             };
             assert_eq!(engine.stop().await.0, Some(0));

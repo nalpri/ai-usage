@@ -197,8 +197,11 @@ async fn a_client_has_five_seconds_for_an_answer() {
     let environment = machine.environment(&BTreeMap::new());
     let clock = Clock::frozen(NOW.parse().unwrap());
     let started = Instant::now();
-    let seen = observe(&environment, "machine-one", &clock, &CancellationToken::new()).await;
-    assert!(seen.is_ok(), "{seen:?}");
+    let cancellation = CancellationToken::new();
+    let observing = observe(&environment, "machine-one", &clock, &cancellation);
+    // Without a limit it would wait for ever.
+    let seen = tokio::time::timeout(Duration::from_secs(60), observing).await;
+    assert!(matches!(seen, Ok(Ok(_))), "{seen:?}");
     assert!(started.elapsed() >= Duration::from_secs(5), "{:?}", started.elapsed());
     let seconds = machine.noted("seconds").len();
     assert!(seconds <= 7, "{seconds}");

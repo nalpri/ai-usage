@@ -1,4 +1,4 @@
-//! The files beside the transcripts, which are small and read whole.
+//! The files beside the histories, which are small and read whole.
 
 use std::io::Read as _;
 use std::path::Path;
@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::input::{HistoryFault, OpenFile, database_path};
 
 /// The text of a regular file. The directory that holds it may be a link, and the file may not.
-pub(super) fn text_of(path: &Path, most_bytes: u64) -> Result<String, HistoryFault> {
+pub(crate) fn text_of(path: &Path, most_bytes: u64) -> Result<String, HistoryFault> {
     let path = database_path(path)?;
     let opened = OpenFile::open(&path, most_bytes)?;
     let mut bytes = Vec::new();
@@ -21,7 +21,7 @@ pub(super) fn text_of(path: &Path, most_bytes: u64) -> Result<String, HistoryFau
 }
 
 /// The same for a file that the person writes, and may keep somewhere else behind a link.
-pub(super) fn settings_text(path: &Path, most_bytes: u64) -> Result<String, HistoryFault> {
+pub(crate) fn settings_text(path: &Path, most_bytes: u64) -> Result<String, HistoryFault> {
     text_of(&path.canonicalize()?, most_bytes)
 }
 

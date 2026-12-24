@@ -128,14 +128,22 @@ type WrittenFiles = Readonly<Record<string, WrittenFile>>;
 const CONFIGURATION = 'home/.config/ai-usage';
 const MACHINE = { [`${CONFIGURATION}/machine.json`]: { content: '{"label":"a"}' } };
 const RENDEZVOUS = `${CONFIGURATION}/engine/rendezvous.json`;
+const HISTORIES = 'home/.local/share/opencode/opencode.db';
+/** A database of OpenCode with its log and the index of that log. */
+const OPENCODE = {
+  [HISTORIES]: { content: 'pages' },
+  [`${HISTORIES}-shm`]: { content: 'drawn: 1' },
+  [`${HISTORIES}-wal`]: { content: 'later pages' },
+};
 
 /** What is compared of the files that one action wrote below the working directory. */
 const compareWritten = async (scratch: string, written: WrittenFiles): Promise<JsonValue> => {
   const work = await mkdtemp(path.join(scratch, 'files-'));
   await Promise.all(
-    [`${CONFIGURATION}/engine`, 'home/.cache/bun', 'home/.cache/other', 'logs'].map((directory) =>
-      mkdir(path.join(work, directory), { recursive: true }),
-    ),
+    [
+      ...[`${CONFIGURATION}/engine`, 'home/.cache/bun', 'home/.cache/other', 'logs'],
+      ...[path.dirname(HISTORIES), 'home/.local/share/other'],
+    ].map((directory) => mkdir(path.join(work, directory), { recursive: true })),
   );
   const before = await captureManifest(work);
   await Promise.all(
@@ -149,6 +157,16 @@ const compareWritten = async (scratch: string, written: WrittenFiles): Promise<J
 
 const SENT = { 'cache-control': 'no-store', 'content-length': '10', date: 'Wed, 15 Jul 2026 10:00:00 GMT' };
 const TELEMETRY = '{"event":"wide-event","outcome":"success"}';
+/** What the log says of itself when a write took too long, and when it ends. */
+const SLOW_LOG = [
+  '[wide-event:file] append-timeout Wide-event file append exceeded its deadline; the circuit is open. dropped=0 failed=0',
+  '[wide-event:file] circuit-open Wide-event file delivery is suspended while its circuit is open. dropped=5 failed=1',
+];
+const LOG_RESUMED =
+  '[wide-event:file] circuit-closed Wide-event file delivery resumed; the circuit is closed. dropped=6 failed=1';
+const lostByLog = (dropped: number, failed: number, circuit: 'closed' | 'open'): string =>
+  `[wide-event] delivery summary file(dropped=${dropped},failed=${failed},circuit=${circuit}) console(dropped=0,failed=0)`;
+const FAILED_LOG = '[wide-event:file] append-failure Wide-event file append failed. dropped=6 failed=2';
 
 /**
  * Everything two observations may differ in without a difference being reported. Each rule is shown on real inputs:
@@ -287,11 +305,70 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       'one more log': { ...MACHINE, 'logs/today.ndjson': { content: '{}' } },
     },
   })),
+  normalization<WrittenFiles>('index-of-a-log', 'replay/files.ts', (scratch) => ({
+    from: OPENCODE,
+    near: {
+      'a changed database': { ...OPENCODE, [HISTORIES]: { content: 'other pages' } },
+      'a log that lost its content': { ...OPENCODE, [`${HISTORIES}-wal`]: { content: '' } },
+      'an index that others can read': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: 'drawn: 1', mode: 0o644 } },
+      'an index that was emptied': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: '' } },
+      'no index': {
+        [HISTORIES]: OPENCODE[HISTORIES] ?? { content: '' },
+        [`${HISTORIES}-wal`]: { content: 'later pages' },
+      },
+      'one more index, of another program': { ...OPENCODE, 'home/.local/share/other/x.db-shm': { content: 'drawn' } },
+    },
+    normalize: (written) => compareWritten(scratch, written),
+    permitted: { 'another index of the same log': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: 'drawn: 2' } } },
+  })),
   normalization('telemetry', 'replay/telemetry.ts', () => ({
     from: 'Refused.\n',
-    near: { 'another line for a person': `Refused.\nTry again.\n${TELEMETRY}\n`, 'nothing told': `${TELEMETRY}\n` },
+    near: {
+      'a log that failed again after a slow write': [...SLOW_LOG, lostByLog(6, 2, 'open'), 'Refused.', ''].join('\n'),
+      'a log that lost more once it wrote again': [
+        ...SLOW_LOG,
+        LOG_RESUMED,
+        lostByLog(19, 1, 'closed'),
+        'Refused.',
+        '',
+      ].join('\n'),
+      'a log that lost records before a slow write': [
+        ...SLOW_LOG.map((line) => line.replace('dropped=0', 'dropped=3')),
+        lostByLog(6, 1, 'open'),
+        'Refused.',
+        '',
+      ].join('\n'),
+      'a log that says it writes again and is found not to': [
+        ...SLOW_LOG,
+        LOG_RESUMED,
+        lostByLog(6, 1, 'open'),
+        'Refused.',
+        '',
+      ].join('\n'),
+      'a log that takes a failure back': [...SLOW_LOG, lostByLog(6, 0, 'open'), 'Refused.', ''].join('\n'),
+      'a log that ends twice': [...SLOW_LOG, lostByLog(6, 1, 'open'), lostByLog(70, 1, 'open'), 'Refused.', ''].join(
+        '\n',
+      ),
+      'a log that failed beside a slow write': ['Refused.', ...SLOW_LOG, FAILED_LOG, lostByLog(6, 2, 'open'), ''].join(
+        '\n',
+      ),
+      'another line for a person': `Refused.\nTry again.\n${TELEMETRY}\n`,
+      'nothing told': `${TELEMETRY}\n`,
+      'records lost without a slow write': `Refused.\n${lostByLog(6, 1, 'closed')}\n`,
+      'records lost on the console as well': [
+        'Refused.',
+        ...SLOW_LOG,
+        lostByLog(6, 1, 'open').replace('console(dropped=0', 'console(dropped=1'),
+        '',
+      ].join('\n'),
+    },
     normalize: withoutTelemetry,
-    permitted: { 'one line of telemetry': `${TELEMETRY}\nRefused.\n` },
+    permitted: {
+      'a log on a busy machine': [...SLOW_LOG, 'Refused.', lostByLog(6, 1, 'open'), ''].join('\n'),
+      'a log that ends before the slow write does': [SLOW_LOG[0], 'Refused.', lostByLog(7, 0, 'open'), ''].join('\n'),
+      'a log that writes again': [...SLOW_LOG, LOG_RESUMED, 'Refused.', lostByLog(6, 1, 'closed'), ''].join('\n'),
+      'one line of telemetry': `${TELEMETRY}\nRefused.\n`,
+    },
   })),
   normalization<Texts>('transfer-headers', 'replay/headers.ts', () => ({
     from: SENT,

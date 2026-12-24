@@ -77,11 +77,17 @@ const close = (target) => {
   open.delete(target);
 };
 
-const apply = (home, { path: name, sql, isOpen = false, text, link, isGone = false }) => {
+const apply = (home, { path: name, sql, isOpen = false, isLocked = false, text, link, isGone = false }) => {
   const target = path.join(home, name);
   const placed = (value) => value.replaceAll('{home}', home);
   close(target);
   mkdirSync(path.dirname(target), { recursive: true });
+  if (isLocked) {
+    const database = new Database(target);
+    database.exec('BEGIN EXCLUSIVE');
+    open.set(target, database);
+    return;
+  }
   if (sql !== undefined) {
     const database = new Database(target, { create: true });
     database.exec('PRAGMA synchronous = OFF');
@@ -105,9 +111,11 @@ const apply = (home, { path: name, sql, isOpen = false, text, link, isGone = fal
 /** What a warning says of the types that are not known. */
 const TYPES = /\(types: (.*)\)/;
 const MACHINE = { id: 'machine-1', label: 'Machine one' };
-const collect = async (home) => {
-  // Its cache keeps the repository of a folder until the database changes.
-  rmSync(path.join(home, '.config'), { recursive: true, force: true });
+const collect = async (home, changes) => {
+  // Its cache keeps the repository of a folder until the database changes. It is all there is of one that is locked.
+  if (!changes.every(({ isLocked }) => isLocked)) {
+    rmSync(path.join(home, '.config'), { recursive: true, force: true });
+  }
   const storage = createLocalHistoryStorage(home);
   const collected = await Effect.runPromise(
     collectOpenCodeResult.pipe(Effect.provideService(LocalHistoryStorage, storage)),
@@ -150,7 +158,7 @@ try {
       for (const one of changes) {
         apply(home, one);
       }
-      const found = await collect(home);
+      const found = await collect(home, changes);
       sessions += found.rows.length;
       for (const [operation] of [...found.warnings, ...found.retired.map(() => ['retired'])]) {
         seen.set(operation, (seen.get(operation) ?? 0) + 1);

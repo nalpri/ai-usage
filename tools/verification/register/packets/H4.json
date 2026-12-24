@@ -4,6 +4,7 @@
   "behaviours": [
     "An application killed while it imports or publishes leaves nothing half written, and doing it again makes up for it once",
     "A reader that finds no store says so and makes none",
+    "An engine that is told to end finishes the command it is at and starts none that waits",
     "Every operation of the inventory is registered with its owner and with what must be shown of it",
     "Every case supports a claim, every claim has a case that ran, and what has none is counted as pending",
     "A proof holds only for the inputs it was made from, and a difference only when it was decided"
@@ -11,6 +12,7 @@
   "checks": [
     "H4.store-interrupted-write",
     "H4.store-missing",
+    "H4.engine-told-to-end",
     "H4.detects-store-mutations",
     "H4.closed-coverage",
     "H4.detects-coverage-gaps",

@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::fields::object_in;
 use super::record::label;
-use super::small_files::text_of;
+use crate::small_files::text_of;
 
 const MAX_FILES: usize = 512;
 const MAX_WORKFLOW_RUNS: usize = 64;

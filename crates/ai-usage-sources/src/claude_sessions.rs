@@ -23,7 +23,6 @@ mod settings;
 mod shell;
 mod sidecars;
 pub mod skills;
-mod small_files;
 pub mod transcript;
 mod warnings;
 pub mod workplace;
