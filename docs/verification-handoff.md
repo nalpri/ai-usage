@@ -248,9 +248,10 @@ Not covered by any scenario yet:
 - a second time zone in the comparison of whole reports, exports and imports,
   older stores and their migration, the MCP server, delegation and Skills;
 - the cost of a page in the browser, and a control group for exact group peaks;
-- the workloads on a candidate. `measure` runs them on the reference alone. Two of
-  them ask the reference in its own words, and any change of the instruments makes
-  the baseline stale: it has to be measured again on a quiet machine;
+- three of the workloads on a candidate. `measure --candidate` runs those that ask
+  only the engine. The others ask a page or the command line in the words of the
+  reference, and any change of the instruments makes the baseline stale: it has to
+  be measured again on a quiet machine;
 - a publication of 50,001 Sessions on a candidate, which must fail once, with a
   clear error, and not be tried again for ever.
 
