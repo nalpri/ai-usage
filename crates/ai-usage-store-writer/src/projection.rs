@@ -1,0 +1,260 @@
+//! A report made from the rows of the store. The counterpart of `readUsageReportData` and of the projection in
+//! `packages/usage-store/src/served-revision.ts`.
+//!
+//! The rows are larger than all the rest of the engine, so they are never all in memory. Each pass reads them one by one
+//! and keeps a few numbers and names of each: the first pass makes the totals and the projects, and the later ones
+//! make each served row again from what the first one found out.
+
+mod analytics;
+mod capture;
+mod git_files;
+mod projects;
+mod ranks;
+mod rows;
+
+use ai_usage_domain::instant::Instant;
+use ai_usage_domain::lineage::{LineageFact, root_session_ids};
+use ai_usage_domain::provenance::InvalidPrice;
+use ai_usage_domain::served_row::{ProjectAssignment, ServedRow};
+use ai_usage_domain::time_zone::ReportTimeZone;
+use ai_usage_store::text_order::TextOrder;
+use ai_usage_store::{StoreErrorReason, StoreFailure};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use rusqlite::Connection;
+use serde::Serialize;
+use serde_json::{Map, Number, Value, json};
+
+use crate::served::{MAX_SESSIONS, ReportSettings};
+use analytics::{Analytics, Names, SessionNumbers};
+use capture::{Authority, DesktopTitles, StoredSession};
+use projects::{Projects, Sources};
+
+/// A report whose rows are still in the store. It is only good for the transaction it was assembled in.
+pub(crate) struct Report {
+    /// The report without its rows.
+    support: Map<String, Value>,
+    /// In the order of the report: the last active one first.
+    sessions: Vec<Session>,
+    projects: Vec<ProjectAssignment>,
+    titles: DesktopTitles,
+    zone: ReportTimeZone,
+}
+
+/// What the first pass found out of a Session.
+struct Session {
+    rowid: i64,
+    /// Its project, by its position.
+    project: usize,
+    root: Option<String>,
+}
+
+impl Report {
+    pub(crate) fn assemble(
+        store: &Connection,
+        machine_id: &str,
+        settings: &ReportSettings,
+        now: Timestamp,
+    ) -> Result<Self, StoreFailure> {
+        let order = TextOrder::new()?;
+        let mut names = Names::default();
+        let mut sources = Sources::default();
+        // Every Session tells where another one comes from, also one that the report leaves out.
+        let mut lineage = Vec::new();
+        let mut kept = Vec::new();
+        for rowid in capture::active_sessions(store)? {
+            let Some(StoredSession { row, authority }) = capture::read_checked(store, rowid, &order)? else {
+                continue;
+            };
+            let project = sources
+                .add(&row, authority == Authority::LocalObserved)
+                .map_err(invalid_price)?;
+            lineage.push(LineageFact::from(&row.source));
+            if row.token_total() == 0 && row.usage_unavailable != Some(true) {
+                continue;
+            }
+            require_room(kept.len())?;
+            let numbers = SessionNumbers::of(&row, &mut names).map_err(invalid_price)?;
+            kept.push((rowid, project, lineage.len() - 1, numbers));
+        }
+        let roots = root_session_ids(&lineage);
+        kept.sort_by_key(|(_, _, _, numbers)| std::cmp::Reverse(numbers.active_at.map_or(0, Instant::ms)));
+        let (sessions, numbers): (Vec<Session>, Vec<SessionNumbers>) = kept
+            .into_iter()
+            .map(|(rowid, project, position, numbers)| {
+                let root = roots.get(position).copied().flatten().map(str::to_owned);
+                (Session { rowid, project, root }, numbers)
+            })
+            .unzip();
+        drop(roots);
+        drop(lineage);
+
+        // Days and hours are told on the clocks of this host.
+        let zone = ReportTimeZone::of_host(&TimeZone::system());
+        let generated_at = format!("{now:.3}");
+        let projects = Projects::of(
+            sources,
+            &settings.project_groups,
+            settings.group_configs(),
+            &settings.project_aliases,
+            &order,
+        );
+        let analytics = Analytics::of(&numbers, &names, instant_of(now)?);
+        let (analytics, projects_in_report) = (json_of(&analytics)?, json_of(&projects.projects)?);
+        require_exact_counts(&analytics)?;
+        require_exact_counts(&projects_in_report)?;
+        let mut support = Map::from_iter([
+            ("generatedAt".to_owned(), Value::from(generated_at.as_str())),
+            (
+                "filters".to_owned(),
+                json!({"since": null, "project": null, "limit": null, "minTokens": 1, "sort": "date"}),
+            ),
+            ("timeZone".to_owned(), Value::from(zone.name())),
+            ("omittedRows".to_owned(), Value::from(0)),
+            ("analytics".to_owned(), analytics),
+            ("projectGroups".to_owned(), projects_in_report),
+            ("projectGroupConfigs".to_owned(), settings.group_configs().clone()),
+        ]);
+        if !projects.warnings.is_empty() {
+            support.insert("warnings".to_owned(), Value::Array(projects.warnings));
+        }
+        let freshness = capture::machine_freshness(store, &generated_at)?;
+        support.insert("machineFreshness".to_owned(), freshness);
+        if let Some(status) = capture::provider_status(store, machine_id, &generated_at)? {
+            support.insert("datasets".to_owned(), json!({"providerStatus": status}));
+        }
+        Ok(Self {
+            support,
+            sessions,
+            projects: projects.assignments,
+            titles: DesktopTitles::read(store)?,
+            zone,
+        })
+    }
+
+    pub(crate) fn support(&self) -> &Map<String, Value> {
+        &self.support
+    }
+
+    pub(crate) fn desktop_titles_skipped(&self) -> u64 {
+        self.titles.skipped
+    }
+
+    /// Reads the rows in the order of the report.
+    pub(crate) fn read_rows(
+        &self,
+        store: &Connection,
+        mut read: impl FnMut(&ServedRow, Authority) -> Result<(), StoreFailure>,
+    ) -> Result<(), StoreFailure> {
+        for session in &self.sessions {
+            let (row, authority) = self.serve(store, session)?;
+            read(&row, authority)?;
+        }
+        Ok(())
+    }
+
+    fn serve(&self, store: &Connection, session: &Session) -> Result<(ServedRow, Authority), StoreFailure> {
+        let StoredSession { mut row, authority } = capture::read_again(store, session.rowid)?;
+        self.titles.name(&mut row);
+        let project = self.projects.get(session.project).cloned().unwrap_or_default();
+        let served = ServedRow {
+            root_source_session_id: session.root.clone(),
+            project: ProjectAssignment {
+                raw: row.project.clone(),
+                ..project
+            },
+            row,
+        };
+        Ok((served, authority))
+    }
+}
+
+/// A report above the bound is refused before it is made. Only other rows can change that.
+fn require_room(sessions: usize) -> Result<(), StoreFailure> {
+    if u64::try_from(sessions).is_ok_and(|sessions| sessions < MAX_SESSIONS) {
+        return Ok(());
+    }
+    Err(StoreFailure::stated(
+        StoreErrorReason::InvalidInput,
+        format!("The store has more than the {MAX_SESSIONS} Sessions a report can have"),
+    ))
+}
+
+/// The totals of a report that are costs, or come from one. The other ones are counts.
+const AMOUNTS: [&str; 10] = [
+    "averageDurationMs",
+    "cacheHitPct",
+    "cost",
+    "costPer100Lines",
+    "costPerSession",
+    "costPercent",
+    "costSum",
+    "meanCost",
+    "medianCost",
+    "totalCost",
+];
+
+/// The largest whole number that JSON readers tell from the next one.
+const MAX_EXACT_TOTAL: f64 = 9_007_199_254_740_991.0;
+
+/// Readers refuse a whole report for one count that is not exact, and the durations of a harness may have fractions. The
+/// report that is current stays then.
+fn require_exact_counts(part: &Value) -> Result<(), StoreFailure> {
+    match part {
+        Value::Array(parts) => parts.iter().try_for_each(require_exact_counts),
+        Value::Object(members) => members.iter().try_for_each(|(name, value)| {
+            let is_exact = |total: &Number| {
+                let total = total.as_f64();
+                total.is_some_and(|total| total.fract() == 0.0 && (0.0..=MAX_EXACT_TOTAL).contains(&total))
+            };
+            match value {
+                Value::Number(total) if !AMOUNTS.contains(&name.as_str()) && !is_exact(total) => Err(
+                    StoreFailure::corrupt(format!("The report cannot tell its {name}: {total} is no exact count")),
+                ),
+                Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
+                Value::Array(_) | Value::Object(_) => require_exact_counts(value),
+            }
+        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
+    }
+}
+
+fn instant_of(now: Timestamp) -> Result<Instant, StoreFailure> {
+    Instant::from_ms(now.as_millisecond()).ok_or_else(|| StoreFailure::corrupt("The date of the report is no date"))
+}
+
+fn json_of(part: &impl Serialize) -> Result<Value, StoreFailure> {
+    serde_json::to_value(part).map_err(|_| StoreFailure::corrupt("A part of the report is no JSON"))
+}
+
+/// Of a row that was checked, whose numbers are all exact.
+fn invalid_price(error: InvalidPrice) -> StoreFailure {
+    StoreFailure::corrupt(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test fails on what it did not expect")]
+
+    use super::*;
+
+    #[test]
+    fn a_report_has_no_more_than_so_many_sessions() {
+        // There is room for one more.
+        require_room(49_999).unwrap();
+        let refused = require_room(50_000).unwrap_err();
+        assert_eq!(refused.reason_of_read(), StoreErrorReason::InvalidInput);
+    }
+
+    #[test]
+    fn a_count_that_is_not_exact_is_refused_and_an_amount_is_not() {
+        require_exact_counts(&json!([{"cost": 0.5, "tokens": 9_007_199_254_740_991_u64, "name": "1.5"}])).unwrap();
+        for part in [
+            json!({"analytics": [{"durationMs": 1.5}]}),
+            json!({"tokens": 9_007_199_254_740_992_u64}),
+            json!({"tokens": -1}),
+        ] {
+            assert!(require_exact_counts(&part).is_err(), "{part}");
+        }
+    }
+}
