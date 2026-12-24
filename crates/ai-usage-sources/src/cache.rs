@@ -667,7 +667,9 @@ mod tests {
         std::fs::write(place.path().join("file"), "").unwrap();
         let cache = FileCache::<String>::open(&place.path().join("file/cache.sqlite"), method());
         assert_eq!(cache.trouble(), Some(CacheTrouble::Unmade));
-        let cache = FileCache::<String>::open(place.path(), method());
+        let directory = place.path().join("directory");
+        std::fs::create_dir(&directory).unwrap();
+        let cache = FileCache::<String>::open(&directory, method());
         assert_eq!(cache.trouble(), Some(CacheTrouble::Unreadable));
     }
 
