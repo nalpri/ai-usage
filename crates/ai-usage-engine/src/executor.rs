@@ -12,12 +12,16 @@ use futures_util::FutureExt as _;
 use crate::board::Board;
 use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{ConfigurationError, ConfigurationWriter};
+use crate::own_machine::OwnMachine;
 use crate::schedule::{Asked, Demand, Ended, Schedule, Unanswered};
+use crate::store::{Store, WriteError};
 
 pub(crate) struct Executor {
     pub(crate) board: Arc<Board>,
     pub(crate) configuration: ConfigurationWriter,
+    pub(crate) machine: OwnMachine,
     pub(crate) schedule: Schedule,
+    pub(crate) store: Store,
 }
 
 type Outcome = Result<Output, CommandFailure>;
@@ -68,7 +72,8 @@ impl Executor {
                 Ok(Output::None)
             }
             Command::SetMachineLabel { label } => {
-                let machine = self.configuration.write_machine_label(label)?;
+                let renaming = self.configuration.rename_machine(&self.machine, label, &self.store);
+                let machine = renaming.await?;
                 self.schedule.ask(Demand::Publish).await?;
                 Ok(Output::Machine {
                     machine: MachineIdentity {
@@ -144,8 +149,9 @@ impl From<Unanswered> for CommandFailure {
 impl From<ConfigurationError> for CommandFailure {
     fn from(error: ConfigurationError) -> Self {
         match error {
-            ConfigurationError::NotWritable => Self::ConfigurationNotWritable,
             ConfigurationError::Refused(_) => Self::ConfigurationRefused,
+            ConfigurationError::Store(WriteError::Closed) => Self::Stopping,
+            ConfigurationError::Store(WriteError::Store(_)) => Self::NotStored,
             ConfigurationError::Unwritten => Self::Panicked,
         }
     }

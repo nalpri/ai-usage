@@ -3,12 +3,10 @@
 //! What was read is stored at once and shows in the Quotas panel. It asks for no publication: no report depends on it.
 //! The rollouts of Codex also hold readings of the past, which this engine does not import yet.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
-use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_control::source_control::{Progress, ProgressPhase, Warning};
 use ai_usage_domain::quota::reading::Reading;
 use ai_usage_domain::quota::status::{QuotaHead, without_superseded_heads};
@@ -24,7 +22,6 @@ use serde_json::Value;
 use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source};
 use crate::report::{self, Miss};
 use crate::schedule::LONGEST_BACK_OFF;
-use crate::store::WriteError;
 
 /// The name the attempts of a live reading are kept under.
 const LIVE_READING: &str = "refresh";
@@ -51,18 +48,15 @@ impl UsageLimits {
     /// first questions. A Codex that is not installed any more still has readings, and says that they get old.
     fn has_input(&self) -> bool {
         let has_client = self.quota.find_client(&self.host.quota.environment).is_some();
-        let has_any = |paths: [fn(HarnessPaths) -> PathBuf; 2]| {
-            let mut candidates = paths
-                .iter()
-                .flat_map(|path| HarnessPaths::candidates(&self.host.home, path));
-            candidates.any(|path| path.exists())
-        };
+        let host = &self.host;
         match self.quota {
-            LiveQuota::Codex => {
-                has_client || has_any([|paths| paths.codex.sessions, |paths| paths.codex.session_index])
+            LiveQuota::Codex => has_client || host.has_used_codex(),
+            LiveQuota::Claude => {
+                has_client && host.has_any([|paths| paths.claude.projects, |paths| paths.claude.history])
             }
-            LiveQuota::Claude => has_client && has_any([|paths| paths.claude.projects, |paths| paths.claude.history]),
-            LiveQuota::OpenCode => has_client && has_any([|paths| paths.opencode.live, |paths| paths.opencode.stable]),
+            LiveQuota::OpenCode => {
+                has_client && host.has_any([|paths| paths.opencode.live, |paths| paths.opencode.stable])
+            }
         }
     }
 
@@ -89,10 +83,11 @@ impl UsageLimits {
                 ..RunReport::default()
             });
         }
+        let machine = host.machine.current();
         let reading = Reading {
             account_scope: None,
-            machine_id: host.machine.id.clone(),
-            machine_label: Some(host.machine.label.clone()),
+            machine_id: machine.id,
+            machine_label: Some(machine.label),
             observed_at: now,
             time_zone: time_zone::of_host(),
         };
@@ -117,29 +112,16 @@ impl UsageLimits {
             }
             Ok(None)
         };
-        self.write(look).await
+        self.host.write(self.source(), look).await
     }
 
     fn key(&self) -> QuotaSourceKey {
         let provider = self.quota.provider();
         QuotaSourceKey {
             provider_key: provider.key.to_owned(),
-            machine_id: self.host.machine.id.clone(),
+            machine_id: self.host.machine.current().id,
             source_key: provider.source_key.to_owned(),
         }
-    }
-
-    async fn write<T: Send + 'static>(
-        &self,
-        work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<T, RunFailure> {
-        self.host.store.write(work).await.map_err(|error| match error {
-            WriteError::Closed => RunFailure::Stopped,
-            WriteError::Store(_) => {
-                report::source_failed(self.source(), error.reason());
-                RunFailure::Failed
-            }
-        })
     }
 
     /// Stores what the provider said and that it was asked, and says what there is to show now. All of it goes to the
@@ -167,7 +149,7 @@ impl UsageLimits {
             }
             Ok((last, refused, latest_observations(writer, &key)?))
         };
-        let (last, refused, latest) = self.write(store).await?;
+        let (last, refused, latest) = self.host.write(self.source(), store).await?;
         if let Some(error) = refused {
             report::source_failed(self.source(), error.reason().as_str());
             failure = Some(QuotaErrorReason::MalformedResult);
@@ -318,7 +300,6 @@ fn latest_observations(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result
 #[cfg(test)]
 mod tests {
     use ai_usage_config::files::ConfigFiles;
-    use ai_usage_config::machine::Machine;
     use ai_usage_config::paths::RuntimePaths;
     use ai_usage_platform::clock::Clock;
     use ai_usage_platform::process::environment::Environment;
@@ -327,6 +308,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
+    use crate::own_machine::OwnMachine;
     use crate::sources::ProgressReport;
     use crate::store::Store;
 
@@ -346,7 +328,7 @@ mod tests {
             working_directory: Some(place.path().to_owned()),
         };
         let paths = RuntimePaths::resolve(&environment, None).unwrap();
-        let machine = ConfigFiles::of(&paths).ensure_machine(&clock).unwrap();
+        let machine = OwnMachine::new(ConfigFiles::of(&paths).ensure_machine(&clock).unwrap());
         let source = |now: &str| {
             let host = sources_host(place.path(), &store, now, &machine);
             Arc::new(UsageLimits::new(LiveQuota::Codex, host))
@@ -375,7 +357,7 @@ mod tests {
         }
     }
 
-    fn sources_host(home: &std::path::Path, store: &Store, now: &str, machine: &Machine) -> Arc<Host> {
+    fn sources_host(home: &std::path::Path, store: &Store, now: &str, machine: &OwnMachine) -> Arc<Host> {
         Arc::new(Host {
             clock: Clock::frozen(now.parse().unwrap()),
             home: home.to_owned(),

@@ -90,12 +90,13 @@ pub(crate) struct Turn {
 pub(crate) enum CommandFailure {
     /// The command belongs to a part that this engine does not have yet.
     NotPorted,
-    ConfigurationNotWritable,
     ConfigurationRefused,
     /// The sources were read, and there is no published report to answer with.
     NoPublication,
     /// The report could not be published. Readers still get the one before.
     NotPublished(PublicationFailure),
+    /// The store refused what was to be written.
+    NotStored,
     /// A source did not run, or its run failed.
     SourceNotCollected,
     Stopping,
@@ -107,10 +108,10 @@ impl CommandFailure {
     fn as_str(self) -> &'static str {
         match self {
             Self::NotPorted => "not-ported",
-            Self::ConfigurationNotWritable => "configuration-not-writable",
             Self::ConfigurationRefused => "configuration-refused",
             Self::NoPublication => "no-publication",
             Self::NotPublished(_) => "not-published",
+            Self::NotStored => "not-stored",
             Self::SourceNotCollected => "source-not-collected",
             Self::Stopping => "stopping",
             Self::Panicked => "panicked",
@@ -125,9 +126,9 @@ impl CommandFailure {
             }
             Self::NotPublished(PublicationFailure::Failed) => "The usage engine publication failed.",
             Self::NotPorted
-            | Self::ConfigurationNotWritable
             | Self::ConfigurationRefused
             | Self::NoPublication
+            | Self::NotStored
             | Self::SourceNotCollected
             | Self::Stopping
             | Self::Panicked => NOT_COMPLETED,

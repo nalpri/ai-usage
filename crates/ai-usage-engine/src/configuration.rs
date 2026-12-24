@@ -11,12 +11,16 @@ use ai_usage_config::update::UpdateError;
 use ai_usage_platform::clock::Clock;
 use tokio::sync::Mutex;
 
+use crate::own_machine::OwnMachine;
+use crate::store::{Store, WriteError};
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ConfigurationError {
     #[error(transparent)]
     Refused(#[from] ConfigError),
-    #[error("this engine cannot write that part of the configuration yet")]
-    NotWritable,
+    /// What the store holds has to follow the configuration, and could not.
+    #[error(transparent)]
+    Store(#[from] WriteError),
     #[error("the configuration was not written to its end")]
     Unwritten,
 }
@@ -75,9 +79,16 @@ impl ConfigurationWriter {
         }
     }
 
-    /// Gives this machine another name. The rows of the store have the name too, and nothing gives them another one yet.
-    #[expect(clippy::unused_self, reason = "it will write as the other one does")]
-    pub(crate) fn write_machine_label(&self, _label: &str) -> Result<Machine, ConfigurationError> {
-        Err(ConfigurationError::NotWritable)
+    /// Gives this machine another name, here and on the rows of the store.
+    pub(crate) async fn rename_machine(
+        &self,
+        machine: &OwnMachine,
+        label: &str,
+        store: &Store,
+    ) -> Result<Machine, ConfigurationError> {
+        let (clock, files) = (self.clock, self.files.clone());
+        let (machine, label) = (machine.clone(), label.to_owned());
+        let renamed = store.write(move |writer| machine.rename(&label, writer, &files, &clock));
+        Ok(renamed.await??)
     }
 }

@@ -3,37 +3,72 @@
 //!
 //! To add one: write its module, then add its line to [`ported`].
 
+mod codex_sessions;
+mod session_rows;
 mod usage_limits;
+mod warnings;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
-use ai_usage_config::machine::Machine;
+use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_control::source_control::{Availability, Progress, Reason, ReasonCode, Warning};
 use ai_usage_platform::clock::Clock;
 use ai_usage_sources::quota::{LiveQuota, QuotaHost};
+use ai_usage_store::StoreError;
+use ai_usage_store_writer::StoreWriter;
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::store::Store;
+use crate::own_machine::OwnMachine;
+use crate::report;
+use crate::store::{Store, WriteError};
+use codex_sessions::CodexSessions;
 use usage_limits::UsageLimits;
 
 /// What the sources share.
 pub(crate) struct Host {
     pub(crate) clock: Clock,
     /// Below it the harnesses keep their histories.
-    pub(crate) home: std::path::PathBuf,
-    pub(crate) machine: Machine,
+    pub(crate) home: PathBuf,
+    pub(crate) machine: OwnMachine,
     pub(crate) quota: QuotaHost,
     pub(crate) store: Store,
 }
 
 /// Every source this engine can collect, in the order of the catalogue. The others are told as not collected yet.
 pub(crate) fn ported(host: &Arc<Host>) -> Vec<Arc<dyn Source>> {
-    LiveQuota::ALL
-        .map(|quota| Arc::new(UsageLimits::new(quota, Arc::clone(host))) as Arc<dyn Source>)
-        .to_vec()
+    let limits = LiveQuota::ALL.map(|quota| Arc::new(UsageLimits::new(quota, Arc::clone(host))) as Arc<dyn Source>);
+    let codex = Arc::new(CodexSessions::new(Arc::clone(host)));
+    std::iter::once(codex as Arc<dyn Source>).chain(limits).collect()
+}
+
+impl Host {
+    /// Whether one of these files or directories is there, where this platform or another one keeps it.
+    fn has_any(&self, paths: [fn(HarnessPaths) -> PathBuf; 2]) -> bool {
+        let mut candidates = paths.iter().flat_map(|path| HarnessPaths::candidates(&self.home, path));
+        candidates.any(|path| path.exists())
+    }
+
+    fn has_used_codex(&self) -> bool {
+        self.has_any([|paths| paths.codex.sessions, |paths| paths.codex.session_index])
+    }
+
+    async fn write<T: Send + 'static>(
+        &self,
+        source: SourceId,
+        work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, RunFailure> {
+        self.store.write(work).await.map_err(|error| match error {
+            WriteError::Closed => RunFailure::Stopped,
+            WriteError::Store(_) => {
+                report::source_failed(source, error.reason());
+                RunFailure::Failed
+            }
+        })
+    }
 }
 
 pub(crate) trait Source: Send + Sync {
@@ -69,6 +104,16 @@ pub(crate) struct Run {
     /// Whether it is the first run of an engine that reads the source at its cadence.
     pub(crate) follows_a_stop: bool,
     pub(crate) progress: ProgressReport,
+}
+
+impl Run {
+    /// Fails once the run is cancelled.
+    fn go_on(&self) -> Result<(), RunFailure> {
+        if self.cancellation.is_cancelled() {
+            return Err(RunFailure::Stopped);
+        }
+        Ok(())
+    }
 }
 
 /// Tells how far a run is.

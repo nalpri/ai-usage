@@ -54,6 +54,22 @@ impl HistoryFault {
 }
 
 impl HistoryError {
+    /// A closed word, for a log that holds no path.
+    pub fn reason(&self) -> &'static str {
+        match self.fault {
+            HistoryFault::Archive(_) => "history-archive-damaged",
+            HistoryFault::Cancelled => "collection-cancelled",
+            HistoryFault::Changed => "history-replaced",
+            HistoryFault::Database(_) => "history-database-unreadable",
+            HistoryFault::Io(_) => "history-unreadable",
+            HistoryFault::NotADirectory | HistoryFault::NotAFile => "history-of-another-kind",
+            HistoryFault::NotUtf8 => "history-not-text",
+            HistoryFault::TooLarge(_) => "history-too-large",
+            HistoryFault::TooDeep(_) => "history-too-deep",
+            HistoryFault::TooManyFiles(_) => "history-too-many-files",
+        }
+    }
+
     /// Whether nothing has this name any more.
     pub(crate) fn is_missing(&self) -> bool {
         matches!(&self.fault, HistoryFault::Io(error) if error.kind() == io::ErrorKind::NotFound)
