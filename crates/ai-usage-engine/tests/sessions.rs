@@ -30,6 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 const CLAUDE: SourceId = SourceId::ClaudeSessions;
 const CODEX: SourceId = SourceId::CodexSessions;
+const DESKTOP: SourceId = SourceId::ClaudeDesktopSessions;
 const OPENCODE: SourceId = SourceId::OpencodeSessions;
 
 /// A Session of one answer, as Codex writes it.
@@ -281,6 +282,42 @@ async fn the_sessions_of_claude_code_outlive_its_transcripts() {
     machine.ask(Command::Publish).await;
     assert_eq!(machine.served(), sessions);
     assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
+/// A Session that nobody asked anything has only its id for a name.
+#[tokio::test]
+async fn a_session_of_claude_code_has_the_title_that_claude_desktop_gave_it() {
+    let machine = Machine::new(&answering());
+    let transcript = transcript("one", 100);
+    machine.claude_wrote("one.jsonl", transcript.split_once('\n').unwrap().1);
+    let registry = machine.path("home/.config/Claude/claude-code-sessions/account/home");
+    fs::create_dir_all(&registry).unwrap();
+    let names = |title: &str| {
+        let session = json!({
+            "cliSessionId": "one", "createdAt": 0, "cwd": "/work/parser", "isArchived": false, "lastActivityAt": 0,
+            "sessionId": "local_a", "title": title,
+        });
+        fs::write(registry.join("local_a.json"), session.to_string()).unwrap();
+    };
+    let name = || -> String {
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let query = "SELECT row_json ->> 'name' FROM served_report_rows JOIN served_report_current USING (revision)";
+        store.query_row(query, [], |row| row.get(0)).unwrap()
+    };
+    names("The parser");
+    let engine = machine.serve().await;
+    machine.ran(CLAUDE).await;
+    let entry = machine.ran(DESKTOP).await;
+    assert_eq!((entry.input_count, entry.output_count), (Some(1), Some(1)));
+    assert!(entry.warnings.is_empty(), "{:?}", entry.warnings);
+    machine.ask(Command::Publish).await;
+    assert_eq!(name(), "The parser");
+
+    names("The other parser");
+    machine.ask(Command::RunSource { source_id: DESKTOP }).await;
+    machine.ask(Command::Publish).await;
+    assert_eq!(name(), "The other parser");
+    assert_eq!(engine.stop().await.0, Some(0));
 }
 
 /// OpenCode goes on while its database is read, and nobody waits for the other.

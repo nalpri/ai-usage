@@ -331,6 +331,14 @@ cargo test -p ai-usage-sources --test claude_sessions -- --include-ignored
 The engine keeps what it read of each transcript, with its price. After a change of what is read, or of the prices in
 `ai-usage-domain`, raise `CACHE_VERSION` in `claude_sessions.rs`. A test fails until that is done for the prices.
 
+The registry of Claude Desktop is compared from its files to the rows of the store, over several looks at each.
+`SEED` and `REGISTRIES` choose the random ones. A case for a rule belongs in `desktop-registry-cases.js`:
+
+```sh
+bun crates/ai-usage-engine/tests/golden/make-desktop-registries.js golden
+cargo test -p ai-usage-engine --test desktop_registries -- --include-ignored
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 

@@ -106,3 +106,144 @@ impl Source for DesktopSessions {
         Box::pin(self.collect(run))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use futures_util::poll;
+    use rusqlite::Connection;
+    use serde_json::json;
+
+    use super::*;
+    use crate::sources::fixture::{Fixture, run_of};
+
+    const REGISTRY: &str = ".config/Claude/claude-code-sessions";
+
+    struct Registry {
+        machine: Fixture,
+        source: Arc<DesktopSessions>,
+    }
+
+    impl Registry {
+        async fn new() -> Self {
+            let machine = Fixture::new().await;
+            let source = Arc::new(DesktopSessions::new(Arc::clone(&machine.host)));
+            Self { machine, source }
+        }
+
+        fn holds(&self, name: &str, text: &str) {
+            let directory = self.machine.path(REGISTRY).join("account/home");
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(directory.join(name), text).unwrap();
+        }
+
+        fn holds_a_session(&self, title: &str) {
+            let session = json!({
+                "cliSessionId": "one", "createdAt": 0, "cwd": "/work/allotment", "isArchived": false, "lastActivityAt": 1,
+                "sessionId": "local_a", "title": title,
+            });
+            self.holds("local_a.json", &session.to_string());
+        }
+
+        async fn run(&self) -> RunResult {
+            let (run, _progress) = run_of(SOURCE);
+            Arc::clone(&self.source).run(run).await
+        }
+
+        /// How many files the last look saw, and whether it is known to be whole.
+        fn coverage(&self) -> (u64, bool) {
+            let store = Connection::open(self.machine.path("store/usage.sqlite")).unwrap();
+            let query = "SELECT files_seen, truncated = 0 FROM claude_desktop_collection_state";
+            store
+                .query_row(query, [], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_stores_the_sessions_and_says_what_it_left_out() {
+        let registry = Registry::new().await;
+        registry.holds_a_session("Beans");
+        registry.holds("local_b.json", "{");
+        let (run, mut progress) = run_of(SOURCE);
+        let report = Arc::clone(&registry.source).run(run).await.unwrap();
+        assert_eq!((report.input_count, report.output_count), (2, 1));
+        let told = report
+            .warnings
+            .iter()
+            .map(|warning| warning.message.as_deref().unwrap());
+        assert_eq!(
+            told.collect::<Vec<_>>(),
+            ["Claude Desktop sessions rejected 1 session file(s) that are not valid JSON."]
+        );
+        let mut told = Vec::new();
+        while let Ok((_, progress)) = progress.try_recv() {
+            told.push((progress.phase, progress.completed, progress.total));
+        }
+        let expected = [
+            (ProgressPhase::Reading, None, None),
+            (ProgressPhase::Normalizing, Some(1), Some(1)),
+            (ProgressPhase::Importing, Some(0), Some(1)),
+        ];
+        assert_eq!(told, expected);
+        assert_eq!(registry.coverage(), (2, true));
+    }
+
+    /// The rest of what a Session says is in no report.
+    #[tokio::test]
+    async fn only_another_title_makes_another_report() {
+        let registry = Registry::new().await;
+        for (title, has_changed) in [("Beans", true), ("Beans", false), ("Beans ", false), ("Peas", true)] {
+            registry.holds_a_session(title);
+            let report = registry.run().await.unwrap();
+            assert_eq!(
+                (report.has_changed, report.has_stored),
+                (has_changed, has_changed),
+                "{title:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_look_that_fails_does_not_leave_the_one_before_as_the_latest() {
+        let registry = Registry::new().await;
+        registry.holds_a_session("Beans");
+        registry.run().await.unwrap();
+        assert_eq!(registry.coverage(), (1, true));
+        let path = registry.machine.path(REGISTRY);
+        fs::remove_dir_all(&path).unwrap();
+        assert_eq!(registry.run().await, Err(RunFailure::InputGone));
+        assert_eq!(registry.coverage(), (0, false));
+
+        fs::write(path, "no directory").unwrap();
+        assert!(registry.source.detect().is_detected());
+        assert!(matches!(registry.run().await, Err(RunFailure::Failed(_))));
+        assert_eq!(registry.coverage(), (0, false));
+    }
+
+    #[tokio::test]
+    async fn what_a_stopped_run_stored_is_told_by_the_next_one() {
+        let registry = Registry::new().await;
+        registry.holds_a_session("Beans");
+        let (run, mut progress) = run_of(SOURCE);
+        let cancellation = run.cancellation.clone();
+        let mut running = Arc::clone(&registry.source).run(run);
+        let mut phase = ProgressPhase::Reading;
+        while phase != ProgressPhase::Importing {
+            assert!(poll!(&mut running).is_pending());
+            while let Ok((_, progress)) = progress.try_recv() {
+                phase = progress.phase;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        // The store does one thing after the other. The run is not polled until this one is done.
+        registry.machine.host.store.write(|_| Ok(())).await.unwrap();
+        cancellation.cancel();
+        assert_eq!(running.await, Err(RunFailure::Stopped));
+        assert_eq!(registry.coverage(), (1, true));
+        for has_changed in [true, false] {
+            assert_eq!(registry.run().await.unwrap().has_changed, has_changed);
+        }
+    }
+}
