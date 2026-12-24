@@ -166,6 +166,19 @@ fn an_unknown_setting_of_the_installation_is_refused_with_its_place() {
             "skills.targets.codex.more",
         ),
         (json!({ "skills": { "more": 1 } }), "skills.more"),
+        // The misspelt member leaves the object without a required one.
+        (
+            json!({ "projectGroups": [{ "id": "a", "name": "a", "sources": [{ "projet": "a" }] }] }),
+            "projectGroups[0].sources[0].projet",
+        ),
+        (
+            json!({ "skills": { "targets": { "codex": { "knd": "native" } } } }),
+            "skills.targets.codex.knd",
+        ),
+        (
+            json!({ "cursor": { "user": "u", "https://user:synthetic@host": 1 } }),
+            "cursor[1]",
+        ),
     ] {
         assert_eq!(
             Places::installation(&document),
@@ -349,10 +362,14 @@ fn a_file_javascript_wrote_is_read() {
 fn a_file_that_is_not_text_is_refused() {
     let places = Places::new();
     fs::write(places.files().home_config(), b"{\"a\": \"\xff\"}").unwrap();
-    assert!(matches!(
-        places.files().read_home().unwrap_err().fault(),
-        ConfigFault::NotText
-    ));
+    let path = places.files().home_config();
+    assert_eq!(
+        places.files().read_home().unwrap_err().to_string(),
+        format!(
+            "readText {}: The encoded data was not valid for encoding utf-8",
+            path.display()
+        )
+    );
 }
 
 #[test]
@@ -376,7 +393,7 @@ fn a_refusal_says_where_the_value_stands_and_not_what_it_is() {
         ),
         (
             json!({ "skills": { "connectors": { "Not Kebab": {} } } }),
-            "skills.connectors.Not Kebab",
+            "skills.connectors[0]",
         ),
         (json!({ "skills": secret }), "skills"),
         (json!(secret), ""),
@@ -401,6 +418,115 @@ fn a_refusal_says_where_the_value_stands_and_not_what_it_is() {
     fs::write(places.files().home_config(), format!("{{ \"github\": {secret}")).unwrap();
     let error = places.files().read_home().unwrap_err();
     assert!(!format!("{error} {error:?}").contains(secret), "{error:?}");
+}
+
+/// An address with a password in it, and a line that somebody could take for another message.
+#[test]
+fn a_refusal_repeats_no_name_that_may_be_private() {
+    let places = Places::new();
+    let secret = "https://user:synthetic-secret@git.example\nforged line";
+    let long = "a".repeat(41);
+    for (document, place) in [
+        (
+            json!({ "github": { "hostAliases": { "github-work": "github.com", secret: "github.com" } } }),
+            " at github.hostAliases[1]",
+        ),
+        (json!({ "github": { "enabled": true, secret: 1 } }), " at github[1]"),
+        (json!({ "jira": { &long: 1 } }), " at jira[0]"),
+        (
+            json!({ "sourcePolicies": { secret: { "enabled": true } } }),
+            " at sourcePolicies[0]",
+        ),
+        (
+            json!({ "skills": { "targets": { secret: {} } } }),
+            " at skills.targets[0]",
+        ),
+        (
+            json!({ "skills": { "targets": { "secret-7": { "kind": 1 } } } }),
+            " at skills.targets[0].kind",
+        ),
+    ] {
+        fs::write(places.files().home_config(), document.to_string()).unwrap();
+        let error = places.files().read_home().unwrap_err();
+        assert!(error.to_string().ends_with(place), "{error}");
+        for private in ["synthetic-secret", "forged", "secret-7", &long] {
+            assert!(!format!("{error} {error:?}").contains(private), "{error:?}");
+        }
+    }
+}
+
+/// JavaScript reads `1e400` as an infinity, which is no object and no empty section.
+#[test]
+fn a_number_out_of_range_is_no_section() {
+    let places = Places::new();
+    let files = places.files();
+    fs::write(files.home_config(), r#"{"later": 1e400}"#).unwrap();
+    assert!(files.read_home().unwrap().document().contains_key("later"));
+    for (text, place) in [
+        ("1e400", ""),
+        (r#"{"cursor": 1e400}"#, " at cursor"),
+        (r#"{"github": -1e400}"#, " at github"),
+        (r#"{"jira": 1e400}"#, " at jira"),
+        (r#"{"skills": 1e400}"#, " at skills"),
+        (r#"{"skills": {"targets": 1e400}}"#, " at skills.targets"),
+        (r#"{"sourcePolicies": 1e400}"#, " at sourcePolicies"),
+        (r#"{"delegation": {"defaults": 1e400}}"#, " at delegation.defaults"),
+        (r#"{"cursor": {"clusterGapMs": 1e400}}"#, " at cursor.clusterGapMs"),
+    ] {
+        fs::write(files.home_config(), text).unwrap();
+        let told = files.read_home().unwrap_err().to_string();
+        assert!(told.ends_with(&format!("config.json{place}")), "{text}: {told}");
+    }
+    for (text, place) in [("1e400", ""), (r#"{"skills": 1e400}"#, " at skills")] {
+        fs::write(files.installation_config(), text).unwrap();
+        let told = files.read_installation().unwrap_err().to_string();
+        assert!(told.ends_with(&format!("config.json{place}")), "{text}: {told}");
+    }
+}
+
+/// A service account may have a home that is no directory.
+#[test]
+fn nothing_is_configured_below_a_plain_file() {
+    let places = Places::new();
+    let file = places.root.path().join("file");
+    fs::write(&file, "").unwrap();
+    let files = ConfigFiles::new(&file, &file);
+    assert_eq!(files.read_effective().unwrap(), Config::default());
+    assert_eq!(files.read_machine().unwrap(), None);
+}
+
+/// What a writer does while a file is read must not be read by halves, nor make a sound file look unsafe.
+#[test]
+fn a_file_that_is_replaced_while_it_is_read_is_whole_or_said_to_have_changed() {
+    let places = Places::new();
+    let files = places.files();
+    let replacement = places.root.path().join("replacement.json");
+    let paths = [files.home_config(), files.installation_config()];
+    let write = |user: &str| {
+        for path in &paths {
+            fs::write(&replacement, json!({ "cursor": { "user": user } }).to_string()).unwrap();
+            fs::rename(&replacement, path).unwrap();
+        }
+    };
+    write("first");
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            for _ in 0..2000 {
+                for read in [files.read_home(), files.read_installation()] {
+                    match read {
+                        Ok(config) => assert!(config.cursor.unwrap().user.is_some()),
+                        Err(error) => {
+                            assert!(matches!(error.fault(), ConfigFault::Changed { .. }), "{error}");
+                            assert!(error.to_string().starts_with("readText "), "{error}");
+                        }
+                    }
+                }
+            }
+        });
+        while !reader.is_finished() {
+            write("second");
+        }
+    });
 }
 
 #[test]

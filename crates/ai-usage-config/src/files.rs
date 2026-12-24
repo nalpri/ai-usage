@@ -135,7 +135,10 @@ fn parse_document(text: &str, path: &Path) -> Result<Map<String, Value>, ConfigF
 }
 
 fn object(value: Value) -> Parsed<Map<String, Value>> {
-    if let Value::Object(members) = value {
+    let is_number = json_input::is_out_of_range(&value);
+    if let Value::Object(members) = value
+        && !is_number
+    {
         Ok(members)
     } else {
         Err(InvalidField(String::new()))

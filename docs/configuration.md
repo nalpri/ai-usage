@@ -31,7 +31,7 @@ the top, in `cursor`, in an alias or in a group, stays in the file and does
 nothing. An unknown setting in `github`, `jira`, `routing` or `delegation`, or a
 value of the wrong type anywhere, makes the whole file unusable. Collection then
 stops, and what is already stored stays readable. An error names the file and
-never repeats what is in it.
+never repeats a value of it.
 
 ## Rust candidate
 
@@ -56,4 +56,6 @@ that file: its settings would otherwise be lost without a word. Once
 This file is new, so nothing older has to stay readable: an unknown setting is
 refused with its place, such as `unknown field: cursor.usageExportsDir`. The
 rules of the home file, of `machine.json` and of the environment do not change.
-An error also names the setting that is wrong, and never its value.
+An error also says where the setting that is wrong stands, and never its value. A
+name that is not a short word is told by its position, such as
+`github.hostAliases[2]`, because it may hold something private.

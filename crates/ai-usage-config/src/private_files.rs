@@ -22,10 +22,11 @@ pub(crate) fn read_text(path: &Path) -> Result<Option<String>, ConfigFault> {
     require_private(path, &before)?;
     let file = open(path, OFlags::NOFOLLOW)?;
     let opened = file.metadata().map_err(ConfigFault::Io)?;
+    require_same(path, &opened, &before, "opened")?;
     require_private(path, &opened)?;
-    require_same(path, &opened, &before)?;
-    let text = read_bounded(file)?;
-    require_still_there(path, &opened)?;
+    let text = read_bounded(path, file)?;
+    let after = require_still_there(path, &opened, metadata_of(path)?)?;
+    require_private(path, &after)?;
     Ok(Some(text))
 }
 
@@ -35,10 +36,14 @@ pub(crate) fn read_shared_text(path: &Path) -> Result<Option<String>, ConfigFaul
         return Ok(None);
     }
     let file = open(path, OFlags::empty())?;
-    if !file.metadata().map_err(ConfigFault::Io)?.is_file() {
+    let opened = file.metadata().map_err(ConfigFault::Io)?;
+    if !opened.is_file() {
         return Err(ConfigFault::NotRegular(path.to_path_buf()));
     }
-    read_bounded(file).map(Some)
+    let text = read_bounded(path, file)?;
+    // Links are followed, as they were to open the file.
+    require_still_there(path, &opened, if_there(std::fs::metadata(path))?)?;
+    Ok(Some(text))
 }
 
 /// Opens a path without waiting, which a pipe would otherwise do until somebody writes to it.
@@ -50,13 +55,16 @@ fn open(path: &Path, flags: OFlags) -> Result<File, ConfigFault> {
     }
 }
 
-fn read_bounded(file: File) -> Result<String, ConfigFault> {
+fn read_bounded(path: &Path, file: File) -> Result<String, ConfigFault> {
     let mut bytes = Vec::new();
     file.take(MAXIMUM_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(ConfigFault::Io)?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAXIMUM_BYTES {
-        return Err(ConfigFault::TooLarge(MAXIMUM_BYTES));
+        return Err(ConfigFault::TooLarge {
+            path: path.to_path_buf(),
+            maximum: MAXIMUM_BYTES,
+        });
     }
     let text = String::from_utf8(bytes).map_err(|_| ConfigFault::NotText)?;
     Ok(match text.strip_prefix(BYTE_ORDER_MARK) {
@@ -68,31 +76,43 @@ fn read_bounded(file: File) -> Result<String, ConfigFault> {
 /// The metadata of the path itself, never of what a link points at. `None` means that nothing has this name. A link that
 /// leads nowhere has it, and a path that cannot be looked at may have it.
 pub(crate) fn metadata_of(path: &Path) -> Result<Option<Metadata>, ConfigFault> {
-    match std::fs::symlink_metadata(path) {
+    if_there(std::fs::symlink_metadata(path))
+}
+
+/// Nothing is there below a plain file either.
+fn if_there(metadata: io::Result<Metadata>) -> Result<Option<Metadata>, ConfigFault> {
+    match metadata {
         Ok(metadata) => Ok(Some(metadata)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
         Err(error) => Err(ConfigFault::Io(error)),
     }
 }
 
-fn require_same(path: &Path, opened: &Metadata, named: &Metadata) -> Result<(), ConfigFault> {
+fn changed(path: &Path, moment: &'static str) -> ConfigFault {
+    ConfigFault::Changed {
+        path: path.to_path_buf(),
+        moment,
+    }
+}
+
+fn require_same(path: &Path, opened: &Metadata, named: &Metadata, moment: &'static str) -> Result<(), ConfigFault> {
     if (opened.dev(), opened.ino()) == (named.dev(), named.ino()) {
         Ok(())
     } else {
-        Err(ConfigFault::Changed(path.to_path_buf()))
+        Err(changed(path, moment))
     }
 }
 
-/// Whoever replaced the file while it was read wrote what should have been read.
-fn require_still_there(path: &Path, opened: &Metadata) -> Result<(), ConfigFault> {
-    match metadata_of(path)? {
-        Some(named) => require_same(path, opened, &named),
-        None => Err(ConfigFault::Changed(path.to_path_buf())),
-    }
+/// Whoever replaced the file while it was read wrote what should have been read. `named` is what the path leads to now.
+fn require_still_there(path: &Path, opened: &Metadata, named: Option<Metadata>) -> Result<Metadata, ConfigFault> {
+    let named = named.ok_or_else(|| changed(path, "read"))?;
+    require_same(path, opened, &named, "read")?;
+    Ok(named)
 }
 
+/// An opened file that has no name left was replaced, which is not unsafe. The path is looked at again after the reading.
 fn require_private(path: &Path, metadata: &Metadata) -> Result<(), ConfigFault> {
-    if metadata.is_file() && metadata.nlink() == 1 {
+    if metadata.is_file() && metadata.nlink() <= 1 {
         Ok(())
     } else {
         Err(ConfigFault::UnsafeFile(path.to_path_buf()))
@@ -113,17 +133,22 @@ mod tests {
         std::fs::write(&path, "{}").unwrap();
         std::fs::write(&replacement, "{}").unwrap();
         let opened = File::open(&path).unwrap().metadata().unwrap();
-        require_still_there(&path, &opened).unwrap();
+        let now = || metadata_of(&path).unwrap();
+        let is_changed = |answer| matches!(answer, Err(ConfigFault::Changed { moment: "read", .. }));
+        require_still_there(&path, &opened, now()).unwrap();
+
+        let second_name = directory.path().join("second.json");
+        std::fs::hard_link(&path, &second_name).unwrap();
+        let named = require_still_there(&path, &opened, now()).unwrap();
+        assert!(matches!(
+            require_private(&path, &named),
+            Err(ConfigFault::UnsafeFile(_))
+        ));
+        std::fs::remove_file(&second_name).unwrap();
 
         std::fs::rename(&replacement, &path).unwrap();
-        assert!(matches!(
-            require_still_there(&path, &opened),
-            Err(ConfigFault::Changed(_))
-        ));
+        assert!(is_changed(require_still_there(&path, &opened, now())));
         std::fs::remove_file(&path).unwrap();
-        assert!(matches!(
-            require_still_there(&path, &opened),
-            Err(ConfigFault::Changed(_))
-        ));
+        assert!(is_changed(require_still_there(&path, &opened, now())));
     }
 }

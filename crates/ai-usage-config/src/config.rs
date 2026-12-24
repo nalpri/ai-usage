@@ -61,7 +61,8 @@ impl Config {
         })
     }
 
-    /// Everything the configuration says, with the members this version does not know.
+    /// Everything the configuration says, with the members this version does not know. `ai_usage_store::json` writes it as
+    /// JavaScript does, also where a number was out of range.
     pub fn document(&self) -> &Map<String, Value> {
         &self.document
     }

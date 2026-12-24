@@ -1,5 +1,6 @@
 //! A value of a configuration file together with where it stands, so that a refusal can say which one is wrong.
 
+use ai_usage_domain::json_input::is_out_of_range;
 use serde_json::{Map, Value};
 
 /// Where the first value that cannot be used stands, such as `github.accounts[0].owner`.
@@ -7,6 +8,34 @@ use serde_json::{Map, Value};
 pub(crate) struct InvalidField(pub(crate) String);
 
 pub(crate) type Parsed<T> = Result<T, InvalidField>;
+
+const LONGEST_SHOWN_NAME: usize = 40;
+
+/// The place of a member below `path`, for a name that the operator chose or misspelt. Such a name may be an address with
+/// a password in it, and may hold a line break. Only a short one of the letters and signs of a setting is repeated. Any
+/// other is told by its position in its object, such as `github.hostAliases[2]`.
+pub(crate) fn shown(path: &str, name: &str, position: usize) -> String {
+    let is_plain = |byte: u8| byte.is_ascii_alphabetic() || matches!(byte, b'-' | b'_' | b'.' | b'$');
+    if name.is_empty() || name.len() > LONGEST_SHOWN_NAME || !name.bytes().all(is_plain) {
+        format!("{path}[{position}]")
+    } else {
+        below(path, name)
+    }
+}
+
+/// The place of a member whose name this version knows.
+pub(crate) fn below(path: &str, name: &str) -> String {
+    if path.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{path}.{name}")
+    }
+}
+
+/// The members of an object. The object that stands for a number out of range is a number.
+pub(crate) fn object_of(value: &Value) -> Option<&Map<String, Value>> {
+    value.as_object().filter(|_| !is_out_of_range(value))
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Field<'a> {
@@ -31,7 +60,7 @@ impl<'a> Field<'a> {
     }
 
     pub(crate) fn members(&self) -> Parsed<Members<'a>> {
-        let members = self.some(self.value.as_object())?;
+        let members = self.some(object_of(self.value))?;
         Ok(Members {
             path: self.path.clone(),
             members,
@@ -105,33 +134,27 @@ impl<'a> Members<'a> {
         }
     }
 
-    fn path_of(&self, name: &str) -> String {
-        if self.path.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{}.{name}", self.path)
-        }
-    }
-
     pub(crate) fn optional(&self, name: &str) -> Option<Field<'a>> {
         let value = self.members.get(name)?;
-        Some(Field::new(self.path_of(name), value))
+        Some(Field::new(below(&self.path, name), value))
     }
 
     pub(crate) fn required(&self, name: &str) -> Parsed<Field<'a>> {
-        self.optional(name).ok_or_else(|| InvalidField(self.path_of(name)))
+        self.optional(name).ok_or_else(|| InvalidField(below(&self.path, name)))
     }
 
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&'a str, Field<'a>)> {
-        self.members
-            .iter()
-            .map(|(name, value)| (name.as_str(), Field::new(self.path_of(name), value)))
+        self.members.iter().enumerate().map(|(position, (name, value))| {
+            let field = Field::new(shown(&self.path, name, position), value);
+            (name.as_str(), field)
+        })
     }
 
     /// Fails at the first member that is none of `names`.
     pub(crate) fn only(&self, names: &[&str]) -> Parsed<()> {
-        match self.members.keys().find(|name| !names.contains(&name.as_str())) {
-            Some(name) => Err(InvalidField(self.path_of(name))),
+        let mut members = self.members.keys().enumerate();
+        match members.find(|(_, name)| !names.contains(&name.as_str())) {
+            Some((position, name)) => Err(InvalidField(shown(&self.path, name, position))),
             None => Ok(()),
         }
     }
