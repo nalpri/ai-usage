@@ -3,6 +3,7 @@
 
 use std::cmp::Ordering;
 
+use ai_usage_domain::json_input;
 use ai_usage_store::json::{canonical, sha256_hex, stringify};
 use ai_usage_store::quota_observation::{QuotaObservation, ResetCredits, instant_ms};
 use ai_usage_store::text_order::TextOrder;
@@ -16,7 +17,7 @@ fn golden(text: &str) -> Value {
 fn json_is_written_as_javascript_writes_it() {
     for case in golden(include_str!("golden/json-texts.json")).as_array().unwrap() {
         let text = case["text"].as_str().unwrap();
-        let value: Value = serde_json::from_str(text).unwrap();
+        let value: Value = json_input::from_str(text).unwrap();
         assert_eq!(stringify(&value), case["stringified"], "{text}");
         assert_eq!(canonical(&value), case["canonical"], "{text}");
         assert_eq!(sha256_hex(&canonical(&value)), case["digest"], "{text}");
@@ -49,6 +50,13 @@ fn texts_are_ordered_as_locale_compare_orders_them() {
     assert!(differences.is_empty(), "{differences:#?}");
 }
 
+/// Bun has the data of Unicode 17 and answers the reverse. When the two agree, the note in `text_order` can go.
+#[test]
+fn a_sign_that_unicode_moved_is_a_known_difference() {
+    let order = TextOrder::new().unwrap();
+    assert_eq!(order.compare("\u{20c2}", "z"), Ordering::Less);
+}
+
 #[test]
 fn a_quota_observation_is_accepted_and_hashed_as_before() {
     for case in golden(include_str!("golden/quota-observations.json"))
@@ -72,5 +80,7 @@ fn an_instant_counts_from_1970() {
     assert_eq!(instant_ms("1970-01-01T00:00:00.000Z"), Some(0));
     assert_eq!(instant_ms("1969-12-31T23:59:59.999Z"), Some(-1));
     assert_eq!(instant_ms("2026-07-15T10:00:00.250Z"), Some(1_784_109_600_250));
+    assert_eq!(instant_ms("-000001-12-31T23:59:59.999Z"), Some(-62_167_219_200_001));
+    assert_eq!(instant_ms("9999-12-31T23:59:59.999Z"), Some(253_402_300_799_999));
     assert_eq!(instant_ms("+010000-01-01T00:00:00.000Z"), None);
 }

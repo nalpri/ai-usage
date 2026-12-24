@@ -77,18 +77,25 @@ pub struct QuotaImport {
 
 /// Stores a batch.
 pub fn import_batch(writer: &mut StoreWriter, batch: &QuotaBatch) -> Result<QuotaImport, StoreError> {
-    if batch.items.len() > MAX_ITEMS
-        || batch.cursors.len() > MAX_CURSORS
-        || batch
-            .items
-            .iter()
-            .any(|item| windows_in(&item.observation) > MAX_WINDOWS)
-    {
-        return Err(refused(
-            writer,
-            IMPORT,
-            "Provider quota batch exceeds its item, checkpoint, or window budget",
-        ));
+    let over_budget = "Provider quota batch exceeds its item, checkpoint, or window budget";
+    if batch.items.len() > MAX_ITEMS || batch.cursors.len() > MAX_CURSORS {
+        return Err(refused(writer, IMPORT, over_budget));
+    }
+    for item in &batch.items {
+        match item.observation.get("windows") {
+            // To a reader this is an observation without windows. A source that hands it over has lost them.
+            None | Some(Value::Null) => {
+                return Err(refused(
+                    writer,
+                    IMPORT,
+                    "Provider quota observation has no list of windows",
+                ));
+            }
+            Some(windows) if windows.as_array().is_some_and(|windows| windows.len() > MAX_WINDOWS) => {
+                return Err(refused(writer, IMPORT, over_budget));
+            }
+            Some(_) => {}
+        }
     }
     writer.transaction(IMPORT, |transaction| {
         let mut result = QuotaImport::default();
@@ -196,10 +203,14 @@ pub fn retain_observations(writer: &mut StoreWriter, now: Timestamp) -> Result<u
 }
 
 fn retain_in_batches(writer: &mut StoreWriter, now: Timestamp, batch: u32) -> Result<usize, StoreError> {
-    let Ok(cutoff) = now.checked_sub(FULL_RESOLUTION) else {
+    // A clock before 1970 is wrong, and what it says must not decide what is deleted.
+    let cutoff = now
+        .checked_sub(FULL_RESOLUTION)
+        .ok()
+        .filter(|_| now >= Timestamp::UNIX_EPOCH);
+    let Some(cutoff) = cutoff.map(written) else {
         return Err(refused(writer, RETAIN, "Provider quota retention options are invalid"));
     };
-    let cutoff = written(cutoff);
     let mut deleted = 0;
     loop {
         let changed = writer.transaction(RETAIN, |transaction| {
@@ -269,16 +280,20 @@ fn import_observation(
         return Ok(Imported::Unchanged);
     }
     let fingerprint = observation.fingerprint()?;
-    let observed_at = instant_ms(&observation.observed_at);
+    let observed_at = read_instant(&observation.observed_at);
     let latest = latest_of(connection, observation)?.filter(|latest| {
         latest.fingerprint == fingerprint
             && observed_at
-                .zip(instant_ms(&latest.first_observed_at))
+                .zip(read_instant(&latest.first_observed_at))
                 .is_some_and(|(observed_at, first)| observed_at - first < INTERVAL_MS)
     });
     let (id, imported) = if let Some(latest) = latest {
-        // Only forward: the files of a source are read in the order of their paths, not of their dates.
-        if observed_at > instant_ms(&latest.last_observed_at) {
+        // Only forward: the files of a source are read in the order of their paths, not of their dates. What cannot be
+        // read as an instant is not known to be earlier, and stays.
+        let is_later = observed_at
+            .zip(read_instant(&latest.last_observed_at))
+            .is_some_and(|(observed_at, last)| observed_at > last);
+        if is_later {
             connection
                 .prepare_cached("UPDATE provider_quota_observations SET last_observed_at = ? WHERE id = ?")?
                 .execute(params![observation.observed_at, latest.id])?;
@@ -515,8 +530,10 @@ fn store_cursor(
     Ok(())
 }
 
-fn windows_in(observation: &Value) -> usize {
-    observation.get("windows").and_then(Value::as_array).map_or(0, Vec::len)
+/// An instant in any spelling with a zone, in milliseconds. A row may hold one that no version of the store writes.
+fn read_instant(text: &str) -> Option<i64> {
+    // A timestamp ends a day before the last one that can be written.
+    instant_ms(text).or_else(|| text.parse().ok().map(Timestamp::as_millisecond))
 }
 
 /// An instant as every row of the store spells it.
@@ -548,7 +565,7 @@ mod tests {
                 observation: json!({
                     "accountScope": null, "machineId": "machine-one", "machineLabel": null,
                     "observedAt": format!("2026-07-01T10:{minute}:00.000Z"), "plan": format!("plan {minute}"),
-                    "providerGeneratedAt": null, "providerKey": "codex", "providerLabel": "Codex", "state": "ok",
+                    "providerGeneratedAt": null, "providerKey": "codex", "providerLabel": "Codex", "state": "ok", "windows": [],
                     "source": { "confidence": "authoritative", "key": "codex-app-server", "mode": "poll" },
                 }),
                 source_event_key: None,

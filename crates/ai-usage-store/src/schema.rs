@@ -132,7 +132,7 @@ pub(crate) fn require_readable(connection: &Connection) -> Result<(), StoreFailu
         ));
     }
     refuse_newer(version)?;
-    if !has_exact_local_machine_schema(connection)? {
+    if !(has_exact_local_machine_schema(connection)? && has_exact_names(connection, "usage_local_machine")?) {
         return Err(StoreFailure::corrupt("The local machine projection schema is invalid."));
     }
     require_projections(connection)
@@ -154,9 +154,17 @@ pub fn refuse_newer(version: i64) -> Result<(), StoreFailure> {
 
 /// Whether the table that names this machine is the one of this version.
 pub fn has_exact_local_machine_schema(connection: &Connection) -> Result<bool, rusqlite::Error> {
-    let single_spaced = |sql: &str| sql.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     let stored = definition_of(connection, "usage_local_machine")?;
     Ok(stored.is_some_and(|sql| single_spaced(&sql) == single_spaced(LOCAL_MACHINE_SCHEMA)))
+}
+
+/// Whether the columns of a table, whose definition was found equal but for its case, have the case of ours too: every
+/// name we give is in lower case.
+fn has_exact_names(connection: &Connection, table: &str) -> Result<bool, rusqlite::Error> {
+    let columns = columns_of(connection, table)?;
+    Ok(!columns
+        .iter()
+        .any(|name| name.contains(|character: char| character.is_ascii_uppercase())))
 }
 
 /// Whether the store has a table of that name. A view does not count.
@@ -187,7 +195,8 @@ fn require_projections(connection: &Connection) -> Result<(), StoreFailure> {
             continue;
         };
         let stored = definition_of(connection, name)?;
-        if stored.is_none_or(|sql| tightened(&sql) != tightened(statement)) {
+        let is_exact = stored.is_some_and(|sql| tightened(&sql) == tightened(statement));
+        if !(is_exact && has_exact_names(connection, name)?) {
             return Err(StoreFailure::corrupt(format!(
                 "Usage store schema definition for {name} is incompatible"
             )));
@@ -229,10 +238,16 @@ fn definition_of(connection: &Connection, name: &str) -> Result<Option<String>, 
     Ok(sql.flatten())
 }
 
+/// A definition with the spaces and the case that mean nothing to SQLite made alike. To SQLite only ASCII has any: a
+/// Kelvin sign is no `k`, and a no-break space is part of a name.
+fn single_spaced(sql: &str) -> String {
+    let words: Vec<&str> = sql.split_ascii_whitespace().collect();
+    words.join(" ").to_ascii_lowercase()
+}
+
 /// A definition without `IF NOT EXISTS`, which SQLite does not keep, and without the spaces that change nothing.
 fn tightened(sql: &str) -> String {
-    let words: Vec<&str> = sql.split_whitespace().collect();
-    let mut text = words.join(" ").to_lowercase().replace("if not exists ", "");
+    let mut text = single_spaced(sql).replace("if not exists ", "");
     for (spaced, tight) in [(" (", "("), (" )", ")"), (" ,", ","), (", ", ","), ("( ", "(")] {
         text = text.replace(spaced, tight);
     }

@@ -66,6 +66,18 @@
     "text": "{\"toString\": 1, \"constructor\": 2}"
   },
   {
+    "canonical": "{\"a\":2,\"b\":{\"a\":1},\"c\":[{}]}",
+    "digest": "e4a215c58dd93487d09c136394dabc1833583baca899683fd1ffd1bd3d6e4042",
+    "stringified": "{\"b\":{\"__proto__\":{\"c\":1},\"a\":1},\"__proto__\":1,\"a\":2,\"c\":[{\"__proto__\":null}]}",
+    "text": "{\"b\": {\"__proto__\": {\"c\": 1}, \"a\": 1}, \"__proto__\": 1, \"a\": 2, \"c\": [{\"__proto__\": null}]}"
+  },
+  {
+    "canonical": "{\"a\":null,\"b\":[null,0]}",
+    "digest": "a51960a33057ae850f3bc9c3010f09d8317fef9373ba5900f8c690da03548fc0",
+    "stringified": "{\"a\":null,\"b\":[null,0]}",
+    "text": "{\"a\": 1e400, \"b\": [-1e400, 1e-400]}"
+  },
+  {
     "canonical": "\"\\u0000\\u0001\\b\\t\\n\\u000b\\f\\r\\u001f \\\"\\\\/  ﻿😀\"",
     "digest": "2815fea137523a7365e62b5a8ca13653c654d367318a854b4dc5f0ba4b2e0aec",
     "stringified": "\"\\u0000\\u0001\\b\\t\\n\\u000b\\f\\r\\u001f \\\"\\\\/  ﻿😀\"",

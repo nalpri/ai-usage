@@ -57,13 +57,84 @@ fn the_answer_is_the_line_of_the_reference() {
         "{\"coalesced\":0,\"inserted\":1,\"unchanged\":1}\n"
     );
     assert_eq!(
-        import(&store, &json!([{ "observation": {} }])),
+        import(&store, &json!([{ "observation": { "windows": [] } }])),
         format!(
             "{{\"failure\":\"UsageStoreError: importProviderQuotaBatch {}: Provider quota observation failed strict \
              validation\"}}\n",
             store.display()
         )
     );
+}
+
+/// The bytes are those of the TypeScript store.
+#[test]
+fn a_text_cut_inside_a_character_is_stored_with_the_replacement_character() {
+    let directory = TempDir::new().unwrap();
+    let store = directory.path().join("usage-store.sqlite");
+    let mut cut = observation();
+    cut["plan"] = "PLAN".into();
+    cut["windows"] = json!([{
+        "blocked": false, "group": null, "id": "ID", "label": "5h", "limitSeconds": null, "remainingPercent": null,
+        "resetsAt": null, "scope": "global", "usedPercent": 20,
+    }]);
+    let input = json!({ "dbPath": store, "importedAt": "2026-07-15T12:00:00.000Z", "items": [{ "observation": cut }] })
+        .to_string()
+        .replace("PLAN", r"pro \ud83d")
+        .replace("ID", r"\ud800");
+    let output = call(&["import-quota"], &input);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "{\"coalesced\":0,\"inserted\":1,\"unchanged\":0}\n"
+    );
+    let stored: (Vec<u8>, Vec<u8>) = StoreSnapshot::open(&store)
+        .unwrap()
+        .read("stored", |connection| {
+            Ok(connection.query_row(
+                "SELECT CAST(plan AS BLOB), CAST(provider_window_id AS BLOB)
+                 FROM provider_quota_observations JOIN provider_quota_windows ON observation_id = id",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(stored, (b"pro \xef\xbf\xbd".to_vec(), b"\xef\xbf\xbd".to_vec()));
+}
+
+/// The words and the empty store of the reference.
+#[test]
+fn a_number_out_of_range_refuses_the_batch() {
+    let directory = TempDir::new().unwrap();
+    let store = directory.path().join("usage-store.sqlite");
+    for (member, others) in [
+        (r#""limitSeconds":1e400"#, r#""usedPercent":20"#),
+        (r#""usedPercent":-1e400"#, r#""limitSeconds":null"#),
+    ] {
+        let mut out_of_range = observation();
+        out_of_range["windows"] = json!(["WINDOW"]);
+        let window = format!(
+            r#"{{"blocked":false,"group":null,"id":"weekly","label":"7d","remainingPercent":null,"resetsAt":null,"scope":"global",{member},{others}}}"#
+        );
+        let items = json!([{ "observation": observation() }, { "observation": out_of_range }]);
+        let input = json!({ "dbPath": store, "importedAt": "2026-07-15T12:00:00.000Z", "items": items })
+            .to_string()
+            .replace(r#""WINDOW""#, &window);
+        let output = call(&["import-quota"], &input);
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "{{\"failure\":\"UsageStoreError: importProviderQuotaBatch {}: Provider quota observation failed strict \
+                 validation\"}}\n",
+                store.display()
+            )
+        );
+    }
+    let stored: i64 = StoreSnapshot::open(&store)
+        .unwrap()
+        .read("count", |connection| {
+            Ok(connection.query_row("SELECT COUNT(*) FROM provider_quota_observations", [], |row| row.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(stored, 0);
 }
 
 #[test]

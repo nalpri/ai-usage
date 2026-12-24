@@ -3,6 +3,7 @@ import { type Action, type HttpRequest, NO_EFFECTS, type Observation, recordOf, 
 import { differences } from '../replay/difference';
 import { procedureRequest } from '../replay/procedures';
 import type { Scenario } from '../replay/replay';
+import { EARLIER_REVISIONS } from '../replay/store-content';
 import { effectsOfActions, responsesOf, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
 import { codexTool, engineRequest, MACHINE, machineFiles } from './synthetic';
@@ -240,5 +241,5 @@ export const engineCommandRefusal: Scenario = {
     await play('between-2', once(rename(15, { label: BETWEEN[1] })), instant(8));
     await perform('accepted-by-web', web([renameByPage('POST', LABELS.page)]), 9);
   },
-  undecided: { 'between-1': ['served_report_local_context', 'served_report_revisions', 'served_report_support'] },
+  undecided: { 'between-1': [EARLIER_REVISIONS] },
 };

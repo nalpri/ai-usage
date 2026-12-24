@@ -18,8 +18,12 @@ const PAGE_CACHE_KIB: i64 = 65_536;
 /// A read-only connection to a store, inside one transaction: every read of the snapshot sees the same state, whatever
 /// a writer commits meanwhile. Dropping it ends the transaction and closes the connection.
 ///
-/// Opening one creates, migrates, repairs and checkpoints nothing. It calls SQLite directly, so an async caller opens
-/// and uses it on a blocking thread. It holds back the writer's checkpoints, so keep it for one bounded request.
+/// It never changes the database: it creates, migrates, repairs and checkpoints none. SQLite itself may make two files
+/// beside a store that is in WAL mode and lacks them, an empty `-wal` and the `-shm` of its locks, private as the store
+/// is. The reader of the TypeScript application does the same.
+///
+/// It calls SQLite directly, so an async caller opens and uses it on a blocking thread. It holds back the writer's
+/// checkpoints, so keep it for one bounded request.
 #[derive(Debug)]
 pub struct StoreSnapshot {
     connection: Connection,

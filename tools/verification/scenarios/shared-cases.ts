@@ -15,13 +15,18 @@ const endingOf = (process: JsonValue | undefined): string => {
 const failureOf = ({ result }: ActionRecord): { readonly ending: string; readonly process: string }[] =>
   valueAt(result, ['failure']) === undefined ? [] : [{ ending: 'failed', process: 'function' }];
 
-/** Every process of the application an action started, by the name its result gives it. */
-const processesOf = ({ result }: ActionRecord): (readonly [string, JsonValue])[] => {
+/** Every process of the application behind a result, by the name the result gives it. That of a step comes after its step. */
+const processesOf = (result: JsonValue): (readonly [string, JsonValue])[] => {
   const named = ['engine', 'server'].flatMap((name) => {
     const process = valueAt(result, [name]);
     return process === undefined ? [] : [[name, process] as const];
   });
-  return valueAt(result, ['ending']) === undefined ? named : [...named, ['command', result] as const];
+  const steps = Object.entries(valueAt(result, ['steps']) ?? {}).flatMap(([step, own]) =>
+    processesOf(own as JsonValue).map(([name, process]) => [`${step}: ${name}`, process] as const),
+  );
+  return valueAt(result, ['ending']) === undefined
+    ? [...named, ...steps]
+    : [...named, ...steps, ['command', result] as const];
 };
 
 const listed = (
@@ -54,7 +59,7 @@ export const sharedCases = (
     project: (observation) =>
       listed(observation, (action) => [
         ...failureOf(action),
-        ...processesOf(action)
+        ...processesOf(action.result)
           .map(([process, result]) => ({ ending: endingOf(result), process }))
           .filter(({ ending }) => ending !== 'exited 0'),
       ]),
