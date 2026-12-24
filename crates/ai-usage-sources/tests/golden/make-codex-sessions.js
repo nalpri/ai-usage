@@ -44,15 +44,40 @@ const pick = (values) => values[below(values.length)];
 const chance = (likelihood) => random() < likelihood;
 const maybe = (likelihood, make) => (chance(likelihood) ? make() : undefined);
 const several = (limit, make) => Array.from({ length: below(limit + 1) }, make);
-const shuffled = (values) => values.map((value) => [random(), value]).sort((a, b) => a[0] - b[0]).map(([, value]) => value);
+const shuffled = (values) =>
+  values
+    .map((value) => [random(), value])
+    .sort((a, b) => a[0] - b[0])
+    .map(([, value]) => value);
 const uuid = () => {
   const digits = createHash('sha256').update(`id${random()}`).digest('hex');
   return `${digits.slice(0, 8)}-${digits.slice(8, 12)}-7${digits.slice(12, 15)}-8${digits.slice(15, 18)}-${digits.slice(18, 30)}`;
 };
 
-const MODELS = ['gpt-5.5', 'gpt-5.6-sol', 'gpt-5.2-codex', 'gpt-5.6-luna', 'gpt-6.3-astra', 'unheard-of-model', 'codex', ''];
+const MODELS = [
+  'gpt-5.5',
+  'gpt-5.6-sol',
+  'gpt-5.2-codex',
+  'gpt-5.6-luna',
+  'gpt-6.3-astra',
+  'unheard-of-model',
+  'codex',
+  '',
+];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', undefined, null, ' '];
-const DIRECTORIES = ['/work/alpha', '/work/beta/', '/work/ga mma', '/', '', '//', 'relative/delta', '/work/é/😀', '/work/x/..', null, undefined];
+const DIRECTORIES = [
+  '/work/alpha',
+  '/work/beta/',
+  '/work/ga mma',
+  '/',
+  '',
+  '//',
+  'relative/delta',
+  '/work/é/😀',
+  '/work/x/..',
+  null,
+  undefined,
+];
 const LINES = [
   'Fix the login form',
   'Fix it. Then run the tests',
@@ -156,7 +181,15 @@ const REMOTES = [
 ];
 const git = () => ({
   branch: pick(['main', 'feature/x', '', ' ', 'HEAD', 'a'.repeat(300), 5, null, undefined]),
-  commit_hash: pick([uuid().replaceAll('-', '').padEnd(40, 'a'), 'ABCDEF0123'.repeat(4), 'abc', '', 12, null, undefined]),
+  commit_hash: pick([
+    uuid().replaceAll('-', '').padEnd(40, 'a'),
+    'ABCDEF0123'.repeat(4),
+    'abc',
+    '',
+    12,
+    null,
+    undefined,
+  ]),
   repository_url: pick(REMOTES),
 });
 
@@ -183,7 +216,16 @@ const written = (date) => {
   if (chance(0.97)) {
     return iso;
   }
-  return pick([iso.replace('Z', '+00:00'), iso.replace('.000Z', 'Z'), date, date / 1000, 'yesterday', '', null, undefined]);
+  return pick([
+    iso.replace('Z', '+00:00'),
+    iso.replace('.000Z', 'Z'),
+    date,
+    date / 1000,
+    'yesterday',
+    '',
+    null,
+    undefined,
+  ]);
 };
 const seconds = (date) => (chance(0.95) ? date / 1000 : pick([undefined, null, String(date / 1000), -1, 1e14]));
 
@@ -202,7 +244,12 @@ class Rollout {
   }
 
   write(type, payload, at = this.at) {
-    this.records.push({ timestamp: written(at), ...maybe(0.2, () => ({ ordinal: this.records.length })), type, payload });
+    this.records.push({
+      timestamp: written(at),
+      ...maybe(0.2, () => ({ ordinal: this.records.length })),
+      type,
+      payload,
+    });
   }
 
   usage(used) {
@@ -256,7 +303,13 @@ class Rollout {
   call() {
     const id = `call-${below(1_000_000)}`;
     if (chance(0.7)) {
-      const type = pick(['function_call', 'custom_tool_call', 'web_search_call', 'tool_search_call', 'local_shell_call']);
+      const type = pick([
+        'function_call',
+        'custom_tool_call',
+        'web_search_call',
+        'tool_search_call',
+        'local_shell_call',
+      ]);
       this.write('response_item', { type, name: 'exec_command', arguments: '{"cmd":"ls"}', call_id: id });
       this.write('response_item', { type: 'function_call_output', call_id: id, output: 'ok' });
       return;
@@ -277,7 +330,9 @@ class Rollout {
     });
     this.wait();
     if (chance(0.8)) {
-      const answers = Object.fromEntries(questions.map((question) => [question.id, { answers: several(2, () => pick(['yes', ' ', 'no'])) }]));
+      const answers = Object.fromEntries(
+        questions.map((question) => [question.id, { answers: several(2, () => pick(['yes', ' ', 'no'])) }]),
+      );
       const output = pick([
         { answers },
         { answers },
@@ -323,8 +378,20 @@ class Rollout {
       () => this.write('world_state', { full: true }),
       () => this.write('inter_agent_communication_metadata', { from: 'x' }),
       () => this.write(pick(['future_record', 'another.one', 'odd name', `type_${below(20)}`]), { type: 'x' }),
-      () => this.records.push(pick(['{"timestamp":"2026-01-01T00:00:00.000Z","type":"event_msg","payload":{"type":"token_count"', 'user_message', '[]', '"task_started"', '{}', ' ', '{"type":"session_meta"}'])),
-      () => this.records.push(`{"timestamp":"${NOW}","type":"future_record","payload":{"filler":"${'x'.repeat(5000)}"}}`),
+      () =>
+        this.records.push(
+          pick([
+            '{"timestamp":"2026-01-01T00:00:00.000Z","type":"event_msg","payload":{"type":"token_count"',
+            'user_message',
+            '[]',
+            '"task_started"',
+            '{}',
+            ' ',
+            '{"type":"session_meta"}',
+          ]),
+        ),
+      () =>
+        this.records.push(`{"timestamp":"${NOW}","type":"future_record","payload":{"filler":"${'x'.repeat(5000)}"}}`),
       () => this.write('session_meta', { id: uuid(), cwd: '/work/other', source: 'cli' }),
     ])();
   }
@@ -404,8 +471,21 @@ class Rollout {
   }
 }
 
-const REVIEW = 'The following is the Codex agent history whose request action you are assessing.\nReviewed Codex session id: ';
-const KINDS = ['person', 'person', 'person', 'worker', 'worker', 'worker', 'fork', 'guardian', 'review', 'import', 'plain'];
+const REVIEW =
+  'The following is the Codex agent history whose request action you are assessing.\nReviewed Codex session id: ';
+const KINDS = [
+  'person',
+  'person',
+  'person',
+  'worker',
+  'worker',
+  'worker',
+  'fork',
+  'guardian',
+  'review',
+  'import',
+  'plain',
+];
 const threadOf = (home) => {
   const kind = pick(KINDS);
   const above = home.threads.length > 0 && chance(0.9) ? pick(home.threads) : undefined;
@@ -424,11 +504,13 @@ const sourceOf = ({ kind, parent }) => {
     const source = { subagent: { thread_spawn: spawn } };
     return chance(0.95) ? source : JSON.stringify(source);
   }
-  return {
-    guardian: { subagent: { other: 'guardian' } },
-    review: { subagent: 'review' },
-    plain: pick([undefined, null, '', { other: 1 }, { subagent: 'x' }, { subagent: { other: 'y' } }]),
-  }[kind] ?? pick(['cli', 'exec', 'vscode', 'cli']);
+  return (
+    {
+      guardian: { subagent: { other: 'guardian' } },
+      review: { subagent: 'review' },
+      plain: pick([undefined, null, '', { other: 1 }, { subagent: 'x' }, { subagent: { other: 'y' } }]),
+    }[kind] ?? pick(['cli', 'exec', 'vscode', 'cli'])
+  );
 };
 const rolloutOf = (home, thread) => {
   const { id, kind, parent, above, at } = thread;
@@ -488,7 +570,8 @@ const rolloutOf = (home, thread) => {
   return rollout;
 };
 const dayOf = (at) => new Date(at).toISOString().slice(0, 10).replaceAll('-', '/');
-const nameOf = (thread) => `rollout-${new Date(thread.at).toISOString().slice(0, 19).replaceAll(':', '-')}-${thread.id.trim()}`;
+const nameOf = (thread) =>
+  `rollout-${new Date(thread.at).toISOString().slice(0, 19).replaceAll(':', '-')}-${thread.id.trim()}`;
 
 const filesOf = (home, thread) => {
   const stem = chance(0.95) ? nameOf(thread) : `odd${below(100)}`;
@@ -613,7 +696,8 @@ const collect = async (home, budget) => {
   const storage = createLocalHistoryStorage(home);
   const { readLines } = storage;
   if (budget.record_bytes !== null) {
-    storage.readLines = (name, visit, limits) => readLines(name, visit, { ...limits, maxLineBytes: budget.record_bytes });
+    storage.readLines = (name, visit, limits) =>
+      readLines(name, visit, { ...limits, maxLineBytes: budget.record_bytes });
   }
   const options = budget.files === null ? {} : { maxFiles: budget.files };
   const collected = collectCodexResultWith(readCodexUsageSessionsResultWith(undefined, options));
@@ -637,13 +721,16 @@ try {
       rows: result.rows
         .map(stripProjectPath)
         .map((row) => JSON.stringify(prepareMergeRow(toSerializedMergeRow(row, MACHINE)).row)),
-      warnings: result.warnings.map(({ operation, rejectedRecords, withheldSessions, affectedSessions, lastObservedAt }) => [
-        operation,
-        rejectedRecords ?? null,
-        withheldSessions ?? null,
-        affectedSessions ?? null,
-        lastObservedAt ?? null,
-      ]),
+      // Skills are not collected with the Sessions.
+      warnings: result.warnings
+        .filter(({ operation }) => !operation.startsWith('skillObservation'))
+        .map(({ operation, rejectedRecords, withheldSessions, affectedSessions, lastObservedAt }) => [
+          operation,
+          rejectedRecords ?? null,
+          withheldSessions ?? null,
+          affectedSessions ?? null,
+          lastObservedAt ?? null,
+        ]),
       work: result.workObservations,
     });
   }

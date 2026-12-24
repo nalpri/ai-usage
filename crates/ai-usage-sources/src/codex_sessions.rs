@@ -224,13 +224,12 @@ fn collected(
     now: Instant,
 ) -> CodexCollection {
     let lost = Lost::of(&pass.readings);
-    let is_session = |Reading { session, .. }: &Reading| session.id.is_some() || session.start.is_some();
-    let (imports, mut readings): (Vec<Reading>, Vec<Reading>) = pass
-        .readings
-        .into_iter()
-        .filter(is_session)
-        .partition(|Reading { session, .. }| session.is_import());
+    let mut readings = pass.readings;
+    readings.retain(|Reading { session, .. }| session.id.is_some() || session.start.is_some());
     readings.sort_by_key(|Reading { session, .. }| session.start.map_or(0, Instant::ms));
+    let (imports, mut readings): (Vec<Reading>, Vec<Reading>) = readings
+        .into_iter()
+        .partition(|Reading { session, .. }| session.is_import());
 
     let mut withheld = Withheld::default();
     let mut deferred = 0;

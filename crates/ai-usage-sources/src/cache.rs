@@ -17,7 +17,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::input::Stamp;
+use crate::input::{Stamp, database_path};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// What is read is saved while the collection goes on, so one that is stopped goes on from there.
@@ -140,15 +140,10 @@ impl<Reading: DeserializeOwned + Serialize> FileCache<Reading> {
 }
 
 fn connect(path: &Path, version: u32) -> Result<Connection, CacheError> {
-    let directory = path.parent().ok_or(CacheError::Unsafe)?;
-    ensure_private_directory(directory)?;
+    ensure_private_directory(path.parent().ok_or(CacheError::Unsafe)?)?;
     make_private(path)?;
-    // SQLite refuses a link anywhere in the path. The directory may be reached through one, the file not.
-    let path = directory
-        .canonicalize()?
-        .join(path.file_name().ok_or(CacheError::Unsafe)?);
     let connection = Connection::open_with_flags(
-        path,
+        database_path(path)?,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.busy_timeout(BUSY_TIMEOUT)?;

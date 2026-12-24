@@ -128,6 +128,15 @@ impl OpenFile {
     }
 }
 
+/// The path of a database that is no link itself. SQLite refuses a link anywhere in a path when it is told to follow none,
+/// and the directory may well be reached through one.
+pub(crate) fn database_path(path: &Path) -> io::Result<PathBuf> {
+    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(io::ErrorKind::InvalidFilename.into());
+    };
+    Ok(directory.canonicalize()?.join(name))
+}
+
 fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }

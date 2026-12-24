@@ -13,7 +13,7 @@ use super::Reading;
 use super::fields::{instant_of_seconds, some_text};
 use super::origin::{Subagent, reviewed_session};
 use super::session::{CodexSession, SubagentKind, UNNAMED_MODEL};
-use crate::input::{HistoryError, HistoryFault};
+use crate::input::{HistoryError, HistoryFault, database_path};
 use crate::session_label::{derived_label, is_usable};
 
 /// Codex writes while others read. It never holds the database for long.
@@ -93,8 +93,10 @@ fn open(path: &Path) -> Result<Connection, HistoryFault> {
     if !path.symlink_metadata()?.is_file() {
         return Err(HistoryFault::NotAFile);
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let connection = Connection::open_with_flags(path, flags)?;
+    let connection = Connection::open_with_flags(
+        database_path(path)?,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     connection.pragma_update(None, "temp_store", "MEMORY")?;
     Ok(connection)
