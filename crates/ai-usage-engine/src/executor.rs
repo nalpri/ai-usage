@@ -134,14 +134,6 @@ impl Executor {
     /// the one that was asked for.
     async fn collect(&self, ids: Vec<SourceId>) -> Outcome {
         let is_left_out = |source: &SourceEntry| source.availability == Availability::Unsupported;
-        // An engine that looks for an input only when it is asked for the source knows it later.
-        let known = self.board.status().source_control.sources;
-        if known
-            .iter()
-            .any(|source| ids.contains(&source.id) && is_left_out(source))
-        {
-            return Err(CommandFailure::NotPorted);
-        }
         let mut sources = Vec::with_capacity(ids.len());
         for id in ids {
             let ended = self.schedule.ask(Demand::Run(id)).await?;

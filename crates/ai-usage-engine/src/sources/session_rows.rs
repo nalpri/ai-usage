@@ -275,12 +275,16 @@ mod tests {
                 rejected_records: Some(1),
                 ..CollectionWarning::default()
             };
+            let deleting = CollectionWarning {
+                operation: "claude.settings",
+                ..CollectionWarning::default()
+            };
             let collected = Collected {
                 batches,
                 row_count: 2,
                 harness_key: "codex",
                 retired_session_ids: retired.iter().copied().map(str::to_owned).collect(),
-                warnings: vec![unreadable],
+                warnings: vec![unreadable, deleting],
             };
             collected
                 .store(SOURCE, &self.machine.host, run, &self.unpublished)
@@ -330,7 +334,10 @@ mod tests {
             .unwrap();
         assert_eq!(collector.active(), ["one", "two"]);
         assert_eq!((report.input_count, report.output_count), (2, 2));
-        assert_eq!(codes(&report), [EMITTED_AND_RETIRED, "malformedHistoryLine"]);
+        assert_eq!(
+            codes(&report),
+            ["claude.settings", EMITTED_AND_RETIRED, "malformedHistoryLine"]
+        );
 
         let (second, mut progress) = run_of(SOURCE);
         let report = collector
@@ -340,7 +347,7 @@ mod tests {
         assert_eq!(collector.active(), ["one"]);
         assert_eq!(
             (report.has_changed, codes(&report)),
-            (true, vec!["malformedHistoryLine"])
+            (true, vec!["claude.settings", "malformedHistoryLine"])
         );
         let mut told = Vec::new();
         while let Ok((_, progress)) = progress.try_recv() {
@@ -363,7 +370,7 @@ mod tests {
             .store(batches(["one", "one"]), &["two"], &second)
             .await
             .unwrap();
-        assert_eq!(codes(&report), [NOT_RETIRED, "malformedHistoryLine"]);
+        assert_eq!(codes(&report), ["claude.settings", NOT_RETIRED, "malformedHistoryLine"]);
         assert_eq!(collector.active(), ["one", "two"]);
     }
 
