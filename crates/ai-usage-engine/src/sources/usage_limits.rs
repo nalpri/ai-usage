@@ -183,26 +183,22 @@ impl UsageLimits {
         let mut failure = answer.as_ref().err().copied();
         let store = move |writer: &mut StoreWriter| {
             let last = last_asked(writer, &key)?;
-            let (has_stored, refused) = match answer.map(|observation| {
+            let (has_stored, is_refused) = match answer.map(|observation| {
                 let batch = batch_of(observation, now);
                 import_answer(writer, &batch, &key, LIVE_READING)
             }) {
-                Ok(Ok(imported)) => (imported.inserted + imported.coalesced > 0, None),
-                Ok(Err(error)) => (false, Some(error)),
-                Err(_) => (false, None),
+                Ok(Ok(imported)) => (imported.inserted + imported.coalesced > 0, false),
+                Ok(Err(_)) => (false, true),
+                Err(_) => (false, false),
             };
-            if failure.is_some() || refused.is_some() {
+            if failure.is_some() || is_refused {
                 record_attempt(writer, &key, LIVE_READING, false, now)?;
             }
-            Ok((last, has_stored, refused, latest_observations(writer, &key)?))
+            Ok((last, has_stored, is_refused, latest_observations(writer, &key)?))
         };
-        let (last, has_stored, refused, latest) = self.host.write(self.source(), store).await?;
-        if let Some(error) = refused {
-            report::source_failed(self.source(), error.reason().as_str());
+        let (last, has_stored, is_refused, latest) = self.host.write(self.source(), store).await?;
+        if is_refused {
             failure = Some(QuotaErrorReason::MalformedResult);
-        }
-        if let Some(reason) = failure {
-            report::source_failed(self.source(), reason.as_str());
         }
         if follows_a_stop {
             let missed = last.missed(now, self.source().definition().cadence);
@@ -393,6 +389,21 @@ mod tests {
             asked.as_millisecond() >= released.as_millisecond(),
             "{asked} {released}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_the_store_refuses_is_a_failure_of_the_provider() {
+        let machine = Fixture::new().await;
+        let source = UsageLimits::new(LiveQuota::Codex, machine.at("2026-07-15T12:00:00Z"));
+        let now = source.host.clock.now();
+        let answer = Ok(serde_json::json!({ "no": "observation" }));
+        let refreshed = source.store_answer(answer, now, false).await.unwrap();
+        assert_eq!(refreshed.failure, Some(QuotaErrorReason::MalformedResult));
+        assert_eq!((refreshed.latest, refreshed.has_stored), (0, false));
+        let key = source.key();
+        let asked = machine.host.store.write(move |writer| last_asked(writer, &key));
+        let asked = asked.await.unwrap();
+        assert_eq!((asked.attempt, asked.success), (Some(now), None));
     }
 
     #[test]

@@ -323,6 +323,16 @@ cargo test -p ai-usage-sources --test claude_sessions -- --include-ignored
 The engine keeps what it read of each transcript, with its price. After a change of what is read, or of the prices in
 `ai-usage-domain`, raise `CACHE_VERSION` in `claude_sessions.rs`. A test fails until that is done for the prices.
 
+What the installed clients say of themselves (`packages/local-collectors/src/executor-observations.ts`) is
+asked of stand-ins, and stored by both applications (`packages/usage-store/src/executor-observation-store.ts`).
+`SEED` chooses other observations to store:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-executors.js
+bun crates/ai-usage-store-writer/tests/golden/make-executors.js
+cargo test -p ai-usage-sources -p ai-usage-store-writer --test executors -- --include-ignored
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 
@@ -356,14 +366,15 @@ So does the collection of a report on a machine with a history that the engine d
 not collect yet. Its source is `unsupported` then, and `not-detected` where there is
 nothing to collect.
 
-When the quota of a provider is old, the journal of the engine says why:
+When the quota of a provider is old, the state of its source on `/sources` says whether the provider gave an
+answer that can be used. The journal of the engine says the rest:
 
 | Line on standard error | What happened |
 | --- | --- |
-| `usage-engine sourceFailure=<source> reason=<word>` | The provider was asked. It gave no answer that can be used, or the store refused it. |
+| `usage-engine sourceFailure=<source> reason=<word>` | A run of any source failed: a history cannot be read, the store cannot be written, or a client says of itself what cannot be stored. A quota that cannot be stored is a warning of its source instead, like every other answer that cannot be used. |
 | `usage-engine sourceMissed=<source> reason=engine-stopped cadences=<n>` | No engine ran when `n` readings were due, or the source was disabled then. |
 | `… reason=machine-asleep …` | The machine was suspended for most of the delay. |
-| `… reason=lane-busy …` | Another provider was still being asked. |
+| `… reason=lane-busy …` | Another provider, or an installed client, was still being asked. |
 | `… reason=engine-held-up …` | The engine came late for another reason. |
 
 Missed readings are not repeated. One reading follows soon after.
