@@ -81,6 +81,9 @@ fn range_of(range: ActivityRange) -> Result<contract::ReportActivityRange, &'sta
         hour_boundaries,
         latest,
     } = range;
+    if !hour_boundaries.iter().flatten().is_sorted() {
+        return Err("hourBoundaries");
+    }
     let count = |value: u64, member| Count::new(value).ok_or(member);
     let cell = |cell: ActivityCell| {
         Ok::<_, &'static str>(contract::ReportActivityCell {

@@ -29,6 +29,22 @@ async fn activity_is_counted_as_the_typescript_application_does() {
     .await;
 }
 
+/// On this day the clocks of the zone go from one hour to three, and the TypeScript application refuses its own answer.
+#[tokio::test]
+async fn a_day_whose_hours_do_not_follow_each_other_is_refused() {
+    let server = Server::of_zone("Antarctica/Troll", Store::new(&sessions(), "varied")).await;
+    let of_day = |day: &str| {
+        let selection = json!({ "harness": [], "machine": [], "origin": [], "range": format!("{day}..{day}") });
+        answer_of(server.post("/api/v1/report/activityRange", selection.to_string()))
+    };
+    let (status, _, body) = of_day("2026-03-29").await;
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(body["error"]["code"], "INTERNAL_SERVER_ERROR");
+    assert_eq!(body["error"]["message"], "Output validation failed");
+    let (status, _, body) = of_day("2026-10-25").await;
+    assert_eq!((status.as_u16(), &body["ok"]), (200, &json!(true)));
+}
+
 async fn answers_are_those_of(operation: &str, golden: &str) {
     let sessions = sessions();
     let golden: Value = serde_json::from_str(golden).unwrap();
