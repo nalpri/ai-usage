@@ -148,16 +148,24 @@ any other one is final: a question that fails once is not asked until it
 succeeds. An engine that has taken commands at `POST /v1/commands` is told to end
 only once its event stream has told the end of each, because its status does not
 count them: an application that gives a command up on the way out would otherwise
-answer by chance. Every end it tells is part of the result of the action: by the
-command, as often as it was told, with its outcome. One that never comes is
-waited for once in a replay and is then a difference like any other. What an
-engine owes to a command that it is still at has a scenario of its own,
+answer by chance. The ends of the commands that a step sent are part of its
+result, with their outcome: one for each, unless it never ended or ended twice at
+once. All ends together are read again when everything is done, and are told with
+the server. That includes those of commands that others sent, such as a command
+line beside the engine, and one that is told again later with another result.
+What the engine tells after that is not looked at. The reference tells a new
+listener the ends among its last 128 events, and the longest action with commands
+has 53. An end that never comes is waited for once in a replay and is then a
+difference like any other. What an engine owes to a command that it is still at
+has a scenario of its own,
 `engine.told-to-end`. There the harness holds the lock of a file which the first
 command needs, and tells the engine to end once somebody has looked at that lock:
 the command has then begun, and another one waits behind it. The lock is let go
-six seconds after the engine stopped listening, or nine after it was told. An
-engine that gives its command up sooner is noticed. One that has more patience is
-not, because a writer itself gives a lock up after 15 seconds. In a conversation with the tool server a greeting that fails, an
+six seconds after the engine stopped listening. An engine that gives its command
+up sooner is noticed. One that has more patience is not, because a writer itself
+gives a lock up after 15 seconds. For the same reason the harness waits three
+seconds at most for the engine to stop listening: whatever it listens for longer
+is missing from the six. In a conversation with the tool server a greeting that fails, an
 answer marked as an error and a line too many are final too. An action may also kill its engine at the end, in place of telling it
 to stop. What the engine had started is then ended before the next action,
 unless the scenario has the next action meet it.
@@ -586,8 +594,11 @@ budgets, and each run to the one of the baseline: work that was left out, a run
 that failed or memory in another process is rejected, because it makes the rest
 look cheap. So is a report too many, and one too few unless only a quota had
 changed. The baseline counts the runs of all sources together. Which source ran,
-and how often it succeeded, is therefore compared with one more run of the
-reference, made beside those of the candidate. `publication-160000` is refused:
+and how it ended, is therefore compared with one more run of the reference, made
+beside those of the candidate. A run with warnings did its work. One that failed,
+was skipped or ran out of time did not. The sources are compared over the whole
+workload: one that runs in another phase than in the reference, while as many
+others take its place there, is not noticed. `publication-160000` is refused:
 the reference never finishes it, so nothing says what a candidate has to do there,
 and one that does nothing would meet its budget. `quota-only`, `responsiveness` and `surfaces` are refused. They ask
 a page or the command line in the words of the reference, and the baseline rests
