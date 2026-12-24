@@ -5,6 +5,7 @@
 //! store they read.
 
 mod backup;
+pub mod executors;
 mod fleet_order;
 pub mod launches;
 mod lease;
@@ -15,6 +16,7 @@ mod projection;
 pub mod quota;
 pub mod rows;
 pub mod served;
+pub mod work;
 mod writer;
 
 pub use backup::{BackupKind, BackupManifest, StoreBackup, back_up};

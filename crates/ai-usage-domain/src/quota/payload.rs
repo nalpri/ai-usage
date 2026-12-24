@@ -10,7 +10,7 @@ use crate::json_input::is_out_of_range;
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// A text that is not blank, without the space around it.
-pub(super) fn text(value: Option<&Value>) -> Option<String> {
+pub(crate) fn text(value: Option<&Value>) -> Option<String> {
     let text = value?.as_str()?.trim_matches(is_space);
     (!text.is_empty()).then(|| text.to_owned())
 }
@@ -18,7 +18,7 @@ pub(super) fn text(value: Option<&Value>) -> Option<String> {
 const MAXIMUM_IDENTIFIER_UNITS: usize = 512;
 
 /// What names an account at a provider. A text longer than any real one names nothing.
-pub(super) fn identifier(text: String) -> Option<String> {
+pub(crate) fn identifier(text: String) -> Option<String> {
     (text.encode_utf16().count() <= MAXIMUM_IDENTIFIER_UNITS).then_some(text)
 }
 

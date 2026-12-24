@@ -65,7 +65,7 @@ pub(crate) enum Cleanup {
     Runtime,
 }
 
-/// Why a provider was not asked when it was due. What it answered when it was asked is told by [`source_failed`].
+/// Why a provider was not asked when it was due.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Miss {
     /// No engine ran.
@@ -292,7 +292,8 @@ pub(crate) fn events_failed() {
     line("usage-engine controlFailure=event-stream");
 }
 
-/// `failure` is a closed word: the reason of a provider or of the store.
+/// A run of a source failed, or the look for its input. `failure` is a closed word. A provider that gives no answer fails
+/// no run: the status tells it as a warning.
 pub(crate) fn source_failed(source: SourceId, failure: &str) {
     line(format_args!("usage-engine sourceFailure={source} reason={failure}"));
 }

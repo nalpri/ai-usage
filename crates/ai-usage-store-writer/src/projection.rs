@@ -28,7 +28,7 @@ use serde_json::{Map, Number, Value, json};
 use crate::served::{MAX_SESSIONS, ReportSettings};
 use analytics::{Analytics, Names, SessionNumbers};
 use capture::{Authority, StoredSession};
-use desktop_titles::DesktopTitles;
+pub(crate) use desktop_titles::DesktopTitles;
 
 /// A report whose rows are still in the store. It is only good for the transaction it was assembled in.
 pub(crate) struct Report {

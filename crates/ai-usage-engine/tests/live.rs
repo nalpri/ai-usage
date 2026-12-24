@@ -14,6 +14,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::time::{Duration, Instant};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
@@ -22,7 +23,7 @@ use ai_usage_control::execution::Execution;
 use ai_usage_control::identity::TargetId;
 use older_stores::OlderStores;
 use serde_json::{Value, json};
-use support::{Engine, Machine, answering};
+use support::{Engine, LONGEST, Machine, answering};
 use tokio_util::sync::CancellationToken;
 
 fn repository() -> PathBuf {
@@ -166,11 +167,11 @@ async fn the_typescript_command_line_drives_the_engine() {
         shown.contains("Codex subscription quota") && shown.contains("20%"),
         "{shown}"
     );
-    let asked = machine.noted("processes").len();
+    let asked = machine.conversations();
     let stored = run(&machine, "apps/cli/src/main.ts", &["quota", "--stored", "--json"]).await;
     let stored: Value = serde_json::from_slice(&stored.stdout).unwrap();
     assert_eq!(stored["providers"][0]["windows"][0]["usedPercent"], 20);
-    assert_eq!(machine.noted("processes").len(), asked);
+    assert_eq!(machine.conversations(), asked);
 
     assert!(machine.ran(SourceId::CodexUsageLimits).await.last_success_at.is_some());
     // Two readings, and the same report.
@@ -201,14 +202,10 @@ const ONLY_THERE: [&str; 10] = [
 
 /// What an engine told, one text for the start and the first command, one for each other command, and one for the stop.
 ///
-/// It leaves out what only the TypeScript engine does: the index of Work branches, a source that this engine does not have,
-/// and the publications that follow a quota reading, each with its retention. Such a publication may also be the one that
-/// a command waits for, and is not left out then. A publication and a run that a command asks for go on together, so
-/// their order is not compared.
+/// It leaves out what only the TypeScript engine does: the publications that follow a quota reading, each with its
+/// retention and its look at the branches of Work. Such a publication may also be the one that a command waits for, and is
+/// not left out then. A publication and a run that a command asks for go on together, so their order is not compared.
 fn told_by(mut events: Vec<Value>) -> Vec<String> {
-    events.retain(|event| {
-        event["boundary"] != "work.branches" && event["annotations"]["sourceId"] != "executors.capabilities"
-    });
     let mut told = Vec::new();
     for events in events.split_inclusive_mut(|event| event["boundary"] == "engine.command") {
         let asks_for_one = events.last().is_some_and(|event| {
@@ -226,12 +223,19 @@ fn told_by(mut events: Vec<Value>) -> Vec<String> {
         let after_readings = events.iter().filter(|event| follows_a_reading(event)).count();
         let mut publications = after_readings.min(not_asked_for);
         let mut retentions = publications;
+        let left_out = events
+            .iter()
+            .filter(|event| follows_a_reading(event))
+            .take(publications);
+        let mut looks_at_branches = left_out.filter(|event| event["annotations"]["changed"] == true).count();
         let mut lines = Vec::new();
         for event in events {
             let left_out = if follows_a_reading(event) {
                 &mut publications
             } else if is_later(event, "retention") {
                 &mut retentions
+            } else if event["boundary"] == "work.branches" {
+                &mut looks_at_branches
             } else {
                 &mut 0
             };
@@ -421,6 +425,136 @@ async fn both_engines_tell_the_same_of_a_collection_of_sessions() {
     assert_eq!(found.len(), 6, "{found:?}");
 }
 
+/// What both clients answer, whatever they are asked. `other` comes before the answers below it.
+fn clients(other: &str) -> String {
+    let account = json!({ "type": "chatgpt", "email": "person@example.test" });
+    let limits = json!({ "accountId": "account-one", "rateLimits": { "primary": { "usedPercent": 20 } } });
+    let signed_in = json!({ "loggedIn": true, "authMethod": "claude.ai", "orgId": "org-one" });
+    format!(
+        r#"case "$(basename "$0") $*" in
+        {other}
+        *' --version') say '1.2.3' ;;
+        'claude auth status') say '{signed_in}' ;;
+        'codex login status') ;;
+        *) ask; say '{{"id":1,"result":{{}}}}'; ask
+           ask; say '{{"id":2,"result":{{"account":{account}}}}}'
+           ask; say '{{"id":3,"result":{limits}}}'; ask ;;
+        esac"#
+    )
+}
+
+/// The rows of a table, each a list of its columns as text.
+fn rows_of(machine: &Machine, table: &str) -> Vec<Vec<String>> {
+    let root = machine.path("");
+    let root = root.to_str().unwrap().trim_end_matches('/');
+    let store = rusqlite::Connection::open(machine.path("store/usage.sqlite")).unwrap();
+    let mut statement = store.prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2")).unwrap();
+    let columns = statement.column_count();
+    let row = |row: &rusqlite::Row<'_>| {
+        let text = |column| Ok(format!("{:?}", row.get::<_, rusqlite::types::Value>(column)?).replace(root, "<root>"));
+        (0..columns).map(text).collect::<Result<Vec<_>, _>>()
+    };
+    statement.query_map([], row).unwrap().map(Result::unwrap).collect()
+}
+
+/// What is stored of the installed clients: the observations without their dates, and the accounts, which name the
+/// observation of the same client that has their date.
+fn executors_of(machine: &Machine) -> [Vec<Vec<String>>; 2] {
+    let mut seen = rows_of(machine, "executor_observations");
+    let mut accounts = rows_of(machine, "executor_account_changes");
+    for account in &mut accounts {
+        let harness = account[1].clone();
+        for date in account.iter_mut().skip(3).filter(|date| *date != "Null") {
+            let of_the_date = seen.iter().find(|row| row[2] == harness && row[3] == *date);
+            *date = of_the_date.unwrap()[0].clone();
+        }
+    }
+    for row in &mut seen {
+        row.remove(3);
+    }
+    [seen, accounts]
+}
+
+/// The installed clients are looked at once by each engine that starts.
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_observe_the_same_clients_at_each_start() {
+    const EXECUTORS: SourceId = SourceId::ExecutorsCapabilities;
+    let clients_of_starts = [
+        clients(""),
+        clients(""),
+        clients(r#"'claude auth status') say '{"loggedIn":true,"orgId":"org-two"}' ;;"#),
+        clients("'claude auth status' | 'codex login status') exit 1 ;;"),
+        clients("'claude --version') stay ;; 'codex app-server'*) say 'person@example.test' ;;"),
+        clients(r"'codex --version') printf '1.2\t(x)' ;;"),
+        clients("*' --version') while :; do say '1.2.3 of a client that goes on and on'; done ;;"),
+        clients(""),
+    ];
+    let mut told = Vec::new();
+    for is_reference in [true, false] {
+        let machine = Machine::new("");
+        machine.install("claude");
+        let mut starts = Vec::new();
+        // What each engine says is lost when the next one starts.
+        let mut said = String::new();
+        for (index, behaviour) in clients_of_starts.iter().enumerate() {
+            machine.behaves_always(behaviour);
+            // Then one client is there, and then none.
+            match clients_of_starts.len() - index {
+                2 => std::fs::remove_file(machine.path("programs/claude")).unwrap(),
+                1 => std::fs::remove_file(machine.path("programs/codex")).unwrap(),
+                _ => {}
+            }
+            let engine = serve(&machine, is_reference).await;
+            let entry = if machine.path("programs/codex").exists() {
+                machine.ran(SourceId::CodexUsageLimits).await;
+                machine.ran(EXECUTORS).await
+            } else {
+                // Every source was looked for once the last one was.
+                let deadline = Instant::now() + LONGEST;
+                loop {
+                    let sources = machine.status().await.source_control.sources;
+                    let entry = |id| sources.iter().find(|entry| entry.id == id).unwrap().clone();
+                    let last = entry(SourceId::JiraIssues).reason.message;
+                    if last != Some("Source detection has not completed.".to_owned()) {
+                        break entry(EXECUTORS);
+                    }
+                    assert!(Instant::now() < deadline, "{sources:?}");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            assert_eq!(engine.stop().await.0, Some(0));
+            said += &std::fs::read_to_string(machine.path("errors")).unwrap();
+            starts.push((
+                (entry.availability, entry.lifecycle, entry.reason, entry.last_outcome),
+                (entry.input_count, entry.output_count, entry.warnings),
+                entry.last_success_at.is_some(),
+                executors_of(&machine),
+                machine.noted("calls"),
+            ));
+        }
+        if !is_reference {
+            machine.has_no_client_left().await;
+        }
+        let mut runs = story::events(&machine);
+        runs.retain(|event| event["annotations"]["sourceId"] == "executors.capabilities");
+        let runs: Vec<String> = runs.iter().map(story::summary).collect();
+        assert!(!said.is_empty());
+        for personal in ["person@example.test", "org-one", "org-two", "account-one"] {
+            assert!(!said.contains(personal) && !format!("{starts:?}{runs:?}").contains(personal));
+        }
+        told.push((starts, runs));
+    }
+    let [(expected_starts, expected_runs), (starts, runs)] = told.as_slice() else {
+        unreachable!();
+    };
+    for (index, (found, expected)) in starts.iter().zip(expected_starts).enumerate() {
+        assert_eq!(found, expected, "start {index}");
+    }
+    assert_eq!(runs, expected_runs);
+    assert_eq!(runs.len(), clients_of_starts.len() - 1);
+}
+
 /// The store has another name than the configuration, and neither can be changed.
 #[tokio::test]
 #[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
@@ -494,8 +628,7 @@ fn shown_by(output: &Output, level: &str) -> Vec<String> {
     events.retain(|event| {
         let has = |text: &str| event.iter().any(|line| line.contains(text));
         // The report of the start has no request before it.
-        let is_after_a_reading = event[0].contains("  publication  ") && has("queueDelayMs=");
-        !is_after_a_reading && !has("  work.branches  ") && !has("sourceId=executors.capabilities")
+        !(event[0].contains("  publication  ") && has("queueDelayMs="))
     });
     if level == "info" {
         for event in &mut events {
