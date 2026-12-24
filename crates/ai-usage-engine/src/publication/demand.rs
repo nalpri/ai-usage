@@ -32,8 +32,9 @@ pub(crate) enum FirstPublication {
 /// What a publication that begins covers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Attempt {
-    changes: u64,
-    requests: u64,
+    /// The last change and the last request.
+    pub(crate) changes: u64,
+    pub(crate) requests: u64,
     since: Timestamp,
 }
 

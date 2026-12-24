@@ -128,6 +128,7 @@ pub(super) struct Start {
     pub(super) collecting: Collecting,
     /// Every state takes so long to be told.
     pub(super) delay: Duration,
+    pub(super) log: EventLog,
     pub(super) publications: Publications,
     pub(super) reports: Arc<Reports>,
 }
@@ -137,6 +138,7 @@ impl Default for Start {
         Self {
             collecting: Collecting::AtItsCadence,
             delay: Duration::ZERO,
+            log: EventLog::none(),
             publications: Publications::after_a_start(),
             reports: Arc::new(Reports::new([])),
         }
@@ -168,6 +170,7 @@ impl Scheduled {
         let Start {
             collecting,
             delay,
+            log,
             publications,
             reports,
         } = start;
@@ -186,9 +189,14 @@ impl Scheduled {
         let (schedule, serving) = Schedule::start(Setup {
             clock,
             collecting,
-            publish: Box::new(move || {
+            log,
+            publish: Box::new(move |event| {
                 let reports = Arc::clone(&reports);
-                Box::pin(async move { reports.publish().await })
+                Box::pin(async move {
+                    let published = reports.publish().await;
+                    event.end(Outcome::Success, None);
+                    published
+                })
             }),
             slept: Box::new({
                 let slept = Arc::clone(&slept);
@@ -231,6 +239,11 @@ impl Scheduled {
     pub(super) async fn ask(&self, demand: Demand) -> Vec<Ended> {
         self.schedule.ask(demand).await.unwrap()
     }
+
+    /// Asks for one source. Says why it was not read.
+    async fn run(&self, id: SourceId) -> Option<Uncollected> {
+        self.ask(Demand::Run(id)).await.pop().unwrap().uncollected
+    }
 }
 
 fn entry_in(snapshot: &Snapshot, id: SourceId) -> &SourceEntry {
@@ -256,7 +269,7 @@ async fn a_source_runs_when_it_is_detected_and_then_at_its_cadence() {
 
     // Somebody who asks gets a reading at once, and the cadence begins again.
     let ended = scheduled.ask(Demand::Run(source.id)).await;
-    assert!(ended.iter().all(|ended| ended.has_run && !ended.has_failed()));
+    assert!(ended.iter().all(|ended| ended.uncollected.is_none()));
     assert_eq!(source.started(), 3);
     pass(CADENCE - MOMENT).await;
     assert_eq!(source.started(), 3);
@@ -291,17 +304,17 @@ async fn a_provider_that_keeps_failing_is_asked_less_often_until_it_answers() {
 
 #[tokio::test(start_paused = true)]
 async fn a_run_that_fails_is_told_to_whoever_asked() {
-    for (result, has_run, has_failed) in [
-        (Err(RunFailure::Failed), true, true),
-        (Err(RunFailure::TimedOut), true, true),
-        (Err(RunFailure::InputGone), true, false),
-        (Ok(RunReport::default()), true, false),
+    for (result, uncollected) in [
+        (Err(RunFailure::Failed(events::panicked())), Some(Uncollected::Failed)),
+        (Err(RunFailure::TimedOut), Some(Uncollected::TimedOut)),
+        (Err(RunFailure::InputGone), None),
+        (Ok(RunReport::default()), None),
     ] {
         let source = answering(move || result.clone());
         let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
         let ended = scheduled.ask(Demand::Run(source.id)).await;
-        let ended: Vec<_> = ended.iter().map(|ended| (ended.has_run, ended.has_failed())).collect();
-        assert_eq!(ended, [(has_run, has_failed)]);
+        let ended: Vec<_> = ended.iter().map(|ended| ended.uncollected).collect();
+        assert_eq!(ended, [uncollected]);
     }
 }
 
@@ -349,8 +362,7 @@ async fn a_source_that_must_not_run_answers_at_once() {
     source.is_there.store(false, Ordering::SeqCst);
     let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
     for id in [source.id, SourceId::ClaudeSessions] {
-        let ended = scheduled.ask(Demand::Run(id)).await;
-        assert!(ended.iter().all(|ended| !ended.has_run), "{id}");
+        assert_eq!(scheduled.run(id).await, Some(Uncollected::NotDetected), "{id}");
     }
     assert!(scheduled.ask(Demand::RunAllEnabled).await.is_empty());
     assert_eq!(source.started(), 0);
@@ -361,7 +373,7 @@ async fn a_source_that_must_not_run_answers_at_once() {
     assert_eq!(source.started(), 1);
 
     scheduled.ask(Demand::SetEnabled(source.id, false)).await;
-    assert!(!scheduled.ask(Demand::Run(source.id)).await.pop().unwrap().has_run);
+    assert_eq!(scheduled.run(source.id).await, Some(Uncollected::Disabled));
     pass(3 * CADENCE).await;
     assert_eq!(source.started(), 1);
     assert_eq!(scheduled.ask(Demand::SetEnabled(source.id, true)).await.len(), 1);
@@ -439,7 +451,7 @@ async fn a_source_that_is_disabled_while_it_runs_is_not_run_again() {
     pass(MOMENT).await;
     assert!(scheduled.ask(Demand::SetEnabled(source.id, false)).await.is_empty());
     assert_eq!(scheduled.entry(source.id).lifecycle, Lifecycle::Pausing);
-    assert!(!scheduled.ask(Demand::Run(source.id)).await.pop().unwrap().has_run);
+    assert_eq!(scheduled.run(source.id).await, Some(Uncollected::Disabled));
 
     // Enabling it waits for the run that is still there, and enabling it twice asks for nothing.
     let (enabled, ()) = tokio::join!(scheduled.ask(Demand::SetEnabled(source.id, true)), async {
@@ -551,7 +563,7 @@ async fn an_engine_for_one_command_reads_what_it_is_asked_for_and_nothing_else()
     assert_eq!((quota.started(), sessions.started()), (0, 0));
 
     let ended = scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap();
-    assert_eq!((ended.has_run, ended.entry.next_due_at), (true, None));
+    assert_eq!((ended.uncollected, ended.entry.next_due_at), (None, None));
     pass(2 * CADENCE).await;
     // It was found, queued, begun and ended, and each of these is told.
     assert_eq!(scheduled.generations(), [0, 1, 2, 3, 4]);
@@ -559,7 +571,7 @@ async fn an_engine_for_one_command_reads_what_it_is_asked_for_and_nothing_else()
 
     // Each demand looks for the input again.
     quota.is_there.store(false, Ordering::SeqCst);
-    assert!(!scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap().has_run);
+    assert_eq!(scheduled.run(quota.id).await, Some(Uncollected::NotAdmitted));
     assert_eq!(scheduled.ask(Demand::RunAllEnabled).await.len(), 1);
     assert_eq!((quota.started(), sessions.started()), (1, 1));
 
@@ -582,10 +594,10 @@ async fn whoever_is_answered_finds_it_in_the_status() {
     };
     let scheduled = Scheduled::start(start, vec![Arc::clone(&quota)]).await;
 
-    assert!(!scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap().has_run);
+    assert_eq!(scheduled.run(quota.id).await, Some(Uncollected::NotAdmitted));
     assert_eq!(scheduled.entry(quota.id).availability, Availability::NotDetected);
     quota.is_there.store(true, Ordering::SeqCst);
-    assert!(scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap().has_run);
+    assert_eq!(scheduled.run(quota.id).await, None);
     assert_eq!(scheduled.entry(quota.id).last_outcome, LastOutcome::Success);
     scheduled.ask(Demand::SetEnabled(quota.id, false)).await;
     assert_eq!(scheduled.entry(quota.id).policy, Policy::Disabled);

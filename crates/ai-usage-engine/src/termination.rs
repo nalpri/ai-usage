@@ -45,8 +45,10 @@ pub(crate) struct Signals {
 }
 
 impl Signals {
-    /// From here on a signal ends the process only as `watch` says.
+    /// From here on a signal ends the process only as `watch` says. A write past the largest file that the process may
+    /// have fails like any other write.
     pub(crate) fn listen() -> io::Result<Self> {
+        drop(signal(SignalKind::from_raw(rustix::process::Signal::XFSZ.as_raw()))?);
         Ok(Self {
             interrupt: signal(SignalKind::interrupt())?,
             orphaned: signal(SignalKind::user_defined2())?,

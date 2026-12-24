@@ -82,7 +82,7 @@ async fn whoever_asked_for_a_run_is_answered_once_its_changes_are_published() {
     pass(Duration::from_secs(1)).await;
     let published = reports.count();
     let ended = scheduled.ask(Demand::Run(source.id)).await;
-    assert!(ended.iter().all(|ended| ended.has_run));
+    assert!(ended.iter().all(|ended| ended.uncollected.is_none()));
     assert_eq!(reports.count(), published + 1);
     assert!(!scheduled.publication().pending_demand);
 
