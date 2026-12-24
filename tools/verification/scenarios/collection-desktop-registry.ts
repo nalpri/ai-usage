@@ -1,205 +1,41 @@
 import { type JsonValue, sha256 } from '../digest';
 import { type Action, type Observation, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
-import type { Fixture } from '../sandbox/fixture';
 import { ALL_SOURCES, allowing, asking, collecting, servedRevision, sourceStateIn, warningsIn } from './collections';
 import { pick, type Row, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
 import { MACHINE, machineFiles, PRICED_MODEL } from './synthetic';
 import { claudeAnswer, claudeFile, claudeLines } from './synthetic-claude';
+import {
+  CLAUDE,
+  COUNTED,
+  day,
+  FIRST,
+  MOST_FILES,
+  NO_BLANK,
+  NOTES,
+  OLDEST_NOTE,
+  PROMPT,
+  REGISTRY,
+  SECOND,
+  TITLED,
+  TOO_MANY,
+  TURN_BACK,
+  WHILE_DISABLED,
+  WHOLE,
+} from './synthetic-desktop';
 
 const SOURCE = 'claude.desktop-sessions';
-const REGISTRY = '.config/Claude/claude-code-sessions';
 const POLICY = '<home>/.config/ai-usage/config.json';
 
 /** Five minutes after the action before it. */
 const pass = (number: number): string => new Date(Date.UTC(2026, 6, 15, 10, number * 5)).toISOString();
-/** A minute of the day before, as Desktop writes it. */
-const at = (minute: number): number => Date.UTC(2026, 6, 14, 9, minute);
-const day = (minute: number): string => new Date(at(minute)).toISOString();
-
-/** The Session of Claude Code behind one of Desktop. */
-const CLAUDE = '60000000-0000-4000-8000-000000000001';
-
-type Members = Readonly<Record<string, JsonValue>>;
-
-/** What every record of a Session says. */
-const session = (name: string, members: Members = {}): Members => ({
-  cliSessionId: `cli-${name}`,
-  createdAt: at(0),
-  cwd: '/work/repository',
-  isArchived: false,
-  lastActivityAt: at(10),
-  sessionId: `local_${name}`,
-  title: `About ${name}`,
-  ...members,
-});
-
-interface Turn {
-  readonly detail: string;
-  readonly id?: string;
-  readonly needs?: string;
-  readonly status: 'blocked' | 'completed' | 'review_ready';
-}
-
-const turn = ({ detail, id, needs = '', status }: Turn): Members => ({
-  postTurnSummary: {
-    needs_action: needs,
-    status_category: status,
-    status_detail: detail,
-    ...(id === undefined ? {} : { summarizes_uuid: id }),
-  },
-});
-
-const written = (members: Members | string, modifiedAt: string, place: string): Fixture['files'] => ({
-  [`${REGISTRY}/${place}`]: {
-    content: typeof members === 'string' ? members : JSON.stringify(members),
-    modifiedAt,
-  },
-});
-const file = (members: Members, minute: number, directory = 'account/organization'): Fixture['files'] =>
-  written(members, day(minute), `${directory}/${members.sessionId}.json`);
-
-/** When the notes on the work of another Session were written, in the order of the file. One more than are kept. */
-const NOTE_MINUTES = [5, 13, 0, ...Array.from({ length: 18 }, (_, index) => index + 20)];
-const noteOf = (minute: number): Members => ({
-  at: day(minute),
-  report: `Note of ${minute}`,
-  sessionId: 'local_child',
-  title: 'About child',
-});
-
-const ASKING: Members = {
-  backgroundTaskSuggestions: [
-    { createdAt: at(4), expiresAt: at(400), id: 'task-1', prompt: 'Never stored', title: 'Rake', tldr: 'The leaves' },
-    { id: 'task-2', title: 'Sow' },
-  ],
-  branch: 'feat/total',
-  completedTurns: 3,
-  effort: 'high',
-  interruptedAwaitingPerson: null,
-  lastAssistantUuid: 'turn-1',
-  lastTurnReport: 'Changed the total.',
-  latestUserFrameAt: at(8),
-  model: 'claude-opus-4-6',
-  originCwd: '/work',
-  priorCliSessionIds: ['cli-before'],
-  prs: [
-    {
-      baseRef: 'main',
-      branch: 'feat/total',
-      host: 'github.com',
-      own: true,
-      prNumber: 42,
-      repo: 'synthetic/repository',
-      state: 'OPEN',
-      url: 'https://github.com/synthetic/repository/pull/42',
-    },
-    { host: 'github.com', prNumber: 43, repo: 'synthetic/other', state: 'MERGED' },
-  ],
-  resolvedBackgroundTaskSuggestions: { done: 'started_notified', 9: 'dismissed', 10: 'dismissed' },
-  sideSessionNotes: NOTE_MINUTES.map((minute) => ({ ...noteOf(minute), at: at(minute), batch: 1 })),
-  sourceBranch: 'main',
-  titleSource: 'auto',
-  turnWrapUp: { description: 'Two totals are possible.' },
-  worktreePath: '/work/.trees/total',
-  writtenBranches: ['feat/total', 'feat/sum'],
-};
-
-const FIRST: Fixture['files'] = {
-  ...file(
-    session('asking', {
-      ...ASKING,
-      ...turn({ detail: 'Waits.', id: 'turn-1', needs: 'Which total is right?', status: 'blocked' }),
-    }),
-    10,
-  ),
-  ...file(
-    session('child', {
-      spawnedFrom: { sessionId: 'local_asking', sideSession: true, taskId: 'task-0', title: 'About asking' },
-      titleSource: 'tool',
-      ...turn({ detail: 'Ready.', status: 'review_ready' }),
-    }),
-    11,
-  ),
-  ...file(session('named', { cliSessionId: CLAUDE, title: ' The parser\n' }), 12, 'account/second'),
-  // Its texts are longer than what is kept of them.
-  ...file(
-    session('long', {
-      isArchived: true,
-      lastTurnReport: 'r'.repeat(1001),
-      title: `${'t'.repeat(255)}😀`,
-      ...turn({ detail: 'd'.repeat(513), needs: ' ', status: 'completed' }),
-    }),
-    13,
-  ),
-  // Four of its members have another shape. A name that is too long is one, since half of it would name another branch.
-  ...file(
-    session('odd', {
-      branch: 'b'.repeat(257),
-      effort: 7,
-      model: {},
-      prs: 'none',
-      ...turn({ detail: 'x', status: 'blocked' }),
-    }),
-    14,
-  ),
-  ...file(session('nameless', { cwd: ' ' }), 15),
-  ...written('{"sessionId":', day(16), 'account/organization/local_cut.json'),
-  ...written(
-    `${JSON.stringify(session('large'))}${' '.repeat(256 * 1024)}`,
-    day(17),
-    'account/organization/local_large.json',
-  ),
-  // Desktop keeps other files there, and none of them is a Session.
-  ...written(session('elsewhere'), day(18), 'account/organization/notes.json'),
-  ...written(session('elsewhere'), day(18), 'account/local_elsewhere.json'),
-  ...written(session('elsewhere'), day(18), 'account/organization/deeper/local_elsewhere.json'),
-};
-
-const SECOND: Fixture['files'] = {
-  ...file(
-    session('asking', {
-      ...ASKING,
-      completedTurns: 4,
-      lastActivityAt: at(30),
-      latestUserFrameAt: at(25),
-      ...turn({ detail: 'Took the first one.', id: 'turn-2', status: 'completed' }),
-    }),
-    30,
-  ),
-  ...file(session('named', { cliSessionId: CLAUDE, title: 'The other parser' }), 31, 'account/second'),
-  ...file(session('nameless'), 32),
-  // It says nothing of its last turn any more.
-  ...file(session('child', { lastActivityAt: at(33) }), 33),
-};
-
-/** The person wrote again, and the Session did not answer yet. */
-const WHILE_DISABLED: Fixture['files'] = {
-  ...file(
-    session('asking', {
-      ...ASKING,
-      completedTurns: 4,
-      lastActivityAt: at(30),
-      latestUserFrameAt: at(45),
-      ...turn({ detail: 'Took the first one.', id: 'turn-2', status: 'completed' }),
-    }),
-    45,
-  ),
-  ...file(session('new', turn({ detail: 'Done.', status: 'completed' })), 40),
-};
-
-/** So many that they are not all looked at. */
-const MOST_FILES = 2000;
-const TOO_MANY: Fixture['files'] = Object.assign(
-  {},
-  ...Array.from({ length: MOST_FILES + 1 }, (_, index) =>
-    written('[]', day(50), `account/organization/local_${String(index).padStart(4, '0')}.json`),
-  ),
-);
 
 /** Every action that looks at the registry, or would, in the order they happen. */
-const LOOKS = ['absent', 'no directory', 'first', 'unchanged', 'later', 'disabled', 'enable', 'emptied', 'too many'];
+const LOOKS = [
+  ...['absent', 'no directory', 'first', 'unchanged', 'later', 'disabled'],
+  ...['enable', 'emptied', 'whole', 'turn back', 'too many'],
+];
 const byLook = <Value>(tell: (action: string) => Value) => Object.fromEntries(LOOKS.map((name) => [name, tell(name)]));
 
 const SESSIONS = 'claude_desktop_sessions';
@@ -222,6 +58,7 @@ const turnsIn = (observation: Observation, action: string, name: string): Row[] 
       pick(row, [
         'declaration_key',
         'status_category',
+        'status_detail',
         'needs_action',
         'declared_at',
         'first_observed_at',
@@ -231,11 +68,13 @@ const turnsIn = (observation: Observation, action: string, name: string): Row[] 
       ]),
     );
 
-/** The name that the report has for the Session of Claude Code. */
-const nameInReport = (observation: Observation, action: string): JsonValue => {
+/** The name that the report has for a Session of Claude Code. */
+const nameInReport = (observation: Observation, action: string, claudeSession: string): JsonValue => {
   const revision = servedRevision(observation, action);
-  const row = rowsOf(observation, action, 'served_report_rows').find((served) => served.revision === revision);
-  return valueAt(jsonOf(row?.row_json), ['name']) ?? null;
+  const rows = rowsOf(observation, action, 'served_report_rows').filter((row) => row.revision === revision);
+  const served = rows.map((row) => jsonOf(row.row_json));
+  const named = served.find((row) => valueAt(row, ['source', 'sourceSessionId']) === claudeSession);
+  return valueAt(named ?? null, ['name']) ?? null;
 };
 
 const state = (outcome: string, more: Row = {}): Row => ({
@@ -245,10 +84,12 @@ const state = (outcome: string, more: Row = {}): Row => ({
   sessions: '<absent>',
   ...more,
 });
-const LEFT_OUT = [
+const leftOut = (rejected: number): string[] => [
   'claudeDesktopSessions.oversized: 1',
   'claudeDesktopSessions.invalidJson: 1',
+  'claudeDesktopSessions.unreadable: 1',
   'claudeDesktopSessions.clamped: 2',
+  `claudeDesktopSessions.rejectedFormat: ${rejected}`,
 ];
 /** What is stored of a look: how many files it saw and read, and how whole it was. */
 const coverage = (
@@ -259,17 +100,28 @@ const coverage = (
 /** A turn of the Session that asks. It says each one of them when it was last active. */
 const turnOf = (
   key: 'turn-1' | 'turn-2',
-  { needs = null, repliedAt = null, status, supersededBy = null }: Readonly<Record<string, string | null>>,
+  {
+    detail = key === 'turn-1' ? 'Waits.' : 'Took the first one.',
+    needs = null,
+    repliedAt = null,
+    status = 'completed',
+    supersededAt = null,
+    supersededBy = null,
+  }: Readonly<Record<string, string | null>> = {},
 ): Row => ({
   declaration_key: key,
   declared_at: key === 'turn-1' ? day(10) : day(30),
   first_observed_at: key === 'turn-1' ? pass(3) : pass(5),
   needs_action: needs,
   replied_at: repliedAt,
-  status_category: status ?? null,
-  superseded_at: supersededBy === null ? null : day(30),
+  status_category: status,
+  status_detail: detail,
+  superseded_at: supersededAt,
   superseded_by_key: supersededBy,
 });
+/** The first one is asked, answered, and followed by the second one. */
+const ASKED = { needs: 'Which total is right?', status: 'blocked' };
+const ANSWERED = turnOf('turn-1', { ...ASKED, repliedAt: day(25), supersededAt: day(30), supersededBy: 'turn-2' });
 
 /** All that is stored of a Session but its number, its digest and when it was stored. */
 const WHAT_IT_SAYS = [
@@ -299,6 +151,9 @@ const WHAT_IT_SAYS = [
   'side_session_notes_json',
   'source_branch',
   'spawned_from_session_id',
+  'spawned_from_side_session',
+  'spawned_from_task_id',
+  'spawned_from_title',
   'status_category',
   'status_detail',
   'summarizes_uuid',
@@ -311,7 +166,20 @@ const WHAT_IT_SAYS = [
 ];
 
 /** What names a turn that Desktop gave no identity: a digest of its status, its need and its text. */
-const READY = `content:${sha256(JSON.stringify(['review_ready', null, 'Ready.'])).slice(0, 32)}`;
+const READY = `content:${sha256(JSON.stringify(['review_ready', NO_BLANK, 'Prêt 👋'])).slice(0, 32)}`;
+
+/** The Sessions that the first look finds. */
+const KNOWN = ['asking', 'child', 'counts', 'hand', 'long', 'named', 'odd', 'titled'];
+
+/** Whether people read the same report after an action as after an earlier one, and whether the store has news. */
+const reportBetween = (observation: Observation, before: string, after: string): Row => {
+  const same = (tell: (action: string) => JsonValue): string =>
+    Bun.deepEquals(tell(before), tell(after)) ? 'the same' : 'another';
+  return {
+    revision: same((action) => servedRevision(observation, action)),
+    store: same((action) => rowsOf(observation, action, 'usage_store_metadata')),
+  };
+};
 
 const caseId = (name: string): string => `collection.desktop-registry/${name}`;
 
@@ -391,10 +259,13 @@ export const collectionDesktopRegistry: Scenario = {
         prior_cli_session_ids_json: { json: ['cli-before'] },
         resolved_suggestions_json: { json: { 10: 'dismissed', 9: 'dismissed', done: 'started_notified' } },
         side_session_notes_json: {
-          json: NOTE_MINUTES.filter((minute) => minute !== 0).map(noteOf),
+          json: NOTES.filter((_, index) => index !== OLDEST_NOTE),
         },
         source_branch: 'main',
         spawned_from_session_id: null,
+        spawned_from_side_session: null,
+        spawned_from_task_id: null,
+        spawned_from_title: null,
         status_category: 'blocked',
         status_detail: 'Waits.',
         summarizes_uuid: 'turn-1',
@@ -430,14 +301,27 @@ export const collectionDesktopRegistry: Scenario = {
       // No half of a letter is left at the end.
       expected: {
         archived: 1,
+        branch: 'é'.repeat(256),
         last_turn_report: 'r'.repeat(1000),
         needs_action: null,
         status_detail: 'd'.repeat(512),
-        title: 't'.repeat(255),
+        suggestions: Array.from({ length: 64 }, (_, index) => `task-${102 + index}`),
+        title: 'é'.repeat(255),
+        written_branches_json: { json: Array.from({ length: 64 }, (_, index) => `branch-${index}`) },
       },
       id: caseId('long-texts-are-cut'),
-      project: (observation) =>
-        said(observation, 'first', 'long', ['archived', 'last_turn_report', 'needs_action', 'status_detail', 'title']),
+      project: (observation) => ({
+        ...said(observation, 'first', 'long', [
+          'archived',
+          'branch',
+          'last_turn_report',
+          'needs_action',
+          'status_detail',
+          'title',
+          'written_branches_json',
+        ]),
+        suggestions: Object.keys(jsonOf(storedIn(observation, 'first').long?.resolved_suggestions_json) ?? {}).sort(),
+      }),
     },
     {
       // It is still known that there is this Session, and of the members it names three.
@@ -465,49 +349,154 @@ export const collectionDesktopRegistry: Scenario = {
         ]),
     },
     {
-      // One that is no longer there may only be out of the registry.
       expected: {
+        completed_turns: null,
+        declared_pull_requests_json: { json: [] },
+        format: 'unsupported',
+        latest_user_frame_at: null,
+        resolved_suggestions_json: { json: {} },
+        status_category: null,
+        unsupported_reason: 'Unsupported field shape: interruptedAwaitingPerson, completedTurns, prs[0].prNumber (+3).',
+      },
+      id: caseId('number-that-counts-nothing'),
+      project: (observation) =>
+        said(observation, 'first', 'counts', [
+          'completed_turns',
+          'declared_pull_requests_json',
+          'format',
+          'latest_user_frame_at',
+          'resolved_suggestions_json',
+          'status_category',
+          'unsupported_reason',
+        ]),
+    },
+    {
+      // Of a member that is there twice the last one counts, and a day that February does not have is one of March.
+      expected: {
+        completed_turns: 3,
+        created_at: '1970-01-20T16:13:20.000Z',
+        cwd: '/work/repository',
+        last_activity_at: '2026-03-02T09:00:00.000Z',
+        latest_user_frame_at: day(5),
+        open_suggestions_json: {
+          json: [{ createdAt: '2026-07-14T09:00:00.000Z', expiresAt: null, id: 'task-3', title: 'Reap', tldr: null }],
+        },
+        pullRequests: [43, 42],
+        resolved_suggestions_json: { json: { 9: 'dismissed', done: 'dismissed' } },
+        title: 'Before\0after',
+        title_source: 'unknown',
+      },
+      id: caseId('shapes-that-are-read'),
+      project: (observation) => {
+        const pullRequests = jsonOf(storedIn(observation, 'first').hand?.declared_pull_requests_json);
+        return {
+          ...said(observation, 'first', 'hand', [
+            'completed_turns',
+            'created_at',
+            'cwd',
+            'last_activity_at',
+            'latest_user_frame_at',
+            'open_suggestions_json',
+            'resolved_suggestions_json',
+            'title',
+            'title_source',
+          ]),
+          pullRequests: Array.isArray(pullRequests)
+            ? pullRequests.map((one) => valueAt(one, ['number']) ?? null)
+            : null,
+        };
+      },
+    },
+    {
+      // One that is no longer there may only be out of the registry. Of too many files the last ones are not read.
+      expected: {
+        ...byLook(() => [...KNOWN, 'nameless', 'new', 'twice'].sort()),
         absent: [],
-        disabled: ['asking', 'child', 'long', 'named', 'nameless', 'odd'],
-        emptied: ['asking', 'child', 'long', 'named', 'nameless', 'new', 'odd'],
-        enable: ['asking', 'child', 'long', 'named', 'nameless', 'new', 'odd'],
-        first: ['asking', 'child', 'long', 'named', 'odd'],
-        later: ['asking', 'child', 'long', 'named', 'nameless', 'odd'],
+        disabled: [...KNOWN, 'nameless'].sort(),
+        first: KNOWN,
+        later: [...KNOWN, 'nameless'].sort(),
         'no directory': [],
-        'too many': ['asking', 'child', 'long', 'named', 'nameless', 'new', 'odd'],
-        unchanged: ['asking', 'child', 'long', 'named', 'odd'],
+        'too many': [...KNOWN, 'a', 'nameless', 'new', 'twice'].sort(),
+        unchanged: KNOWN,
       },
       id: caseId('sessions-that-are-known'),
       project: (observation) => byLook((action) => Object.keys(storedIn(observation, action)).sort()),
     },
     {
-      // The person answered before the next turn, which ended the first one, and wrote again after it.
+      // The person answered before the next turn, which ended the first one, and wrote again after it. A turn keeps its
+      // date and its first answer when it is told in other words, and when it comes back.
       expected: {
-        enable: [
+        enable: [ANSWERED, turnOf('turn-2', { repliedAt: day(45) })],
+        first: [turnOf('turn-1', ASKED)],
+        later: [ANSWERED, turnOf('turn-2')],
+        'turn back': [
           turnOf('turn-1', {
-            needs: 'Which total is right?',
+            detail: 'Waits again.',
+            needs: 'Which total, then?',
             repliedAt: day(25),
             status: 'blocked',
-            supersededBy: 'turn-2',
           }),
-          turnOf('turn-2', { repliedAt: day(45), status: 'completed' }),
-        ],
-        first: [turnOf('turn-1', { needs: 'Which total is right?', status: 'blocked' })],
-        later: [
-          turnOf('turn-1', {
-            needs: 'Which total is right?',
-            repliedAt: day(25),
-            status: 'blocked',
-            supersededBy: 'turn-2',
+          turnOf('turn-2', {
+            detail: 'Took the second one.',
+            repliedAt: day(45),
+            supersededAt: day(60),
+            supersededBy: 'turn-1',
           }),
-          turnOf('turn-2', { status: 'completed' }),
         ],
+        whole: [ANSWERED, turnOf('turn-2', { detail: 'Took the second one.', repliedAt: day(45) })],
       },
       id: caseId('what-became-of-each-turn'),
       project: (observation) =>
         Object.fromEntries(
-          ['enable', 'first', 'later'].map((action) => [action, turnsIn(observation, action, 'asking')]),
+          ['enable', 'first', 'later', 'turn back', 'whole'].map((action) => [
+            action,
+            turnsIn(observation, action, 'asking'),
+          ]),
         ),
+    },
+    {
+      // One at the moment of a turn does not answer it, and one that comes after the next turn answers that one.
+      expected: [
+        { declaration_key: 'turn-a', declared_at: day(10), replied_at: null, superseded_at: day(31) },
+        { declaration_key: 'turn-b', declared_at: day(31), replied_at: day(33), superseded_at: null },
+      ],
+      id: caseId('message-that-is-no-answer'),
+      project: (observation) =>
+        turnsIn(observation, 'later', 'named').map((row) =>
+          pick(row, ['declaration_key', 'declared_at', 'replied_at', 'superseded_at']),
+        ),
+    },
+    {
+      expected: { file_modified_at: day(40), organization_directory: 'second', title: 'There' },
+      id: caseId('session-in-two-places'),
+      project: (observation) =>
+        said(observation, 'enable', 'twice', ['file_modified_at', 'organization_directory', 'title']),
+    },
+    {
+      // Either is enough: another text with the date from before, and another date with the same text.
+      expected: {
+        moved: {
+          cli_session_id: 'cli-moved',
+          file_modified_at: day(33),
+          file_path: `${REGISTRY}/account/third/local_named.json`,
+          organization_directory: 'third',
+          prior_cli_session_ids_json: { json: [CLAUDE] },
+          title: 'The last parser',
+        },
+        touched: { file_modified_at: day(52), last_imported_at: pass(10) },
+      },
+      id: caseId('file-that-was-written-again'),
+      project: (observation) => ({
+        moved: said(observation, 'whole', 'named', [
+          'cli_session_id',
+          'file_modified_at',
+          'file_path',
+          'organization_directory',
+          'prior_cli_session_ids_json',
+          'title',
+        ]),
+        touched: said(observation, 'whole', 'child', ['file_modified_at', 'last_imported_at']),
+      }),
     },
     {
       expected: {
@@ -547,28 +536,44 @@ export const collectionDesktopRegistry: Scenario = {
       }),
     },
     {
-      // Claude Code gave it none, so the report had a part of its identity.
+      // Claude Code gave it none, so the report had a part of its identity. Desktop goes on with it under another one.
       expected: {
         ...byLook(() => 'The other parser'),
         absent: 'claude 60000000',
         first: 'The parser',
         'no directory': 'claude 60000000',
+        'too many': 'The last parser',
+        'turn back': 'The last parser',
         unchanged: 'The parser',
+        whole: 'The last parser',
       },
       id: caseId('title-in-the-report'),
-      project: (observation) => byLook((action) => nameInReport(observation, action)),
+      project: (observation) => byLook((action) => nameInReport(observation, action, CLAUDE)),
+    },
+    {
+      // The record has members of another shape. It is known all the same whom it names.
+      expected: { ...byLook(() => 'About counts'), absent: 'claude 70000000', 'no directory': 'claude 70000000' },
+      id: caseId('title-from-an-unknown-shape'),
+      project: (observation) => byLook((action) => nameInReport(observation, action, COUNTED)),
+    },
+    {
+      expected: byLook(() => 'Native'),
+      id: caseId('title-of-claude-code-stays'),
+      project: (observation) => byLook((action) => nameInReport(observation, action, TITLED)),
     },
     {
       expected: {
         absent: state('not-run', { availability: 'not-detected', reason: 'input-missing' }),
         disabled: state('not-run', { reason: 'policy-disabled' }),
         emptied: state('success', { sessions: 0 }),
-        enable: state('warning', { sessions: 7 }),
-        first: state('warning', { sessions: 5 }),
-        later: state('warning', { sessions: 6 }),
+        enable: state('warning', { sessions: 12 }),
+        first: state('warning', { sessions: 8 }),
+        later: state('warning', { sessions: 9 }),
         'no directory': state('failed', { reason: 'run-failed' }),
-        'too many': state('warning', { sessions: 0 }),
-        unchanged: state('warning', { sessions: 5 }),
+        'too many': state('warning', { sessions: 1 }),
+        'turn back': state('success', { sessions: 3 }),
+        unchanged: state('warning', { sessions: 8 }),
+        whole: state('success', { sessions: 3 }),
       },
       id: caseId('source-states'),
       project: (observation) => byLook((action) => sourceStateIn(observation, action, SOURCE, ALL_SOURCES)),
@@ -576,14 +581,15 @@ export const collectionDesktopRegistry: Scenario = {
     {
       expected: {
         ...byLook(() => []),
-        enable: LEFT_OUT,
-        first: [...LEFT_OUT, 'claudeDesktopSessions.rejectedFormat: 1'],
-        later: LEFT_OUT,
+        enable: leftOut(1),
+        first: leftOut(2),
+        later: leftOut(1),
         'too many': [
           'claudeDesktopSessions.truncated: no number',
-          `claudeDesktopSessions.rejectedFormat: ${MOST_FILES}`,
+          'claudeDesktopSessions.notRegularFile: 1',
+          `claudeDesktopSessions.rejectedFormat: ${MOST_FILES - 2}`,
         ],
-        unchanged: [...LEFT_OUT, 'claudeDesktopSessions.rejectedFormat: 1'],
+        unchanged: leftOut(2),
       },
       id: caseId('what-was-left-out-is-said'),
       project: (observation) => byLook((action) => warningsIn(observation, action, SOURCE, ALL_SOURCES)),
@@ -592,14 +598,16 @@ export const collectionDesktopRegistry: Scenario = {
       // A look that failed is known not to be whole, and one that never began leaves what the last one said.
       expected: {
         absent: null,
-        disabled: coverage([8, 5], { rejected: 2, unsupported: 1 }),
+        disabled: coverage([13, 7], { rejected: 4, unsupported: 2 }),
         emptied: coverage([0, 0]),
-        enable: coverage([9, 6], { rejected: 2, unsupported: 1 }),
-        first: coverage([8, 4], { rejected: 3, unsupported: 1 }),
-        later: coverage([8, 5], { rejected: 2, unsupported: 1 }),
+        enable: coverage([16, 10], { rejected: 4, unsupported: 2 }),
+        first: coverage([13, 6], { rejected: 5, unsupported: 2 }),
+        later: coverage([13, 7], { rejected: 4, unsupported: 2 }),
         'no directory': coverage([0, 0], { truncated: 1 }),
-        'too many': coverage([MOST_FILES, 0], { rejected: MOST_FILES, truncated: 1 }),
-        unchanged: coverage([8, 4], { rejected: 3, unsupported: 1 }),
+        'too many': coverage([MOST_FILES, 1], { rejected: MOST_FILES - 1, truncated: 1 }),
+        'turn back': coverage([3, 3]),
+        unchanged: coverage([13, 6], { rejected: 5, unsupported: 2 }),
+        whole: coverage([3, 3]),
       },
       id: caseId('how-much-was-read'),
       project: (observation) =>
@@ -617,18 +625,30 @@ export const collectionDesktopRegistry: Scenario = {
         const changed = Object.entries(after ?? {}).flatMap(([name, row]) =>
           Object.keys(row).filter((column) => !Bun.deepEquals(row[column], before?.[name]?.[column])),
         );
-        const same = (tell: (action: string) => JsonValue): string =>
-          Bun.deepEquals(tell('first'), tell('unchanged')) ? 'the same' : 'another';
+        const turns = ['first', 'unchanged'].map((action) => rowsOf(observation, action, TURNS));
         return {
           columns: [...new Set(changed)],
-          revision: same((action) => servedRevision(observation, action)),
-          store: same((action) => rowsOf(observation, action, 'usage_store_metadata')),
-          turns: same((action) => rowsOf(observation, action, TURNS)),
+          ...reportBetween(observation, 'first', 'unchanged'),
+          turns: Bun.deepEquals(turns[0], turns[1]) ? 'the same' : 'others',
         };
       },
     },
+    {
+      // A report tells nothing of it.
+      expected: { revision: 'the same', store: 'the same' },
+      id: caseId('turn-makes-no-other-report'),
+      project: (observation) => reportBetween(observation, 'whole', 'turn back'),
+    },
+    {
+      // Neither to whoever runs it, nor in telemetry, a log or any other file.
+      expected: [],
+      id: caseId('what-a-suggestion-starts-with-is-not-repeated'),
+      project: ({ actions }) =>
+        actions.flatMap(({ betrays = [], name }) => betrays.map((where) => ({ action: name, where }))),
+    },
   ],
   collects: [`collection.source/${SOURCE}`],
+  confidential: [PROMPT],
   fixture: {
     files: {
       ...machineFiles,
@@ -637,6 +657,21 @@ export const collectionDesktopRegistry: Scenario = {
         `${CLAUDE}.jsonl`,
         claudeLines([
           claudeAnswer(CLAUDE, { at: day(1), id: 'one', model: PRICED_MODEL, usage: { input: 100, output: 10 } }),
+        ]),
+        day(1),
+      ),
+      ...claudeFile(
+        `${TITLED}.jsonl`,
+        claudeLines([
+          claudeAnswer(TITLED, { at: day(1), id: 'two', model: PRICED_MODEL, usage: { input: 200, output: 20 } }),
+          { aiTitle: 'Native', sessionId: TITLED, timestamp: day(1), type: 'ai-title' },
+        ]),
+        day(1),
+      ),
+      ...claudeFile(
+        `${COUNTED}.jsonl`,
+        claudeLines([
+          claudeAnswer(COUNTED, { at: day(1), id: 'three', model: PRICED_MODEL, usage: { input: 300, output: 30 } }),
         ]),
         day(1),
       ),
@@ -675,6 +710,11 @@ export const collectionDesktopRegistry: Scenario = {
     await allow('enable', true);
     await remove([...Object.keys(FIRST), ...Object.keys(WHILE_DISABLED)]);
     await look('emptied');
+    await write(WHOLE);
+    await look('whole');
+    await write(TURN_BACK);
+    await look('turn back');
+    await remove(Object.keys(WHOLE));
     await write(TOO_MANY);
     await look('too many');
   },

@@ -444,7 +444,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 177,
+      "covered": 186,
       "pending": 0
     },
     "cli.command": {
@@ -787,6 +787,7 @@
             "collection.desktop-registry/what-was-left-out-is-said",
             "collection.desktop-registry/how-much-was-read",
             "collection.desktop-registry/member-of-an-unknown-shape",
+            "collection.desktop-registry/number-that-counts-nothing",
             "collection.desktop-registry/long-texts-are-cut"
           ],
           "disabled": [
@@ -801,6 +802,14 @@
             "collection.desktop-registry/what-became-of-each-turn",
             "collection.desktop-registry/turn-that-is-no-longer-told",
             "collection.desktop-registry/title-in-the-report",
+            "collection.desktop-registry/title-of-claude-code-stays",
+            "collection.desktop-registry/title-from-an-unknown-shape",
+            "collection.desktop-registry/message-that-is-no-answer",
+            "collection.desktop-registry/session-in-two-places",
+            "collection.desktop-registry/shapes-that-are-read",
+            "collection.desktop-registry/file-that-was-written-again",
+            "collection.desktop-registry/turn-makes-no-other-report",
+            "collection.desktop-registry/what-a-suggestion-starts-with-is-not-repeated",
             "collection.desktop-registry/unchanged-registry-says-nothing-new",
             "collection.desktop-registry/sessions-that-are-known"
           ],
