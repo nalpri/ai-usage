@@ -14,9 +14,10 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store::schema::version_of;
-use ai_usage_store::{StoreError, StoreErrorReason, json};
+use ai_usage_store::{StoreError, StoreErrorReason};
 use ai_usage_store_writer::StoreWriter;
 use older_stores::{Contents, OlderStores, contents_of};
 use rusqlite::Connection;
@@ -283,7 +284,7 @@ fn another_migration_of_the_same_store_has_its_own_count() {
 #[test]
 fn what_a_killed_start_left_is_removed_and_the_copies_of_others_stay() {
     let old = OldStore::new();
-    let mut key = json::sha256_hex("usage-store.sqlite");
+    let mut key = sha256_hex("usage-store.sqlite");
     key.truncate(16);
     fs::create_dir_all(old.snapshots()).unwrap();
     let other = "usage-store-20261205T090000000Z-schema4-pre-migration";

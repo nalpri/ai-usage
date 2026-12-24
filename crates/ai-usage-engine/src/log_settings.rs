@@ -4,6 +4,8 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+pub(crate) const DIRECTORY: &str = "AI_USAGE_LOG_DIR";
+
 /// The reason why these settings cannot be used, in one closed word that names the variable and not its value.
 pub(crate) fn refusal(variable: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
     let is_unset_or = |name: &str, known: &[&str]| {
@@ -18,7 +20,7 @@ pub(crate) fn refusal(variable: impl Fn(&str) -> Option<OsString>) -> Option<&'s
     if !is_unset_or("LOG_FORMAT", &["json", "pretty"]) {
         return Some("log-format-invalid");
     }
-    let directory = variable("AI_USAGE_LOG_DIR");
+    let directory = variable(DIRECTORY);
     if directory.is_some_and(|directory| !Path::new(&directory).is_absolute()) {
         return Some("log-dir-invalid");
     }

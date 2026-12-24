@@ -10,7 +10,7 @@
 use std::fs::DirBuilder;
 use std::os::unix::fs::{DirBuilderExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command as Program, Stdio};
+use std::process::{Child, Command as Program, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use ai_usage_config::catalogue::SourceId;
@@ -23,6 +23,10 @@ use tempfile::TempDir;
 
 /// Longer than an engine should ever need, so that one that hangs fails its test.
 pub const LONGEST: Duration = Duration::from_secs(60);
+
+/// What an engine says at each start when nothing was left behind.
+pub const NOTHING_LEFT: &str = "usage-engine recovery deletedRoots=0 deletedEntries=0 deletedBytes=0 \
+     deletedInboxFiles=0 deletedInboxBytes=0 skippedSuspicious=0 skippedSuspiciousInboxEntries=0\n";
 
 const ACCOUNT: &str = r#"{"account":{"type":"chatgpt","email":"person@example.test","planType":"pro"}}"#;
 const LIMITS: &str = r#"{"accountId":"account-one","rateLimits":{"limitId":"codex","planType":"pro","primary":{"resetsAt":1784120400,"usedPercent":20,"windowDurationMins":300}}}"#;
@@ -126,11 +130,15 @@ impl Machine {
 
     /// Starts the engine and does not wait for it.
     pub fn start(&self, arguments: &[&str]) -> Engine {
+        self.start_with(arguments, Stdio::null())
+    }
+
+    pub fn start_with(&self, arguments: &[&str], output: impl Into<Stdio>) -> Engine {
         let errors = std::fs::File::create(self.path("errors")).unwrap();
         let engine = self
             .program(env!("CARGO_BIN_EXE_ai-usage-engine"))
             .args(arguments)
-            .stdout(Stdio::null())
+            .stdout(output)
             .stderr(errors)
             .spawn()
             .unwrap();
@@ -138,6 +146,26 @@ impl Machine {
             process: engine,
             errors: self.path("errors"),
         }
+    }
+
+    /// Runs the engine to its end, and gives what it said. One that does not end is killed.
+    pub async fn run(&self, arguments: &[&str]) -> Output {
+        let mut engine = self.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+        engine.args(arguments);
+        let running = tokio::process::Command::from(engine).kill_on_drop(true).output();
+        tokio::time::timeout(LONGEST, running).await.unwrap().unwrap()
+    }
+
+    /// The names in the directory of the store.
+    pub fn stored(&self) -> Vec<String> {
+        self.names_in("store")
+    }
+
+    pub fn names_in(&self, directory: &str) -> Vec<String> {
+        let entries = std::fs::read_dir(self.path(directory)).into_iter().flatten().flatten();
+        let mut names: Vec<_> = entries.map(|entry| entry.file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
     }
 
     pub async fn serve(&self) -> Engine {
@@ -223,7 +251,7 @@ impl Engine {
         kill_process(pid, signal).unwrap();
     }
 
-    /// The code it ends with, and what it said.
+    /// The code it ends with, and what it said after its start.
     pub async fn ended(mut self) -> (Option<i32>, String) {
         let deadline = Instant::now() + LONGEST;
         loop {
@@ -241,7 +269,8 @@ impl Engine {
     }
 
     fn errors(&self) -> String {
-        std::fs::read_to_string(&self.errors).unwrap()
+        let errors = std::fs::read_to_string(&self.errors).unwrap();
+        errors.strip_prefix(NOTHING_LEFT).unwrap_or(&errors).to_owned()
     }
 }
 

@@ -6,11 +6,13 @@
 mod input;
 pub(crate) mod members;
 
+use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use serde_json::{Number, Value};
 
 use crate::instant::Instant;
-use crate::json_input;
+use crate::json_input::{self, ExactJson};
+use crate::json_output::stringify;
 use crate::model_identity::group_key;
 use crate::provenance::{ApiPrice, InvalidPrice};
 use crate::text::{cut, trimmed};
@@ -44,9 +46,13 @@ pub struct UsageRow {
     pub model_segments: Option<Vec<ModelSegment>>,
     pub models: Option<Vec<String>>,
     pub project: String,
+    #[serde(deserialize_with = "count")]
     pub tok_in: u64,
+    #[serde(deserialize_with = "count")]
     pub tok_out: u64,
+    #[serde(deserialize_with = "count")]
     pub tok_cr: u64,
+    #[serde(deserialize_with = "count")]
     pub tok_cw: u64,
     /// In US dollars, like every cost here.
     pub cost_actual: Option<f64>,
@@ -56,11 +62,16 @@ pub struct UsageRow {
     /// At the published prices. Only a part of the cost unless `cost_known`.
     pub cost_approx: f64,
     pub cost_known: bool,
+    #[serde(deserialize_with = "count")]
     pub calls: u64,
     pub duration_ms: Option<f64>,
+    #[serde(deserialize_with = "count")]
     pub turns: u64,
+    #[serde(deserialize_with = "count")]
     pub tools: u64,
+    #[serde(default, deserialize_with = "count_or_null")]
     pub lines_added: Option<u64>,
+    #[serde(default, deserialize_with = "count_or_null")]
     pub lines_deleted: Option<u64>,
     pub subagent: Option<bool>,
     pub partial: Option<bool>,
@@ -72,6 +83,9 @@ pub struct UsageRow {
     /// Never in the stored row: the savings have a table of their own, and whoever reads both puts them here.
     #[serde(skip)]
     pub rtk: Option<RtkSavings>,
+    /// The JSON of a stored name that was cut inside a character, where `name` has U+FFFD.
+    #[serde(skip)]
+    cut_name: Option<String>,
 }
 
 /// Where a Session was read. In the members that are `Option<Option<_>>`, the outer `None` is a member that is not there and
@@ -122,9 +136,13 @@ pub struct ModelSegment {
     pub cost_approx: f64,
     pub cost_known: bool,
     pub model: String,
+    #[serde(deserialize_with = "count")]
     pub tok_cr: u64,
+    #[serde(deserialize_with = "count")]
     pub tok_cw: u64,
+    #[serde(deserialize_with = "count")]
     pub tok_in: u64,
+    #[serde(deserialize_with = "count")]
     pub tok_out: u64,
 }
 
@@ -243,7 +261,20 @@ impl ModelSegment {
 impl UsageRow {
     /// Reads a stored row that was checked: `ai_usage_store::usage_row` knows the rules, this only the shape.
     pub fn from_stored(json: &str) -> Result<Self, serde_json::Error> {
-        json_input::from_str(json)
+        let mut row: Self = json_input::from_str(json)?;
+        if row.name.contains('\u{fffd}') {
+            let exact = ExactJson::read(json)?;
+            let name = exact.value().get("name");
+            row.cut_name = name.map(|name| exact.spelled(&stringify(name)).into_owned());
+        }
+        Ok(row)
+    }
+
+    /// The name as JavaScript writes it in JSON, with the half of a character that it may end with.
+    pub(crate) fn name_json(&self) -> String {
+        let cut = self.cut_name.as_ref().filter(|_| self.name.contains('\u{fffd}'));
+        cut.cloned()
+            .unwrap_or_else(|| stringify(&Value::from(self.name.as_str())))
     }
 
     pub const fn tokens(&self) -> TokenCounts {
@@ -335,26 +366,22 @@ impl UsageRow {
         let segments = self.segments();
         let named = self.models.as_deref().filter(|models| !models.is_empty());
         let named = named.unwrap_or(std::slice::from_ref(&self.model));
-        let mut keys: Vec<String> = Vec::new();
-        for name in segments.iter().map(|segment| &segment.model).chain(named) {
-            let key = group_key(name);
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
-        keys
+        let names = segments.iter().map(|segment| &segment.model).chain(named);
+        input::unique(names.map(|name| group_key(name)))
     }
 
-    /// Gives a Claude Session that is only named by its id the title that the Desktop application has for it. A name that
-    /// says more stays.
+    /// Gives a Claude Session that is only named by its id the title that the Desktop application has for that id. A name
+    /// that says more stays.
     pub fn set_desktop_title(&mut self, title: &str) {
-        if self.source.harness_key != "claude" || self.title_source != Some(TitleSource::Id) {
+        let has_id = self.source.source_session_id.as_ref().is_some_and(|id| !id.is_empty());
+        if self.source.harness_key != "claude" || self.title_source != Some(TitleSource::Id) || !has_id {
             return;
         }
         let title = cut(trimmed(title), MAX_DESKTOP_TITLE_UNITS);
         let title = trimmed(&title);
         if !title.is_empty() {
             title.clone_into(&mut self.name);
+            self.cut_name = None;
             self.title_source = Some(TitleSource::Desktop);
         }
     }
@@ -377,6 +404,34 @@ impl RowSource {
     pub fn artifact(&self) -> Option<&str> {
         self.artifact_path.as_ref()?.as_deref()
     }
+}
+
+/// A counter, however it is written: `0`, `-0`, `0.0` and `0e0` are one number to JavaScript.
+fn count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let number = Number::deserialize(deserializer)?;
+    exact_count(&number).ok_or_else(|| D::Error::custom("a number that is no counter"))
+}
+
+fn count_or_null<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    let number: Option<Number> = Option::deserialize(deserializer)?;
+    let count =
+        number.map(|number| exact_count(&number).ok_or_else(|| D::Error::custom("a number that is no counter")));
+    count.transpose()
+}
+
+fn exact_count(number: &Number) -> Option<u64> {
+    if let Some(count) = number.as_u64() {
+        return Some(count);
+    }
+    let count = number.as_f64()?;
+    #[expect(clippy::cast_precision_loss, reason = "2^53 - 1 is exact")]
+    let is_count = count.fract() == 0.0 && (0.0..=MAX_EXACT_INTEGER as f64).contains(&count);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a whole number between 0 and 2^53"
+    )]
+    is_count.then_some(count as u64)
 }
 
 /// A member that is there. One that is not has the default of serde, the outer `None`.

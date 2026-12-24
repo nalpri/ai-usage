@@ -1,5 +1,6 @@
 //! What the engine says on standard error, for whoever reads its journal: one line for each failure, made of closed
-//! words. No line holds a path, an answer of a provider or the text of an error.
+//! words. No line holds a path, an answer of a provider or the text of an error. Standard output is for the document that
+//! was asked for.
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -9,11 +10,15 @@ use std::{fmt, thread};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::CommandName;
+use tokio_util::sync::CancellationToken;
 
 /// The lines that may wait for whoever reads standard error.
 const WAITING: usize = 256;
 /// How long the end of the process waits for its last lines to be read.
 const LAST_LINES: Duration = Duration::from_secs(1);
+
+/// How long the answer may still wait for its reader once the engine was told to stop.
+const LAST_READER: Duration = Duration::from_secs(5);
 
 static JOURNAL: LazyLock<Arc<Journal>> = LazyLock::new(|| Journal::writing_to(io::stderr()));
 
@@ -41,6 +46,8 @@ pub(crate) enum StartupFailure {
     Setting(&'static str),
     /// Before the first phase, or after the last one.
     Unnamed,
+    /// The engine started for one command, and failed afterwards.
+    Command,
 }
 
 /// What did not end as it should when the engine stopped.
@@ -49,6 +56,29 @@ pub(crate) enum Cleanup {
     ControlServer,
     Rendezvous,
     Runtime,
+}
+
+/// Why a provider was not asked when it was due. What it answered when it was asked is told by [`source_failed`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Miss {
+    /// No engine ran.
+    EngineStopped,
+    /// The engine ran, and had no time for it: it was paused, or the machine had none to give.
+    EngineHeldUp,
+    /// The provider before it did not end.
+    LaneBusy,
+    MachineAsleep,
+}
+
+impl fmt::Display for Miss {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::EngineStopped => "engine-stopped",
+            Self::EngineHeldUp => "engine-held-up",
+            Self::LaneBusy => "lane-busy",
+            Self::MachineAsleep => "machine-asleep",
+        })
+    }
 }
 
 impl fmt::Display for Phase {
@@ -79,6 +109,7 @@ impl fmt::Display for StartupFailure {
             }
             Self::Setting(reason) => write!(formatter, "startup-failure startupReason={reason}"),
             Self::Unnamed => formatter.write_str("startup-failure"),
+            Self::Command => formatter.write_str("command-failure"),
         }
     }
 }
@@ -163,6 +194,22 @@ pub(crate) fn finish() {
     JOURNAL.finish();
 }
 
+/// Writes the document that whoever started the engine asked for. They may take as long as they like to read it, until
+/// `stopping`: whoever waits here holds nothing that somebody else could need.
+pub(crate) async fn answer(document: String, stopping: CancellationToken) -> io::Result<()> {
+    let mut writing = tokio::task::spawn_blocking(move || {
+        let mut output = io::stdout().lock();
+        writeln!(output, "{document}")?;
+        output.flush()
+    });
+    let written = tokio::select! {
+        biased;
+        written = &mut writing => written,
+        () = stopping.cancelled() => tokio::time::timeout(LAST_READER, writing).await?,
+    };
+    written.map_err(io::Error::other)?
+}
+
 pub(crate) fn cleanup_failed(cleanup: Cleanup) {
     line(format_args!("usage-engine cleanupFailure={cleanup}"));
 }
@@ -175,6 +222,13 @@ pub(crate) fn events_failed() {
 /// `failure` is a closed word: the reason of a provider or of the store.
 pub(crate) fn source_failed(source: SourceId, failure: &str) {
     line(format_args!("usage-engine sourceFailure={source} reason={failure}"));
+}
+
+/// A source was not read at its cadence, so many times in a row.
+pub(crate) fn source_missed(source: SourceId, miss: Miss, cadences: u64) {
+    line(format_args!(
+        "usage-engine sourceMissed={source} reason={miss} cadences={cadences}"
+    ));
 }
 
 /// `reason` is a closed word.
@@ -265,6 +319,7 @@ mod tests {
                 "startup-failure startupReason=log-level-invalid",
             ),
             (StartupFailure::Unnamed, "startup-failure"),
+            (StartupFailure::Command, "command-failure"),
         ] {
             assert_eq!(failure.to_string(), format!("{first}{expected}"));
         }

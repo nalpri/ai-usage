@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use ai_usage_platform::process::owner::Owner;
 use serde_json::Value;
 
 use super::claims::{
@@ -18,7 +19,6 @@ use super::files::{
     look_at, open_unfollowed, read_measured, remove_abandoned, remove_if_unchanged, stat_if_readable,
     stat_unless_absent, temporary_owner,
 };
-use super::owner::Owner;
 use super::{LeaseError, POLL, Step, Steps};
 
 /// How long a file that is being published may keep the name it was written under, or hold half a record.
