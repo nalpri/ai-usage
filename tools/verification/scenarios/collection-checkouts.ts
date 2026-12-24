@@ -348,6 +348,7 @@ export const collectionCheckouts: Scenario = {
       project: (observation) => reportBetween(observation, 'registry', 'sixth'),
     },
   ],
+  collects: [`collection.source/${SOURCE}`],
   fixture: {
     files: { ...machineFiles, ...CLAUDE_SESSIONS },
     id: 'collection.checkouts',
@@ -415,6 +416,7 @@ export const collectionCheckoutsWithoutGit: Scenario = {
       },
     },
   ],
+  collects: [`collection.source/${SOURCE}`],
   fixture: { files: machineFiles, id: 'collection.checkouts-without-git', tools: {}, version: 1 },
   id: 'collection.checkouts-without-git',
   perform: async ({ play }) => {
