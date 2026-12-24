@@ -24,6 +24,7 @@ pub mod number;
 pub mod openapi;
 pub mod operation;
 pub mod quota;
+pub mod read;
 mod reader;
 pub mod refusal;
 pub mod report;

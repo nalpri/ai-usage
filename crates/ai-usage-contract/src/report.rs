@@ -1,5 +1,8 @@
 //! The report as a whole: its current revision, and what a page shows of it before it asks for any list.
 
+mod breakdown;
+mod scope;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 use utoipa::openapi::schema::{ObjectBuilder, Type};
@@ -14,12 +17,27 @@ use crate::request::{EmptyRequest, not_null};
 use crate::session::SessionRow;
 use crate::text::{Instant, Name, Revision};
 
+pub use breakdown::{
+    Breakdown, BreakdownContext, BreakdownGroup, BreakdownGroups, BreakdownRequest, BreakdownResult,
+    ConfiguredProjectGroup, FocusedBreakdown, LineMeasurement, ProjectBreakdown, ReadBreakdown, ReportedProjectGroup,
+    ReportedProjectSource, SelectionGroup, TokenFlow, TokenFlowLink,
+};
+pub use scope::{ReportDimension, ReportScope};
+
 /// The first answer of a page is no larger. What does not fit is left out and counted.
 const MAXIMUM_ANSWER_BYTES: usize = 512 * 1024;
 const FAMILIES: &[(Family, u16)] = &[
     (Family::ForbiddenDemo, 500),
     (Family::IncompatibleStore, 500),
     (Family::Unavailable, 500),
+];
+
+/// Why a question about one revision is refused.
+const FOCUSED_FAMILIES: &[(Family, u16)] = &[
+    (Family::ForbiddenDemo, 500),
+    (Family::IncompatibleStore, 500),
+    (Family::InvalidInput, 500),
+    (Family::RevisionExpired, 500),
 ];
 
 /// The published revision that a page reads its lists from.
