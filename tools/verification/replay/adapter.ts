@@ -4,7 +4,7 @@ import { VerificationRefusal } from '../refusal';
 import type { Found } from '../sandbox/discovery';
 import { type Clock, DEFAULT_LAYOUT, INNER, INTERRUPTED_LOG, type Layout } from '../sandbox/environment';
 import type { RunningStep, Sandbox, StepResult } from '../sandbox/sandbox';
-import type { HttpRequest, InterruptionPoint, ProductAction } from './action';
+import { type HttpRequest, type InterruptionPoint, type ProductAction, valueAt } from './action';
 import type { Alteration, Interruption } from './alterations';
 import { comparedHeaders } from './headers';
 import { asModule, type ConfigurationFile } from './installation';
@@ -152,7 +152,15 @@ const givenVariables = (env: Readonly<Record<string, string>> | undefined): stri
   return [...BUN, `${INNER.verifier}/with-environment.ts`, JSON.stringify(env)];
 };
 
-const databaseIn = ({ home }: Places): string => path.posix.join(home, '.config', 'ai-usage', 'usage-store.sqlite');
+const configurationIn = ({ home }: Places): string => path.posix.join(home, '.config', 'ai-usage');
+const databaseIn = (places: Places): string => path.posix.join(configurationIn(places), 'usage-store.sqlite');
+
+/** What every writer of the name of the machine waits for, the reference and a port alike: they share that file. */
+const lockOfMachine = (places: Places): string => path.posix.join(configurationIn(places), 'machine.json.lock');
+/** How long an engine that was told to end may still listen before the file it waits for is let go. A writer waits 15 s. */
+const LISTENS_AFTER_END_MS = 3000;
+/** What an engine that gives up its command does with it, it has done by then. */
+const GIVEN_UP_AFTER_MS = 300;
 
 const serversOf = (places: Places, { engine, web }: Pick<Programs, 'engine' | 'web'>): Adapter['servers'] => ({
   engine: {
@@ -174,9 +182,49 @@ const serversOf = (places: Places, { engine, web }: Pick<Programs, 'engine' | 'w
 const INTERRUPTION_VARIABLE = 'VERIFICATION_INTERRUPTION';
 
 interface ServerEnding {
+  /** Once it was told, and before its end is waited for. */
+  readonly afterwards?: () => Promise<void>;
   readonly env: Readonly<Record<string, string>>;
   readonly signal: 'SIGKILL' | 'SIGTERM';
 }
+
+/** Asks a server, and waits until what it was asked is done, unless it is to be left at work. */
+type AskServer = (requests: readonly HttpRequest[], isLeftAtWork?: boolean) => Promise<JsonValue>;
+
+const describeResponse = (response: Response): JsonValue =>
+  'failure' in response
+    ? response
+    : { body: readWire(response.body), headers: comparedHeaders(response.headers), status: response.status };
+
+/** The commands that an engine says it took. How each of them ends it tells later. */
+const commandsTaken = (requests: readonly HttpRequest[], responses: readonly Response[]): string[] =>
+  requests.flatMap(({ method, path: asked }, index) => {
+    if (method !== 'POST' || asked !== '/v1/commands') {
+      return [];
+    }
+    const { body = '' } = responses[index] as { readonly body?: string };
+    const answered = readWire(body);
+    const commandId = valueAt(answered, ['commandId']);
+    return valueAt(answered, ['ok']) === true && typeof commandId === 'string' ? [commandId] : [];
+  });
+
+/** A server is asked through `send`, which waits for what its status tells of. `untilOver` waits for commands. */
+const askingThrough =
+  (
+    { response: received }: Transport,
+    send: (requests: readonly HttpRequest[]) => Promise<readonly Response[]>,
+    untilOver: (commandIds: readonly string[]) => Promise<unknown>,
+  ): AskServer =>
+  async (requests, isLeftAtWork = false) => {
+    const responses = await send(requests);
+    const commandIds = commandsTaken(requests, responses);
+    if (commandIds.length > 0 && !isLeftAtWork) {
+      await untilOver(commandIds);
+      // What a command that is over has left to do, such as the run of a source it enabled.
+      await send([]);
+    }
+    return requests.map((asked, index) => describeResponse(received(asked, responses[index] as Response)));
+  };
 
 const TOLD_TO_END: ServerEnding = { env: {}, signal: 'SIGTERM' };
 /** The lock it leaves on its log is waited for by the wall clock, which a frozen clock never moves. */
@@ -251,6 +299,55 @@ const endOf = async (probe: RunningStep, server: Promise<unknown>): Promise<Step
   return await probe.finished;
 };
 
+const isDone = ({ ending, exitCode }: StepResult): boolean => ending === 'exited' && exitCode === 0;
+
+/** What a script of the harness prints. One that fails is a failure of the harness, whatever made it. */
+const printedBy = async (what: string, script: Promise<StepResult>): Promise<string> => {
+  const ended = await script;
+  if (!isDone(ended)) {
+    throw probeFailed(what, ended);
+  }
+  return ended.stdout;
+};
+
+interface Serving {
+  readonly during: (ask: AskServer, requests: readonly HttpRequest[]) => Promise<JsonValue>;
+  readonly ending: ServerEnding;
+}
+
+/** The engine is told to end once it is done with all it was asked. */
+const ONE_AFTER_THE_OTHER: Serving = { during: (ask, requests) => ask(requests), ending: TOLD_TO_END };
+
+/** The engine is told to end while it waits for the file that renames the machine. Only then is that let go. */
+const endingAmidRenaming = (places: Places, hold: (plan: JsonValue) => Promise<StepResult>): Serving => {
+  const lock = lockOfMachine(places);
+  const what = 'The holder of a file';
+  let isHeld = false;
+  return {
+    during: async (ask, requests) => {
+      await ask([]);
+      await printedBy(what, hold({ take: lock }));
+      isHeld = true;
+      return ask(requests, true);
+    },
+    ending: {
+      ...TOLD_TO_END,
+      afterwards: async () => {
+        if (isHeld) {
+          const { enginePort: port } = places;
+          const plan = { afterMs: GIVEN_UP_AFTER_MS, letGo: lock, port, timeoutMs: LISTENS_AFTER_END_MS };
+          await printedBy(what, hold(plan));
+        }
+      },
+    },
+  };
+};
+
+const servingFor = (
+  { isToldToEndMeanwhile }: Extract<ProductAction, { readonly kind: 'engine-http' }>,
+  ...held: Parameters<typeof endingAmidRenaming>
+): Serving => (isToldToEndMeanwhile === true ? endingAmidRenaming(...held) : ONE_AFTER_THE_OTHER);
+
 /** One implementation at the places it is given. Whatever it is made of, it is started, asked and described alike. */
 export const adapterOf = (id: string, places: Places, programs: Programs): Adapter => ({
   configuration: programs.configuration,
@@ -283,12 +380,11 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         ...(input === undefined ? {} : { stdin: JSON.stringify(input) }),
         timeoutMs,
       });
-    const isDone = ({ ending, exitCode }: StepResult): boolean => ending === 'exited' && exitCode === 0;
 
     /** Starts a server, sends it requests once it is idle, and stops it. `during` runs while it serves. */
     const serve = async <Result>(
       { command, cwd, env, ...reached }: ServerPlan,
-      during: (ask: (requests: readonly HttpRequest[]) => Promise<JsonValue>) => Promise<Result>,
+      during: (ask: AskServer) => Promise<Result>,
       ending = TOLD_TO_END,
     ): Promise<{ readonly result: Result | null; readonly server: JsonValue }> => {
       const running = sandbox.start({
@@ -302,31 +398,25 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
       const finished = running.finished.finally(() => {
         hasEnded = true;
       });
-      const ask = async (requests: readonly HttpRequest[]): Promise<JsonValue> => {
-        const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests: requests.map(transport.request) };
-        const probe = sandbox.start({
+      /** Runs a script beside the server, which has no reason to outlive it. */
+      const probe = (what: string, [script, ...given]: readonly string[], plan?: object): Promise<string> => {
+        const started = sandbox.start({
           clock,
-          command: [...BUN, `${INNER.verifier}/http-client.ts`],
+          command: [...BUN, `${INNER.verifier}/${script}`, ...given],
           env: environment,
-          stdin: JSON.stringify(plan),
+          ...(plan === undefined ? {} : { stdin: JSON.stringify(plan) }),
           timeoutMs: PROBE_TIMEOUT_MS,
         });
-        const answered = await endOf(probe, finished);
-        if (!isDone(answered)) {
-          throw probeFailed('The HTTP client', answered);
-        }
-        const responses = JSON.parse(answered.stdout) as readonly Response[];
-        return requests.map((asked, index) => {
-          const response = transport.response(asked, responses[index] as Response);
-          return 'failure' in response
-            ? response
-            : {
-                body: readWire(response.body),
-                headers: comparedHeaders(response.headers),
-                status: response.status,
-              };
-        });
+        return printedBy(what, endOf(started, finished));
       };
+      const send = async (requests: readonly HttpRequest[]): Promise<readonly Response[]> => {
+        const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests: requests.map(transport.request) };
+        return JSON.parse(await probe('The HTTP client', ['http-client.ts'], plan));
+      };
+      const ask = askingThrough(transport, send, (commandIds) => {
+        const plan = { ...reached, commandIds, timeoutMs: READY_TIMEOUT_MS };
+        return probe('The reader of the ends of commands', ['command-ends.ts'], plan);
+      });
       /** Whether a client would trust the document of an engine. A server that is asked at a known port has none. */
       const find = async ({ port, rendezvous }: typeof reached): Promise<Found> => {
         if (rendezvous === undefined) {
@@ -335,17 +425,8 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         const publishMs = publishingTime.get(sandbox) ?? READY_TIMEOUT_MS;
         const root = environment.AI_USAGE_ROOT_DIR;
         const place = [rendezvous, root, port, databaseIn(places), READY_TIMEOUT_MS, publishMs].map(String);
-        const probe = sandbox.start({
-          clock,
-          command: [...BUN, `${INNER.verifier}/discovery-check.ts`, ...place],
-          env: environment,
-          timeoutMs: PROBE_TIMEOUT_MS,
-        });
-        const answered = await endOf(probe, finished);
-        if (!isDone(answered)) {
-          throw probeFailed('The reader of the discovery document', answered);
-        }
-        const found = JSON.parse(answered.stdout) as Found;
+        const what = 'The reader of the discovery document';
+        const found = JSON.parse(await probe(what, ['discovery-check.ts', ...place])) as Found;
         if (found.refusal !== null) {
           publishingTime.set(sandbox, Math.max(0, publishMs - found.thereMs));
         }
@@ -368,6 +449,7 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         }
       } finally {
         await running.signal(ending.signal).catch(() => undefined);
+        await ending.afterwards?.();
         await finished;
       }
       const server = describeServer(await finished);
@@ -423,7 +505,10 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
           : describeInterrupted(await run(command, { env }));
       }
       case 'engine-http': {
-        const { result, server } = await serve(engineServer, (ask) => ask(action.requests));
+        const { during, ending } = servingFor(action, places, (plan) =>
+          run([...BUN, `${INNER.verifier}/held-file.ts`], { input: plan }),
+        );
+        const { result, server } = await serve(engineServer, (ask) => during(ask, action.requests), ending);
         return { responses: result, server };
       }
       case 'procedures': {

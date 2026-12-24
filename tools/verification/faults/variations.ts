@@ -1,7 +1,9 @@
 import type { Fault } from '../replay/faults';
 import type { Scenario } from '../replay/replay';
+import { engineCommandRefusal } from '../scenarios/engine-command-refusal';
 import { quotaWindowCoverage } from '../scenarios/quota-window-coverage';
 import { reportPinnedRevision } from '../scenarios/report-pinned-revision';
+import { GIVES_UP_ITS_COMMAND } from './store';
 
 /** A change of the implementation that nobody can observe where the comparison looks. It must go unreported. */
 export interface Variation {
@@ -55,5 +57,11 @@ export const VARIATIONS: readonly Variation[] = [
     change: { action: 'first-collection', kind: 'excess', program: REWRITE_STORE },
     id: 'report-store-pages-written-again',
     scenario: reportPinnedRevision,
+  },
+  {
+    // It is told to end only once each command is over. `engine.told-to-end` looks at the moment before.
+    change: GIVES_UP_ITS_COMMAND,
+    id: 'commands-given-up-by-an-engine-that-is-told-to-end',
+    scenario: engineCommandRefusal,
   },
 ];

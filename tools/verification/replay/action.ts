@@ -53,8 +53,15 @@ export type SingleAction =
     }
   /** One engine command in a process of its own, given as the raw text it receives. It may be killed on the way. */
   | { readonly interruptedAt?: InterruptionPoint; readonly kind: 'engine-once'; readonly request: string }
-  /** Requests to a serving engine's private endpoint. */
-  | { readonly kind: 'engine-http'; readonly requests: readonly HttpRequest[] }
+  /**
+   * Requests to a serving engine's private endpoint. With `isToldToEndMeanwhile` the engine is told to end while it
+   * renames the machine, as one of them asks: that cannot be over before, because the harness holds the file it writes.
+   */
+  | {
+      readonly isToldToEndMeanwhile?: true;
+      readonly kind: 'engine-http';
+      readonly requests: readonly HttpRequest[];
+    }
   /** Questions the pages ask, by the name and the input of each. How they travel is the adapter's affair. */
   | { readonly calls: readonly ProcedureCall[]; readonly kind: 'procedures' }
   /** Requests to the production web server, for what only HTTP can say. `besideEngine` runs a real engine too. */
@@ -81,7 +88,11 @@ export interface Awaited {
  * One of several things done as one action. Whether an engine is there is said once, for all of them. With `until` it is
  * asked again until its answer is there, or time is up: for work that goes on behind an answer.
  */
-export type Step = SingleAction & { readonly besideEngine?: never; readonly until?: Awaited };
+export type Step = SingleAction & {
+  readonly besideEngine?: never;
+  readonly isToldToEndMeanwhile?: never;
+  readonly until?: Awaited;
+};
 
 /**
  * Several things done as one action, by name: one after the other, or all at once. `besideEngine` gives them one real
