@@ -1,9 +1,9 @@
 //! The options of `report`.
 
-use ai_usage_control::command::Harness;
 use ai_usage_domain::instant::Instant;
 use ai_usage_reports::report::{ReportQuery, ReportSort};
 
+use super::collection::Selection;
 use crate::arguments::{ArgumentError, value_of};
 
 const MS_PER_HOUR: f64 = 3_600_000.0;
@@ -40,12 +40,11 @@ pub(crate) struct View {
     /// `None` for colours on a terminal only.
     pub(crate) colours: Option<bool>,
     pub(crate) format: Format,
-    pub(crate) harness: Option<Harness>,
-    pub(crate) has_cursor: bool,
     pub(crate) limit: Option<f64>,
     pub(crate) min_tokens: f64,
     /// In lower case.
     pub(crate) project: Option<String>,
+    pub(crate) selection: Selection,
     pub(crate) since: Option<Length>,
     pub(crate) sort: ReportSort,
 }
@@ -79,11 +78,10 @@ impl View {
         let mut view = Self {
             colours: None,
             format: Format::Table { is_wide: false },
-            harness: None,
-            has_cursor: true,
             limit: None,
             min_tokens: 1.0,
             project: None,
+            selection: Selection::default(),
             since: None,
             sort: ReportSort::Date,
         };
@@ -96,11 +94,7 @@ impl View {
                     let length = Length::parse(written);
                     view.since = Some(length.ok_or_else(|| refused("--since expects e.g. 24h, 30d, 12w"))?);
                 }
-                "--harness" => {
-                    let written = value_of(option, options.next())?.to_lowercase();
-                    let expected = "--harness expects one of: claude|codex|opencode|cursor";
-                    view.harness = Some(Harness::parse(&written).ok_or_else(|| refused(expected))?);
-                }
+                "--harness" => view.selection.harness = Some(Selection::harness_of(option, options.next())?),
                 "--project" => view.project = Some(value_of(option, options.next())?.to_lowercase()),
                 "--limit" => view.limit = Some(count_of(option, options.next())?),
                 "--min-tokens" => view.min_tokens = count_of(option, options.next())?,
@@ -114,7 +108,7 @@ impl View {
                         return Err(refused("--json, --csv, and --payload-json are mutually exclusive"));
                     }
                 }
-                "--no-cursor" => view.has_cursor = false,
+                "--no-cursor" => view.selection.has_cursor = false,
                 "--no-color" => view.colours = Some(false),
                 "--color" => view.colours = Some(true),
                 "--wide" => is_wide = true,
@@ -134,8 +128,7 @@ impl View {
     /// What it asks of a report that is read at this moment.
     pub(crate) fn query(&self, since: Option<Instant>) -> ReportQuery {
         ReportQuery {
-            harness: self.harness.map(Harness::as_str),
-            has_cursor: self.has_cursor,
+            selection: self.selection.into(),
             since,
             project: self.project.clone(),
             limit: self.limit,

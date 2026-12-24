@@ -16,7 +16,7 @@ use ai_usage_platform::clock::Clock;
 use ai_usage_platform::event_log::{Cause, EventLog, Execution, Outcome};
 use ai_usage_store::{StoreError, StoreErrorReason};
 use ai_usage_store_writer::StoreWriter;
-use ai_usage_store_writer::served::{self, PublishError, ReportSettings, RetainedRevisions, TrustedRevision};
+use ai_usage_store_writer::served::{self, Findings, PublishError, ReportSettings, RetainedRevisions};
 use jiff::Timestamp;
 
 use crate::events;
@@ -53,7 +53,7 @@ pub(crate) struct Publisher {
     log: EventLog,
     store: Store,
     /// Only the thread of the store takes it.
-    trusted: Arc<Mutex<TrustedRevision>>,
+    findings: Arc<Mutex<Findings>>,
     /// Whether the journal says already that the report is too large. It says so again after a report that was not.
     has_told_size: Arc<AtomicBool>,
 }
@@ -65,7 +65,7 @@ impl Publisher {
             files,
             log,
             store,
-            trusted: Arc::default(),
+            findings: Arc::default(),
             has_told_size: Arc::default(),
         }
     }
@@ -108,13 +108,13 @@ impl Publisher {
     /// Publishes with the configuration of this moment, then deletes the revisions no reader can use any more. It is not
     /// interrupted: whoever waits for it no more leaves it to its end.
     async fn publish_now(&self) -> Result<served::Publication, Unpublished> {
-        let (clock, files, trusted) = (self.clock, self.files.clone(), Arc::clone(&self.trusted));
+        let (clock, files, findings) = (self.clock, self.files.clone(), Arc::clone(&self.findings));
         let log = self.log.clone();
         let published = self.store.write(move |writer| {
             let now = clock.now();
             let read_settings = || files.read_effective().map(|config| ReportSettings::of(&config));
-            let mut trusted = trusted.lock().unwrap_or_else(PoisonError::into_inner);
-            let published = match served::publish(writer, read_settings, now, &mut trusted) {
+            let mut findings = findings.lock().unwrap_or_else(PoisonError::into_inner);
+            let published = match served::publish(writer, read_settings, now, &mut findings) {
                 Ok(published) => published,
                 Err(PublishError::Settings(_)) => return Ok(None),
                 Err(PublishError::Store(error)) => return Err(error),

@@ -7,7 +7,8 @@ use ai_usage_store::{StoreErrorReason, StoreSnapshot};
 use jiff::Timestamp;
 use serde::Deserialize;
 
-use super::published::{Answer, Content, assert_same_answers, make};
+use super::content::Content;
+use super::published::{Answer, assert_same_answers, make};
 use super::{homes_of, private_place};
 
 #[derive(Deserialize)]
