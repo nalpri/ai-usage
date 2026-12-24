@@ -51,6 +51,7 @@
 
 mod announcements;
 mod campaign;
+mod file_transfer;
 mod idle;
 mod json_body;
 mod listener;
@@ -70,6 +71,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 mod trust;
+mod withheld;
 
 use std::io::Write as _;
 use std::process::{ExitCode, exit};

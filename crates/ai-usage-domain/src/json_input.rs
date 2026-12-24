@@ -105,6 +105,15 @@ impl ExactJson {
         &self.value
     }
 
+    pub fn value_mut(&mut self) -> &mut Value {
+        &mut self.value
+    }
+
+    /// A value made of parts of this one and of what [`adopted`](Self::adopted) gave, with the halves in it.
+    pub fn with_value(&self, value: Value) -> Self {
+        Self { value, mark: self.mark }
+    }
+
     /// A value from elsewhere, to be written with parts of this one: a mark in its texts is that character, and no half.
     pub fn adopted(&self, value: Value) -> Value {
         let Some(mark) = self.mark else {
