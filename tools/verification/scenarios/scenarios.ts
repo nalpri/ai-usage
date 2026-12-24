@@ -23,6 +23,7 @@ import { reportSessionsAtScaleSmall } from './report-sessions-at-scale-small';
 import { storeInterruptedWrite } from './store-interrupted-write';
 import { storeMissing } from './store-missing';
 import { storeRefusedVersions } from './store-refused-versions';
+import { webFileTransfer } from './web-file-transfer';
 
 /** Every scenario an implementation is held to. */
 export const SCENARIOS: readonly Scenario[] = [
@@ -50,4 +51,5 @@ export const SCENARIOS: readonly Scenario[] = [
   reportSessionsAtScaleSmall,
   collectionCodexHistories,
   storeRefusedVersions,
+  webFileTransfer,
 ];
