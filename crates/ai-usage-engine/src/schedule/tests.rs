@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ai_usage_config::sections::source_policies::SourcePolicies;
 use ai_usage_control::identity::InstanceId;
-use ai_usage_control::source_control::{Lifecycle, ProgressPhase};
+use ai_usage_control::source_control::{Availability, Lifecycle, ProgressPhase};
 use futures_util::future::BoxFuture;
 use tokio::sync::Semaphore;
 
@@ -96,10 +96,20 @@ struct Scheduled {
     serving: JoinHandle<()>,
     stopping: CancellationToken,
     told: Arc<Mutex<Vec<Snapshot>>>,
+    slept: Arc<Mutex<Duration>>,
 }
 
 impl Scheduled {
     async fn new(sources: Vec<Arc<Fake>>) -> Self {
+        Self::collecting(Collecting::AtItsCadence, sources).await
+    }
+
+    async fn collecting(collecting: Collecting, sources: Vec<Arc<Fake>>) -> Self {
+        Self::telling_after(Duration::ZERO, collecting, sources).await
+    }
+
+    /// Every state takes `delay` to be told.
+    async fn telling_after(delay: Duration, collecting: Collecting, sources: Vec<Arc<Fake>>) -> Self {
         let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
         let ported: Vec<SourceId> = sources.iter().map(|source| source.id).collect();
         let state = State::new(
@@ -110,15 +120,24 @@ impl Scheduled {
             clock.now(),
         );
         let told = Arc::new(Mutex::new(Vec::new()));
+        let slept = Arc::new(Mutex::new(Duration::from_secs(60)));
         let stopping = CancellationToken::new();
         let (schedule, serving) = Schedule::start(Setup {
             clock,
+            collecting,
+            slept: Box::new({
+                let slept = Arc::clone(&slept);
+                move || *slept.lock().unwrap()
+            }),
             sources: sources.into_iter().map(|source| source as Arc<dyn Source>).collect(),
             state,
             stopping: stopping.clone(),
             tell: Box::new({
                 let told = Arc::clone(&told);
-                move |snapshot| told.lock().unwrap().push(snapshot)
+                move |snapshot| {
+                    std::thread::sleep(delay);
+                    told.lock().unwrap().push(snapshot);
+                }
             }),
         })
         .await;
@@ -127,6 +146,7 @@ impl Scheduled {
             serving,
             stopping,
             told,
+            slept,
         }
     }
 
@@ -380,6 +400,116 @@ async fn every_state_is_told_once_and_in_order() {
         let entry = entry_in(snapshot, SourceId::ClaudeUsageLimits);
         entry.progress.is_some() && entry.lifecycle == Lifecycle::Running
     }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_that_was_due_while_the_machine_slept_is_read_once_soon_after() {
+    let source = answering(|| Ok(RunReport::default()));
+    let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+    pass(MOMENT).await;
+    *scheduled.slept.lock().unwrap() += 20 * CADENCE;
+    pass(LOOK).await;
+    assert_eq!(source.started(), 2);
+    pass(CADENCE - LOOK).await;
+    assert_eq!(source.started(), 2);
+
+    // A sleep that ends before the source is due brings it nearer by as much as the clock on the wall went on.
+    let source = answering(|| Ok(RunReport::default()));
+    let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+    pass(MOMENT).await;
+    *scheduled.slept.lock().unwrap() += CADENCE / 2;
+    pass(CADENCE / 2 - LOOK).await;
+    assert_eq!(source.started(), 1);
+    pass(LOOK + MOMENT).await;
+    assert_eq!(source.started(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reading_that_was_due_for_a_cadence_was_missed_for_a_reason() {
+    let mut due = Due {
+        at: Instant::now(),
+        asleep: Duration::ZERO,
+    };
+    pass(CADENCE - MOMENT).await;
+    assert_eq!(due.miss(CADENCE, Duration::ZERO), None);
+    pass(MOMENT).await;
+    assert_eq!(due.miss(CADENCE, Duration::ZERO), Some((Miss::EngineHeldUp, 1)));
+    assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::LaneBusy, 1)));
+    due.advance(10 * CADENCE);
+    assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::MachineAsleep, 11)));
+
+    // A sleep that was over before the date has nothing to do with it, and a short one after it explains little.
+    let mut due = Due {
+        at: Instant::now() + CADENCE,
+        asleep: Duration::ZERO,
+    };
+    due.advance(CADENCE / 2);
+    pass(2 * CADENCE).await;
+    due.advance(SHORTEST_SLEEP);
+    assert_eq!(due.miss(CADENCE, Duration::ZERO), Some((Miss::EngineHeldUp, 1)));
+    assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::LaneBusy, 1)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reading_during_which_the_machine_slept_is_not_made_again_at_once() {
+    for slept in [100 * CADENCE, CADENCE - LOOK] {
+        let permits = Arc::new(Semaphore::new(0));
+        let source = held(SourceId::ClaudeUsageLimits, Lane::Provider, &permits);
+        let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+        pass(MOMENT).await;
+        assert_eq!(source.started(), 1);
+        // The end of the run is the first thing that the engine hears of after it woke.
+        *scheduled.slept.lock().unwrap() += slept;
+        permits.add_permits(2);
+        pass(CADENCE - MOMENT).await;
+        assert_eq!(source.started(), 1, "{slept:?}");
+        pass(2 * MOMENT).await;
+        assert_eq!(source.started(), 2, "{slept:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_engine_for_one_command_reads_what_it_is_asked_for_and_nothing_else() {
+    let quota = answering(|| Ok(RunReport::default()));
+    let permits = Arc::new(Semaphore::new(9));
+    let sessions = held(SourceId::ClaudeSessions, Lane::Heavy, &permits);
+    let scheduled = Scheduled::collecting(Collecting::OnDemand, vec![Arc::clone(&quota), Arc::clone(&sessions)]).await;
+    pass(2 * CADENCE).await;
+    assert_eq!((quota.started(), sessions.started()), (0, 0));
+
+    let ended = scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap();
+    assert_eq!((ended.has_run, ended.entry.next_due_at), (true, None));
+    pass(2 * CADENCE).await;
+    assert_eq!((quota.started(), sessions.started()), (1, 0));
+
+    // Each demand looks for the input again.
+    quota.is_there.store(false, Ordering::SeqCst);
+    assert!(!scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap().has_run);
+    assert_eq!(scheduled.ask(Demand::RunAllEnabled).await.len(), 1);
+    assert_eq!((quota.started(), sessions.started()), (1, 1));
+
+    scheduled.ask(Demand::SetEnabled(quota.id, false)).await;
+    quota.is_there.store(true, Ordering::SeqCst);
+    assert_eq!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.len(), 1);
+    assert!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.is_empty());
+    assert_eq!(quota.started(), 2);
+}
+
+/// A command that ended is answered with the status, which has to know what the command did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_is_answered_finds_it_in_the_status() {
+    let quota = answering(|| Ok(RunReport::default()));
+    quota.is_there.store(false, Ordering::SeqCst);
+    let delay = Duration::from_millis(50);
+    let scheduled = Scheduled::telling_after(delay, Collecting::OnDemand, vec![Arc::clone(&quota)]).await;
+
+    assert!(!scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap().has_run);
+    assert_eq!(scheduled.entry(quota.id).availability, Availability::NotDetected);
+    quota.is_there.store(true, Ordering::SeqCst);
+    assert!(scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap().has_run);
+    assert_eq!(scheduled.entry(quota.id).last_outcome, LastOutcome::Success);
+    scheduled.ask(Demand::SetEnabled(quota.id, false)).await;
+    assert_eq!(scheduled.entry(quota.id).policy, Policy::Disabled);
 }
 
 #[test]

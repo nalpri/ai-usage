@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::harness_paths::HarnessPaths;
@@ -21,7 +22,8 @@ use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source};
-use crate::report;
+use crate::report::{self, Miss};
+use crate::schedule::LONGEST_BACK_OFF;
 use crate::store::WriteError;
 
 /// The name the attempts of a live reading are kept under.
@@ -101,7 +103,7 @@ impl UsageLimits {
         if answer == Err(QuotaErrorReason::Aborted) {
             return Err(RunFailure::Stopped);
         }
-        self.store_answer(answer, now).await
+        self.store_answer(answer, now, run.follows_a_stop).await
     }
 
     /// A clock that was set back would date a new reading before the last one. The provider is not asked until the clock
@@ -109,7 +111,7 @@ impl UsageLimits {
     async fn read_later(&self, now: Timestamp) -> Result<Option<u64>, RunFailure> {
         let key = self.key();
         let look = move |writer: &mut StoreWriter| {
-            let last = last_success(writer, &key)?;
+            let last = last_asked(writer, &key)?.success;
             if last.is_some_and(|last| last > now) {
                 return latest_observations(writer, &key).map(Some);
             }
@@ -145,11 +147,17 @@ impl UsageLimits {
     ///
     /// An observation that the store refuses is a failure of the provider, as far as its operator can tell: the last good
     /// one stays.
-    async fn store_answer(&self, answer: Result<Value, QuotaErrorReason>, now: Timestamp) -> RunResult {
+    async fn store_answer(
+        &self,
+        answer: Result<Value, QuotaErrorReason>,
+        now: Timestamp,
+        follows_a_stop: bool,
+    ) -> RunResult {
         let provider = self.quota.provider();
         let key = self.key();
         let mut failure = answer.as_ref().err().copied();
         let store = move |writer: &mut StoreWriter| {
+            let last = last_asked(writer, &key)?;
             let refused = match answer {
                 Ok(observation) => import_answer(writer, &batch_of(observation, now), &key, LIVE_READING).err(),
                 Err(_) => None,
@@ -157,15 +165,21 @@ impl UsageLimits {
             if failure.is_some() || refused.is_some() {
                 record_attempt(writer, &key, LIVE_READING, false, now)?;
             }
-            Ok((refused, latest_observations(writer, &key)?))
+            Ok((last, refused, latest_observations(writer, &key)?))
         };
-        let (refused, latest) = self.write(store).await?;
+        let (last, refused, latest) = self.write(store).await?;
         if let Some(error) = refused {
             report::source_failed(self.source(), error.reason().as_str());
             failure = Some(QuotaErrorReason::MalformedResult);
         }
         if let Some(reason) = failure {
             report::source_failed(self.source(), reason.as_str());
+        }
+        if follows_a_stop {
+            let missed = last.missed(now, self.source().definition().cadence);
+            if missed > 0 {
+                report::source_missed(self.source(), Miss::EngineStopped, missed);
+            }
         }
         let warning = |reason: QuotaErrorReason| Warning {
             code: "provider-warning".to_owned(),
@@ -209,20 +223,58 @@ fn batch_of(observation: Value, now: Timestamp) -> QuotaBatch {
     }
 }
 
-/// When the provider answered last, to this engine or to one before it.
-fn last_success(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result<Option<Timestamp>, StoreError> {
-    writer.transaction("readLastQuotaSuccess", |transaction| {
+/// When the provider was asked last, by this engine or by one before it, and when it answered last.
+#[derive(Clone, Copy, Default)]
+struct Asked {
+    attempt: Option<Timestamp>,
+    success: Option<Timestamp>,
+}
+
+impl Asked {
+    /// How many readings were due since the last attempt, before the one that is made now.
+    fn missed(self, now: Timestamp, cadence: Duration) -> u64 {
+        let Some(attempt) = self.attempt else {
+            return 0;
+        };
+        let since = u64::try_from(now.duration_since(attempt).as_secs()).unwrap_or(0);
+        (since / cadence.as_secs().max(1)).saturating_sub(self.failures(cadence).clamp(1, LONGEST_BACK_OFF).into())
+    }
+
+    /// How many attempts had no answer, at least: the second one comes no sooner than two cadences after the last answer.
+    /// The engine that made them took their number with it. When too much time went by to tell, it is taken for the one
+    /// that waited the longest, so that no reading is called missed that was not due.
+    fn failures(self, cadence: Duration) -> u32 {
+        let (Some(attempt), Some(success)) = (self.attempt, self.success) else {
+            return LONGEST_BACK_OFF;
+        };
+        let answered = Duration::try_from(attempt.duration_since(success)).unwrap_or_default();
+        if answered.is_zero() {
+            0
+        } else if answered < cadence * 2 {
+            1
+        } else {
+            LONGEST_BACK_OFF
+        }
+    }
+}
+
+fn last_asked(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result<Asked, StoreError> {
+    writer.transaction("readLastQuotaAttempt", |transaction| {
         let mut statement = transaction.prepare_cached(
-            "SELECT last_success_at FROM provider_quota_source_state
+            "SELECT last_attempt_at, last_success_at FROM provider_quota_source_state
              WHERE provider_key = ? AND machine_id = ? AND source_key = ? AND cursor_key = ?",
         )?;
         let mut rows = statement.query([&key.provider_key, &key.machine_id, &key.source_key, LIVE_READING])?;
-        let last: Option<String> = match rows.next()? {
-            Some(row) => row.get(0)?,
-            None => None,
+        let Some(row) = rows.next()? else {
+            return Ok(Asked::default());
         };
+        let (attempt, success): (Option<String>, Option<String>) = (row.get(0)?, row.get(1)?);
         // A date nobody can read is no reason to stop asking.
-        Ok(last.and_then(|last| last.parse().ok()))
+        let read = |date: Option<String>| date.and_then(|date| date.parse().ok());
+        Ok(Asked {
+            attempt: read(attempt),
+            success: read(success),
+        })
     })
 }
 
@@ -280,9 +332,9 @@ mod tests {
     #[tokio::test]
     async fn a_provider_is_not_asked_before_its_last_answer() {
         let place = tempfile::tempdir().unwrap();
+        let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
         // Codex was used here, and is gone: whoever asks it fails.
         std::fs::create_dir_all(place.path().join(".codex/sessions")).unwrap();
-        let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
         let store = Store::open(place.path().join("store/usage.sqlite"), clock)
             .await
             .unwrap();
@@ -293,8 +345,7 @@ mod tests {
             working_directory: Some(place.path().to_owned()),
         };
         let paths = RuntimePaths::resolve(&environment, None).unwrap();
-        let now = "2026-07-15T10:00:00Z".parse().unwrap();
-        let machine = ConfigFiles::of(&paths).ensure_machine(&Clock::frozen(now)).unwrap();
+        let machine = ConfigFiles::of(&paths).ensure_machine(&clock).unwrap();
         let source = |now: &str| {
             let host = sources_host(place.path(), &store, now, &machine);
             Arc::new(UsageLimits::new(LiveQuota::Codex, host))
@@ -312,6 +363,7 @@ mod tests {
             let (told, _progress) = mpsc::channel(1);
             let run = Run {
                 cancellation: CancellationToken::new(),
+                follows_a_stop: false,
                 progress: ProgressReport {
                     source: SourceId::CodexUsageLimits,
                     told,
@@ -333,5 +385,35 @@ mod tests {
             },
             store: store.clone(),
         })
+    }
+
+    #[test]
+    fn a_reading_was_missed_when_another_one_was_due_after_it() {
+        let cadence = Duration::from_secs(300);
+        let last: Timestamp = "2026-07-15T10:00:00Z".parse().unwrap();
+        let asked = |success: Option<Timestamp>| Asked {
+            attempt: Some(last),
+            success,
+        };
+        let before = |seconds| Some(last - jiff::SignedDuration::from_secs(seconds));
+        for (seconds, missed, missed_after_failures) in [
+            (-60, 0, 0),
+            (0, 0, 0),
+            (599, 0, 0),
+            (600, 1, 0),
+            (899, 1, 0),
+            (900, 2, 1),
+            (86_400, 287, 286),
+        ] {
+            let now = last + jiff::SignedDuration::from_secs(seconds);
+            // After one failure the next reading is due as soon as after an answer.
+            for success in [before(0), before(301), before(599)] {
+                assert_eq!(asked(success).missed(now, cadence), missed, "{seconds}");
+            }
+            for success in [None, before(602), before(86_400)] {
+                assert_eq!(asked(success).missed(now, cadence), missed_after_failures, "{seconds}");
+            }
+        }
+        assert_eq!(Asked::default().missed(last, cadence), 0);
     }
 }

@@ -1,6 +1,6 @@
-//! The usage engine: `serve`, and later `once`, `check` and `backup`. The one process that owns the writer lease, the
-//! schedule of the sources, publication, the workers and the control server. The Rust counterpart of `apps/usage-engine`
-//! and `packages/usage-engine-runtime`.
+//! The usage engine: `serve`, `once`, `check` and `backup`. The one process that owns the writer lease, the schedule of
+//! the sources, publication, the workers and the control server. The Rust counterpart of `apps/usage-engine` and
+//! `packages/usage-engine-runtime`.
 //!
 //! No crate depends on it.
 
@@ -12,31 +12,36 @@ mod control;
 mod engine;
 mod executor;
 mod log_settings;
+mod maintenance;
 mod private_directory;
 mod publication;
+mod recovery;
 mod rendezvous_file;
 mod report;
 mod schedule;
 mod sources;
 mod store;
+mod suspension;
 mod termination;
 
+use std::cell::Cell;
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use ai_usage_config::paths::RuntimePaths;
+use ai_usage_config::paths::{RuntimePaths, resolve_from};
+use ai_usage_control::envelope::CommandRequest;
 use ai_usage_control::identity::InstanceId;
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::process::environment::Environment;
+use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use arguments::Mode;
 use engine::Settings;
 use report::StartupFailure;
-use termination::Signals;
+use termination::{Parent, Signals};
 
-/// `EX_USAGE` of sysexits.h: nothing was attempted.
-const NOT_PORTED: u8 = 64;
 const INSTANCE: &str = "AI_USAGE_ENGINE_INSTANCE_ID";
 /// One for the schedule and one for the clients. What takes long has threads of its own.
 const THREADS: usize = 2;
@@ -44,63 +49,137 @@ const THREADS: usize = 2;
 const LAST_THREADS: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
-    let code = run();
+    let code = run().unwrap_or_else(|failure| {
+        report::line(failure);
+        ExitCode::FAILURE
+    });
     report::finish();
     code
 }
 
-fn run() -> ExitCode {
-    match Mode::parse(std::env::args_os().skip(1)) {
-        Ok(Mode::Serve { port }) => serve(port).unwrap_or_else(|failure| {
-            report::line(failure);
-            ExitCode::FAILURE
-        }),
-        Ok(Mode::NotPorted(mode)) => {
-            report::line(format_args!(
-                "The Rust usage engine cannot run `{mode}` yet. Use the TypeScript application."
-            ));
-            ExitCode::from(NOT_PORTED)
-        }
-        Err(error) => {
-            report::line(error);
-            report::line(StartupFailure::Unnamed);
-            ExitCode::FAILURE
-        }
+fn run() -> Result<ExitCode, StartupFailure> {
+    // What is wrong with the arguments is not told: they can hold paths and more.
+    let mode = Mode::parse(std::env::args_os().skip(1)).map_err(|_| StartupFailure::Unnamed)?;
+    if let Some(reason) = log_settings::refusal(|name| std::env::var_os(name)) {
+        return Err(StartupFailure::Setting(reason));
+    }
+    match mode {
+        Mode::Serve { port } => serve(port),
+        Mode::Once(request) => once(*request),
+        Mode::Check => check(),
+        Mode::BackUp { directory } => back_up(&directory),
     }
 }
 
 fn serve(port: u16) -> Result<ExitCode, StartupFailure> {
-    if let Some(reason) = log_settings::refusal(|name| std::env::var_os(name)) {
-        return Err(StartupFailure::Setting(reason));
-    }
-    let settings = settings(port).ok_or(StartupFailure::Unnamed)?;
+    let settings = settings()?;
+    until_stopped(None, async |stopping, _| {
+        engine::serve(settings, port, stopping).await?;
+        Ok(ExitCode::SUCCESS)
+    })
+}
+
+fn once(request: CommandRequest) -> Result<ExitCode, StartupFailure> {
+    let parent = termination::end_with_parent()
+        .map_err(|_| StartupFailure::Unnamed)?
+        .ok_or(StartupFailure::Unnamed)?;
+    let settings = settings()?;
+    until_stopped(Some(parent), async |stopping, stopped_by| {
+        let has_succeeded = engine::once(settings, request, stopping).await?;
+        Ok(match has_succeeded {
+            Some(true) => ExitCode::SUCCESS,
+            Some(false) => ExitCode::FAILURE,
+            // Whoever started it is told that a signal ended it.
+            None => stopped_by.get().map_or(ExitCode::FAILURE, ExitCode::from),
+        })
+    })
+}
+
+/// Runs what a signal stops, and the end of `parent` too. The second signal ends the process, whatever is still being done.
+fn until_stopped(
+    parent: Option<Parent>,
+    work: impl AsyncFnOnce(CancellationToken, &Cell<Option<u8>>) -> Result<ExitCode, StartupFailure>,
+) -> Result<ExitCode, StartupFailure> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(THREADS)
         .enable_all()
         .build()
         .map_err(|_| StartupFailure::Unnamed)?;
-    let served = runtime.block_on(async {
+    let ended = runtime.block_on(async {
         let signals = Signals::listen().map_err(|_| StartupFailure::Unnamed)?;
         let stopping = CancellationToken::new();
+        let stopped_by = Cell::new(None);
         tokio::select! {
-            served = Box::pin(engine::serve(settings, stopping.clone())) => served.map(|()| ExitCode::SUCCESS),
-            code = signals.watch(stopping) => Ok(ExitCode::from(code)),
+            ended = Box::pin(work(stopping.clone(), &stopped_by)) => ended,
+            code = signals.watch(parent, stopping, &stopped_by) => Ok(ExitCode::from(code)),
         }
     });
     runtime.shutdown_timeout(LAST_THREADS);
-    served
+    ended
 }
 
-fn settings(port: u16) -> Option<Settings> {
+fn check() -> Result<ExitCode, StartupFailure> {
+    let paths = paths()?;
+    to_its_end(move || {
+        let report = maintenance::check(&paths).map_err(|_| StartupFailure::Unnamed)?;
+        Answer::of(&report, report.is_ok())
+    })
+}
+
+fn back_up(directory: &Path) -> Result<ExitCode, StartupFailure> {
+    let (paths, clock) = (paths()?, clock()?);
+    let directory = resolve_from(&paths.working_directory, directory);
+    to_its_end(move || {
+        let report = maintenance::back_up(&paths, &directory, &clock);
+        Answer::of(&report, report.is_ok())
+    })
+}
+
+struct Answer {
+    document: String,
+    is_ok: bool,
+}
+
+impl Answer {
+    fn of(report: &impl Serialize, is_ok: bool) -> Result<Self, StartupFailure> {
+        let document = serde_json::to_string(report).map_err(|_| StartupFailure::Unnamed)?;
+        Ok(Self { document, is_ok })
+    }
+}
+
+/// Does what needs no engine, and says how it ended. The first signal lets it end, so that no half of a copy stays.
+fn to_its_end(
+    work: impl FnOnce() -> Result<Answer, StartupFailure> + Send + 'static,
+) -> Result<ExitCode, StartupFailure> {
+    until_stopped(None, async |stopping, _| {
+        let done = tokio::task::spawn_blocking(work).await;
+        let Answer { document, is_ok } = done.map_err(|_| StartupFailure::Unnamed)??;
+        let told = report::answer(document, stopping).await;
+        told.map_err(|_| StartupFailure::Unnamed)?;
+        Ok(if is_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    })
+}
+
+fn settings() -> Result<Settings, StartupFailure> {
     let instance_id = match std::env::var_os(INSTANCE) {
-        Some(id) => InstanceId::parse(id.to_str()?).ok()?,
+        Some(id) => id
+            .to_str()
+            .and_then(|id| InstanceId::parse(id).ok())
+            .ok_or(StartupFailure::Unnamed)?,
         None => InstanceId::random(),
     };
-    Some(Settings {
-        clock: Clock::from_environment().ok()?,
+    Ok(Settings {
+        clock: clock()?,
         environment: Environment::of_this_process(),
         instance_id,
-        paths: RuntimePaths::from_environment(None).ok()?,
-        port,
+        paths: paths()?,
     })
+}
+
+fn clock() -> Result<Clock, StartupFailure> {
+    Clock::from_environment().map_err(|_| StartupFailure::Unnamed)
+}
+
+fn paths() -> Result<RuntimePaths, StartupFailure> {
+    RuntimePaths::from_environment(None).map_err(|_| StartupFailure::Unnamed)
 }

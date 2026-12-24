@@ -16,10 +16,34 @@ pub(crate) enum PrivateDirectoryError {
     Io(#[from] io::Error),
 }
 
+fn is_own(metadata: &Metadata) -> bool {
+    metadata.is_dir() && metadata.uid() == rustix::process::getuid().as_raw()
+}
+
+/// Makes the directory when it is missing. One that is there has to be private already, like the one it is in: others may
+/// have put something into it, so taking their rights away now would not be enough.
+pub(crate) fn require(path: &Path) -> Result<(), PrivateDirectoryError> {
+    let require = |path: &Path, is_private: &dyn Fn(u32) -> bool| {
+        let metadata = std::fs::symlink_metadata(path)?;
+        if is_own(&metadata) && is_private(metadata.mode()) && std::fs::canonicalize(path)? == path {
+            Ok(())
+        } else {
+            Err(PrivateDirectoryError::Unsafe(path.to_owned()))
+        }
+    };
+    if let Some(parent) = path.parent() {
+        require(parent, &|mode| mode & 0o077 == 0)?;
+    }
+    match DirBuilder::new().mode(MODE).create(path) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
+        Ok(()) | Err(_) => {}
+    }
+    require(path, &|mode| mode & 0o777 == MODE)
+}
+
 /// Makes the directory when it is missing, and takes the rights of others away when it is not.
 pub(crate) fn ensure(path: &Path) -> Result<(), PrivateDirectoryError> {
     DirBuilder::new().mode(MODE).recursive(true).create(path)?;
-    let is_own = |metadata: &Metadata| metadata.is_dir() && metadata.uid() == rustix::process::getuid().as_raw();
     let before = std::fs::symlink_metadata(path)?;
     if !is_own(&before) || std::fs::canonicalize(path)? != path {
         return Err(PrivateDirectoryError::Unsafe(path.to_owned()));
@@ -63,5 +87,30 @@ mod tests {
         ));
         std::fs::write(root.join("file"), "").unwrap();
         assert!(matches!(ensure(&root.join("file")), Err(PrivateDirectoryError::Io(_))));
+    }
+
+    #[test]
+    fn a_directory_that_has_to_be_private_is_made_but_never_changed() {
+        let place = tempfile::tempdir().unwrap();
+        let root = place.path().canonicalize().unwrap().join("state");
+        DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().mode() & 0o777;
+        let is_refused = |path: &Path| matches!(require(path), Err(PrivateDirectoryError::Unsafe(_)));
+
+        let inbox = root.join("inbox");
+        require(&inbox).unwrap();
+        assert_eq!(mode(&inbox), 0o700);
+        require(&inbox).unwrap();
+        for open in [0o755, 0o500] {
+            std::fs::set_permissions(&inbox, Permissions::from_mode(open)).unwrap();
+            assert!(is_refused(&inbox));
+            assert_eq!(mode(&inbox), open);
+        }
+        std::fs::set_permissions(&inbox, Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&inbox, root.join("link")).unwrap();
+        assert!(is_refused(&root.join("link")));
+        std::fs::set_permissions(&root, Permissions::from_mode(0o755)).unwrap();
+        assert!(is_refused(&inbox) && is_refused(&root.join("other")));
+        assert!(!root.join("other").exists());
     }
 }
