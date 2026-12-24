@@ -10,7 +10,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use ai_usage_platform::clock::Clock;
@@ -86,27 +86,29 @@ impl BackupKind {
 /// Copies the store into `directory`, whatever the version of its schema, and checks the whole copy.
 ///
 /// It takes no lease and only reads the store, so it may run beside an engine. The directory is made when it is missing.
-/// One that is there must be a directory of this user, closed to everyone else, or the reason is `invalid-input`.
+/// One that is there must be a directory of this user, closed to everyone else, or the reason is `invalid-input`. So it
+/// is for a path with `..` in it, which can lead elsewhere once a part of it is made.
 pub fn back_up(database: &Path, directory: &Path, clock: &Clock) -> Result<StoreBackup, StoreError> {
     let copy = || {
         // A missing store is told before the destination is made.
         require_present(database)?;
-        let directory = absolute(directory)?;
-        prepare_destination(&directory)?;
+        let directory = prepare_destination(&absolute(directory)?)?;
         let source = connect_read_only(database)?;
         write_copy(&source, database, &directory, clock.now(), None)
     };
     copy().map_err(|failure| StoreError::reading(BACKUP, database, failure))
 }
 
-fn prepare_destination(directory: &Path) -> Result<(), StoreFailure> {
-    let Some(metadata) = metadata_of(directory)? else {
-        create_directories(directory, |created| {
-            let parent = created.parent().unwrap_or(Path::new("/"));
-            sync(parent)
-        })?;
-        return Ok(set_mode(directory, PRIVATE_DIRECTORY_MODE)?);
-    };
+fn prepare_destination(directory: &Path) -> Result<PathBuf, StoreFailure> {
+    if directory.components().any(|part| part == Component::ParentDir) {
+        return Err(refused("The backup destination must not lead through `..`."));
+    }
+    let is_made = metadata_of(directory)?.is_none()
+        && create_directories(directory, |created| sync(created.parent().unwrap_or(Path::new("/"))))?;
+    if is_made {
+        set_mode(directory, PRIVATE_DIRECTORY_MODE)?;
+    }
+    let metadata = fs::symlink_metadata(directory).map_err(|error| PrivateFileError::io(directory, error))?;
     if !metadata.is_dir() {
         return Err(refused("The backup destination is not a directory."));
     }
@@ -115,7 +117,15 @@ fn prepare_destination(directory: &Path) -> Result<(), StoreFailure> {
             "The backup destination must be owned by the current user and owner-only.",
         ));
     }
-    Ok(())
+    without_links(directory)
+}
+
+/// The same directory, reached through no link. The connection to the store follows none, and neither does it in
+/// `VACUUM INTO` and `ATTACH`.
+fn without_links(directory: &Path) -> Result<PathBuf, StoreFailure> {
+    Ok(directory
+        .canonicalize()
+        .map_err(|error| PrivateFileError::io(directory, error))?)
 }
 
 /// Copies the store as it was before a migration that is not committed yet, into `backups/pre-migration` beside it.
@@ -160,7 +170,9 @@ fn prepare_snapshot_directory(database: &Path) -> Result<PathBuf, StoreFailure> 
     let snapshots = backups.join("pre-migration");
     for (directory, name) in [(&backups, "backups"), (&snapshots, "pre-migration")] {
         match metadata_of(directory)? {
-            None => create_directories(directory, |created| sync(created.parent().unwrap_or(Path::new("/"))))?,
+            None => {
+                create_directories(directory, |created| sync(created.parent().unwrap_or(Path::new("/"))))?;
+            }
             Some(metadata) if metadata.is_dir() && metadata.uid() == rustix::process::getuid().as_raw() => {}
             Some(_) => {
                 return Err(failed(format!(
@@ -170,7 +182,7 @@ fn prepare_snapshot_directory(database: &Path) -> Result<PathBuf, StoreFailure> 
         }
     }
     set_mode(&snapshots, PRIVATE_DIRECTORY_MODE)?;
-    Ok(snapshots)
+    without_links(&snapshots)
 }
 
 /// Two migrations are the same when the same steps were about to change the same store in the same state. A migration
@@ -339,7 +351,7 @@ fn write_copy(
         sync(&partial)?;
         check_copy(source, &partial, kind, source_schema_version)?;
         let (bytes, sha256) = digest_of(&partial).map_err(|error| PrivateFileError::io(&partial, error))?;
-        fs::rename(&partial, &copy).map_err(|error| PrivateFileError::io(&partial, error))?;
+        created.put_in_place(&partial, &copy)?;
         sync(directory)?;
         let manifest = BackupManifest {
             kind,
@@ -363,9 +375,10 @@ fn write_copy(
 
 const NAME_IS_TAKEN: &str = "A backup file of the same name already exists.";
 
-/// The files of one attempt, which go again when it fails.
+/// The files of one attempt, which go again when it fails. Each is known by its device and inode: when the directory was
+/// replaced meanwhile, another file has its name.
 #[derive(Default)]
-struct CreatedFiles(Vec<PathBuf>);
+struct CreatedFiles(Vec<(PathBuf, (u64, u64))>);
 
 impl CreatedFiles {
     /// Keeps the name of a copy with an empty file, whose place the checked copy takes. The name says when it was made.
@@ -416,9 +429,22 @@ impl CreatedFiles {
 
     fn give_back_last(&mut self) -> Result<(), StoreFailure> {
         match self.0.pop() {
-            Some(path) => fs::remove_file(&path).map_err(|error| PrivateFileError::io(&path, error).into()),
+            Some((path, identity)) => {
+                remove_if_ours(&path, identity).map_err(|error| PrivateFileError::io(&path, error).into())
+            }
             None => Ok(()),
         }
+    }
+
+    /// Moves a file of ours to the name that was kept for it.
+    fn put_in_place(&mut self, from: &Path, kept: &Path) -> Result<(), StoreFailure> {
+        fs::rename(from, kept).map_err(|error| PrivateFileError::io(from, error))?;
+        // The file that kept the name is gone, and the one that has it now goes when this fails.
+        self.0.retain(|(path, _)| path != kept);
+        if let Some((path, _)) = self.0.iter_mut().find(|(path, _)| path == from) {
+            *path = kept.to_path_buf();
+        }
+        Ok(())
     }
 
     /// Makes an empty private file. Another file is never written over.
@@ -430,7 +456,8 @@ impl CreatedFiles {
             .open(path)
         {
             Ok(file) => {
-                self.0.push(path.to_path_buf());
+                let metadata = file.metadata().map_err(|error| PrivateFileError::io(path, error))?;
+                self.0.push((path.to_path_buf(), (metadata.dev(), metadata.ino())));
                 Ok(file)
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(refused(NAME_IS_TAKEN)),
@@ -444,9 +471,9 @@ impl CreatedFiles {
             .0
             .iter()
             .rev()
-            .filter_map(|path| match fs::remove_file(path) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => Some(format!("{}: {error}", path.display())),
-                Ok(()) | Err(_) => None,
+            .filter_map(|(path, identity)| {
+                let failure = remove_if_ours(path, *identity).err()?;
+                Some(format!("{}: {failure}", path.display()))
             })
             .collect();
         if left.is_empty() {
@@ -459,6 +486,20 @@ impl CreatedFiles {
                 left.join(", ")
             ),
         )
+    }
+}
+
+fn remove_if_ours(path: &Path, (device, inode): (u64, u64)) -> io::Result<()> {
+    let removed = fs::symlink_metadata(path).and_then(|metadata| {
+        if (metadata.dev(), metadata.ino()) == (device, inode) {
+            fs::remove_file(path)
+        } else {
+            Ok(())
+        }
+    });
+    match removed {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
     }
 }
 
@@ -544,4 +585,28 @@ fn refused(message: &str) -> StoreFailure {
 
 fn failed(message: impl Into<String>) -> StoreFailure {
     StoreFailure::stated(StoreErrorReason::StorageFailure, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The directory can be replaced meanwhile, by one that holds a finished copy of the same name.
+    #[test]
+    fn a_failed_copy_takes_only_its_own_files_with_it() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let at = |name: &str| directory.path().join(name);
+        let mut created = CreatedFiles::default();
+        for name in ["kept", "partial", "replaced", "gone"] {
+            drop(created.create(&at(name)).unwrap());
+        }
+        created.put_in_place(&at("partial"), &at("kept")).unwrap();
+        fs::remove_file(at("gone")).unwrap();
+        fs::write(at("another"), "a finished copy").unwrap();
+        fs::rename(at("another"), at("replaced")).unwrap();
+
+        assert_eq!(created.remove_after(failed("Why.")).to_string(), "Why.");
+        assert_eq!(names_in(directory.path()).unwrap(), ["replaced"]);
+        assert_eq!(fs::read_to_string(at("replaced")).unwrap(), "a finished copy");
+    }
 }
