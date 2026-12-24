@@ -7,9 +7,9 @@ use ai_usage_domain::provenance::ApiPrice;
 use ai_usage_store::StoreFailure;
 use jiff::civil::Date;
 
-use super::calendar::{Calendar, Day, key_of};
 use super::days::DayTotal;
 use super::{nothing, together};
+use crate::calendar::{Calendar, Day, key_of};
 
 const DAY_MS: i64 = 86_400_000;
 const MAX_DAYS: i64 = 730;

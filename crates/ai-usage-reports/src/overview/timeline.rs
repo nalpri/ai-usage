@@ -14,9 +14,9 @@ use ai_usage_domain::usage_row::OriginProvenance;
 use ai_usage_store::StoreFailure;
 use jiff::civil::Date;
 
-use super::calendar::{Calendar, key_of};
 use super::executive::unused_key;
 use super::{Granularity, nothing, together};
+use crate::calendar::{Calendar, key_of};
 
 const MAX_SERIES: usize = 12;
 /// How many of the values that the last series stands for are named with their sums.
