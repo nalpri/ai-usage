@@ -122,7 +122,10 @@ describe('a candidate', () => {
 
   test('is given its configuration in the file a port reads', async () => {
     const { directory: copy } = await open(await candidateWith());
-    expect(JSON.parse(await readFile(path.join(copy, 'ai-usage.config.json'), 'utf8'))).toEqual(CONFIGURATION);
+    expect(JSON.parse(await readFile(path.join(copy, 'ai-usage.config.json'), 'utf8'))).toEqual({
+      $schema: './crates/ai-usage-config/ai-usage.config.schema.json',
+      ...CONFIGURATION,
+    });
     expect(await Bun.file(path.join(copy, 'ai-usage.config.ts')).exists()).toBe(false);
   });
 
