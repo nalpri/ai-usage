@@ -303,9 +303,16 @@ const variants = () => {
   ];
   return { ...made, input: { ...input, modelSegments } };
 };
+/** More models than a row holds, and most of the work is the last one's. */
+const crowd = () => {
+  const { input, ...made } = caseOf();
+  const modelSegments = Array.from({ length: 66 }, (_, index) => ({ ...segment(), model: `m${index}` }));
+  return { ...made, input: { ...input, model: 'm65', modelSegments } };
+};
+const FIRST = [variants, crowd];
 const cases = [];
 while (cases.length < size) {
-  const made = storedCase(cases.length === 0 ? variants() : caseOf());
+  const made = storedCase((FIRST[cases.length] ?? caseOf)());
   if (made) {
     cases.push(made);
   }
@@ -412,6 +419,25 @@ const families = Array.from({ length: isWide ? 3000 : 40 }, familyOf).map((rows)
   })),
   expected: campaignsOf(rows),
 }));
+
+/** Sessions that name each other, themselves or nobody. */
+const lineages = Array.from({ length: isWide ? 5000 : 60 }, () => {
+  const relative = () => maybe(0.6, () => pick(['s0', 's1', 's2', 's3', 'gone', '', null]));
+  const sources = Array.from({ length: 2 + below(5) }, () => {
+    const id = pick(['s0', 's1', 's2', 's3', '', null]);
+    return present({
+      harnessKey: chance(0.9) ? 'codex' : 'claude',
+      sourceSessionId: id,
+      parentSourceSessionId: relative(),
+      rootSourceSessionId: chance(0.4) ? id : relative(),
+      machineId: chance(0.9) ? 'machine-1' : 'machine-2',
+    });
+  });
+  const roots = normalizeSessionLineage(sources.map((source) => ({ source }))).map(
+    ({ source }) => source.rootSourceSessionId,
+  );
+  return [sources, roots];
+});
 
 const names = [...ODD_NAMES, ...TABLE_NAMES, ...Array.from({ length: isWide ? 3000 : 60 }, modelName)];
 const models = names.map((name) => {
@@ -617,6 +643,7 @@ const golden = {
   sessions,
   campaigns: campaignsOf(presented),
   families,
+  lineages,
   models,
   labels,
   characters,

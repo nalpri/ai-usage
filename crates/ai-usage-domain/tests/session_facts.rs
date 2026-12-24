@@ -36,6 +36,7 @@ struct Golden {
     sessions: Vec<Session>,
     campaigns: Value,
     families: Vec<Family>,
+    lineages: Vec<(Vec<RowSource>, Vec<Option<String>>)>,
     models: Vec<Model>,
     labels: Vec<Label>,
     characters: Vec<String>,
@@ -394,6 +395,10 @@ fn campaigns_of(rows: &[(CampaignFact, Option<Instant>, Option<Instant>)]) -> Va
 }
 
 fn check_campaigns(golden: &Golden) {
+    for (sources, roots) in &golden.lineages {
+        let facts: Vec<LineageFact> = sources.iter().map(LineageFact::from).collect();
+        assert_eq!(root_session_ids(&facts), *roots, "{sources:?}");
+    }
     for family in &golden.families {
         let facts = family.rows.iter().map(|row| {
             let fact = CampaignFact {

@@ -35,8 +35,7 @@ impl LineageFact {
 
     /// An automated review names the campaign it belongs to as its root, since nothing started it as a child.
     fn above(&self, session: &str) -> Option<&str> {
-        let declared = || self.declared_root.as_deref().filter(|root| *root != session);
-        let above = self.parent.as_deref().or_else(declared);
+        let above = self.parent.as_deref().or(self.declared_root.as_deref());
         above.filter(|above| !above.is_empty() && *above != session)
     }
 
