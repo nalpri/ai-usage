@@ -465,15 +465,16 @@ async fn a_cancelled_reading_ends_its_client() {
     }
 }
 
-/// The client answered, and takes its time to end.
+/// The client answered, and takes its time to end. It is ready for the request to end before it gives its last answer.
 #[tokio::test]
 async fn a_reading_that_is_cancelled_at_the_end_has_no_result() {
-    let lingers = "trap 'arrive; sleep 0.5; exit 0' TERM; while :; do sleep 0.05; done";
+    let ready = "trap 'arrive; sleep 5' TERM;";
+    let lingers = "while :; do sleep 0.05; done";
     let codex = format!(
-        "ask; say '{{\"id\":1}}'; ask; ask; say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}'
+        "{ready} ask; say '{{\"id\":1}}'; ask; ask; say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}'
         ask; say '{{\"id\":3,\"result\":{CODEX_LIMITS}}}'; {lingers}"
     );
-    let claude = format!("{} arrive; {lingers}", claude_answers("{}", CLAUDE_LIMITS));
+    let claude = format!("{ready} {} {lingers}", claude_answers("{}", CLAUDE_LIMITS));
     for (source, behaviour) in [(LiveQuota::Codex, codex), (LiveQuota::Claude, claude)] {
         let client = Client::new(source, &behaviour);
         let cancellation = CancellationToken::new();
