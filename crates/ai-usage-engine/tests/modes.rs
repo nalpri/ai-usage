@@ -62,12 +62,14 @@ async fn one_command_runs_and_leaves_nothing_but_what_it_stored() {
     assert_eq!(machine.stored(), ["usage.sqlite"]);
     assert!(!machine.path("state/rendezvous.json").exists());
 
-    let failed = machine.run(&["once", &request(&json!({ "command": "publish" }))]).await;
+    let renaming = json!({ "command": "set-machine-label", "label": "Another name" });
+    let failed = machine.run(&["once", &request(&renaming)]).await;
     assert_eq!(failed.status.code(), Some(1), "{failed:?}");
     let outcome = document(&failed);
     assert_eq!(outcome["completion"]["state"], "failed");
     assert_eq!(outcome["completion"]["error"]["code"], "command-failed");
-    assert!(errors(&failed).contains("usage-engine commandFailure=publish reason=not-ported\n"));
+    let expected = "usage-engine commandFailure=set-machine-label reason=configuration-not-writable\n";
+    assert!(errors(&failed).contains(expected), "{failed:?}");
 
     let engine = machine.serve().await;
     let contended = machine.run(&["once", &run_codex()]).await;

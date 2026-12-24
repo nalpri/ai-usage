@@ -93,6 +93,8 @@ pub(crate) struct RunReport {
     pub(crate) input_count: u64,
     pub(crate) output_count: u64,
     pub(crate) warnings: Vec<Warning>,
+    /// The report may say something else now, so it is published. A quota reading never changes it.
+    pub(crate) has_changed: bool,
     /// What was asked did not answer. It is asked less often while that lasts.
     pub(crate) has_to_back_off: bool,
 }

@@ -25,9 +25,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
 use crate::commands::{Commands, Queue};
-use crate::configuration::Configuration;
+use crate::configuration::{Configuration, ConfigurationWriter};
 use crate::control::{Control, ControlServer};
 use crate::executor::Executor;
+use crate::publication::Publisher;
+use crate::publication::demand::Publications;
 use crate::rendezvous_file::{PublishedRendezvous, RendezvousFileError};
 use crate::report::{self, Cleanup, Phase, StartupFailure};
 use crate::schedule::state::State;
@@ -328,11 +330,11 @@ impl Runtime {
 
         go_on()?;
         let recovered = store.write(move |writer| {
-            retain_observations(writer, now)?;
-            publication::stored(writer)
+            publication::remove_expired(writer, now);
+            retain_observations(writer, now)
         });
         let recovered = unless_stuck(stopping, recovered).await.ok_or(StartupFailure::Unnamed)?;
-        let published = recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
+        recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
         let (places, logs) = (
             paths.clone(),
             environment.get(log_settings::DIRECTORY).map(PathBuf::from),
@@ -341,6 +343,11 @@ impl Runtime {
             recovery::remove_leftovers(&places, logs.as_deref(), now)
         });
         report::line(finished(removing.await, Phase::Recovery)?);
+
+        go_on()?;
+        let publisher = Publisher::new(*clock, ConfigFiles::of(paths), store.clone());
+        let published = unless_stuck(stopping, publisher.publish_first()).await;
+        let published = published.ok_or(StartupFailure::Unnamed)?;
 
         go_on()?;
         let state = paths.state.clone();
@@ -361,7 +368,7 @@ impl Runtime {
             instance_id.clone(),
             &ported,
             &policies,
-            publication::initial_state(published),
+            Publications::new(published),
             now,
         );
         let schema_version = u64::try_from(USAGE_STORE_SCHEMA_VERSION).map_err(|_| StartupFailure::Unnamed)?;
@@ -372,6 +379,10 @@ impl Runtime {
         let starting = Schedule::start(Setup {
             clock: *clock,
             collecting,
+            publish: Box::new(move || {
+                let publisher = publisher.clone();
+                Box::pin(async move { publisher.publish().await })
+            }),
             slept: Box::new(suspension::slept),
             sources,
             state,
@@ -391,6 +402,7 @@ impl Runtime {
         });
         let executor = Arc::new(Executor {
             board: Arc::clone(&board),
+            configuration: ConfigurationWriter::new(*clock, ConfigFiles::of(paths)),
             schedule,
         });
         let executing = [Queue::Ordinary, Queue::Overtaking]
