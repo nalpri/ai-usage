@@ -87,10 +87,6 @@ test('Quotas follows the provider, the machine and the period of its address', a
 });
 
 const NOT_ANSWERED = [
-  ['/', 'This server does not answer report.focusedOverview yet.'],
-  ['/sessions/unknown', 'This server does not answer report.focusedOverview yet.'],
-  ['/campaigns/unknown', 'This server does not answer report.focusedOverview yet.'],
-  ['/observatory', 'This server does not answer report.focusedBreakdown yet.'],
   ['/delegation', 'This server does not answer delegation.settings yet.'],
   ['/work', 'This server does not answer workThreads.list yet.'],
   ['/work/sessions', 'This server does not answer delegation.jobs yet.'],
@@ -113,6 +109,15 @@ for (const [address, message] of NOT_ANSWERED) {
     expect(seen).toEqual([]);
   });
 }
+
+test('the panel of a campaign says in its place what the server does not answer', async ({ page }) => {
+  const seen = troubles(page);
+  await page.goto('/campaigns/machine-one:codex:parser');
+  const panel = page.getByRole('dialog');
+  await expect(panel).toContainText('Rebuild the parser');
+  await expect(panel).toContainText('This server does not answer session.detail yet.');
+  expect(seen).toEqual([]);
+});
 
 test('Sources says that no engine runs, and the rest of the application goes on', async ({ page }) => {
   const seen = troubles(page);
