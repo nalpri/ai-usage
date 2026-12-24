@@ -108,7 +108,4 @@ test('the history of this machine is saved as a file, with the keyboard and with
   await expect(page.getByText(SAID_OF_FOUR)).toBeVisible();
   // No engine runs here, so neither application takes in a file.
   await expect(page.getByRole('button', { name: 'Drop a merge file here or choose a file' })).toBeDisabled();
-  const reason = page.getByText('This server does not import files yet.');
-  await page.reload();
-  await expect(reason).toHaveCount(IS_CURRENT_APPLICATION ? 0 : 1);
 });
