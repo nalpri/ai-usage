@@ -473,6 +473,28 @@ fn a_session_that_cannot_be_read_is_left_out_in_both_languages() {
     }
 }
 
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
+fn savings_that_cannot_be_read_are_left_out_in_both_languages() {
+    let damages = [
+        "schema_version = 2",
+        "schema_version = 'x'",
+        "content_hash = 'x'",
+        "content_hash = x'00'",
+        "payload_json = '{'",
+        "payload_json = CAST(payload_json AS BLOB)",
+    ];
+    for damage in damages {
+        let machine = Machine::new(&json!({}));
+        machine.fill(2, 20, json!({}));
+        let before = machine.publish_twice(NOW).unwrap().rows_bytes;
+        machine.execute(&format!("UPDATE usage_row_enrichments SET {damage}"));
+        machine.execute("UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'");
+        let after = machine.publish_twice("2026-11-02T11:00:10.000Z").unwrap().rows_bytes;
+        assert!(after < before, "{damage}");
+    }
+}
+
 /// Nothing changed since, but readers could not use the report.
 #[test]
 #[ignore = "needs the dependencies of the TypeScript application"]
@@ -484,6 +506,15 @@ fn a_damaged_report_is_replaced_in_both_languages() {
         "UPDATE served_report_rows SET row_json = json_set(row_json, '$.freshTokens', -1) WHERE ordinal = 3",
         "UPDATE served_report_rows SET row_json = json_remove(row_json, '$.sortDate') WHERE ordinal = 3",
         "UPDATE served_report_rows SET cost_approx = -1 WHERE ordinal = 3",
+        "UPDATE served_report_rows SET fresh_tokens = -1 WHERE ordinal = 3",
+        "UPDATE served_report_rows SET lines_added = -1 WHERE ordinal = 3",
+        "UPDATE served_report_rows SET sort_ambiguous = 1.5 WHERE ordinal = 3",
+        "UPDATE served_report_rows SET turns = -1 WHERE ordinal = 3",
+        "UPDATE served_report_rows SET active_time = 1e308 WHERE ordinal = 3",
+        "UPDATE served_session_model_segments SET cost_approx = -1 WHERE ordinal = 3",
+        "UPDATE served_session_model_segments SET unpriced_fresh_tokens = 1.5 WHERE ordinal = 3",
+        "UPDATE served_report_local_context SET machine_label = 'x'",
+        "UPDATE served_report_revisions SET generated_at = 'x'",
         "UPDATE served_report_support SET support_json = '{}'",
         "DELETE FROM served_report_local_context",
         "UPDATE served_report_revisions SET projection_schema_version = 17",
@@ -499,5 +530,31 @@ fn a_damaged_report_is_replaced_in_both_languages() {
             .publish_twice(&format!("2026-11-02T11:00:{second}.000Z"))
             .unwrap();
         assert_eq!(published.outcome, PublicationOutcome::New, "{damage}");
+    }
+}
+
+/// The queries that the TypeScript publisher tries notice one of these only when they meet that row.
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
+fn a_report_with_a_column_that_no_projection_writes_is_replaced() {
+    let damages = [
+        "served_report_rows SET cost_quota = 'x'",
+        "served_report_rows SET tok_in = 1e308",
+        "served_report_rows SET tok_cr = 1.5",
+        "served_session_model_segments SET tok_out = -1",
+    ];
+    let machine = Machine::new(&json!({}));
+    machine.fill(2, 20, json!({}));
+    machine.publish_twice(NOW).unwrap();
+    for (second, damage) in (10..).zip(damages) {
+        machine.execute(&format!("UPDATE {damage} WHERE ordinal = 3"));
+        let outcome = || {
+            machine
+                .publish(&format!("2026-11-02T11:00:{second}.000Z"))
+                .unwrap()
+                .outcome
+        };
+        assert_eq!(outcome(), PublicationOutcome::New, "{damage}");
+        assert_eq!(outcome(), PublicationOutcome::Unchanged);
     }
 }

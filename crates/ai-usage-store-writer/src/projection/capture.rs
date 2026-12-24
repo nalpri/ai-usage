@@ -94,12 +94,14 @@ fn rtk_savings(store: &Connection, rowid: i64) -> Result<Option<RtkSavings>, Sto
          JOIN usage_rows AS rows ON rows.row_key = enrichments.row_key
          WHERE rows.rowid = ? AND enrichments.source_id = ?",
     )?;
-    let enrichment: Option<(i64, String, String)> = statement
+    let enrichment = statement
         .query_row(params![rowid, RTK_SOURCE], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            let text = |column| Ok::<_, rusqlite::Error>(row.get_ref(column)?.as_str().ok().map(str::to_owned));
+            Ok((row.get_ref(0)?.as_i64().ok(), text(1)?, text(2)?))
         })
         .optional()?;
     Ok(enrichment.and_then(|(version, hash, payload)| {
+        let (version, hash, payload) = (version?, hash?, payload?);
         let payload: Value = json_input::from_str(&payload).ok()?;
         let is_whole = version == RTK_SCHEMA_VERSION
             && payload.as_object().is_some_and(|members| members.len() == 4)
