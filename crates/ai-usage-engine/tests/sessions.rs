@@ -6,16 +6,18 @@ mod support;
 use std::fs;
 
 use ai_usage_config::catalogue::SourceId;
-use ai_usage_control::command::Command;
+use ai_usage_control::command::{Command, Harness};
 use ai_usage_control::execution::Execution;
 use ai_usage_control::output::Output;
 use ai_usage_control::source_control::{Availability, LastOutcome, PublicationOutcome};
 use ai_usage_store::StoreSnapshot;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use support::{Machine, answering};
 use tokio_util::sync::CancellationToken;
 
 const CODEX: SourceId = SourceId::CodexSessions;
+const RTK: SourceId = SourceId::RtkSavings;
 
 /// A Session of one answer, as Codex writes it.
 fn history(id: &str, cwd: &str, input: u64) -> String {
@@ -46,6 +48,9 @@ fn history(id: &str, cwd: &str, input: u64) -> String {
 
 trait Codex {
     fn codex_wrote(&self, id: &str, text: &str);
+    /// RTK made the output of a command shorter while the Sessions of [`history`] ran.
+    fn rtk_saved(&self, directory: &str, tokens: u64);
+    fn served_rows(&self) -> Vec<Value>;
     fn served(&self) -> Vec<Served>;
     async fn ask(&self, command: Command) -> Output;
 }
@@ -72,8 +77,20 @@ impl Codex for Machine {
         fs::write(directory.join(format!("rollout-2026-05-01T10-00-00-{id}.jsonl")), text).unwrap();
     }
 
-    /// The Sessions of the report that is served.
-    fn served(&self) -> Vec<Served> {
+    fn rtk_saved(&self, directory: &str, tokens: u64) {
+        let rtk = self.path("home/.local/share/rtk");
+        fs::create_dir_all(&rtk).unwrap();
+        let history = Connection::open(rtk.join("history.db")).unwrap();
+        let script = format!(
+            "CREATE TABLE commands (timestamp TEXT NOT NULL, project_path TEXT, input_tokens INTEGER NOT NULL,
+                                    output_tokens INTEGER NOT NULL, saved_tokens INTEGER NOT NULL);
+             INSERT INTO commands VALUES ('2026-05-01T10:01:00.5+00:00', '{directory}', 90, 20, {tokens})"
+        );
+        history.execute_batch(&script).unwrap();
+    }
+
+    /// The rows of the report that is served, in the order of their Sessions.
+    fn served_rows(&self) -> Vec<Value> {
         let store = StoreSnapshot::open(&self.path("store/usage.sqlite")).unwrap();
         let read = store.read("readServedSessions", |store| {
             let mut statement =
@@ -81,8 +98,14 @@ impl Codex for Machine {
             let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         });
-        let sessions = read.unwrap().into_iter().map(|row| {
-            let row: Value = serde_json::from_str(&row).unwrap();
+        let rows = read.unwrap().into_iter();
+        let mut rows: Vec<Value> = rows.map(|row| serde_json::from_str(&row).unwrap()).collect();
+        rows.sort_by_key(|row| row["source"]["sourceSessionId"].to_string());
+        rows
+    }
+
+    fn served(&self) -> Vec<Served> {
+        let sessions = self.served_rows().into_iter().map(|row| {
             let source = &row["source"];
             served(
                 source["sourceSessionId"].as_str().unwrap(),
@@ -90,9 +113,7 @@ impl Codex for Machine {
                 row["tokIn"].as_u64().unwrap(),
             )
         });
-        let mut sessions: Vec<_> = sessions.collect();
-        sessions.sort_by(|left, right| left.session.cmp(&right.session));
-        sessions
+        sessions.collect()
     }
 
     async fn ask(&self, command: Command) -> Output {
@@ -138,6 +159,46 @@ async fn sessions_are_collected_and_published() {
 
     let state = machine.status().await.source_control.publication;
     assert_eq!((state.last_outcome, state.dirty), (PublicationOutcome::Success, false));
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
+#[tokio::test]
+async fn a_fresh_report_has_the_sessions_and_what_rtk_saved_in_them() {
+    let fresh = || Command::CollectFreshReport {
+        harness: Some(Harness::Codex),
+        include_cursor: false,
+    };
+    let machine = Machine::new(&answering());
+    machine.codex_wrote("one", &history("one", "/work/parser", 100));
+    let engine = machine.serve().await;
+    let Output::Collection { sources, .. } = machine.ask(fresh()).await else {
+        panic!("no collection");
+    };
+    let told: Vec<_> = sources.iter().map(|source| (source.id, source.availability)).collect();
+    assert_eq!(
+        told,
+        [(CODEX, Availability::Detected), (RTK, Availability::NotDetected)]
+    );
+    let saved = || {
+        let rows = machine.served_rows().into_iter();
+        rows.map(|row| row["rtkSavedTokens"].as_u64()).collect::<Vec<_>>()
+    };
+    assert_eq!(saved(), [None]);
+
+    machine.rtk_saved("/work/lexer/src", 30);
+    machine.ask(Command::DetectAll).await;
+    assert_eq!(machine.ran(RTK).await.last_outcome, LastOutcome::Success);
+    machine.codex_wrote("two", &history("two", "/work/lexer", 200));
+    let Output::Collection { sources, publication } = machine.ask(fresh()).await else {
+        panic!("no collection");
+    };
+    let counts: Vec<_> = sources
+        .iter()
+        .map(|source| (source.input_count, source.output_count))
+        .collect();
+    assert_eq!(counts, [(Some(2), Some(2)), (Some(2), Some(1))]);
+    assert_eq!(saved(), [None, Some(30)]);
+    assert_eq!(machine.status().await.current_publication(), Some(publication));
     assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
 

@@ -172,3 +172,205 @@ impl Source for RtkSource {
         Box::pin(self.collect(run))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use ai_usage_store_writer::rows::import::import_batch;
+    use rusqlite::Connection;
+    use serde_json::json;
+
+    use super::*;
+    use crate::sources::fixture::{Fixture, run_of};
+
+    /// A machine with Sessions in the store, and a history of RTK that holds no command.
+    struct Worked {
+        machine: Fixture,
+        source: Arc<RtkSource>,
+    }
+
+    impl Worked {
+        async fn new(sessions: &[String]) -> Self {
+            let machine = Fixture::new().await;
+            fs::create_dir_all(machine.path(".local/share/rtk")).unwrap();
+            let source = Arc::new(RtkSource::new(Arc::clone(&machine.host)));
+            let worked = Self { machine, source };
+            worked.rtk(
+                "CREATE TABLE commands (timestamp TEXT NOT NULL, project_path TEXT, input_tokens INTEGER NOT NULL,
+                                        output_tokens INTEGER NOT NULL, saved_tokens INTEGER NOT NULL)",
+            );
+            worked.store(sessions, 10).await;
+            worked
+        }
+
+        /// Each Session has a directory of its name.
+        async fn store(&self, sessions: &[String], hour: u8) {
+            let row = |id: &String| {
+                serde_json::from_value(json!({
+                    "calls": 1, "costActual": null, "costApprox": 0.5, "costKnown": true,
+                    "date": format!("2026-06-01T{hour}:00:00.000Z"), "durationMs": 60_000,
+                    "endDate": format!("2026-06-01T{hour}:30:00.000Z"), "harness": "Codex", "linesAdded": null,
+                    "linesDeleted": null, "model": "gpt-5", "name": "Synthetic", "project": "ai-usage",
+                    "provider": "OpenAI", "source": {
+                        "harnessKey": "codex", "sourcePath": format!("/work/{id}"), "sourceSessionId": id,
+                    }, "tokCr": 0, "tokCw": 0, "tokIn": 100, "tokOut": 10, "tools": 0, "turns": 1,
+                }))
+                .unwrap()
+            };
+            let host = &self.machine.host;
+            let (rows, machine, now) = (
+                sessions.iter().map(row).collect(),
+                host.machine.of_rows(),
+                host.clock.now(),
+            );
+            let import = move |writer: &mut StoreWriter| import_batch(writer, &machine, rows, now);
+            host.store.write(import).await.unwrap();
+        }
+
+        fn rtk(&self, script: &str) {
+            let history = Connection::open(self.machine.path(".local/share/rtk/history.db")).unwrap();
+            history.execute_batch(script).unwrap();
+        }
+
+        fn command(&self, directory: &str, time: &str, saved: u64) {
+            self.rtk(&format!(
+                "INSERT INTO commands VALUES ('2026-06-01T{time}:00.123456789+00:00', '{directory}', 90, 20, {saved})"
+            ));
+        }
+
+        fn store_directly(&self) -> Connection {
+            Connection::open(self.machine.path("store/usage.sqlite")).unwrap()
+        }
+
+        /// The Sessions that saved something, and how much.
+        fn saved(&self) -> Vec<(String, u64)> {
+            let store = self.store_directly();
+            let query = "SELECT source_session_id, payload_json ->> '$.rtkSavedTokens'
+                         FROM usage_row_enrichments JOIN usage_rows USING (row_key) ORDER BY 1";
+            let mut statement = store.prepare(query).unwrap();
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        }
+
+        async fn run(&self) -> RunResult {
+            let (run, _progress) = run_of(SOURCE);
+            Arc::clone(&self.source).run(run).await
+        }
+
+        /// How many rows and savings a run that succeeds counts, and whether it asks for a publication.
+        async fn counts(&self) -> (u64, u64, bool) {
+            let report = self.run().await.unwrap();
+            assert_eq!(report.warnings, []);
+            (report.input_count, report.output_count, report.has_changed)
+        }
+    }
+
+    fn sessions(names: &[&str]) -> Vec<String> {
+        names.iter().copied().map(str::to_owned).collect()
+    }
+
+    fn saved(session: &str, tokens: u64) -> (String, u64) {
+        (session.to_owned(), tokens)
+    }
+
+    #[tokio::test]
+    async fn a_machine_without_rtk_has_nothing_to_collect() {
+        let machine = Fixture::new().await;
+        let source = Arc::new(RtkSource::new(Arc::clone(&machine.host)));
+        assert!(!source.detect().is_detected());
+        let (run, _progress) = run_of(SOURCE);
+        assert_eq!(source.run(run).await, Err(RunFailure::InputGone));
+    }
+
+    #[tokio::test]
+    async fn savings_go_to_the_sessions_as_they_are_now() {
+        let worked = Worked::new(&sessions(&["one", "two", "three"])).await;
+        assert!(worked.source.detect().is_detected());
+        assert_eq!(worked.counts().await, (3, 0, false));
+        worked.command("/work/one/src", "10:15", 70);
+        worked.command("/work/one", "10:20", 7);
+        worked.command("/work/two", "12:15", 5);
+        let (run, mut progress) = run_of(SOURCE);
+        let report = Arc::clone(&worked.source).run(run).await.unwrap();
+        assert_eq!(
+            (report.input_count, report.output_count, report.has_changed),
+            (3, 1, true)
+        );
+        assert_eq!(worked.saved(), [saved("one", 77)]);
+        let mut told = Vec::new();
+        while let Ok((_, progress)) = progress.try_recv() {
+            told.push((progress.phase, progress.completed, progress.total));
+        }
+        let expected = [
+            (ProgressPhase::Reading, None, None),
+            (ProgressPhase::Normalizing, Some(3), Some(3)),
+            (ProgressPhase::Importing, Some(0), Some(3)),
+        ];
+        assert_eq!(told, expected);
+        assert_eq!(worked.counts().await, (3, 1, false));
+
+        // This Session went on at noon, so the command there is its own.
+        worked.store(&sessions(&["two"]), 12).await;
+        assert_eq!(worked.counts().await, (3, 2, true));
+        assert_eq!(worked.saved(), [saved("one", 77), saved("two", 5)]);
+
+        // A row that breaks a rule has no savings and is not counted. One that is known is not read again.
+        let damage = "UPDATE usage_rows SET row_json = '{}';
+                      UPDATE usage_rows SET content_hash = 'another' WHERE source_session_id = 'three'";
+        worked.store_directly().execute_batch(damage).unwrap();
+        assert_eq!(worked.counts().await, (2, 2, false));
+        let source = Arc::new(RtkSource::new(Arc::clone(&worked.machine.host)));
+        let (run, _progress) = run_of(SOURCE);
+        assert_eq!(source.run(run).await.unwrap().input_count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_history_that_cannot_be_read_leaves_what_is_stored() {
+        let worked = Worked::new(&sessions(&["one"])).await;
+        worked.command("/work/one", "10:15", 70);
+        worked.command("/work/one", "10:16", 0);
+        assert_eq!(worked.counts().await, (1, 1, true));
+        let told = |report: &RunReport| {
+            let warnings = report.warnings.iter();
+            let told: Vec<_> = warnings
+                .map(|warning| (warning.code.clone(), warning.message.clone().unwrap()))
+                .collect();
+            (report.output_count, report.has_changed, told)
+        };
+        let expected = |output, code: &str| {
+            let message = "RTK savings completed with an incomplete or rejected local record.";
+            (output, false, vec![(code.to_owned(), message.to_owned())])
+        };
+        worked.rtk("INSERT INTO commands VALUES ('2026-06-01T10:15:00Z', '/work/one', -1, 0, 5)");
+        assert_eq!(told(&worked.run().await.unwrap()), expected(1, "metricValidation"));
+        worked.rtk("DROP TABLE commands");
+        assert_eq!(told(&worked.run().await.unwrap()), expected(0, "sqlite.all"));
+        fs::write(worked.machine.path(".local/share/rtk/history.db"), "x".repeat(4096)).unwrap();
+        assert_eq!(told(&worked.run().await.unwrap()), expected(0, "openDatabase"));
+        assert_eq!(worked.saved(), [saved("one", 70)]);
+    }
+
+    #[tokio::test]
+    async fn what_a_run_stored_before_it_failed_is_published_by_the_next_one() {
+        let many: Vec<String> = (0..=ROWS_IN_A_BATCH).map(|number| format!("{number:04}")).collect();
+        let worked = Worked::new(&many).await;
+        let commands = many
+            .iter()
+            .map(|id| format!("('2026-06-01T10:15:00Z', '/work/{id}', 90, 20, 70)"));
+        let commands: Vec<String> = commands.collect();
+        worked.rtk(&format!("INSERT INTO commands VALUES {}", commands.join(", ")));
+        let refuse = "CREATE TRIGGER refused BEFORE INSERT ON usage_row_enrichments WHEN NEW.row_key LIKE '%:0500'
+                      BEGIN SELECT RAISE(ABORT, 'refused'); END";
+        worked.store_directly().execute_batch(refuse).unwrap();
+        assert_eq!(worked.run().await, Err(RunFailure::Failed));
+        assert_eq!(worked.saved().len(), ROWS_IN_A_BATCH);
+        worked.rtk("DELETE FROM commands WHERE project_path = '/work/0500'");
+        assert_eq!(worked.counts().await, (501, 500, true));
+        assert_eq!(worked.counts().await, (501, 500, false));
+
+        let (run, _progress) = run_of(SOURCE);
+        run.cancellation.cancel();
+        assert_eq!(Arc::clone(&worked.source).run(run).await, Err(RunFailure::Stopped));
+    }
+}
