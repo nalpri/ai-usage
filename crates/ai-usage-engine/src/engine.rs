@@ -114,7 +114,7 @@ async fn hold_store(
     if stopping.is_cancelled() {
         return (Err(StartupFailure::Unnamed), Left::Nothing);
     }
-    let store = match unless_stuck(stopping, Store::open(database)).await {
+    let store = match unless_stuck(stopping, Store::open(database, settings.clock)).await {
         Some(Ok(store)) => store,
         Some(Err(error)) => return (Err(of_store(Phase::StoreInitialization, &error)), Left::Nothing),
         None => return (Err(StartupFailure::Unnamed), Left::OpenStore),

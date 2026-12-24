@@ -282,7 +282,10 @@ mod tests {
         let place = tempfile::tempdir().unwrap();
         // Codex was used here, and is gone: whoever asks it fails.
         std::fs::create_dir_all(place.path().join(".codex/sessions")).unwrap();
-        let store = Store::open(place.path().join("store/usage.sqlite")).await.unwrap();
+        let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
+        let store = Store::open(place.path().join("store/usage.sqlite"), clock)
+            .await
+            .unwrap();
         let home = place.path().as_os_str().to_owned();
         let environment = ai_usage_config::paths::Environment {
             variable: &|name| (name == "AI_USAGE_HOME").then(|| home.clone()),

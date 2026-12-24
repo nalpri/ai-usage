@@ -39,12 +39,15 @@ pub fn record_local_machine(
 
 #[cfg(test)]
 mod tests {
+    use ai_usage_platform::clock::Clock;
+
     use super::*;
 
     #[test]
     fn a_machine_is_recorded_when_it_changes() {
         let directory = tempfile::tempdir().unwrap();
-        let mut writer = StoreWriter::open(&directory.path().join("usage.sqlite")).unwrap();
+        let clock = Clock::frozen("2026-07-01T10:00:00Z".parse().unwrap());
+        let mut writer = StoreWriter::open(&directory.path().join("usage.sqlite"), &clock).unwrap();
         for (id, label, day, expected) in [
             ("one", "Desk", 1, ("one", "Desk", 1, 1)),
             ("one", "Desk", 2, ("one", "Desk", 1, 1)),
