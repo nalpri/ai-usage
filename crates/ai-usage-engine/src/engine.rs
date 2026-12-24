@@ -175,7 +175,7 @@ enum Left {
     Nothing,
     /// Or the file of somebody else in its place.
     RendezvousFile,
-    /// Something that may still use the store, or change the disk.
+    /// Something that may still use the store or change the disk, or a store that the next start has to put right.
     Work,
 }
 

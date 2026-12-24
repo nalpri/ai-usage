@@ -94,14 +94,19 @@ impl Store {
         Ok(answered.await.map_err(|_| WriteError::Closed)??)
     }
 
-    /// Ends the thread once it did what was asked before, and leaves the store as one file.
+    /// Ends the thread once it did what was asked before, and leaves the store as one file. One that refuses writes is not
+    /// closed as it should be: the next start has to put it right.
     pub(crate) async fn close(&self) -> Result<(), WriteError> {
         let (answer, answered) = oneshot::channel();
         self.requests
             .send(Request::Close(answer))
             .await
             .map_err(|_| WriteError::Closed)?;
-        Ok(answered.await.map_err(|_| WriteError::Closed)??)
+        answered.await.map_err(|_| WriteError::Closed)??;
+        if self.is_refusing.load(Ordering::Acquire) {
+            return Err(WriteError::Closed);
+        }
+        Ok(())
     }
 }
 

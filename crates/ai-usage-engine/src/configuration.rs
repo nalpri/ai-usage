@@ -152,6 +152,6 @@ mod tests {
         );
         assert_ne!(machine.current().label, "Desk");
         assert!(matches!(store.write(|_| Ok(())).await, Err(WriteError::Closed)));
-        store.close().await.unwrap();
+        assert!(matches!(store.close().await, Err(WriteError::Closed)));
     }
 }

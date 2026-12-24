@@ -5,19 +5,22 @@ mod support;
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::path::Path;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
+use ai_usage_control::envelope::Admission;
 use ai_usage_control::error::ErrorCode;
 use ai_usage_control::event::Payload;
 use ai_usage_control::execution::Execution;
+use ai_usage_control::identity::CommandId;
 use ai_usage_control::output::Output;
 use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle, PublicationOutcome};
 use ai_usage_control::status::Readiness;
 use ai_usage_store::StoreSnapshot;
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use support::{Machine, answering};
+use support::{LONGEST, Machine, answering};
 use tokio_util::sync::CancellationToken;
 
 const CODEX: SourceId = SourceId::CodexSessions;
@@ -49,10 +52,19 @@ fn history(id: &str, cwd: &str, input: u64) -> String {
     records.map(line).concat()
 }
 
+fn rename(label: &str) -> Command {
+    Command::SetMachineLabel {
+        label: label.to_owned(),
+    }
+}
+
 trait Codex {
     fn codex_wrote(&self, id: &str, text: &str);
     fn served(&self) -> Vec<Served>;
     async fn ask(&self, command: Command) -> Output;
+    /// From now on the configuration takes no other name, and the store does not take the one before back from `Desk`.
+    /// What is returned puts that right.
+    fn keeps_its_new_name(&self) -> impl FnOnce();
 }
 
 #[derive(Debug, PartialEq)]
@@ -104,6 +116,23 @@ impl Codex for Machine {
         let run = Execution::new(command, 5);
         let ended = self.client().complete(&run, &CancellationToken::new()).await;
         ended.unwrap().output
+    }
+
+    fn keeps_its_new_name(&self) -> impl FnOnce() {
+        // No writer takes a lock that is a link.
+        let lock = self.path("home/.config/ai-usage/machine.json.lock");
+        symlink("elsewhere", &lock).unwrap();
+        let store = self.path("store/usage.sqlite");
+        let run = |store: &Path, script| Connection::open(store).unwrap().execute_batch(script).unwrap();
+        run(
+            &store,
+            "CREATE TRIGGER kept BEFORE UPDATE ON usage_local_machine
+             WHEN OLD.machine_label = 'Desk' BEGIN SELECT RAISE(ABORT, 'kept'); END",
+        );
+        move || {
+            run(&store, "DROP TRIGGER kept");
+            fs::remove_file(&lock).unwrap();
+        }
     }
 }
 
@@ -162,10 +191,7 @@ async fn a_machine_has_its_new_name_everywhere() {
     machine.codex_wrote("one", &history("one", "/work/parser", 100));
     let engine = machine.serve().await;
     machine.ran(CODEX).await;
-    let rename = Command::SetMachineLabel {
-        label: "Desk".to_owned(),
-    };
-    let Output::Machine { machine: renamed } = machine.ask(rename).await else {
+    let Output::Machine { machine: renamed } = machine.ask(rename("Desk")).await else {
         panic!("no machine");
     };
     assert_eq!(renamed.label, "Desk");
@@ -220,50 +246,77 @@ async fn a_quota_is_read_while_the_histories_are_scanned() {
 /// A store that has another name than the configuration would mix both, so nothing is written until the next start.
 #[tokio::test]
 async fn an_engine_that_cannot_put_a_name_back_writes_nothing_any_more() {
-    let machine = Machine::new(&answering());
+    let machine = Machine::new("arrive; while :; do sleep 1; done");
     machine.codex_wrote("one", &history("one", "/work/parser", 100));
     let engine = machine.serve().await;
     machine.ran(CODEX).await;
-    let configuration = machine.path("home/.config/ai-usage/machine.json");
-    let elsewhere = machine.path("machine.json");
-    fs::rename(&configuration, &elsewhere).unwrap();
-    symlink(&elsewhere, &configuration).unwrap();
-    let in_the_store = |script: &str| {
-        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
-        store.execute_batch(script).unwrap();
-    };
-    in_the_store(
-        "CREATE TRIGGER kept BEFORE UPDATE ON usage_local_machine
-         WHEN NEW.machine_label = 'Machine one' BEGIN SELECT RAISE(ABORT, 'kept'); END",
-    );
+    // The provider is asked at the same time, and does not answer.
+    machine.has("home/arrived").await;
+    let repair = machine.keeps_its_new_name();
+
+    // Two commands wait behind the one that fails.
+    let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+    store.execute_batch("BEGIN IMMEDIATE").unwrap();
     let client = machine.client();
     let mut changes = client.changes();
     assert!(changes.next().await.is_ok());
-    let complete = async |command| {
-        let ended = client
-            .complete(&Execution::new(command, 5), &CancellationToken::new())
-            .await;
-        ended.map(|_| ()).map_err(|error| error.code())
+    let disable = Command::SetSourceEnabled {
+        enabled: false,
+        source_id: SourceId::ClaudeUsageLimits,
     };
-    let rename = Command::SetMachineLabel {
-        label: "Desk".to_owned(),
-    };
-    assert_eq!(complete(rename).await, Err(ErrorCode::CommandFailed));
-    let reason = loop {
-        if let Payload::Status(status) = changes.next().await.unwrap().payload
-            && let Readiness::Degraded(reason) = status.readiness
-        {
-            break reason.code;
+    for (name, command) in [
+        ("rename", rename("Desk")),
+        ("disable", disable),
+        ("publish", Command::Publish),
+    ] {
+        let admitted = client.execute(&command, &CommandId::parse(name).unwrap()).await;
+        assert_eq!(admitted.unwrap().admission, Ok(Admission::Accepted), "{name}");
+    }
+    store.execute_batch("ROLLBACK").unwrap();
+    // An engine cannot leave a store as one file while somebody else has it open.
+    drop(store);
+    let mut told = Vec::new();
+    let telling = async {
+        while told.len() < 4 {
+            match changes.next().await.unwrap().payload {
+                Payload::CommandCompleted(ended) => {
+                    let code = ended.outcome.unwrap_err().code.to_string();
+                    told.push([ended.command_id.to_string(), code]);
+                }
+                Payload::Status(status) => {
+                    let Readiness::Degraded(reason) = status.readiness else {
+                        unreachable!("the engine is {:?}", status.readiness);
+                    };
+                    told.push(["status".to_owned(), reason.code]);
+                }
+                Payload::SourceControl(_) | Payload::ReportPublished(_) => {}
+            }
         }
     };
-    assert_eq!(reason, "mutation-consistency-unknown");
-    assert_eq!(complete(Command::Publish).await, Err(ErrorCode::EngineUnavailable));
-    let expected = "usage-engine commandFailure=set-machine-label reason=inconsistent\n";
-    assert_eq!(engine.stop().await, (Some(0), expected.to_owned()));
+    tokio::time::timeout(LONGEST, telling).await.unwrap();
+    let expected = [
+        ["rename", "command-failed"],
+        ["status", "mutation-consistency-unknown"],
+        ["disable", "engine-busy"],
+        ["publish", "engine-busy"],
+    ];
+    assert_eq!(told, expected);
+    assert!(!machine.path("home/.config/ai-usage/config.json").exists());
+    // No source goes on, and nothing else begins.
+    machine.has_no_client_left().await;
+    let publish = Execution::new(Command::Publish, 5);
+    let refused = client.complete(&publish, &CancellationToken::new()).await;
+    assert_eq!(refused.unwrap_err().code(), ErrorCode::EngineUnavailable);
+    let expected = "usage-engine commandFailure=set-machine-label reason=inconsistent
+usage-engine cleanupFailure=runtime
+Usage engine failed to start or complete its command.
+usage-engine startupFailureKind=startup-failure
+";
+    assert_eq!(engine.stop().await, (Some(1), expected.to_owned()));
 
     // The configuration has the last word at the next start.
-    in_the_store("DROP TRIGGER kept");
-    fs::rename(&elsewhere, &configuration).unwrap();
+    repair();
+    machine.behaves(&answering());
     let engine = machine.serve().await;
     machine.ran(CODEX).await;
     assert_eq!(machine.served(), [served("one", "Machine one", 100)]);
@@ -281,12 +334,7 @@ async fn a_machine_keeps_its_name_when_the_configuration_refuses_another_one() {
     let configuration = machine.path("home/.config/ai-usage/machine.json");
     fs::rename(&configuration, machine.path("machine.json")).unwrap();
     symlink(machine.path("machine.json"), &configuration).unwrap();
-    let rename = Execution::new(
-        Command::SetMachineLabel {
-            label: "Desk".to_owned(),
-        },
-        5,
-    );
+    let rename = Execution::new(rename("Desk"), 5);
     let ended = machine.client().complete(&rename, &CancellationToken::new()).await;
     assert!(ended.is_err());
     machine.ask(Command::Publish).await;

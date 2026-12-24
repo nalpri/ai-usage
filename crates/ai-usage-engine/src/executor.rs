@@ -7,7 +7,7 @@ use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_control::command::{Command, fresh_report_sources};
 use ai_usage_control::output::{MachineIdentity, Output, Publication};
 use ai_usage_control::source_control::Availability;
-use ai_usage_control::status::{DegradedReason, Readiness, Status};
+use ai_usage_control::status::Status;
 use ai_usage_platform::event_log::{EventLog, Note};
 use futures_util::FutureExt as _;
 use tokio_util::sync::CancellationToken;
@@ -52,9 +52,7 @@ impl Executor {
             let needs_recovery = outcome == Err(CommandFailure::Inconsistent);
             commands.finish(queue, turn, outcome, |failure| events::end_command(event, failure));
             if needs_recovery {
-                self.board.is_now(degraded());
                 self.halting.cancel();
-                commands.refuse_what_waits();
             }
         }
     }
@@ -160,15 +158,6 @@ impl Executor {
     fn publication(&self) -> Result<Publication, CommandFailure> {
         Status::current_publication(&self.board.status()).ok_or(CommandFailure::NoPublication)
     }
-}
-
-/// The next start reconciles the store with the configuration.
-fn degraded() -> Readiness {
-    let message = "A usage mutation could not be reconciled; restart recovery is required.";
-    Readiness::Degraded(DegradedReason {
-        code: "mutation-consistency-unknown".to_owned(),
-        message: Some(message.to_owned()),
-    })
 }
 
 impl From<Unanswered> for CommandFailure {
