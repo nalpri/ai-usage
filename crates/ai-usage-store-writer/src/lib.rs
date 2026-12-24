@@ -5,6 +5,7 @@
 //! store they read.
 
 mod backup;
+pub mod desktop_sessions;
 mod fleet_order;
 pub mod launches;
 mod lease;

@@ -8,7 +8,7 @@
 
 mod checkouts;
 mod copies;
-mod fields;
+pub(crate) mod fields;
 mod files;
 mod graph;
 mod launch_evidence;

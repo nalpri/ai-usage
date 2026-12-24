@@ -142,7 +142,7 @@ fn modified(metadata: &Metadata) -> i64 {
 
 /// As the reference compares the dates of files. Two that are less than some hundred nanoseconds apart are one.
 #[allow(clippy::cast_precision_loss, reason = "it is rounded there too")]
-fn modified_ms(metadata: &Metadata) -> f64 {
+pub(crate) fn modified_ms(metadata: &Metadata) -> f64 {
     metadata.mtime() as f64 * 1000.0 + metadata.mtime_nsec() as f64 / 1e6
 }
 
@@ -324,6 +324,14 @@ impl Newest {
             omitted: self.omitted,
         }
     }
+}
+
+/// What a directory holds, which is no link itself. What disappears while this looks is left out, and so is a name that is
+/// no UTF-8.
+pub(crate) fn list(directory: &Path) -> Result<Vec<(String, Metadata)>, HistoryFault> {
+    let entries = entries_of(directory)?;
+    let known = |entry: io::Result<DirEntry>| entry.map_or_else(unless_gone, |entry| named(&entry)).transpose();
+    entries.filter_map(known).collect()
 }
 
 fn entries_of(directory: &Path) -> Result<ReadDir, HistoryFault> {

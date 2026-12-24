@@ -127,10 +127,6 @@ pub(super) fn rtk(host: &Host) -> Detection {
     found(host.has_any([|paths| paths.rtk_history]))
 }
 
-pub(super) fn claude_desktop(host: &Host) -> Detection {
-    found(host.has_any([|paths| paths.claude.desktop_sessions]))
-}
-
 pub(super) fn executors(host: &Host) -> Detection {
     let mut clients = ["claude", "codex"].into_iter();
     found(clients.any(|client| host.quota.environment.find(client).is_some()))
@@ -194,10 +190,6 @@ mod tests {
             (SourceId::CursorSessions, "exports/usage.csv"),
             (SourceId::CursorSessions, "one.csv"),
             (SourceId::RtkSavings, ".local/share/rtk/history.db"),
-            (
-                SourceId::ClaudeDesktopSessions,
-                ".config/Claude/claude-code-sessions/one.json",
-            ),
             (SourceId::ExecutorsCapabilities, "programs/claude"),
             (SourceId::ExecutorsCapabilities, "programs/codex"),
             (SourceId::CheckoutsStatus, "programs/git"),

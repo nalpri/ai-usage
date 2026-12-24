@@ -38,21 +38,21 @@ pub(super) const LAUNCHES_REFUSED: &str = "launchEvidence.storeRefused";
 pub(super) struct Unpublished(Arc<Mutex<Changes>>);
 
 #[derive(Clone, Copy, Default)]
-struct Changes {
+pub(super) struct Changes {
     /// A Session is new, says something else or counts no more.
-    has_other_sessions: bool,
+    pub(super) has_other_sessions: bool,
     /// The report shows the machine, or when it was last seen, in another way.
-    has_other_machine: bool,
+    pub(super) has_other_machine: bool,
 }
 
 impl Unpublished {
-    fn note(&self, changes: Changes) {
+    pub(super) fn note(&self, changes: Changes) {
         let mut noted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         noted.has_other_sessions |= changes.has_other_sessions;
         noted.has_other_machine |= changes.has_other_machine;
     }
 
-    fn take(&self) -> Changes {
+    pub(super) fn take(&self) -> Changes {
         std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
@@ -71,6 +71,34 @@ pub(super) struct Collected<Batches> {
     pub(super) warnings: Vec<CollectionWarning>,
 }
 
+/// Reads what is on the disk with `read`, on a thread that may wait.
+pub(super) async fn read_beside<Found: Send + 'static>(
+    source: SourceId,
+    run: &Run,
+    read: impl FnOnce(&CancellationToken) -> Result<Found, HistoryError> + Send + 'static,
+) -> Result<Found, RunFailure> {
+    run.progress.tell(Progress {
+        completed: None,
+        message: None,
+        phase: ProgressPhase::Reading,
+        total: None,
+    });
+    let cancellation = run.cancellation.clone();
+    let reading = tokio::task::spawn_blocking(move || read(&cancellation));
+    let read = reading.await.map_err(|error| {
+        if error.is_panic() {
+            report::source_failed(source, "collector-panicked");
+            return RunFailure::Failed(events::panicked());
+        }
+        RunFailure::Stopped
+    })?;
+    run.go_on()?;
+    read.map_err(|error| {
+        report::source_failed(source, error.reason());
+        RunFailure::Failed(events::of_history(&error))
+    })
+}
+
 /// Reads the histories of a harness with `read`, on a thread that may wait, and stores what it gives. It gives nothing when
 /// there is no history any more, and then every row stays.
 pub(super) async fn collect<Batches>(
@@ -83,28 +111,9 @@ pub(super) async fn collect<Batches>(
 where
     Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static,
 {
-    run.progress.tell(Progress {
-        completed: None,
-        message: None,
-        phase: ProgressPhase::Reading,
-        total: None,
-    });
     let now = Instant::from(host.clock.now());
-    let cancellation = run.cancellation.clone();
-    let reading = tokio::task::spawn_blocking(move || read(now, &cancellation));
-    let read = reading.await.map_err(|error| {
-        if error.is_panic() {
-            report::source_failed(source, "collector-panicked");
-            return RunFailure::Failed(events::panicked());
-        }
-        RunFailure::Stopped
-    })?;
-    run.go_on()?;
-    let collected = read.map_err(|error| {
-        report::source_failed(source, error.reason());
-        RunFailure::Failed(events::of_history(&error))
-    })?;
-    let collected = collected.ok_or(RunFailure::InputGone)?;
+    let read = move |cancellation: &CancellationToken| read(now, cancellation);
+    let collected = read_beside(source, &run, read).await?.ok_or(RunFailure::InputGone)?;
     collected.store(source, host, &run, unpublished).await
 }
 
@@ -265,7 +274,7 @@ async fn store_launches(
     }
 }
 
-fn count(length: usize) -> u64 {
+pub(super) fn count(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
 }
 
