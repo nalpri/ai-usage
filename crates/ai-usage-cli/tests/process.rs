@@ -716,8 +716,9 @@ fn refreshing_by(mut command: std::process::Command, machine: &Machine, script: 
 fn an_interrupted_refresh_stops_its_engine() {
     for (signal, code) in [(Signal::HUP, 129), (Signal::INT, 130), (Signal::TERM, 143)] {
         let machine = Machine::new();
-        // It has a last word, leaves the store in order before it goes, and says which signal it got.
-        let traps = "trap 'echo leaving >&2; echo interrupted > \"$AI_USAGE_TEMP_ROOT/told\"; exit 0' INT\n\
+        // It has more last words than a pipe holds, leaves the store in order before it goes, and says which signal it got.
+        let traps = "line=$(printf '%0200d' 0)\n\
+                     trap 'left=1000; while [ $left -gt 0 ]; do echo $line >&2; left=$((left - 1)); done; echo interrupted > \"$AI_USAGE_TEMP_ROOT/told\"; exit 0' INT\n\
                      trap 'echo terminated > \"$AI_USAGE_TEMP_ROOT/told\"; exit 0' TERM\n";
         let (child, engine) = refreshing(&machine, &format!("{traps}{ENDLESS}"));
         kill_process(pid_of(&child), signal).unwrap();
@@ -729,8 +730,8 @@ fn an_interrupted_refresh_stops_its_engine() {
     }
 }
 
-/// Starts a process that hears no signal, holds both outputs of the engine and never ends by itself.
-const HELPER: &str = "(trap '' INT TERM; while :; do read -r _ < \"$AI_USAGE_TEMP_ROOT/never\"; done) &
+/// Starts a process that holds both outputs of the engine, says when it is told to stop and never does.
+const HELPER: &str = "(trap ': > \"$AI_USAGE_TEMP_ROOT/helper-told\"' INT TERM; while :; do read -r _ < \"$AI_USAGE_TEMP_ROOT/never\"; done) &
 echo $! > \"$AI_USAGE_TEMP_ROOT/helper\"
 ";
 
@@ -767,8 +768,11 @@ fn what_an_engine_leaves_behind_ends_with_it() {
     wait_for("the end of what the engine started", || {
         test_kill_process(helper).is_err()
     });
+    let is_told = machine.at("temporary/helper-told").exists();
+    assert!(!is_told, "it is for the engine to stop what it started");
 
     // Nor does its answer wait for them.
+    let begun = Instant::now();
     machine.engine(&format!("{HELPER}{}", answering(&collected())));
     let child = machine
         .command("quota")
@@ -783,6 +787,7 @@ fn what_an_engine_leaves_behind_ends_with_it() {
         "{}",
         answer.stderr
     );
+    assert!(begun.elapsed() < Duration::from_secs(4), "it waited for the helper");
     let helper = helper_of(&machine);
     wait_for("the end of what the engine started", || {
         test_kill_process(helper).is_err()

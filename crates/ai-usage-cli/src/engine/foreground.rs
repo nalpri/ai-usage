@@ -28,8 +28,8 @@ use super::{Engine, EngineError, require_ready};
 
 /// How long an engine that was told to stop may take to leave the store in order.
 const GRACE: Duration = Duration::from_secs(1);
-/// How long what a gone engine wrote may take to be read.
-const HELD: Duration = Duration::from_secs(1);
+/// How long what a gone engine wrote may take to be read, when a process that nobody reaches holds its outputs.
+const HELD: Duration = Duration::from_secs(5);
 const CHUNK: usize = 16 * 1024;
 
 pub(super) async fn run(
