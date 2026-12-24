@@ -170,7 +170,6 @@ impl Machine {
         write(self.at("work/once"), script).unwrap();
     }
 
-    /// Makes a store with one old reading of one provider.
     /// The engine that is built beside this program, in place of a script.
     pub fn install_engine(&self) {
         let engine = Path::new(env!("CARGO_BIN_EXE_ai-usage")).with_file_name("ai-usage-engine");
@@ -204,6 +203,7 @@ impl Machine {
         serving
     }
 
+    /// Makes a store with one old reading of one provider.
     pub fn fill(&self) {
         let clock = Clock::frozen(GENERATED_AT.parse().unwrap());
         let mut writer = StoreWriter::open(&self.at("store/usage.sqlite"), &clock).unwrap();

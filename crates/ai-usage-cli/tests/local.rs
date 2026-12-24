@@ -360,6 +360,7 @@ struct Exported {
 #[derive(Deserialize)]
 struct ExportedFrom {
     hostname: String,
+    platform: String,
 }
 
 #[test]
@@ -372,6 +373,7 @@ fn an_export_names_its_machine_and_has_an_id_of_its_own() {
     let host = rustix::system::uname().nodename().to_string_lossy().into_owned();
     for export in &exports {
         assert_eq!(export.source.hostname, host);
+        assert_eq!(export.source.platform, std::env::consts::OS);
         assert_eq!(export.id.get_version_num(), 4);
     }
     assert_ne!(exports[0].id, exports[1].id);
