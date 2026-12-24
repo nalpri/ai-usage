@@ -13,6 +13,8 @@
 //! change lets those that are due go first, so that their changes are published with it.
 
 #[cfg(test)]
+mod event_tests;
+#[cfg(test)]
 mod publication_tests;
 pub(crate) mod state;
 #[cfg(test)]
@@ -25,8 +27,11 @@ use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::output::Publication;
-use ai_usage_control::source_control::{LONGEST_SOURCE_RUN, LastOutcome, Policy, Progress, Snapshot, SourceEntry};
+use ai_usage_control::source_control::{
+    Availability, LONGEST_SOURCE_RUN, LastOutcome, Policy, Progress, Snapshot, SourceEntry,
+};
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::{EventLog, Execution, Outcome};
 use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use jiff::{SignedDuration, Timestamp};
@@ -35,6 +40,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::events::{self, Trigger};
 use crate::publication::PublicationFailure;
 use crate::publication::demand::{Attempt, Next};
 use crate::report::{self, Miss};
@@ -88,13 +94,36 @@ pub(crate) enum Demand {
 pub(crate) struct Ended {
     /// The source afterwards.
     pub(crate) entry: SourceEntry,
-    /// `false` when the source is not collected here, disabled, not detected, or was disabled before its turn.
-    pub(crate) has_run: bool,
+    /// Why the source did not run, or its run failed.
+    pub(crate) uncollected: Option<Uncollected>,
+}
+
+/// Why nothing of a source was read that somebody asked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Uncollected {
+    Disabled,
+    NotDetected,
+    /// Its turn came to nothing, for it was disabled meanwhile. Or it was not taken, by an engine that looks for its input
+    /// only then.
+    NotAdmitted,
+    Failed,
+    TimedOut,
+}
+
+impl Uncollected {
+    /// How a source did that ran.
+    fn of_run(entry: &SourceEntry) -> Option<Self> {
+        match entry.last_outcome {
+            LastOutcome::Failed => Some(Self::Failed),
+            LastOutcome::TimedOut => Some(Self::TimedOut),
+            LastOutcome::NotRun | LastOutcome::Skipped | LastOutcome::Success | LastOutcome::Warning => None,
+        }
+    }
 }
 
 impl Ended {
     pub(crate) fn has_failed(&self) -> bool {
-        self.has_run && matches!(self.entry.last_outcome, LastOutcome::Failed | LastOutcome::TimedOut)
+        matches!(self.uncollected, Some(Uncollected::Failed | Uncollected::TimedOut))
     }
 }
 
@@ -122,13 +151,14 @@ pub(crate) struct Asked {
     publication: Option<oneshot::Receiver<Published>>,
 }
 
-/// Publishes what is stored. It is left to its end, whatever happens meanwhile.
-pub(crate) type Publish = Box<dyn Fn() -> BoxFuture<'static, Result<Publication, PublicationFailure>> + Send>;
+/// Publishes what is stored, and ends the event of that. It is left to its end, whatever happens meanwhile.
+pub(crate) type Publish = Box<dyn Fn(Execution) -> BoxFuture<'static, Result<Publication, PublicationFailure>> + Send>;
 
 /// What a schedule starts with.
 pub(crate) struct Setup {
     pub(crate) clock: Clock,
     pub(crate) collecting: Collecting,
+    pub(crate) log: EventLog,
     pub(crate) publish: Publish,
     /// How long the machine slept until now, since any moment before.
     pub(crate) slept: Box<dyn Fn() -> Duration + Send>,
@@ -155,8 +185,10 @@ impl Schedule {
             failures: BTreeMap::new(),
             first: BTreeSet::new(),
             lanes: Lane::ALL.map(|_| LaneState::default()),
+            log: setup.log,
             progress,
             publication_due: None,
+            publication_queued_at: setup.clock.now(),
             publish: setup.publish,
             runs: JoinSet::new(),
             slept_before: (setup.slept)(),
@@ -172,7 +204,7 @@ impl Schedule {
         // The one before the start may have failed.
         scheduler.retry_publication_after(scheduler.state.publications().retry_after());
         if setup.collecting == Collecting::AtItsCadence {
-            scheduler.detect_all().await;
+            scheduler.detect_all(Trigger::Detection).await;
             scheduler.first = scheduler.ids().filter(|id| scheduler.state.is_busy(*id)).collect();
         }
         scheduler.tell();
@@ -237,6 +269,7 @@ struct QueuedRun {
     at: Instant,
     /// Only of a job whose cadence came.
     due: Option<Due>,
+    trigger: Trigger,
 }
 
 /// When a source is to be read again.
@@ -271,6 +304,7 @@ impl Due {
 }
 
 struct EndedRun {
+    event: Execution,
     lane: Lane,
     result: RunResult,
     source: SourceId,
@@ -313,9 +347,12 @@ struct Scheduler {
     /// Those that were queued by the start and did not run yet.
     first: BTreeSet<SourceId>,
     lanes: [LaneState; Lane::ALL.len()],
+    log: EventLog,
     progress: mpsc::Sender<(SourceId, Progress)>,
     /// Set while a publication lets others go first, or until one that failed is tried again.
     publication_due: Option<PublicationDue>,
+    /// When the publication was queued that is queued now, or the last one.
+    publication_queued_at: Timestamp,
     publish: Publish,
     runs: JoinSet<EndedWork>,
     slept: Box<dyn Fn() -> Duration + Send>,
@@ -369,7 +406,7 @@ impl Scheduler {
         if let Demand::Run(source) | Demand::SetEnabled(source, _) = demand
             && has_to_look(source)
         {
-            self.detect(source).await;
+            self.detect(source, Trigger::Manual).await;
         }
         let runs = match demand {
             Demand::Publish => Vec::new(),
@@ -383,7 +420,12 @@ impl Scheduler {
                 eligible.into_iter().map(|source| self.demand(source)).collect()
             }
             Demand::RunAllEnabled | Demand::DetectAll => {
-                self.detect_all().await;
+                let trigger = if is_on_demand {
+                    Trigger::Manual
+                } else {
+                    Trigger::Detection
+                };
+                self.detect_all(trigger).await;
                 let busy: Vec<SourceId> = self.ids().filter(|id| self.state.is_busy(*id)).collect();
                 busy.into_iter().map(|source| self.demand(source)).collect()
             }
@@ -411,7 +453,7 @@ impl Scheduler {
 
     /// Joins the job of the source, or queues one.
     fn demand(&mut self, source: SourceId) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
-        if !self.state.is_busy(source) && !self.admit(source, None) {
+        if !self.state.is_busy(source) && !self.admit(source, Trigger::Manual, None) {
             return self.refuse(source);
         }
         join(self.waiting.entry(source).or_default())
@@ -421,7 +463,13 @@ impl Scheduler {
     fn refuse(&self, source: SourceId) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
         let (waiter, waiting) = oneshot::channel();
         let entry = self.state.entry(source);
-        drop(waiter.send(Ok(Ended { entry, has_run: false })));
+        let uncollected = Some(match entry.policy {
+            _ if self.collecting == Collecting::OnDemand => Uncollected::NotAdmitted,
+            Policy::Disabled => Uncollected::Disabled,
+            Policy::Enabled if entry.availability != Availability::Detected => Uncollected::NotDetected,
+            Policy::Enabled => Uncollected::NotAdmitted,
+        });
+        drop(waiter.send(Ok(Ended { entry, uncollected })));
         waiting
     }
 
@@ -450,7 +498,9 @@ impl Scheduler {
 
     /// Queues a publication, unless there is one or none is owed.
     fn queue_publication(&mut self, patience: u8) {
-        if self.state.admit_publication(self.clock.now()) {
+        let now = self.clock.now();
+        if self.state.admit_publication(now) {
+            self.publication_queued_at = now;
             self.lane(Lane::Heavy).queue.push_back(Queued::Publication { patience });
             self.tell();
         }
@@ -463,19 +513,19 @@ impl Scheduler {
         });
     }
 
-    fn admit(&mut self, source: SourceId, due: Option<Due>) -> bool {
+    fn admit(&mut self, source: SourceId, trigger: Trigger, due: Option<Due>) -> bool {
         let Some(job) = self.state.admit(source, self.clock.now()) else {
             return false;
         };
         self.timers.remove(&source);
-        self.queue(job, due);
+        self.queue(job, trigger, due);
         true
     }
 
-    fn queue(&mut self, job: Job, due: Option<Due>) {
+    fn queue(&mut self, job: Job, trigger: Trigger, due: Option<Due>) {
         if let Some(lane) = self.source(job.source).map(|source| source.lane()) {
             let at = Instant::now();
-            let run = QueuedRun { job, at, due };
+            let run = QueuedRun { job, at, due, trigger };
             self.lane(lane).queue.push_back(Queued::Run(run));
         }
     }
@@ -504,7 +554,7 @@ impl Scheduler {
         let due: Vec<(SourceId, Due)> = self.timers.iter().filter_map(is_due).collect();
         for (source, due) in due {
             self.timers.remove(&source);
-            self.admit(source, Some(due));
+            self.admit(source, Trigger::Cadence, Some(due));
         }
         if let Some(PublicationDue { patience, .. }) = self.publication_due.take_if(|due| due.at <= now) {
             if self.state.publications().state().queued {
@@ -529,8 +579,9 @@ impl Scheduler {
         }
     }
 
-    fn start_run(&mut self, &QueuedRun { job, at, due }: &QueuedRun, lane: Lane) {
-        match self.state.start(job, self.clock.now()) {
+    fn start_run(&mut self, &QueuedRun { job, at, due, trigger }: &QueuedRun, lane: Lane) {
+        let now = self.clock.now();
+        match self.state.start(job, now) {
             Start::Run => {
                 // A history can still be read later. What a provider would have said is gone.
                 let cadence = job.source.definition().cadence;
@@ -539,9 +590,12 @@ impl Scheduler {
                 {
                     report::source_missed(job.source, miss, missed);
                 }
-                self.run(job.source, lane);
+                let event = self.log.begin(events::SOURCE_RUN);
+                let event = event.with("queueDelayMs", job.queue_delay(now));
+                let event = event.with("sourceId", job.source.as_str());
+                self.run(job.source, lane, event.with("trigger", trigger.as_str()));
             }
-            Start::Skip { again: Some(job) } => self.queue(job, None),
+            Start::Skip { again: Some(job) } => self.queue(job, trigger, None),
             Start::Skip { again: None } => self.release(job.source, None),
         }
     }
@@ -561,8 +615,14 @@ impl Scheduler {
             return;
         }
         self.lane(Lane::Heavy).is_running = true;
-        let attempt = self.state.start_publication(self.clock.now());
-        let publication = (self.publish)();
+        let now = self.clock.now();
+        let published_generation = self.state.publications().state().published_generation;
+        let attempt = self.state.start_publication(now);
+        let event = self.log.begin(events::PUBLICATION);
+        let event = event.with("dataTarget", attempt.changes);
+        let event = event.with("previousPublishedGeneration", published_generation);
+        let event = event.with("queueDelayMs", state::queue_delay(self.publication_queued_at, now));
+        let publication = (self.publish)(event.with("requestTarget", attempt.requests));
         self.runs.spawn(async move {
             let published = AssertUnwindSafe(publication).catch_unwind().await;
             let result = published.unwrap_or_else(|_| {
@@ -590,12 +650,13 @@ impl Scheduler {
         (next <= SOON).then_some(next.max(SHORTEST_WAIT))
     }
 
-    fn run(&mut self, id: SourceId, lane: Lane) {
+    fn run(&mut self, id: SourceId, lane: Lane, event: Execution) {
         let Some(source) = self.source(id).cloned() else {
             return;
         };
         self.lane(lane).is_running = true;
         let cancellation = self.stopping.child_token();
+        let execution = event.step(events::EXECUTE);
         let run = Run {
             cancellation: cancellation.clone(),
             follows_a_stop: self.first.remove(&id),
@@ -603,6 +664,7 @@ impl Scheduler {
                 source: id,
                 told: self.progress.clone(),
             },
+            within: execution.within(),
         };
         self.runs.spawn(async move {
             let mut run = Box::pin(AssertUnwindSafe(async { source.run(run).await }).catch_unwind());
@@ -615,7 +677,7 @@ impl Scheduler {
             let result = match ended {
                 Ok(ended) => ended.unwrap_or_else(|_| {
                     report::source_failed(id, "panicked");
-                    Err(RunFailure::Failed)
+                    Err(RunFailure::Failed(events::panicked()))
                 }),
                 Err(failure) => {
                     cancellation.cancel();
@@ -624,7 +686,14 @@ impl Scheduler {
                     Err(failure)
                 }
             };
+            match &result {
+                Ok(_) | Err(RunFailure::InputGone) => execution.end(Outcome::Success),
+                Err(RunFailure::Failed(_)) => execution.end(Outcome::Failure),
+                // It was interrupted.
+                Err(RunFailure::TimedOut | RunFailure::Stopped) => drop(execution),
+            }
             EndedWork::Run(EndedRun {
+                event,
                 lane,
                 result,
                 source: id,
@@ -661,13 +730,21 @@ impl Scheduler {
         }
     }
 
-    fn note_run(&mut self, EndedRun { lane, result, source }: EndedRun) {
+    fn note_run(&mut self, ended: EndedRun) {
+        let EndedRun {
+            event,
+            lane,
+            result,
+            source,
+        } = ended;
         self.lane(lane).is_running = false;
         // A sleep during the run is over, and moves nothing that is set from here on.
         self.note_sleep();
         let now = self.clock.now();
         let request = self.state.finish(source, &result, now);
         self.tell();
+        let changes = self.state.publications().state().dirty_generation;
+        events::end_run(event, &result, request.map(|_| changes));
         // One that failed and is about to be tried again has this too.
         if request.is_some() && self.publication_due.is_none() {
             self.queue_publication(PATIENCE);
@@ -696,7 +773,7 @@ impl Scheduler {
         let cadence = source.definition().cadence;
         let has_failed = match result {
             Ok(report) => report.has_to_back_off,
-            Err(RunFailure::Failed | RunFailure::TimedOut) => lane == Lane::Provider,
+            Err(RunFailure::Failed(_) | RunFailure::TimedOut) => lane == Lane::Provider,
             Err(RunFailure::InputGone | RunFailure::Stopped) => false,
         };
         if !has_failed {
@@ -713,10 +790,12 @@ impl Scheduler {
     fn release(&mut self, source: SourceId, ran: Option<Ran>) {
         self.tell();
         for waiter in self.waiting.remove(&source).unwrap_or_default() {
-            let ended = Ended {
-                entry: self.state.entry(source),
-                has_run: ran.is_some(),
+            let entry = self.state.entry(source);
+            let uncollected = match ran {
+                Some(_) => Uncollected::of_run(&entry),
+                None => Some(Uncollected::NotAdmitted),
             };
+            let ended = Ended { entry, uncollected };
             match ran.and_then(|ran| ran.request) {
                 Some(request) => self.awaiting.push(AwaitsPublication {
                     request,
@@ -727,15 +806,15 @@ impl Scheduler {
         }
     }
 
-    async fn detect_all(&mut self) {
+    async fn detect_all(&mut self, trigger: Trigger) {
         let ids: Vec<SourceId> = self.ids().collect();
         for id in ids {
-            self.detect(id).await;
+            self.detect(id, trigger).await;
         }
     }
 
     /// Looks for the input of a source, and queues the source when it has one. It does nothing once the engine stops.
-    async fn detect(&mut self, id: SourceId) {
+    async fn detect(&mut self, id: SourceId, trigger: Trigger) {
         let Some(source) = self.source(id).cloned() else {
             return;
         };
@@ -754,7 +833,7 @@ impl Scheduler {
             self.tell();
         }
         if detection.is_detected() {
-            self.admit(id, None);
+            self.admit(id, trigger, None);
         } else {
             self.timers.remove(&id);
         }

@@ -57,6 +57,9 @@ value. A relative or empty `AI_USAGE_LOG_DIR`, a `LOG_LEVEL` other than `debug`,
 with `LogEnvironmentError`, which names the variable and never the value. The
 engine refuses to start, its last stderr line naming
 `startupReason=log-dir-invalid`, `log-level-invalid` or `log-format-invalid`.
+A log directory that is a symbolic link is refused: the program works and loses
+its events. The Rust engine also refuses the link when the value ends with `/`,
+where the TypeScript programs follow it.
 The CLI itself reads only `AI_USAGE_LOG_DIR`: a relative or empty value refuses
 every command, `--help` and the store-only reads included, with exit code 1
 and the one line `Error: AI_USAGE_LOG_DIR must be unset or an absolute path.`
