@@ -2,9 +2,7 @@ import type { JsonValue } from '../digest';
 import { type ActionRecord, type Observation, type StoreState, valueAt } from '../replay/action';
 import { isPrivateFile } from '../replay/files';
 import type { Case } from '../replay/replay';
-
-/** The version the reference stamps on its store. It opens no store with another one. */
-const STORE_VERSION = 5;
+import { STORE_VERSION } from '../replay/store-content';
 
 const endingOf = (process: JsonValue | undefined): string => {
   const [ending, exitCode] = ['ending', 'exitCode'].map((key) => valueAt(process ?? null, [key]) ?? null);

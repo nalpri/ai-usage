@@ -210,7 +210,7 @@ when upgrading either pinned version.
 ## Rust candidate
 
 The [Rust workspace](architecture.md#rust-candidate) needs Rust 1.99.0 and a C
-compiler for SQLite and zstd. `nix develop` provides both. Elsewhere rustup reads
+compiler for SQLite, zstd and TLS. `nix develop` provides both. Elsewhere rustup reads
 `rust-toolchain.toml`. `bun run verify` needs neither: a machine without cargo can
 still work on the application.
 
@@ -218,6 +218,14 @@ still work on the application.
 bun run verify:rust   # the two below
 bun run check:rust    # crate boundaries, rustfmt, Clippy with warnings denied
 bun run test:rust
+```
+
+The tests below share the engine lease and one store with the TypeScript application, so
+they need its dependencies. `bun run test:rust` leaves them out and CI runs them:
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+cargo test --package ai-usage-store-writer --test typescript -- --include-ignored
 ```
 
 Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in

@@ -107,6 +107,10 @@
         "vite": "8.3.5",
       },
     },
+    "packages/api-client": {
+      "name": "@ai-usage/api-client",
+      "version": "0.1.0",
+    },
     "packages/design-system": {
       "name": "@ai-usage/design-system",
       "version": "0.1.0",
@@ -237,6 +241,8 @@
     },
   },
   "packages": {
+    "@ai-usage/api-client": ["@ai-usage/api-client@workspace:packages/api-client"],
+
     "@ai-usage/cli": ["@ai-usage/cli@workspace:apps/cli"],
 
     "@ai-usage/design-system": ["@ai-usage/design-system@workspace:packages/design-system"],

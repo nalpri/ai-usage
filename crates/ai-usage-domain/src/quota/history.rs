@@ -60,7 +60,8 @@ pub struct QuotaCoverage {
     pub account_scope: Option<String>,
     pub first_observed_at: String,
     pub last_observed_at: String,
-    pub largest_gap_ms: u64,
+    /// `None` when a reading between two others was confirmed at no instant.
+    pub largest_gap_ms: Option<u64>,
     pub machine_id: String,
     pub point_count: u64,
     pub provider_key: String,

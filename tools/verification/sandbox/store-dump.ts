@@ -3,8 +3,9 @@
  * `bun store-dump.ts <database>`. The store must be quiescent. A copy is opened, so that reading creates no
  * shared-memory file beside the original and holds no lock on it.
  */
-import { Database } from 'bun:sqlite';
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { Database, SQLiteError } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -45,6 +46,22 @@ const readTables = (database: Database) => {
   };
 };
 
+/** What SQLite says of a file that it cannot read. Any other failure is one of the harness. */
+const DAMAGE = /^SQLITE_(?:CORRUPT|NOTADB)/;
+
+/** Of the database and of what its write-ahead log holds. */
+const digestOfBytes = (): string => {
+  const digest = createHash('sha256').update(readFileSync(source));
+  return (existsSync(`${source}-wal`) ? digest.update(readFileSync(`${source}-wal`)) : digest).digest('hex');
+};
+
+const damaged = (error: unknown) => {
+  if (!(error instanceof SQLiteError && DAMAGE.test(error.code ?? ''))) {
+    throw error;
+  }
+  return { bytes: digestOfBytes(), exists: true, integrity: error.code };
+};
+
 const dump = () => {
   if (!existsSync(source)) {
     return { exists: false };
@@ -60,7 +77,10 @@ const dump = () => {
     try {
       const { integrity_check: integrity } = database.query('PRAGMA integrity_check').get() as Record<string, string>;
       const { user_version: userVersion } = database.query('PRAGMA user_version').get() as Record<string, bigint>;
-      return { exists: true, integrity, userVersion: Number(userVersion), ...readTables(database) };
+      const content = readTables(database);
+      return { bytes: digestOfBytes(), exists: true, integrity, userVersion: Number(userVersion), ...content };
+    } catch (error) {
+      return damaged(error);
     } finally {
       database.close();
     }
