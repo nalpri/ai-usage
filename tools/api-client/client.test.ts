@@ -51,6 +51,14 @@ describe('the client', () => {
     expect(() => new Bun.Transpiler({ loader: 'ts' }).transformSync(text)).not.toThrow();
   });
 
+  test('imports the check of a schema that is no more than a boolean or null', () => {
+    const schemas = { Flag: { type: 'boolean' }, Nothing: { type: 'null' } };
+    const text = clientOf(readDescription(documentOf({ schemas }))).get('schemas.ts') ?? '';
+    expect(text).toContain("import { type Check, boolean, none, object, text } from '../src/check';");
+    expect(text).toContain('export const checkFlag: Check<Flag> = boolean;');
+    expect(text).toContain('export const checkNothing: Check<Nothing> = none;');
+  });
+
   test('is written whole, and only where it changed', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-api-client-'));
     directories.push(root);

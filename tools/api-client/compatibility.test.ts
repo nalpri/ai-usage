@@ -72,22 +72,26 @@ describe('two descriptions', () => {
     const schemas = { Gone: variant('Gone'), Late: variant('Late') };
     const refused = (...names: readonly (keyof typeof schemas)[]): DocumentParts => ({
       responses: {
-        500: response({
-          discriminator: {
-            mapping: Object.fromEntries(names.map((name) => [name, `#/components/schemas/${name}`])),
-            propertyName: 'code',
-          },
-          oneOf: names.map((name) => ({ $ref: `#/components/schemas/${name}` })),
-        }),
+        500: response(
+          objectOf({
+            error: {
+              discriminator: {
+                mapping: Object.fromEntries(names.map((name) => [name, `#/components/schemas/${name}`])),
+                propertyName: 'code',
+              },
+              oneOf: names.map((name) => ({ $ref: `#/components/schemas/${name}` })),
+            },
+          }),
+        ),
       },
       schemas,
     });
     expect(between(refused('Gone', 'Late'), refused('Gone'))).toEqual([]);
     expect(between(refused('Gone'), refused('Gone', 'Late'))).toEqual([
-      '/api/v1/thing/ask 500: the variant Late is not accepted',
+      '/api/v1/thing/ask 500.error: the variant Late is not accepted',
     ]);
-    expect(between({}, { responses: { 404: { $ref: '#/components/responses/Refused404' } } })).toEqual([
-      '/api/v1/thing/ask 404: a status that is not accepted',
+    expect(between({}, { responses: { 405: { $ref: '#/components/responses/Refused404' } } })).toEqual([
+      '/api/v1/thing/ask 405: a status that is not accepted',
     ]);
   });
 });

@@ -13,17 +13,28 @@ export const response = (schema: unknown) => ({
   description: 'The answer.',
 });
 
+const refusal = response({
+  additionalProperties: false,
+  properties: { error: { type: 'string' } },
+  required: ['error'],
+  type: 'object',
+});
+
 export const operation = (id: string, { answer, request, responses }: DocumentParts) => ({
   post: {
     operationId: id,
     requestBody: { content: { 'application/json': { schema: request ?? { type: 'null' } } }, required: true },
-    responses: { 200: response(answer ?? { type: 'null' }), ...responses },
+    responses: {
+      200: response(answer ?? { type: 'null' }),
+      404: { $ref: '#/components/responses/Refused404' },
+      ...responses,
+    },
     summary: 'Asks for a thing.',
   },
 });
 
 export const documentOf = (parts: DocumentParts): unknown => ({
-  components: { responses: { Refused404: response({ type: 'null' }) }, schemas: parts.schemas ?? {} },
+  components: { responses: { Refused404: refusal }, schemas: parts.schemas ?? {} },
   info: { title: 'Test', version: parts.version ?? '1.0.0' },
   openapi: '3.1.0',
   paths: { '/api/v1/thing/ask': operation('thing.ask', parts), ...parts.operations },

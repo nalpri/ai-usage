@@ -102,6 +102,8 @@ const RESPONSE_REFERENCE = '#/components/responses/';
 const TYPE_NAME = /^[A-Z][A-Za-z0-9]*$/;
 const MEMBER_NAME = /^[a-z][A-Za-z0-9]*$/;
 const OPERATION_PATH = /^\/api\/v1\/([a-z][A-Za-z0-9]*)\/([a-z][A-Za-z0-9]*)$/;
+/** The module of the client that has the types and checks of the schemas. The others are named after a namespace. */
+export const SCHEMAS_MODULE = 'schemas';
 const VERSION = /^(\d+)\.\d+\.\d+$/;
 const STATUS = /^[45]\d\d$/;
 
@@ -451,6 +453,19 @@ const contentOf = (place: Place, members: ReadonlyMap<string, Place>): Place => 
 
 const readResponse = (place: Place): Shape => readShape(contentOf(place, place.members(['description', 'content'])));
 
+/** The answer of a refusal: an object that has an `error`, which is what the client gives. */
+const readRefusal = (place: Place, schemas: ReadonlyMap<string, Schema>): Shape => {
+  const shape = settled(place, readResponse(place), schemas);
+  let named: Shape | undefined = shape;
+  while (named?.kind === 'reference') {
+    named = schemas.get(named.name)?.shape;
+  }
+  const members = named?.kind === 'object' ? named.members : [];
+  return members.some(({ name, required }) => name === 'error' && required)
+    ? shape
+    : place.refuse('Expected an object with an error.');
+};
+
 const readOperation = (
   path: string,
   place: Place,
@@ -468,6 +483,9 @@ const readOperation = (
   ) {
     return post.refuse('Expected an operation named after its path.');
   }
+  if (namespace === SCHEMAS_MODULE) {
+    post.refuse('The module of the schemas has this name.');
+  }
   const body = post.must(members, 'requestBody');
   const bodyMembers = body.members(['content', 'required']);
   if (bodyMembers.get('required')?.value !== true) {
@@ -477,6 +495,9 @@ const readOperation = (
   const { 200: answered, ...refused } = Object.fromEntries(responses.entries());
   if (answered === undefined) {
     return responses.refuse('Expected 200.');
+  }
+  if (Object.keys(refused).length === 0) {
+    responses.refuse('Expected at least one refusal.');
   }
   return {
     answer: settled(answered, readResponse(answered), schemas),
@@ -490,7 +511,7 @@ const readOperation = (
         }
         const shared = refusal.entries().get('$ref');
         if (shared === undefined) {
-          return [Number(status), { kind: 'own', shape: settled(refusal, readResponse(refusal), schemas) }];
+          return [Number(status), { kind: 'own', shape: readRefusal(refusal, schemas) }];
         }
         refusal.members(['$ref']);
         const name = shared.reference(RESPONSE_REFERENCE);
@@ -520,7 +541,7 @@ export const readDescription = (document: unknown): Description => {
       if (!TYPE_NAME.test(name) || schemas.has(name)) {
         place.refuse('Expected a name in Pascal case that no schema has.');
       }
-      return [name, settled(place, readResponse(place), schemas)];
+      return [name, readRefusal(place, schemas)];
     }),
   );
   return {

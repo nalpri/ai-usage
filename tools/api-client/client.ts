@@ -1,4 +1,12 @@
-import type { Description, Member, Operation, Refusal, Schema, Shape } from './description';
+import {
+  type Description,
+  type Member,
+  type Operation,
+  type Refusal,
+  SCHEMAS_MODULE,
+  type Schema,
+  type Shape,
+} from './description';
 
 /**
  * The TypeScript client of a description: one module with the types and their checks, and one with the functions of each
@@ -116,7 +124,7 @@ const CHECKS = ['array', 'boolean', 'integer', 'literal', 'none', 'nullable', 'n
 
 /** The import of what a module uses. It names the types by themselves, as the checks have the same case as members. */
 const checksImport = (body: string): string => {
-  const used = CHECKS.filter((name) => new RegExp(`(?:\\*/ |: |\\()${name}\\b(?:[(),<]|$)`, 'mu').test(body));
+  const used = CHECKS.filter((name) => new RegExp(`(?:\\*/ |: |\\(|> = )${name}\\b(?:[(),;<]|$)`, 'mu').test(body));
   const types = body.includes(': Check<') ? ['type Check'] : [];
   return used.length + types.length === 0 ? '' : `import { ${[...types, ...used].join(', ')} } from '../src/check';\n`;
 };
@@ -178,7 +186,7 @@ export const clientOf = (description: Description): ReadonlyMap<string, string> 
   const names = [...description.schemas.keys(), ...description.refusals.keys()];
   const namespaces = Map.groupBy(description.operations, (operation) => operation.namespace);
   return new Map([
-    ['schemas.ts', schemasModule(description)],
+    [`${SCHEMAS_MODULE}.ts`, schemasModule(description)],
     ...[...namespaces].map(([namespace, operations]): [string, string] => [
       `${namespace}.ts`,
       namespaceModule(operations, names),

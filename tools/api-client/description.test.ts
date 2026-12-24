@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readDescription, UnsupportedDescription } from './description';
-import { type DocumentParts, documentOf, objectOf, operation } from './description.test-helper';
+import { type DocumentParts, documentOf, objectOf, operation, response } from './description.test-helper';
 
 const SCHEMA = '/paths/~1api~1v1~1thing~1ask/post/responses/200/content/application~1json/schema';
 
@@ -109,6 +109,33 @@ describe('a description', () => {
     const schemas = { One: objectOf({ code: { enum: ['__proto__'], type: 'string' } }) };
     expect(refusalOf({ answer, schemas })).toBe(
       `${SCHEMA}/discriminator: The client cannot name __proto__ in an object.`,
+    );
+  });
+
+  test('is refused for a refusal without an error', () => {
+    const refused = (schema: unknown) => refusalOf({ responses: { 404: response(schema) }, schemas });
+    const code = { enum: ['NotFound'], type: 'string' };
+    const schemas = { Named: { $ref: '#/components/schemas/Whole' }, Whole: objectOf({ error: objectOf({ code }) }) };
+    expect(refused({ $ref: '#/components/schemas/Named' })).toBe('accepted');
+    for (const schema of [code, objectOf({ code }), objectOf({ error: code }, [])]) {
+      expect(refused(schema)).toBe(
+        '/paths/~1api~1v1~1thing~1ask/post/responses/404: Expected an object with an error.',
+      );
+    }
+  });
+
+  test('is refused for an operation that refuses nothing', () => {
+    const { post } = operation('thing.tell', {});
+    const operations = { '/api/v1/thing/tell': { post: { ...post, responses: { 200: post.responses[200] } } } };
+    expect(refusalOf({ operations })).toBe(
+      '/paths/~1api~1v1~1thing~1tell/post/responses: Expected at least one refusal.',
+    );
+  });
+
+  test('is refused for a namespace with the name of the module of the schemas', () => {
+    const operations = { '/api/v1/schemas/ask': operation('schemas.ask', {}) };
+    expect(refusalOf({ operations })).toBe(
+      '/paths/~1api~1v1~1schemas~1ask/post: The module of the schemas has this name.',
     );
   });
 
