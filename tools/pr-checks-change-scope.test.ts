@@ -82,7 +82,8 @@ describe('PR Checks change scope', () => {
     ['agent notes and instructions', ['.claude/CLAUDE.md', '.agent-memory/note.md'], NOTHING],
     // A tools test runs the hook command this file declares.
     ['the Claude Code hook configuration', ['.claude/settings.json'], { ...NOTHING, code: 'true' }],
-    ['CLI code', ['apps/cli/src/main.ts'], { ...NOTHING, code: 'true' }],
+    ['CLI code, which the crates are compared with', ['apps/cli/src/main.ts'], { ...RUST, code: 'true' }],
+    ['the CLI beside its code', ['apps/cli/package.json'], { ...NOTHING, code: 'true' }],
     ['workspace code', ['packages/web-contract/src/contract.ts'], APPLICATION],
     ['the verification harness', ['tools/verification/checks.ts'], HARNESS],
     ['a text of the verification harness', ['tools/verification/notes.md'], HARNESS],
@@ -119,6 +120,7 @@ describe('PR Checks change scope', () => {
       'report-core/src/merge-bundle.ts',
       'usage-store/src/local-rows.ts',
       'report-data/src/project-projection.ts',
+      'usage-engine-runtime/src/live.ts',
     ].map((file) => [`${file}, which the crates are compared with`, [`packages/${file}`], SPECIFICATION] as const),
     [
       'the collectors, which the crates are compared with',

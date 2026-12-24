@@ -25,7 +25,7 @@ const NAME_MACHINE: &str = "UPDATE usage_rows SET machine_label = ?, fleet_metad
 
 /// A text of a stored row. SQLite also keeps bytes in a column of texts: they are read as no text, and one such row stops
 /// nothing.
-fn text_of(row: &Row<'_>, column: usize) -> Result<Option<String>, rusqlite::Error> {
+pub(crate) fn text_of(row: &Row<'_>, column: usize) -> Result<Option<String>, rusqlite::Error> {
     Ok(row.get_ref(column)?.as_str().ok().map(str::to_owned))
 }
 

@@ -83,6 +83,8 @@ jobs:
               # A tools test runs the hook command this file declares.
               .claude/settings.json) code=true ;;
               *.md|docs/*|plans/*|.claude/*|.agent-memory/*|LICENSE) ;;
+              # The Rust crates are compared with what this code says and does.
+              apps/cli/src/*) code=true; rust=true ;;
               apps/cli/*) code=true ;;
               package.json|bun.lock|bunfig.toml|.github/workflows/pr-checks.yml)
                 code=true; browser=true; rust=true
@@ -93,7 +95,8 @@ jobs:
               # The Rust programs share the protocol and the machine with these.
               packages/usage-engine-control/*|packages/local-machine/*|apps/usage-engine/*)
                 code=true; browser=true; rust=true ;;
-              packages/usage-engine-runtime/src/runtime.ts) code=true; browser=true; rust=true ;;
+              packages/usage-engine-runtime/src/runtime.ts|packages/usage-engine-runtime/src/live.ts)
+                code=true; browser=true; rust=true ;;
               # The Rust crates are compared with what these say.
               packages/report-core/src/*|packages/usage-store/src/*|packages/report-data/src/*|packages/local-collectors/src/*)
                 code=true; browser=true; rust=true ;;

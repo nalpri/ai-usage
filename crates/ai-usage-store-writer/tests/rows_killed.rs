@@ -8,6 +8,7 @@
 mod rows_steps;
 
 use std::io::{BufRead as _, BufReader, Read as _};
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -28,6 +29,7 @@ use tempfile::TempDir;
 const STORE: &str = "STORE_WRITER_TEST_ROWS_KILLED";
 const SESSIONS: i64 = 120;
 const KILLS: u32 = 60;
+const SIGKILL: i32 = 9;
 /// How long one process may take to reach the operation that it is killed in.
 const PATIENCE: Duration = Duration::from_secs(60);
 /// What the process says before each of its operations, with the pass that is stored by then.
@@ -72,17 +74,19 @@ fn pass_of(store: &Path) -> i64 {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )
         .unwrap();
-    let (savings, least, most): (i64, i64, i64) = store
+    let (savings, saved, least, most): (i64, i64, i64, i64) = store
         .query_row(
-            "SELECT count(*), COALESCE(min(json_extract(payload_json, '$.rtkSavedTokens')), 0),
+            "SELECT count(*), count(json_extract(payload_json, '$.rtkSavedTokens')),
+               COALESCE(min(json_extract(payload_json, '$.rtkSavedTokens')), 0),
                COALESCE(max(json_extract(payload_json, '$.rtkSavedTokens')), 0)
              FROM usage_row_enrichments",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .unwrap();
     let is_empty = pass == 0;
-    assert_eq!((rows, savings), if is_empty { (0, 0) } else { (SESSIONS, SESSIONS) });
+    let sessions = if is_empty { 0 } else { SESSIONS };
+    assert_eq!((rows, savings, saved), (sessions, sessions, sessions));
     assert_eq!((passes, labels, statuses), if is_empty { (0, 0, 0) } else { (1, 1, 1) });
     assert_eq!((least, most), (pass, pass));
     pass
@@ -136,7 +140,7 @@ struct Storing {
 
 impl Drop for Storing {
     fn drop(&mut self) {
-        // One that has ended already is no failure.
+        // For a test that failed. Otherwise the process was killed before.
         let _is_killed = self.process.kill();
         let _status = self.process.wait();
     }
@@ -158,6 +162,14 @@ impl Storing {
             process,
             said,
             until: Instant::now() + PATIENCE,
+        }
+    }
+
+    /// The kill has to be what ends the process: one that failed before stored nothing at that moment.
+    fn kill(mut self) {
+        self.process.kill().unwrap();
+        if self.process.wait().unwrap().signal() != Some(SIGKILL) {
+            self.fail("ended before it was killed");
         }
     }
 
@@ -222,7 +234,7 @@ fn a_kill_leaves_a_whole_batch_or_none() {
         // Each at another moment, from its first row until after its commit: it had begun before it wrote.
         let written = times[operation] * (kill / 3) / (KILLS / 3);
         std::thread::sleep(written.saturating_sub(begun.elapsed()));
-        drop(storing);
+        storing.kill();
         let pass = pass_of(&store);
         assert!(pass >= stored && stored >= last, "{pass} after {stored} was stored");
         last = pass;
