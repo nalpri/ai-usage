@@ -334,7 +334,7 @@ impl<'a> Report<'a> {
     pub fn summarize(&mut self, now: Instant, mut show: impl FnMut(&UsageRow)) -> Result<Summary, ReportError> {
         let shown = self.shown();
         let mut calculation = Calculation::at(now);
-        let mut gaps = gaps::Tally::of(self.campaign_facts()?.into_iter())?;
+        let mut gaps = self.gaps()?;
         let mut position = 0;
         self.visit(usize::MAX, |row| {
             let usage = row.usage()?;
@@ -352,18 +352,26 @@ impl<'a> Report<'a> {
         })
     }
 
-    fn campaign_facts(&self) -> Result<Vec<CampaignFact>, StoreFailure> {
+    /// Knows the campaigns, and no Session yet. Each fact has a copy of the id of a root, which many Sessions can share, so
+    /// they are never there together.
+    fn gaps(&self) -> Result<gaps::Tally, ReportError> {
+        let mut unread = Ok(());
         let facts = self.rows.iter().map(|entry| {
             let mut fact = entry.campaign_fact();
             // A store gives each Session a name, which only matters for one without an id of its harness.
             if let Origin::Files { rows, .. } = &self.origin
                 && fact.source_session_id.is_none()
             {
-                fact.row_id = rows.get(entry.ordinal)?.row_id()?;
+                match rows.get(entry.ordinal).and_then(|row| row.row_id()) {
+                    Ok(row_id) => fact.row_id = row_id,
+                    Err(error) => unread = Err(error),
+                }
             }
-            Ok(fact)
+            fact
         });
-        facts.collect()
+        let gaps = gaps::Tally::of(facts);
+        unread?;
+        Ok(gaps?)
     }
 
     /// Reads the first rows again, in the order of the report.
