@@ -30,7 +30,7 @@ impl Program<'_> {
             .await?;
         let settings = if is_local {
             let local = self.local_snapshot(view.selection).await?;
-            merged.add(local.snapshot);
+            merged.add(local.snapshot)?;
             local.settings
         } else {
             self.project_settings().await?

@@ -61,6 +61,13 @@ const VCS = { branches: [], headCommit: null, partial: false, pullRequests: [], 
 const SEGMENT = { costApprox: 0, costKnown: true, model: 'gpt-5.4', tokCr: 0, tokCw: 0, tokIn: 0, tokOut: 0 };
 const WITH_MODELS = session('one', 5, { modelSegments: [SEGMENT], tokens: { cr: 0, cw: 0, in: 0, out: 0 } });
 const WITH_BRANCHES = session('one', 5, { source: { vcs: VCS } });
+const TWO_MODELS = { ...UNNAMED, models: ['gpt-5.4', 'gpt-5.4-mini'] };
+/** Lists in lists, so many of them. */
+const nested = (levels) => `${'['.repeat(levels)}${']'.repeat(levels)}`;
+/** With this JSON as a dataset, whose numbers and names JavaScript would write in its own way. */
+const withDataset = (json) => ({
+  text: JSON.stringify(snapshotOf(DESK.slice(0, 1), { datasets: { deep: 0 } })).replace('{"deep":0}', () => json),
+});
 
 const FILES = {
   'desk.json': text(snapshotOf(DESK)),
@@ -94,6 +101,18 @@ const FILES = {
     snapshotOf([
       session(null, 10, { name: 'Measured' }),
       session(null, 20, {
+        name: 'Unmeasured',
+        source: { parentSourceSessionId: 'gone' },
+        tokens: { cr: 0, cw: 0, in: 0, out: 0 },
+        usageUnavailable: true,
+      }),
+    ]),
+  ),
+  // The same for ids that are empty.
+  'unmeasured with empty ids.json': text(
+    snapshotOf([
+      session('', 10, { name: 'Measured' }),
+      session('', 20, {
         name: 'Unmeasured',
         source: { parentSourceSessionId: 'gone' },
         tokens: { cr: 0, cw: 0, in: 0, out: 0 },
@@ -153,6 +172,25 @@ const FILES = {
     }),
   ),
   'the same moment.json': text(snapshotOf([], { datasets: { 7: 'the last', zeta: { of: 'nobody' } } })),
+  'datasets in other words.json': withDataset(
+    `{"x":{"b":1.0,"2":-0,"a":{"\\u0031":1e3,"é\\/":"\\ud83e","0":"\\ud83e\\udd80"},"b":[ 1e21 , 12345678901234567890 ]},"3":null}`,
+  ),
+  'a deep dataset.json': withDataset(`{"deep":${nested(126)}}`),
+  'a dataset too large.json': withDataset('{"far":[0,-1e999]}'),
+  'datasets that are a list.json': withDataset('[]'),
+  'facets that are a list.json': desk({ facets: [] }),
+  'slashes at the end.json': text(
+    snapshotOf([
+      session('one', 9, at('/synthetic/from its path///', { project: '' })),
+      session('two', 8, at('///', { project: '' })),
+    ]),
+  ),
+  'two models.json': text(snapshotOf([session(null, 50, TWO_MODELS)])),
+  'two models again.json': text(snapshotOf([session(null, 50, { ...TWO_MODELS, turns: 9 })])),
+  'marked twice.json': { text: `\u{feff}\u{feff}${JSON.stringify(snapshotOf([]))}` },
+  'Windows.json': desk({ source: { appVersion: '1.0.0', platform: 'windows' } }),
+  'a host without a name.json': desk({ source: { appVersion: null, hostname: null, platform: 'linux' } }),
+  'an empty version.json': desk({ source: { appVersion: '', platform: 'linux' } }),
   'a retired dataset.json': text(snapshotOf([], { datasets: { cursorCommitAttribution: { a: 1 } } })),
   'no Sessions.json': text(snapshotOf([], { datasets: { providerStatus: status(1, []) } })),
   'first version.json': desk({ schemaVersion: 1 }),
@@ -174,6 +212,14 @@ const FILES = {
   'no list.json': desk({ rows: {} }),
   'a warning without words.json': desk({ warnings: [{ harness: 'codex' }] }),
   'a provider that is none.json': desk({ datasets: { providerStatus: null } }),
+  'a provider in a state nobody knows.json': desk({
+    datasets: { providerStatus: status(1, [provider('codex', 2), provider('claude', 2, { state: 'unheard of' })]) },
+  }),
+  'states of a moment that is none.json': desk({
+    datasets: { providerStatus: { ...status(1, []), generatedAt: 'now' } },
+  }),
+  'states with a member nobody knows.json': desk({ datasets: { providerStatus: { ...status(1, []), unheardOf: 1 } } }),
+  'states of a version to come.json': desk({ datasets: { providerStatus: { ...status(1, []), schemaVersion: 2 } } }),
   'a number too large.json': { text: JSON.stringify(snapshotOf([], { facets: { far: 0 } })).replace('0}}', '1e999}}') },
   'more after it.json': { text: `${JSON.stringify(snapshotOf([]))}]` },
   'twice the rows.json': { text: JSON.stringify(snapshotOf(DESK)).replace('{', '{"rows":1,') },
@@ -225,7 +271,10 @@ const PAIRS = [
   ['a campaign.json', 'the same moment.json'],
   ['a retired dataset.json'],
   ['unmeasured without ids.json'],
+  ['unmeasured with empty ids.json'],
+  ['two models.json', 'two models again.json'],
 ];
+const DATASETS = ['datasets in other words.json', 'a deep dataset.json', 'a retired dataset.json'];
 const REFUSED = [
   ['merge'],
   ['merge', '--json'],
@@ -265,6 +314,7 @@ const LINES = [
   ['projects', 'list', '--local'],
   ...PAIRS.flatMap((files) => VIEWS.map((view) => merge(files, ...view))),
   ...FILTERS.map((view) => merge(BOTH, ...view)),
+  ...DATASETS.map((file) => merge([file], '--payload-json')),
   ...REFUSED,
 ];
 
@@ -298,6 +348,7 @@ const STORES = {
   'members nobody knows': damaged(rewritten('{"id":"tools",', '{"unheardOf":[1,"\\ud83e"],"id":"tools",')),
   unpublished: {},
   'no current revision': damaged('DELETE FROM served_report_current'),
+  'an older version': damaged('PRAGMA user_version = 4'),
   'a newer version': damaged('PRAGMA user_version = 99'),
   'an older projection': damaged('UPDATE served_report_revisions SET projection_schema_version = 17'),
   'no context': damaged('DELETE FROM served_report_local_context'),
@@ -332,6 +383,13 @@ const linesBeside = (store) =>
       ]
     : [merge(['desk.json', 'a campaign.json'], '--payload-json')];
 
+/** Too long to be written out: so many copies of one Session. */
+const MANY = {
+  copies: [50_000, 50_001],
+  row: JSON.stringify(DESK[0]),
+  snapshot: JSON.stringify(snapshotOf([DESK[0]])),
+};
+
 const make = (file, content) => {
   if (content === 'directory') {
     return mkdir(file);
@@ -362,7 +420,22 @@ try {
       answers.push({ arguments: line, ...(await run(REFERENCE, home, options, ZONE)), store, zone: ZONE });
     }
   }
-  const golden = { now: NOW, files: FILES, stores, answers };
+  const many = [];
+  for (const copies of MANY.copies) {
+    const rows = new Array(copies).fill(MANY.row).join(',');
+    await Bun.write(
+      path.join(directory, 'many.json'),
+      MANY.snapshot.replace(MANY.row, () => rows),
+    );
+    const options = list('many.json').map((word) => word.replace('<home>', directory));
+    many.push({
+      arguments: list('many.json'),
+      ...(await run(REFERENCE, directory, options, ZONE)),
+      store: 'missing',
+      zone: ZONE,
+    });
+  }
+  const golden = { now: NOW, files: FILES, stores, answers, many: { ...MANY, answers: many } };
   await Bun.write(path.join(import.meta.dir, 'files.json'), `${JSON.stringify(golden)}\n`);
 } finally {
   await rm(directory, { force: true, recursive: true });

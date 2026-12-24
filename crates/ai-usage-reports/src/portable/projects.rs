@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 
 use ai_usage_domain::json_input::ExactJson;
-
 use ai_usage_domain::project::source_id;
 use ai_usage_store::StoreFailure;
 use ai_usage_store::projects::git_files::repository_of_worktree;

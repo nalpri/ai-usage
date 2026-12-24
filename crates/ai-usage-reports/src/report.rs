@@ -21,6 +21,7 @@ use std::sync::Arc;
 use ai_usage_domain::campaigns::{CampaignFact, OrphanReview};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input::{ExactJson, from_str};
+use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::lineage::{LineageFact, root_session_ids};
 use ai_usage_domain::provenance::InvalidPrice;
 use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
@@ -32,6 +33,7 @@ use ai_usage_store::text_order::TextOrder;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::portable::rows::{FileRow, FileRows};
 use crate::support::stored::StoredSupport;
 use analytics::{Analytics, Calculation};
 use gaps::Gaps;
@@ -105,8 +107,7 @@ pub struct Report<'a> {
     origin: Origin<'a>,
     /// What there is beside the Sessions, with its texts as they were published.
     support: ExactJson,
-    /// Parts of the support, or written like them.
-    warnings: Vec<Value>,
+    warnings: Vec<WrittenWarning>,
 }
 
 /// Where the Sessions are read again.
@@ -116,14 +117,21 @@ enum Origin<'a> {
         /// The Sessions of the harness that are in a project group, whatever else was asked for.
         grouped: Vec<Membership>,
     },
-    /// By their ordinals. The support says what their project groups come to.
-    Files(Vec<String>),
+    /// The support says what their project groups come to.
+    Files {
+        rows: FileRows,
+        /// The object with what the files say beside their Sessions, as `JSON.stringify` writes it.
+        datasets: Option<String>,
+    },
 }
 
-/// A Session that is in no store, as a revision would hold it.
-pub(crate) struct FileRow {
-    pub(crate) row_id: String,
-    pub(crate) json: String,
+/// A report of Sessions that are in no store.
+pub(crate) struct FileReport {
+    pub(crate) rows: FileRows,
+    /// JSON of what a revision has beside its rows, except for what is here and for what is calculated again.
+    pub(crate) support: String,
+    pub(crate) warnings: Vec<WrittenWarning>,
+    pub(crate) datasets: Option<String>,
 }
 
 /// What a source or the publication said against a report.
@@ -145,6 +153,30 @@ impl Warning {
             harness: text("harness"),
             message: text("message"),
         }
+    }
+}
+
+/// A warning, and how a payload spells it.
+#[derive(Debug)]
+pub(crate) struct WrittenWarning {
+    pub(crate) said: Warning,
+    /// As `JSON.stringify` writes it.
+    pub(crate) json: String,
+}
+
+impl WrittenWarning {
+    /// Of one that was judged, and is a part of this JSON.
+    pub(crate) fn of(json: &ExactJson, warning: &Value) -> Self {
+        Self {
+            said: Warning::of(json, warning),
+            json: json.spelled(&stringify(warning)).into_owned(),
+        }
+    }
+
+    /// Of one that was judged.
+    pub(crate) fn read(json: &str) -> Result<Self, serde_json::Error> {
+        let json = ExactJson::read(json)?;
+        Ok(Self::of(&json, json.value()))
     }
 }
 
@@ -193,10 +225,14 @@ struct Candidate {
 
 /// One Session of a report.
 pub struct ReportRow<'a> {
-    json: &'a str,
+    text: RowText<'a>,
     entry: &'a Entry,
-    /// Otherwise it comes from a file.
-    is_published: bool,
+}
+
+enum RowText<'a> {
+    /// The row as it was published.
+    Published(String),
+    File(FileRow<'a>),
 }
 
 /// What a table says below its rows.
@@ -212,7 +248,7 @@ impl<'a> Report<'a> {
     pub fn read(
         revision: &'a ServedRevision<'_>,
         query: ReportQuery,
-        warnings: Vec<Value>,
+        warnings: &[Value],
     ) -> Result<Self, StoreFailure> {
         let support = whole_support(revision)?;
         StoredSupport::of_report(&support)?;
@@ -228,10 +264,11 @@ impl<'a> Report<'a> {
                     group,
                     source: named("projectSourceId"),
                 }));
-                candidates.push(Candidate::of(&row, &query, &mut ids));
+                let is_in_project = query.has_project(&row.text("project").unwrap_or_default());
+                candidates.push(Candidate::of(&row, &query, is_in_project, &mut ids));
             }
         })?;
-        let warnings = selected_warnings(&support, warnings, query.selection);
+        let warnings = selected_warnings(&support, warnings, query.selection)?;
         Ok(Self {
             rows: entries_of(candidates, &ids, query.sort, Lineage::OfThoseLeft),
             query,
@@ -244,29 +281,29 @@ impl<'a> Report<'a> {
         })
     }
 
-    /// All of these are in the report, whatever harness the query names. `support` is JSON and has what a revision has
-    /// beside its rows, except for what is calculated again.
-    pub(crate) fn of_files(
-        query: ReportQuery,
-        rows: Vec<FileRow>,
-        support: &str,
-        order: &TextOrder,
-    ) -> Result<Self, StoreFailure> {
-        let support = ExactJson::read(support).map_err(|error| StoreFailure::corrupt(error.to_string()))?;
+    /// All of these are in the report, whatever harness the query names.
+    pub(crate) fn of_files(query: ReportQuery, files: FileReport, order: &TextOrder) -> Result<Self, StoreFailure> {
+        let FileReport {
+            rows,
+            support,
+            warnings,
+            datasets,
+        } = files;
+        let support = ExactJson::read(&support).map_err(|error| StoreFailure::corrupt(error.to_string()))?;
         let mut ids = Ids::default();
         let mut candidates = Vec::with_capacity(rows.len());
-        let mut texts = Vec::with_capacity(rows.len());
-        for (ordinal, FileRow { row_id, json }) in (0..).zip(rows) {
-            let row = SourceRow::parse(ordinal, row_id, &json, order)?;
-            candidates.push(Candidate::of(&row, &query, &mut ids));
-            texts.push(json);
+        let beside = rows.beside(|project| query.has_project(project));
+        for (ordinal, (exported, is_in_project)) in (0..).zip(beside) {
+            // An exported row says of the Session what its row here says, except for the project.
+            let row = SourceRow::parse(ordinal, String::new(), exported, order)?;
+            candidates.push(Candidate::of(&row, &query, is_in_project, &mut ids));
         }
         Ok(Self {
             rows: entries_of(candidates, &ids, query.sort, Lineage::OfAll),
             query,
-            origin: Origin::Files(texts),
-            warnings: warnings_in(&support).collect(),
+            origin: Origin::Files { rows, datasets },
             support,
+            warnings,
         })
     }
 
@@ -289,16 +326,15 @@ impl<'a> Report<'a> {
         limit.unwrap_or(usize::MAX).min(self.len())
     }
 
-    pub fn warnings(&self) -> Vec<Warning> {
-        let warnings = self.warnings.iter();
-        warnings.map(|warning| Warning::of(&self.support, warning)).collect()
+    pub fn warnings(&self) -> impl Iterator<Item = &Warning> {
+        self.warnings.iter().map(|warning| &warning.said)
     }
 
     /// Shows the rows of a table, and calculates what stands below it from all the Sessions.
     pub fn summarize(&mut self, now: Instant, mut show: impl FnMut(&UsageRow)) -> Result<Summary, ReportError> {
         let shown = self.shown();
         let mut calculation = Calculation::at(now);
-        let mut gaps = gaps::Tally::of(self.rows.iter().map(Entry::campaign_fact))?;
+        let mut gaps = gaps::Tally::of(self.campaign_facts()?.into_iter())?;
         let mut position = 0;
         self.visit(usize::MAX, |row| {
             let usage = row.usage()?;
@@ -316,67 +352,61 @@ impl<'a> Report<'a> {
         })
     }
 
+    fn campaign_facts(&self) -> Result<Vec<CampaignFact>, StoreFailure> {
+        let facts = self.rows.iter().map(|entry| {
+            let mut fact = entry.campaign_fact();
+            // A store gives each Session a name, which only matters for one without an id of its harness.
+            if let Origin::Files { rows, .. } = &self.origin
+                && fact.source_session_id.is_none()
+            {
+                fact.row_id = rows.get(entry.ordinal)?.row_id()?;
+            }
+            Ok(fact)
+        });
+        facts.collect()
+    }
+
     /// Reads the first rows again, in the order of the report.
     fn visit(
         &mut self,
         count: usize,
         mut visit: impl FnMut(&ReportRow<'_>) -> Result<(), ReportError>,
     ) -> Result<(), ReportError> {
-        let is_published = matches!(self.origin, Origin::Published { .. });
         for entry in self.rows.iter().take(count) {
-            let json = self.origin.read(entry.ordinal)?;
-            visit(&ReportRow {
-                json: &json,
-                entry,
-                is_published,
-            })?;
+            let text = self.origin.read(entry.ordinal)?;
+            visit(&ReportRow { text, entry })?;
         }
         Ok(())
     }
 }
 
 impl Origin<'_> {
-    fn read(&mut self, ordinal: i64) -> Result<Cow<'_, str>, StoreFailure> {
+    fn read(&mut self, ordinal: i64) -> Result<RowText<'_>, StoreFailure> {
         match self {
-            Self::Published { rows, .. } => rows.read(ordinal).map(Cow::Owned),
-            Self::Files(rows) => {
-                let row = usize::try_from(ordinal).ok().and_then(|ordinal| rows.get(ordinal));
-                row.map(|row| Cow::Borrowed(row.as_str()))
-                    .ok_or_else(|| StoreFailure::corrupt("The report has no such row"))
-            }
+            Self::Published { rows, .. } => rows.read(ordinal).map(RowText::Published),
+            Self::Files { rows, .. } => rows.get(ordinal).map(RowText::File),
         }
     }
 }
 
-fn warnings_in(support: &ExactJson) -> impl Iterator<Item = Value> {
-    let warnings = support.value().get("warnings").and_then(Value::as_array);
-    warnings.into_iter().flatten().cloned()
-}
-
-/// The warnings of a support and the ones that came since, about the harnesses that were asked for.
-pub(crate) fn selected_warnings(support: &ExactJson, since: Vec<Value>, selection: Selection) -> Vec<Value> {
-    warnings_in(support)
-        .chain(since.into_iter().map(|warning| support.adopted(warning)))
-        .filter(|warning| selection.has_warning(warning))
-        .collect()
-}
-
-/// When the report was made that a support belongs to.
-pub(crate) fn generated_at(support: &ExactJson) -> Result<Instant, StoreFailure> {
-    let written = support.value().get("generatedAt").and_then(Value::as_str);
-    written
-        .and_then(Instant::parse)
-        .ok_or_else(|| StoreFailure::corrupt("Report revision has no date"))
-}
-
 impl ReportRow<'_> {
+    fn json(&self) -> Result<Cow<'_, str>, StoreFailure> {
+        match &self.text {
+            RowText::Published(json) => Ok(Cow::Borrowed(json)),
+            RowText::File(row) => row.json().map(Cow::Owned),
+        }
+    }
+
     pub fn usage(&self) -> Result<UsageRow, StoreFailure> {
-        usage_of(self.json)
+        match &self.text {
+            RowText::Published(json) => usage_of(json),
+            RowText::File(row) => row.usage(),
+        }
     }
 }
 
 /// The row was judged when the report was read.
-fn usage_of(json: &str) -> Result<UsageRow, StoreFailure> {
+pub(crate) fn usage_of(json: &str) -> Result<UsageRow, StoreFailure> {
     let corrupt = |error: serde_json::Error| StoreFailure::corrupt(error.to_string());
     let read = UsageRow::from_stored(json).or_else(|error| {
         // A row with two sources is none, so a row that has its own fails as before.
@@ -423,10 +453,42 @@ impl Selection {
     }
 
     /// A warning that names no harness is for everybody.
-    pub(crate) fn has_warning(&self, warning: &Value) -> bool {
-        let named = warning.get("harness").and_then(Value::as_str).unwrap_or_default();
-        let named = named.to_lowercase();
+    fn has_warning(&self, warning: &Warning) -> bool {
+        let named = warning.harness.to_lowercase();
         !HARNESSES.contains(&named.as_str()) || self.has_harness(&named)
+    }
+}
+
+/// The warnings of a support and the ones that came since, about the harnesses that were asked for.
+pub(crate) fn selected_warnings(
+    support: &ExactJson,
+    since: &[Value],
+    selection: Selection,
+) -> Result<Vec<WrittenWarning>, StoreFailure> {
+    let published = support.value().get("warnings").and_then(Value::as_array);
+    let published = published.into_iter().flatten();
+    let mut all: Vec<WrittenWarning> = published.map(|warning| WrittenWarning::of(support, warning)).collect();
+    for warning in since {
+        let warning = WrittenWarning::read(&stringify(warning));
+        all.push(warning.map_err(|error| StoreFailure::corrupt(error.to_string()))?);
+    }
+    all.retain(|warning| selection.has_warning(&warning.said));
+    Ok(all)
+}
+
+/// When the report was made that a support belongs to.
+pub(crate) fn generated_at(support: &ExactJson) -> Result<Instant, StoreFailure> {
+    let written = support.value().get("generatedAt").and_then(Value::as_str);
+    written
+        .and_then(Instant::parse)
+        .ok_or_else(|| StoreFailure::corrupt("Report revision has no date"))
+}
+
+impl ReportQuery {
+    fn has_project(&self, name: &str) -> bool {
+        self.project
+            .as_ref()
+            .is_none_or(|part| name.to_lowercase().contains(part))
     }
 }
 
@@ -445,16 +507,12 @@ impl Entry {
 }
 
 impl Candidate {
-    fn of(row: &SourceRow, query: &ReportQuery, ids: &mut Ids) -> Self {
+    fn of(row: &SourceRow, query: &ReportQuery, is_in_project: bool, ids: &mut Ids) -> Self {
         // Adding zero takes the sign from a negative one, which is no less than the other.
         let number = |name: &str| row.member(name).and_then(Value::as_f64).unwrap_or_default() + 0.0;
         let active_at = row.text("activeDate").as_deref().and_then(Instant::parse);
         let tokens = number("tokenTotal");
         let is_measured = row.member("usageUnavailable") != Some(&Value::Bool(true));
-        let is_in_project = |part: &String| {
-            let project = row.text("project").unwrap_or_default();
-            project.to_lowercase().contains(part)
-        };
         let harness_key = row.source_text("harnessKey");
         let identity = Identity {
             row_id: row.row_id.clone(),
@@ -478,7 +536,7 @@ impl Candidate {
             cost: number("costApprox"),
             is_kept: !(tokens < query.min_tokens && is_measured)
                 && query.since.is_none_or(|since| active_at.is_some_and(|at| at >= since))
-                && query.project.as_ref().is_none_or(is_in_project),
+                && is_in_project,
             first_root: None,
             identity,
             lineage,

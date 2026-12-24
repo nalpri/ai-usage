@@ -552,7 +552,6 @@ mod tests {
         let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
         let state = State::new(
             InstanceId::parse("engine-one").unwrap(),
-            &[],
             &SourcePolicies::default(),
             Publications::after_a_start(),
             clock.now(),

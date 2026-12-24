@@ -60,7 +60,7 @@ impl Program<'_> {
         let (writer, reader) = stream();
         let (cancelled, has_begun) = (self.cancelled.clone(), reader.has_begun());
         let is_given_up = move || cancelled.is_cancelled() && !has_begun();
-        let reading = self.start_reading(is_given_up, move |snapshot| writing.write(snapshot, published, writer));
+        let reading = self.start_reading(is_given_up, move |snapshot| writing.write(snapshot, &published, writer));
         self.deliver(async { reading.await? }, reader, output, errors).await
     }
 
@@ -105,12 +105,12 @@ impl Writing {
     fn write(
         self,
         snapshot: &StoreSnapshot,
-        published: Published,
+        published: &Published,
         mut writer: StreamWriter,
     ) -> Result<Result<(), CliError>, ai_usage_store::StoreError> {
         let now = || self.now().ms();
         ServedRevision::read_when(snapshot, published.revision.as_deref(), now, |revision| {
-            let report = Report::read(revision, self.query.clone(), published.warnings)?;
+            let report = Report::read(revision, self.query.clone(), &published.warnings)?;
             match self.write_report(report, &mut writer) {
                 Ok(()) => Ok(Ok(())),
                 Err(ReportFailure::Report(ReportError::Store(failure))) => Err(failure),
@@ -137,7 +137,7 @@ impl Writing {
 
     fn write_report(&self, mut report: Report<'_>, writer: &mut StreamWriter) -> Result<(), ReportFailure> {
         self.since?;
-        let warnings = warnings::render(&warnings::lines_of(&report.warnings()), self.colours);
+        let warnings = warnings::render(warnings::lines_of(report.warnings()), self.colours);
         if matches!(self.format, Format::Json | Format::Csv) && !warnings.is_empty() {
             writer.remark(warnings.clone()).map_err(ReportError::from)?;
         }

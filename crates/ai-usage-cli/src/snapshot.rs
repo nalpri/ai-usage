@@ -27,8 +27,8 @@ impl Program<'_> {
     ) -> Result<(), CliError> {
         let local = self.local_snapshot(selection).await?;
         // They have their colours even where nobody sees any.
-        let warnings = warnings::lines_of(&local.snapshot.warnings());
-        let warnings = warnings::render(&warnings, Colours { are_shown: true });
+        let warnings = warnings::lines_of(local.snapshot.warnings());
+        let warnings = warnings::render(warnings, Colours { are_shown: true });
         let text = self
             .unless_cancelled(move || {
                 let host = rustix::system::uname();
@@ -49,7 +49,7 @@ impl Program<'_> {
         self.read_store(move |snapshot| {
             let now = || Instant::from(clock.now()).ms();
             ServedRevision::read_when(snapshot, published.revision.as_deref(), now, |revision| {
-                LocalSnapshot::read(revision, selection.into(), published.warnings)
+                LocalSnapshot::read(revision, selection.into(), &published.warnings)
             })
         })
         .await

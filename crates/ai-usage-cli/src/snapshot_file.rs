@@ -32,9 +32,8 @@ enum SnapshotFault {
 pub(crate) fn merge_files(paths: Vec<String>, order: &TextOrder) -> Result<Merged, SnapshotFileError> {
     let mut merged = Merged::default();
     for path in paths {
-        match read(&path, order) {
-            Ok(snapshot) => merged.add(snapshot),
-            Err(source) => return Err(SnapshotFileError { path, source }),
+        if let Err(source) = read(&path, order).and_then(|snapshot| Ok(merged.add(snapshot)?)) {
+            return Err(SnapshotFileError { path, source });
         }
     }
     Ok(merged)

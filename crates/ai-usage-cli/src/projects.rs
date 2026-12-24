@@ -38,14 +38,14 @@ impl Program<'_> {
             .unless_cancelled(|| Ok(merge_files(files, &TextOrder::new()?)?))
             .await?;
         if is_local {
-            merged.add(self.local_snapshot(Selection::default()).await?.snapshot);
+            merged.add(self.local_snapshot(Selection::default()).await?.snapshot)?;
         }
         let warnings = merged.warnings();
         let sources = self
             .unless_cancelled(move || Ok(merged.project_sources(&TextOrder::new()?)?))
             .await?;
         // They have their colours even where nobody sees any.
-        let warnings = warnings::render(&warnings::lines_of(&warnings), Colours { are_shown: true });
+        let warnings = warnings::render(warnings::lines_of(warnings.iter()), Colours { are_shown: true });
         let told = errors.deliver(warnings).await;
         output.deliver(table(&sources)).await.map_err(OutputError::from)?;
         Ok(told.map_err(OutputError::from)?)

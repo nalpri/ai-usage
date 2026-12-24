@@ -6,10 +6,17 @@ use serde_json::Deserializer;
 
 /// The members of an object in their order, with the text of each value.
 pub(super) fn members(text: &str) -> Option<Vec<(String, &str)>> {
+    let members = members_as_written(text)?.into_iter();
+    let members = members.map(|(name, value)| Some((from_str(name).ok()?, value)));
+    members.collect()
+}
+
+/// The same with the names as JSON, which tells two that were cut in the middle of a character apart.
+pub(super) fn members_as_written(text: &str) -> Option<Vec<(&str, &str)>> {
     let mut members = Vec::new();
     let mut rest = Rest(text);
     rest.list(['{', '}'], |rest| {
-        let name = from_str(rest.value()?).ok()?;
+        let name = rest.value()?;
         rest.take(':')?;
         members.push((name, rest.value()?));
         Some(())

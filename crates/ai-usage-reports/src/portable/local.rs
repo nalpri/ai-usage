@@ -10,11 +10,12 @@ use ai_usage_store::source_row::visit_local_rows;
 use ai_usage_store::text_order::TextOrder;
 use serde_json::{Map, Value};
 
+use super::cuts::Cuts;
+use super::datasets::{Exported, STATES};
 use super::settings::{ProjectSettings, context_of, member_of};
-use super::{Exported, MAX_BYTES, PROVIDER_STATUS, Row, Snapshot, are_datasets, key_of};
-use crate::report::Selection;
+use super::{MAX_BYTES, Row, Snapshot};
 use crate::report::document::{DERIVED, datasets_in, facets_in};
-use crate::report::{generated_at, selected_warnings};
+use crate::report::{Selection, WrittenWarning, generated_at, selected_warnings};
 use crate::support::stored::StoredSupport;
 
 const SCHEMA_VERSION: u8 = 3;
@@ -50,6 +51,7 @@ pub struct LocalSnapshot {
     pub snapshot: Snapshot,
     /// As JSON.
     machine: String,
+    datasets: Option<String>,
     facets: Option<String>,
     warnings_for_others: Vec<String>,
     /// A report leaves states of providers out that nobody can read. A file is not written with them, nor without.
@@ -69,11 +71,8 @@ pub enum ExportError {
 
 impl LocalSnapshot {
     /// `warnings` come after the ones that were published.
-    pub fn read(
-        revision: &ServedRevision<'_>,
-        selection: Selection,
-        warnings: Vec<Value>,
-    ) -> Result<Self, StoreFailure> {
+    pub fn read(revision: &ServedRevision<'_>, selection: Selection, warnings: &[Value]) -> Result<Self, StoreFailure> {
+        let corrupt = |error: serde_json::Error| StoreFailure::corrupt(error.to_string());
         let support = whole_support(revision)?;
         StoredSupport::of_report(&support)?;
         let context = context_of(revision)?;
@@ -83,34 +82,40 @@ impl LocalSnapshot {
             context.document.spelled(&stringify(text)).into_owned()
         });
         let names = format!(r#""machineId":{id},"machineLabel":{label}"#);
-        let mut rows = Vec::new();
+        let (mut rows, mut cuts) = (Vec::new(), Cuts::default());
         visit_local_rows(revision, &context.machine_id, &TextOrder::new()?, |row| {
             let harness = row.value().pointer("/source/harnessKey").and_then(Value::as_str);
             if selection.has_harness(harness.unwrap_or_default()) {
-                rows.push(exported(row, &names).map_err(|error| StoreFailure::corrupt(error.to_string()))?);
+                rows.push(exported(row, &names, &mut cuts).map_err(corrupt)?);
             }
             Ok(())
         })?;
-        let warnings = selected_warnings(&support, warnings, selection);
-        let mut datasets = datasets_in(support.value());
-        let has_valid_datasets = datasets.as_ref().is_none_or(are_datasets);
-        if !has_valid_datasets && let Some(datasets) = datasets.as_mut().and_then(Value::as_object_mut) {
-            datasets.shift_remove(PROVIDER_STATUS);
-        }
+        let warnings = selected_warnings(&support, warnings, selection)?;
+        let warnings_for_others: Result<Vec<_>, _> = warnings.iter().map(for_others).collect();
         let json = |value: Value| support.spelled(&stringify(&value)).into_owned();
-        let datasets = datasets.map(|datasets| ExactJson::read(&json(datasets))).transpose();
+        let datasets = datasets_in(support.value());
+        let written = datasets.clone().map(json);
+        let read = written.as_deref().map(Exported::read);
+        let has_valid_datasets = !matches!(read, Some(None));
+        let datasets = read.flatten().or_else(|| {
+            let mut others = datasets?;
+            others.as_object_mut()?.shift_remove(STATES);
+            Exported::read(&json(others))
+        });
         Ok(Self {
             settings: ProjectSettings::of(&context),
             snapshot: Snapshot {
                 generated_at: generated_at(&support)?,
                 is_local: true,
                 rows,
-                warnings: warnings.iter().map(|warning| Exported::of(&support, warning)).collect(),
-                datasets: datasets.map_err(|error| StoreFailure::corrupt(error.to_string()))?,
+                cuts,
+                warnings,
+                datasets: datasets.unwrap_or_default(),
             },
             machine: member_of(&context, "machine"),
+            datasets: written,
             facets: facets_in(support.value()).map(json),
-            warnings_for_others: warnings.iter().map(|warning| for_others(&support, warning)).collect(),
+            warnings_for_others: warnings_for_others.map_err(corrupt)?,
             has_valid_datasets,
         })
     }
@@ -156,12 +161,10 @@ impl LocalSnapshot {
         );
         let warnings = &self.warnings_for_others;
         let warnings = (!warnings.is_empty()).then(|| format!("[{}]", warnings.join(",")));
-        let datasets = self.snapshot.datasets.as_ref();
-        let datasets = datasets.map(|json| json.spelled(&stringify(json.value())).into_owned());
         for (name, value) in [
-            ("warnings", warnings),
-            ("datasets", datasets),
-            ("facets", self.facets.clone()),
+            ("warnings", warnings.as_deref()),
+            ("datasets", self.datasets.as_deref()),
+            ("facets", self.facets.as_deref()),
         ] {
             if let Some(value) = value {
                 frame.push_str(&format!(r#","{name}":{value}"#));
@@ -192,7 +195,7 @@ fn lines(object: &str) -> Result<String, serde_json::Error> {
 
 /// The row as this machine read it, without what the names and groups of its projects made of it. `machine` has the last
 /// members of its source.
-fn exported(row: &ExactJson, machine: &str) -> Result<Row, serde_json::Error> {
+fn exported(row: &ExactJson, machine: &str, cuts: &mut Cuts) -> Result<Row, serde_json::Error> {
     let json = |value: &Value| row.spelled(&stringify(value)).into_owned();
     let member = |name: &str| row.value().get(name);
     let source = source_of(row, machine);
@@ -213,14 +216,7 @@ fn exported(row: &ExactJson, machine: &str) -> Result<Row, serde_json::Error> {
         push("source", &source);
     }
     let text = format!("{{{}}}", members.join(","));
-    let read = ExactJson::read(&text)?;
-    let empty = Map::new();
-    let row = read.value().as_object().unwrap_or(&empty);
-    let source = row.get("source").and_then(Value::as_object).unwrap_or(&empty);
-    Ok(Row {
-        key: key_of(&read, row, source),
-        json: text,
-    })
+    Ok(Row::of(&ExactJson::read(&text)?, text, cuts))
 }
 
 fn source_of(row: &ExactJson, machine: &str) -> String {
@@ -244,10 +240,11 @@ fn source_of(row: &ExactJson, machine: &str) -> String {
 }
 
 /// A warning about the groups of projects can hold what tells their Sessions apart, which stays on this machine.
-fn for_others(support: &ExactJson, warning: &Value) -> String {
-    let text = |name: &str| warning.get(name).and_then(Value::as_str);
+fn for_others(warning: &WrittenWarning) -> Result<String, serde_json::Error> {
+    let read = ExactJson::read(&warning.json)?;
+    let text = |name: &str| read.value().get(name).and_then(Value::as_str);
     if text("operation") != Some(GROUPING) {
-        return support.spelled(&stringify(warning)).into_owned();
+        return Ok(warning.json.clone());
     }
     let (reason, message) = match text("reason") {
         Some(reason) => (format!(r#""reason":{},"#, stringify(&reason.into())), told_of(reason)),
@@ -256,7 +253,7 @@ fn for_others(support: &ExactJson, warning: &Value) -> String {
             "Project grouping needs attention on the exporting machine.",
         ),
     };
-    format!(r#"{{"operation":"{GROUPING}",{reason}"message":"{message}"}}"#)
+    Ok(format!(r#"{{"operation":"{GROUPING}",{reason}"message":"{message}"}}"#))
 }
 
 /// The reasons were judged when the support was read.
@@ -289,10 +286,12 @@ mod tests {
                 generated_at: Instant::from_ms(0).unwrap(),
                 is_local: true,
                 rows: vec![row],
+                cuts: Cuts::default(),
                 warnings: Vec::new(),
-                datasets: None,
+                datasets: Exported::default(),
             },
             machine: r#"{"id":"machine-1","label":"Desk"}"#.to_owned(),
+            datasets: None,
             facets: None,
             warnings_for_others: Vec::new(),
             has_valid_datasets: true,

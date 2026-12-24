@@ -4,7 +4,7 @@ use std::io;
 
 use ai_usage_config::paths::PathsError;
 use ai_usage_platform::clock::ClockError;
-use ai_usage_reports::portable::ExportError;
+use ai_usage_reports::portable::{ExportError, InvalidSnapshot};
 use ai_usage_reports::report::ReportError;
 use ai_usage_store::{StoreError, StoreFailure};
 
@@ -33,6 +33,9 @@ pub(crate) enum CliError {
     Export(#[from] ExportError),
     #[error(transparent)]
     ExportFile(#[from] ExportFileError),
+    /// A file that is wrong is named instead.
+    #[error("The Sessions of this machine cannot be read beside the ones of these files.")]
+    BesideFiles(#[from] InvalidSnapshot),
     /// The person stopped the program, and knows it.
     #[error("The command was interrupted.")]
     Interrupted,

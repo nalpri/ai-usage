@@ -6,7 +6,6 @@ use std::borrow::Cow;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input::ExactJson;
 use ai_usage_domain::json_output::stringify;
-use ai_usage_domain::served_row::{ProjectAssignment, ServedRow};
 use ai_usage_domain::time_zone::ReportTimeZone;
 use ai_usage_domain::usage_row::UsageRow;
 use ai_usage_store::StoreFailure;
@@ -15,52 +14,11 @@ use ai_usage_store::text_order::TextOrder;
 use indexmap::IndexSet;
 use serde_json::Value;
 
-use super::parts::members;
 use super::projects::{Repositories, project_of};
+use super::rows::{Assigned, FileRows, Parts};
 use super::settings::{ProjectSettings, aliases_of, groups_of};
 use super::{Kept, MergeWarning, Merged};
-use crate::report::{FileRow, Report, ReportError, ReportQuery};
-
-/// What a row takes from an exported one, in the order of `deserializeSnapshotRow`.
-const FACTS: [&str; 35] = [
-    "date",
-    "endDate",
-    "harness",
-    "provider",
-    "name",
-    "origin",
-    "originProvenance",
-    "model",
-    "modelSegments",
-    "models",
-    "project",
-    "tokIn",
-    "tokOut",
-    "tokCr",
-    "tokCw",
-    "costActual",
-    "costQuota",
-    "costApprox",
-    "costKnown",
-    "calls",
-    "durationMs",
-    "turns",
-    "tools",
-    "linesAdded",
-    "linesDeleted",
-    "rtkSavedTokens",
-    "rtkInputTokens",
-    "rtkOutputTokens",
-    "rtkCommandCount",
-    "subagent",
-    "partial",
-    "usageUnavailable",
-    "ambiguous",
-    "titleSource",
-    "source",
-];
-/// What follows from the facts, which was judged in the exported row.
-const DERIVED: [&str; 5] = ["activeDate", "sessionLabel", "tokenTotal", "freshTokens", "lineDelta"];
+use crate::report::{FileReport, Report, ReportError, ReportQuery, WrittenWarning};
 
 impl Merged {
     /// The harness that the query names says which histories are read. Here none is read, so all Sessions are in the report.
@@ -97,32 +55,27 @@ impl Merged {
 
         let json = |value: &Value| texts.exact.spelled(&stringify(value)).into_owned();
         let groups = serde_json::to_value(&projects.projects).map_err(|error| corrupt(&error))?;
-        let of_the_files = self.warnings.iter().map(MergeWarning::json);
-        let warnings: Vec<String> = of_the_files.chain(projects.warnings.iter().map(json)).collect();
         let beside = format!(
-            r#"{{"generatedAt":{},"timeZone":{},"projectGroups":{},"projectGroupConfigs":{},"warnings":[{}],"datasets":{}}}"#,
+            r#"{{"generatedAt":{},"timeZone":{},"projectGroups":{},"projectGroupConfigs":{}}}"#,
             stringify(&generated_at.to_string().into()),
             stringify(&zone.name().into()),
             json(&groups),
             settings.groups,
-            warnings.join(","),
-            self.datasets.json(),
         );
-        let assigned = projects
-            .assignments
-            .iter()
-            .map(|project| Assigned::of(project, &texts.exact));
-        let assigned: Vec<Assigned> = assigned.collect();
-        let rows = self
-            .rows
-            .into_values()
-            .zip(source_of)
-            .filter_map(|(Kept { json, .. }, source)| {
-                let project = assigned.get(source)?;
-                Some(project.row(&json))
-            });
-        let rows: Vec<FileRow> = rows.collect::<Result<_, _>>()?;
-        Ok(Report::of_files(query, rows, &beside, order)?)
+        let warnings = self.warnings.into_iter().map(MergeWarning::written);
+        let warnings: Result<Vec<_>, _> = warnings.collect();
+        let mut warnings = warnings.map_err(|error| corrupt(&error))?;
+        let of_the_projects = projects.warnings.iter();
+        warnings.extend(of_the_projects.map(|warning| WrittenWarning::of(&texts.exact, warning)));
+        let assigned = projects.assignments.iter();
+        let assigned = assigned.map(|project| Assigned::of(project, &texts.exact)).collect();
+        let files = FileReport {
+            rows: FileRows::new(self.rows.into_values().map(|row| row.json), source_of, assigned),
+            support: beside,
+            warnings,
+            datasets: self.datasets.json(),
+        };
+        Ok(Report::of_files(query, files, order)?)
     }
 }
 
@@ -160,7 +113,9 @@ impl ProjectTexts {
             settings.aliases,
             settings.groups
         );
-        let exact = ExactJson::read(&json).map_err(|error| corrupt(&error))?;
+        // The files leave a mark for the names that were cut, so this is about the settings.
+        let exact = ExactJson::read(&json)
+            .map_err(|_| StoreFailure::corrupt("The project settings cannot be read beside these files"))?;
         Ok(Self { exact, place_of })
     }
 
@@ -187,92 +142,6 @@ fn name_of_directory(path: &str) -> Result<String, StoreFailure> {
     let path = ExactJson::read(path).map_err(|error| corrupt(&error))?;
     let path = path.stored(path.value().as_str().unwrap_or_default());
     Ok(stringify(&project_of(String::new(), &path).into()))
-}
-
-/// The members of an object as they are written. The rows are as `JSON.stringify` writes them, so nothing has to be parsed
-/// to be written again or to be compared.
-struct Parts<'a>(Vec<(String, &'a str)>);
-
-impl<'a> Parts<'a> {
-    fn of(json: &'a str) -> Result<Self, StoreFailure> {
-        let parts = members(json).map(Self);
-        parts.ok_or_else(|| StoreFailure::corrupt("The exported row is no object"))
-    }
-
-    fn get(&self, name: &str) -> Option<&'a str> {
-        let mut members = self.0.iter();
-        members.find_map(|(known, value)| (known == name).then_some(*value))
-    }
-}
-
-/// The project that the Sessions of a source belong to.
-struct Assigned {
-    /// Its texts as the store would hold them.
-    project: ProjectAssignment,
-    /// As JSON: its name, the id of the project and the one of the source.
-    texts: [String; 3],
-}
-
-impl Assigned {
-    fn of(project: &ProjectAssignment, exact: &ExactJson) -> Self {
-        let texts = [&project.name, &project.group_id, &project.source_id];
-        let [name, group_id, source_id] = texts.map(|text| exact.stored(text).into_owned());
-        Self {
-            project: ProjectAssignment {
-                name,
-                group_id,
-                source_id,
-                raw: String::new(),
-            },
-            texts: texts.map(|text| exact.spelled(&stringify(&Value::from(text.as_str()))).into_owned()),
-        }
-    }
-
-    /// The row of a Session of this project.
-    fn row(&self, exported: &str) -> Result<FileRow, StoreFailure> {
-        let row = Parts::of(exported)?;
-        let [name, group_id, source_id] = &self.texts;
-        let mut json = String::with_capacity(exported.len() + name.len() + group_id.len() + source_id.len() + 128);
-        let mut separator = '{';
-        let mut push = |name: &str, value: &str| {
-            json.push(separator);
-            json.push('"');
-            json.push_str(name);
-            json.push_str("\":");
-            json.push_str(value);
-            separator = ',';
-        };
-        for fact in FACTS {
-            if let Some(value) = row.get(fact) {
-                push(fact, if fact == "project" { name } else { value });
-            }
-        }
-        push("projectGroupId", group_id);
-        push("projectSourceId", source_id);
-        push("rawProject", row.get("project").unwrap_or_default());
-        for name in DERIVED {
-            if let Some(value) = row.get(name) {
-                push(name, value);
-            }
-        }
-        json.push('}');
-        let source = Parts::of(row.get("source").unwrap_or("{}"))?;
-        let has_id = !matches!(source.get("sourceSessionId"), None | Some("null" | r#""""#));
-        Ok(FileRow {
-            // Whoever has an id of its harness is never told by another.
-            row_id: if has_id { String::new() } else { self.row_id(exported)? },
-            json,
-        })
-    }
-
-    fn row_id(&self, exported: &str) -> Result<String, StoreFailure> {
-        let served = ServedRow {
-            row: usage_of(exported)?,
-            root_source_session_id: None,
-            project: self.project.clone(),
-        };
-        Ok(served.present().row_id().to_owned())
-    }
 }
 
 /// The row was judged when its file was read.
