@@ -7,6 +7,7 @@
 )]
 
 use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -18,7 +19,7 @@ use ai_usage_control::rendezvous::Rendezvous;
 use ai_usage_control::token::Token;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, Method};
 use axum::response::Response;
 use futures_util::StreamExt as _;
@@ -36,6 +37,8 @@ pub const QUICK: Timing = Timing {
 };
 
 pub struct Seen {
+    /// The port the client connected from.
+    pub from: u16,
     pub method: Method,
     pub path: String,
     pub headers: HeaderMap,
@@ -86,7 +89,10 @@ impl Engine {
             port: listener.local_addr().unwrap().port(),
         };
         script.publish(INSTANCE);
-        let router = Router::new().fallback(answer).with_state(script.clone());
+        let router = Router::new()
+            .fallback(answer)
+            .with_state(script.clone())
+            .into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, router).await });
         Self {
             script,
@@ -131,8 +137,10 @@ impl Script {
 
 async fn answer(State(script): State<Script>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
+    let ConnectInfo(from) = parts.extensions.get::<ConnectInfo<SocketAddr>>().unwrap();
     let body = to_bytes(body, usize::MAX).await.unwrap();
     script.seen.lock().unwrap().push(Seen {
+        from: from.port(),
         method: parts.method,
         path: parts.uri.path().to_owned(),
         headers: parts.headers,

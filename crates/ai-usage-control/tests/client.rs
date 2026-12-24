@@ -3,7 +3,8 @@
 
 mod support;
 
-use std::time::Duration;
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use ai_usage_control::bounds;
 use ai_usage_control::client::Timing;
@@ -122,6 +123,35 @@ async fn a_command_is_sent_with_its_identifier() {
 }
 
 #[tokio::test]
+async fn an_answer_to_a_command_comes_from_the_engine_that_was_asked() {
+    let of_another = |mut answer: Value| {
+        answer["instanceId"] = json!(NEXT_INSTANCE);
+        json(&answer)
+    };
+    let engine = Engine::start([of_another(accepted("command-1")), of_another(cancelled("command-1"))]).await;
+    let client = engine.client(QUICK);
+    let sent = command_id("command-1");
+    let error = client.execute(&Command::Publish, &sent).await.unwrap_err();
+    assert_eq!(error.to_string(), "Usage engine command response identity is invalid.");
+    let error = client.cancel(&sent).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Usage engine cancellation response identity is invalid."
+    );
+}
+
+#[tokio::test]
+async fn each_request_has_a_connection_of_its_own() {
+    let engine = Engine::start([json(&status()), json(&status()), json(&status())]).await;
+    let client = engine.client(QUICK);
+    for _ in 0..3 {
+        client.status().await.unwrap();
+    }
+    let ports: BTreeSet<u16> = engine.seen().iter().map(|seen| seen.from).collect();
+    assert_eq!(ports.len(), 3);
+}
+
+#[tokio::test]
 async fn a_command_the_protocol_cannot_carry_is_not_sent() {
     let engine = Engine::start([]).await;
     let command = Command::SetMachineLabel { label: String::new() };
@@ -136,6 +166,23 @@ async fn a_command_the_protocol_cannot_carry_is_not_sent() {
     );
     assert!(error.to_string().contains("label"), "{error}");
     assert!(engine.requests().is_empty());
+}
+
+/// The spaces around a label are not sent, so they do not count.
+#[tokio::test]
+async fn a_command_is_measured_as_it_is_sent() {
+    let engine = Engine::start([json(&accepted("command-1"))]).await;
+    let command = |spaces: usize| Command::SetCampaignLabelOverride {
+        campaign_key: "k".repeat(64 * 1024),
+        label: Some(format!("label{}", " ".repeat(spaces))),
+    };
+    let alone = command(0).to_json().unwrap().len();
+    let command = command(bounds::COMMAND - alone);
+    assert_eq!(command.to_json().unwrap().len(), bounds::COMMAND);
+    let client = engine.client(QUICK);
+    client.execute(&command, &command_id("command-1")).await.unwrap();
+    let sent: Value = serde_json::from_str(&engine.seen()[0].body).unwrap();
+    assert_eq!(sent["command"]["label"], "label");
 }
 
 #[tokio::test]
@@ -360,6 +407,87 @@ async fn a_silent_stream_is_opened_again() {
     let mut changes = engine.client(timing).changes();
     assert_eq!(changes.next().await.unwrap().event_id.as_str(), "status-1");
     assert_eq!(engine.requests(), RECONNECTED);
+}
+
+#[tokio::test]
+async fn a_silent_stream_is_noticed_by_a_caller_that_never_waits_for_long() {
+    let engine = Engine::start([
+        json(&status()),
+        open_events(&[status_event("status-1", 1, &status())]),
+        json(&status()),
+        open_events(&[status_event("status-2", 2, &status())]),
+    ])
+    .await;
+    let timing = Timing {
+        event_idle: Duration::from_millis(400),
+        ..QUICK
+    };
+    let mut changes = engine.client(timing).changes();
+    changes.next().await.unwrap();
+    let begun = Instant::now();
+    while engine.requests() == RECONNECTED[..2] && begun.elapsed() < Duration::from_secs(4) {
+        drop(tokio::time::timeout(Duration::from_millis(100), changes.next()).await);
+    }
+    assert_eq!(engine.requests()[..3], RECONNECTED[..3]);
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_inside_a_character_is_refused() {
+    let whole = frame(&status_event("status-1", 1, &status()));
+    let cut = [whole.as_bytes(), &[0xc3]].concat();
+    let engine = Engine::start([
+        json(&status()),
+        respond(200, "text/event-stream", cut).into(),
+        // What a client would meet that connects again.
+        respond(401, "application/json", "{}").into(),
+    ])
+    .await;
+    let mut changes = engine.client(QUICK).changes();
+    changes.next().await.unwrap();
+    let error = changes.next().await.unwrap_err();
+    assert_eq!(
+        (error.code(), error.retry()),
+        (ErrorCode::InvalidResponse, Retry::Never)
+    );
+    assert_eq!(error.to_string(), "Usage engine event stream is not valid UTF-8.");
+}
+
+/// The connection stays open, so nothing but the bytes themselves tells that they are no text.
+#[tokio::test]
+async fn bytes_that_are_no_text_end_an_open_stream() {
+    let whole = frame(&status_event("status-1", 1, &status()));
+    let parts = futures_util::stream::iter([whole.into_bytes(), vec![0xff]].map(Ok::<_, std::io::Error>));
+    let open = parts.chain(futures_util::stream::pending());
+    let engine = Engine::start([
+        json(&status()),
+        respond(200, "text/event-stream", Body::from_stream(open)).into(),
+        respond(401, "application/json", "{}").into(),
+    ])
+    .await;
+    let mut changes = engine.client(QUICK).changes();
+    changes.next().await.unwrap();
+    let error = changes.next().await.unwrap_err();
+    assert_eq!(
+        (error.code(), error.retry()),
+        (ErrorCode::InvalidResponse, Retry::Never)
+    );
+}
+
+#[tokio::test]
+async fn a_byte_order_mark_is_no_part_of_an_answer() {
+    let marked = |text: String| format!("\u{feff}{text}");
+    let engine = Engine::start([
+        respond(200, "application/json", marked(status().to_string())).into(),
+        respond(
+            200,
+            "text/event-stream",
+            marked(frame(&status_event("status-1", 1, &status()))),
+        )
+        .into(),
+    ])
+    .await;
+    let mut changes = engine.client(QUICK).changes();
+    assert_eq!(changes.next().await.unwrap().event_id.as_str(), "status-1");
 }
 
 #[tokio::test]

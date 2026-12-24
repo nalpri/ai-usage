@@ -7,4 +7,5 @@
 //! one exception is `jiff`, which looks up the rules of a named time zone in the data of the host.
 
 pub mod json_input;
+pub mod json_output;
 pub mod quota;

@@ -10,6 +10,7 @@ use crate::bounds::STATUS_EVENT;
 use crate::client::document;
 use crate::error::{ControlError, ErrorCode, ErrorPayload, Operation};
 use crate::event::{Event, Payload};
+use crate::javascript::BYTE_ORDER_MARK;
 
 const OPERATION: Operation = Operation::Events;
 /// The name of every event of an engine. What happened is in the document.
@@ -50,11 +51,15 @@ impl EventStream {
                 })?
                 .map_err(|_| ControlError::known(ErrorCode::TransportFailed, OPERATION))?;
             match chunk {
-                Some(bytes) => self.frames.push(&bytes),
-                None => return Ok(None),
+                Some(bytes) => self.frames.push(&bytes)?,
+                None => return self.frames.end().map(|()| None),
             }
         }
     }
+}
+
+fn not_text() -> ControlError {
+    ControlError::invalid(OPERATION, "Usage engine event stream is not valid UTF-8.")
 }
 
 fn read(frame: &Frame) -> Result<Event, ControlError> {
@@ -91,16 +96,34 @@ struct Frame {
 /// The bytes of a stream, cut into frames.
 #[derive(Debug, Default)]
 struct Frames {
+    has_begun: bool,
+    /// The first bytes of a character whose last ones are still to come.
+    cut: Vec<u8>,
     /// What came after the last whole line.
-    rest: Vec<u8>,
+    rest: String,
     data: Vec<String>,
     event: String,
     id: String,
 }
 
 impl Frames {
-    fn push(&mut self, bytes: &[u8]) {
-        self.rest.extend_from_slice(bytes);
+    /// Refuses bytes that are no text as soon as they come, with every line that came together with them.
+    fn push(&mut self, bytes: &[u8]) -> Result<(), ControlError> {
+        self.cut.extend_from_slice(bytes);
+        let whole = match std::str::from_utf8(&self.cut) {
+            Ok(text) => text.len(),
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            Err(_) => return Err(not_text()),
+        };
+        let cut = self.cut.split_off(whole);
+        let text = String::from_utf8(std::mem::replace(&mut self.cut, cut)).map_err(|_| not_text())?;
+        let is_first = !self.has_begun;
+        self.has_begun |= !text.is_empty();
+        self.rest.push_str(match text.strip_prefix(BYTE_ORDER_MARK) {
+            Some(rest) if is_first => rest,
+            _ => &text,
+        });
+        Ok(())
     }
 
     fn next(&mut self) -> Result<Option<Frame>, ControlError> {
@@ -108,24 +131,27 @@ impl Frames {
         let mut frame = None;
         while frame.is_none() {
             let unread = self.rest.get(read..).unwrap_or_default();
-            let Some(length) = unread.iter().position(|byte| *byte == b'\n') else {
+            let line = unread.split_inclusive('\n').next().unwrap_or_default().to_owned();
+            if line.len() > STATUS_EVENT * 2 {
+                return Err(ControlError::new(
+                    ErrorCode::ResponseTooLarge,
+                    OPERATION,
+                    "Usage engine event stream line exceeds its byte limit.",
+                ));
+            }
+            let Some(whole) = line.strip_suffix('\n') else {
                 break;
             };
-            let line = unread.get(..length).unwrap_or_default().to_vec();
-            read += length + 1;
-            let line = String::from_utf8(line)
-                .map_err(|_| ControlError::invalid(OPERATION, "Usage engine event stream is not valid UTF-8."))?;
-            frame = self.take(line.strip_suffix('\r').unwrap_or(&line))?;
+            read += line.len();
+            frame = self.take(whole.strip_suffix('\r').unwrap_or(whole))?;
         }
         self.rest.drain(..read);
-        if frame.is_none() && self.rest.len() > STATUS_EVENT * 2 {
-            return Err(ControlError::new(
-                ErrorCode::ResponseTooLarge,
-                OPERATION,
-                "Usage engine event stream line exceeds its byte limit.",
-            ));
-        }
         Ok(frame)
+    }
+
+    /// What is left when the stream ends is no event. It still has to be the beginning of one.
+    fn end(&self) -> Result<(), ControlError> {
+        if self.cut.is_empty() { Ok(()) } else { Err(not_text()) }
     }
 
     /// Takes one line, and gives the frame that an empty one ends.
@@ -154,7 +180,14 @@ impl Frames {
                 ));
             }
         }
-        let size = self.data.iter().map(|line| line.len() + 1).sum::<usize>() + self.event.len() + self.id.len() + 1;
+        // As they would stand one below the other.
+        let data = self
+            .data
+            .iter()
+            .map(|line| line.len() + 1)
+            .sum::<usize>()
+            .saturating_sub(1);
+        let size = self.event.len() + 1 + self.id.len() + 1 + data;
         if size > STATUS_EVENT {
             return Err(ControlError::new(
                 ErrorCode::ResponseTooLarge,
@@ -163,5 +196,65 @@ impl Frames {
             ));
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRAME: &str = "id: 1\nevent: é\ndata: a\ndata: b\n\n";
+
+    fn data(frames: &mut Frames) -> Option<String> {
+        frames.next().unwrap().map(|frame| frame.data)
+    }
+
+    #[test]
+    fn a_stream_may_be_cut_anywhere_and_begin_with_a_mark() {
+        let text = format!("\u{feff}{FRAME}: \u{feff}\r\ndata: \u{feff}\r\n\r\n");
+        for size in 1..=text.len() {
+            let mut frames = Frames::default();
+            let mut read = Vec::new();
+            for part in text.as_bytes().chunks(size) {
+                frames.push(part).unwrap();
+                while let Some(data) = data(&mut frames) {
+                    read.push(data);
+                }
+            }
+            assert_eq!(read, ["a\nb", "\u{feff}"], "{size}");
+            frames.end().unwrap();
+        }
+    }
+
+    #[test]
+    fn bytes_that_are_no_text_are_refused_before_what_came_with_them() {
+        let mut frames = Frames::default();
+        assert!(frames.push(&[FRAME.as_bytes(), &[0xff]].concat()).is_err());
+        let mut frames = Frames::default();
+        frames.push(&[FRAME.as_bytes(), &[0xc3]].concat()).unwrap();
+        assert_eq!(data(&mut frames).unwrap(), "a\nb");
+        assert!(frames.end().is_err());
+        assert!(frames.push(b"(").is_err());
+    }
+
+    /// The sizes at which the TypeScript client refuses, which counts the separators too.
+    #[test]
+    fn a_limit_counts_what_javascript_counts() {
+        let is_read = |text: &str| {
+            let mut frames = Frames::default();
+            frames.push(text.as_bytes()).unwrap();
+            frames.next().is_ok()
+        };
+        for (before, after, room) in [
+            ("event: ", "\n", STATUS_EVENT - 2),
+            ("data: ", "\n", STATUS_EVENT - 2),
+            ("data: a\ndata: ", "\n", STATUS_EVENT - 4),
+            (":", "\n", STATUS_EVENT * 2 - 2),
+            (":", "", STATUS_EVENT * 2 - 1),
+        ] {
+            let text = |size: usize| format!("{before}{}{after}", "x".repeat(size));
+            assert!(is_read(&text(room)), "{before}");
+            assert!(!is_read(&text(room + 1)), "{before}");
+        }
     }
 }
