@@ -261,6 +261,18 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
     scenario: collectionOpencodeHistories,
   },
   {
+    fault: {
+      file: COLLECTOR,
+      from: 'const repository = readLocalGitRepository(directory || null);',
+      kind: 'source',
+      to: 'const repository = null;',
+    },
+    id: 'repository-of-a-session-is-not-told',
+    invariants: ['who-and-where'],
+    parity: { 'parity.result': ['served'], 'parity.stored': STORED },
+    scenario: collectionOpencodeHistories,
+  },
+  {
     // As if what is not found were gone for good.
     fault: {
       file: COLLECTOR,

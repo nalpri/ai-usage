@@ -149,7 +149,7 @@ const EMPTIED: Fixture['files'] = {
   [`${LIVE}-wal`]: { content: 'What is left of the Sessions' },
 };
 
-/** Which one it is decides under what a Session is listed, whatever directory of it OpenCode was started in. */
+/** A Session keeps which repository its directory belongs to, however deep in it OpenCode was started. */
 const REPOSITORY: Fixture['files'] = {
   '<work>/gardens/.git/HEAD': { content: 'ref: refs/heads/borders\n' },
   '<work>/gardens/.git/config': { content: '[remote "origin"]\n\turl = https://example.invalid/team/gardens.git\n' },
