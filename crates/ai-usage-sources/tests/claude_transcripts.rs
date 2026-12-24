@@ -82,9 +82,6 @@ impl Golden {
         if let Outcome::Session(session) = &transcript.outcome {
             let found = &mut found["outcome"]["Session"];
             found["model"] = json!(session.main_model());
-            if session.workplace.folders.len() > 1 {
-                found["workplace"]["is_partial"] = Value::Null;
-            }
         }
         match (&self.expected, &self.digest) {
             (Some(expected), _) => first_difference("", expected, &found),

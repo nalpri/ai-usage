@@ -7,7 +7,19 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, wri
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fixedHomes } from './claude-fixed-homes';
-import { below, chance, continued, maybe, pick, seedWith, sessionOf, several, sidecarsOf, textOf, uuid } from './claude-records';
+import {
+  below,
+  chance,
+  continued,
+  maybe,
+  pick,
+  seedWith,
+  sessionOf,
+  several,
+  sidecarsOf,
+  textOf,
+  uuid,
+} from './claude-records';
 
 const [seed = '163', count = '5', file = path.join(import.meta.dir, 'claude-homes.json')] = process.argv.slice(2);
 const root = path.resolve(import.meta.dir, '../../../..');
@@ -20,10 +32,18 @@ const { stripProjectPath } = await reference('local-collectors/src/rtk-enrichmen
 const { toSerializedMergeRow } = await reference('report-core/src/merge-bundle.ts');
 const { prepareMergeRow } = await reference('usage-store/src/local-rows.ts');
 
+if (!(Number.isSafeInteger(Number(count)) && Number(count) > 0)) {
+  throw new Error(`${count} is no number of homes`);
+}
 seedWith(seed);
 
 const FOLDERS = ['{home}/work/alpha', '{home}/work/alpha/web', '{home}/work/beta', '{home}/trees/gamma', '/nowhere/é'];
-const REMOTES = ['https://github.com/example/alpha', 'git@github.com:Example/Alpha.git', 'https://gitlab.com/x/y', 'none'];
+const REMOTES = [
+  'https://github.com/example/alpha',
+  'git@github.com:Example/Alpha.git',
+  'https://gitlab.com/x/y',
+  'none',
+];
 const START = Date.parse('2026-08-20T10:00:00Z');
 
 const checkoutsOf = () => {
@@ -116,7 +136,11 @@ const homeOf = () => {
     modified: modified(),
     ...maybe(change.path.endsWith('.jsonl') ? 0.03 : 0, () => ({ mode: 0 })),
   }));
-  const history = maybe(0.7, () => ({ path: '.claude/history.jsonl', text: historyOf(ids).join('\n'), modified: modified() }));
+  const history = maybe(0.7, () => ({
+    path: '.claude/history.jsonl',
+    text: historyOf(ids).join('\n'),
+    modified: modified(),
+  }));
   const later = Array.from({ length: 1 + below(3) }, (_, index) => changeOf(files, 1_790_000_100 + index));
   const recordBytes = maybe(0.05, () => pick([300, 600]));
   // A home has another name each time, so a record that names it is as long as another one only without a limit.
@@ -130,7 +154,7 @@ const homeOf = () => {
   };
 };
 
-const change = (home, { path: name, text, size = 0, modified, mode, link, isGone = false, isDirectory = false }) => {
+const apply = (home, { path: name, text, size = 0, modified, mode, link, isGone = false, isDirectory = false }) => {
   const target = path.join(home, name);
   const written = (value) => value.replaceAll('{home}', home);
   // Written again and not written to, for it may be closed.
@@ -210,7 +234,7 @@ try {
     const collected = [];
     for (const { changes } of passes) {
       for (const one of changes) {
-        change(home, one);
+        apply(home, one);
       }
       const found = await collect(home, budget);
       sessions += found.rows?.length ?? 0;

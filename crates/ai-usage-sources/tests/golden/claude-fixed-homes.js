@@ -15,7 +15,12 @@ const transcript = (id, records, more = {}) => file(`${more.project ?? PROJECT}/
 /** A Session with one answer of so many tokens. */
 const worked = (id, { tokens = 100, seconds = 10, folder = '/work/alpha', ...more } = {}) => [
   { ...ask(`${id}-q`, 0), cwd: folder, sessionId: id, ...more },
-  { ...answer(`${id}-a`, `${id}-q`, seconds, { usage: { input_tokens: tokens } }), cwd: folder, sessionId: id, ...more },
+  {
+    ...answer(`${id}-a`, `${id}-q`, seconds, { usage: { input_tokens: tokens } }),
+    cwd: folder,
+    sessionId: id,
+    ...more,
+  },
 ];
 const idle = () => [{ type: 'mode', timestamp: at(0) }];
 const home = (...passes) => ({ budget: {}, passes: passes.map((changes) => ({ changes })) });
@@ -121,7 +126,21 @@ const unread = () =>
 
 const oldSessions = () => {
   const said = (sessionId, more = {}) => ({ sessionId, timestamp: 1_790_000_000_000, display: 'Fix it', ...more });
-  const timestamps = [0, -1, 1.9, '1790000000000', ' 1e12 ', '', null, true, 'x', '2026-08-20', 8.64e15, 8.64e15 + 1, {}];
+  const timestamps = [
+    0,
+    -1,
+    1.9,
+    '1790000000000',
+    ' 1e12 ',
+    '',
+    null,
+    true,
+    'x',
+    '2026-08-20',
+    8.64e15,
+    8.64e15 + 1,
+    {},
+  ];
   const displays = [
     'ok',
     'yes',
@@ -180,7 +199,10 @@ const noProjects = () => [
 /** What makes a collection fail. */
 const failing = () => [
   home([file('.claude/projects', 'no directory')]),
-  home([transcript('a', worked('a'), { project: 'elsewhere' }), { path: '.claude/projects', link: '{home}/elsewhere' }]),
+  home([
+    transcript('a', worked('a'), { project: 'elsewhere' }),
+    { path: '.claude/projects', link: '{home}/elsewhere' },
+  ]),
   home([transcript('a', worked('a')), file('.claude/history.jsonl', '', { mode: 0 })]),
   home([transcript('a', worked('a')), { path: '.claude/history.jsonl', isDirectory: true }]),
 ];
@@ -203,16 +225,24 @@ const settings = () => {
       { path: '.claude.json', link: '{home}/dotfiles/claude.json' },
       session,
     ]),
-    home([{ path: '.claude/settings.json', link: '{home}/nowhere' }], [{ path: '.claude/settings.json', isGone: true }]),
+    home(
+      [{ path: '.claude/settings.json', link: '{home}/nowhere' }],
+      [{ path: '.claude/settings.json', isGone: true }],
+    ),
     home([{ path: '.claude/settings.json', isDirectory: true }]),
-    home([session], ...[true, false, 1, 0, 'x', '', {}, null].map((value) => [payer(value)]), [file('.claude.json', '{')]),
+    home([session], ...[true, false, 1, 0, 'x', '', {}, null].map((value) => [payer(value)]), [
+      file('.claude.json', '{'),
+    ]),
   ];
 };
 
 /** The order of the rows is the one in which the files are gone over. */
 const order = () => {
   const ids = ['b', 'a', 'B', 'é', 'e', 'f', '10', '9', '-', '_', 'a b', '.hidden', '.jsonl', 'x.jsonl'];
-  const below = (directory) => ids.map((id) => transcript(id === '.jsonl' ? '' : `${directory}${id}`, worked(id), { project: `.claude/projects/${directory}` }));
+  const below = (directory) =>
+    ids.map((id) =>
+      transcript(id === '.jsonl' ? '' : `${directory}${id}`, worked(id), { project: `.claude/projects/${directory}` }),
+    );
   return home([
     ...['b', 'A', 'a/c', 'é', 'a.jsonl/x'].flatMap(below),
     file('.claude/projects/b/notes.txt', 'x'),
@@ -224,7 +254,9 @@ const order = () => {
 
 const unknownTypes = () =>
   home([
-    ...many(3, (index) => transcript(`s${index}`, [...worked(`s${index}`), ...many(4, (type) => ({ type: `new-${index + type}` }))])),
+    ...many(3, (index) =>
+      transcript(`s${index}`, [...worked(`s${index}`), ...many(4, (type) => ({ type: `new-${index + type}` }))]),
+    ),
     transcript('idle', [...idle(), { type: 'idle-type' }]),
     file(`${PROJECT}/refused.jsonl`, lines([...worked('r'), answer('r2', 'r-a', 20, { usage: { input_tokens: -1 } })])),
   ]);
@@ -266,7 +298,10 @@ const lineage = () => [
     ...many(8, (index) => [
       transcript(
         `agent-into${index}`,
-        launching(`agent-into${index}`, `found${index}`, `next${index}`).map((record) => ({ ...record, sessionId: 'agent-a' })),
+        launching(`agent-into${index}`, `found${index}`, `next${index}`).map((record) => ({
+          ...record,
+          sessionId: 'agent-a',
+        })),
       ),
       transcript(`agent-found${index}`, worked('found')),
       transcript(`agent-next${index}`, launching('next', `last${index}`)),
@@ -289,7 +324,10 @@ const lineage = () => [
   ]),
   // More than can be followed.
   home([
-    transcript('many', [ask('q', 0), answer('a', 'q', 1, { content: [{ type: 'tool_use', id: 't', name: 'Agent', input: {} }] })]),
+    transcript('many', [
+      ask('q', 0),
+      answer('a', 'q', 1, { content: [{ type: 'tool_use', id: 't', name: 'Agent', input: {} }] }),
+    ]),
     transcript('broken', worked('broken')),
     file(`${PROJECT}/broken/subagents/agent-x.meta.json`, '{'),
   ]),
@@ -301,7 +339,8 @@ const lineage = () => [
   ),
 ];
 
-const config = (url, before = '') => `${before}[core]\n\tbare = false\n[remote "origin"]\n\turl = ${url}\n\tfetch = +refs\n`;
+const config = (url, before = '') =>
+  `${before}[core]\n\tbare = false\n[remote "origin"]\n\turl = ${url}\n\tfetch = +refs\n`;
 const ALPHA = 'https://github.com/Example/Alpha.git';
 
 /** The project of a Session, and what is said of its repository. */
@@ -309,7 +348,14 @@ const checkouts = () => {
   const recorded = { gitBranch: 'main' };
   const of = (id, folder, more = recorded) => transcript(id, worked(id, { folder: `{home}${folder}`, ...more }));
   const moving = (id, ...folders) =>
-    transcript(id, folders.map((folder, index) => ({ ...answer(`${id}${index}`, null, index), cwd: `{home}${folder}`, ...recorded })));
+    transcript(
+      id,
+      folders.map((folder, index) => ({
+        ...answer(`${id}${index}`, null, index),
+        cwd: `{home}${folder}`,
+        ...recorded,
+      })),
+    );
   const cloned = (folder, url) => file(`${folder}/.git/config`, config(url));
   const addresses = [
     'git@github.com:example/alpha.git',
@@ -396,8 +442,14 @@ const checkouts = () => {
       of('closed', '/closed'),
     ]),
     home([
-      ...addresses.flatMap((url, index) => [cloned(`address/${index}`, url), of(`address-${index}`, `/address/${index}`)]),
-      ...configs.flatMap((text, index) => [file(`config/${index}/.git/config`, text), of(`config-${index}`, `/config/${index}`)]),
+      ...addresses.flatMap((url, index) => [
+        cloned(`address/${index}`, url),
+        of(`address-${index}`, `/address/${index}`),
+      ]),
+      ...configs.flatMap((text, index) => [
+        file(`config/${index}/.git/config`, text),
+        of(`config-${index}`, `/config/${index}`),
+      ]),
       { path: 'config/none/.git', isDirectory: true },
       of('config-none', '/config/none'),
     ]),
@@ -417,8 +469,16 @@ const checkouts = () => {
       moving('capitals', '/team', '/team-small'),
     ]),
     home([
-      file(`{home}/.git/config`.slice(7), config(ALPHA)),
-      ...[30, 31, 32, 33].map((depth) => of(`depth-${depth}`, `/${deep.split('/').slice(1, depth + 1).join('/')}`)),
+      file('{home}/.git/config'.slice(7), config(ALPHA)),
+      ...[30, 31, 32, 33].map((depth) =>
+        of(
+          `depth-${depth}`,
+          `/${deep
+            .split('/')
+            .slice(1, depth + 1)
+            .join('/')}`,
+        ),
+      ),
     ]),
   ];
 };
@@ -426,7 +486,11 @@ const checkouts = () => {
 /** What a file holds is only known when it is read to its end, and it is read again when it changed. */
 const changing = () =>
   home(
-    [transcript('grows', worked('grows')), transcript('goes', worked('goes')), transcript('comes-back', worked('comes-back'))],
+    [
+      transcript('grows', worked('grows')),
+      transcript('goes', worked('goes')),
+      transcript('comes-back', worked('comes-back')),
+    ],
     [
       transcript('grows', [...worked('grows'), answer('b', 'grows-a', 20)], { modified: SECOND + 1 }),
       { path: `${PROJECT}/goes.jsonl`, isGone: true },

@@ -53,7 +53,7 @@ const directory = mkdtempSync(path.join(tmpdir(), 'claude-golden-'));
 const repeated = (times, text) =>
   Array.from({ length: times }, (_, time) => text.replaceAll('{n}', time).replaceAll('{p}', time - 1));
 
-const read = async ({ name, parts, beside = [], recordBytes }) => {
+const read = async ({ name, parts, beside = [], recordBytes }, repository = null) => {
   const transcript = path.join(directory, 'projects/work', `${name}.jsonl`);
   mkdirSync(path.dirname(transcript), { recursive: true });
   writeFileSync(transcript, parts.flatMap(([times, text]) => repeated(times, text)).join(''));
@@ -69,7 +69,7 @@ const read = async ({ name, parts, beside = [], recordBytes }) => {
   if (recordBytes !== undefined) {
     storage.readLines = (from, visit, limits) => readLines(from, visit, { ...limits, maxLineBytes: recordBytes });
   }
-  const reading = readClaudeSessionFile(transcript, { resolveRepository: () => null });
+  const reading = readClaudeSessionFile(transcript, { resolveRepository: () => repository });
   try {
     return await Effect.runPromise(reading.pipe(Effect.provideService(LocalHistoryStorage, storage)));
   } finally {
@@ -90,7 +90,7 @@ const childrenOf = ({ children, interactions }, named) => {
   };
 };
 
-const workplaceOf = ({ sourcePath, sourcePaths, vcs }) => ({
+const workplaceOf = ({ sourcePath, sourcePaths, vcs }, isPartial) => ({
   folders: sourcePaths,
   last_folder: sourcePath,
   branches: (vcs?.branches ?? []).map(({ name, firstObservedAt, lastObservedAt }) => ({
@@ -106,8 +106,7 @@ const workplaceOf = ({ sourcePath, sourcePaths, vcs }) => ({
     is_linked: provenance === 'session-pr-link',
   })),
   has_versions: vcs !== undefined,
-  // Several folders make it partial too, unless they are of one repository, which nobody looked for.
-  is_partial: sourcePaths.length > 1 ? null : (vcs?.partial ?? false),
+  is_partial: isPartial,
 });
 
 const launchesOf = ({ complete, edges, parentSourceSessionId }) => ({
@@ -121,7 +120,7 @@ const launchesOf = ({ complete, edges, parentSourceSessionId }) => ({
   })),
 });
 
-const sessionIn = (name, facts, { oversizedLines, unparseableLines, sidecars }) => {
+const sessionIn = (name, facts, { oversizedLines, unparseableLines, sidecars }, isPartial) => {
   const { detailFacts: detail, projection, report, source } = facts;
   const { childDiscovery, interactionAttribution } = detail.coverage;
   const unread = unparseableLines + oversizedLines + report.omittedRecords + report.unreadableRecords;
@@ -142,7 +141,7 @@ const sessionIn = (name, facts, { oversizedLines, unparseableLines, sidecars }) 
     tools: report.tools,
     active_ms: projection.durationMs,
     is_partial: projection.partial,
-    workplace: workplaceOf(source),
+    workplace: workplaceOf(source, isPartial),
     codex_threads: (source.delegatedSessions ?? []).map(({ sourceSessionId }) => sourceSessionId),
     ...childrenOf(detail, sidecars.childSourceSessionIds),
     is_lineage_incomplete:
@@ -151,10 +150,10 @@ const sessionIn = (name, facts, { oversizedLines, unparseableLines, sidecars }) 
   };
 };
 
-const outcomeOf = (name, reading) => {
+const outcomeOf = (name, reading, isPartial) => {
   const { oversizedLines, parse, unparseableLines } = reading;
   if (parse.kind === 'facts') {
-    return { Session: sessionIn(name, parse.facts, reading) };
+    return { Session: sessionIn(name, parse.facts, reading, isPartial) };
   }
   return parse.kind === 'empty' && unparseableLines + oversizedLines === 0 ? 'WithoutUsage' : 'Unknown';
 };
@@ -163,17 +162,28 @@ const outcomeOf = (name, reading) => {
  * The numbers of the records that were omitted and of those without a place are not here: the collector tells nobody. It
  * only asks whether there were any, which `is_cut` and `is_complete` say.
  */
-const expectedOf = (name, reading) => {
+const expectedOf = (name, reading, isPartial) => {
   const { oversizedLines, parse, unparseableLines } = reading;
   const said = parse.kind === 'facts' ? parse.facts.report : parse;
   return {
-    outcome: outcomeOf(name, reading),
+    outcome: outcomeOf(name, reading, isPartial),
     unreadable_lines: unparseableLines,
     oversized_lines: oversizedLines,
     refused_usages: said.rejectedMetricRecords ?? 0,
     is_cut: said.omittedRecords > 0 || said.reason === 'record-budget',
     unknown_types: { records: said.unrecognizedRecords, names: said.unrecognizedTypes },
   };
+};
+
+/**
+ * Whether the records themselves leave something out. Several folders do so too, unless they are of one repository, so
+ * here they are.
+ */
+const isPartialIn = async (transcript) => {
+  const webUrl = 'https://github.com/example/alpha';
+  const repository = { host: 'github.com', ownerPath: 'example/alpha', provenance: 'local-derived', webUrl };
+  const { parse } = await read(transcript, repository);
+  return parse.kind === 'facts' && (parse.facts.source.vcs?.partial ?? false);
 };
 
 /** With the members of each object in the order of their names. */
@@ -195,7 +205,7 @@ try {
   for (let index = 0; index < fixed.length + Number(count); index += 1) {
     const { recordBytes, ...transcript } = fixed[index] ?? randomTranscript();
     const reading = await read({ ...transcript, recordBytes });
-    const expected = expectedOf(transcript.name, reading);
+    const expected = expectedOf(transcript.name, reading, await isPartialIn({ ...transcript, recordBytes }));
     sessions += Number(typeof expected.outcome === 'object');
     const text = JSON.stringify(ordered(expected));
     const kept = text.length > MOST_KEPT ? { digest: createHash('sha256').update(text).digest('hex') } : { expected };
