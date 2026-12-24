@@ -35,6 +35,7 @@ import {
 import { configurationFiles, INSTALLATION } from './installation';
 import { createLabeller, identifiersIn } from './opaque';
 import { atPlaces, fileBelowWork, labelPlaces } from './places';
+import { namePreviewProofs } from './preview-proofs';
 import { nameStartedTools, type StartedTools, startedTools } from './process-numbers';
 import { nameSelectionDigests } from './selection-digests';
 import { withEarlierAnswers } from './steps';
@@ -453,7 +454,7 @@ const labelled = ({ actions, declared, tools }: Recording, scenario: Scenario, p
   const label = <Value>(value: Value): Value =>
     labeller.label(named(value as unknown as JsonValue)) as unknown as Value;
   return actions.map(({ content, record: { result, ...rest } }) => {
-    const observation = { ...label(rest), result: label(result) };
+    const observation = { ...label(rest), result: label(namePreviewProofs(result)) };
     if (content === undefined) {
       return observation;
     }

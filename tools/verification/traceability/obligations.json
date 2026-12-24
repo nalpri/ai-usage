@@ -224,6 +224,16 @@
       "source": "packages/usage-merge/src/index.ts",
       "statement": "Importing a snapshot twice, or in another order, gives the same report"
     },
+    "merge.takes-only-what-was-previewed": {
+      "evidence": [
+        "web.file-transfer/transfer",
+        "web.file-transfer/refusals",
+        "web.file-transfer/stored"
+      ],
+      "packet": "C2",
+      "source": "packages/usage-store/src/peer-merge.ts",
+      "statement": "A file of another machine is taken in with the proof of its preview alone, which holds for that file and for the store as it was"
+    },
     "merge.shares-nothing-private": {
       "evidence": [],
       "packet": "C2",
@@ -444,7 +454,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 187,
+      "covered": 194,
       "pending": 0
     },
     "cli.command": {
@@ -492,8 +502,8 @@
       "pending": 4
     },
     "web.http": {
-      "covered": 4,
-      "pending": 29
+      "covered": 10,
+      "pending": 23
     },
     "web.intercepted": {
       "covered": 0,
@@ -512,8 +522,8 @@
       "pending": 3
     },
     "web.rpc": {
-      "covered": 49,
-      "pending": 101
+      "covered": 52,
+      "pending": 98
     },
     "web.server-load": {
       "covered": 0,
@@ -528,7 +538,7 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 26,
+      "covered": 27,
       "pending": 32
     }
   },
@@ -2277,17 +2287,20 @@
       },
       "POST /api/manual-merge/download": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.file-transfer/exported"],
+          "effects": ["web.file-transfer/stored"],
+          "refusal": ["web.file-transfer/refusals"]
         },
         "packet": "C5"
       },
       "POST /api/manual-merge/upload": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.file-transfer/transfer"],
+          "effects": [
+            "web.file-transfer/stored",
+            "web.file-transfer/nothing-left"
+          ],
+          "refusal": ["web.file-transfer/refusals"]
         },
         "packet": "C5"
       },
@@ -2720,7 +2733,8 @@
             "report.pinned-revision/page-identity",
             "report.sessions-at-scale-small/pages",
             "report.sessions-at-scale-small/next-pages",
-            "report.sessions-at-scale-small/whole-lists"
+            "report.sessions-at-scale-small/whole-lists",
+            "web.file-transfer/listed"
           ],
           "effects": [
             "report.pinned-revision/read-effects",
@@ -2856,9 +2870,9 @@
       },
       "sync.fleet": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.file-transfer/machines"],
+          "effects": ["web.file-transfer/stored"],
+          "refusal": ["web.file-transfer/refusals"]
         },
         "packet": "C2"
       },
