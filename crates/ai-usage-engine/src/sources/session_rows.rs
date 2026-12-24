@@ -115,27 +115,18 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         let definition = source.definition();
         let (row_count, harness_key) = (count(self.row_count), self.harness_key);
         let mut warnings = std::mem::take(&mut self.warnings);
-        let telling = run.progress.clone();
-        let tell = move |completed: u64, message: Option<String>| {
-            telling.tell(Progress {
+        let tell = |phase, completed, message| {
+            run.progress.tell(Progress {
                 completed: Some(completed),
                 message,
-                phase: ProgressPhase::Importing,
+                phase,
                 total: Some(row_count),
             });
         };
-        let (sharing, noting) = (Arc::clone(host), unpublished.clone());
-        let (cancellation, tell_batch) = (run.cancellation.clone(), tell.clone());
-        let import = move |writer: &mut StoreWriter| {
-            let go_on = |stored: u64| {
-                if cancellation.is_cancelled() {
-                    return ControlFlow::Break(RunFailure::Stopped);
-                }
-                tell_batch(stored, None);
-                ControlFlow::Continue(())
-            };
-            self.import(writer, (&sharing, &noting), go_on)
-        };
+        tell(ProgressPhase::Normalizing, row_count, None);
+        tell(ProgressPhase::Importing, 0, None);
+        let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
+        let import = move |writer: &mut StoreWriter| self.import(writer, (&sharing, &noting), &cancellation);
         let imported = match host.write(source, import).await? {
             ControlFlow::Continue(imported) => imported,
             ControlFlow::Break(stopped) => return Err(stopped),
@@ -166,7 +157,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
                 "Retired {} {sessions} the collector no longer counts as {}.",
                 retired.retired, definition.label
             );
-            tell(stored, Some(message));
+            tell(ProgressPhase::Importing, stored, Some(message));
         }
         let refused = |operation, sessions: u64| {
             (sessions > 0).then(|| CollectionWarning {
@@ -196,12 +187,12 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
 }
 
 impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
-    /// Stores every row or none. `go_on` is told how many rows were written before each batch, and may end the run.
+    /// Stores every row or none.
     fn import(
         self,
         writer: &mut StoreWriter,
         (host, unpublished): (&Host, &Unpublished),
-        go_on: impl Fn(u64) -> ControlFlow<RunFailure>,
+        cancellation: &CancellationToken,
     ) -> Result<ControlFlow<RunFailure, Imported>, StoreError> {
         let mut imported = Imported {
             row_count: 0,
@@ -211,8 +202,8 @@ impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
         let mut to_retire: BTreeSet<String> = self.retired_session_ids.into_iter().collect();
         let mut batches = self.batches;
         let next = || {
-            if let ControlFlow::Break(ended) = go_on(imported.row_count) {
-                return Some(ControlFlow::Break(ended));
+            if cancellation.is_cancelled() {
+                return Some(ControlFlow::Break(RunFailure::Stopped));
             }
             let rows = batches.next()?;
             for id in rows.iter().filter_map(|row| row.source.source_session_id.as_ref()) {
@@ -351,11 +342,16 @@ mod tests {
         );
         let mut told = Vec::new();
         while let Ok((_, progress)) = progress.try_recv() {
-            assert_eq!((progress.phase, progress.total), (ProgressPhase::Importing, Some(2)));
-            told.push((progress.completed.unwrap(), progress.message));
+            assert_eq!(progress.total, Some(2));
+            told.push((progress.phase, progress.completed.unwrap(), progress.message));
         }
         let retired = "Retired 1 session the collector no longer counts as Codex sessions.".to_owned();
-        assert_eq!(told, [(0, None), (1, None), (2, None), (2, Some(retired))]);
+        let expected = [
+            (ProgressPhase::Normalizing, 2, None),
+            (ProgressPhase::Importing, 0, None),
+            (ProgressPhase::Importing, 2, Some(retired)),
+        ];
+        assert_eq!(told, expected);
     }
 
     #[tokio::test]
