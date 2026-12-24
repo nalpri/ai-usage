@@ -1,0 +1,394 @@
+//! The schedule with sources that do what a test says, on a clock that the test moves.
+#![allow(clippy::unwrap_used, reason = "helpers of the tests below")]
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use ai_usage_config::sections::source_policies::SourcePolicies;
+use ai_usage_control::identity::InstanceId;
+use ai_usage_control::source_control::{Lifecycle, ProgressPhase};
+use futures_util::future::BoxFuture;
+use tokio::sync::Semaphore;
+
+use super::*;
+use crate::publication;
+use crate::sources::RunReport;
+
+const CADENCE: Duration = Duration::from_secs(300);
+/// More than a run needs, and less than anything that is waited for.
+const MOMENT: Duration = Duration::from_millis(1);
+
+type Behaviour = Box<dyn Fn(Run) -> BoxFuture<'static, RunResult> + Send + Sync>;
+
+struct Fake {
+    id: SourceId,
+    lane: Lane,
+    is_there: AtomicBool,
+    started: AtomicUsize,
+    behaviour: Behaviour,
+}
+
+impl Fake {
+    fn new(
+        id: SourceId,
+        lane: Lane,
+        behaviour: impl Fn(Run) -> BoxFuture<'static, RunResult> + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            lane,
+            is_there: AtomicBool::new(true),
+            started: AtomicUsize::new(0),
+            behaviour: Box::new(behaviour),
+        })
+    }
+
+    fn started(&self) -> usize {
+        self.started.load(Ordering::SeqCst)
+    }
+}
+
+impl Source for Fake {
+    fn id(&self) -> SourceId {
+        self.id
+    }
+
+    fn lane(&self) -> Lane {
+        self.lane
+    }
+
+    fn detect(&self) -> Detection {
+        Detection::of(self.is_there.load(Ordering::SeqCst))
+    }
+
+    fn run(self: Arc<Self>, run: Run) -> BoxFuture<'static, RunResult> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        (self.behaviour)(run)
+    }
+}
+
+fn answering(result: impl Fn() -> RunResult + Send + Sync + 'static) -> Arc<Fake> {
+    Fake::new(SourceId::ClaudeUsageLimits, Lane::Provider, move |_| {
+        let result = result();
+        Box::pin(async { result })
+    })
+}
+
+/// A source whose runs end when the test lets them, one permit for each, or when they are cancelled.
+fn held(id: SourceId, lane: Lane, permits: &Arc<Semaphore>) -> Arc<Fake> {
+    let permits = Arc::clone(permits);
+    Fake::new(id, lane, move |run| {
+        let permits = Arc::clone(&permits);
+        Box::pin(async move {
+            tokio::select! {
+                permit = permits.acquire() => {
+                    permit.unwrap().forget();
+                    Ok(RunReport::default())
+                }
+                () = run.cancellation.cancelled() => Err(RunFailure::Stopped),
+            }
+        })
+    })
+}
+
+struct Scheduled {
+    schedule: Schedule,
+    serving: JoinHandle<()>,
+    stopping: CancellationToken,
+    told: Arc<Mutex<Vec<Snapshot>>>,
+}
+
+impl Scheduled {
+    async fn new(sources: Vec<Arc<Fake>>) -> Self {
+        let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
+        let ported: Vec<SourceId> = sources.iter().map(|source| source.id).collect();
+        let state = State::new(
+            InstanceId::parse("engine-one").unwrap(),
+            &ported,
+            &SourcePolicies::default(),
+            publication::initial_state(None),
+            clock.now(),
+        );
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let stopping = CancellationToken::new();
+        let (schedule, serving) = Schedule::start(Setup {
+            clock,
+            sources: sources.into_iter().map(|source| source as Arc<dyn Source>).collect(),
+            state,
+            stopping: stopping.clone(),
+            tell: Box::new({
+                let told = Arc::clone(&told);
+                move |snapshot| told.lock().unwrap().push(snapshot)
+            }),
+        })
+        .await;
+        Self {
+            schedule,
+            serving,
+            stopping,
+            told,
+        }
+    }
+
+    fn entry(&self, id: SourceId) -> SourceEntry {
+        let told = self.told.lock().unwrap();
+        entry_in(told.last().unwrap(), id).clone()
+    }
+
+    async fn ask(&self, demand: Demand) -> Vec<Ended> {
+        self.schedule.ask(demand).await.unwrap()
+    }
+}
+
+fn entry_in(snapshot: &Snapshot, id: SourceId) -> &SourceEntry {
+    snapshot.sources.iter().find(|entry| entry.id == id).unwrap()
+}
+
+async fn pass(time: Duration) {
+    tokio::time::sleep(time).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_runs_when_it_is_detected_and_then_at_its_cadence() {
+    let source = answering(|| Ok(RunReport::default()));
+    let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+    pass(MOMENT).await;
+    assert_eq!(source.started(), 1);
+    let due = scheduled.entry(source.id).next_due_at.unwrap();
+    assert_eq!(due.as_str(), "2026-07-15T10:05:00.000Z");
+    pass(CADENCE - 2 * MOMENT).await;
+    assert_eq!(source.started(), 1);
+    pass(2 * MOMENT).await;
+    assert_eq!(source.started(), 2);
+
+    // Somebody who asks gets a reading at once, and the cadence begins again.
+    let ended = scheduled.ask(Demand::Run(source.id)).await;
+    assert!(ended.iter().all(|ended| ended.has_run && !ended.has_failed()));
+    assert_eq!(source.started(), 3);
+    pass(CADENCE - MOMENT).await;
+    assert_eq!(source.started(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_provider_that_keeps_failing_is_asked_less_often_until_it_answers() {
+    let is_failing = Arc::new(AtomicBool::new(true));
+    let source = answering({
+        let is_failing = Arc::clone(&is_failing);
+        move || {
+            Ok(RunReport {
+                has_to_back_off: is_failing.load(Ordering::SeqCst),
+                ..RunReport::default()
+            })
+        }
+    });
+    let _scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+    let mut started = Vec::new();
+    let mut note = async |cadences: u32| {
+        for _ in 0..cadences {
+            pass(CADENCE).await;
+            started.push(source.started());
+        }
+    };
+    pass(MOMENT).await;
+    note(5).await;
+    is_failing.store(false, Ordering::SeqCst);
+    note(4).await;
+    assert_eq!(started, [2, 2, 3, 3, 4, 4, 5, 6, 7]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_that_fails_is_told_to_whoever_asked() {
+    for (result, has_run, has_failed) in [
+        (Err(RunFailure::Failed), true, true),
+        (Err(RunFailure::TimedOut), true, true),
+        (Err(RunFailure::InputGone), true, false),
+        (Ok(RunReport::default()), true, false),
+    ] {
+        let source = answering(move || result.clone());
+        let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+        let ended = scheduled.ask(Demand::Run(source.id)).await;
+        let ended: Vec<_> = ended.iter().map(|ended| (ended.has_run, ended.has_failed())).collect();
+        assert_eq!(ended, [(has_run, has_failed)]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn demands_for_a_source_that_has_a_job_join_it() {
+    let permits = Arc::new(Semaphore::new(0));
+    let source = held(SourceId::ClaudeUsageLimits, Lane::Provider, &permits);
+    let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+    pass(MOMENT).await;
+    assert_eq!(scheduled.entry(source.id).lifecycle, Lifecycle::Running);
+
+    let given_up = tokio::time::timeout(MOMENT, scheduled.ask(Demand::Run(source.id))).await;
+    assert!(given_up.is_err());
+    let (first, all, _) = tokio::join!(
+        scheduled.ask(Demand::Run(source.id)),
+        scheduled.ask(Demand::RunAllEnabled),
+        async {
+            pass(MOMENT).await;
+            permits.add_permits(1);
+        }
+    );
+    // The one that gave up did not take the run from the others.
+    assert_eq!((first.len(), all.len()), (1, 1));
+    assert_eq!(source.started(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_scan_does_not_hold_a_provider_up() {
+    let permits = Arc::new(Semaphore::new(0));
+    let scan = held(SourceId::ClaudeSessions, Lane::Heavy, &permits);
+    let other_scan = held(SourceId::CodexSessions, Lane::Heavy, &permits);
+    let quota = answering(|| Ok(RunReport::default()));
+    let scheduled = Scheduled::new(vec![Arc::clone(&scan), Arc::clone(&other_scan), Arc::clone(&quota)]).await;
+    pass(CADENCE + MOMENT).await;
+    assert_eq!((scan.started(), other_scan.started(), quota.started()), (1, 0, 2));
+    assert_eq!(scheduled.entry(other_scan.id).lifecycle, Lifecycle::Queued);
+    permits.add_permits(1);
+    pass(MOMENT).await;
+    assert_eq!((scan.started(), other_scan.started()), (1, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_that_must_not_run_answers_at_once() {
+    let source = answering(|| Ok(RunReport::default()));
+    source.is_there.store(false, Ordering::SeqCst);
+    let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+    for id in [source.id, SourceId::ClaudeSessions] {
+        let ended = scheduled.ask(Demand::Run(id)).await;
+        assert!(ended.iter().all(|ended| !ended.has_run), "{id}");
+    }
+    assert!(scheduled.ask(Demand::RunAllEnabled).await.is_empty());
+    assert_eq!(source.started(), 0);
+
+    // It is looked for again when somebody asks for that.
+    source.is_there.store(true, Ordering::SeqCst);
+    assert_eq!(scheduled.ask(Demand::DetectAll).await.len(), 1);
+    assert_eq!(source.started(), 1);
+
+    scheduled.ask(Demand::SetEnabled(source.id, false)).await;
+    assert!(!scheduled.ask(Demand::Run(source.id)).await.pop().unwrap().has_run);
+    pass(3 * CADENCE).await;
+    assert_eq!(source.started(), 1);
+    assert_eq!(scheduled.ask(Demand::SetEnabled(source.id, true)).await.len(), 1);
+    assert_eq!(source.started(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_that_takes_too_long_is_cancelled_and_one_that_panics_has_failed() {
+    let was_cancelled = Arc::new(AtomicBool::new(false));
+    let endless = Fake::new(SourceId::ClaudeUsageLimits, Lane::Provider, {
+        let was_cancelled = Arc::clone(&was_cancelled);
+        move |run| {
+            let was_cancelled = Arc::clone(&was_cancelled);
+            Box::pin(async move {
+                run.cancellation.cancelled().await;
+                was_cancelled.store(true, Ordering::SeqCst);
+                // It does not end even now.
+                std::future::pending().await
+            })
+        }
+    });
+    let scheduled = Scheduled::new(vec![Arc::clone(&endless)]).await;
+    let ended = scheduled.ask(Demand::Run(endless.id)).await.pop().unwrap();
+    assert_eq!(ended.entry.last_outcome, LastOutcome::TimedOut);
+    assert!(was_cancelled.load(Ordering::SeqCst));
+
+    let broken = answering(|| panic!("broken"));
+    let scheduled = Scheduled::new(vec![Arc::clone(&broken)]).await;
+    pass(MOMENT).await;
+    assert_eq!(scheduled.entry(broken.id).last_outcome, LastOutcome::Failed);
+    assert!(scheduled.entry(broken.id).next_due_at.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_schedule_that_stops_ends_its_runs_and_starts_none() {
+    let permits = Arc::new(Semaphore::new(0));
+    let running = held(SourceId::ClaudeUsageLimits, Lane::Provider, &permits);
+    let queued = held(SourceId::OpencodeUsageLimits, Lane::Provider, &permits);
+    let scheduled = Scheduled::new(vec![Arc::clone(&running), Arc::clone(&queued)]).await;
+    pass(MOMENT).await;
+    let (asked, ()) = tokio::join!(scheduled.schedule.ask(Demand::RunAllEnabled), async {
+        pass(MOMENT).await;
+        scheduled.stopping.cancel();
+    });
+    assert!(asked.is_err());
+    let told = Arc::clone(&scheduled.told);
+    scheduled.serving.await.unwrap();
+    assert_eq!((running.started(), queued.started()), (1, 0));
+    let last = told.lock().unwrap().pop().unwrap();
+    assert_eq!((last.queue_depth, last.running_count), (0, 0));
+    assert_eq!(entry_in(&last, running.id).last_outcome, LastOutcome::Skipped);
+    assert_eq!(entry_in(&last, running.id).next_due_at, None);
+    assert!(scheduled.schedule.ask(Demand::RunAllEnabled).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_that_does_not_end_does_not_hold_the_stop_up() {
+    let endless = Fake::new(SourceId::ClaudeUsageLimits, Lane::Provider, |_| {
+        Box::pin(std::future::pending())
+    });
+    let scheduled = Scheduled::new(vec![endless]).await;
+    pass(MOMENT).await;
+    scheduled.stopping.cancel();
+    tokio::time::timeout(2 * ENDING, scheduled.serving)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_that_is_disabled_while_it_runs_is_not_run_again() {
+    let permits = Arc::new(Semaphore::new(0));
+    let source = held(SourceId::ClaudeUsageLimits, Lane::Provider, &permits);
+    let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+    pass(MOMENT).await;
+    assert!(scheduled.ask(Demand::SetEnabled(source.id, false)).await.is_empty());
+    assert_eq!(scheduled.entry(source.id).lifecycle, Lifecycle::Pausing);
+    assert!(!scheduled.ask(Demand::Run(source.id)).await.pop().unwrap().has_run);
+
+    // Enabling it waits for the run that is still there, and enabling it twice asks for nothing.
+    let (enabled, ()) = tokio::join!(scheduled.ask(Demand::SetEnabled(source.id, true)), async {
+        pass(MOMENT).await;
+        permits.add_permits(1);
+    });
+    assert_eq!(enabled.len(), 1);
+    assert!(scheduled.ask(Demand::SetEnabled(source.id, true)).await.is_empty());
+    assert_eq!(source.started(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_state_is_told_once_and_in_order() {
+    let source = Fake::new(SourceId::ClaudeUsageLimits, Lane::Provider, |run| {
+        Box::pin(async move {
+            run.progress.tell(Progress {
+                completed: None,
+                message: None,
+                phase: ProgressPhase::Reading,
+                total: None,
+            });
+            pass(MOMENT).await;
+            Ok(RunReport::default())
+        })
+    });
+    let scheduled = Scheduled::new(vec![source]).await;
+    pass(2 * CADENCE).await;
+    let told = scheduled.told.lock().unwrap();
+    assert!(told.is_sorted_by(|earlier, later| earlier.generation < later.generation));
+    assert!(told.iter().any(|snapshot| {
+        let entry = entry_in(snapshot, SourceId::ClaudeUsageLimits);
+        entry.progress.is_some() && entry.lifecycle == Lifecycle::Running
+    }));
+}
+
+#[test]
+fn whoever_gave_up_is_not_remembered() {
+    let mut waiting = Vec::new();
+    let stays = join(&mut waiting);
+    for _ in 0..1000 {
+        drop(join(&mut waiting));
+    }
+    assert_eq!(waiting.len(), 2);
+    drop(stays);
+}

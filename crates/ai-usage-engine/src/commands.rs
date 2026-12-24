@@ -1,0 +1,636 @@
+//! The commands clients send: which are taken, in which order they run, and how each one ends.
+//!
+//! A command runs once under its identifier, however often it is sent. Ordinary commands run one after the other. One
+//! that disables a source which the running command collects overtakes them, or it would wait for what it is to stop.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use ai_usage_config::catalogue::{SourceGroup, SourceId};
+use ai_usage_control::command::{Command, CommandName, fresh_report_sources};
+use ai_usage_control::completion::Completion;
+use ai_usage_control::envelope::{Admission, Cancellation, CommandRequest};
+use ai_usage_control::error::{ErrorCode, ErrorPayload};
+use ai_usage_control::identity::{CommandId, Instant};
+use ai_usage_control::output::Output;
+use ai_usage_control::source_control::LARGEST_QUEUE;
+use ai_usage_platform::clock::Clock;
+use sha2::{Digest as _, Sha256};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+use crate::board::Board;
+use crate::report;
+
+const KNOWN: usize = 256;
+const CANCELLED_BEFORE: usize = 256;
+
+const CANCELLED: &str = "The usage engine command was cancelled.";
+const NOT_COMPLETED: &str = "The usage engine command could not be completed.";
+
+/// Commands of one queue run one after the other, and the queues run beside each other.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Queue {
+    Ordinary,
+    /// Commands that take the source of a running one away.
+    Overtaking,
+}
+
+pub(crate) struct Commands {
+    board: std::sync::Arc<Board>,
+    clock: Clock,
+    table: Mutex<Table>,
+    is_queued: [Notify; 2],
+    has_ended: Notify,
+}
+
+#[derive(Default)]
+struct Table {
+    is_closed: bool,
+    known: HashMap<CommandId, Known>,
+    /// The identifiers of `known`, the oldest first.
+    order: VecDeque<CommandId>,
+    /// Commands that were cancelled before they came.
+    cancelled_before: VecDeque<CommandId>,
+    ordinary: Lane,
+    overtaking: Lane,
+}
+
+#[derive(Default)]
+struct Lane {
+    active: Option<Active>,
+    queue: VecDeque<CommandRequest>,
+}
+
+struct Active {
+    cancellation: CancellationToken,
+    command: Command,
+    command_id: CommandId,
+}
+
+struct Known {
+    /// Tells the same command from another one under its identifier. A command can be large, so it is not kept.
+    digest: [u8; 32],
+    has_ended: bool,
+}
+
+/// A command whose turn has come.
+pub(crate) struct Turn {
+    pub(crate) cancellation: CancellationToken,
+    pub(crate) command: Command,
+    command_id: CommandId,
+}
+
+/// Why a command did not do what was asked. A client only learns that it failed, because every client shows a message of
+/// its own. The reason is for the journal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CommandFailure {
+    /// The command belongs to a part that this engine does not have yet.
+    NotPorted,
+    ConfigurationNotWritable,
+    ConfigurationRefused,
+    /// The sources were read, and there is no published report to answer with.
+    NoPublication,
+    /// A source did not run, or its run failed.
+    SourceNotCollected,
+    Stopping,
+    Panicked,
+}
+
+impl CommandFailure {
+    /// A closed word, for the journal.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NotPorted => "not-ported",
+            Self::ConfigurationNotWritable => "configuration-not-writable",
+            Self::ConfigurationRefused => "configuration-refused",
+            Self::NoPublication => "no-publication",
+            Self::SourceNotCollected => "source-not-collected",
+            Self::Stopping => "stopping",
+            Self::Panicked => "panicked",
+        }
+    }
+}
+
+impl Commands {
+    pub(crate) fn new(board: std::sync::Arc<Board>, clock: Clock) -> Self {
+        Self {
+            board,
+            clock,
+            table: Mutex::default(),
+            is_queued: [Notify::new(), Notify::new()],
+            has_ended: Notify::new(),
+        }
+    }
+
+    /// Takes a command, or says why not. How it ends comes with an event.
+    pub(crate) fn admit(&self, request: CommandRequest) -> Result<Admission, ErrorPayload> {
+        let refused = |code, message: &str| {
+            Err(ErrorPayload {
+                code,
+                message: message.to_owned(),
+            })
+        };
+        let CommandRequest { command, command_id } = &request;
+        let mut table = self.table();
+        if table.cancelled_before.contains(command_id) {
+            return refused(ErrorCode::Aborted, CANCELLED);
+        }
+        let digest = digest_of(command);
+        if let Some(known) = table.known.get(command_id) {
+            if known.digest == digest {
+                return Ok(Admission::Coalesced);
+            }
+            let message = "A command ID cannot be reused for another command.";
+            return refused(ErrorCode::CommandRejected, message);
+        }
+        if table.is_closed || !self.board.is_ready() || table.has_a_full_queue() {
+            return refused(ErrorCode::EngineBusy, "The usage engine is not accepting commands.");
+        }
+        if !table.make_room() {
+            let message = "The usage engine command identity cache is full.";
+            return refused(ErrorCode::EngineBusy, message);
+        }
+        table.order.push_back(command_id.clone());
+        let known = Known {
+            digest,
+            has_ended: false,
+        };
+        table.known.insert(command_id.clone(), known);
+        let queue = table.queue_of(command);
+        table.lane(queue).queue.push_back(request);
+        self.is_queued(queue).notify_one();
+        Ok(Admission::Accepted)
+    }
+
+    pub(crate) fn cancel(&self, command_id: &CommandId) -> Cancellation {
+        let mut table = self.table();
+        if table.known.get(command_id).is_some_and(|known| known.has_ended) {
+            return Cancellation::AlreadyCompleted;
+        }
+        for queue in [Queue::Ordinary, Queue::Overtaking] {
+            let lane = table.lane(queue);
+            if let Some(position) = lane.queue.iter().position(|queued| queued.command_id == *command_id) {
+                let queued = lane.queue.remove(position);
+                if let Some(queued) = queued {
+                    self.end(
+                        &mut table,
+                        queued.command.name(),
+                        queued.command_id,
+                        Err(aborted(CANCELLED)),
+                    );
+                }
+                return Cancellation::Cancelled;
+            }
+            if let Some(active) = lane.active.as_ref().filter(|active| active.command_id == *command_id) {
+                if !can_be_stopped(active.command.name()) {
+                    return Cancellation::Finishing;
+                }
+                active.cancellation.cancel();
+                return Cancellation::Cancelling;
+            }
+        }
+        if table.known.contains_key(command_id) {
+            return Cancellation::Finishing;
+        }
+        if !table.cancelled_before.contains(command_id) {
+            if table.cancelled_before.len() == CANCELLED_BEFORE {
+                table.cancelled_before.pop_front();
+            }
+            table.cancelled_before.push_back(command_id.clone());
+        }
+        Cancellation::Cancelled
+    }
+
+    /// Waits for the next command of a queue. `None` once the engine takes none any more.
+    pub(crate) async fn next(&self, queue: Queue) -> Option<Turn> {
+        loop {
+            let is_queued = self.is_queued(queue).notified();
+            {
+                let mut table = self.table();
+                if table.is_closed {
+                    return None;
+                }
+                let lane = table.lane(queue);
+                if let Some(CommandRequest { command, command_id }) = lane.queue.pop_front() {
+                    let cancellation = CancellationToken::new();
+                    lane.active = Some(Active {
+                        cancellation: cancellation.clone(),
+                        command: command.clone(),
+                        command_id: command_id.clone(),
+                    });
+                    return Some(Turn {
+                        cancellation,
+                        command,
+                        command_id,
+                    });
+                }
+            }
+            is_queued.await;
+        }
+    }
+
+    /// Tells how the command of a turn ended. One that was cancelled has failed, whatever it did meanwhile.
+    pub(crate) fn finish(&self, queue: Queue, turn: Turn, outcome: Result<Output, CommandFailure>) {
+        // Under the lock, or a cancellation that comes now would be promised and not kept.
+        let mut table = self.table();
+        let outcome = match outcome {
+            _ if turn.cancellation.is_cancelled() => Err(aborted(NOT_COMPLETED)),
+            Ok(output) => Ok(output),
+            Err(failure) => {
+                report::command_failed(turn.command.name(), failure.as_str());
+                Err(ErrorPayload {
+                    code: ErrorCode::CommandFailed,
+                    message: NOT_COMPLETED.to_owned(),
+                })
+            }
+        };
+        table.lane(queue).active = None;
+        self.end(&mut table, turn.command.name(), turn.command_id, outcome);
+        self.has_ended.notify_waiters();
+    }
+
+    /// Waits until no command runs.
+    pub(crate) async fn settled(&self) {
+        loop {
+            let has_ended = self.has_ended.notified();
+            if self.table().is_idle() {
+                return;
+            }
+            has_ended.await;
+        }
+    }
+
+    /// Takes no more commands. Those that wait have failed, and so has a running one that can be stopped.
+    pub(crate) fn close(&self) {
+        let mut table = self.table();
+        table.is_closed = true;
+        for queue in [Queue::Ordinary, Queue::Overtaking] {
+            while let Some(queued) = table.lane(queue).queue.pop_front() {
+                self.end(
+                    &mut table,
+                    queued.command.name(),
+                    queued.command_id,
+                    Err(aborted(NOT_COMPLETED)),
+                );
+            }
+            if let Some(active) = &table.lane(queue).active
+                && can_be_stopped(active.command.name())
+            {
+                active.cancellation.cancel();
+            }
+            self.is_queued(queue).notify_one();
+        }
+    }
+
+    fn end(
+        &self,
+        table: &mut Table,
+        command: CommandName,
+        command_id: CommandId,
+        outcome: Result<Output, ErrorPayload>,
+    ) {
+        if let Some(known) = table.known.get_mut(&command_id) {
+            known.has_ended = true;
+        }
+        self.board.completed(Completion {
+            command,
+            command_id,
+            completed_at: Instant::now(&self.clock),
+            outcome,
+        });
+    }
+
+    fn is_queued(&self, queue: Queue) -> &Notify {
+        let [ordinary, overtaking] = &self.is_queued;
+        match queue {
+            Queue::Ordinary => ordinary,
+            Queue::Overtaking => overtaking,
+        }
+    }
+
+    fn table(&self) -> MutexGuard<'_, Table> {
+        // No change of the table is left half made by a panic.
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Table {
+    fn lane(&mut self, queue: Queue) -> &mut Lane {
+        match queue {
+            Queue::Ordinary => &mut self.ordinary,
+            Queue::Overtaking => &mut self.overtaking,
+        }
+    }
+
+    fn is_idle(&self) -> bool {
+        self.ordinary.active.is_none() && self.overtaking.active.is_none()
+    }
+
+    fn has_a_full_queue(&self) -> bool {
+        let waiting = self.ordinary.queue.len() + self.overtaking.queue.len();
+        u64::try_from(waiting).map_or(true, |waiting| waiting >= LARGEST_QUEUE)
+    }
+
+    /// Forgets the oldest command that ended, if there are too many. `false` when none has.
+    fn make_room(&mut self) -> bool {
+        if self.order.len() < KNOWN {
+            return true;
+        }
+        let has_ended = |id: &CommandId| self.known.get(id).is_none_or(|known| known.has_ended);
+        let Some(position) = self.order.iter().position(has_ended) else {
+            return false;
+        };
+        if let Some(oldest) = self.order.remove(position) {
+            self.known.remove(&oldest);
+        }
+        true
+    }
+
+    fn queue_of(&self, command: &Command) -> Queue {
+        let Command::SetSourceEnabled {
+            enabled: false,
+            source_id,
+        } = command
+        else {
+            return Queue::Ordinary;
+        };
+        let active = self.ordinary.active.as_ref();
+        if active.is_some_and(|active| collects(&active.command, *source_id)) {
+            Queue::Overtaking
+        } else {
+            Queue::Ordinary
+        }
+    }
+}
+
+fn aborted(message: &str) -> ErrorPayload {
+    ErrorPayload {
+        code: ErrorCode::Aborted,
+        message: message.to_owned(),
+    }
+}
+
+fn digest_of(command: &Command) -> [u8; 32] {
+    // The JSON of a command that was read from JSON can always be written.
+    let document = serde_json::to_vec(command).unwrap_or_default();
+    Sha256::digest(document).into()
+}
+
+fn collects(command: &Command, source: SourceId) -> bool {
+    match command {
+        Command::CollectFreshQuota => source.definition().group == SourceGroup::ProviderUsage,
+        Command::CollectFreshReport {
+            harness,
+            include_cursor,
+        } => fresh_report_sources(*harness, *include_cursor).contains(&source),
+        Command::ImportCursor { .. } => source == SourceId::CursorSessions,
+        Command::RunAllEnabled => true,
+        Command::RunSource { source_id } => *source_id == source,
+        Command::CancelDelegation { .. }
+        | Command::ConfirmMerge { .. }
+        | Command::DetectAll
+        | Command::PreviewMerge { .. }
+        | Command::Publish
+        | Command::QualifyDelegation { .. }
+        | Command::QualifyReviewRouting { .. }
+        | Command::RecordDelegationEvaluation { .. }
+        | Command::ReleaseReviewReservation { .. }
+        | Command::ReplaceProjectAliases { .. }
+        | Command::ReplaceProjectGroups { .. }
+        | Command::ReplaceProjectGroupsByReference { .. }
+        | Command::SetCampaignLabelOverride { .. }
+        | Command::SetMachineLabel { .. }
+        | Command::SetSourceEnabled { .. }
+        | Command::StartDelegation { .. }
+        | Command::StartReviewAttempt { .. }
+        | Command::StopReviewAttempt { .. }
+        | Command::UpdateDelegationConfig { .. }
+        | Command::WorkThread { .. } => false,
+    }
+}
+
+/// Whether a command that runs can be stopped. The others leave something half done, and go on to their end.
+fn can_be_stopped(command: CommandName) -> bool {
+    match command {
+        CommandName::CollectFreshQuota
+        | CommandName::CollectFreshReport
+        | CommandName::DetectAll
+        | CommandName::PreviewMerge
+        | CommandName::QualifyDelegation
+        | CommandName::QualifyReviewRouting
+        | CommandName::RunAllEnabled
+        | CommandName::RunSource => true,
+        CommandName::CancelDelegation
+        | CommandName::ConfirmMerge
+        | CommandName::ImportCursor
+        | CommandName::Publish
+        | CommandName::RecordDelegationEvaluation
+        | CommandName::ReleaseReviewReservation
+        | CommandName::ReplaceProjectAliases
+        | CommandName::ReplaceProjectGroups
+        | CommandName::ReplaceProjectGroupsByReference
+        | CommandName::SetCampaignLabelOverride
+        | CommandName::SetMachineLabel
+        | CommandName::SetSourceEnabled
+        | CommandName::StartDelegation
+        | CommandName::StartReviewAttempt
+        | CommandName::StopReviewAttempt
+        | CommandName::UpdateDelegationConfig
+        | CommandName::WorkThread => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ai_usage_config::sections::source_policies::SourcePolicies;
+    use ai_usage_control::identity::InstanceId;
+    use ai_usage_control::status::Readiness;
+
+    use super::*;
+    use crate::publication;
+    use crate::schedule::state::State;
+
+    const RUN: Command = Command::RunSource {
+        source_id: SourceId::ClaudeUsageLimits,
+    };
+
+    fn commands() -> Commands {
+        let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
+        let state = State::new(
+            InstanceId::parse("engine-one").unwrap(),
+            &[],
+            &SourcePolicies::default(),
+            publication::initial_state(None),
+            clock.now(),
+        );
+        let board = Arc::new(Board::new(clock, state.snapshot(), 5));
+        board.is_now(Readiness::Ready);
+        Commands::new(board, clock)
+    }
+
+    fn id(name: &str) -> CommandId {
+        CommandId::parse(name).unwrap()
+    }
+
+    fn admit(commands: &Commands, name: &str, command: Command) -> Result<Admission, ErrorCode> {
+        let request = CommandRequest {
+            command,
+            command_id: id(name),
+        };
+        commands.admit(request).map_err(|error| error.code)
+    }
+
+    /// The codes of the completions so far. A success has none.
+    fn completions(commands: &Commands) -> Vec<Option<String>> {
+        let following = commands.board.follow(None).unwrap();
+        let data =
+            |frame: &str| -> serde_json::Value { serde_json::from_str(frame.split_once("data: ").unwrap().1).unwrap() };
+        let codes = following
+            .first
+            .iter()
+            .skip(1)
+            .map(|frame| data(frame)["completion"]["error"]["code"].clone());
+        codes.map(|code| code.as_str().map(str::to_owned)).collect()
+    }
+
+    fn disable(source_id: SourceId) -> Command {
+        Command::SetSourceEnabled {
+            enabled: false,
+            source_id,
+        }
+    }
+
+    #[test]
+    fn an_engine_that_is_not_ready_takes_no_command() {
+        let commands = commands();
+        for readiness in [Readiness::Starting, Readiness::Stopping] {
+            commands.board.is_now(readiness);
+            assert_eq!(admit(&commands, "command-1", RUN), Err(ErrorCode::EngineBusy));
+        }
+        commands.board.is_now(Readiness::Ready);
+        assert_eq!(admit(&commands, "command-1", RUN), Ok(Admission::Accepted));
+        commands.close();
+        assert_eq!(admit(&commands, "command-2", RUN), Err(ErrorCode::EngineBusy));
+        assert_eq!(completions(&commands), [Some("aborted".to_owned())]);
+    }
+
+    #[test]
+    fn only_so_many_commands_wait() {
+        let commands = commands();
+        for index in 0..LARGEST_QUEUE {
+            assert_eq!(
+                admit(&commands, &format!("command-{index}"), RUN),
+                Ok(Admission::Accepted)
+            );
+        }
+        assert_eq!(admit(&commands, "one-more", RUN), Err(ErrorCode::EngineBusy));
+        assert_eq!(admit(&commands, "command-1", RUN), Ok(Admission::Coalesced));
+        commands.cancel(&id("command-1"));
+        assert_eq!(admit(&commands, "one-more", RUN), Ok(Admission::Accepted));
+    }
+
+    #[tokio::test]
+    async fn the_oldest_command_that_ended_is_forgotten() {
+        let commands = commands();
+        for index in 0..=KNOWN {
+            admit(&commands, &format!("command-{index}"), RUN).unwrap();
+            let turn = commands.next(Queue::Ordinary).await.unwrap();
+            commands.finish(Queue::Ordinary, turn, Ok(Output::None));
+        }
+        assert_eq!(admit(&commands, "command-1", RUN), Ok(Admission::Coalesced));
+        assert_eq!(admit(&commands, "command-0", RUN), Ok(Admission::Accepted));
+    }
+
+    #[tokio::test]
+    async fn a_command_that_runs_is_cancelled_when_it_can_be_stopped() {
+        let commands = commands();
+        let label = Command::SetMachineLabel {
+            label: "Desk".to_owned(),
+        };
+        admit(&commands, "run", RUN).unwrap();
+        admit(&commands, "label", label).unwrap();
+        let running = commands.next(Queue::Ordinary).await.unwrap();
+        assert_eq!(commands.cancel(&id("run")), Cancellation::Cancelling);
+        assert!(running.cancellation.is_cancelled());
+        // What it did meanwhile does not count.
+        commands.finish(Queue::Ordinary, running, Ok(Output::None));
+        assert_eq!(commands.cancel(&id("run")), Cancellation::AlreadyCompleted);
+
+        let labelling = commands.next(Queue::Ordinary).await.unwrap();
+        assert_eq!(commands.cancel(&id("label")), Cancellation::Finishing);
+        commands.close();
+        assert!(!labelling.cancellation.is_cancelled());
+        commands.finish(Queue::Ordinary, labelling, Err(CommandFailure::NotPorted));
+        assert_eq!(
+            completions(&commands),
+            ["aborted", "command-failed"].map(|code| Some(code.to_owned()))
+        );
+        assert!(commands.next(Queue::Ordinary).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cancellation_that_was_promised_is_kept() {
+        // Either may be first.
+        for _ in 0..2000 {
+            let commands = commands();
+            let both = std::sync::Barrier::new(2);
+            admit(&commands, "run", RUN).unwrap();
+            let running = commands.next(Queue::Ordinary).await.unwrap();
+            let cancelled = std::thread::scope(|scope| {
+                let cancelling = scope.spawn(|| {
+                    both.wait();
+                    commands.cancel(&id("run"))
+                });
+                both.wait();
+                commands.finish(Queue::Ordinary, running, Ok(Output::None));
+                cancelling.join().unwrap()
+            });
+            assert_ne!(cancelled, Cancellation::Finishing);
+            let is_promised = cancelled == Cancellation::Cancelling;
+            let expected = is_promised.then(|| "aborted".to_owned());
+            assert_eq!(completions(&commands), [expected]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_stops_waits_for_its_commands() {
+        let commands = commands();
+        commands.settled().await;
+        admit(&commands, "run", RUN).unwrap();
+        let running = commands.next(Queue::Ordinary).await.unwrap();
+        commands.close();
+        let mut settled = std::pin::pin!(commands.settled());
+        assert!(futures_util::poll!(settled.as_mut()).is_pending());
+        commands.finish(Queue::Ordinary, running, Ok(Output::None));
+        settled.await;
+    }
+
+    #[tokio::test]
+    async fn a_source_can_be_disabled_while_a_command_collects_it() {
+        let quota = SourceId::ClaudeUsageLimits;
+        let sessions = SourceId::ClaudeSessions;
+        for (active, source, expected) in [
+            (RUN, quota, Queue::Overtaking),
+            (RUN, sessions, Queue::Ordinary),
+            (Command::RunAllEnabled, sessions, Queue::Overtaking),
+            (Command::CollectFreshQuota, quota, Queue::Overtaking),
+            (Command::CollectFreshQuota, sessions, Queue::Ordinary),
+            (Command::DetectAll, quota, Queue::Ordinary),
+        ] {
+            let commands = commands();
+            admit(&commands, "active", active.clone()).unwrap();
+            let _running = commands.next(Queue::Ordinary).await.unwrap();
+            assert_eq!(
+                commands.table().queue_of(&disable(source)),
+                expected,
+                "{active:?}, {source}"
+            );
+            admit(&commands, "disable", disable(source)).unwrap();
+            let turn = commands.next(expected).await.unwrap();
+            assert_eq!(turn.command, disable(source));
+        }
+    }
+}
