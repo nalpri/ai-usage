@@ -148,10 +148,16 @@ any other one is final: a question that fails once is not asked until it
 succeeds. An engine that has taken commands at `POST /v1/commands` is told to end
 only once its event stream has told the end of each, because its status does not
 count them: an application that gives a command up on the way out would otherwise
-answer by chance. What it owes to a command that it is still at has a scenario of
-its own, `engine.told-to-end`. There the harness holds a file which the command
-needs until the engine was told, so that the order of the two is no matter of
-luck. In a conversation with the tool server a greeting that fails, an
+answer by chance. Every end it tells is part of the result of the action: by the
+command, as often as it was told, with its outcome. One that never comes is
+waited for once in a replay and is then a difference like any other. What an
+engine owes to a command that it is still at has a scenario of its own,
+`engine.told-to-end`. There the harness holds the lock of a file which the first
+command needs, and tells the engine to end once somebody has looked at that lock:
+the command has then begun, and another one waits behind it. The lock is let go
+six seconds after the engine stopped listening, or nine after it was told. An
+engine that gives its command up sooner is noticed. One that has more patience is
+not, because a writer itself gives a lock up after 15 seconds. In a conversation with the tool server a greeting that fails, an
 answer marked as an error and a line too many are final too. An action may also kill its engine at the end, in place of telling it
 to stop. What the engine had started is then ended before the next action,
 unless the scenario has the next action meet it.
@@ -286,7 +292,7 @@ name:
 | `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
 | `file-identities` | Another device and inode for a file whose identity the store keeps | Which file it is. A pair of numbers that no file has stays as it is |
 | `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, whether `engine/rendezvous.json` or the writer's lock is left behind, an `engine/` that others can open, and whether only their owner can open the caches. Two runs of one implementation must also change the same private files |
-| `telemetry` | Lines of telemetry on standard error, and on the standard output of a server. Where the log says that one write took longer than its deadline of one second, which tells how busy the machine was: that line, and what the log says afterwards of the records it lost by it | Every other line: a log that lost records without naming a slow write, a write that failed, and records lost on the console |
+| `telemetry` | Lines of telemetry on standard error, and on the standard output of a server. Where the log says that one write took longer than its deadline of one second, which tells how busy the machine was: that line, and those after it as far as this one write explains their numbers: one failure, and the records dropped until the log writes again | Every other line: a log that lost records without naming a slow write, or more of them than it explains, a write that failed, and records lost on the console |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
 | `process-numbers` | Another process number for a tool the application started, under `pid` and after `pid` in a text | Which start of which tool it was, by its first argument and the identifiers it was given, and by its turn among starts that are alike. Two that are alike and start at once have to do so in the same order. A number that no tool had stays as it is |
 | `selection-digests` | Another digest of the choice a job was started on, where the choice names another random identifier | That it is the digest of the choice stored beside it. Any other text, and none, stay as they are |
@@ -405,7 +411,8 @@ approved difference and not one that a normalization hides: the reference runs
 of it with [`tools/export-config.ts`](../tools/export-config.ts). The harness may
 not run that program, because it belongs to the tree that is judged. It reads the
 module of the reference in a sandbox and writes the same file, which a test holds
-to what the program writes. The file comes into the copy after its digest was
+to what the program writes in a checkout, the name of the schema for editors
+included. The file comes into the copy after its digest was
 taken. The settings, and the fingerprint of them that every published revision
 has, are compared. A build that brings a configuration of its own is refused.
 
@@ -413,9 +420,12 @@ has, are compared. A build that brings a configuration of its own is refused.
 named, once on the reference and twice on the candidate. It prints one verdict per
 scenario, the first differences and every case they belong to. A case that the two
 runs of a candidate answer differently is rejected as `replay.runs-disagree`, by
-its own name: there is nothing to compare in what it does once. All the others are
-still compared with the reference. Runs that did not take the same steps have no
-case left.
+its own name: there is nothing to compare in what it does once. In all the others
+both runs are compared with the reference, so that their order decides nothing.
+Runs that did not take the same steps have no case left. A scenario in which both
+runs of the candidate have a slow log, and the reference beside them has none, is
+rejected as `candidate.slow-log`: such a log may lose every record. Whoever reads
+that has to find out whether the machine or the program is slow.
 
 - An answer that a scenario cannot read fails that scenario. So does a server that
   never listens, a store that cannot be read afterwards, and a run without an end: the
@@ -496,7 +506,7 @@ pinned reference misses that case, and so does a port that ignores the decision.
 | Decision | Where it is held |
 | --- | --- |
 | A quota reading alone publishes no report. The next publication carries it, and an engine that starts publishes once | `quota.provider-poll/reading-publishes-no-report`, and the comparison of every scenario |
-| Above 50,000 Sessions a publication fails once with a clear error and is not tried again for ever | [`crates/ai-usage-engine/tests/publication.rs`](../crates/ai-usage-engine/tests/publication.rs), `a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_until_it_changes`: 50,001 Sessions are too heavy for a scenario. The workload `publication-160000` is above the limit, so there is still no measure of it |
+| Above 50,000 Sessions a publication fails once with a clear error and is not tried again for ever | [`crates/ai-usage-engine/tests/publication.rs`](../crates/ai-usage-engine/tests/publication.rs), `a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_until_it_changes`: 50,001 Sessions are too heavy for a scenario. The workload `publication-160000` is above the limit and the reference never finishes it, so there is still no measure of it |
 
 A scenario must state facts that hold with and without these decisions. One whose
 facts are untrue of the reference so changed is `invalid` for a candidate, with
@@ -572,9 +582,14 @@ finds them in the cache.
 
 `bun run verification measure --candidate <directory> [<workload>...]` runs the
 same workloads on a candidate and records nothing. It holds the numbers to the
-budgets, and each run to the one of the baseline: a source that is not collected,
-a run that failed or memory in another process is rejected, because it makes the
-rest look cheap. `quota-only`, `responsiveness` and `surfaces` are refused. They ask
+budgets, and each run to the one of the baseline: work that was left out, a run
+that failed or memory in another process is rejected, because it makes the rest
+look cheap. So is a report too many, and one too few unless only a quota had
+changed. The baseline counts the runs of all sources together. Which source ran,
+and how often it succeeded, is therefore compared with one more run of the
+reference, made beside those of the candidate. `publication-160000` is refused:
+the reference never finishes it, so nothing says what a candidate has to do there,
+and one that does nothing would meet its budget. `quota-only`, `responsiveness` and `surfaces` are refused. They ask
 a page or the command line in the words of the reference, and the baseline rests
 on the text of the workloads. As long as the budgets are provisional, one that is
 exceeded is reported and fails nothing.
