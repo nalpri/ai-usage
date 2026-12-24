@@ -4,7 +4,7 @@
 //! Sessions come from sources: a directory of a machine, or a name where no directory is known. A project is a group of
 //! the configuration, an older alias, or one source by itself.
 
-mod git_files;
+pub mod git_files;
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};

@@ -36,20 +36,25 @@ pub(crate) struct Program<'a> {
 impl Program<'_> {
     /// Does what the arguments ask for, and gives the exit code.
     pub(crate) async fn run(&self, arguments: &[String], output: &Output, errors: &Output) -> Result<u8, CliError> {
-        match Command::parse(arguments)? {
-            Command::Help => output.tell(format!("{HELP}\n")).await,
-            Command::Machine(arguments) => self.machine(arguments, output).await?,
-            Command::Merge { files, view } => self.merge(files, &view, output, errors).await?,
+        // Its form that needs the Sessions of this machine, with the command.
+        let (family, ended) = match Command::parse(arguments)? {
+            Command::Help => {
+                output.tell(format!("{HELP}\n")).await;
+                return Ok(0);
+            }
+            Command::Machine(arguments) => ("machine", self.machine(arguments, output).await),
+            Command::Merge(arguments) => ("merge --local", self.merge(arguments, output, errors).await),
             Command::NotPorted(family) => return Ok(refuse(family, errors).await),
-            Command::Projects(files) => self.projects(files, output, errors).await?,
-            Command::Quota(arguments) => self.quota(arguments, output, errors).await?,
-            Command::Report(arguments) => match self.report(arguments, output, errors).await {
-                // The report would be without the Sessions of that source, and nobody could tell.
-                Err(CliError::Engine(EngineError::SourceNotPorted)) => return Ok(refuse("report", errors).await),
-                ended => ended?,
-            },
+            Command::Projects(arguments) => ("projects list --local", self.projects(arguments, output, errors).await),
+            Command::Quota(arguments) => ("quota", self.quota(arguments, output, errors).await),
+            Command::Report(arguments) => ("report", self.report(arguments, output, errors).await),
+            Command::Snapshot(arguments) => ("snapshot", self.snapshot(arguments, output, errors).await),
+        };
+        match ended {
+            // A report or a file would be without the Sessions of that source, and nobody could tell.
+            Err(CliError::Engine(EngineError::SourceNotPorted)) => Ok(refuse(family, errors).await),
+            ended => ended.map(|()| 0),
         }
-        Ok(0)
     }
 
     pub(crate) fn engine(&self) -> Engine<'_> {
