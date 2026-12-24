@@ -213,11 +213,13 @@ fn both_answer_the_same_to_the_same_line() {
 fn both_show_colours_in_a_terminal_only() {
     let machine = Machine::new();
     fill(&machine);
-    for line in [
-        "quota --stored",
-        "quota --stored --no-color",
-        "quota --history",
-        "quota --stored --json",
+    for (line, is_coloured) in [
+        ("quota --stored", true),
+        ("quota --stored --no-color", false),
+        ("quota --history", true),
+        ("quota --stored --json", false),
+        ("quota --stored --live --no-color", true),
+        ("report --stored --limit 0 --no-color", true),
     ] {
         let both = Both {
             machine: &machine,
@@ -240,11 +242,7 @@ fn both_show_colours_in_a_terminal_only() {
             Answer::of(shown)
         });
         let has_colours = answers[0].stdout.contains('\u{1b}');
-        assert_eq!(
-            has_colours,
-            !line.contains("--no-color") && !line.contains("--json"),
-            "{line}"
-        );
+        assert_eq!(has_colours, is_coloured, "{line}");
         // A terminal writes a line end as two characters, which the moment of the feed does not depend on.
         assert_same(line, answers);
     }

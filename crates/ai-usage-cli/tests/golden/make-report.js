@@ -51,6 +51,8 @@ const rewriteRows = (from, to) =>
 
 const damaged = (damage, content = {}) => ({ damage, rows: THREE, ...content });
 
+const MODEL = 'gpt-5.4';
+const UNPRICED = 'unheard-of-1';
 const NOTHING = { cr: 0, cw: 0, in: 0, out: 0 };
 const UNMEASURED = { tokens: NOTHING, usageUnavailable: true };
 const IN_A_GROUP = { extra: { projectGroupId: 'group', projectSourceId: 'source' } };
@@ -112,6 +114,24 @@ const STORES = {
   'a total that is wrong': damaged(rewriteRows('"tokenTotal":', '"tokenTotal":1')),
   'a digest that is none': damaged("UPDATE served_report_revisions SET capture_fingerprint = 'x'"),
   'no current revision': damaged('DELETE FROM served_report_current'),
+  // Nothing has a price, and the group that was published first has fewer fresh tokens.
+  'groups of the same cost': {
+    rows: [
+      session('few', 6, { ...IN_A_GROUP, model: UNPRICED, tokens: { ...NOTHING, cr: 900, in: 10 } }),
+      session('many', 7, { extra: { projectGroupId: 'larger' }, model: UNPRICED, tokens: { ...NOTHING, in: 700 } }),
+    ],
+    support: supportOf({ projectGroups: groupsOf({ group: ['source'], larger: [] }) }),
+  },
+  // Only the fork that has a price is in the counters of its root.
+  'forks without counters': {
+    rows: [
+      session('root', 30),
+      ...[MODEL, UNPRICED].map((model) =>
+        session(`fork of ${model}`, 20, { model, source: { parentSourceSessionId: 'root' }, ...UNMEASURED }),
+      ),
+    ],
+  },
+  'a Session at the edge of the recent ones': { rows: [session('edge', 5), session('older', 5.001)] },
 };
 
 const VIEWS = [
@@ -126,6 +146,8 @@ const VIEWS = [
 ];
 const FILTERS = [
   ['--since', '1h', '--csv'],
+  // The root of a Session that is left is not among them.
+  ['--since', '1h', '--payload-json'],
   ['--since', '99999999999w'],
   ['--since', '99999999999w', '--json'],
   ['--project', 'ATLAS', '--payload-json'],
@@ -163,15 +185,28 @@ const REFUSED = [
   ['-x'],
   ['--since', '24', '--help'],
 ];
+/** The runtime of the reference takes a first `--` away, whatever comes after it. Only the first one. */
+const WHOLE_LINES = [
+  ['--', 'report', '--stored', '--limit', '1'],
+  ['--', '--stored', '--limit', '1'],
+  ['--', '--', '--stored'],
+  ['report', '--', '--stored'],
+  ['--', '--help'],
+];
 const OF_A_DAMAGED_STORE = [[], ['--json'], ['--payload-json']];
 
-const linesOf = (store, content) => {
+const optionsOf = (store, content) => {
   if (store === 'three') {
     return [...VIEWS, ...FILTERS, ...REFUSED];
   }
   const isReadable = content?.rows !== undefined && (content.damage === undefined || content.isReadable);
   return isReadable ? VIEWS : OF_A_DAMAGED_STORE;
 };
+
+const linesOf = (store, content) => [
+  ...optionsOf(store, content).map((options) => ['report', '--stored', ...options]),
+  ...(store === 'three' ? WHOLE_LINES : []),
+];
 
 /** What the reference left in the tables of its reports, as statements for a store of the same version. */
 const contentOf = (file) => {
@@ -206,8 +241,7 @@ try {
       await publish(file, content);
     }
     stores[store] = content === null ? null : contentOf(file);
-    for (const options of linesOf(store, content)) {
-      const line = ['report', '--stored', ...options];
+    for (const line of linesOf(store, content)) {
       answers.push({ arguments: line, ...(await run(REFERENCE, home, line, zone)), store, zone });
     }
   }

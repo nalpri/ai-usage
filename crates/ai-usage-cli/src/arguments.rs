@@ -30,6 +30,11 @@ pub(crate) enum Command {
 
 impl Command {
     pub(crate) fn parse(arguments: &[String]) -> Result<Self, ArgumentError> {
+        // The runtime of the reference takes a first `--` away.
+        let arguments = match arguments {
+            [first, rest @ ..] if first == "--" => rest,
+            all => all,
+        };
         if arguments
             .iter()
             .any(|argument| argument == "-h" || argument == "--help")

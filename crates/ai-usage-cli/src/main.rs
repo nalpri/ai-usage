@@ -30,7 +30,8 @@ use tokio_util::sync::CancellationToken;
 
 use error::CliError;
 use output::Output;
-use program::{FAILED, Program, tell_failure};
+use program::{FAILED, Program, failure_line, tell_failure};
+use style::Colours;
 
 const ENGINE: &str = "ai-usage-engine";
 
@@ -52,7 +53,8 @@ fn main() -> ExitCode {
     });
     code.unwrap_or_else(|error| {
         // Nothing was begun. There is nothing to do either when this cannot be written.
-        let _is_read = writeln!(io::stderr(), "Error: {}", CliError::Runtime(error));
+        let line = failure_line(&CliError::Runtime(error), colours_of_errors());
+        let _is_read = io::stderr().write_all(line.as_bytes());
         ExitCode::FAILURE
     })
 }
@@ -71,7 +73,7 @@ async fn run() -> io::Result<ExitCode> {
         match ended.await {
             Ok(code) => code,
             Err(error) => {
-                tell_failure(&error, &errors).await;
+                tell_failure(&error, &errors, colours_of_errors()).await;
                 FAILED
             }
         }
@@ -96,6 +98,11 @@ async fn run() -> io::Result<ExitCode> {
             }
         }
     }
+}
+
+fn colours_of_errors() -> Colours {
+    let [force_color, no_color] = ["FORCE_COLOR", "NO_COLOR"].map(std::env::var_os);
+    Colours::of_errors(io::stderr().is_terminal(), force_color.as_deref(), no_color.as_deref())
 }
 
 /// This process, as the environment describes it.

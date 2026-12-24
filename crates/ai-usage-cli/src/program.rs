@@ -12,6 +12,7 @@ use crate::arguments::Command;
 use crate::engine::{Engine, EngineError};
 use crate::error::CliError;
 use crate::output::Output;
+use crate::style::{Colours, Style};
 
 /// `EX_USAGE` of sysexits.h: nothing was attempted.
 const NOT_PORTED: u8 = 64;
@@ -94,8 +95,15 @@ async fn refuse(family: &str, errors: &Output) -> u8 {
 }
 
 /// Says why, in one line. A person who stopped the program is told nothing.
-pub(crate) async fn tell_failure(error: &CliError, errors: &Output) {
+pub(crate) async fn tell_failure(error: &CliError, errors: &Output, colours: Colours) {
     if !matches!(error, CliError::Interrupted) {
-        errors.tell(format!("Error: {error}\n")).await;
+        errors.tell(failure_line(error, colours)).await;
     }
+}
+
+/// The reference ends whatever colour the terminal was left with, before its own.
+pub(crate) fn failure_line(error: &CliError, colours: Colours) -> String {
+    let before = if colours.are_shown { "\u{1b}[0m" } else { "" };
+    let line = colours.paint(Style::Red, &format!("Error: {error}"));
+    format!("{before}{line}\n")
 }
