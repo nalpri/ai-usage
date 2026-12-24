@@ -59,3 +59,27 @@ fn observation_of(row: &Row<'_>, zone: &TimeZone) -> Option<ExecutorObservation>
         version: text_or_null("version")?,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_without_an_offset_is_one_of_this_place() -> Result<(), rusqlite::Error> {
+        let paris = TimeZone::get("Europe/Paris").ok();
+        let read = "SELECT NULL AS account_fingerprint, 'exit 0' AS auth_evidence, NULL AS auth_method,
+                      'unknown' AS auth_state, NULL AS binary_path, 'codex' AS harness, 'machine' AS machine_id,
+                      '2026-07-01 10:00:00' AS observed_at, 'observed' AS outcome, NULL AS version";
+        for (zone, expected) in [
+            (paris, "2026-07-01T08:00:00.000Z"),
+            (Some(TimeZone::UTC), "2026-07-01T10:00:00.000Z"),
+        ] {
+            let zone = zone.expect("the zone is known");
+            let store = Connection::open_in_memory()?;
+            let observation = store.query_row(read, [], |row| Ok(observation_of(row, &zone)))?;
+            let observed_at = observation.map(|observation| observation.observed_at.to_string());
+            assert_eq!(observed_at.as_deref(), Some(expected));
+        }
+        Ok(())
+    }
+}

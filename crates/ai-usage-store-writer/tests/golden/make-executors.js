@@ -50,6 +50,21 @@ const observation = () => ({
   ...(random() < 0.1 ? pick([{ authEvidence: ' ' }, { version: '1.2\t' }, { accountFingerprint: 'ABCDEF' }]) : {}),
 });
 
+/** The oldest one of a pass goes at once, and none of the same pass takes its number. */
+const at = (minute) => ({
+  accountFingerprint: null,
+  authEvidence: 'codex login status exit 0',
+  authMethod: null,
+  authState: 'logged-in',
+  binaryPath: '/programs/client',
+  harness: 'codex',
+  machineId: 'machine-three',
+  observedAt: new Date(Date.UTC(2026, 6, 14, 10, minute)).toISOString(),
+  outcome: 'observed',
+  version: '1.2.3',
+});
+const FIXED = [Array.from({ length: 10 }, (_, index) => at(index + 1)), [at(0), at(20)]];
+
 const TABLES = {
   executor_account_changes: 'machine_id, harness',
   executor_observations: 'id',
@@ -59,8 +74,8 @@ const steps = [];
 try {
   const dbPath = path.join(home, 'store', 'usage-store.sqlite');
   await runPromise(initializeUsageStore({ dbPath }));
-  for (let pass = 0; pass < Number(passes); pass += 1) {
-    const observations = Array.from({ length: below(4) }, observation);
+  for (let pass = 0; pass < FIXED.length + Number(passes); pass += 1) {
+    const observations = FIXED[pass] ?? Array.from({ length: below(4) }, observation);
     const { inserted } = await runPromise(importExecutorObservations({ dbPath, observations }));
     const database = new Database(dbPath, { readonly: true });
     const rows = Object.entries(TABLES).map(([table, order]) => [

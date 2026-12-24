@@ -172,6 +172,7 @@ mod tests {
             // An older observation of another account comes late.
             (Some(seen("a", "3", None)), "b", "2", seen("a", "3", Some("3"))),
             (Some(seen("a", "5", Some("3"))), "b", "4", seen("a", "5", Some("5"))),
+            (Some(seen("a", "5", Some("3"))), "b", "3", seen("a", "5", Some("5"))),
             (Some(seen("a", "5", Some("3"))), "b", "2", seen("a", "5", Some("3"))),
         ] {
             let account = after(known.as_ref(), fingerprint, observed_at.to_owned());

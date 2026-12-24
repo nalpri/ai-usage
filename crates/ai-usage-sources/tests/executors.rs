@@ -174,6 +174,25 @@ async fn a_cancelled_observation_ends_its_client() {
     }
 }
 
+/// As long as the TypeScript application waits for each answer, and no longer.
+#[tokio::test]
+async fn a_client_has_five_seconds_for_an_answer() {
+    let machine = Machine::new(
+        &["codex".to_owned()],
+        "case \"$1\" in app-server) stay ;; *) say 1.2 ;; esac",
+    );
+    let environment = machine.environment(&BTreeMap::new());
+    let clock = Clock::frozen(NOW.parse().unwrap());
+    let started = Instant::now();
+    let seen = observe(&environment, "machine-one", &clock, &CancellationToken::new()).await;
+    assert!(seen.is_ok(), "{seen:?}");
+    let took = started.elapsed();
+    assert!(
+        (Duration::from_secs(5)..Duration::from_secs(12)).contains(&took),
+        "{took:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_machine_without_a_name_has_no_observation() {
     let machine = Machine::new(&[], "");

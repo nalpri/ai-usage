@@ -215,9 +215,16 @@ const CASES = [
     },
   },
   {
-    name: 'a path that is spelled oddly',
-    variables: { CLAUDE_CONFIG_DIR: '', CODEX_HOME: '', PATH: '<root>/none:<root>//bin/' },
+    name: 'homes without a name',
+    does: Object.fromEntries(
+      Object.entries(GOOD).map(([call, does]) => [
+        call,
+        `echo "\${CLAUDE_CONFIG_DIR-no home} \${CODEX_HOME-no home}" >> "$HOME/calls"; ${does}`,
+      ]),
+    ),
+    variables: { CLAUDE_CONFIG_DIR: '', CODEX_HOME: '' },
   },
+  { name: 'a path that is spelled oddly', variables: { PATH: '<root>/none:<root>//bin/' } },
 ];
 
 const client = path.resolve(import.meta.dir, '../clients/client');
