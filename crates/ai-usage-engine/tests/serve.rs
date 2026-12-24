@@ -79,6 +79,13 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         ),
         (Command::Publish, Err(ErrorCode::CommandFailed)),
         (
+            Command::CollectFreshReport {
+                harness: None,
+                include_cursor: false,
+            },
+            Err(ErrorCode::CommandFailed),
+        ),
+        (
             Command::SetSourceEnabled {
                 enabled: false,
                 source_id: CODEX,
@@ -106,6 +113,7 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     let said = [
         failure("run-source", "source-not-collected"),
         failure("publish", "not-ported"),
+        failure("collect-fresh-report", "not-ported"),
         failure("set-source-enabled", "configuration-not-writable"),
         failure("collect-fresh-quota", "no-publication"),
     ];

@@ -41,6 +41,7 @@ const LARGEST_IGNORED: usize = 1024 * 1024;
 
 const LONGEST_COMMAND: u64 = bounds::COMMAND as u64;
 
+const ADDRESS: &str = "127.0.0.1";
 const JSON: &str = "application/json";
 const COMMANDS: &str = "/v1/commands";
 
@@ -153,12 +154,11 @@ impl Control {
 
     /// A page in a browser can reach this port under a name of its own. Its host gives it away.
     fn authorize(&self, is_local: bool, uri: &Uri, headers: &HeaderMap) -> Result<(), Refused> {
-        let host = match uri.host() {
-            Some(host) => Some(host),
-            None => only(headers, header::HOST.as_str()).and_then(host_of),
-        };
+        let host = only(headers, header::HOST.as_str()).and_then(host_of);
+        // A whole address in the request says the same as the host beside it.
         let is_http = uri.scheme().is_none_or(|scheme| *scheme == Scheme::HTTP);
-        if !(is_local && is_http && host == Some("127.0.0.1")) {
+        let is_here = host == Some(ADDRESS) && uri.host().is_none_or(|host| host == ADDRESS);
+        if !(is_local && is_http && is_here) {
             return Err(Refused::because(
                 StatusCode::FORBIDDEN,
                 ErrorCode::AuthenticationFailed,

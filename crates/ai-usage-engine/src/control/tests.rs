@@ -292,9 +292,19 @@ async fn a_request_without_the_right_address_version_and_token_is_refused() {
         }
     }
     // A client of a proxy names the whole address.
-    for (scheme, expected) in [("http", 200), ("https", 403), ("ftp", 403)] {
-        let target = format!("{scheme}://127.0.0.1:{port}/v1/status");
-        assert_eq!(served.ask("GET", &target).await.status, expected, "{target}");
+    for (place, host, expected) in [
+        ("http://127.0.0.1", "127.0.0.1", 200),
+        ("https://127.0.0.1", "127.0.0.1", 403),
+        ("ftp://127.0.0.1", "127.0.0.1", 403),
+        ("http://127.0.0.1", "attacker.test", 403),
+        ("http://attacker.test", "127.0.0.1", 403),
+    ] {
+        let mut headers = served.headers();
+        headers.retain(|(name, _)| name != "host");
+        headers.push(("host".to_owned(), format!("{host}:{port}")));
+        let target = format!("{place}:{port}/v1/status");
+        let answer = served.send("GET", &target, &headers, b"").await;
+        assert_eq!(answer.status, expected, "{target}, {host}");
     }
     // Two of them are as good as none.
     for (name, expected) in [(PROTOCOL_HEADER, 426), ("authorization", 401)] {
@@ -535,13 +545,13 @@ async fn a_client_that_asks_nothing_loses_its_connection() {
     for sent in ["", "GET /v1/status HTTP/1.1\r\nhost: 127"] {
         let (said, after) = alone(&ready, sent.as_bytes(), true).await;
         assert!(!said.contains("200 OK"), "{said}");
-        assert!((29..=31).contains(&after.as_secs()), "{after:?}");
+        assert!((9..=11).contains(&after.as_secs()), "{after:?}");
     }
     // One that asked, and may ask again, keeps it as long.
     let asked = head_of("GET", "/v1/status", &ready.headers(1)).replace("close", "keep-alive");
     let (said, after) = alone(&ready, asked.as_bytes(), true).await;
     assert!(said.starts_with("HTTP/1.1 200 OK"), "{said}");
-    assert!((29..=31).contains(&after.as_secs()), "{after:?}");
+    assert!((9..=11).contains(&after.as_secs()), "{after:?}");
 }
 
 #[tokio::test(start_paused = true)]

@@ -26,8 +26,9 @@ use super::Control;
 
 /// Twice as many as can follow the events.
 pub(super) const CONNECTIONS: usize = 128;
-/// How long a client may take to say what it asks, and may keep a connection on which it asks nothing.
-const HEADERS: Duration = Duration::from_secs(30);
+/// How long a client may take to say what it asks, and may keep a connection on which it asks nothing. The TypeScript
+/// engine closes those as soon.
+const HEADERS: Duration = Duration::from_secs(10);
 /// How long a client may leave what it was sent unread. Something is sent to a follower more often than that.
 const UNREAD: Duration = Duration::from_secs(30);
 /// The most that is kept of what a connection says, and of what it was not sent yet.
