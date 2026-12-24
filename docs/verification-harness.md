@@ -368,7 +368,11 @@ An engine that serves is found by the document it publishes. The harness reads
 `engine/rendezvous.json` while the engine runs, as a client of the reference does:
 its five fields, the target, the port, the version of the protocol, and that only
 its owner can open the file and its directory. What a client would refuse it for
-is told as `discovery` beside the server.
+is told as `discovery` beside the server. A document that is absent, cut short or
+still has the second name it was published from is waited for, as long as for the
+server itself. Anything else counts once the document no longer changes. In one
+replay, documents that are there and never become right have that time once between
+them: the fault is told of each start of the engine, and the replay still ends.
 
 A candidate answers a procedure at `POST /api/v1/<namespace>/<procedure>`, with
 plain JSON in both directions and one shape of refusal:
