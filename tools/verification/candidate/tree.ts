@@ -22,7 +22,7 @@ const CandidateRecord = Schema.Struct({
 });
 
 /** What a whole candidate is made of, whether or not a scenario starts it yet. */
-const AGREED = [...Object.values(CANDIDATE_PROGRAMS), 'bin/ai-usage-mcp', 'seams/plot.js', 'web'].sort();
+const AGREED = [...Object.values(CANDIDATE_PROGRAMS), 'seams/plot.js', 'web'].sort();
 
 export interface Candidate {
   /** The agreed parts it lacks. Nothing was judged of them, whatever the verdict. */

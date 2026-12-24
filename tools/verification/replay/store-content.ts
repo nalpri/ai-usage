@@ -3,7 +3,7 @@ import { valueAt } from './action';
 import type { Labeller } from './opaque';
 import { parsedWire } from './wire';
 
-type Row = Readonly<Record<string, JsonValue>>;
+export type Row = Readonly<Record<string, JsonValue>>;
 
 /** What `store-dump.ts` read, before anything in it was named or put in order. */
 export interface StoreDump {
