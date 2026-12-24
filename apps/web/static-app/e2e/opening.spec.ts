@@ -227,16 +227,16 @@ for (const [address, name] of [
   });
 }
 
-for (const [address, operation, figures] of [
-  ['/', START, '173,000 processed tokens'],
-  ['/', OVERVIEW, '173,000 processed tokens'],
-  ['/?tab=sessions', LIST, 'Represents 7 of 7 filtered sessions'],
-  ['/campaigns', START, '3 of 3 campaigns'],
-  ['/campaigns', LIST, '3 of 3 campaigns'],
-  ['/observatory', START, '173k observed tokens across 7 sessions.'],
-  ['/observatory', BREAKDOWN, '173k observed tokens across 7 sessions.'],
+for (const [address, unanswered, operation, figures] of [
+  ['/', 'the report', START, '173,000 processed tokens'],
+  ['/', 'the Overview', OVERVIEW, '173,000 processed tokens'],
+  ['/?tab=sessions', 'the list', LIST, 'Represents 7 of 7 filtered sessions'],
+  ['/campaigns', 'the report', START, '3 of 3 campaigns'],
+  ['/campaigns', 'the list', LIST, '3 of 3 campaigns'],
+  ['/observatory', 'the report', START, '173k observed tokens across 7 sessions.'],
+  ['/observatory', 'the breakdown', BREAKDOWN, '173k observed tokens across 7 sessions.'],
 ] as const) {
-  test(`${address} says that ${operation.source} has no answer, and Retry reads it`, async ({ page }) => {
+  test(`${address} says that ${unanswered} does not come, and Retry reads it`, async ({ page }) => {
     const answer = await hold(page, operation);
     await page.clock.install();
     const asked = page.waitForRequest(operation);
