@@ -7,8 +7,7 @@ mod project_groups;
 use std::collections::HashSet;
 
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::json_input::{ExactJson, from_str, is_out_of_range};
-use ai_usage_domain::json_output::stringify;
+use ai_usage_domain::json_input::{ExactJson, is_out_of_range};
 use ai_usage_domain::text::trimmed;
 use ai_usage_domain::time_zone::ReportTimeZone;
 use ai_usage_store::StoreFailure;
@@ -57,8 +56,7 @@ impl StoredSupport {
 
     /// The same for a read of the whole report, which says a little more of what is wrong.
     pub(crate) fn of_report(exact: &ExactJson) -> Result<Self, StoreFailure> {
-        // Every value of it is fit to be read again, and a cut text is judged as SQLite holds it.
-        let stored = from_str(&exact.stored(&stringify(exact.value()))).map_err(|_| Self::invalid())?;
+        let stored = as_sqlite_holds(exact, exact.value());
         let Value::Object(members) = &stored else {
             return Err(StoreFailure::corrupt("focused report support must be an object"));
         };
@@ -113,6 +111,20 @@ impl StoredSupport {
 
     pub(super) fn providers(&self) -> Option<&Vec<Value>> {
         self.provider_status()?.get("providers")?.as_array()
+    }
+}
+
+/// A part of the support with U+FFFD for each half that a cut left. A number that no double holds stays one.
+fn as_sqlite_holds(exact: &ExactJson, part: &Value) -> Value {
+    let text = |text: &str| exact.stored(text).into_owned();
+    match part {
+        Value::String(held) => Value::String(text(held)),
+        Value::Array(items) => items.iter().map(|item| as_sqlite_holds(exact, item)).collect(),
+        Value::Object(members) => members
+            .iter()
+            .map(|(name, member)| (text(name), as_sqlite_holds(exact, member)))
+            .collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => part.clone(),
     }
 }
 
@@ -431,6 +443,7 @@ fn is_time_zone(name: &str) -> bool {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use ai_usage_domain::json_input::from_str;
     use serde_json::json;
 
     use super::*;
@@ -524,8 +537,9 @@ pub(super) mod tests {
         let stored = support_with(&json!({ "facets": { "other": 0 } }))
             .to_string()
             .replace("\"other\":0", "\"other\":1e400");
-        let stored = ai_usage_domain::json_input::from_str(&stored).unwrap();
-        assert!(StoredSupport::of(stored).is_err());
+        assert!(StoredSupport::of(from_str(&stored).unwrap()).is_err());
+        let refusal = StoredSupport::of_report(&ExactJson::read(&stored).unwrap()).unwrap_err();
+        assert!(refusal.to_string().contains("invalid required fields"), "{refusal}");
     }
 
     #[test]

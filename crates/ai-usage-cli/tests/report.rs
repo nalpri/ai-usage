@@ -186,14 +186,17 @@ fn a_slow_reader_gets_all_of_it() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        sleep(Duration::from_millis(300));
+        // The report has begun when its first character is there.
+        let mut reader = child.stdout.take().unwrap();
+        let mut bytes = vec![0];
+        reader.read_exact(&mut bytes).unwrap();
         if let Some(signal) = signal {
             kill_process(Pid::from_child(&child), signal).unwrap();
-            sleep(Duration::from_millis(100));
         }
+        sleep(Duration::from_millis(300));
         assert!(child.try_wait().unwrap().is_none(), "it did not wait");
-        let mut text = String::new();
-        child.stdout.take().unwrap().read_to_string(&mut text).unwrap();
+        reader.read_to_end(&mut bytes).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
         assert_eq!(child.wait().unwrap().code(), Some(code));
         assert!(text == expected, "{signal:?}: {} of {}", text.len(), expected.len());
     }
