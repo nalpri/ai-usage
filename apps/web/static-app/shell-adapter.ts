@@ -21,6 +21,7 @@ export interface ShellDescription {
 
 const PARAMETER_PATTERN = /^\[(\w+)\]$/u;
 const LITERAL_PATTERN = /^[\w-]+$/u;
+const LINE_ENDING = /\r\n?/gu;
 
 export interface RouteSegment {
   readonly content: string;
@@ -69,7 +70,10 @@ export const contentSecurityPolicyOf = (html: string): string => {
       },
     })
     .transform(html);
-  const hashes = scripts.map((script) => new Bun.CryptoHasher('sha256').update(script).digest('base64'));
+  // A browser turns every line ending into one line feed before it reads the document.
+  const hashes = scripts.map((script) =>
+    new Bun.CryptoHasher('sha256').update(script.replaceAll(LINE_ENDING, '\n')).digest('base64'),
+  );
   return headerOf(hashes);
 };
 

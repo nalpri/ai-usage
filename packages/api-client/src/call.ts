@@ -19,22 +19,30 @@ export type CallFailure =
   | { readonly code: 'Unreachable'; readonly data: null; readonly message: string };
 
 export type Called<Answer, Refusal> =
-  | { readonly error: CallFailure | Refusal; readonly ok: false }
+  | {
+      readonly error: CallFailure | Refusal;
+      readonly ok: false;
+      /** The HTTP status of the answer, when there was one. */
+      readonly status: number | null;
+    }
   | { readonly ok: true; readonly value: Answer };
 
 export interface CallOptions {
+  /** Said beside the request, for whoever reads the traffic. No operation depends on them. */
+  readonly headers?: Readonly<Record<string, string>>;
   /** Where the server is, when it is not the one of the page: `http://127.0.0.1:3000`. */
   readonly origin?: string;
   readonly signal?: AbortSignal;
 }
 
-const incompatible = (status: number, mismatch: Mismatch): { readonly error: CallFailure; readonly ok: false } => ({
+const incompatible = (status: number, mismatch: Mismatch): Called<never, never> => ({
   error: {
     code: 'IncompatibleAnswer',
     data: { mismatch, status },
     message: `The server gave an answer this page does not understand (${mismatch.path || 'the whole'}: expected ${mismatch.expected}).`,
   },
   ok: false,
+  status,
 });
 
 const parsed = (text: string): unknown => {
@@ -52,7 +60,7 @@ const parsed = (text: string): unknown => {
 export const call = async <Answer, Refusal>(
   operation: Operation<Answer, Refusal>,
   request: unknown,
-  { origin = '', signal }: CallOptions = {},
+  { headers, origin = '', signal }: CallOptions = {},
 ): Promise<Called<Answer, Refusal>> => {
   const body = JSON.stringify(request);
   let status: number;
@@ -60,7 +68,7 @@ export const call = async <Answer, Refusal>(
   try {
     const response = await fetch(`${origin}${operation.path}`, {
       body,
-      headers: { 'content-type': 'application/json' },
+      headers: { ...headers, 'content-type': 'application/json' },
       method: 'POST',
       redirect: 'error',
       signal: signal ?? null,
@@ -69,7 +77,11 @@ export const call = async <Answer, Refusal>(
     answer = await response.text();
   } catch {
     signal?.throwIfAborted();
-    return { error: { code: 'Unreachable', data: null, message: 'The server cannot be reached.' }, ok: false };
+    return {
+      error: { code: 'Unreachable', data: null, message: 'The server cannot be reached.' },
+      ok: false,
+      status: null,
+    };
   }
   const value = parsed(answer);
   if (status === 200) {
@@ -81,5 +93,7 @@ export const call = async <Answer, Refusal>(
     return incompatible(status, { expected: 'another status', path: '' });
   }
   const given = conforming(refusal, value);
-  return given.mismatch === null ? { error: given.value.error, ok: false } : incompatible(status, given.mismatch);
+  return given.mismatch === null
+    ? { error: given.value.error, ok: false, status }
+    : incompatible(status, given.mismatch);
 };

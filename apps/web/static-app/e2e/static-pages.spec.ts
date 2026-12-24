@@ -122,6 +122,16 @@ test('an address that no page has is not found, in the words of the application'
   await expect(page.getByRole('main')).toContainText('This page could not be found.');
 });
 
+test('an address is read as the application reads it, or refused when it cannot be', async ({ page }) => {
+  const encoded = await page.goto('/%71uotas');
+  expect(encoded?.status()).toBe(200);
+  await expect(reading(page, 'Codex · Weekly 48% used')).toBeVisible();
+
+  const malformed = await page.goto('/sessions/%ff');
+  expect(malformed?.status()).toBe(400);
+  await expect(page.getByText('This address cannot be read.')).toBeVisible();
+});
+
 test('a page leaves its closing slash and keeps its selection', async ({ page }) => {
   const response = await page.goto('/quotas/?provider=claude');
   expect(response?.request().redirectedFrom()).not.toBeNull();

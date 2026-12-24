@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { ORPCError } from '@orpc/client';
+import { isDefinedError, ORPCError } from '@orpc/client';
+import { isExpectedPrefetchFailure } from '../src/lib/features/shell/prefetch-errors';
 import { createBrowserWebRpcClient } from './rpc-client';
 
 const RANGE = { from: '2026-07-15T09:00:00.000Z', to: '2026-07-15T11:00:00.000Z' };
@@ -13,14 +14,18 @@ const HISTORY = {
 };
 
 const realFetch = globalThis.fetch;
-let requests: { readonly body: unknown; readonly path: string }[] = [];
+let requests: { readonly body: unknown; readonly owner: string | null; readonly path: string }[] = [];
 let answer: (signal: AbortSignal | null) => Promise<Response>;
 
 beforeEach(() => {
   requests = [];
   answer = () => Promise.resolve(Response.json(HISTORY));
   const fetchStandIn = (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
-    requests.push({ body: JSON.parse(String(init?.body)), path: String(input) });
+    requests.push({
+      body: JSON.parse(String(init?.body)),
+      owner: new Headers(init?.headers).get('x-ai-usage-request-owner'),
+      path: String(input),
+    });
     return answer(init?.signal ?? null);
   };
   globalThis.fetch = Object.assign(fetchStandIn, { preconnect: realFetch.preconnect });
@@ -44,26 +49,49 @@ describe('the client of the static pages', () => {
   test('asks the generated API and gives its answer', async () => {
     const request = { ...RANGE, maximumPoints: 2 };
     expect(await createBrowserWebRpcClient().quota.history(request)).toEqual(HISTORY);
-    expect(requests).toEqual([{ body: request, path: '/api/v1/quota/history' }]);
+    expect(requests).toEqual([{ body: request, owner: null, path: '/api/v1/quota/history' }]);
   });
 
-  test('tells a refusal of the contract from a failure on the way', async () => {
+  test('says who asks, as the current client does', async () => {
+    await createBrowserWebRpcClient('web-query-browser').quota.history(RANGE);
+    expect(requests).toMatchObject([{ owner: 'web-query-browser' }]);
+  });
+
+  test.each([
+    ['InvalidInput', 500, { reason: 'range-invalid' }, true],
+    ['Unavailable', 500, {}, true],
+    ['Unavailable', 500, null, false],
+    ['INTERNAL_SERVER_ERROR', 500, null, false],
+    ['UntrustedHost', 403, null, false],
+    ['NotFound', 404, null, false],
+    ['RequestTooLarge', 413, null, false],
+    ['ResponseTooLarge', 502, null, false],
+  ])('keeps %s with its status %i, and with the data %j is defined: %p', async (code, status, data, isDefined) => {
+    answer = () => Promise.resolve(Response.json({ error: { code, data, message: 'No reading.' } }, { status }));
+    const refusal = await refusalOf(createBrowserWebRpcClient().quota.history(RANGE));
+    expect(refusal).toMatchObject({ code, data, message: 'No reading.', status });
+    expect(isDefinedError(refusal)).toBe(isDefined);
+  });
+
+  test('does not take an answer of another shape for one', async () => {
     const rpc = createBrowserWebRpcClient();
-    answer = () =>
-      Promise.resolve(
-        Response.json({ error: { code: 'Unavailable', data: null, message: 'No reading.' } }, { status: 500 }),
-      );
-    expect(await refusalOf(rpc.quota.history(RANGE))).toMatchObject({
-      code: 'Unavailable',
-      defined: true,
-      message: 'No reading.',
-    });
-
-    answer = () => Promise.reject(new TypeError('refused'));
-    expect(await refusalOf(rpc.quota.history(RANGE))).toMatchObject({ code: 'Unreachable', defined: false });
-
     answer = () => Promise.resolve(Response.json({ ...HISTORY, skipped: 'none' }));
-    expect(await refusalOf(rpc.quota.history(RANGE))).toMatchObject({ code: 'IncompatibleAnswer', defined: false });
+    expect(await refusalOf(rpc.quota.history(RANGE))).toMatchObject({
+      code: 'IncompatibleAnswer',
+      defined: false,
+      status: 500,
+    });
+    answer = () => Promise.resolve(new Response('', { status: 502 }));
+    expect(await refusalOf(rpc.quota.history(RANGE))).toMatchObject({ code: 'IncompatibleAnswer', status: 502 });
+  });
+
+  test('fails as the browser does when the server is gone, which pages expect', async () => {
+    answer = () => Promise.reject(new TypeError('refused'));
+    const failure: unknown = await createBrowserWebRpcClient()
+      .quota.history(RANGE)
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(TypeError);
+    expect(isExpectedPrefetchFailure(failure)).toBe(true);
   });
 
   test('fails an operation that the server does not have, and names it', async () => {

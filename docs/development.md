@@ -289,6 +289,10 @@ bun run test:e2e-production
 bun run --cwd apps/web benchmark:session-scroll
 ```
 
+The scripts of `apps/web` read the generated API client. The commands at the root
+make it first; before one of those scripts by hand in a new checkout, run
+`bun run --cwd packages/api-client build`.
+
 Open the static pages of a production candidate, served by its Rust web server
 over a synthetic store:
 

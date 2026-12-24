@@ -24,11 +24,19 @@ describe('a call', () => {
     const asked: unknown[] = [];
     const origin = serverOf(async (request) => {
       asked.push(new URL(request.url).pathname, request.method, request.headers.get('content-type'));
+      asked.push(request.headers.get('x-ai-usage-request-owner'));
       asked.push(await request.json());
       return Response.json(empty);
     });
-    expect(await history({ ...range, maximumPoints: 30 }, { origin })).toEqual({ ok: true, value: empty });
-    expect(asked).toEqual(['/api/v1/quota/history', 'POST', 'application/json', { ...range, maximumPoints: 30 }]);
+    const headers = { 'x-ai-usage-request-owner': 'a test' };
+    expect(await history({ ...range, maximumPoints: 30 }, { headers, origin })).toEqual({ ok: true, value: empty });
+    expect(asked).toEqual([
+      '/api/v1/quota/history',
+      'POST',
+      'application/json',
+      'a test',
+      { ...range, maximumPoints: 30 },
+    ]);
   });
 
   test('understands each answer of the application', async () => {
@@ -42,6 +50,7 @@ describe('a call', () => {
       } else {
         refused += 1;
         expect<unknown>({ error: called.error }).toEqual(answer);
+        expect(called.status).toBe(status);
       }
     }
     expect(refused).toBeGreaterThan(20);
@@ -72,7 +81,11 @@ describe('a call', () => {
   test('says that a server cannot be reached, and does not follow it elsewhere', async () => {
     const origin = serverOf(() => Response.json(empty));
     const elsewhere = serverOf(() => Response.redirect(`${origin}/api/v1/quota/history`, 307));
-    const unreachable = { error: expect.objectContaining({ code: 'Unreachable', data: null }), ok: false };
+    const unreachable = {
+      error: expect.objectContaining({ code: 'Unreachable', data: null }),
+      ok: false,
+      status: null,
+    };
     expect<unknown>(await history(range, { origin: elsewhere })).toEqual(unreachable);
     await servers[0]?.stop(true);
     expect<unknown>(await history(range, { origin })).toEqual(unreachable);

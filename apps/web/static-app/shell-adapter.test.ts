@@ -15,6 +15,12 @@ describe('the shell of the static pages', () => {
     expect(scripts?.match(/'sha256-/g)).toHaveLength(2);
   });
 
+  test('names a script by its text as a browser reads it, whatever ends its lines', () => {
+    const expected = contentSecurityPolicyOf('<script>\nalert(1)\n\n</script>');
+    expect(contentSecurityPolicyOf('<script>\r\nalert(1)\r\n\r\n</script>')).toBe(expected);
+    expect(contentSecurityPolicyOf('<script>\ralert(1)\r\r</script>')).toBe(expected);
+  });
+
   test('leaves the rest of the policy as the current application has it', () => {
     expect(contentSecurityPolicyOf('<p></p>')).toBe(
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; " +

@@ -1,8 +1,10 @@
 import { announcements, history } from '@ai-usage/api-client/quota';
+import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { WebContractClient } from '@ai-usage/web-contract';
-import type { PublicErrorFamily } from '@ai-usage/web-contract/errors';
+import { isPublicErrorFamily, PublicErrorData } from '@ai-usage/web-contract/errors';
 import { type ClientLink, createORPCClient, type InferClientContext, ORPCError } from '@orpc/client';
 import { createORPCSvelteQueryUtils } from '@orpc/svelte-query';
+import { isSuccess } from 'effect/Result';
 
 /**
  * The interface of `src/lib/rpc/client.ts` over the API of the Rust server. The static build puts this module in the
@@ -10,12 +12,19 @@ import { createORPCSvelteQueryUtils } from '@orpc/svelte-query';
  */
 type CurrentClient = typeof import('../src/lib/rpc/client');
 
+interface Failure {
+  readonly code: string;
+  readonly data: unknown;
+  readonly message: string;
+}
+
 /** What the generated client gives: an answer, or why there is none. */
 type Called<Answer> =
-  | { readonly error: { readonly code: string; readonly data: unknown; readonly message: string }; readonly ok: false }
+  | { readonly error: Failure; readonly ok: false; readonly status: number | null }
   | { readonly ok: true; readonly value: Answer };
 
 interface CallOptions {
+  readonly headers?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
 }
 
@@ -31,18 +40,26 @@ const served = {
   quota: { announcements, history },
 } satisfies Served<WebContractClient>;
 
-/** The errors of a contract that pages tell apart from a failure on the way. */
-const PUBLIC_FAMILIES: ReadonlySet<string> = new Set([
-  'Conflict',
-  'EngineUnavailable',
-  'Forbidden',
-  'ForbiddenDemo',
-  'IncompatibleStore',
-  'InvalidInput',
-  'RevisionExpired',
-  'SkillsConflict',
-  'Unavailable',
-] satisfies readonly PublicErrorFamily[]);
+const decodePublicErrorData = decodeOwned(PublicErrorData);
+
+/** The errors of the contract, which pages tell apart from a failure on the way. */
+const isPublic = ({ code, data }: Failure): boolean =>
+  isPublicErrorFamily(code) && isSuccess(decodePublicErrorData(data));
+
+/** What the current client rejects with, for the same thing seen by the pages. */
+const rejectionOf = (failure: Failure, status: number | null): Error => {
+  if (status === null) {
+    return new TypeError('Failed to fetch', { cause: failure });
+  }
+  const { code, data, message } = failure;
+  return new ORPCError(code, {
+    data,
+    defined: isPublic(failure),
+    message,
+    // An answer of another shape may come with a status that is none of an error.
+    ...(status < 400 ? {} : { status }),
+  });
+};
 
 type Operation = (input: unknown, options: CallOptions) => Promise<Called<unknown>>;
 
@@ -59,7 +76,7 @@ const operationAt = (path: readonly string[]): Operation | undefined => {
   return typeof found === 'function' ? (found as Operation) : undefined;
 };
 
-const link: ClientLink<InferClientContext<WebContractClient>> = {
+const linkOf = (headers: CallOptions['headers']): ClientLink<InferClientContext<WebContractClient>> => ({
   call: async (path, input, { signal }) => {
     signal?.throwIfAborted();
     const operation = operationAt(path);
@@ -70,17 +87,21 @@ const link: ClientLink<InferClientContext<WebContractClient>> = {
         message: `This server does not answer ${path.join('.')} yet.`,
       });
     }
-    const called = await operation(input, signal === undefined ? {} : { signal });
+    const called = await operation(input, {
+      ...(headers === undefined ? {} : { headers }),
+      ...(signal === undefined ? {} : { signal }),
+    });
     if (called.ok) {
       return called.value;
     }
-    const { code, data, message } = called.error;
-    throw new ORPCError(code, { data, defined: PUBLIC_FAMILIES.has(code), message });
+    throw rejectionOf(called.error, called.status);
   },
-};
+});
 
-export const createBrowserWebRpcClient: CurrentClient['createBrowserWebRpcClient'] = () =>
-  createORPCClient<WebContractClient>(link);
+export const createBrowserWebRpcClient: CurrentClient['createBrowserWebRpcClient'] = (requestOwner) =>
+  createORPCClient<WebContractClient>(
+    linkOf(requestOwner === undefined ? undefined : { 'x-ai-usage-request-owner': requestOwner }),
+  );
 
 export const createWebRpcQueryUtils: CurrentClient['createWebRpcQueryUtils'] = (client) =>
   createORPCSvelteQueryUtils(client);
