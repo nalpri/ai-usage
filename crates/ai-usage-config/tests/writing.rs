@@ -10,12 +10,15 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Barrier;
+use std::time::{Duration, Instant};
 
 use ai_usage_config::error::ConfigFault;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use serde_json::{Value, json};
 use support::{Writers, clock, files, private_names, turn};
 use tempfile::TempDir;
@@ -216,6 +219,62 @@ fn processes_that_start_together_get_one_identity() {
     }
     writers.finish();
     is_one(home.path(), 8);
+}
+
+/// Whatever it was doing at that moment.
+#[test]
+fn a_process_that_is_killed_stops_no_other_one() {
+    if let Some((home, _)) = turn() {
+        loop {
+            files(&home).ensure_machine(&clock()).unwrap();
+        }
+    }
+    let home = TempDir::new().unwrap();
+    let files = files(home.path());
+    let mut writers = Writers::new(home.path());
+    for index in 0..40 {
+        writers.start("a_process_that_is_killed_stops_no_other_one");
+        writers.kill_last(Duration::from_micros(index * 370));
+        let start = Instant::now();
+        files.ensure_machine(&clock()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5), "after kill {index}");
+    }
+    // What does not say yet whose it is goes when it is a minute old.
+    for name in private_names(home.path()) {
+        let left = fs::File::options()
+            .write(true)
+            .open(files.machine_file().with_file_name(name));
+        let left = left.unwrap();
+        let written = left.metadata().unwrap().modified().unwrap();
+        left.set_modified(written - Duration::from_secs(61)).unwrap();
+    }
+    files.ensure_machine(&clock()).unwrap();
+    // One that was writing the identity left what it wrote, which is no file of the lock.
+    let names = private_names(home.path());
+    assert!(
+        !names.iter().any(|name| name.starts_with("machine.json.lock")),
+        "{names:?}"
+    );
+}
+
+/// It reads its lock again once it has the name. When that failed, it would wait for itself.
+#[test]
+fn a_process_that_can_open_one_more_file_gets_the_lock() {
+    if let Some((home, _)) = turn() {
+        let next = fs::File::open("/dev/null").unwrap().as_raw_fd();
+        let limit = Rlimit {
+            current: u64::try_from(next).ok().map(|next| next + 1),
+            ..getrlimit(Resource::Nofile)
+        };
+        setrlimit(Resource::Nofile, limit).unwrap();
+        files(&home).ensure_machine(&clock()).unwrap();
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let mut writers = Writers::new(home.path());
+    writers.start("a_process_that_can_open_one_more_file_gets_the_lock");
+    writers.finish();
+    assert_eq!(private_names(home.path()), ["machine.json"]);
 }
 
 /// Each start may take the new lock of another one for the stale one that was there before it.
