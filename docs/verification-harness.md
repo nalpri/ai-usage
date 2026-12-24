@@ -172,7 +172,8 @@ to stop. What the engine had started is then ended before the next action,
 unless the scenario has the next action meet it.
 
 A fake `git`, or a fake reviewer, is a *script*: what it prints for the words
-it is asked with, and whether it then ends or stays until it is stopped. It
+it is asked with, and whether it then ends or stays until it is stopped. What it
+prints may stand in a file that the scenario writes anew between two actions. It
 reports where it was started and what it was given to read, whole or, when it is
 long, by its size, its digest and how it begins. It refuses a question that
 nobody scripted. A fake reviewer also reads the file with the shape of its

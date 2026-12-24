@@ -18,6 +18,11 @@ const ScriptedAnswer = Schema.Struct({
   stderr: Schema.optionalKey(Schema.String),
   /** `<argument after --name>` stands for what the caller gave there, and `<directory>` for where it was started. */
   stdout: Schema.optionalKey(Schema.String),
+  /**
+   * The file that holds what it says, named as `stdout` names things. A scenario may write it anew between two calls.
+   * While there is none, this is no answer, and the next one that is asked for speaks.
+   */
+  stdoutOf: Schema.optionalKey(Schema.String),
   /** Variables of its environment that it reports. */
   variables: Schema.optionalKey(Schema.Array(Schema.String)),
 });
