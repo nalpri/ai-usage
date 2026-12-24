@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt::Display;
+use std::ops::ControlFlow;
 
 use ai_usage_domain::quota::instant::instant_ms;
 use jiff::tz::TimeZone;
@@ -101,15 +102,31 @@ impl ServedRevision<'_> {
         bindings: Vec<Binding>,
         mut read: impl FnMut(&Row<'_>) -> Result<T, StoreFailure>,
     ) -> Result<Vec<T>, StoreFailure> {
+        let mut found = Vec::new();
+        self.query_until(sql, bindings, |row| {
+            found.push(read(row)?);
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok(found)
+    }
+
+    /// The same, for a reader that may have enough before the last row. The rows after that one are not made.
+    pub(crate) fn query_until(
+        &self,
+        sql: &str,
+        bindings: Vec<Binding>,
+        mut read: impl FnMut(&Row<'_>) -> Result<ControlFlow<()>, StoreFailure>,
+    ) -> Result<(), StoreFailure> {
         let mut statement = self.connection.prepare(&with_tables(sql))?;
         let revision = Binding::Text(self.manifest.revision.clone());
         let mut rows = statement.query(params_from_iter(std::iter::once(revision).chain(bindings)))?;
-        let mut found = Vec::new();
         while let Some(row) = rows.next()? {
             self.count_row()?;
-            found.push(read(row)?);
+            if read(row)?.is_break() {
+                break;
+            }
         }
-        Ok(found)
+        Ok(())
     }
 
     fn count_row(&self) -> Result<(), StoreFailure> {
