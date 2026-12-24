@@ -1,6 +1,4 @@
 //! The Sessions of Claude Code, from the transcripts that it keeps on this machine.
-//!
-//! Which Session started which one has no place in the store of this engine yet, so that is left out.
 
 use std::sync::Arc;
 
@@ -41,12 +39,11 @@ impl ClaudeSessions {
             return Ok(None);
         }
         let mut collection = claude_sessions::collect(&self.places, &Budget::default(), now, cancellation)?;
-        // It has no place in the store yet, and would stay in memory for as long as the rows are stored.
-        drop(std::mem::take(&mut collection.launch_evidence));
         Ok(Some(Collected {
             row_count: collection.row_count(),
             harness_key: "claude",
             retired_session_ids: std::mem::take(&mut collection.retired_session_ids),
+            launches: std::mem::take(&mut collection.launch_evidence),
             warnings: std::mem::take(&mut collection.warnings),
             batches: collection,
         }))
@@ -179,6 +176,42 @@ mod tests {
         let settings = used.machine.path(".claude/settings.json");
         fs::write(settings, json!({ "cleanupPeriodDays": 99_999 }).to_string()).unwrap();
         assert_eq!(codes(used.run().await), ["skillObservationValidation"]);
+    }
+
+    #[tokio::test]
+    async fn which_session_started_which_one_is_stored() {
+        let used = Used::new().await;
+        used.write("one", Some(100));
+        let call = json!({ "type": "tool_use", "id": "call-1", "name": "Agent", "input": {} });
+        let answer = json!({ "id": "one-2", "role": "assistant", "model": "claude-sonnet-4-5", "content": [call],
+                             "usage": { "input_tokens": 1, "output_tokens": 1 } });
+        let result = json!({ "type": "tool_result", "tool_use_id": "call-1", "content": "done" });
+        let path = used.transcript("one");
+        let mut text = fs::read_to_string(&path).unwrap();
+        for record in [
+            json!({ "type": "assistant", "message": answer }),
+            json!({ "type": "user", "message": { "role": "user", "content": [result] },
+                    "toolUseResult": { "agentId": "two" } }),
+        ] {
+            let mut record = record;
+            record["timestamp"] = "2026-07-01T10:00:01.000Z".into();
+            record["sessionId"] = "one".into();
+            text += &format!("{record}\n");
+        }
+        fs::write(path, text).unwrap();
+        used.run().await.unwrap();
+        let store = Connection::open(used.machine.path("store/usage.sqlite")).unwrap();
+        let launch: (String, String, String, String) = store
+            .query_row(
+                "SELECT harness_key, parent_source_session_id, kind, child_source_session_id FROM session_launch_edges",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            launch,
+            ["claude", "one", "spawn", "agent-two"].map(str::to_owned).into()
+        );
     }
 
     #[tokio::test]
