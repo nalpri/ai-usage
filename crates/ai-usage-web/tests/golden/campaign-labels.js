@@ -99,9 +99,15 @@ const makeAnswers = async () => {
   console.log(`${lines.length} configurations`);
 };
 
-/** Makes the home of this process and nothing above it. It throws, and changes nothing, when anything has that name. */
+/**
+ * Makes the home of this process and nothing above it. It throws, and changes nothing, when anything has that name, or
+ * when a path below the home could lead elsewhere: after a link, `..` is not the same for `mkdir` and for `path.join`.
+ */
 const inNewHome = async (use) => {
   const home = homedir();
+  if (home !== path.resolve(home)) {
+    throw new Error('The home is no plain absolute path. Nothing was changed. Run the script without arguments.');
+  }
   await mkdir(home, { mode: 0o700 });
   try {
     await use();
