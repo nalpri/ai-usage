@@ -198,6 +198,23 @@ fn the_work_in_a_linked_worktree_counts_for_its_repository() {
     assert!(export.contains(&format!("\"sourcePath\": \"{}\"", linked.display())));
 }
 
+/// The name of a project of this machine was cut in the middle of a character, and a file holds all 32 characters that could
+/// tell it apart from others.
+#[test]
+fn files_that_leave_no_mark_for_this_machine_are_not_named() {
+    let machine = with_sessions();
+    let golden: Golden = serde_json::from_str(include_str!("golden/local.json")).unwrap();
+    let marks: String = ('\u{fdd0}'..='\u{fdef}').collect();
+    let file = &golden.files["laptop.json"];
+    let marked = file.replace(r#""project":"atlas""#, &format!(r#""project":"{marks}""#));
+    assert_ne!(&marked, file);
+    write(machine.at("work/marked.json"), marked).unwrap();
+    assert_eq!(machine.run("merge marked.json --json").code, Some(0));
+    let refusal = Answer::failed("The Sessions of this machine cannot be read beside the ones of these files.");
+    assert_eq!(machine.run("merge --local marked.json"), refusal);
+    assert_eq!(machine.run("projects list --local --paths marked.json"), refusal);
+}
+
 /// The current revision does not take the place of the one that the engine just published.
 #[test]
 fn another_revision_is_not_exported_or_merged() {

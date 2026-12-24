@@ -39,8 +39,8 @@ const WHOLE_SOURCE = {
 };
 const LOCAL = [
   session('atlas', 8, at('/synthetic/atlas')),
-  // Everything that a source can say, after the harness and the machine. An older version gave the label a sign.
-  session('whole', 9, at('/synthetic/atlas', { extra: { sessionLabel: '↳ Session whole' }, source: WHOLE_SOURCE })),
+  // Everything that a source can say, in a row that an older version published.
+  session('whole', 9, at('/synthetic/atlas', { partial: true, source: WHOLE_SOURCE })),
   session('worktree', 15, at('/synthetic/atlas/.claude/worktrees/one/inner', { project: 'one' })),
   session('of the root', 20, at('/.claude/worktrees/of the root', { project: 'nameless' })),
   session('claude', 25, at('/synthetic/tool', { harnessKey: 'claude', project: 'tool', extra: { rawProject: 'raw' } })),
@@ -85,14 +85,21 @@ const storeOf = ({ aliases = [{ match: ['*/tool'], name: 'Renamed' }], rows = BO
     ...support,
   }),
 });
+/** Older versions added signs to the label. */
+const OLD_LABEL = `UPDATE served_report_rows
+  SET source_row_json = json_set(source_row_json, '$.sessionLabel', json_extract(source_row_json, '$.name') || ' ~')
+  WHERE json_extract(source_row_json, '$.partial') = 1; ${MEASURED}`;
 const STORES = {
-  published: storeOf({
-    datasets: { kept: { b: [1.5, HALF] }, providerStatus: providerStatus('ok') },
-    facets: { cursor: { commitAttribution: 1, kept: `é ${HALF}` }, last: null },
-  }),
+  published: {
+    ...storeOf({
+      datasets: { kept: { b: [1.5, HALF] }, providerStatus: providerStatus('ok') },
+      facets: { cursor: { commitAttribution: 1, kept: `é ${HALF}` }, last: null },
+    }),
+    damage: OLD_LABEL,
+  },
   'no Sessions': storeOf({ rows: [] }),
   'Sessions of others': storeOf({ rows: OTHERS, warnings: [] }),
-  'a provider that is none': storeOf({ datasets: { providerStatus: providerStatus('unheard of') } }),
+  'a provider that is none': storeOf({ datasets: { kept: 1, providerStatus: providerStatus('unheard of') } }),
   'a row without a source': { ...storeOf(), damage: withoutSource('ordinal = 0') },
   'a row that is wrong': { ...storeOf(), damage: WRONG_TOTAL },
   // The Sessions that are added are none, so the message tells whether they were counted or read first.
