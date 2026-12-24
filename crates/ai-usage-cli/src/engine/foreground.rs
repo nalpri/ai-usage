@@ -9,6 +9,7 @@ use ai_usage_control::bounds;
 use ai_usage_control::command::Command;
 use ai_usage_control::document::Document as _;
 use ai_usage_control::envelope::{CommandRequest, ForegroundOutcome};
+use ai_usage_control::error::ErrorCode;
 use ai_usage_control::execution::Execution;
 use ai_usage_control::identity::CommandId;
 use ai_usage_control::output::Output;
@@ -108,7 +109,7 @@ fn answer_of(ended: Ended, request: &CommandRequest) -> Result<Output, EngineErr
                 return Err(EngineError::AnotherCommand);
             }
             let output = completion.outcome.map_err(|error| {
-                if lacks_source(&status, &request.command) {
+                if error.code == ErrorCode::CommandFailed && lacks_source(&status, &request.command) {
                     EngineError::SourceNotPorted
                 } else {
                     EngineError::Refused(error.message)

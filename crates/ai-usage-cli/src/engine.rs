@@ -132,7 +132,8 @@ async fn ready_status(client: &Client, cancelled: &CancellationToken) -> Result<
     }
 }
 
-/// Whether a report was asked for that needs a source which this engine does not have.
+/// Whether a report was asked for that needs a source which this engine does not have. Such an engine looks for that before
+/// anything else, and answers that the command failed. An answer with another code is about something else.
 fn lacks_source(status: &Status, command: &Command) -> bool {
     let Command::CollectFreshReport {
         harness,

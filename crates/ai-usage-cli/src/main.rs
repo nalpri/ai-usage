@@ -59,8 +59,9 @@ fn main() -> ExitCode {
 
 async fn run() -> io::Result<ExitCode> {
     let mut signals = Signals::listen()?;
-    let (output, errors) = (Output::of(io::stdout())?, Output::of(io::stderr())?);
-    let cancelled = CancellationToken::new();
+    let (cancelled, hung_up) = (CancellationToken::new(), CancellationToken::new());
+    let output = Output::of(io::stdout(), hung_up.clone())?;
+    let errors = Output::of(io::stderr(), hung_up.clone())?;
     let arguments: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|argument| argument.to_string_lossy().into_owned())
@@ -89,6 +90,9 @@ async fn run() -> io::Result<ExitCode> {
                 }
                 heard.push(code);
                 cancelled.cancel();
+                if code == HUNG_UP {
+                    hung_up.cancel();
+                }
             }
         }
     }

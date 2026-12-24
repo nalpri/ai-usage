@@ -11,16 +11,24 @@ use rustix::io::Errno;
 use serde::Serialize;
 use serde_json::Serializer;
 use serde_json::ser::{Formatter, PrettyFormatter};
+use tokio_util::sync::CancellationToken;
 
 /// One of the outputs of this program. A full pipe is waited for on another thread, so that the program goes on listening
 /// to signals.
 #[derive(Clone)]
-pub(crate) struct Output(Arc<File>);
+pub(crate) struct Output {
+    file: Arc<File>,
+    /// The terminal was closed: whoever asked is gone, and a reader that did not read until now may never do it.
+    hung_up: CancellationToken,
+}
 
 impl Output {
-    pub(crate) fn of(output: impl AsFd) -> io::Result<Self> {
+    pub(crate) fn of(output: impl AsFd, hung_up: CancellationToken) -> io::Result<Self> {
         let own = output.as_fd().try_clone_to_owned()?;
-        Ok(Self(Arc::new(own.into())))
+        Ok(Self {
+            file: Arc::new(own.into()),
+            hung_up,
+        })
     }
 
     /// Writes a text for a person. A reader that left early, as `head` does, is no failure and is told nothing.
@@ -28,11 +36,19 @@ impl Output {
         let _is_read = self.deliver(text).await;
     }
 
-    /// Writes what must be read whole, or not be taken for it.
+    /// Writes what must be read whole, or not be taken for it. Fails at once when the terminal is closed.
     pub(crate) async fn deliver(&self, text: impl Into<Vec<u8>>) -> io::Result<()> {
-        let (output, text) = (Arc::clone(&self.0), text.into());
-        let written = tokio::task::spawn_blocking(move || write_whole(&output, &text));
-        written.await.map_err(io::Error::other)?
+        let (output, text) = (Arc::clone(&self.file), text.into());
+        let writing = async {
+            // It only begins when it is first waited for, which is never when the terminal was closed before.
+            let written = tokio::task::spawn_blocking(move || write_whole(&output, &text));
+            written.await.map_err(io::Error::other)?
+        };
+        tokio::select! {
+            biased;
+            () = self.hung_up.cancelled() => Err(io::ErrorKind::Interrupted.into()),
+            written = writing => written,
+        }
     }
 }
 
