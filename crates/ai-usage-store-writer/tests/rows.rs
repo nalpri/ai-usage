@@ -17,7 +17,7 @@ use ai_usage_store_writer::rows::retire::{Retired, retire_sessions};
 use jiff::Timestamp;
 use older_stores::{Contents, contents_of};
 use rows_steps::{Step, clock, collected};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -125,11 +125,11 @@ struct Golden {
 #[test]
 fn sequences_leave_the_tables_that_the_typescript_store_left() {
     for (sequence, line) in include_str!("golden/rows.jsonl").lines().enumerate() {
-        let store = Store::new();
+        let mut store = Store::new();
         let steps: Vec<Golden> = serde_json::from_str(line).unwrap();
         for (place, golden) in steps.iter().enumerate() {
             let at = format!("operation {place} of sequence {sequence}");
-            assert_eq!(golden.step.run(&store.path), golden.answer, "the answer to {at}");
+            assert_eq!(golden.step.run(&mut store.writer), golden.answer, "the answer to {at}");
             let rows = store.contents().rows;
             for (table, expected) in &golden.tables {
                 let found = match table.as_str() {
@@ -223,6 +223,53 @@ fn a_batch_with_one_row_that_is_refused_stores_nothing() {
     assert_eq!(error.reason(), StoreErrorReason::StorageFailure);
     assert_eq!(error.operation(), "importMergeRows");
     assert_eq!(store.contents(), before);
+}
+
+/// The record of the source turns of a row says which lines of an export it counts.
+#[test]
+fn the_record_of_a_session_follows_its_new_content_when_it_is_sound() {
+    let keys = ["0".repeat(32), "a".repeat(32)];
+    let text = keys.join("\n");
+    let digest = |text: &str| hex::encode(Sha256::digest(text));
+    let unsorted = [keys[1].as_str(), &keys[0]].join("\n");
+    let twice = [keys[0].as_str(), &keys[0]].join("\n");
+    let export = Some("/fixture/export.csv");
+    let cases = [
+        ("a sound record", None, 2, digest(&text), text.clone(), true),
+        ("a row of an export", export, 2, digest(&text), text.clone(), false),
+        ("another count", None, 3, digest(&text), text.clone(), false),
+        ("another digest", None, 2, digest("another"), text.clone(), false),
+        ("keys in another order", None, 2, digest(&unsorted), unsorted, false),
+        ("one key twice", None, 2, digest(&twice), twice, false),
+        ("a key that is too short", None, 1, digest("0a"), "0a".to_owned(), false),
+    ];
+    for (what, artifact, count, digest, keys, is_kept) in cases {
+        let mut store = Store::new();
+        let of_calls = |calls| {
+            let mut row = session("one", calls);
+            row.source.artifact_path = artifact.map(|path: &str| Some(path.to_owned()));
+            row
+        };
+        store.import(&[of_calls(1)], MORNING);
+        Connection::open(&store.path)
+            .unwrap()
+            .execute(
+                "INSERT INTO usage_row_source_turns
+                 SELECT row_key, harness_key, 1, content_hash, ?, ?, ?, 0, '' FROM usage_rows",
+                params![count, digest, keys],
+            )
+            .unwrap();
+        let before = store.rows("usage_row_source_turns");
+        store.import(&[of_calls(2)], SAME_HOUR);
+        if is_kept {
+            let of_new_content =
+                "SELECT row_content_hash = content_hash AND coverage_only = 1 AND recorded_at = last_seen_at
+                                  FROM usage_rows JOIN usage_row_source_turns USING (row_key)";
+            assert_eq!(store.read::<bool>(of_new_content), [true], "{what}");
+        } else {
+            assert_eq!(store.rows("usage_row_source_turns"), before, "{what}");
+        }
+    }
 }
 
 /// The readers of `generation` only ask whether it is the one they know. `rows_typescript.rs` publishes both stores.

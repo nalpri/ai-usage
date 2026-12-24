@@ -6,8 +6,6 @@
 )]
 #![allow(dead_code, unreachable_pub, reason = "each test program uses a part of it")]
 
-use std::path::Path;
-
 use ai_usage_domain::stored_row::RowMachine;
 use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
 use ai_usage_platform::clock::Clock;
@@ -113,13 +111,13 @@ fn instant(text: &str) -> Timestamp {
 
 impl Step {
     /// Does the operation, and answers as the TypeScript store does.
-    pub fn run(&self, store: &Path) -> Value {
+    pub fn run(&self, writer: &mut StoreWriter) -> Value {
+        let store = writer.path().to_path_buf();
         if let Self::Sql { sql } = self {
-            Connection::open(store).unwrap().execute_batch(sql).unwrap();
+            Connection::open(&store).unwrap().execute_batch(sql).unwrap();
             return Value::Null;
         }
-        let mut writer = StoreWriter::open(store, &clock()).unwrap();
-        match self.answer(&mut writer) {
+        match self.answer(writer) {
             Ok(answer) => answer,
             Err(error) => json!({
                 "message": error.to_string().replace(store.to_str().unwrap(), "<store>"),

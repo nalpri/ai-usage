@@ -151,7 +151,7 @@ const recordOf = (row) => {
 };
 
 /** What the import never writes itself, and may find: what other operations, other versions or a damage left. */
-const damageOf = (row) => {
+const damageOf = (row, other) => {
   const where = `WHERE row_key = ${literal(row.row_key)}`;
   const set = (values) => `UPDATE usage_rows SET ${values} ${where}`;
   const superseded = () => {
@@ -167,6 +167,8 @@ const damageOf = (row) => {
     superseded,
     () => set("source_authority = 'portable-opaque'"),
     () => set("source_authority = 'portable-opaque'"),
+    () => set(`row_json = ${literal(other.row_json)}`),
+    () => set(`row_json = ${literal(other.row_json)}`),
     () => set("row_json = '{'"),
     () => set('row_json = CAST(row_json AS BLOB)'),
     () => set("row_json = json_set(row_json, '$.tokIn', -1)"),
@@ -178,16 +180,45 @@ const damageOf = (row) => {
     () => set("last_seen_at = '2026-06-01T08:59:59.999Z'"),
     () => set("status = 'deleted'"),
     () => set("active_date = '2026-01-01T00:00:00.000Z', machine_label = 'Desk', fleet_metadata_valid = 1"),
-    () => `UPDATE usage_rows SET machine_label = 'Old name', fleet_metadata_valid = 1 ${where}`,
+    () => `UPDATE usage_rows SET machine_label = 'Old name' ${where}`,
+    () => `UPDATE usage_rows SET origin_machine_id = 'machine-d', machine_label = 'Desk' ${where}`,
     () => 'DELETE FROM usage_machine_fleet_order',
     () => `UPDATE usage_row_enrichments SET schema_version = 2 ${where}`,
   ])();
 };
 
+/** An operation that meets the row that a statement changed just before. */
+const meeting = (row, known, at) => {
+  const machine = { id: row.origin_machine_id, label: pick([row.machine_label, 'Desk', 'Workshop']) };
+  const given = known.filter(
+    ({ source }) => source.harnessKey === row.harness_key && source.sourceSessionId === row.source_session_id,
+  );
+  const kind = pick([...(given.length === 0 ? [] : ['rows', 'rows', 'rows']), 'retire', 'label', 'savings']);
+  if (kind === 'rows') {
+    const last = given.at(-1);
+    return { at, kind, machine, rows: [pick([last, { ...last, calls: last.calls + 1 }, pick(given)])] };
+  }
+  if (kind === 'retire') {
+    return { at, harnessKey: row.harness_key, kind, machine, sessionIds: [row.source_session_id ?? 'none'] };
+  }
+  return kind === 'label'
+    ? { at, kind, machine }
+    : { at, kind, savings: [{ rowKey: row.row_key, ...savingsOf() }] };
+};
+
 /** The next operation on a store, from what was given to it before. */
 const nextOf = (dbPath, known, at) => {
+  if (known.changed !== undefined) {
+    const row = known.changed;
+    known.changed = undefined;
+    return meeting(row, known.rows, at);
+  }
+  return anyOf(dbPath, known, at);
+};
+const anyOf = (dbPath, memory, at) => {
+  const known = memory.rows;
   const machine = pick(MACHINES);
-  const kind = pick(['rows', 'rows', 'rows', 'rows', 'rows', 'retire', 'retire', 'label', 'savings', 'sql', 'sql']);
+  const kind = pick(['rows', 'rows', 'rows', 'retire', 'label', 'savings', 'sql', 'sql', 'sql']);
   if (kind === 'rows') {
     const again = known.length === 0 ? [] : several(6, () => pick(known));
     const changed = again.map((row) => (chance(0.6) ? row : { ...row, calls: row.calls + 1, name: pick(NAMES) }));
@@ -223,9 +254,12 @@ const nextOf = (dbPath, known, at) => {
   } catch {
     isWhole = false;
   }
-  return { kind, sql: isWhole && typeof row.row_json === 'string' ? pick([recordOf, damageOf])(row) : damageless(row) };
+  if (!isWhole || typeof row.row_json !== 'string') {
+    return { kind, sql: `DELETE FROM usage_rows WHERE row_key = ${literal(row.row_key)}` };
+  }
+  memory.changed = chance(0.8) ? row : undefined;
+  return { kind, sql: pick([recordOf, damageOf])(row, pick(stored)) };
 };
-const damageless = (row) => `DELETE FROM usage_rows WHERE row_key = ${literal(row.row_key)}`;
 
 /** What the TypeScript store answers to an operation. */
 const answerTo = async (dbPath, step) => {
@@ -312,8 +346,8 @@ const digestsOf = (dbPath) => {
   }
 };
 
-const GOLDEN_SEQUENCES = 12;
-const GOLDEN_STEPS = 12;
+const GOLDEN_SEQUENCES = 16;
+const GOLDEN_STEPS = 20;
 
 const operations = {
   compare: async ([directory, seed, sequences]) => {
@@ -324,7 +358,7 @@ const operations = {
       const store = path.join(directory, `typescript-${sequence}.sqlite`);
       const copy = path.join(directory, `rust-${sequence}.sqlite`);
       copyOf(empty, store);
-      const known = [];
+      const known = { rows: [] };
       const clock = { at: START };
       for await (const _filled of run(store, 6 + below(10), known, clock)) {
         // Only the TypeScript store fills this one.
@@ -351,7 +385,7 @@ const operations = {
       const store = path.join(directory, `${sequence}.sqlite`);
       copyOf(empty, store);
       const steps = [];
-      for await (const done of run(store, GOLDEN_STEPS, [], { at: START })) {
+      for await (const done of run(store, GOLDEN_STEPS, { rows: [] }, { at: START })) {
         steps.push({ ...done, tables: digestsOf(store) });
       }
       lines.push(JSON.stringify(steps));

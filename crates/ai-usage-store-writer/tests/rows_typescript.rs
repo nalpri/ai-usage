@@ -69,17 +69,21 @@ fn stores_hold_what_the_typescript_store_would_hold() {
         .spawn()
         .unwrap();
     let mut go_on = typescript.stdin.take().unwrap();
-    let mut at = (0, PathBuf::new(), PathBuf::new());
+    let mut stores = None;
+    let mut filled = 0;
     let mut met = BTreeMap::new();
     let mut is_finished = false;
     for line in BufReader::new(typescript.stdout.take().unwrap()).lines() {
         let line = line.unwrap();
         match serde_json::from_str(&line).unwrap() {
-            Line::Filled { sequence, store, copy } => at = (sequence, store, copy),
+            Line::Filled { sequence, store, copy } => {
+                stores = Some((sequence, store, StoreWriter::open(&copy, &clock()).unwrap()));
+                filled += 1;
+            }
             Line::Done { step, answer } => {
-                let (sequence, store, copy) = &at;
+                let (sequence, store, copy) = stores.as_mut().unwrap();
                 assert_eq!(step.run(copy), answer, "the answer in sequence {sequence} to {line}");
-                let (rust, typescript) = (contents_of(copy), contents_of(store));
+                let (rust, typescript) = (contents_of(copy.path()), contents_of(store));
                 for (table, rows) in &typescript.rows {
                     assert_eq!(
                         rust.rows.get(table),
@@ -101,7 +105,7 @@ fn stores_hold_what_the_typescript_store_would_hold() {
     drop(go_on);
     assert!(typescript.wait().unwrap().success());
     assert!(is_finished);
-    println!("{} stores: {met:#?}", at.0 + 1);
+    println!("{filled} stores: {met:#?}");
 }
 
 /// Counts what the operations did, to see that every rule was met.
