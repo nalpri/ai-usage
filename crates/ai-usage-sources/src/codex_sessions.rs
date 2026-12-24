@@ -32,8 +32,8 @@ use self::rollout::RolloutReader;
 use self::rows::{Entry, Place};
 use self::session::CodexSession;
 use self::warnings::{Lost, Refused, Told, Withheld};
-use crate::cache::{CacheTrouble, FileCache};
-use crate::input::{HistoryError, HistoryFault, Stamp};
+use crate::cache::{CacheTrouble, FileCache, Method};
+use crate::input::{self, HistoryError, Stamp};
 use crate::jsonl::{ReadLimits, read_records};
 use crate::warning::CollectionWarning;
 
@@ -75,8 +75,8 @@ impl CodexPlaces {
 pub struct Budget {
     /// In each of the two directories. The files that changed last are read.
     pub files: usize,
-    /// The files that it looks at, in each of the two directories, before it gives up.
-    pub visited_files: usize,
+    /// The files and directories that it goes over, in each of the two directories, before it gives up.
+    pub visited_entries: usize,
     pub depth: usize,
     pub file_bytes: u64,
     pub archive_content_bytes: u64,
@@ -87,7 +87,7 @@ impl Default for Budget {
     fn default() -> Self {
         Self {
             files: 50_000,
-            visited_files: 1_000_000,
+            visited_entries: 1_000_000,
             depth: 64,
             file_bytes: 1024 * 1024 * 1024,
             archive_content_bytes: 256 * 1024 * 1024,
@@ -143,13 +143,18 @@ pub fn collect(
     now: Instant,
     cancellation: &CancellationToken,
 ) -> Result<CodexCollection, HistoryError> {
+    let go_on = || input::go_on(cancellation).map_err(|fault| fault.at(&places.sessions));
+    go_on()?;
     if !places.exists() {
         return Ok(CodexCollection::default());
     }
-    let files = files::list(places, budget)?;
+    let files = files::list(places, budget, cancellation)?;
     let mut pass = read_all(places, budget, &files, cancellation)?;
-    let thread_failure = threads::complete(&mut pass.readings, &places.databases);
-    Ok(collected(pass, places, &files, thread_failure.as_ref(), now))
+    let thread_failure = threads::complete(&mut pass.readings, &places.databases, cancellation);
+    go_on()?;
+    let collection = collected(pass, places, &files, thread_failure.as_ref(), now);
+    go_on()?;
+    Ok(collection)
 }
 
 fn read_all(
@@ -169,18 +174,17 @@ fn read_all(
         let oversized = read_records(path, limits, cancellation, |record| reader.visit(record))?;
         Ok(reader.finish(oversized))
     };
+    let method = Method::new(CACHE_VERSION, limits, &zone);
     let mut cache = if files.paths.is_empty() {
-        FileCache::unused()
+        FileCache::unused(method)
     } else {
-        FileCache::open(&places.cache, CACHE_VERSION)
+        FileCache::open(&places.cache, method)
     };
     let mut pass = Pass::default();
     for path in &files.paths {
-        let session = if cancellation.is_cancelled() {
-            Err(HistoryFault::Cancelled.at(path))
-        } else {
-            session_of(path, &places.archived_sessions, &mut cache, read)
-        };
+        let session = input::go_on(cancellation)
+            .map_err(|fault| fault.at(path))
+            .and_then(|()| session_of(path, &places.archived_sessions, &mut cache, read));
         match session {
             Ok(session) => pass.readings.push(Reading {
                 path: path.clone(),
@@ -335,6 +339,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::input::HistoryFault;
 
     #[test]
     fn what_changes_while_it_is_read_is_read_again() {
@@ -343,7 +348,13 @@ mod tests {
         fs::create_dir(&archived).unwrap();
         let path = home.path().join("rollout-a.jsonl");
         fs::write(&path, "one").unwrap();
-        let mut cache = FileCache::open(&home.path().join("cache/readings.sqlite"), CACHE_VERSION);
+        let limits = ReadLimits {
+            file_bytes: 1000,
+            archive_content_bytes: 1000,
+            record_bytes: 1000,
+        };
+        let method = Method::new(CACHE_VERSION, limits, &TimeZone::UTC);
+        let mut cache = FileCache::open(&home.path().join("cache/readings.sqlite"), method);
         // What happens while it is read, each time that it is collected.
         let write_more = || fs::write(&path, "one and two").unwrap();
         let nothing = || {};

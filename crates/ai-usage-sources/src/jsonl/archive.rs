@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek as _, SeekFrom};
 
+use tokio_util::sync::CancellationToken;
 use zstd::stream::read::Decoder;
 
 use crate::input::HistoryFault;
@@ -19,9 +20,14 @@ pub(super) struct Archive<'file> {
 
 impl<'file> Archive<'file> {
     /// Refuses an archive before any of it is decompressed, if its frame is not whole or says that it holds too much.
-    pub(super) fn open(file: &'file File, size: u64, most_bytes: u64) -> Result<Self, HistoryFault> {
+    pub(super) fn open(
+        file: &'file File,
+        size: u64,
+        most_bytes: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, HistoryFault> {
         let mut reader = BufReader::with_capacity(64, file);
-        let frame = Frame::read(&mut reader).map_err(|error| {
+        let frame = Frame::read(&mut reader, size, cancellation).map_err(|error| {
             if error.kind() == io::ErrorKind::UnexpectedEof {
                 damaged("the frame is not whole")
             } else {
@@ -82,7 +88,12 @@ struct Frame {
 }
 
 impl Frame {
-    fn read(reader: &mut BufReader<&File>) -> io::Result<Result<Self, HistoryFault>> {
+    /// Reads no further than `size`, however much the file grows meanwhile.
+    fn read(
+        reader: &mut BufReader<&File>,
+        size: u64,
+        cancellation: &CancellationToken,
+    ) -> io::Result<Result<Self, HistoryFault>> {
         if bytes::<4>(reader)? != MAGIC {
             return Ok(Err(damaged("no frame of zstd")));
         }
@@ -102,23 +113,28 @@ impl Frame {
             2 => Some(u64::from(u32::from_le_bytes(bytes(reader)?))),
             _ => Some(u64::from_le_bytes(bytes(reader)?)),
         };
-        loop {
+        let mut end = reader.stream_position()?;
+        let mut is_last = false;
+        while !is_last {
+            if cancellation.is_cancelled() {
+                return Ok(Err(HistoryFault::Cancelled));
+            }
             let [low, middle, high] = bytes::<3>(reader)?;
             let header = u32::from_le_bytes([low, middle, high, 0]);
-            let size = match (header >> 1) & 0x03 {
+            let block = match (header >> 1) & 0x03 {
                 // One byte, that many times.
                 1 => 1,
                 3 => return Ok(Err(damaged("a reserved type of block"))),
-                _ => i64::from(header >> 3),
+                _ => header >> 3,
             };
-            reader.seek_relative(size)?;
-            if header & 1 != 0 {
-                break;
+            end += 3 + u64::from(block);
+            if end > size {
+                return Ok(Err(damaged("the frame is not whole")));
             }
+            reader.seek_relative(i64::from(block))?;
+            is_last = header & 1 != 0;
         }
-        reader.seek_relative(if has_checksum { 4 } else { 0 })?;
-        // Past the end of the file when the last block or the checksum is cut.
-        let end = reader.stream_position()?;
+        end += if has_checksum { 4 } else { 0 };
         Ok(Ok(Self { content, end }))
     }
 }

@@ -17,7 +17,7 @@ use serde_json::Value;
 use self::gate::{Beginning, Record};
 use self::tasks::{Interval, OpenTasks, Task};
 use self::tokens::{Counter, Pending, PendingResponse};
-use super::fields::{instant, is, object, text};
+use super::fields::{instant, is, is_name, is_number, is_object, object, text};
 use super::origin::{Subagent, reviewed_session};
 use super::session::{CodexSession, Phase, SubagentKind, UNNAMED_MODEL};
 use super::work::WorkObserver;
@@ -59,13 +59,14 @@ struct Effort {
 }
 
 impl Effort {
-    fn read(model: &str, context: &Value) -> Self {
-        Self {
+    /// `None` when one of the names is none.
+    fn read(model: &str, context: &Value) -> Option<Self> {
+        let effort = text(context, "effort").or_else(|| text(context, "reasoning_effort"));
+        let are_names = is_name(model) && effort.is_none_or(is_name);
+        are_names.then(|| Self {
             model: model.to_owned(),
-            effort: text(context, "effort")
-                .or_else(|| text(context, "reasoning_effort"))
-                .map(str::to_owned),
-        }
+            effort: effort.map(str::to_owned),
+        })
     }
 }
 
@@ -119,7 +120,7 @@ impl<'zone> RolloutReader<'zone> {
             Record::Known => {}
             Record::Unknown(name) => self.count_unknown(name),
             Record::Read => match json_input::from_str::<Value>(line) {
-                Ok(event) if event.is_object() => self.visit_event(&event, beginning.is_tool_call()),
+                Ok(event) if is_object(&event) => self.visit_event(&event, beginning.is_tool_call()),
                 _ => {
                     self.pending_response = None;
                     self.session.unreadable_records += 1;
@@ -232,7 +233,7 @@ impl<'zone> RolloutReader<'zone> {
                 .and_then(|timestamp| instant(Some(timestamp), self.zone))
                 .unwrap_or(at),
             has_inherited_records: forked_from.is_some()
-                || meta.get("subagent_history_start_ordinal").is_some_and(Value::is_number),
+                || meta.get("subagent_history_start_ordinal").is_some_and(is_number),
             counted_task: None,
             pending: None,
         });
@@ -259,6 +260,10 @@ impl<'zone> RolloutReader<'zone> {
     }
 
     fn visit_context(&mut self, model: &str, context: &Value, at: Instant) {
+        let Some(effort) = Effort::read(model, context) else {
+            self.session.unreadable_records += 1;
+            return;
+        };
         let turn = text(context, "turn_id");
         let task = self.tasks.position(turn);
         if let Some(child) = &mut self.child {
@@ -272,7 +277,7 @@ impl<'zone> RolloutReader<'zone> {
                         child.pending = Some(Pending::new(turn));
                     }
                 }
-                self.current = Effort::read(model, context);
+                self.current = effort.clone();
             }
         }
         let Some(task) = task
@@ -281,7 +286,7 @@ impl<'zone> RolloutReader<'zone> {
         else {
             return;
         };
-        self.current = Effort::read(model, context);
+        self.current = effort;
         if !task.has_context {
             task.has_context = true;
             self.session.turns += 1;

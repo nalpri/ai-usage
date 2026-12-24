@@ -8,12 +8,13 @@ use ai_usage_domain::instant::Instant;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row};
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 use super::Reading;
-use super::fields::{instant_of_seconds, some_text};
+use super::fields::{instant_of_seconds, is_name, some_text};
 use super::origin::{Subagent, reviewed_session};
 use super::session::{CodexSession, SubagentKind, UNNAMED_MODEL};
-use crate::input::{HistoryError, HistoryFault, database_path};
+use crate::input::{HistoryError, HistoryFault, database_path, go_on};
 use crate::session_label::{derived_label, is_usable};
 
 /// Codex writes while others read. It never holds the database for long.
@@ -37,9 +38,13 @@ struct Thread {
 }
 
 /// Completes the Sessions with their threads, all of them or none, and tells why none.
-pub(super) fn complete(readings: &mut [Reading], databases: &[PathBuf]) -> Option<HistoryError> {
+pub(super) fn complete(
+    readings: &mut [Reading],
+    databases: &[PathBuf],
+    cancellation: &CancellationToken,
+) -> Option<HistoryError> {
     let threads = match databases.iter().find(|path| path.exists()) {
-        Some(path) => threads_of(readings, path).map_err(|fault| fault.at(path)),
+        Some(path) => threads_of(readings, path, cancellation).map_err(|fault| fault.at(path)),
         None => Ok(Vec::new()),
     };
     let failure = match threads {
@@ -62,7 +67,11 @@ pub(super) fn complete(readings: &mut [Reading], databases: &[PathBuf]) -> Optio
 }
 
 /// The threads, with the place of the Session that each belongs to.
-fn threads_of(readings: &[Reading], path: &Path) -> Result<Vec<(usize, Thread)>, HistoryFault> {
+fn threads_of(
+    readings: &[Reading],
+    path: &Path,
+    cancellation: &CancellationToken,
+) -> Result<Vec<(usize, Thread)>, HistoryFault> {
     let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
     for (index, reading) in readings.iter().enumerate() {
         if let Some(id) = &reading.session.id {
@@ -71,11 +80,12 @@ fn threads_of(readings: &[Reading], path: &Path) -> Result<Vec<(usize, Thread)>,
     }
     let mut connection = open(path)?;
     let transaction = connection.transaction()?;
-    let parents = parents_of(&transaction)?;
+    let parents = parents_of(&transaction, cancellation)?;
     let mut statement = transaction.prepare(THREADS)?;
     let mut rows = statement.query(())?;
     let mut threads = Vec::new();
     while let Some(row) = rows.next()? {
+        go_on(cancellation)?;
         let Some(id) = text_of(row, 0)? else {
             continue;
         };
@@ -103,12 +113,16 @@ fn open(path: &Path) -> Result<Connection, HistoryFault> {
 }
 
 /// The parent of each thread that has exactly one.
-fn parents_of(connection: &Connection) -> Result<HashMap<String, String>, rusqlite::Error> {
+fn parents_of(
+    connection: &Connection,
+    cancellation: &CancellationToken,
+) -> Result<HashMap<String, String>, HistoryFault> {
     let mut parents = HashMap::new();
     let mut doubtful = HashSet::new();
     let mut statement = connection.prepare(EDGES)?;
     let mut rows = statement.query(())?;
     while let Some(row) = rows.next()? {
+        go_on(cancellation)?;
         let (Some(parent), Some(child)) = (text_of(row, 0)?, text_of(row, 1)?) else {
             continue;
         };
@@ -158,7 +172,7 @@ impl Thread {
             agent_name: subagent.and_then(|subagent| subagent.name),
             thread_source: text_of(row, 4)?,
             directory: text_of(row, 1)?,
-            model: text_of(row, 5)?,
+            model: text_of(row, 5)?.filter(|model| is_name(model)),
             reviewed: request
                 .filter(|_| is_review)
                 .and_then(reviewed_session)

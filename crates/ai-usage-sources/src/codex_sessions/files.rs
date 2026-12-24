@@ -6,9 +6,10 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use ai_usage_domain::text::utf16_order;
+use tokio_util::sync::CancellationToken;
 
 use super::{Budget, CodexPlaces};
-use crate::input::{HistoryError, NewestFiles, WalkLimits, newest_files};
+use crate::input::{HistoryError, NewestFiles, WalkLimits, is_directory, newest_files};
 
 const PLAIN: &str = ".jsonl";
 const ARCHIVE: &str = ".zst";
@@ -29,17 +30,23 @@ impl ListedFiles {
     }
 }
 
-/// Fails when the active histories cannot be listed. The archived ones are only missing then.
-pub(super) fn list(places: &CodexPlaces, budget: &Budget) -> Result<ListedFiles, HistoryError> {
+/// Fails when the active histories cannot be listed, or when it is cancelled. Without the archived ones, only they are
+/// missing.
+pub(super) fn list(
+    places: &CodexPlaces,
+    budget: &Budget,
+    cancellation: &CancellationToken,
+) -> Result<ListedFiles, HistoryError> {
     let limits = WalkLimits {
         depth: budget.depth,
         files: budget.files,
-        visited_files: budget.visited_files,
+        entries: budget.visited_entries,
     };
-    let newest = |root: &Path| newest_files(root, limits, |name| stem_of(name).is_some());
+    let newest = |root: &Path| newest_files(root, limits, cancellation, |name| stem_of(name).is_some());
     let active = newest(&places.sessions)?;
     let (archived, archive_failure) = match newest(&places.archived_sessions) {
         Ok(archived) => (archived, None),
+        Err(failure) if failure.is_cancelled() => return Err(failure),
         Err(failure) => (NewestFiles::default(), Some(failure)),
     };
     Ok(ListedFiles {
@@ -125,7 +132,8 @@ fn where_it_may_be(listed: &Path, archived_sessions: &Path) -> Vec<PathBuf> {
         compressed.push(ARCHIVE);
         places.push(PathBuf::from(compressed));
     }
-    if listed.parent() != Some(archived_sessions) {
+    // A link would lead out of the histories, and is not followed when they are listed either.
+    if listed.parent() != Some(archived_sessions) && is_directory(archived_sessions) {
         let plain = format!("{}{PLAIN}", stem_of_path(listed));
         places.push(archived_sessions.join(&plain));
         places.push(archived_sessions.join(plain + ARCHIVE));
@@ -165,6 +173,18 @@ mod tests {
             let found = read_where_it_went(&listed, &archived, read).unwrap();
             assert_eq!(found, (path, place.to_owned()));
         }
+    }
+
+    #[test]
+    fn a_history_is_not_searched_behind_a_link() {
+        let home = TempDir::new().unwrap();
+        let elsewhere = home.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(elsewhere.join("rollout-1.jsonl"), "of somebody else").unwrap();
+        let archived = home.path().join("archived");
+        std::os::unix::fs::symlink(&elsewhere, &archived).unwrap();
+        let failure = read_where_it_went(&home.path().join("rollout-1.jsonl"), &archived, read).unwrap_err();
+        assert!(failure.is_missing());
     }
 
     #[test]
