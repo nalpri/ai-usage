@@ -704,10 +704,19 @@ const REQUESTS = [
   'ok',
 ];
 const requestsHome = () => ({
-  files: REQUESTS.map((message, index) => ({
-    ...fixedFile(`request-${index}`, fixedTask(['event_msg', { type: 'user_message', message }])),
-    modified: 1_790_000_000 + index,
-  })),
+  files: [
+    ...REQUESTS.map((message, index) =>
+      fixedFile(`request-${index}`, fixedTask(['event_msg', { type: 'user_message', message }])),
+    ),
+    // The event is what the person wrote, even when it makes no title.
+    fixedFile(
+      'written-twice',
+      fixedTask(
+        ['event_msg', { type: 'user_message', message: 'ok' }],
+        ['response_item', { type: 'message', role: 'user', content: 'Not written by a person' }],
+      ),
+    ),
+  ].map((made, index) => ({ ...made, modified: 1_790_000_000 + index })),
   database: null,
   budget: { files: null, record_bytes: null },
 });
