@@ -31,15 +31,25 @@ const FRAGMENT_GUARD = `<script>
     `;
 
 /**
- * What a reader sees until the first page is there, which waits for its answers. The root layout takes it away. A page that
- * comes soon is not announced by a word that only flashes.
+ * What a reader sees until the first page is there, which waits for its answers. The root layout takes it away.
+ *
+ * - A page that comes soon is not announced by a word that only flashes. The wait is a delay, which the stylesheet leaves
+ *   as it is for a reader who wants less motion.
+ * - The router hears Back and Forward from the end of its first navigation on. Before that, the entry that the reader went
+ *   to is opened by the browser. The router would write the address that it began with over it.
+ * - A script that does not come leaves no page to wait for, and neither does a browser without scripts.
  */
 const OPENING = `<style>
-      #opening {
-        animation: opening 400ms step-end;
+      .opening {
         display: grid;
         min-height: 100vh;
         place-items: center;
+      }
+      #opening {
+        animation: opening 1ms 400ms backwards;
+      }
+      #opening[hidden] {
+        display: none;
       }
       @keyframes opening {
         from {
@@ -47,7 +57,28 @@ const OPENING = `<style>
         }
       }
     </style>
-    <p id="opening">Loading ai-usage…</p>
+    <p class="opening" id="opening" role="status">Loading ai-usage…</p>
+    <script>
+      {
+        const opening = document.getElementById('opening');
+        addEventListener('popstate', () => {
+          if (opening.isConnected) {
+            location.reload();
+          }
+        });
+        addEventListener('unhandledrejection', () => {
+          opening.textContent = 'ai-usage could not be loaded. Load the page again.';
+        });
+      }
+    </script>
+    <noscript>
+      <style>
+        #opening {
+          display: none;
+        }
+      </style>
+      <p class="opening">ai-usage needs JavaScript to show its pages. Allow it, then load the page again.</p>
+    </noscript>
     `;
 
 /** The document of the current application without the nonce, which SvelteKit refuses in a page that it writes once. */

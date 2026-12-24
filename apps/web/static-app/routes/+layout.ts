@@ -2,8 +2,8 @@ import { activitySelectionForPage, loadOptionalActivityRange } from '#lib/featur
 import { loadOptionalQuotaRail } from '#lib/features/shell/quota-load.ts';
 import { browserQueryRuntime } from '#lib/query/browser-runtime.ts';
 import type { WebQueryHydrationState } from '#lib/query/client.ts';
-import { createBrowserWebRpcClient } from '#lib/rpc/client.ts';
 import type { LayoutLoad } from '../../src/routes/$types';
+import { openingRpcClient } from '../opening.ts';
 
 export const ssr = false;
 export const trailingSlash = 'never';
@@ -17,8 +17,8 @@ export const load: LayoutLoad = async ({ route, untrack, url }) => {
     return { activityRangeQueryState: emptyQueryState, quotaQueryState: emptyQueryState, runtimeMode };
   }
   const selection = untrack(() => activitySelectionForPage(route.id, new URL(url.href)));
-  const createRpc = () => Promise.resolve(createBrowserWebRpcClient());
-  // Neither read fails: without its answer, the shell asks again for that part.
+  const createRpc = () => Promise.resolve(openingRpcClient());
+  // Neither read fails, and neither waits for long: without its answer, the shell asks again for that part.
   const [quotaQueryState, activityRangeQueryState] = await Promise.all([
     loadOptionalQuotaRail({ createRpc }),
     loadOptionalActivityRange({ createRpc, selection }),

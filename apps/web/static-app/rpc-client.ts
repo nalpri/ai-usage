@@ -108,7 +108,13 @@ const operationAt = (path: readonly string[]): Operation | undefined => {
   return typeof found === 'function' ? (found as Operation) : undefined;
 };
 
-const linkOf = (headers: CallOptions['headers']): ClientLink<InferClientContext<WebContractClient>> => ({
+/** The signals that end a call of this operation, as `report/activityRange`. */
+type LimitsOf = (operation: string) => readonly AbortSignal[];
+
+const linkOf = (
+  headers: CallOptions['headers'],
+  limitsOf: LimitsOf = () => [],
+): ClientLink<InferClientContext<WebContractClient>> => ({
   call: async (path, input, { signal }) => {
     signal?.throwIfAborted();
     const operation = operationAt(path);
@@ -121,9 +127,17 @@ const linkOf = (headers: CallOptions['headers']): ClientLink<InferClientContext<
         status: 501,
       });
     }
-    const called = await operation(input, {
+    const limits = limitsOf(path.join('/'));
+    const ends = [...(signal === undefined ? [] : [signal]), ...limits];
+    const answer = operation(input, {
       ...(headers === undefined ? {} : { headers }),
-      ...(signal === undefined ? {} : { signal }),
+      ...(ends.length === 0 ? {} : { signal: AbortSignal.any(ends) }),
+    });
+    const called = await answer.catch((cause: unknown) => {
+      if (signal?.aborted || !limits.some((limit) => limit.aborted)) {
+        throw cause;
+      }
+      throw new ORPCError('TIMEOUT', { cause, message: 'The web server did not answer in time.' });
     });
     if (called.ok) {
       return called.value;
@@ -136,6 +150,10 @@ export const createBrowserWebRpcClient: CurrentClient['createBrowserWebRpcClient
   createORPCClient<WebContractClient>(
     linkOf(requestOwner === undefined ? undefined : { 'x-ai-usage-request-owner': requestOwner }),
   );
+
+/** A client that waits for no answer longer than its limits. Such an answer is one more that did not come. */
+export const createLimitedWebRpcClient = (limitsOf: LimitsOf): WebContractClient =>
+  createORPCClient<WebContractClient>(linkOf(undefined, limitsOf));
 
 export const createWebRpcQueryUtils: CurrentClient['createWebRpcQueryUtils'] = (client) =>
   createORPCSvelteQueryUtils(client);

@@ -7,9 +7,9 @@ import { reportUnexpectedPrefetchFailure } from '#lib/features/shell/prefetch-er
 import { createAwaitedRouteQueryState } from '#lib/features/shell/query-load.ts';
 import { browserQueryRuntime } from '#lib/query/browser-runtime.ts';
 import type { WebQueryRuntime } from '#lib/query/composition.ts';
-import { createBrowserWebRpcClient } from '#lib/rpc/client.ts';
 import { load as currentLoad } from '../../../src/routes/campaigns/+page.ts';
 import type { PageLoad } from '../../../src/routes/campaigns/$types';
+import { openedWith } from '../../opening.ts';
 
 /** Asks once more after a failure, for what is not there yet. A failure that nobody expects is told, also when it heals. */
 const prefetchOpenedPage = async (runtime: WebQueryRuntime, url: URL): Promise<void> => {
@@ -33,8 +33,8 @@ const prefetchOpenedPage = async (runtime: WebQueryRuntime, url: URL): Promise<v
  */
 const openedPageData = async (url: URL): Promise<CampaignsPageData> => ({
   mode: 'live',
-  queryState: await createAwaitedRouteQueryState({ rpc: createBrowserWebRpcClient() }, (runtime) =>
-    prefetchOpenedPage(runtime, url),
+  queryState: await openedWith((rpc) =>
+    createAwaitedRouteQueryState({ rpc }, (runtime) => prefetchOpenedPage(runtime, url)),
   ),
   tellsUnanswered: true,
 });
