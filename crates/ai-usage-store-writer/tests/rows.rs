@@ -275,7 +275,54 @@ fn the_record_of_a_session_follows_its_new_content_when_it_is_sound() {
     }
 }
 
-/// The readers of `generation` only ask whether it is the one they know. `rows_typescript.rs` publishes both stores.
+#[test]
+fn a_machine_without_an_identity_stores_nothing() {
+    let mut store = Store::new();
+    let before = store.contents();
+    let nobody = RowMachine {
+        id: String::new(),
+        ..desk()
+    };
+    let error = import_batch(&mut store.writer, &nobody, vec![session("one", 1)], instant(MORNING)).unwrap_err();
+    assert_eq!(error.reason(), StoreErrorReason::InvalidInput);
+    assert_eq!(store.contents(), before);
+}
+
+/// SQLite keeps bytes in a column of texts, and a fraction in one of integers. One such row takes no other with it.
+#[test]
+fn a_row_with_a_value_of_another_type_is_written_again() {
+    for damage in [
+        "UPDATE usage_rows SET content_hash = CAST(content_hash AS BLOB)",
+        "UPDATE usage_rows SET last_seen_at = CAST(last_seen_at AS BLOB)",
+        "UPDATE usage_rows SET row_json = CAST(row_json AS BLOB)",
+        "UPDATE usage_row_source_turns SET turn_count = 1.5",
+        "UPDATE usage_row_source_turns SET turn_digest = CAST(turn_digest AS BLOB)",
+        "UPDATE usage_row_source_turns SET turn_keys = CAST(turn_keys AS BLOB)",
+    ] {
+        let mut store = Store::new();
+        store.import(&[session("one", 1)], MORNING);
+        let connection = Connection::open(&store.path).unwrap();
+        let key = "0".repeat(32);
+        connection
+            .execute(
+                "INSERT INTO usage_row_source_turns SELECT row_key, harness_key, 1, content_hash, 1, ?, ?, 0, '' FROM usage_rows",
+                [hex::encode(Sha256::digest(&key)), key],
+            )
+            .unwrap();
+        connection.execute_batch(damage).unwrap();
+        let import = store.import(&[session("one", 2), session("two", 1)], SAME_HOUR);
+        assert_eq!((import.updated, import.inserted), (1, 1), "{damage}");
+        assert_eq!(
+            store.read::<String>(
+                "SELECT DISTINCT typeof(content_hash) || typeof(last_seen_at) || typeof(row_json) FROM usage_rows"
+            ),
+            ["texttexttext"],
+            "{damage}"
+        );
+    }
+}
+
+/// The readers of the two counters only ask whether each is the one they know. `rows_typescript.rs` publishes both stores.
 #[test]
 fn a_pass_stores_the_same_rows_in_one_batch_or_in_many() {
     let rows: Vec<UsageRow> = (0..9).map(|place| session(&place.to_string(), place)).collect();
@@ -285,6 +332,11 @@ fn a_pass_stores_the_same_rows_in_one_batch_or_in_many() {
         parts.import(batch, MORNING);
     }
     assert_eq!((whole.generation(), parts.generation()), (1, 5));
+    let machines = "SELECT value FROM usage_store_metadata WHERE key = 'machine_fleet_generation'";
+    assert_eq!(
+        (whole.read::<i64>(machines), parts.read::<i64>(machines)),
+        (vec![1], vec![5])
+    );
     for table in ["usage_rows", "usage_machine_fleet_order"] {
         assert_eq!(whole.rows(table), parts.rows(table));
     }
@@ -320,6 +372,68 @@ fn only_the_sessions_that_are_named_are_retired() {
     assert_eq!(
         store.read::<i64>("SELECT count(*) FROM usage_rows WHERE status = 'active'"),
         [3]
+    );
+}
+
+#[test]
+fn every_session_that_is_named_is_retired_however_many_there_are() {
+    let mut store = Store::new();
+    let ids: Vec<String> = (0..901).map(|id| id.to_string()).collect();
+    let rows: Vec<UsageRow> = ids.iter().map(|id| session(id, 1)).collect();
+    store.import(&rows, MORNING);
+    let mut named = ids;
+    named.push("missing".to_owned());
+    let retired = Retired {
+        retired: 901,
+        unmatched: 1,
+        ..Retired::default()
+    };
+    let found = retire_sessions(&mut store.writer, &desk(), "codex", &named, instant(SAME_HOUR));
+    assert_eq!(found.unwrap(), retired);
+    assert_eq!(
+        store.read::<i64>("SELECT count(*) FROM usage_rows WHERE status = 'deleted'"),
+        [901]
+    );
+}
+
+/// The columns say that it counts, and the row itself that it was retired.
+#[test]
+fn a_row_that_says_itself_that_it_was_retired_is_not_retired_again() {
+    let mut store = Store::new();
+    store.import(&[session("one", 1)], MORNING);
+    let ids = ["one".to_owned()];
+    let mut retire = || retire_sessions(&mut store.writer, &desk(), "codex", &ids, instant(SAME_HOUR)).unwrap();
+    assert_eq!(retire().retired, 1);
+    Connection::open(&store.path)
+        .unwrap()
+        .execute_batch("UPDATE usage_rows SET status = 'active'")
+        .unwrap();
+    assert_eq!(retire().skipped, 1);
+}
+
+#[test]
+fn a_new_name_is_for_the_rows_that_this_machine_read_and_that_can_be_read() {
+    let mut store = Store::new();
+    store.import(
+        &[session("merged", 1), session("bytes", 1), session("whole", 1)],
+        MORNING,
+    );
+    Connection::open(&store.path)
+        .unwrap()
+        .execute_batch(
+            "UPDATE usage_rows SET source_authority = 'portable-opaque' WHERE source_session_id = 'merged';
+             UPDATE usage_rows SET row_json = CAST(row_json AS BLOB) WHERE source_session_id = 'bytes'",
+        )
+        .unwrap();
+    let workshop = RowMachine {
+        label: "Workshop".to_owned(),
+        ..desk()
+    };
+    let named = update_machine_label(&mut store.writer, &workshop, instant(SAME_HOUR)).unwrap();
+    assert_eq!((named.updated_rows, named.skipped_rows), (1, 1));
+    assert_eq!(
+        store.read::<String>("SELECT source_session_id FROM usage_rows WHERE machine_label = 'Workshop'"),
+        ["whole"]
     );
 }
 
@@ -378,13 +492,26 @@ fn a_row_that_a_merge_brought_becomes_ours_when_this_machine_reads_the_same() {
 /// What stands beside a row for the list of machines is written again when it is not what the row says.
 #[test]
 fn a_row_that_did_not_change_is_seen_again_when_its_columns_differ() {
-    for damage in ["machine_label = 'Old name'", "fleet_metadata_valid = 0"] {
+    let of_another_day = "active_date = '2026-01-01T00:00:00.000Z'";
+    for damage in [
+        "machine_label = 'Old name'",
+        "fleet_metadata_valid = 0",
+        "last_seen_at = 'no instant'",
+        of_another_day,
+    ] {
         let mut store = Store::new();
         store.import(&[session("one", 1)], MORNING);
         Connection::open(&store.path)
             .unwrap()
             .execute_batch(&format!("UPDATE usage_rows SET {damage}"))
             .unwrap();
+        // A trigger took the name off with the last two, and a row without its name is written again for that alone.
+        if damage.contains("last_seen_at") || damage == of_another_day {
+            Connection::open(&store.path)
+                .unwrap()
+                .execute_batch("UPDATE usage_rows SET machine_label = 'Desk', fleet_metadata_valid = 1")
+                .unwrap();
+        }
         let import = store.import(&[session("one", 1)], SAME_HOUR);
         assert!(import.unchanged == 1 && import.is_fleet_changed, "{damage}");
         assert_eq!(

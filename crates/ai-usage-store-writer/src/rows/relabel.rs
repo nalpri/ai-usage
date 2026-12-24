@@ -7,7 +7,7 @@ use ai_usage_store::{StoreError, StoreFailure};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::{NAME_MACHINE, advance_fleet_generation, advance_generation, coverage, invalid_input};
+use super::{NAME_MACHINE, advance_fleet_generation, advance_generation, coverage, invalid_input, text_of};
 use crate::{StoreWriter, fleet_order};
 
 const RELABEL: &str = "updateUsageMachineLabel";
@@ -111,14 +111,14 @@ fn rename(
             }
             let is_named: Option<bool> = columns.get(2)?;
             let named = (is_named != Some(true)).then(|| StoredJson::read(json));
-            Ok(Some((columns.get(0)?, named, columns.get(3)?)))
+            Ok(text_of(columns, 0)?.zip(Some((named, columns.get(3)?))))
         })
         .optional()?
         .flatten();
     let (row_key, mut stored, has_record): (String, _, bool) = match found {
-        None | Some((_, Some(Err(_)), _)) => return Ok(Renamed::Refused),
-        Some((_, None, _)) => return Ok(Renamed::Already),
-        Some((row_key, Some(Ok(stored)), has_record)) => (row_key, stored, has_record),
+        None | Some((_, (Some(Err(_)), _))) => return Ok(Renamed::Refused),
+        Some((_, (None, _))) => return Ok(Renamed::Already),
+        Some((row_key, (Some(Ok(stored)), has_record))) => (row_key, stored, has_record),
     };
     // Few rows have a record, and each digest takes as long as the rest.
     let recorded = has_record.then(|| stored.active_content_hash());

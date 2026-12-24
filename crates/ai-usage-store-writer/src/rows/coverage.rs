@@ -5,6 +5,8 @@ use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_domain::stored_row::StoredRow;
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
+use super::text_of;
+
 /// How many hexadecimal digits the key of a turn has.
 const KEY_LENGTH: usize = 32;
 
@@ -46,17 +48,20 @@ pub(super) fn rename(store: &Connection, row_key: &str, from: &str, to: &str) ->
 
 /// Whether a record holds the keys that its count and its digest stand for: each on a line, sorted, and none twice.
 fn is_sound(record: &Row<'_>) -> Result<bool, rusqlite::Error> {
-    // SQLite also keeps bytes in a column of texts.
-    let Ok(text) = record.get_ref(0)?.as_str() else {
+    let (Some(text), Some(digest)) = (text_of(record, 0)?, text_of(record, 2)?) else {
         return Ok(false);
     };
     let keys: Vec<&str> = text.split('\n').collect();
-    let count: i64 = record.get(1)?;
-    let digest: String = record.get(2)?;
-    Ok(usize::try_from(count) == Ok(keys.len())
+    // The column of integers also keeps a fraction.
+    let count = record
+        .get_ref(1)?
+        .as_i64()
+        .ok()
+        .and_then(|count| usize::try_from(count).ok());
+    Ok(count == Some(keys.len())
         && keys.iter().all(|key| is_key(key))
         && keys.is_sorted_by(|earlier, later| earlier < later)
-        && sha256_hex(text) == digest)
+        && sha256_hex(&text) == digest)
 }
 
 fn is_key(text: &str) -> bool {
