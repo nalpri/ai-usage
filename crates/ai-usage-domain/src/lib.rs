@@ -6,6 +6,13 @@
 //! and the review: no file, clock, environment, process or network, through the standard library or another crate. The
 //! one exception is `jiff`, which looks up the rules of a named time zone in the data of the host.
 
+pub mod instant;
 pub mod json_input;
 pub mod json_output;
+pub mod model_identity;
+pub mod pricing;
+pub mod provenance;
 pub mod quota;
+pub mod stored_row;
+pub mod text;
+pub mod usage_row;

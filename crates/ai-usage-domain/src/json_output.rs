@@ -3,20 +3,31 @@
 //! The TypeScript application measures its limits in bytes and makes its digests of such texts, so another spelling of the
 //! same value is another size and another digest.
 
+use std::cmp::Ordering;
 use std::io;
 
 use serde::Serialize;
+use serde::ser::Error as _;
 use serde_json::ser::Formatter;
-use serde_json::{Number, Serializer, Value};
+use serde_json::{Map, Number, Serializer, Value};
+use sha2::{Digest as _, Sha256};
 
 use crate::json_input::is_out_of_range;
+use crate::text::utf16_order;
 
 /// The text of a value that came from outside: what `JSON.stringify` makes of what `JSON.parse` read. Integer keys come
 /// first and ascending, a whole number that no double holds becomes the nearest one, and a number out of range is
 /// `null`.
 pub fn stringify(value: &Value) -> String {
     let mut text = String::new();
-    push_value(&mut text, value);
+    push_value(&mut text, value, Layout::Dense);
+    text
+}
+
+/// The text of a file that people also edit, which is `JSON.stringify(document, null, 2)`.
+pub fn pretty(document: &Map<String, Value>) -> String {
+    let mut text = String::new();
+    push_members(&mut text, document, Layout::Lines { depth: 0 });
     text
 }
 
@@ -28,40 +39,107 @@ pub fn to_vec<T: Serialize + ?Sized>(document: &T) -> Result<Vec<u8>, serde_json
     Ok(bytes)
 }
 
-fn push_value(text: &mut String, value: &Value) {
+/// The text of a document of this program, as [`to_vec`].
+pub(crate) fn to_string<T: Serialize + ?Sized>(document: &T) -> Result<String, serde_json::Error> {
+    String::from_utf8(to_vec(document)?).map_err(serde_json::Error::custom)
+}
+
+/// The text that the digest of a value is made of: as [`stringify`], with the names in the order of their UTF-16 units
+/// after the integer ones. This is `stableUsageJson`.
+pub fn canonical(value: &Value) -> String {
+    let mut text = String::new();
+    push_value(&mut text, value, Layout::Canonical);
+    text
+}
+
+/// The SHA-256 digest of a text, in lower-case hexadecimal.
+pub fn sha256_hex(text: &str) -> String {
+    hex::encode(Sha256::digest(text))
+}
+
+#[derive(Clone, Copy)]
+enum Layout {
+    /// Without a blank, and with sorted names.
+    Canonical,
+    Dense,
+    /// Each item on a line of its own.
+    Lines {
+        depth: usize,
+    },
+}
+
+impl Layout {
+    fn inside(self) -> Self {
+        match self {
+            Self::Canonical | Self::Dense => self,
+            Self::Lines { depth } => Self::Lines { depth: depth + 1 },
+        }
+    }
+
+    fn start_item(self, text: &mut String) {
+        if let Self::Lines { depth } = self {
+            text.push('\n');
+            text.push_str(&"  ".repeat(depth));
+        }
+    }
+}
+
+fn push_value(text: &mut String, value: &Value, layout: Layout) {
     match value {
         Value::Null => text.push_str("null"),
         Value::Bool(true) => text.push_str("true"),
         Value::Bool(false) => text.push_str("false"),
         Value::Number(number) => push_number(text, number),
         Value::String(string) => push_string(text, string),
+        Value::Array(items) if items.is_empty() => text.push_str("[]"),
         Value::Array(items) => {
+            let inside = layout.inside();
             text.push('[');
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
                     text.push(',');
                 }
-                push_value(text, item);
+                inside.start_item(text);
+                push_value(text, item, inside);
             }
+            layout.start_item(text);
             text.push(']');
         }
         Value::Object(_) if is_out_of_range(value) => text.push_str("null"),
-        Value::Object(members) => {
-            let mut members: Vec<(&String, &Value)> = members.iter().collect();
-            // The sort is stable, so the other names stay in the order they were written in.
-            members.sort_by_key(|(name, _)| index_of(name).unwrap_or(u32::MAX));
-            text.push('{');
-            for (index, (name, member)) in members.into_iter().enumerate() {
-                if index > 0 {
-                    text.push(',');
-                }
-                push_string(text, name);
-                text.push(':');
-                push_value(text, member);
-            }
-            text.push('}');
-        }
+        Value::Object(members) => push_members(text, members, layout),
     }
+}
+
+fn push_members(text: &mut String, members: &Map<String, Value>, layout: Layout) {
+    if members.is_empty() {
+        text.push_str("{}");
+        return;
+    }
+    let mut members: Vec<(&String, &Value)> = members.iter().collect();
+    // The sort is stable, so the other names stay in the order they were written in.
+    members.sort_by(|(left, _), (right, _)| {
+        let indexes = [left, right].map(|name| index_of(name).unwrap_or(u32::MAX));
+        indexes[0].cmp(&indexes[1]).then_with(|| match layout {
+            Layout::Canonical => utf16_order(left, right),
+            Layout::Dense | Layout::Lines { .. } => Ordering::Equal,
+        })
+    });
+    let inside = layout.inside();
+    text.push('{');
+    for (index, (name, member)) in members.into_iter().enumerate() {
+        if index > 0 {
+            text.push(',');
+        }
+        inside.start_item(text);
+        push_string(text, name);
+        text.push_str(match layout {
+            Layout::Canonical | Layout::Dense => ":",
+            Layout::Lines { .. } => ": ",
+        });
+        push_value(text, member, inside);
+    }
+    layout.start_item(text);
+    text.push('}');
 }
 
 fn push_number(text: &mut String, number: &Number) {
@@ -131,9 +209,9 @@ impl Formatter for Numbers {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::{Map, Value, json};
 
-    use super::{stringify, to_vec};
+    use super::{canonical, pretty, sha256_hex, stringify, to_vec};
     use crate::json_input;
 
     /// What `JSON.stringify(JSON.parse(text))` answers in Bun.
@@ -180,6 +258,47 @@ mod tests {
             let value: Value = json_input::from_str(text).unwrap();
             assert_eq!(stringify(&value), written, "{text}");
         }
+    }
+
+    /// What `JSON.stringify(JSON.parse(text), null, 2)` answers in Bun.
+    #[test]
+    fn a_file_has_a_line_for_each_item() {
+        for (text, written) in [
+            ("{}", "{}"),
+            (
+                r#"{"b":[],"a":{},"2":[1,[2.0,{"c":1e400}]],"1":{"d":"\n"}}"#,
+                r#"{
+  "1": {
+    "d": "\n"
+  },
+  "2": [
+    1,
+    [
+      2,
+      {
+        "c": null
+      }
+    ]
+  ],
+  "b": [],
+  "a": {}
+}"#,
+            ),
+        ] {
+            let document: Map<String, Value> = json_input::from_str(text).unwrap();
+            assert_eq!(pretty(&document), written, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_digest_is_made_of_sorted_members() {
+        let value: Value =
+            json_input::from_str(r#"{"b":[{"z":1.0,"y":1e400}],"\uff5e":1,"😀":2,"10":3,"9":4,"a":{},"é":null}"#).unwrap();
+        // What `stableUsageJson` makes of it.
+        let expected = r#"{"9":4,"10":3,"a":{},"b":[{"y":null,"z":1}],"é":null,"😀":2,"～":1}"#;
+        assert_eq!(canonical(&value), expected);
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(sha256_hex("abc"), digest);
     }
 
     #[test]

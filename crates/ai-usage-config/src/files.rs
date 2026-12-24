@@ -6,7 +6,8 @@ mod installation;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use ai_usage_domain::json_input;
+use ai_usage_domain::json_input::{self, ExactJson};
+use ai_usage_domain::json_output;
 use ai_usage_platform::clock::Clock;
 use serde_json::{Map, Value};
 
@@ -17,6 +18,7 @@ use crate::lock::{ConfigLock, deadline, host_name};
 use crate::machine::Machine;
 use crate::paths::{PRIVATE_DIRECTORY, RuntimePaths, resolve_from, without_dots};
 use crate::private_files;
+use crate::update::{HomeDraft, UpdateError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConfigFiles {
@@ -72,13 +74,30 @@ impl ConfigFiles {
     /// What the operator configured in the home directory. Without a file, nothing is.
     pub fn read_home(&self) -> Result<Config, ConfigError> {
         let path = self.home_config();
-        let refused = |fault| ConfigError::new(Operation::ReadHome, &path, fault);
-        match private_files::read_text(&path).map_err(refused)? {
-            Some(text) => parse_document(&text, &path)
-                .and_then(|document| parse_config(document, &path))
-                .map_err(refused),
-            None => Ok(Config::default()),
-        }
+        home_at(&path).map_err(|fault| ConfigError::new(Operation::ReadHome, &path, fault))
+    }
+
+    /// Changes the home file and answers what it says now. `change` sees the file as it is, and no other writer comes in
+    /// before the new one is there, so a refusal of `change` may rest on what it saw. It must be quick: past a minute,
+    /// another writer takes over and this one fails.
+    ///
+    /// What `change` leaves alone is written as it was. A file that cannot be used is refused and never replaced. This waits for another writer, for 15 s at most, so it
+    /// belongs on a thread that may block.
+    pub fn update_home<Refusal>(
+        &self,
+        clock: &Clock,
+        change: impl FnOnce(&mut HomeDraft) -> Result<(), Refusal>,
+    ) -> Result<Config, UpdateError<Refusal>> {
+        let path = self.home_config();
+        let failed = |fault| UpdateError::Config(ConfigError::new(Operation::UpdateHome, &path, fault));
+        let lock = ConfigLock::acquire(&path, clock, deadline()).map_err(failed)?;
+        let there = private_files::read_text(&path).map_err(failed)?;
+        let mut draft = draft_of(there.as_deref().unwrap_or("{}"), &path).map_err(failed)?;
+        change(&mut draft).map_err(UpdateError::Refused)?;
+        let text = draft.into_text();
+        let next = home_of(&text, &path).map_err(failed)?;
+        lock.replace(&text).map_err(failed)?;
+        Ok(next)
     }
 
     /// What the installation is configured to do. Without a file, nothing is. An installation that only has the module of
@@ -125,6 +144,66 @@ impl ConfigFiles {
         let ensured = ensure_machine_at(&path, clock, deadline());
         ensured.map_err(|fault| ConfigError::new(Operation::WriteMachine, &path, fault))
     }
+
+    /// Gives another name to the machine the engine runs under, and answers what the file says now. A file that is damaged
+    /// or holds another identity by now is refused and never replaced. One that is gone is written again. Waits as
+    /// [`Self::ensure_machine`] does.
+    pub fn rename_machine(&self, machine: &Machine, label: &str, clock: &Clock) -> Result<Machine, ConfigError> {
+        let path = self.machine_file();
+        rename_machine_at(&path, machine, label, clock)
+            .map_err(|fault| ConfigError::new(Operation::WriteMachine, &path, fault))
+    }
+}
+
+fn home_at(path: &Path) -> Result<Config, ConfigFault> {
+    match private_files::read_text(path)? {
+        Some(text) => home_of(&text, path),
+        None => Ok(Config::default()),
+    }
+}
+
+fn home_of(text: &str, path: &Path) -> Result<Config, ConfigFault> {
+    parse_config(parse_document(text, path)?, path)
+}
+
+fn draft_of(text: &str, path: &Path) -> Result<HomeDraft, ConfigFault> {
+    let current = home_of(text, path)?;
+    let exact = ExactJson::read(text).map_err(|_| ConfigFault::NotJson)?;
+    Ok(HomeDraft::new(current, exact))
+}
+
+fn rename_machine_at(path: &Path, machine: &Machine, label: &str, clock: &Clock) -> Result<Machine, ConfigFault> {
+    let lock = ConfigLock::acquire(path, clock, deadline())?;
+    let there = private_files::read_text(path)?;
+    write_label(path, &lock, there.as_deref(), machine, label)
+}
+
+fn write_label(
+    path: &Path,
+    lock: &ConfigLock,
+    there: Option<&str>,
+    machine: &Machine,
+    label: &str,
+) -> Result<Machine, ConfigFault> {
+    // Without a file, the identity in use is still the one of this machine.
+    let in_use = text_of(machine.document());
+    let current = there.unwrap_or(&in_use);
+    if machine_of(current, path)?.id != machine.id {
+        return Err(ConfigFault::OtherMachine(path.to_path_buf()));
+    }
+    let exact = ExactJson::read(current).map_err(|_| ConfigFault::MachineNotJson)?;
+    let mut document = members_of(&exact);
+    document.insert("label".to_owned(), exact.adopted(Value::from(label)));
+    let text = exact.spelled(&text_of(&document)).into_owned();
+    let renamed = machine_of(&text, path)?;
+    if there.is_some() {
+        lock.replace(&text)?;
+    } else if !lock.create(&text)? {
+        // Somebody published an identity since: it is the one of this machine now.
+        let published = private_files::read_text(path)?;
+        return write_label(path, lock, published.as_deref(), machine, label);
+    }
+    Ok(renamed)
 }
 
 fn ensure_machine_at(path: &Path, clock: &Clock, deadline: Instant) -> Result<Machine, ConfigFault> {
@@ -145,7 +224,7 @@ fn ensure_machine_at(path: &Path, clock: &Clock, deadline: Instant) -> Result<Ma
 /// lasts must not take back an identity that is in use.
 fn first_identity(path: &Path, lock: &ConfigLock) -> Result<Machine, ConfigFault> {
     let machine = Machine::new(&host_name());
-    if lock.create(&text_of(machine.document())?)? {
+    if lock.create(&text_of(machine.document()))? {
         return Ok(machine);
     }
     machine_at(path)?.ok_or_else(|| ConfigFault::Changed {
@@ -155,24 +234,30 @@ fn first_identity(path: &Path, lock: &ConfigLock) -> Result<Machine, ConfigFault
 }
 
 fn machine_at(path: &Path) -> Result<Option<Machine>, ConfigFault> {
-    let Some(text) = private_files::read_text(path)? else {
-        return Ok(None);
-    };
-    let document = json_input::from_str(&text).map_err(|_| ConfigFault::MachineNotJson)?;
+    private_files::read_text(path)?
+        .map(|text| machine_of(&text, path))
+        .transpose()
+}
+
+fn machine_of(text: &str, path: &Path) -> Result<Machine, ConfigFault> {
+    let document = json_input::from_str(text).map_err(|_| ConfigFault::MachineNotJson)?;
     let parsed = object(document).and_then(Machine::parse);
-    parsed
-        .map(Some)
-        .map_err(|InvalidField(field)| ConfigFault::InvalidMachine {
-            path: path.to_path_buf(),
-            field,
-        })
+    parsed.map_err(|InvalidField(field)| ConfigFault::InvalidMachine {
+        path: path.to_path_buf(),
+        field,
+    })
+}
+
+/// The members of a document that is written again.
+pub(crate) fn members_of(document: &ExactJson) -> Map<String, Value> {
+    document.value().as_object().cloned().unwrap_or_default()
 }
 
 /// The text of a file that people also edit.
-fn text_of(document: &Map<String, Value>) -> Result<String, ConfigFault> {
-    let mut text = serde_json::to_string_pretty(document).map_err(|error| ConfigFault::Io(error.into()))?;
+pub(crate) fn text_of(document: &Map<String, Value>) -> String {
+    let mut text = json_output::pretty(document);
     text.push('\n');
-    Ok(text)
+    text
 }
 
 fn parse_config(document: Map<String, Value>, path: &Path) -> Result<Config, ConfigFault> {
@@ -218,6 +303,17 @@ mod tests {
         let text = r#"{"id":"machine-1","label":"Desk"}"#;
         std::fs::write(&path, text).unwrap();
         assert_eq!(first_identity(&path, &lock).unwrap().id, "machine-1");
+        // The engine that renames has lost its file, and another writer made one.
+        let in_use = Machine::new("Engine");
+        let refused = write_label(&path, &lock, None, &in_use, "Desk").unwrap_err();
+        assert!(matches!(refused, ConfigFault::OtherMachine(_)), "{refused}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        // The same identity takes the name.
+        let same = machine_at(&path).unwrap().unwrap();
+        assert_eq!(
+            write_label(&path, &lock, None, &same, "Office").unwrap().label,
+            "Office"
+        );
+        assert_eq!(machine_at(&path).unwrap().unwrap().label, "Office");
     }
 }
