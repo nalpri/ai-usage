@@ -9,12 +9,13 @@ use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Instant;
 
+use ai_usage_platform::process::owner::Owner;
+
 use super::files::{
     Identity, Intent, LockRecord, MAX_LOCK_BYTES, Seen, Signature, Target, claim_path, is_absent, is_length,
     is_private, is_private_file, list_claim_files, look_at, open_unfollowed, read_measured, remove_abandoned,
     remove_private_if_unchanged, stat_if_readable, stat_unless_absent,
 };
-use super::owner::Owner;
 use super::{LeaseError, POLL, SETTLE_DEADLINE, Step, Steps};
 
 const LINK_SNAPSHOTS: usize = 3;

@@ -9,15 +9,15 @@ use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::sections::source_policies::SourcePolicies;
 use ai_usage_control::identity::{InstanceId, Instant};
 use ai_usage_control::source_control::{
-    Availability, LastOutcome, Lifecycle, Policy, Progress, PublicationState, Reason, ReasonCode, Snapshot,
-    SourceEntry, Warning,
+    Availability, LONGEST_QUEUE_DELAY, LastOutcome, Lifecycle, Policy, Progress, PublicationState, Reason, ReasonCode,
+    Snapshot, SourceEntry, Warning,
 };
 use jiff::Timestamp;
 
 use crate::sources::{Detection, RunFailure, RunResult};
 
-/// The longest duration a status can tell.
-const LONGEST_TOLD: Duration = Duration::from_secs(24 * 60 * 60);
+/// The longest run that a status can tell, in milliseconds.
+const LONGEST_RUN: u64 = 24 * 60 * 60 * 1000;
 
 pub(crate) struct State {
     generated_at: Timestamp,
@@ -54,7 +54,7 @@ struct SourceState {
 enum JobPhase {
     None,
     Queued,
-    Running,
+    Running { since: Timestamp },
 }
 
 /// The right to run a source once.
@@ -62,6 +62,7 @@ enum JobPhase {
 pub(crate) struct Job {
     pub(crate) source: SourceId,
     policy_revision: u64,
+    queued_at: Timestamp,
 }
 
 /// What became of a queued job when its turn came.
@@ -125,7 +126,7 @@ impl State {
     }
 
     pub(crate) fn snapshot(&self) -> Snapshot {
-        let is_running = |source: &&SourceState| source.phase == JobPhase::Running;
+        let is_running = |source: &&SourceState| matches!(source.phase, JobPhase::Running { .. });
         Snapshot {
             generated_at: self.generated_at.into(),
             generation: self.generation,
@@ -179,11 +180,12 @@ impl State {
         Some(Job {
             source: id,
             policy_revision,
+            queued_at: now,
         })
     }
 
     /// The turn of a queued job. The source may have been disabled, or lost its input, since it was queued.
-    pub(crate) fn start(&mut self, job: Job, queued_for: Duration, now: Timestamp) -> Start {
+    pub(crate) fn start(&mut self, job: Job, now: Timestamp) -> Start {
         self.queue_depth = self.queue_depth.saturating_sub(1);
         let source = self.source_mut(job.source);
         let is_stale = source.policy_revision != job.policy_revision;
@@ -199,9 +201,9 @@ impl State {
             let again = if is_stale { self.admit(job.source, now) } else { None };
             return Start::Skip { again };
         }
-        source.phase = JobPhase::Running;
+        source.phase = JobPhase::Running { since: now };
         source.last_started_at = Some(now.into());
-        source.queue_delay_ms = Some(milliseconds(queued_for));
+        source.queue_delay_ms = Some(milliseconds(job.queued_at, now).min(LONGEST_QUEUE_DELAY));
         source.reason = none();
         source.warnings = Vec::new();
         source.progress = None;
@@ -218,18 +220,20 @@ impl State {
 
     pub(crate) fn progress(&mut self, id: SourceId, progress: Progress, now: Timestamp) {
         let source = self.source_mut(id);
-        if source.phase == JobPhase::Running {
+        if matches!(source.phase, JobPhase::Running { .. }) {
             source.progress = Some(progress);
             self.changed(now);
         }
     }
 
-    pub(crate) fn finish(&mut self, id: SourceId, result: &RunResult, ran_for: Duration, now: Timestamp) {
+    pub(crate) fn finish(&mut self, id: SourceId, result: &RunResult, now: Timestamp) {
         let source = self.source_mut(id);
+        if let JobPhase::Running { since } = source.phase {
+            source.duration_ms = Some(milliseconds(since, now).min(LONGEST_RUN));
+        }
         source.phase = JobPhase::None;
         source.progress = None;
         source.last_finished_at = Some(now.into());
-        source.duration_ms = Some(milliseconds(ran_for));
         let after_run = if source.is_enabled { none() } else { disabled() };
         (source.last_outcome, source.reason) = match result {
             Ok(report) => {
@@ -324,8 +328,8 @@ impl SourceState {
     /// A queued job shows as such only while it leads to a run.
     fn lifecycle(&self) -> Lifecycle {
         match self.phase {
-            JobPhase::Running if self.is_enabled => Lifecycle::Running,
-            JobPhase::Running => Lifecycle::Pausing,
+            JobPhase::Running { .. } if self.is_enabled => Lifecycle::Running,
+            JobPhase::Running { .. } => Lifecycle::Pausing,
             JobPhase::None | JobPhase::Queued if !self.is_eligible() => Lifecycle::Dormant,
             JobPhase::Queued => Lifecycle::Queued,
             JobPhase::None => Lifecycle::Scheduled,
@@ -358,8 +362,10 @@ impl SourceState {
     }
 }
 
-fn milliseconds(duration: Duration) -> u64 {
-    u64::try_from(duration.min(LONGEST_TOLD).as_millis()).unwrap_or(u64::MAX)
+/// The time between two dates, by the clock that gave them. None passed when it was set back.
+fn milliseconds(from: Timestamp, to: Timestamp) -> u64 {
+    let passed = Duration::try_from(to.duration_since(from)).unwrap_or_default();
+    u64::try_from(passed.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn none() -> Reason {
@@ -418,13 +424,13 @@ mod tests {
 
     fn running() -> State {
         let (mut state, job) = queued();
-        assert_eq!(state.start(job, Duration::from_millis(1500), at(3)), Start::Run);
+        assert_eq!(state.start(job, at(3)), Start::Run);
         state
     }
 
     fn finished(result: &RunResult) -> State {
         let mut state = running();
-        state.finish(SOURCE, result, Duration::from_secs(2), at(5));
+        state.finish(SOURCE, result, at(5));
         state
     }
 
@@ -498,7 +504,7 @@ mod tests {
                 "finished after it was disabled",
                 after(running(), |state| {
                     disable(state);
-                    state.finish(SOURCE, &Ok(RunReport::default()), Duration::ZERO, at(10));
+                    state.finish(SOURCE, &Ok(RunReport::default()), at(10));
                 }),
                 (Dormant, ReasonCode::PolicyDisabled, Success, 0, false),
             ),
@@ -553,18 +559,35 @@ mod tests {
     fn a_job_that_is_older_than_the_policy_does_not_run() {
         let (mut state, job) = queued();
         state.set_enabled(SOURCE, false, at(3));
-        assert_eq!(state.start(job, Duration::ZERO, at(4)), Start::Skip { again: None });
+        assert_eq!(state.start(job, at(4)), Start::Skip { again: None });
         assert_eq!(state.entry(SOURCE).last_outcome, LastOutcome::Skipped);
         assert_eq!(state.snapshot().queue_depth, 0);
 
         let (mut state, job) = queued();
         state.set_enabled(SOURCE, false, at(3));
         state.set_enabled(SOURCE, true, at(4));
-        let Start::Skip { again: Some(again) } = state.start(job, Duration::ZERO, at(5)) else {
+        let Start::Skip { again: Some(again) } = state.start(job, at(5)) else {
             panic!("the job of the old policy ran");
         };
         assert_eq!(state.snapshot().queue_depth, 1);
-        assert_eq!(state.start(again, Duration::ZERO, at(6)), Start::Run);
+        assert_eq!(state.start(again, at(6)), Start::Run);
+    }
+
+    #[test]
+    fn a_source_can_wait_for_longer_than_it_can_run() {
+        // A machine can sleep for days while a source waits. A run is over long before that.
+        let days = |days: i64| at(0) + jiff::SignedDuration::from_hours(24 * days);
+        let (mut state, job) = queued();
+        state.start(job, days(2));
+        state.finish(SOURCE, &Ok(RunReport::default()), days(4));
+        let entry = state.entry(SOURCE);
+        assert_eq!(
+            (entry.duration_ms, entry.queue_delay_ms),
+            (Some(LONGEST_RUN), Some(2 * LONGEST_RUN - 2000))
+        );
+        let (mut state, job) = queued();
+        state.start(job, days(50));
+        assert_eq!(state.entry(SOURCE).queue_delay_ms, Some(LONGEST_QUEUE_DELAY));
     }
 
     #[test]
@@ -585,15 +608,15 @@ mod tests {
         assert_eq!(entry.last_finished_at, Some(at(5).into()));
         assert_eq!(entry.last_success_at, Some(at(5).into()));
         assert_eq!(entry.next_due_at, Some(at(305).into()));
-        assert_eq!((entry.duration_ms, entry.queue_delay_ms), (Some(2000), Some(1500)));
+        assert_eq!((entry.duration_ms, entry.queue_delay_ms), (Some(2000), Some(1000)));
         assert_eq!((entry.input_count, entry.output_count), (Some(2), Some(1)));
         assert_eq!(entry.warnings.len(), 1);
 
         let job = state.admit(SOURCE, at(305)).unwrap();
         assert_eq!(state.entry(SOURCE).next_due_at, None);
-        assert_eq!(state.start(job, Duration::ZERO, at(305)), Start::Run);
+        assert_eq!(state.start(job, at(305)), Start::Run);
         assert_eq!(state.entry(SOURCE).warnings, []);
-        state.finish(SOURCE, &Err(RunFailure::Failed), Duration::MAX, at(306));
+        state.finish(SOURCE, &Err(RunFailure::Failed), at(100_000));
         let entry = state.entry(SOURCE);
         // A failure does not take the last success away, and no duration is longer than a status can tell.
         assert_eq!(entry.last_success_at, Some(at(5).into()));
@@ -637,7 +660,7 @@ mod tests {
         let mut state = running();
         state.progress(SOURCE, progress.clone(), at(4));
         assert_eq!(state.entry(SOURCE).progress, Some(progress.clone()));
-        state.finish(SOURCE, &Ok(RunReport::default()), Duration::ZERO, at(5));
+        state.finish(SOURCE, &Ok(RunReport::default()), at(5));
         state.progress(SOURCE, progress, at(6));
         assert_eq!(state.entry(SOURCE).progress, None);
     }

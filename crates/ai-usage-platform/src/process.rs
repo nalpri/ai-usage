@@ -9,12 +9,14 @@
 //! signal runs none of this either, so it has to take `SIGINT` and `SIGTERM`, cancel what it waits for and then end.
 //!
 //! [`bounded`] runs a program to its end and reads its output. [`interactive`] talks with one in lines. Both are made of a
-//! [`group`], for a caller that has something else to do with its child.
+//! [`group`], for a caller that has something else to do with its child. [`owner`] tells whether the process that left a
+//! file is still there.
 
 pub mod bounded;
 pub mod environment;
 pub mod group;
 pub mod interactive;
+pub mod owner;
 
 use std::path::PathBuf;
 

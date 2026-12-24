@@ -1,21 +1,21 @@
-//! The process a file of the lease belongs to, and whether it still runs.
+//! The process that a file on the disk belongs to, and whether it still runs.
 
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 
 /// The largest integer JavaScript reads exactly. A process id past it was not written by an engine.
-pub(super) const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 /// The process that made a file, as the name or the content of the file says.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Owner {
-    pub(super) pid: u64,
+pub struct Owner {
+    pub pid: u64,
     /// When the process started, in the unit of the host. `None` when it could not be read.
-    pub(super) start: Option<String>,
+    pub start: Option<String>,
 }
 
 impl Owner {
-    pub(super) fn current() -> Self {
+    pub fn current() -> Self {
         let pid = u64::from(std::process::id());
         Self {
             pid,
@@ -25,7 +25,7 @@ impl Owner {
 
     /// Whether the owner may still run. It is dead when no process has its id, or when the one that has it started at
     /// another time. An owner that cannot be proven dead is taken for a live one, for as long as that lasts.
-    pub(super) fn is_live(&self) -> bool {
+    pub fn is_live(&self) -> bool {
         is_running(self.pid)
             && match (&self.start, start_of(self.pid)) {
                 (Some(recorded), Some(current)) => *recorded == current,
@@ -41,7 +41,8 @@ fn is_running(pid: u64) -> bool {
     }
 }
 
-pub(super) fn is_start(text: &str) -> bool {
+/// Whether a text can be such a start.
+pub fn is_start(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
