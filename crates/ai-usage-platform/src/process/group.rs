@@ -150,13 +150,11 @@ impl Drop for ProcessGroup {
     }
 }
 
-/// A program that is not there, that this user may not run, or that there is no room for now is unavailable. Every other
-/// error is about the file itself.
+/// A program that is not there, that this user may not run, or that the system has no process for now is unavailable.
+/// After every other error the program is there, and was not started.
 fn why_not_started(error: &io::Error) -> ProcessError {
     match Errno::from_io_error(error) {
-        None | Some(Errno::ACCESS | Errno::AGAIN | Errno::MFILE | Errno::NFILE | Errno::NOENT) => {
-            ProcessError::Unavailable
-        }
+        None | Some(Errno::ACCESS | Errno::AGAIN | Errno::NOENT) => ProcessError::Unavailable,
         Some(_) => ProcessError::Refused,
     }
 }
@@ -168,6 +166,18 @@ mod tests {
 
     use super::super::environment::Environment;
     use super::*;
+
+    /// An installed client must not be called missing because this program has too many files open.
+    #[test]
+    fn a_program_is_unavailable_only_when_its_file_or_a_process_is_missing() {
+        let why = |error: Errno| why_not_started(&error.into());
+        for error in [Errno::ACCESS, Errno::AGAIN, Errno::NOENT] {
+            assert_eq!(why(error), ProcessError::Unavailable, "{error}");
+        }
+        for error in [Errno::MFILE, Errno::NFILE, Errno::NOEXEC, Errno::TXTBSY] {
+            assert_eq!(why(error), ProcessError::Refused, "{error}");
+        }
+    }
 
     /// The first step of a session is like this for a moment.
     #[tokio::test]

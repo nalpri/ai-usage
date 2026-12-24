@@ -1,8 +1,9 @@
 //! What this machine can run a review or a delegated task with. Each client that could is asked for its version, and for
 //! who is signed in to it, with commands of its own that open no session and send nothing to a model.
 //!
-//! No credential is read here, and nothing that a client writes about a person leaves this module: an account becomes a
-//! digest, and the evidence of an observation is made of exit codes and of words of this program.
+//! No credential is read here. An account becomes a digest, and the evidence of an observation is made of exit codes and
+//! of words of this program. Two texts are kept as a client writes them, as in the reference: its version, and the word
+//! for the way somebody signed in. An address in one of them is stored with it.
 
 use std::ffi::OsStr;
 use std::fmt;
