@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::sections::source_policies::SourcePolicies;
+use ai_usage_control::bounds::PORTABLE_ROWS;
 use ai_usage_control::identity::{InstanceId, Instant};
 use ai_usage_control::output::Publication;
 use ai_usage_control::source_control::{
@@ -227,7 +228,11 @@ impl State {
     pub(crate) fn progress(&mut self, id: SourceId, progress: Progress, now: Timestamp) {
         let source = self.source_mut(id);
         if matches!(source.phase, JobPhase::Running { .. }) {
-            source.progress = Some(progress);
+            source.progress = Some(Progress {
+                completed: progress.completed.map(told_count),
+                total: progress.total.map(told_count),
+                ..progress
+            });
             self.changed(now);
         }
     }
@@ -247,8 +252,8 @@ impl State {
         let after_run = if source.is_enabled { none() } else { disabled() };
         (source.last_outcome, source.reason) = match result {
             Ok(report) => {
-                source.input_count = Some(report.input_count);
-                source.output_count = Some(report.output_count);
+                source.input_count = Some(told_count(report.input_count));
+                source.output_count = Some(told_count(report.output_count));
                 source.warnings.clone_from(&report.warnings);
                 source.last_success_at = Some(now.into());
                 let outcome = if report.warnings.is_empty() {
@@ -373,6 +378,11 @@ impl State {
     fn source_mut(&mut self, id: SourceId) -> &mut SourceState {
         &mut self.sources[position(id)]
     }
+}
+
+/// The largest count that a status can tell stands for every larger one. No client reads a status with another.
+fn told_count(count: u64) -> u64 {
+    count.min(PORTABLE_ROWS)
 }
 
 fn position(id: SourceId) -> usize {

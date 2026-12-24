@@ -13,6 +13,9 @@ use futures_util::future::BoxFuture;
 
 use super::{Detection, Host, Lane, Run, RunFailure, RunResult, Source};
 
+/// Entries of the directory in which the application keeps exports of Cursor.
+const MOST_EXPORTS: usize = 4096;
+
 pub(super) struct NotPorted {
     id: SourceId,
     host: Arc<Host>,
@@ -82,7 +85,7 @@ pub(super) fn cursor(host: &Host) -> Detection {
 }
 
 /// Whether the application keeps an export in its `directory`, which it makes for the first one. An import that was killed
-/// leaves another file there.
+/// leaves another file there. An export with a name that the application did not give is not one to leave out in silence.
 fn has_export(directory: &Path) -> io::Result<bool> {
     let kept = match directory.symlink_metadata() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -92,14 +95,32 @@ fn has_export(directory: &Path) -> io::Result<bool> {
     if !kept.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
-    for entry in directory.read_dir()? {
+    let mut has_export = false;
+    for (index, entry) in directory.read_dir()?.enumerate() {
         let name = entry?.file_name();
-        let extension = name.as_encoded_bytes().last_chunk::<4>();
-        if extension.is_some_and(|extension| extension.eq_ignore_ascii_case(b".csv")) {
-            return Ok(true);
+        if index == MOST_EXPORTS {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if let Some((name, extension)) = name.as_encoded_bytes().split_last_chunk::<4>()
+            && extension.eq_ignore_ascii_case(b".csv")
+        {
+            if !is_name_of_export(name) {
+                return Err(io::ErrorKind::InvalidFilename.into());
+            }
+            has_export = true;
         }
     }
-    Ok(false)
+    Ok(has_export)
+}
+
+/// The digest of an export, or the start of it and the name that the file had.
+fn is_name_of_export(name: &[u8]) -> bool {
+    let is_digest = |digest: &[u8]| digest.iter().all(u8::is_ascii_hexdigit);
+    let is_plain = |byte: &u8| byte.is_ascii_alphanumeric() || b"._-".contains(byte);
+    match name.split_at_checked(12) {
+        Some((digest, [b'-', name @ ..])) => is_digest(digest) && !name.is_empty() && name.iter().all(is_plain),
+        _ => name.len() == 64 && is_digest(name),
+    }
 }
 
 pub(super) fn rtk(host: &Host) -> Detection {
@@ -142,6 +163,8 @@ mod tests {
     use crate::sources::all;
     use crate::sources::fixture::{Fixture, run_of};
 
+    const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ABCDEF";
+
     fn write(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "").unwrap();
@@ -160,7 +183,14 @@ mod tests {
                 SourceId::CursorSessions,
                 ".config/Cursor/User/globalStorage/state.vscdb",
             ),
-            (SourceId::CursorSessions, ".ai-usage/cursor-exports/usage.CSV"),
+            (
+                SourceId::CursorSessions,
+                ".ai-usage/cursor-exports/0123456789aB-usage_2.of-May.CSV",
+            ),
+            (
+                SourceId::CursorSessions,
+                &format!(".ai-usage/cursor-exports/{DIGEST}.csv"),
+            ),
             (SourceId::CursorSessions, "exports/usage.csv"),
             (SourceId::CursorSessions, "one.csv"),
             (SourceId::RtkSavings, ".local/share/rtk/history.db"),
@@ -189,10 +219,22 @@ mod tests {
     #[tokio::test]
     async fn exports_that_cannot_be_looked_for_are_not_said_to_be_missing() {
         type Hide = fn(&Path);
-        let hidden: [(&str, Hide); 5] = [
+        let hidden: [(&str, Hide); 8] = [
             ("ai-usage.config.json", |path| fs::write(path, "{").unwrap()),
             (".ai-usage/cursor-exports", |path| {
+                write(&path.join(format!("{DIGEST}.csv")));
                 write(&path.join("usage.csv"));
+            }),
+            (".ai-usage/cursor-exports", |path| {
+                write(&path.join("0123456789ab-.csv"));
+            }),
+            (".ai-usage/cursor-exports", |path| {
+                for index in 0..=MOST_EXPORTS {
+                    write(&path.join(format!(".cursor-{index}.tmp")));
+                }
+            }),
+            (".ai-usage/cursor-exports", |path| {
+                write(&path.join(format!("{DIGEST}.csv")));
                 fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
             }),
             (".ai-usage/cursor-exports", |path| symlink("nowhere", path).unwrap()),
@@ -209,6 +251,27 @@ mod tests {
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
             }
             assert_eq!(found, Availability::Misconfigured, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_export_has_the_name_that_the_application_gave_it() {
+        for (name, is_one) in [
+            (DIGEST, true),
+            (DIGEST.trim_start_matches('0'), false),
+            (&format!("{DIGEST}0"), false),
+            (&DIGEST.replace('f', "g"), false),
+            ("0123456789ab-a", true),
+            ("0123456789ab-A.b_c-0", true),
+            ("0123456789ab-", false),
+            ("0123456789ab-a b", false),
+            ("0123456789ab-é", false),
+            ("0123456789ag-a", false),
+            ("0123456789a-ab", false),
+            ("0123456789ab", false),
+            ("", false),
+        ] {
+            assert_eq!(is_name_of_export(name.as_bytes()), is_one, "{name}");
         }
     }
 
