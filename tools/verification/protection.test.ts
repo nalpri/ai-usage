@@ -26,6 +26,10 @@ describe('a change', () => {
     'flake.nix',
     'bunfig.toml',
     'tools/start-production.ts',
+    'tools/build-candidate.ts',
+    'tools/build-candidate.test.ts',
+    'tools/check-rust-boundaries.ts',
+    'tools/check-rust-parity-claims.ts',
     'a-directory-of-tomorrow/README.md',
   ])('of %s is one of the product', (file) => {
     expect(judgeChange([file])).toEqual({ kind: 'product', verifier: [] });
@@ -33,7 +37,16 @@ describe('a change', () => {
   });
 
   test('of the verifier may bring its documentation and its tools', () => {
-    const companions = ['.github/workflows/pr-checks.yml', 'bun.lock', 'docs/guide.md', 'package.json', 'tools/a.ts'];
+    const companions = [
+      '.github/workflows/pr-checks.yml',
+      'bun.lock',
+      'docs/guide.md',
+      'package.json',
+      'tools/a.ts',
+      // Neither builds a candidate nor says what one must be.
+      'tools/build-candidates.ts',
+      'tools/check-package-boundaries.ts',
+    ];
     expect(judgeChange([...companions, EXPECTATION])).toEqual({ kind: 'verifier', verifier: [EXPECTATION] });
     expect(judgeChange(companions)).toEqual({ kind: 'unrelated', verifier: [] });
   });

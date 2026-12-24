@@ -1,4 +1,5 @@
-//! Why a configuration file cannot be used. An error says where a file is wrong and never repeats a value of it.
+//! Why a configuration file cannot be used. An error says where a file is wrong. It never repeats a value of it, nor a
+//! name in it that may hold something private.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,8 @@ pub enum Operation {
     ReadHome,
     ReadInstallation,
     ReadMachine,
+    /// Any of the files, before anything in it was judged.
+    ReadText,
 }
 
 impl std::fmt::Display for Operation {
@@ -28,6 +31,7 @@ impl std::fmt::Display for Operation {
             Self::ReadHome => "readAiUsageConfig",
             Self::ReadInstallation => "importAiUsageConfig",
             Self::ReadMachine => "readMachineConfig",
+            Self::ReadText => "readText",
         })
     }
 }
@@ -55,11 +59,12 @@ pub enum ConfigFault {
     UnsafeFile(PathBuf),
     #[error("ai-usage config is not a regular file: {}", .0.display())]
     NotRegular(PathBuf),
-    #[error("ai-usage private authoritative file changed while it was read: {}", .0.display())]
-    Changed(PathBuf),
-    #[error("the file exceeds {0} bytes")]
-    TooLarge(u64),
-    #[error("the file is not UTF-8 text")]
+    /// Somebody replaced the file while it was `moment`. What it says now may be read.
+    #[error("History input changed while it was {moment}: {}", path.display())]
+    Changed { path: PathBuf, moment: &'static str },
+    #[error("History input exceeds its {maximum}-byte limit: {}", path.display())]
+    TooLarge { path: PathBuf, maximum: u64 },
+    #[error("The encoded data was not valid for encoding utf-8")]
     NotText,
     #[error(transparent)]
     Io(io::Error),
@@ -75,6 +80,11 @@ fn place(field: &str) -> String {
 
 impl ConfigError {
     pub(crate) fn new(operation: Operation, path: &Path, fault: ConfigFault) -> Self {
+        let is_of_the_text = matches!(
+            fault,
+            ConfigFault::Changed { .. } | ConfigFault::TooLarge { .. } | ConfigFault::NotText
+        );
+        let operation = if is_of_the_text { Operation::ReadText } else { operation };
         Self {
             operation,
             path: path.to_path_buf(),

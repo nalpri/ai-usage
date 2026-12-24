@@ -125,6 +125,7 @@ vocabulary!(ResetCreditStatus {
 
 /// More credits than this are stored as their count alone, by the sources.
 const MAX_RESET_CREDITS: usize = 64;
+const MAX_CREDIT_INSTANT_LENGTH: usize = "2026-07-15T10:00:00.000Z".len();
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 impl QuotaObservation {
@@ -233,8 +234,8 @@ impl QuotaObservation {
     }
 }
 
-/// Milliseconds since 1970 of an instant written as JavaScript writes one: `2026-07-15T10:00:00.000Z`. `None` for any
-/// other spelling, and for a year of more than four digits.
+/// Milliseconds since 1970 of an instant written as JavaScript writes one: `2026-07-15T10:00:00.000Z`, or
+/// `-000001-07-15T10:00:00.000Z` before the year 0. `None` for any other spelling, and for a year after 9999.
 pub fn instant_ms(text: &str) -> Option<i64> {
     let written = text.strip_suffix('Z')?;
     let instant: DateTime = written.parse().ok()?;
@@ -377,9 +378,17 @@ fn reset_credits_of(value: &Value) -> Option<ResetCredits> {
 
 fn reset_credit_of(value: &Value) -> Option<ResetCredit> {
     let members = Members::of(value, &["expiresAt", "grantedAt", "status"])?;
+    // Unlike the instants of the observation, these cannot be from before the year 0.
+    let instant = |key: &str| {
+        members.instant_or_null(key).filter(|instant| {
+            instant
+                .as_ref()
+                .is_none_or(|text| text.len() <= MAX_CREDIT_INSTANT_LENGTH)
+        })
+    };
     Some(ResetCredit {
-        expires_at: members.instant_or_null("expiresAt")?,
-        granted_at: members.instant_or_null("grantedAt")?,
+        expires_at: instant("expiresAt")?,
+        granted_at: instant("grantedAt")?,
         status: ResetCreditStatus::parse(members.get("status")?.as_str()?)?,
     })
 }

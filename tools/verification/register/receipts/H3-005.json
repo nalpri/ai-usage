@@ -1,0 +1,926 @@
+{
+  "attempt": 5,
+  "decision": {
+    "approvedDifferences": [],
+    "nextAction": "Continue with H4, H5 once every prerequisite holds.",
+    "reason": "all-checks-passed",
+    "verdict": "pass"
+  },
+  "execution": {
+    "checks": [
+      {
+        "evidence": [
+          {
+            "id": "opaque-identifiers",
+            "owner": "replay/opaque.ts"
+          },
+          {
+            "id": "assigned-places",
+            "owner": "replay/places.ts"
+          },
+          {
+            "id": "row-order",
+            "owner": "replay/opaque.ts"
+          },
+          {
+            "id": "tool-start-order",
+            "owner": "replay/conversations.ts"
+          },
+          {
+            "id": "store-layout",
+            "owner": "sandbox/store-dump.ts"
+          },
+          {
+            "id": "private-files",
+            "owner": "replay/files.ts"
+          },
+          {
+            "id": "telemetry",
+            "owner": "replay/telemetry.ts"
+          },
+          {
+            "id": "transfer-headers",
+            "owner": "replay/headers.ts"
+          },
+          {
+            "id": "stored-json",
+            "owner": "replay/store-content.ts"
+          },
+          {
+            "id": "file-identities",
+            "owner": "replay/file-identity.ts"
+          },
+          {
+            "id": "json-spelling",
+            "owner": "replay/wire.ts"
+          },
+          {
+            "id": "procedure-question",
+            "owner": "replay/rest.ts"
+          },
+          {
+            "id": "procedure-answer",
+            "owner": "replay/rest.ts"
+          },
+          {
+            "id": "procedure-refusal",
+            "owner": "replay/rest.ts"
+          },
+          {
+            "id": "request-refusal",
+            "owner": "replay/rest.ts"
+          },
+          {
+            "id": "procedure-method",
+            "owner": "replay/rest.ts"
+          }
+        ],
+        "reason": "comparison.normalizations-hold",
+        "verdict": "pass",
+        "durationMs": 1254,
+        "id": "H3.normalizations",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "scenarios": [
+            "quota.window-coverage",
+            "quota.two-accounts",
+            "quota.provider-poll",
+            "report.pinned-revision",
+            "engine.command-refusal",
+            "store.interrupted-write",
+            "store.missing"
+          ]
+        },
+        "reason": "comparison.agrees",
+        "verdict": "pass",
+        "durationMs": 19912,
+        "id": "H3.reference-against-reference",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "variations": [
+            "store-pages-written-again",
+            "feed-with-its-keys-in-another-order",
+            "stored-rows-with-their-keys-in-another-order",
+            "report-store-pages-written-again"
+          ]
+        },
+        "reason": "comparison.agrees",
+        "verdict": "pass",
+        "durationMs": 5758,
+        "id": "H3.permitted-variations",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/history"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/graph"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/history"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/plot"
+                }
+              ],
+              "fault": "answer-loses-last-confirmation"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/stored-rows"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/history"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/graph"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/history"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/plot"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.window-coverage/parity/import"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.window-coverage/parity/store"
+                }
+              ],
+              "fault": "writer-loses-last-confirmation"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/import"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/stored-rows"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/history"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/graph"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/import"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/history"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/plot"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.window-coverage/parity/import"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.window-coverage/parity/store"
+                }
+              ],
+              "fault": "writer-keeps-a-row-for-an-hour"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/replayed-keys"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/replay"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.window-coverage/parity/replay"
+                }
+              ],
+              "fault": "replayed-key-counts-as-new"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/feed-at-fifteen-minutes"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/feed-at-fifteen-minutes"
+                }
+              ],
+              "fault": "feed-stale-one-millisecond-early"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/stored-read-effects"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.window-coverage/parity/feed-at-fifteen-minutes"
+                }
+              ],
+              "fault": "stored-read-writes-a-row"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/feed-at-fifteen-minutes"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/feed-one-millisecond-later"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/stored-read-effects"
+                },
+                {
+                  "code": "parity.calls",
+                  "identity": "quota.window-coverage/parity/feed-at-fifteen-minutes"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/feed-at-fifteen-minutes"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/feed-one-millisecond-later"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.window-coverage/parity/feed-at-fifteen-minutes"
+                }
+              ],
+              "fault": "stored-read-contacts-the-engine"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.two-accounts/stored-rows"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "quota.two-accounts/history"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "quota.two-accounts/feed"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.two-accounts/parity/import"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.two-accounts/parity/history"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.two-accounts/parity/feed"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.two-accounts/parity/import"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.two-accounts/parity/store"
+                }
+              ],
+              "fault": "writer-merges-two-accounts"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.provider-poll/parity/first"
+                }
+              ],
+              "fault": "poll-stores-another-instant-until-the-next"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.provider-poll/stored-observation"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "quota.provider-poll/feed"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.provider-poll/parity/feed"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.provider-poll/parity/first"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.provider-poll/parity/second"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.provider-poll/parity/store"
+                }
+              ],
+              "fault": "unknown-credits-become-zero"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 6890,
+        "id": "H3.detects-quota-mutations",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/first-revision"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/next-page"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/after-a-newer-revision"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/first-manifest"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/pages"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/next-page"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/second-manifest"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/pages-again"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "report.pinned-revision/parity/first-collection"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "report.pinned-revision/parity/second-collection"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "report.pinned-revision/parity/store"
+                }
+              ],
+              "fault": "repeated-call-counts-twice"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/first-revision"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/next-page"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/after-a-newer-revision"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/first-manifest"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/pages"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/next-page"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/second-manifest"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/pages-again"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "report.pinned-revision/parity/first-collection"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "report.pinned-revision/parity/second-collection"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "report.pinned-revision/parity/store"
+                }
+              ],
+              "fault": "tokens-without-a-price-are-dropped"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/first-revision"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/next-page"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/after-a-newer-revision"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/first-manifest"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/pages"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/next-page"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/second-manifest"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/pages-again"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "report.pinned-revision/parity/first-collection"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "report.pinned-revision/parity/second-collection"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "report.pinned-revision/parity/store"
+                }
+              ],
+              "fault": "unknown-price-reads-as-free"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/after-a-newer-revision"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/page-identity"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/pages-again"
+                }
+              ],
+              "fault": "pages-read-from-the-newest-revision"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/page-identity"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/pages-again"
+                }
+              ],
+              "fault": "pages-named-after-another-revision"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/first-revision"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/page-identity"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/pages"
+                }
+              ],
+              "fault": "filter-is-ignored"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "report.pinned-revision/unknown-revision"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "report.pinned-revision/parity/unknown-revision"
+                }
+              ],
+              "fault": "unknown-revision-gets-the-current-one"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 8040,
+        "id": "H3.detects-report-mutations",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "engine.command-refusal/engine-answers"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "engine.command-refusal/store-while-serving"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "engine.command-refusal/effects-while-serving"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "engine.command-refusal/accepted-controls"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "engine.command-refusal/public-files"
+                },
+                {
+                  "code": "parity.files",
+                  "identity": "engine.command-refusal/parity/refused"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "engine.command-refusal/parity/refused"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/refused"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-refused"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/served-with-web"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-served-with-web"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/refused-by-web"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-refused-by-web"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/accepted-once"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-accepted-once"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/accepted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-accepted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/accepted-by-web"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-accepted-by-web"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-refused-once"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-refused-option"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/settled-again"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/publish-again"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/between-1"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/between-2"
+                }
+              ],
+              "fault": "unknown-property-is-ignored"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "parity.result",
+                  "identity": "engine.command-refusal/parity/refused"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "engine.command-refusal/parity/accepted"
+                }
+              ],
+              "fault": "engine-lets-its-answers-be-kept"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "engine.command-refusal/left-running"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "engine.command-refusal/process-effects"
+                },
+                {
+                  "code": "parity.left-running",
+                  "identity": "engine.command-refusal/parity/refused-once"
+                }
+              ],
+              "fault": "refused-command-leaves-a-process"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "engine.command-refusal/endings"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "engine.command-refusal/parity/refused-once"
+                }
+              ],
+              "fault": "refusal-reports-success"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "engine.command-refusal/effects-while-serving"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "engine.command-refusal/public-files"
+                },
+                {
+                  "code": "parity.files",
+                  "identity": "engine.command-refusal/parity/refused-by-web"
+                }
+              ],
+              "fault": "refused-request-leaves-a-file"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "engine.command-refusal/store-while-serving"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/refused"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-refused"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/served-with-web"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-served-with-web"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/refused-by-web"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-refused-by-web"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/accepted-once"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-accepted-once"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/accepted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-accepted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/accepted-by-web"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-accepted-by-web"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-refused-once"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/store-refused-option"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/settled-again"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/publish-again"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/between-1"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "engine.command-refusal/parity/between-2"
+                }
+              ],
+              "fault": "refused-command-is-stored"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 25571,
+        "id": "H3.detects-refusal-mutations",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "comparison.inputs-differ"
+              },
+              "fault": "other fixture"
+            },
+            {
+              "detectedAs": {
+                "code": "comparison.inputs-differ"
+              },
+              "fault": "other question, file added on the way or time zone"
+            },
+            {
+              "detectedAs": {
+                "code": "comparison.inputs-differ"
+              },
+              "fault": "other scenario"
+            },
+            {
+              "detectedAs": {
+                "code": "comparison.inputs-differ"
+              },
+              "fault": "action left out"
+            },
+            {
+              "detectedAs": {
+                "code": "comparison.inputs-differ"
+              },
+              "fault": "action at another instant"
+            },
+            {
+              "detectedAs": {
+                "code": "fault.not-applicable"
+              },
+              "fault": "deliberate fault that alters nothing"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 1,
+        "id": "H3.rejects-unlike-inputs",
+        "kind": "challenge"
+      }
+    ],
+    "command": "bun run verification verify --record",
+    "endedAt": "2026-12-23T21:40:59.765Z",
+    "resumedChecks": [],
+    "startedAt": "2026-12-23T21:39:52.270Z"
+  },
+  "identity": {
+    "candidateCommit": null,
+    "clock": "fixture clocks are declared per scenario; durations are real",
+    "locks": {
+      "bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d",
+      "flake.lock": "a52bdf3a3b9a069175d3af298234c3cf7adeba54540833eed6ad902e9ccc0a64",
+      "verifier bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d"
+    },
+    "packetSha256": "dfb17c573a8fbe8f2894d648405fd801723e8090464b642280d0a9af7cfbfbb9",
+    "platform": "linux-x64",
+    "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
+    "referenceSourceSha256": "9884a42dc4d77bddddee6fa2af13eb31b7b2148b646978f569a85ce38eb33124",
+    "seed": 163,
+    "toolchain": {
+      "bun": "1.4.4"
+    },
+    "verifierSha256": "9fcba7c4cb16d48d7639c95d076c7834eb9c65134faf675d155eb0a0a9818f35"
+  },
+  "packet": "H3",
+  "prerequisites": {
+    "H2": "b98a26ed991bcdef09ea20a6d9c55ce6efc610235059f980b89b016eea9887a3"
+  },
+  "version": 1,
+  "sha256": "a7ad9f648a4c230c5881c96f979f6f68cd23007de88a39dcde58f566de537eb6"
+}
