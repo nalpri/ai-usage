@@ -277,7 +277,14 @@ that render the current ones without a server load, and a
 [client](../apps/web/static-app/rpc-client.ts) that implements the interface of
 the current one over the generated client. An operation the server does not have
 fails there with a typed error, which each page shows in its own place. Every
-page starts from one document, the shell. The build names its inline scripts by
+page starts from one document, the shell. When an address is opened, its page is
+shown together with the answers that the TypeScript server writes into its
+document, so that the browser can give back the place where the reader was. Until
+then the shell says that it loads, and opens the entry that the reader goes to
+with Back or Forward, which the router does not hear yet. An
+[opening](../apps/web/static-app/opening.ts) has an end: a page does not wait for
+long for what it is whole without, and tells that the server does not answer when
+the report does not come. The build names its inline scripts by
 their hash in the content security policy, and lists the paths that are pages.
 An unknown address is a 404 that the application presents, a file that is not
 there a plain 404, and an unknown API its JSON error. No answer carries the date
