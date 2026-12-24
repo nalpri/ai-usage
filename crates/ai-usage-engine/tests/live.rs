@@ -489,6 +489,8 @@ async fn both_engines_observe_the_same_clients_at_each_start() {
         let machine = Machine::new("");
         machine.install("claude");
         let mut starts = Vec::new();
+        // What each engine says is lost when the next one starts.
+        let mut said = String::new();
         for (index, behaviour) in clients_of_starts.iter().enumerate() {
             machine.behaves_always(behaviour);
             // Then one client is there, and then none.
@@ -514,6 +516,7 @@ async fn both_engines_observe_the_same_clients_at_each_start() {
                 }
             };
             assert_eq!(engine.stop().await.0, Some(0));
+            said += &std::fs::read_to_string(machine.path("errors")).unwrap();
             starts.push((
                 (entry.availability, entry.lifecycle, entry.reason, entry.last_outcome),
                 (entry.input_count, entry.output_count, entry.warnings),
@@ -528,9 +531,9 @@ async fn both_engines_observe_the_same_clients_at_each_start() {
         let mut runs = story::events(&machine);
         runs.retain(|event| event["annotations"]["sourceId"] == "executors.capabilities");
         let runs: Vec<String> = runs.iter().map(story::summary).collect();
-        let logged = std::fs::read_to_string(machine.path("errors")).unwrap();
+        assert!(!said.is_empty());
         for personal in ["person@example.test", "org-one", "org-two", "account-one"] {
-            assert!(!logged.contains(personal) && !format!("{starts:?}{runs:?}").contains(personal));
+            assert!(!said.contains(personal) && !format!("{starts:?}{runs:?}").contains(personal));
         }
         told.push((starts, runs));
     }
