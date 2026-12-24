@@ -454,7 +454,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 205,
+      "covered": 206,
       "pending": 0
     },
     "cli.command": {
@@ -795,6 +795,7 @@
             "collection.checkouts/which-checkouts-git-is-asked-about",
             "collection.checkouts/how-git-is-asked",
             "collection.checkouts/when-counts-changed",
+            "collection.checkouts/each-count-on-its-own",
             "collection.checkouts/how-many-looks-are-kept",
             "collection.checkouts/what-a-run-says",
             "collection.checkouts/no-look-makes-another-report"

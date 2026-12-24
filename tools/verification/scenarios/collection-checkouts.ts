@@ -15,6 +15,7 @@ import { pick, type Row, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
 import { MACHINE, machineFiles } from './synthetic';
 import {
+  BACK,
   CLAUDE_SESSIONS,
   EARLIER,
   FIRST,
@@ -116,7 +117,16 @@ const many = (first: number, last: number): string[] =>
   Array.from({ length: last - first + 1 }, (_, index) => `many-${first + index}`);
 
 /** The checkouts that are there in every look. */
-const EVERY_TIME = ['beds', 'changed', 'detached', 'fields', SECOND_CHECKOUT, 'gardens', 'gardens/packages/web'];
+const EVERY_TIME = [
+  'away',
+  'beds',
+  'changed',
+  'detached',
+  'fields',
+  SECOND_CHECKOUT,
+  'gardens',
+  'gardens/packages/web',
+];
 
 export const collectionCheckouts: Scenario = {
   cases: [
@@ -170,6 +180,7 @@ export const collectionCheckouts: Scenario = {
         hangs: 'timeout',
         long: 'not stored',
         missing: 'missing',
+        headless: 'invalid',
         nameless: 'invalid',
         odd: 'invalid',
         plain: 'not-a-repository',
@@ -196,7 +207,20 @@ export const collectionCheckouts: Scenario = {
         first: [
           ...EVERY_TIME,
           ...['clean', 'undated'],
-          ...['apart', 'endless', 'hangs', 'long', 'most', 'nameless', 'odd', 'plain', 'refused', 'short', 'unborn'],
+          ...[
+            'apart',
+            'endless',
+            'hangs',
+            'headless',
+            'long',
+            'most',
+            'nameless',
+            'odd',
+            'plain',
+            'refused',
+            'short',
+            'unborn',
+          ],
         ].sort(),
         later: [...EVERY_TIME, 'clean', 'missing', 'undated'].sort(),
         nothing: [],
@@ -244,25 +268,45 @@ export const collectionCheckouts: Scenario = {
     },
     {
       // Neither another commit nor a count that was unknown before is a change of the counts. The date outlives the look
-      // that found it, and one that is made with an earlier clock does not move it.
+      // that found it, and one that is made with an earlier clock does not move it. The one that was away in between is
+      // compared with what it was before, and changed twice.
       expected: {
-        changed: { first: null, later: pass(4), many: pass(4), 'set back': pass(4) },
-        clean: { first: null, later: null, many: null, 'set back': null },
-        undated: { first: null, later: null, many: null, 'set back': null },
+        away: { first: null, fourth: pass(8), later: null, many: pass(13), 'set back': pass(13) },
+        changed: { first: null, fourth: pass(4), later: pass(4), many: pass(4), 'set back': pass(4) },
+        clean: { first: null, fourth: null, later: null, many: null, 'set back': null },
+        undated: { first: null, fourth: null, later: null, many: null, 'set back': null },
       },
       id: caseId('when-counts-changed'),
       project: (observation) =>
         Object.fromEntries(
-          ['changed', 'clean', 'undated'].map((name) => [
+          ['away', 'changed', 'clean', 'undated'].map((name) => [
             name,
             Object.fromEntries(
-              ['first', 'later', 'many', 'set back'].map((action) => [
+              ['first', 'later', 'fourth', 'many', 'set back'].map((action) => [
                 action,
                 keptOf(observation, action, name).at(-1)?.counts_changed_at ?? null,
               ]),
             ),
           ]),
         ),
+    },
+    {
+      // One of them is enough to be a change, whichever it is, and a file is enough to be dirty.
+      expected: {
+        beds: told({ counts_changed_at: pass(4), dirty: 1, staged_count: 1 }),
+        fields: told({ counts_changed_at: pass(4), dirty: 1, modified_count: 1 }),
+        [SECOND_CHECKOUT]: told({ counts_changed_at: pass(4), dirty: 1, untracked_count: 1 }),
+        gardens: told({ ahead: 3, behind: 1, counts_changed_at: pass(4), upstream: 'origin/main' }),
+        'gardens/packages/web': told({ ahead: 2, behind: 2, counts_changed_at: pass(4), upstream: 'origin/main' }),
+      },
+      id: caseId('each-count-on-its-own'),
+      project: (observation) => {
+        const found = foundIn(observation, 'later');
+        const names = ['beds', 'fields', SECOND_CHECKOUT, 'gardens', 'gardens/packages/web'];
+        return Object.fromEntries(
+          names.map((name) => [name, pick(found[name] ?? {}, [...WHAT_GIT_SAYS, 'counts_changed_at'])]),
+        );
+      },
     },
     {
       // Five, and the last one that told something.
@@ -282,13 +326,13 @@ export const collectionCheckouts: Scenario = {
     {
       // A branch whose name is too long to be stored counts as observed all the same.
       expected: {
-        first: ran(pass(3), 12, 7, '3 known paths no longer exist. 1 known path is not a repository.'),
-        later: ran(pass(4), 9, 0, '1 known path no longer exists. 1 known path is not a repository.'),
+        first: ran(pass(3), 13, 8, '3 known paths no longer exist. 1 known path is not a repository.'),
+        later: ran(pass(4), 9, 0, '1 known path no longer exists. 2 known paths are not repositories.'),
         many: ran(
           pass(13),
-          7,
+          8,
           0,
-          'Observed the first 100 of 102 candidate checkouts. 92 known paths no longer exist. 1 known path is not a repository.',
+          'Observed the first 100 of 103 candidate checkouts. 91 known paths no longer exist. 1 known path is not a repository.',
         ),
         nothing: ran(pass(0), 0, 0, null),
       },
@@ -304,7 +348,7 @@ export const collectionCheckouts: Scenario = {
     {
       expected: {
         disabled: state('<absent>', { outcome: 'not-run', reason: 'policy-disabled' }),
-        first: state(23),
+        first: state(25),
         many: state(100, { outcome: 'warning', warnings: ['checkouts-truncated: 100'] }),
         nothing: state(0),
       },
@@ -323,11 +367,11 @@ export const collectionCheckouts: Scenario = {
       // the most Sessions first. With the earlier clock three more are there, and one of Desktop is left out.
       expected: {
         many: {
-          missing: [...many(100, 189), 'apples', 'zucchini'].sort(),
+          missing: [...many(100, 188), 'yard/apples', 'zucchini'].sort(),
           there: [...EVERY_TIME, 'last'].sort(),
         },
         'set back': {
-          missing: many(101, 189),
+          missing: many(101, 188),
           there: [...EVERY_TIME, 'clean', 'last', 'missing', 'undated'].sort(),
         },
       },
@@ -376,6 +420,7 @@ export const collectionCheckouts: Scenario = {
     await next('disable', (sequence) => allowing(sequence, SOURCE, false));
     await run('disabled');
     await next('enable', (sequence) => allowing(sequence, SOURCE, true));
+    await write(BACK);
     await run('fourth');
     await run('fifth');
     await run('sixth');

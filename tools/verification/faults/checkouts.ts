@@ -72,6 +72,7 @@ export const CHECKOUT_MUTATIONS: readonly Mutation[] = [
     },
     id: 'second-checkout-is-left-out',
     invariants: [
+      'each-count-on-its-own',
       'how-git-is-asked',
       'source-states',
       'too-many-directories',

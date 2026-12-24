@@ -101,7 +101,7 @@ export const CLAUDE_SESSIONS: Files = {
   '<work>/gardens/.git/worktrees/beds/commondir': { content: '../..\n' },
   '<work>/beds/.git': { content: 'gitdir: /work/gardens/.git/worktrees/beds\n' },
   ...checkout('gardens', [...BRANCH, ...FOLLOWED]),
-  ...checkout('gardens/packages/web', BRANCH),
+  ...checkout('gardens/packages/web', [...BRANCH, ...FOLLOWED]),
   ...checkout('beds', BRANCH),
   ...checkout('fields', BRANCH),
   ...checkout(SECOND_CHECKOUT, BRANCH),
@@ -138,6 +138,8 @@ export const FIRST: Files = {
   ...checkout('unborn', ['# branch.oid (initial)', '# branch.head main', '? first']),
   ...workedIn('detached', 55),
   ...checkout('detached', [`# branch.oid ${LONG_HEAD}`, '# branch.head (detached)'], 'yesterday'),
+  ...workedIn('away', 54),
+  ...checkout('away', BRANCH),
   // Git tells its state, but not when it was committed to.
   ...onlyTwice('undated'),
   ...checkout('undated', BRANCH, ''),
@@ -151,6 +153,8 @@ export const FIRST: Files = {
   ...checkout('odd', [...BRANCH, 'x something new']),
   ...onlyFirst('short'),
   ...checkout('short', ['# branch.oid abc', '# branch.head main']),
+  ...onlyFirst('headless'),
+  ...checkout('headless', ['# branch.head main']),
   ...onlyFirst('nameless'),
   ...checkout('nameless', [`# branch.oid ${HEAD}`]),
   ...onlyFirst('refused'),
@@ -179,19 +183,32 @@ export const LATER: Files = {
   ...checkout('undated', [...BRANCH, ...FOLLOWED], ''),
   // Somebody made it since.
   ...checkout('missing', BRANCH),
+  // One count in each of the others.
+  ...checkout('gardens', [...BRANCH, '# branch.upstream origin/main', '# branch.ab +3 -1']),
+  ...checkout('gardens/packages/web', [...BRANCH, '# branch.upstream origin/main', '# branch.ab +2 -2']),
+  ...checkout('beds', [...BRANCH, entry('1', 'A.', 'staged')]),
+  ...checkout('fields', [...BRANCH, entry('1', '.D', 'gone')]),
+  ...checkout(SECOND_CHECKOUT, [...BRANCH, NEW_FILE]),
 };
-export const NO_LONGER_THERE = ['<work>/detached/.status'];
+export const NO_LONGER_THERE = ['<work>/away/.status', '<work>/detached/.status'];
+
+/** It is a repository again, with a count that is not the one before it went. */
+export const BACK: Files = checkout('away', [...BRANCH, NEW_FILE]);
 
 /** What an engine whose clock was set back finds. It sorts before all that is kept. */
 export const EARLIER: Files = checkout('changed', [...BRANCH, ...FOLLOWED, '? found/', '? other/']);
 
-/** Directories of the report that are gone, by the letters that people read: one with two Sessions, and two with one. */
-export const LATER_SESSIONS = sessionsIn(['zucchini', 'apples', 'Beans', 'zucchini'], 5);
+/**
+ * Directories of the report that are gone: one with two Sessions, and three with one. Of these the names come first, by
+ * the letters that people read, and then the paths.
+ */
+export const LATER_SESSIONS = sessionsIn(['zucchini', 'yard/apples', 'Beans', 'zucchini', 'yellow/apples'], 5);
 
 /** With those of the report more directories than are looked at in one run. The only one that is there comes last. */
 export const MANY: Files = Object.assign(
   {},
-  ...Array.from({ length: 90 }, (_, index) => workedIn(`many-${100 + index}`, 60 + index)),
+  ...Array.from({ length: 89 }, (_, index) => workedIn(`many-${100 + index}`, 60 + Math.max(index, 1))),
   workedIn('last', 0),
   checkout('last', BRANCH),
+  checkout('away', BRANCH),
 );
