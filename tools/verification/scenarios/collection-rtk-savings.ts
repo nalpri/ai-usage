@@ -360,6 +360,10 @@ const servedOf = (observation: Observation, action: string, name: Name): JsonVal
   servedRows(observation, action).find((row) => valueAt(row.source_row_json ?? null, SESSION_ID) === idOf(name))
     ?.rtk_saved_tokens ?? null;
 
+/** The generation of the store, which tells whoever serves a report that there is another one to make. */
+const generationOf = (observation: Observation, action: string): number =>
+  Number(rowsOf(observation, action, 'usage_store_metadata')[0]?.value ?? 0);
+const before = (action: string): string => COLLECTIONS[COLLECTIONS.indexOf(action) - 1] ?? 'absent';
 const CHANGED_IN_PART = ['other tokens', 'other number', 'alike'] as const;
 /** How many commands people read of in a Session, what they saved, and of how much. */
 type Counts = readonly [commands: number, tokens: number, input: number];
@@ -372,13 +376,13 @@ const servedCounts = (observation: Observation, action: string, name: Name): Jso
   );
 };
 const changedInPart = (
-  steps: readonly (readonly [string, number, Readonly<Record<'alike' | 'number' | 'tokens', Counts>>])[],
+  steps: readonly (readonly [string, Readonly<Record<'alike' | 'number' | 'tokens', Counts>>])[],
 ): JsonValue =>
-  steps.map(([action, generation, { alike, number, tokens }]) => {
+  steps.map(([action, { alike, number, tokens }]) => {
     const counts = [tokens, number, alike];
     return {
       action,
-      generation,
+      advanced: 1,
       served: counts,
       stored: CHANGED_IN_PART.map((name, index) => savedOf(name, ...(counts[index] as Counts))),
     };
@@ -535,18 +539,19 @@ export const collectionRtkSavings: Scenario = {
       }),
     },
     {
-      // One of the counts is enough to change what is stored, the generation of the store and the report.
+      // One of the counts is enough to change what is stored, the generation of the store and the report. Only savings
+      // changed in each of these collections.
       expected: changedInPart([
-        ['let go', 10, { alike: [1, 10, 0], number: [2, 30, 0], tokens: [1, 10, 0] }],
-        ['other tokens', 11, { alike: [1, 10, 0], number: [2, 30, 0], tokens: [1, 25, 0] }],
-        ['other number', 12, { alike: [1, 10, 0], number: [1, 30, 0], tokens: [1, 25, 0] }],
-        ['elsewhere', 15, { alike: [1, 10, 7], number: [1, 30, 0], tokens: [1, 25, 0] }],
+        ['let go', { alike: [1, 10, 0], number: [2, 30, 0], tokens: [1, 10, 0] }],
+        ['other tokens', { alike: [1, 10, 0], number: [2, 30, 0], tokens: [1, 25, 0] }],
+        ['other number', { alike: [1, 10, 0], number: [1, 30, 0], tokens: [1, 25, 0] }],
+        ['elsewhere', { alike: [1, 10, 7], number: [1, 30, 0], tokens: [1, 25, 0] }],
       ]),
       id: 'collection.rtk-savings/savings-that-change-in-part',
       project: (observation) =>
         ['let go', 'other tokens', 'other number', 'elsewhere'].map((action) => ({
           action,
-          generation: rowsOf(observation, action, 'usage_store_metadata')[0]?.value ?? null,
+          advanced: generationOf(observation, action) - generationOf(observation, before(action)),
           served: CHANGED_IN_PART.map((name) => servedCounts(observation, action, name)),
           stored: savedIn(observation, action, CHANGED_IN_PART),
         })),

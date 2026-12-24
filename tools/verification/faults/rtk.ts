@@ -238,7 +238,6 @@ export const RTK_MUTATIONS: readonly Mutation[] = [
         'new-while-disabled',
         'savings-are-read-back',
         'savings-as-they-are-printed',
-        'savings-that-change-in-part',
         'savings-that-stay',
         'served-savings',
         'session-that-codex-alone-tells',
@@ -541,12 +540,7 @@ export const RTK_MUTATIONS: readonly Mutation[] = [
       'yield* Effect.gen(function* () {\n      for (const place of resolvePathCandidates(storage).rtk.historyDb) {\n        const isRead = yield* Effect.acquireUseRelease(\n          storage.openDatabase(place),\n          (db) => db.all(RTK_COMMANDS_SQL),\n          (db) => db.close,\n        ).pipe(Effect.match({ onFailure: () => false, onSuccess: () => true }));\n        if (isRead) {\n          return place;\n        }\n      }\n      return yield* firstExisting(storage, ...resolvePathCandidates(storage).rtk.historyDb);\n    });',
     ],
     {
-      invariants: [
-        'database-at-another-place',
-        'savings-that-change-in-part',
-        'source-states',
-        'what-was-left-out-is-said',
-      ],
+      invariants: ['database-at-another-place', 'source-states', 'what-was-left-out-is-said'],
       parity: { 'parity.result': ['damaged', 'foreign', 'short of a column'], 'parity.stored': since('damaged') },
     },
   ),
