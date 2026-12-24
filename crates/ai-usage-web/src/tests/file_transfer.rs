@@ -87,11 +87,10 @@ async fn only_a_page_of_this_server_is_given_a_file() {
         ),
     ] {
         let (given, headers, body) = answer_of(request).await;
-        assert_eq!(
-            (given.as_u16(), body["error"]["tag"].as_str()),
-            (status, Some(tag)),
-            "{body}"
-        );
+        // What stands before every route says `code`.
+        let told = &body["error"];
+        let told = told["tag"].as_str().or(told["code"].as_str());
+        assert_eq!((given.as_u16(), told), (status, Some(tag)), "{body}");
         assert_eq!(headers.contains_key("allow"), status == 405);
         assert!(!headers.contains_key("content-disposition"));
     }

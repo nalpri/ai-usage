@@ -128,7 +128,7 @@ const STORES = {
 };
 
 const ofHere = (change) => `UPDATE usage_local_machine SET ${change}`;
-const named = (name) => ofHere(`machine_label = ${name}`);
+const calledHere = (name) => ofHere(`machine_label = ${name}`);
 const NAMES = [
   '',
   'Ünï Côde',
@@ -146,11 +146,11 @@ const CHANGES = {
   ...Object.fromEntries(
     NAMES.map((name) => [
       `the name ${JSON.stringify(name)}`,
-      named(`CAST(X'${Buffer.from(name).toString('hex')}' AS TEXT)`),
+      calledHere(`CAST(X'${Buffer.from(name).toString('hex')}' AS TEXT)`),
     ]),
   ),
-  'a name of 216 letters': named("replace(hex(zeroblob(108)), '0', 'A')"),
-  'a name of 218 letters': named("replace(hex(zeroblob(109)), '0', 'A')"),
+  'a name of 216 letters': calledHere("replace(hex(zeroblob(108)), '0', 'A')"),
+  'a name of 218 letters': calledHere("replace(hex(zeroblob(109)), '0', 'A')"),
   'no machine was named yet': 'DELETE FROM usage_local_machine',
   'another machine': ofHere("machine_id = 'another'"),
   'a time of this machine that is no instant': ofHere("updated_at = '2026-07-15'"),
