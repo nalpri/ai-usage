@@ -12,7 +12,7 @@ use std::fs::{self, File, Permissions};
 use std::io::{BufRead as _, BufReader};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
 
 use ai_usage_platform::clock::Clock;
@@ -287,6 +287,16 @@ fn each_rule_is_that_of_the_typescript_application() {
     assert!(met["registries"] > 60 && met["other titles"] > 30, "{met:?}");
 }
 
+/// The TypeScript code, which ends with the test also when that fails.
+struct TypeScript(Child);
+
+impl Drop for TypeScript {
+    fn drop(&mut self) {
+        drop(self.0.kill());
+        drop(self.0.wait());
+    }
+}
+
 #[test]
 #[ignore = "needs the dependencies of the TypeScript application"]
 fn random_registries_are_kept_as_the_typescript_application_keeps_them() {
@@ -294,7 +304,7 @@ fn random_registries_are_kept_as_the_typescript_application_keeps_them() {
     let registries = std::env::var("REGISTRIES").unwrap_or_else(|_| "40".to_owned());
     eprintln!("SEED={seed} REGISTRIES={registries}");
     let home = TempDir::new().unwrap();
-    let mut typescript = Command::new("bun")
+    let typescript = Command::new("bun")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/make-desktop-registries.js"))
         .args(["compare", &seed, &registries])
         .env("HOME", home.path())
@@ -302,8 +312,9 @@ fn random_registries_are_kept_as_the_typescript_application_keeps_them() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let lines = BufReader::new(typescript.stdout.take().unwrap()).lines();
+    let mut typescript = TypeScript(typescript);
+    let lines = BufReader::new(typescript.0.stdout.take().unwrap()).lines();
     let met = agree(lines.map(Result::unwrap));
-    assert!(typescript.wait().unwrap().success());
+    assert!(typescript.0.wait().unwrap().success());
     println!("{met:#?}");
 }

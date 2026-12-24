@@ -259,7 +259,7 @@ pub fn declarations_after(
     mut known: Vec<Declaration>,
     session: &DesktopSession,
 ) -> Result<Option<Vec<Declaration>>, serde_json::Error> {
-    let Some(turn) = session.last_turn.as_ref().filter(|_| session.format == Format::V1) else {
+    let Some(turn) = &session.last_turn else {
         return Ok(None);
     };
     let key = turn.key()?;

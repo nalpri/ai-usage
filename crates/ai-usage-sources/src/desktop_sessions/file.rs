@@ -89,8 +89,6 @@ fn is_sound(session: &DesktopSession) -> bool {
 }
 
 fn named(mut members: Vec<String>) -> String {
-    let mut seen = std::collections::HashSet::new();
-    members.retain(|member| seen.insert(member.clone()));
     let more = members.len().saturating_sub(NAMED_MEMBERS);
     members.truncate(NAMED_MEMBERS);
     let named = members.join(", ");

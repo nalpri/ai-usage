@@ -102,7 +102,10 @@ const valuesOf = (names, values) => names.flatMap((name) => values.map((value) =
 
 const NEEDED = ['sessionId', 'cliSessionId', 'cwd', 'createdAt', 'lastActivityAt', 'title', 'isArchived'];
 const ANYTHING = [undefined, null, '', ' ', '\u{85}', 7, true, [], {}, 'x'.repeat(512), 'x'.repeat(513)];
-const DATES = [0, 0.9, -1, 1.5, 8.64e15, 8.64e15 + 1, 1e21, '2026-06-20T10:00:00+02:00', '', 'soon', null];
+const DATES = [
+  ...[0, 0.9, -1, 1.5, 1_700_000_000, 8.64e15, 8.64e15 + 1, 1e21, null],
+  ...['2026-06-20T10:00:00+02:00', '2026-02-30T10:00:00.000Z', '', 'soon'],
+];
 const COUNTS = [0, 1, 1.5, -1, 2 ** 53 - 1, 2 ** 53, '1', null];
 /** The first turn that can be told of the store, by its key. */
 const FIRST_TURN =
@@ -129,6 +132,24 @@ export const RULES = {
   ),
   'a mark before the text': once(placed('account/home/local_a.json', `\u{feff}${JSON.stringify(full('a'))}`)),
   'no text at all': once({ hex: '7b22ff227d', path: `${REGISTRY}/account/home/local_a.json` }),
+  // The blanks of JavaScript, a character that ends the text of other languages, and letters of several bytes.
+  'texts of every kind': each([
+    ...['\u{feff}', '\u{85}', '\u{3000}'].map((blank) => turn('blocked', 'Prêt 👋', { needs_action: blank })),
+    { title: 'Before\0after' },
+    { cwd: '\0' },
+    { title: `${'é'.repeat(255)}xY` },
+    { branch: `${'é'.repeat(256)}` },
+  ]),
+  // Numbers, names in their order and half of a letter in a member that nobody reads, as no program of JavaScript writes them.
+  'a text by hand': once(
+    placed(
+      'account/home/local_a.json',
+      JSON.stringify(session('a')).replace(
+        '{',
+        '{"windowTitle":"\\ud83d","completedTurns":3.0,"resolvedBackgroundTaskSuggestions":{"done":"dismissed","9":"dismissed"},',
+      ),
+    ),
+  ),
   'a member twice': once(
     placed('account/home/local_a.json', JSON.stringify(session('a')).replace('{', '{"title":"First","cwd":7,')),
   ),
@@ -180,6 +201,8 @@ export const RULES = {
         ...COUNTS.map((prNumber) => [pullRequest({ prNumber })]),
         [pullRequest({ host: '', repo: 7, state: undefined })],
         [pullRequest({ host: ' ' })],
+        [pullRequest({ repo: undefined })],
+        [pullRequest({ state: undefined })],
         [pullRequest({ own: 'yes' })],
         [pullRequest({ own: null, url: null })],
         [pullRequest({ baseRef: '', branch: 7, url: '' })],
@@ -216,6 +239,20 @@ export const RULES = {
         { ...Object.fromEntries(many(65, (at) => [`t${at}`, 'dismissed'])), u: 'finished' },
         { ...Object.fromEntries(many(64, (at) => [`t${at}`, 'dismissed'])), u: 'finished' },
       ],
+    ),
+  ),
+  // An object of JavaScript has a number before its other names, wherever the text has it.
+  'more suggestions than are kept, with a number last': once(
+    placed(
+      'account/home/local_a.json',
+      JSON.stringify(
+        session('a', {
+          resolvedBackgroundTaskSuggestions: {
+            ...Object.fromEntries(many(64, (at) => [`t${at}`, 'dismissed'])),
+            number: 'started_notified',
+          },
+        }),
+      ).replace('"number"', '"5"'),
     ),
   ),
   'a suggestion with a name of JavaScript': once(
@@ -277,6 +314,7 @@ export const RULES = {
     ...['local_.json', 'local_a.JSON', 'local_a.json.tmp', 'Local_a.json', 'local_a', 'local_a\\b.json', 'a.json'].map(
       (name, at) => placed(`account/home/${name}`, session(`${at}`)),
     ),
+    placed('account/home/deleted_local_a.json', session('deleted')),
     placed('account/local_a.json', session('higher')),
     placed('local_a.json', session('highest')),
     placed('account/home/deeper/local_a.json', session('deeper')),
@@ -314,13 +352,16 @@ export const RULES = {
     file(session('x')),
     placed('account/work/local_y.json', session('y')),
   ),
-  'nobody may read it': once(
-    file(session('a'), { mode: 0 }),
+  'nobody may read a file': once(file(session('a'), { mode: 0 }), file(session('b'))),
+  'nobody may list an organization': once(
+    placed('account/closed/local_a.json', session('a')),
+    { mode: 0, path: `${REGISTRY}/account/closed` },
     file(session('b')),
-    placed('account/work/local_c.json', session('c')),
-    { mode: 0, path: `${REGISTRY}/account/work` },
-    placed('other/work/local_d.json', session('d')),
-    { mode: 0, path: `${REGISTRY}/other` },
+  ),
+  'nobody may list an account': once(
+    placed('a-closed/work/local_a.json', session('a')),
+    { mode: 0, path: `${REGISTRY}/a-closed` },
+    file(session('b')),
   ),
   'nobody may list the registry': [
     { changes: [file(session('a'))] },
@@ -411,6 +452,21 @@ export const RULES = {
     )[at],
     ...turn('blocked', 'Waits.', { needs_action: 'Which?', summarizes_uuid: `turn-${[0, 0, 1, 1, 2, 3, 4][at]}` }),
   })),
+  'an answer from before the turn': turnsOf(2, (at) => ({
+    lastActivityAt: START + at * MINUTE,
+    latestUserFrameAt: START - MINUTE,
+    ...turn('blocked', 'Waits.', { summarizes_uuid: `turn-${at}` }),
+  })),
+  'an answer in the moment of the turn': turnsOf(2, (at) => ({
+    lastActivityAt: START + at * MINUTE,
+    latestUserFrameAt: START + at * MINUTE,
+    ...turn('blocked', 'Waits.', { summarizes_uuid: `turn-${at}` }),
+  })),
+  'a message after an answer': turnsOf(4, (at) => ({
+    lastActivityAt: START,
+    latestUserFrameAt: START + at * MINUTE,
+    ...turn('blocked', 'Waits.', { summarizes_uuid: at < 3 ? 'turn-1' : 'turn-2' }),
+  })),
   'nothing is said of a turn any more': [
     { changes: [file(session('beans', turn('blocked', 'Waits.')))] },
     { changes: [file(session('beans'))] },
@@ -439,6 +495,7 @@ export const RULES = {
       "needs_action = printf('%0513d', 0)",
       "replied_at = ''",
       "status_detail = x'00'",
+      "status_detail = printf('%0513d', 0)",
       "declaration_key = ' '",
     ].map((broken, at) => ({
       changes: [
