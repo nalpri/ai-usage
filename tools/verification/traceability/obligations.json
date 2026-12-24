@@ -2040,7 +2040,8 @@
             "collection.skills/copied-history",
             "collection.skills/taken-up-in-another-rollout",
             "collection.skills/used-by-claude-code",
-            "collection.skills/result-that-comes-later"
+            "collection.skills/result-that-comes-later",
+            "collection.skills/as-many-as-one-rollout-may-tell"
           ]
         },
         "packet": "B3"
