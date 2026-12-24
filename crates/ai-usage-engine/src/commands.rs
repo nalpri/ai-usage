@@ -20,6 +20,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
+use crate::report;
 
 const KNOWN: usize = 256;
 const CANCELLED_BEFORE: usize = 256;
@@ -79,23 +80,34 @@ pub(crate) struct Turn {
     command_id: CommandId,
 }
 
-/// Why a command did not do what was asked.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct CommandFailure(ErrorPayload);
-
-impl CommandFailure {
-    /// `message` is shown to the person who asked. It holds no path and nothing another program said.
-    pub(crate) fn because(message: &str) -> Self {
-        Self(ErrorPayload {
-            code: ErrorCode::CommandFailed,
-            message: message.to_owned(),
-        })
-    }
+/// Why a command did not do what was asked. A client only learns that it failed, because every client shows a message of
+/// its own. The reason is for the journal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CommandFailure {
+    /// The command belongs to a part that this engine does not have yet.
+    NotPorted,
+    ConfigurationNotWritable,
+    ConfigurationRefused,
+    /// The sources were read, and there is no published report to answer with.
+    NoPublication,
+    /// A source did not run, or its run failed.
+    SourceNotCollected,
+    Stopping,
+    Panicked,
 }
 
-impl Default for CommandFailure {
-    fn default() -> Self {
-        Self::because(NOT_COMPLETED)
+impl CommandFailure {
+    /// A closed word, for the journal.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NotPorted => "not-ported",
+            Self::ConfigurationNotWritable => "configuration-not-writable",
+            Self::ConfigurationRefused => "configuration-refused",
+            Self::NoPublication => "no-publication",
+            Self::SourceNotCollected => "source-not-collected",
+            Self::Stopping => "stopping",
+            Self::Panicked => "panicked",
+        }
     }
 }
 
@@ -221,7 +233,13 @@ impl Commands {
         let outcome = match outcome {
             _ if turn.cancellation.is_cancelled() => Err(aborted(NOT_COMPLETED)),
             Ok(output) => Ok(output),
-            Err(CommandFailure(error)) => Err(error),
+            Err(failure) => {
+                report::command_failed(turn.command.name(), failure.as_str());
+                Err(ErrorPayload {
+                    code: ErrorCode::CommandFailed,
+                    message: NOT_COMPLETED.to_owned(),
+                })
+            }
         };
         let mut table = self.table();
         table.lane(queue).active = None;
@@ -526,7 +544,7 @@ mod tests {
         assert_eq!(commands.cancel(&id("label")), Cancellation::Finishing);
         commands.close();
         assert!(!labelling.cancellation.is_cancelled());
-        commands.finish(Queue::Ordinary, labelling, Err(CommandFailure::because("No.")));
+        commands.finish(Queue::Ordinary, labelling, Err(CommandFailure::NotPorted));
         assert_eq!(
             completions(&commands),
             ["aborted", "command-failed"].map(|code| Some(code.to_owned()))

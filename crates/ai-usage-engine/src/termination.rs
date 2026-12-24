@@ -3,7 +3,7 @@
 
 use std::io;
 
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
 use crate::report;
@@ -12,19 +12,33 @@ use crate::report;
 const INTERRUPTED: u8 = 128 + 2;
 const TERMINATED: u8 = 128 + 15;
 
-/// The code of the second signal. This ends only when there was one.
-pub(crate) async fn watch(stopping: CancellationToken) -> io::Result<u8> {
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut next = async || {
+pub(crate) struct Signals {
+    interrupt: Signal,
+    terminate: Signal,
+}
+
+impl Signals {
+    /// From here on a signal ends the process only as `watch` says.
+    pub(crate) fn listen() -> io::Result<Self> {
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt())?,
+            terminate: signal(SignalKind::terminate())?,
+        })
+    }
+
+    /// Cancels `stopping` at the first signal, and gives the code to end with at the second one.
+    pub(crate) async fn watch(mut self, stopping: CancellationToken) -> u8 {
+        self.next().await;
+        stopping.cancel();
+        let code = self.next().await;
+        report::line("Usage engine forced shutdown before cleanup was confirmed.");
+        code
+    }
+
+    async fn next(&mut self) -> u8 {
         tokio::select! {
-            _ = interrupt.recv() => INTERRUPTED,
-            _ = terminate.recv() => TERMINATED,
+            _ = self.interrupt.recv() => INTERRUPTED,
+            _ = self.terminate.recv() => TERMINATED,
         }
-    };
-    next().await;
-    stopping.cancel();
-    let code = next().await;
-    report::line("Usage engine forced shutdown before cleanup was confirmed.");
-    Ok(code)
+    }
 }

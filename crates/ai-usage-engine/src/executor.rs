@@ -14,8 +14,6 @@ use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{self, ConfigurationError};
 use crate::schedule::{Demand, Ended, Schedule, Stopped};
 
-const NOT_PORTED: &str = "This engine cannot run this command yet.";
-
 pub(crate) struct Executor {
     pub(crate) board: Arc<Board>,
     pub(crate) schedule: Schedule,
@@ -30,10 +28,10 @@ impl Executor {
             // A command that is stopped no longer waits for its sources. They go on for whoever else waits.
             let outcome = tokio::select! {
                 biased;
-                () = turn.cancellation.cancelled() => Err(CommandFailure::default()),
+                () = turn.cancellation.cancelled() => Err(CommandFailure::Stopping),
                 // Whatever one command does, the next ones have their turn.
                 outcome = AssertUnwindSafe(self.execute(&turn.command)).catch_unwind() => {
-                    outcome.unwrap_or_else(|_| Err(CommandFailure::default()))
+                    outcome.unwrap_or(Err(CommandFailure::Panicked))
                 }
             };
             commands.finish(queue, turn, outcome);
@@ -58,7 +56,7 @@ impl Executor {
             Command::RunSource { source_id } => {
                 let ended = self.schedule.ask(Demand::Run(*source_id)).await?;
                 if ended.iter().any(|ended| !ended.has_run || ended.has_failed()) {
-                    return Err(CommandFailure::default());
+                    return Err(CommandFailure::SourceNotCollected);
                 }
                 Ok(Output::None)
             }
@@ -92,7 +90,7 @@ impl Executor {
             | Command::StartReviewAttempt { .. }
             | Command::StopReviewAttempt { .. }
             | Command::UpdateDelegationConfig { .. }
-            | Command::WorkThread { .. } => Err(CommandFailure::because(NOT_PORTED)),
+            | Command::WorkThread { .. } => Err(CommandFailure::NotPorted),
         }
     }
 
@@ -100,7 +98,7 @@ impl Executor {
     async fn run(&self, demand: Demand) -> Outcome {
         let ended = self.schedule.ask(demand).await?;
         if ended.iter().any(Ended::has_failed) {
-            return Err(CommandFailure::default());
+            return Err(CommandFailure::SourceNotCollected);
         }
         Ok(Output::None)
     }
@@ -115,24 +113,22 @@ impl Executor {
             sources.extend(ended.into_iter().map(|ended| ended.entry));
         }
         let publication = Status::current_publication(&self.board.status());
-        let publication = publication.ok_or_else(|| {
-            CommandFailure::because("The sources were read, and this engine has no published report to answer with.")
-        })?;
+        let publication = publication.ok_or(CommandFailure::NoPublication)?;
         Ok(Output::Collection { publication, sources })
     }
 }
 
 impl From<Stopped> for CommandFailure {
     fn from(_: Stopped) -> Self {
-        Self::default()
+        Self::Stopping
     }
 }
 
 impl From<ConfigurationError> for CommandFailure {
     fn from(error: ConfigurationError) -> Self {
         match error {
-            ConfigurationError::NotWritable => Self::because("This engine cannot write the configuration yet."),
-            ConfigurationError::Refused(_) | ConfigurationError::NoMachine => Self::default(),
+            ConfigurationError::NotWritable => Self::ConfigurationNotWritable,
+            ConfigurationError::Refused(_) | ConfigurationError::NoMachine => Self::ConfigurationRefused,
         }
     }
 }

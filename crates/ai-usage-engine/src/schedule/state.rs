@@ -278,11 +278,12 @@ impl State {
         true
     }
 
-    /// Follows the policy the operator set. A running job of a disabled source goes on to its end.
-    pub(crate) fn set_enabled(&mut self, id: SourceId, is_enabled: bool, now: Timestamp) {
+    /// Follows the policy the operator set. A running job of a disabled source goes on to its end. `false` when the
+    /// policy was that already.
+    pub(crate) fn set_enabled(&mut self, id: SourceId, is_enabled: bool, now: Timestamp) -> bool {
         let source = self.source_mut(id);
         if source.is_enabled == is_enabled {
-            return;
+            return false;
         }
         source.is_enabled = is_enabled;
         source.policy_revision += 1;
@@ -293,6 +294,7 @@ impl State {
             source.next_due_at = None;
         }
         self.changed(now);
+        true
     }
 
     fn changed(&mut self, now: Timestamp) {
@@ -456,7 +458,7 @@ mod tests {
     fn each_change_leads_to_the_state_that_is_told() {
         use LastOutcome::{Failed, NotRun, Skipped, Success, TimedOut, Warning as Warned};
         use Lifecycle::{Dormant, Pausing, Queued, Running, Scheduled};
-        let disable = |state: &mut State| state.set_enabled(SOURCE, false, at(9));
+        let disable = |state: &mut State| assert!(state.set_enabled(SOURCE, false, at(9)));
         let warned = RunReport {
             warnings: vec![Warning {
                 code: "provider-warning".to_owned(),

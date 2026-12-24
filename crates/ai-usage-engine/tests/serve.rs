@@ -5,7 +5,7 @@ mod support;
 
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_control::command::Command;
-use ai_usage_control::error::{ErrorCode, ErrorPayload};
+use ai_usage_control::error::ErrorCode;
 use ai_usage_control::event::Payload;
 use ai_usage_control::execution::Execution;
 use ai_usage_control::output::Output;
@@ -57,7 +57,7 @@ async fn a_quota_is_read_stored_and_not_published() {
 #[tokio::test]
 async fn a_command_asks_a_provider_and_its_end_is_told() {
     let machine = Machine::new(&answering());
-    let _engine = machine.serve().await;
+    let engine = machine.serve().await;
     machine.ran(CODEX).await;
     let client = machine.client();
     let mut changes = client.changes();
@@ -66,31 +66,28 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     assert!(opened.is_ok_and(|event| matches!(event.payload, Payload::Status(_))));
 
     let asked = machine.noted("processes").len();
+    let sessions = SourceId::ClaudeSessions;
     for (command, expected) in [
-        (Command::RunSource { source_id: CODEX }, Ok(())),
-        // Not collected yet, not written yet, and nothing published yet.
+        (Command::RunSource { source_id: CODEX }, Ok(Output::None)),
+        // Not collected yet, not made yet, not written yet, and nothing published yet.
         (
-            Command::RunSource {
-                source_id: SourceId::ClaudeSessions,
-            },
-            Err("The usage engine command could not be completed."),
+            Command::RunSource { source_id: sessions },
+            Err(ErrorCode::CommandFailed),
         ),
-        (Command::Publish, Err("This engine cannot run this command yet.")),
+        (Command::Publish, Err(ErrorCode::CommandFailed)),
         (
             Command::SetSourceEnabled {
                 enabled: false,
                 source_id: CODEX,
             },
-            Err("This engine cannot write the configuration yet."),
+            Err(ErrorCode::CommandFailed),
         ),
-        (
-            Command::CollectFreshQuota,
-            Err("The sources were read, and this engine has no published report to answer with."),
-        ),
+        (Command::CollectFreshQuota, Err(ErrorCode::CommandFailed)),
     ] {
         let run = Execution::new(command.clone(), 5);
         let ended = client.complete(&run, &CancellationToken::new()).await;
-        assert_eq!(ended.is_ok(), expected.is_ok(), "{command:?}: {ended:?}");
+        let ended = ended.map(|completed| completed.output).map_err(|error| error.code());
+        assert_eq!(ended, expected, "{command:?}");
         let completion = loop {
             let event = changes.next().await;
             let Ok(event) = event else { panic!("{event:?}") };
@@ -99,16 +96,17 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             }
         };
         assert_eq!(completion.command, command.name());
-        let expected = match expected {
-            Ok(()) => Ok(Output::None),
-            Err(message) => Err(ErrorPayload {
-                code: ErrorCode::CommandFailed,
-                message: message.to_owned(),
-            }),
-        };
-        assert_eq!(completion.outcome, expected, "{command:?}");
+        assert_eq!(completion.outcome.map_err(|error| error.code), expected, "{command:?}");
     }
     assert_eq!(machine.noted("processes").len(), asked + 2);
+    let failure = |command: &str, reason: &str| format!("usage-engine commandFailure={command} reason={reason}\n");
+    let said = [
+        failure("run-source", "source-not-collected"),
+        failure("publish", "not-ported"),
+        failure("set-source-enabled", "configuration-not-writable"),
+        failure("collect-fresh-quota", "no-publication"),
+    ];
+    assert_eq!(engine.stop().await, (Some(0), said.concat()));
 }
 
 #[tokio::test]
@@ -160,6 +158,9 @@ async fn the_second_signal_does_not_wait() {
     assert_eq!(engine.ended().await, (Some(130), expected.to_owned()));
 
     // Its lock stays, and the next engine recovers it.
+    let locks = std::fs::read_dir(machine.path("store")).into_iter().flatten().flatten();
+    let locks = locks.filter(|entry| entry.file_name().to_string_lossy().contains("lock"));
+    assert_eq!(locks.count(), 1);
     machine.behaves(&answering());
     let next = machine.serve().await;
     assert_eq!(machine.ran(CODEX).await.last_outcome, LastOutcome::Success);

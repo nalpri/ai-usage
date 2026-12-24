@@ -1,6 +1,7 @@
 //! The life of an engine: it takes the lease of the store, starts what it is made of, and gives everything back in the
 //! reverse order.
 
+use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -46,37 +47,51 @@ pub(crate) struct Settings {
 
 /// Serves until `stopping`. An engine that failed to start has given everything back when this returns.
 pub(crate) async fn serve(settings: Settings, stopping: CancellationToken) -> Result<(), StartupFailure> {
-    let lease = acquire_lease(&settings).await?;
-    let store = Store::open(lease.database().to_owned()).await;
-    // The lease goes with its value when the store does not open.
-    let store = store.map_err(|error| of_store(Phase::StoreInitialization, &error))?;
-    let served = match Runtime::start(&settings, &store, &stopping).await {
+    // A lease that is dropped is given back. This one is not: when the engine is forced to end, or leaves something
+    // behind, its lock stays. The next start sees from it that this process is gone, and recovers what it left.
+    let lease = ManuallyDrop::new(acquire_lease(&settings).await?);
+    let (served, left) = hold_store(&settings, lease.database().to_owned(), &stopping).await;
+    let is_given_back = match left {
+        Left::Nothing => ManuallyDrop::into_inner(lease).release().is_ok(),
+        Left::RendezvousFile => return served.and(Err(StartupFailure::Unnamed)),
+        Left::OpenStore => false,
+    };
+    if !is_given_back {
+        report::cleanup_failed(Cleanup::Runtime);
+        return served.and(Err(StartupFailure::Unnamed));
+    }
+    served
+}
+
+/// What an engine that ended could not take away.
+enum Left {
+    Nothing,
+    /// Or the file of somebody else in its place.
+    RendezvousFile,
+    OpenStore,
+}
+
+async fn hold_store(
+    settings: &Settings,
+    database: PathBuf,
+    stopping: &CancellationToken,
+) -> (Result<(), StartupFailure>, Left) {
+    let store = match Store::open(database).await {
+        Ok(store) => store,
+        Err(error) => return (Err(of_store(Phase::StoreInitialization, &error)), Left::Nothing),
+    };
+    let (served, left) = match Runtime::start(settings, &store, stopping).await {
         Ok(runtime) => {
-            let served = serve_clients(&settings, &runtime, &stopping).await;
+            let served = serve_clients(settings, &runtime, stopping).await;
             runtime.stop().await;
             served
         }
-        Err(failure) => Err(failure),
+        Err(failure) => (Err(failure), Left::Nothing),
     };
-    let is_closed = store.close().await.is_ok();
-    if !is_closed {
-        report::cleanup_failed(Cleanup::Runtime);
+    match store.close().await {
+        Ok(()) => (served, left),
+        Err(_) => (served, Left::OpenStore),
     }
-    if !is_closed || matches!(served, Ok(Served { is_file_left: true })) {
-        // The lock stays as well. The next start sees from it that this process is gone, and recovers what it left.
-        std::mem::forget(lease);
-        return served.and(Err(StartupFailure::Unnamed));
-    }
-    if lease.release().is_err() {
-        report::cleanup_failed(Cleanup::Runtime);
-        return served.and(Err(StartupFailure::Unnamed));
-    }
-    served.map(|_| ())
-}
-
-struct Served {
-    /// The rendezvous file is still there, or is somebody else's.
-    is_file_left: bool,
 }
 
 /// Answers clients until `stopping`. The rendezvous file is there only while the server answers.
@@ -84,7 +99,7 @@ async fn serve_clients(
     settings: &Settings,
     runtime: &Runtime,
     stopping: &CancellationToken,
-) -> Result<Served, StartupFailure> {
+) -> (Result<(), StartupFailure>, Left) {
     let token = Token::random();
     let server = ControlServer::start(
         settings.port,
@@ -93,7 +108,9 @@ async fn serve_clients(
         Arc::clone(&runtime.board),
         Arc::clone(&runtime.commands),
     );
-    let server = server.await.map_err(|_| StartupFailure::Unnamed)?;
+    let Ok(server) = server.await else {
+        return (Err(StartupFailure::Unnamed), Left::Nothing);
+    };
     let rendezvous = Rendezvous {
         instance_id: settings.instance_id.clone(),
         port: server.port(),
@@ -101,16 +118,17 @@ async fn serve_clients(
         token,
     };
     let published = PublishedRendezvous::publish(&settings.paths.rendezvous, &rendezvous, &settings.clock);
-    let served = match published {
+    let ended = match published {
         Ok(published) => {
             stopping.cancelled().await;
-            let is_file_left = published.remove().is_err();
-            if is_file_left {
+            if published.remove().is_ok() {
+                (Ok(()), Left::Nothing)
+            } else {
                 report::cleanup_failed(Cleanup::Rendezvous);
+                (Ok(()), Left::RendezvousFile)
             }
-            Ok(Served { is_file_left })
         }
-        Err(_) => Err(StartupFailure::Unnamed),
+        Err(_) => (Err(StartupFailure::Unnamed), Left::Nothing),
     };
     // Whoever follows is told how its commands ended, then that there is nothing more.
     runtime.board.is_now(Readiness::Stopping);
@@ -119,7 +137,7 @@ async fn serve_clients(
     if server.stop().await.is_err() {
         report::cleanup_failed(Cleanup::ControlServer);
     }
-    served
+    ended
 }
 
 /// What collects, and what runs commands.

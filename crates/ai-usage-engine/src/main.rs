@@ -32,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 use arguments::Mode;
 use engine::Settings;
 use report::StartupFailure;
+use termination::Signals;
 
 /// `EX_USAGE` of sysexits.h: nothing was attempted.
 const NOT_PORTED: u8 = 64;
@@ -69,15 +70,11 @@ fn serve(port: u16) -> Result<ExitCode, StartupFailure> {
         .build()
         .map_err(|_| StartupFailure::Unnamed)?;
     let served = runtime.block_on(async {
+        let signals = Signals::listen().map_err(|_| StartupFailure::Unnamed)?;
         let stopping = CancellationToken::new();
-        let watching = tokio::spawn(termination::watch(stopping.clone()));
         tokio::select! {
-            served = Box::pin(engine::serve(settings, stopping)) => served.map(|()| ExitCode::SUCCESS),
-            // Without its signals an engine could only be killed, so it does not start.
-            forced = watching => match forced {
-                Ok(Ok(code)) => Ok(ExitCode::from(code)),
-                Ok(Err(_)) | Err(_) => Err(StartupFailure::Unnamed),
-            },
+            served = Box::pin(engine::serve(settings, stopping.clone())) => served.map(|()| ExitCode::SUCCESS),
+            code = signals.watch(stopping) => Ok(ExitCode::from(code)),
         }
     });
     runtime.shutdown_timeout(LAST_THREADS);

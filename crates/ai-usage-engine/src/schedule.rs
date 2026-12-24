@@ -169,9 +169,10 @@ impl Scheduler {
                 () = tokio::time::sleep_until(next_due.unwrap_or_else(Instant::now)), if next_due.is_some() => {
                     self.admit_due();
                 }
+                // Before the end of the run, or the next run would show it.
+                Some((source, progress)) = progress.recv() => self.state.progress(source, progress, self.clock.now()),
                 Some(ended) = self.runs.join_next() => self.note_end(ended),
                 Some(request) = requests.recv() => self.answer(request).await,
-                Some((source, progress)) = progress.recv() => self.state.progress(source, progress, self.clock.now()),
             }
         }
         self.stop().await;
@@ -179,7 +180,8 @@ impl Scheduler {
 
     async fn answer(&mut self, Request { demand, answer }: Request) {
         let waiting = match demand {
-            Demand::Run(source) => vec![self.demand(source)],
+            Demand::Run(source) if self.state.is_eligible(source) => vec![self.demand(source)],
+            Demand::Run(source) => vec![self.refuse(source)],
             Demand::RunAllEnabled => {
                 let eligible = self
                     .ids()
@@ -193,11 +195,14 @@ impl Scheduler {
                 busy.into_iter().map(|source| self.demand(source)).collect()
             }
             Demand::SetEnabled(source, is_enabled) => {
-                self.state.set_enabled(source, is_enabled, self.clock.now());
-                if is_enabled && self.state.is_eligible(source) {
+                let has_changed = self.state.set_enabled(source, is_enabled, self.clock.now());
+                if !is_enabled {
+                    self.timers.remove(&source);
+                }
+                let has_to_run = has_changed && self.state.is_eligible(source);
+                if is_enabled && (has_to_run || self.state.is_busy(source)) {
                     vec![self.demand(source)]
                 } else {
-                    self.timers.remove(&source);
                     Vec::new()
                 }
             }
@@ -206,15 +211,21 @@ impl Scheduler {
         drop(answer.send(waiting));
     }
 
-    /// Joins the job of the source, or queues one. A source that must not run answers at once.
+    /// Joins the job of the source, or queues one.
     fn demand(&mut self, source: SourceId) -> Waiting {
-        let (waiter, waiting) = oneshot::channel();
-        if self.state.is_busy(source) || self.admit(source) {
-            self.waiting.entry(source).or_default().push(waiter);
-        } else {
-            let entry = self.state.entry(source);
-            drop(waiter.send(Ended { entry, has_run: false }));
+        if !self.state.is_busy(source) && !self.admit(source) {
+            return self.refuse(source);
         }
+        let (waiter, waiting) = oneshot::channel();
+        self.waiting.entry(source).or_default().push(waiter);
+        waiting
+    }
+
+    /// Answers at once for a source that must not run.
+    fn refuse(&self, source: SourceId) -> Waiting {
+        let (waiter, waiting) = oneshot::channel();
+        let entry = self.state.entry(source);
+        drop(waiter.send(Ended { entry, has_run: false }));
         waiting
     }
 
@@ -274,17 +285,22 @@ impl Scheduler {
         self.runs.spawn(async move {
             let started = Instant::now();
             let mut run = Box::pin(AssertUnwindSafe(async { source.run(run).await }).catch_unwind());
-            let result = match tokio::time::timeout(LONGEST_SOURCE_RUN, &mut run).await {
-                Ok(Ok(result)) => result,
-                Ok(Err(_)) => {
+            let ended = tokio::select! {
+                biased;
+                ended = &mut run => Ok(ended),
+                () = cancellation.cancelled() => Err(RunFailure::Stopped),
+                () = tokio::time::sleep(LONGEST_SOURCE_RUN) => Err(RunFailure::TimedOut),
+            };
+            let result = match ended {
+                Ok(ended) => ended.unwrap_or_else(|_| {
                     report::source_failed(id, "panicked");
                     Err(RunFailure::Failed)
-                }
-                Err(_) => {
+                }),
+                Err(failure) => {
                     cancellation.cancel();
-                    // However it ends now, it took too long.
+                    // Its last words do not count any more, but it is to end what it started.
                     drop(tokio::time::timeout(ENDING, run).await);
-                    Err(RunFailure::TimedOut)
+                    Err(failure)
                 }
             };
             EndedRun {

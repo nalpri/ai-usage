@@ -325,6 +325,40 @@ async fn a_schedule_that_stops_ends_its_runs_and_starts_none() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_run_that_does_not_end_does_not_hold_the_stop_up() {
+    let endless = Fake::new(SourceId::ClaudeUsageLimits, Lane::Provider, |_| {
+        Box::pin(std::future::pending())
+    });
+    let scheduled = Scheduled::new(vec![endless]).await;
+    pass(MOMENT).await;
+    scheduled.stopping.cancel();
+    tokio::time::timeout(2 * ENDING, scheduled.serving)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_that_is_disabled_while_it_runs_is_not_run_again() {
+    let permits = Arc::new(Semaphore::new(0));
+    let source = held(SourceId::ClaudeUsageLimits, Lane::Provider, &permits);
+    let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+    pass(MOMENT).await;
+    assert!(scheduled.ask(Demand::SetEnabled(source.id, false)).await.is_empty());
+    assert_eq!(scheduled.entry(source.id).lifecycle, Lifecycle::Pausing);
+    assert!(!scheduled.ask(Demand::Run(source.id)).await.pop().unwrap().has_run);
+
+    // Enabling it waits for the run that is still there, and enabling it twice asks for nothing.
+    let (enabled, ()) = tokio::join!(scheduled.ask(Demand::SetEnabled(source.id, true)), async {
+        pass(MOMENT).await;
+        permits.add_permits(1);
+    });
+    assert_eq!(enabled.len(), 1);
+    assert!(scheduled.ask(Demand::SetEnabled(source.id, true)).await.is_empty());
+    assert_eq!(source.started(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn every_state_is_told_once_and_in_order() {
     let source = Fake::new(SourceId::ClaudeUsageLimits, Lane::Provider, |run| {
         Box::pin(async move {

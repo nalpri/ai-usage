@@ -5,6 +5,7 @@ use std::fmt;
 use std::io::Write as _;
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_control::command::CommandName;
 
 /// A step of a start.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -96,6 +97,11 @@ pub(crate) fn events_failed() {
 /// `failure` is a closed word: the reason of a provider or of the store.
 pub(crate) fn source_failed(source: SourceId, failure: &str) {
     line(format_args!("usage-engine sourceFailure={source} reason={failure}"));
+}
+
+/// `reason` is a closed word.
+pub(crate) fn command_failed(command: CommandName, reason: &str) {
+    line(format_args!("usage-engine commandFailure={command} reason={reason}"));
 }
 
 #[cfg(test)]
