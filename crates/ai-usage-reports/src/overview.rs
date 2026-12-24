@@ -69,7 +69,7 @@ impl OverviewQuery {
         }
         identity["query"] = self.scope.identity();
         identity["timeline"] = json!({
-            "dimension": name_of(self.dimension),
+            "dimension": self.dimension.name(),
             "granularity": match self.granularity {
                 Granularity::Day => "day",
                 Granularity::Week => "week",
@@ -77,18 +77,6 @@ impl OverviewQuery {
             },
         });
         format!("focused-overview-v1:{}", fnv1a64(&stringify(&identity)))
-    }
-}
-
-const fn name_of(dimension: TimelineDimension) -> &'static str {
-    match dimension {
-        TimelineDimension::Campaign => "campaign",
-        TimelineDimension::Harness => "harness",
-        TimelineDimension::Machine => "machine",
-        TimelineDimension::Model => "model",
-        TimelineDimension::Origin => "origin",
-        TimelineDimension::Project => "project",
-        TimelineDimension::Provider => "provider",
     }
 }
 

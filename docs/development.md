@@ -288,6 +288,15 @@ bun crates/ai-usage-sources/tests/golden/make-codex-sessions.js
 cargo test -p ai-usage-sources --test codex_sessions -- --include-ignored
 ```
 
+The transcripts of Claude Code have the same two commands. `SEED` and
+`TRANSCRIPTS` choose the generated ones. A transcript that shows a rule of its
+own belongs in `claude-fixed-transcripts.js`, which is always read:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-claude-transcripts.js
+cargo test -p ai-usage-sources --test claude_transcripts -- --include-ignored
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 

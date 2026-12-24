@@ -48,6 +48,24 @@ impl StoredSupport {
         self.members.get(name).unwrap_or(&Value::Null)
     }
 
+    /// What the report was published with about its projects: the groups that were configured, what each came to, and the
+    /// warnings. Only here a configured group has no member that nobody knows.
+    pub(crate) fn context_of_projects(&self) -> Result<Map<String, Value>, StoreFailure> {
+        if self
+            .members
+            .get("projectGroupConfigs")
+            .is_some_and(|configs| !project_groups::are_known(configs))
+        {
+            return Err(StoreFailure::corrupt(
+                "Report revision has a project group of another version",
+            ));
+        }
+        Ok(["projectGroupConfigs", "projectGroups", "warnings"]
+            .into_iter()
+            .filter_map(|name| Some((name.to_owned(), self.members.get(name)?.clone())))
+            .collect())
+    }
+
     pub(super) fn warnings(&self) -> Option<&Vec<Value>> {
         self.members.get("warnings")?.as_array()
     }

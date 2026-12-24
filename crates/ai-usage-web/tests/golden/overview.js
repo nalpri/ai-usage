@@ -2,7 +2,7 @@
  * Writes `overview.json`, one item per line, from the TypeScript application:
  * `TZ=America/New_York bun crates/ai-usage-web/tests/golden/overview.js`.
  */
-import { answersOf, DAMAGES_OF_ROW, everyTime, member, row } from './revision.js';
+import { answersOf, DAMAGES_OF_ROW, everyTime, member, numbers, row } from './revision.js';
 
 const FULL = { includeAdvanced: true, includeCounterCoverage: true };
 const BRIEF = { includeAdvanced: false };
@@ -77,6 +77,17 @@ const LOCAL_TIMES = `UPDATE served_report_rows SET
     FROM served_report_rows
   ) AS local
   WHERE local.at = ordinal AND active_time IS NOT NULL`;
+/** Gives one Session so many models more. Each of them is a row that an Overview reads. */
+const manyModels = (count) => `${numbers(count)}
+    INSERT INTO served_session_model_segments
+      SELECT revision, 3, 'model ' || number, 1000 + number, 0, 1, 0, 0, 0, 1, 0 FROM numbers, served_report_revisions;
+    UPDATE served_report_revisions SET segment_count = (SELECT COUNT(*) FROM served_session_model_segments)`;
+/** How many models more an Overview without its advanced part may read, beside the campaigns that cost the most. */
+const MODELS_TO_READ = 50_882;
+/** One Session costs the most and is the longest, and is in no campaign. Its row is read once. */
+const ALONE =
+  'UPDATE served_report_rows SET campaign_key = NULL, cost_approx = 1e6, duration_ms = 1e12 WHERE ordinal = 3';
+const MODELS_TO_READ_ALONE = 50_892;
 /** What a store is changed into before it is asked, each a statement of SQLite. */
 const CHANGES = {
   ...DAMAGES_OF_ROW,
@@ -117,6 +128,10 @@ const CHANGES = {
     "UPDATE served_report_rows SET cost_actual = 1e308, row_json = json_set(row_json, '$.costActual', 1e308) WHERE campaign_key IN (SELECT campaign_key FROM served_report_rows WHERE origin = 'classifier') AND (origin = 'classifier' OR ordinal = (SELECT min(ordinal) FROM served_report_rows WHERE campaign_root = 1 AND campaign_key IN (SELECT campaign_key FROM served_report_rows WHERE origin = 'classifier')))",
   'automated reviews that cost too much of a subscription together':
     "UPDATE served_report_rows SET cost_quota = 1e308, row_json = json_set(row_json, '$.costQuota', 1e308) WHERE campaign_key IN (SELECT campaign_key FROM served_report_rows WHERE origin = 'classifier') AND (origin = 'classifier' OR ordinal = (SELECT min(ordinal) FROM served_report_rows WHERE campaign_root = 1 AND campaign_key IN (SELECT campaign_key FROM served_report_rows WHERE origin = 'classifier')))",
+  'as many models as an Overview may read': manyModels(MODELS_TO_READ),
+  'one model more than an Overview may read': manyModels(MODELS_TO_READ + 1),
+  'a Session in no campaign, and as many models as an Overview may read': `${ALONE}; ${manyModels(MODELS_TO_READ_ALONE)}`,
+  'a Session in no campaign, and one model more than an Overview may read': `${ALONE}; ${manyModels(MODELS_TO_READ_ALONE + 1)}`,
   'more Sessions without counters than Sessions':
     "UPDATE served_report_rows SET usage_unavailable = 1, active_time = unixepoch('2026-06-20T12:00:00Z') * 1000, row_json = json_set(row_json, '$.usageUnavailable', json('true'), '$.activeTime', unixepoch('2026-06-20T12:00:00Z') * 1000); UPDATE served_session_model_segments SET model_key = model_key || ordinal, ordinal = 1 WHERE ordinal > 20",
 };
@@ -125,8 +140,14 @@ const CHANGES = {
 const OF_REVIEWED = [{}, { fields: { campaign: 'machine-a:opencode:opencode-root-8' } }].flatMap((filters) =>
   both({ filters: { ...filters, origin: ['human', 'subagent'] } }),
 );
+/** The application counts fewer rows for a campaign that it has just read, so nothing else asks for this period. */
+const OF_MANY_MODELS = [question(BRIEF, { range: { from: null, to: '2026-08-01T03:59:59.999Z' } })];
 /** The other questions about some of these stores. */
 const OF_SOME = {
+  'as many models as an Overview may read': OF_MANY_MODELS,
+  'one model more than an Overview may read': OF_MANY_MODELS,
+  'a Session in no campaign, and as many models as an Overview may read': OF_MANY_MODELS,
+  'a Session in no campaign, and one model more than an Overview may read': OF_MANY_MODELS,
   'more Sessions without counters than Sessions': [question(FORMS[3])],
   'Sessions on the Sundays when the clocks change': [
     ...GRANULARITIES.flatMap((granularity) => both({ dimension: 'project', granularity })),

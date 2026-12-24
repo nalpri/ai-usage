@@ -7,7 +7,7 @@
  */
 import path from 'node:path';
 
-import { inOrpc } from '../golden/orpc.js';
+import { inOrpc, withoutOrpc } from '../golden/orpc.js';
 import { throwUnlessInNewYork } from '../golden/zone.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
@@ -48,9 +48,7 @@ const server = Bun.serve({
     const response = await handleWebRpcRequest(
       inOrpc(url.origin, url.pathname.slice(TRANSPORT.length), await request.text()),
     );
-    const { json } = await response.json();
-    const answer = response.ok ? json : { error: { code: json.code, data: json.data ?? null, message: json.message } };
-    return Response.json(answer, { status: response.status });
+    return Response.json(await withoutOrpc(response), { status: response.status });
   },
   hostname: '127.0.0.1',
   port: 0,
