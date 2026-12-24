@@ -30,12 +30,68 @@ const FRAGMENT_GUARD = `<script>
     </script>
     `;
 
+/**
+ * What a reader sees until the first page is there, which waits for its answers. The root layout takes it away.
+ *
+ * - A page that comes soon is not announced by a word that only flashes. The wait is a delay, which the stylesheet leaves
+ *   as it is for a reader who wants less motion.
+ * - It takes no place in the page: a list that is shown measures how far down it begins before the text is hidden.
+ * - The router hears Back and Forward from the end of its first navigation on. Before that, the entry that the reader went
+ *   to is opened by the browser. The router would write the address that it began with over it.
+ * - A script that does not come leaves no page to wait for, and neither does a browser without scripts.
+ */
+const OPENING = `<style>
+      .opening {
+        display: grid;
+        inset: 0;
+        place-items: center;
+        position: fixed;
+      }
+      #opening {
+        animation: opening 1ms 400ms backwards;
+      }
+      #opening[hidden] {
+        display: none;
+      }
+      @keyframes opening {
+        from {
+          visibility: hidden;
+        }
+      }
+    </style>
+    <p class="opening" id="opening" role="status">Loading ai-usage…</p>
+    <script>
+      {
+        const opening = document.getElementById('opening');
+        addEventListener('popstate', () => {
+          if (opening.isConnected) {
+            location.reload();
+          }
+        });
+        addEventListener('unhandledrejection', () => {
+          opening.textContent = 'ai-usage could not be loaded. Load the page again.';
+        });
+      }
+    </script>
+    <noscript>
+      <style>
+        #opening {
+          display: none;
+        }
+      </style>
+      <p class="opening">ai-usage needs JavaScript to show its pages. Allow it, then load the page again.</p>
+    </noscript>
+    `;
+
 /** The document of the current application without the nonce, which SvelteKit refuses in a page that it writes once. */
 const documentTemplate = (): string => {
   const template = path.join(INTERMEDIATE_DIRECTORY, 'app.html');
   const current = readFileSync('src/app.html', 'utf8').replaceAll(' nonce="%sveltekit.nonce%"', '');
   mkdirSync(INTERMEDIATE_DIRECTORY, { recursive: true });
-  writeFileSync(template, current.replace('%sveltekit.head%', `${FRAGMENT_GUARD}%sveltekit.head%`));
+  const document = current
+    .replace('%sveltekit.head%', `<title>ai-usage</title>\n    ${FRAGMENT_GUARD}%sveltekit.head%`)
+    .replace('<div style="display: contents">', `${OPENING}<div style="display: contents">`);
+  writeFileSync(template, document);
   return template;
 };
 

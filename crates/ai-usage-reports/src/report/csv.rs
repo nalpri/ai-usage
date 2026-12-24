@@ -73,7 +73,7 @@ impl Report<'_> {
     pub fn write_csv(&mut self, out: &mut impl Write) -> Result<(), ReportError> {
         out.write_all(COLUMNS.map(|(name, _)| name).join(",").as_bytes())?;
         self.visit(usize::MAX, |row| {
-            let row: Value = from_str(row.json).map_err(|error| StoreFailure::corrupt(error.to_string()))?;
+            let row: Value = from_str(&row.json()?).map_err(|error| StoreFailure::corrupt(error.to_string()))?;
             let cells = COLUMNS.map(|(_, cell)| cell.of(&row));
             out.write_all(b"\n")?;
             out.write_all(cells.join(",").as_bytes())?;
