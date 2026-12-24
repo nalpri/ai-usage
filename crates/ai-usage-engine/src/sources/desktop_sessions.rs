@@ -110,10 +110,12 @@ impl Source for DesktopSessions {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::time::Duration;
 
     use futures_util::poll;
     use rusqlite::Connection;
     use serde_json::json;
+    use tokio::sync::mpsc;
 
     use super::*;
     use crate::sources::fixture::{Fixture, run_of};
@@ -222,6 +224,39 @@ mod tests {
         assert_eq!(registry.coverage(), (0, false));
     }
 
+    /// Goes on with a run until it has asked the store for the import.
+    async fn until_it_imports(
+        running: &mut BoxFuture<'static, RunResult>,
+        progress: &mut mpsc::Receiver<(SourceId, Progress)>,
+    ) {
+        let mut phase = ProgressPhase::Reading;
+        while phase != ProgressPhase::Importing {
+            assert!(poll!(&mut *running).is_pending());
+            while let Ok((_, progress)) = progress.try_recv() {
+                phase = progress.phase;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_run_that_is_stopped_while_the_import_waits_stores_no_session() {
+        let registry = Registry::new().await;
+        registry.holds_a_session("Beans");
+        let (run, mut progress) = run_of(SOURCE);
+        let cancellation = run.cancellation.clone();
+        let mut running = Arc::clone(&registry.source).run(run);
+        // It asks for the beginning of the sweep. The turn is behind that one, and before the import.
+        assert!(poll!(&mut running).is_pending());
+        let mut turn = registry.machine.turn().await;
+        turn.begin().await;
+        until_it_imports(&mut running, &mut progress).await;
+        cancellation.cancel();
+        turn.end().await;
+        assert_eq!(running.await, Err(RunFailure::Stopped));
+        assert_eq!(registry.coverage(), (0, false));
+    }
+
     #[tokio::test]
     async fn what_a_stopped_run_stored_is_told_by_the_next_one() {
         let registry = Registry::new().await;
@@ -229,14 +264,7 @@ mod tests {
         let (run, mut progress) = run_of(SOURCE);
         let cancellation = run.cancellation.clone();
         let mut running = Arc::clone(&registry.source).run(run);
-        let mut phase = ProgressPhase::Reading;
-        while phase != ProgressPhase::Importing {
-            assert!(poll!(&mut running).is_pending());
-            while let Ok((_, progress)) = progress.try_recv() {
-                phase = progress.phase;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until_it_imports(&mut running, &mut progress).await;
         // The store does one thing after the other. The run is not polled until this one is done.
         registry.machine.host.store.write(|_| Ok(())).await.unwrap();
         cancellation.cancel();

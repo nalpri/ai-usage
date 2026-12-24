@@ -298,8 +298,6 @@ pub(super) fn count(length: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::pin::Pin;
-
     use ai_usage_domain::launch_evidence::LaunchKind;
     use serde_json::json;
 
@@ -380,21 +378,6 @@ mod tests {
             self.connect().query_row(count, [], |row| row.get(0)).unwrap()
         }
 
-        /// Asks for a turn at the store behind those who asked before.
-        async fn turn(&self) -> Turn<'_> {
-            let (begin, has_begun) = tokio::sync::oneshot::channel();
-            let (end, has_ended) = std::sync::mpsc::channel();
-            let holding = self.machine.host.store.write(move |_| {
-                begin.send(()).unwrap();
-                has_ended.recv().unwrap();
-                Ok(())
-            });
-            let mut over = Box::pin(async { holding.await.unwrap() });
-            // It has its place once it was asked for.
-            assert!(futures_util::poll!(over.as_mut()).is_pending());
-            Turn { over, has_begun, end }
-        }
-
         /// The Sessions that count.
         fn active(&self) -> Vec<String> {
             let store = self.connect();
@@ -402,28 +385,6 @@ mod tests {
             let mut statement = store.prepare(query).unwrap();
             let rows = statement.query_map([], |row| row.get(0)).unwrap();
             rows.collect::<Result<_, _>>().unwrap()
-        }
-    }
-
-    /// A turn at the store that lasts until it is told to end.
-    struct Turn<'a> {
-        over: Pin<Box<dyn Future<Output = ()> + 'a>>,
-        has_begun: tokio::sync::oneshot::Receiver<()>,
-        end: std::sync::mpsc::Sender<()>,
-    }
-
-    impl Turn<'_> {
-        /// Whoever had the turn before was answered by then, and asks for the next one when it is polled again.
-        async fn begin(&mut self) {
-            (&mut self.has_begun).await.unwrap();
-            for _ in 0..3 {
-                tokio::task::yield_now().await;
-            }
-        }
-
-        async fn end(self) {
-            self.end.send(()).unwrap();
-            self.over.await;
         }
     }
 
@@ -668,12 +629,12 @@ mod tests {
             });
             let stopping = async {
                 at_the_end.await.unwrap();
-                let mut turn = collector.turn().await;
+                let mut turn = collector.machine.turn().await;
                 go_on.send(()).unwrap();
                 turn.begin().await;
                 for _ in 1..turns {
                     // Behind the write that waits now.
-                    let next = collector.turn().await;
+                    let next = collector.machine.turn().await;
                     turn.end().await;
                     turn = next;
                     turn.begin().await;
