@@ -179,6 +179,10 @@ jobs:
       - name: Share a store with the TypeScript application
         # Left out of test:rust, which needs no dependency of that application.
         run: cargo test --locked --package ai-usage-store-writer --test typescript -- --include-ignored
+      - name: Share a configuration with the TypeScript application
+        run: cargo test --locked --package ai-usage-config --test writing -- --ignored
+      - name: Speak the engine protocol with the TypeScript application
+        run: cargo test --locked --package ai-usage-control --test live -- --ignored
 
   # Builds the production candidate, and opens its pages in a browser through its
   # own web server. The pages are those of the application, so a change of either
