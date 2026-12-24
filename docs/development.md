@@ -110,6 +110,7 @@ Set by tooling; do not set by hand:
 | `AI_USAGE_PRODUCTION_SMOKE`, `AI_USAGE_CODEX_FIXTURE_LOG` | The production smoke and the runtime I/O measurement |
 | `AI_USAGE_PRODUCTION_E2E_*`, `AI_USAGE_*_E2E`, `AI_USAGE_*_RECORD`, `AI_USAGE_NATIVE_CODEX_*`, `AI_USAGE_CODEX_NATIVE_REFUSAL`, `AI_USAGE_PLAN073_SMOKE_DIR`, `AI_USAGE_WORK_CAPTURES_DIR`, `AI_USAGE_SESSION_BENCHMARK_OUTPUT` | The browser suites and their fixtures (`apps/web/playwright.*.config.ts`, `apps/web/e2e/`) |
 | `AI_USAGE_STATIC_E2E_CANDIDATE` | Whoever runs the browser suite of the static pages: the candidate it opens |
+| `AI_USAGE_STATIC_E2E_APPLICATION` | The same person: `TypeScript` opens the application in use in the place of the candidate |
 
 ## Implementation choices
 
@@ -377,6 +378,15 @@ checkout, with a script in the place of the Codex client:
 
 ```sh
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
+```
+
+The scenarios about campaigns hold for the application in use too. After
+`bun run build`, this opens them there. It tells whether an expectation is the
+application's or only that of its port:
+
+```sh
+AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
+  bun run --cwd apps/web test:e2e-static campaigns
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

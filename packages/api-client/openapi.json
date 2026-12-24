@@ -6,6 +6,90 @@
     "version": "2.0.0"
   },
   "paths": {
+    "/api/v1/campaign/labelOverrides": {
+      "post": {
+        "summary": "The names that the user gave to campaigns.",
+        "operationId": "campaign.labelOverrides",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignLabelOverrides"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
     "/api/v1/quota/announcements": {
       "post": {
         "summary": "The latest resets announced for Codex, as a public page lists them.",
@@ -1915,6 +1999,38 @@
           "timedSessionCount": {
             "$ref": "#/components/schemas/Count",
             "description": "The Sessions with both a start and an end."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CampaignLabelOverride": {
+        "type": "object",
+        "required": ["campaignKey", "label"],
+        "properties": {
+          "campaignKey": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "description": "Without spaces around it.",
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "CampaignLabelOverrides": {
+        "type": "object",
+        "required": ["campaignLabelOverrides"],
+        "properties": {
+          "campaignLabelOverrides": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CampaignLabelOverride"
+            },
+            "description": "In the order they were given. Each campaign is there once.",
+            "maxItems": 5000
           }
         },
         "additionalProperties": false
