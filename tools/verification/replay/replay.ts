@@ -4,6 +4,7 @@ import { byCodeUnit, canonicalJson, digestJson, type JsonValue } from '../digest
 import { VerificationRefusal } from '../refusal';
 import { type Clock, INNER, INTERRUPTED_LOG, TRANSPILER_CACHE } from '../sandbox/environment';
 import { decodeFixture, type Fixture } from '../sandbox/fixture';
+import type { HostTools } from '../sandbox/host-tools';
 import type { ProductTree } from '../sandbox/namespace';
 import { type Sandbox, withSandbox } from '../sandbox/sandbox';
 import { captureTree } from '../sandbox/world';
@@ -11,7 +12,6 @@ import {
   type Action,
   type ActionRecord,
   type InterruptionPoint,
-  isWithoutEngine,
   type Observation,
   type ProcedureCall,
   partsOf,
@@ -21,14 +21,12 @@ import { withInterruption } from './alterations';
 import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { type FileIdentities, nameFileIdentities } from './file-identity';
-import { fileRecords, isStorePrivate, isStoreRewritten } from './files';
+import { type ChangedFiles, type FileRecord, fileRecords, isStorePrivate, sortedByPlace } from './files';
 import { createLabeller, identifiersIn } from './opaque';
 import { atPlaces, labelPlaces } from './places';
 import { decidedOf, labelContent, readContent, type StoreDump } from './store-content';
 
 export interface Player {
-  /** Changes the store with SQL between two actions, as another version of the application or a failing disk would. */
-  readonly alter: (statements: string) => Promise<void>;
   /**
    * Performs one action at one instant and records what came of it under a name unique in the scenario. `<home>` in it
    * is the home directory of the implementation.
@@ -56,6 +54,8 @@ export interface Scenario {
   /** The points at which it kills the application. */
   readonly interruptions?: readonly InterruptionPoint[];
   readonly perform: (player: Player) => Promise<void>;
+  /** Facts that only a port is held to: what was decided to differ. The reference itself misses each of them. */
+  readonly portCases?: readonly Case[];
   /**
    * What an action leaves to chance, by design of the reference, and is then not compared: a `table`, one
    * `table.column`, such as the digest of what is drawn at random, or `EARLIER_REVISIONS`.
@@ -65,6 +65,8 @@ export interface Scenario {
 
 export interface ReplayOptions {
   readonly adapter: Adapter;
+  /** Those of the host, unless the implementation needs a sandbox that holds more. */
+  readonly hostTools?: HostTools;
   /** Host directory created for this replay alone. */
   readonly root: string;
   readonly timeoutMs?: number;
@@ -72,8 +74,27 @@ export interface ReplayOptions {
   readonly tree: ProductTree;
 }
 
-/** What a file that nobody restricts lets others do. It is inherited, so the host would decide it. */
+/** What a file that nobody restricts lets others do. Programs inherit it, so the host would decide it. */
 const UMASK = 0o022;
+/** The replays under way in this process, which has one mask for all of them, and the mask it had before. */
+const masked = { before: UMASK, replays: 0 };
+
+/** Runs `work` with the mask of a replay. The process has its own again once none is under way, however it ended. */
+const withReplayMask = async <Value>(work: () => Promise<Value>): Promise<Value> => {
+  if (masked.replays === 0) {
+    masked.before = process.umask(UMASK);
+  }
+  masked.replays += 1;
+  try {
+    return await work();
+  } finally {
+    masked.replays -= 1;
+    if (masked.replays === 0) {
+      process.umask(masked.before);
+    }
+  }
+};
+
 const STORE_TIMEOUT_MS = 30_000;
 const STORE_LIMIT_BYTES = 256 * 1024 * 1024;
 
@@ -88,12 +109,15 @@ const isHarnessFile = (relativePath: string): boolean =>
 /** Where the application keeps files of its own, relative to the home directory. A fixture may seed some of them. */
 const APPLICATION_STATE = '.config/ai-usage/';
 
-const storeOf = (places: Places): string => path.posix.join(places.home, APPLICATION_STATE, 'usage-store.sqlite');
-
 /** The store as SQL sees it. Nothing of the application runs meanwhile. */
 const readStore = async (sandbox: Sandbox, places: Places, identities: FileIdentities): Promise<StoreDump> => {
   const { ending, exitCode, stderr, stdout } = await sandbox.run({
-    command: [INNER.bun, '--no-env-file', `${INNER.verifier}/store-dump.ts`, storeOf(places)],
+    command: [
+      INNER.bun,
+      '--no-env-file',
+      `${INNER.verifier}/store-dump.ts`,
+      path.posix.join(places.home, APPLICATION_STATE, 'usage-store.sqlite'),
+    ],
     outputLimitBytes: STORE_LIMIT_BYTES,
     timeoutMs: STORE_TIMEOUT_MS,
   });
@@ -104,20 +128,6 @@ const readStore = async (sandbox: Sandbox, places: Places, identities: FileIdent
   }
   const content = readContent(JSON.parse(stdout) as StoreDump) as unknown as JsonValue;
   return nameFileIdentities(content, identities, places) as unknown as StoreDump;
-};
-
-/** Changes the store with SQL, by the hand of the harness. */
-const alterStore = async (sandbox: Sandbox, places: Places, statements: string): Promise<void> => {
-  const { ending, exitCode, stderr } = await sandbox.run({
-    command: [INNER.bun, '--no-env-file', `${INNER.verifier}/store-alter.ts`, storeOf(places)],
-    stdin: statements,
-    timeoutMs: STORE_TIMEOUT_MS,
-  });
-  if (ending !== 'exited' || exitCode !== 0) {
-    throw new VerificationRefusal('replay.store-unalterable', 'The harness could not change the store.', {
-      detail: stderr,
-    });
-  }
 };
 
 /** An action as it was seen. The content of the store stays apart until its identifiers are named. */
@@ -179,6 +189,43 @@ export const assertInterruptible = (
   }
 };
 
+/** Commands that never start an engine, and options that keep any command from it. */
+const READING_COMMANDS: ReadonlySet<string> = new Set(['delegation', 'machine', 'work']);
+const READING_OPTIONS = ['--history', '--stored'];
+
+const onlyReads = ([command = '', ...rest]: readonly string[]): boolean =>
+  READING_COMMANDS.has(command) || READING_OPTIONS.some((option) => command === option || rest.includes(option));
+
+/**
+ * An engine writes the store, and so does the seam that hands it quota events. A command may start an engine of its own,
+ * unless it finds one or only reads what is stored. Everything else only ever reads.
+ */
+const mayWrite = (action: Action): boolean => {
+  switch (action.kind) {
+    case 'cli':
+      return !(action.besideEngine === true || onlyReads(action.arguments));
+    case 'engine-http':
+    case 'engine-once':
+    case 'import-quota':
+      return true;
+    case 'steps':
+      return action.besideEngine === true || partsOf(action).some(mayWrite);
+    case 'web':
+      return action.besideEngine === true;
+    default:
+      return false;
+  }
+};
+
+/** The files of the store count where nobody may have written them, or where they are left without a database. */
+export const filesToTell = (
+  action: Action,
+  hasStored: boolean,
+  { files, ofReader, orphans }: ChangedFiles,
+): FileRecord[] =>
+  // A store that holds something else afterwards is told by what it holds.
+  sortedByPlace([...files, ...(mayWrite(action) || hasStored || orphans.length > 0 ? orphans : ofReader)]);
+
 interface Recording {
   readonly actions: readonly Seen[];
   readonly declared: ReadonlySet<string>;
@@ -213,13 +260,6 @@ const record = async (
   let before = await look();
   let stored = await readStore(sandbox, places, before.identities);
   await scenario.perform({
-    alter: async (statements) => {
-      declare(statements);
-      inputs.push({ statements });
-      await alterStore(sandbox, places, statements);
-      before = await look();
-      stored = await readStore(sandbox, places, before.identities);
-    },
     play: async (name, action, at) => {
       if (actions.some((earlier) => earlier.record.name === name)) {
         throw new VerificationRefusal('replay.duplicate-action', `${scenario.id} performs ${name} twice.`);
@@ -240,8 +280,8 @@ const record = async (
       const after = await look();
       const touched = [...sources].filter((file) => before.modified.get(file) !== after.modified.get(file));
       const states = { after: after.manifest, before: before.manifest, touched };
-      const { files, mayHaveStored } = await fileRecords(work, states, places);
-      const latest = mayHaveStored ? await readStore(sandbox, places, after.identities) : stored;
+      const changed = await fileRecords(work, states, places);
+      const latest = changed.touchesStore ? await readStore(sandbox, places, after.identities) : stored;
       const hasStored = canonicalJson(latest) !== canonicalJson(stored);
       const { exists, integrity = null, userVersion = null } = latest;
       actions.push({
@@ -249,11 +289,10 @@ const record = async (
         record: {
           calls: conversationsOf(sandbox.calls().slice(callsBefore)),
           clock,
-          files,
+          files: filesToTell(action, hasStored, changed),
           leftRunning,
           name,
           result: outcome,
-          rewrittenByReader: !hasStored && isWithoutEngine(action) && isStoreRewritten(states, places),
           store: { exists, integrity, isPrivate: isStorePrivate(after.manifest, places), userVersion },
           stored: hasStored ? 'changed' : 'unchanged',
         },
@@ -277,6 +316,7 @@ const record = async (
         sources.add(file);
       }
       before = await look();
+      // What the application then makes of a store that was put in its place is told from that store, and not from none.
       if (Object.keys(files).some((file) => file.startsWith(`${APPLICATION_STATE}usage-store.sqlite`))) {
         stored = await readStore(sandbox, places, before.identities);
       }
@@ -301,12 +341,7 @@ const labelled = ({ actions, declared }: Recording, scenario: Scenario, places: 
   });
 };
 
-/**
- * Runs one scenario against one implementation in a sandbox of its own. One that does not end is given up by its name,
- * and whoever asked for it hears so once its sandbox is closed, with every process and file of it gone.
- */
-export const replay = async (scenario: Scenario, options: ReplayOptions): Promise<Observation> => {
-  process.umask(UMASK);
+const performReplay = async (scenario: Scenario, options: ReplayOptions): Promise<Observation> => {
   const declared = decodeFixture(scenario.fixture);
   const fixtureSha256 = digestJson(declared as unknown as JsonValue);
   const { places } = options.adapter;
@@ -320,8 +355,9 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
   for (const point of scenario.interruptions ?? []) {
     tree = await withInterruption(tree, options.adapter.interruptions[point]);
   }
-  const { timeoutMs = REPLAY_TIMEOUT_MS } = options;
-  const recording = await withSandbox({ fixture, layout: places, root: options.root, tree }, async (sandbox) => {
+  const { hostTools, root, timeoutMs = REPLAY_TIMEOUT_MS } = options;
+  const sandboxed = { fixture, layout: places, root, tree, ...(hostTools === undefined ? {} : { hostTools }) };
+  const recording = await withSandbox(sandboxed, async (sandbox) => {
     const recorded = await withDeadline(record(sandbox, scenario, options, homeBelowWork), timeoutMs, EXPIRED);
     if (recorded === EXPIRED) {
       throw new VerificationRefusal('harness.replay-timeout', `${scenario.id} did not end in ${timeoutMs / 1000} s.`);
@@ -347,3 +383,10 @@ export const replay = async (scenario: Scenario, options: ReplayOptions): Promis
     scenario: scenario.id,
   };
 };
+
+/**
+ * Runs one scenario against one implementation in a sandbox of its own. One that does not end is given up by its name,
+ * and whoever asked for it hears so once its sandbox is closed, with every process and file of it gone.
+ */
+export const replay = (scenario: Scenario, options: ReplayOptions): Promise<Observation> =>
+  withReplayMask(() => performReplay(scenario, options));

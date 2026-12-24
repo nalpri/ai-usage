@@ -49,16 +49,17 @@ const readTables = (database: Database) => {
 /** What SQLite says of a file that it cannot read. Any other failure is one of the harness. */
 const DAMAGE = /^SQLITE_(?:CORRUPT|NOTADB)/;
 
-/** Nothing in it can be told, so its bytes stand for it: whoever changes one is seen. */
+/** Of the database and of what its write-ahead log holds. */
+const digestOfBytes = (): string => {
+  const digest = createHash('sha256').update(readFileSync(source));
+  return (existsSync(`${source}-wal`) ? digest.update(readFileSync(`${source}-wal`)) : digest).digest('hex');
+};
+
 const damaged = (error: unknown) => {
   if (!(error instanceof SQLiteError && DAMAGE.test(error.code ?? ''))) {
     throw error;
   }
-  return {
-    bytes: createHash('sha256').update(readFileSync(source)).digest('hex'),
-    exists: true,
-    integrity: error.code,
-  };
+  return { bytes: digestOfBytes(), exists: true, integrity: error.code };
 };
 
 const dump = () => {
@@ -76,7 +77,8 @@ const dump = () => {
     try {
       const { integrity_check: integrity } = database.query('PRAGMA integrity_check').get() as Record<string, string>;
       const { user_version: userVersion } = database.query('PRAGMA user_version').get() as Record<string, bigint>;
-      return { exists: true, integrity, userVersion: Number(userVersion), ...readTables(database) };
+      const content = readTables(database);
+      return { bytes: digestOfBytes(), exists: true, integrity, userVersion: Number(userVersion), ...content };
     } catch (error) {
       return damaged(error);
     } finally {

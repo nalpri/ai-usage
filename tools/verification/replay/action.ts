@@ -1,6 +1,6 @@
 import type { JsonValue } from '../digest';
 import type { Clock } from '../sandbox/environment';
-import { type FileRecord, isLog } from './files';
+import { type FileRecord, isPrivateFile } from './files';
 
 export interface HttpRequest {
   readonly body?: string;
@@ -65,13 +65,6 @@ export type ProductAction = SingleAction | StepsAction;
 export const partsOf = (action: Action): readonly Action[] =>
   action.kind === 'steps' ? Object.values(action.steps) : [action];
 
-const WITHOUT_ENGINE: ReadonlySet<Action['kind']> = new Set(['cli', 'plot', 'procedures', 'web']);
-
-/** Whether an action starts no engine. The one that a command line finds beside it is no real one. */
-export const isWithoutEngine = (action: Action): boolean =>
-  (action.kind === 'cli' || !('besideEngine' in action && action.besideEngine === true)) &&
-  partsOf(action).every(({ kind }) => WITHOUT_ENGINE.has(kind));
-
 /** The harness itself reads the logical content of the store. */
 export type Action = ProductAction | { readonly kind: 'store' };
 
@@ -105,11 +98,6 @@ export interface ActionRecord {
   readonly leftRunning: number;
   readonly name: string;
   readonly result: JsonValue;
-  /**
-   * Whether an action that starts no engine and changes no row left other bytes in the store or its log. An engine may
-   * tidy both. A command that collects or renames writes rows, which `stored` tells.
-   */
-  readonly rewrittenByReader: boolean;
   readonly store: StoreState;
   /** Whether the rows or the schema of the store differ from before. Its pages and its write-ahead log may. */
   readonly stored: 'changed' | 'unchanged';
@@ -159,10 +147,17 @@ export interface Effects {
 
 export const NO_EFFECTS: Effects = { calls: 0, files: [], leftRunning: 0, stored: 'unchanged' };
 
-/** What an action changed outside itself, the application's log aside. */
-export const effectsOf = ({ calls, files, leftRunning, stored }: ActionRecord): Effects => ({
+/** What an action did to the address of an engine it was run beside, unless it left that alone. */
+const effectOnEngine = (result: JsonValue): Readonly<Record<string, JsonValue>> => {
+  const engineAddress = valueAt(result, ['engineAddress']);
+  return engineAddress === undefined || engineAddress === 'untouched' ? {} : { engineAddress };
+};
+
+/** What an action changed outside itself, the files aside that are the implementation's own affair. */
+export const effectsOf = ({ calls, files, leftRunning, result, stored }: ActionRecord): Effects => ({
+  ...effectOnEngine(result),
   calls: calls.length,
-  files: files.filter((file) => !isLog(file)).map(({ change, path }) => ({ change, path })),
+  files: files.filter((file) => !isPrivateFile(file)).map(({ change, path }) => ({ change, path })),
   leftRunning,
   stored,
 });

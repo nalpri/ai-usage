@@ -1,8 +1,9 @@
 import type { Rejection } from '../checks';
 import { canonicalJson, type JsonValue, sha256 } from '../digest';
+import { errorMessage } from '../refusal';
 import type { Observation } from './action';
 import { type Difference, differences } from './difference';
-import type { Case, Scenario } from './replay';
+import type { Scenario } from './replay';
 
 /** Differences shown for one case or one pair of runs. The first ones tell what went wrong. */
 const SHOWN = 5;
@@ -34,31 +35,30 @@ export interface MissedCase {
   readonly id: string;
 }
 
-/** What reading an answer of another shape than the expected one throws. */
-const isUnreadable = (error: unknown): error is Error =>
-  error instanceof TypeError || error instanceof SyntaxError || error instanceof RangeError;
-
 /**
- * What a case finds. An application may answer in a shape the case cannot read. That is a difference to report under
- * the case. A case that asks for an action the scenario does not have is still an error of the harness.
+ * Whether an error says that a value has another shape than whoever read it took for granted. Every scenario reads the
+ * answers of the reference, so what cannot be read in the same way is another answer. Any other error is a failure of
+ * the harness.
  */
-const projectionOf = ({ project }: Case, observation: Observation): JsonValue => {
+export const isMisreading = (error: unknown): error is Error =>
+  error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError;
+
+const projected = ({ project }: Scenario['cases'][number], observation: Observation): JsonValue => {
   try {
     return project(observation);
   } catch (error) {
-    if (!isUnreadable(error)) {
-      throw error;
+    if (isMisreading(error)) {
+      return { unreadable: errorMessage(error) };
     }
-    return { unreadable: error.name };
+    throw error;
   }
 };
 
-/** The cases whose projection is not what the harness holds the scenario to. */
+/** The cases whose projection is not what the harness holds the scenario to, or cannot even be made. */
 export const missedCases = (scenario: Scenario, observation: Observation): MissedCase[] =>
-  scenario.cases.flatMap((held) => {
-    const { expected, id } = held;
-    const found = differences(expected, projectionOf(held, observation));
-    return found.length === 0 ? [] : [{ differences: found, id }];
+  scenario.cases.flatMap((stated) => {
+    const found = differences(stated.expected, projected(stated, observation));
+    return found.length === 0 ? [] : [{ differences: found, id: stated.id }];
   });
 
 /** Each missed case as the rejection it is. */

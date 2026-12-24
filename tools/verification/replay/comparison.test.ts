@@ -19,7 +19,6 @@ const action = (name: string, change: Partial<ActionRecord> = {}): ActionRecord 
   leftRunning: 0,
   name,
   result: null,
-  rewrittenByReader: false,
   store: { exists: true, integrity: 'ok', isPrivate: true, userVersion: 5 },
   stored: 'unchanged',
   ...change,

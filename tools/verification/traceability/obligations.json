@@ -140,7 +140,10 @@
       "statement": "Days, weeks and months follow the reader's time zone, both clock changes included"
     },
     "report.search-and-filters": {
-      "evidence": ["report.sessions-at-scale-small/pages"],
+      "evidence": [
+        "report.sessions-at-scale-small/pages",
+        "report.sessions-at-scale-small/whole-lists"
+      ],
       "packet": "C2",
       "source": "packages/usage-store/src/served-query-catalog.ts",
       "statement": "Search and filters treat Unicode, unknown values and combinations as the reference does"
@@ -167,7 +170,8 @@
         "store.refused-versions/commands",
         "store.refused-versions/pages",
         "store.refused-versions/readers-change-nothing",
-        "store.refused-versions/writers"
+        "store.refused-versions/writers",
+        "store.refused-versions/recorded-as-made"
       ],
       "packet": "B3",
       "source": "packages/usage-store/src/connections.ts",
@@ -178,7 +182,8 @@
         "store.refused-versions/commands",
         "store.refused-versions/pages",
         "store.refused-versions/readers-change-nothing",
-        "store.refused-versions/writers"
+        "store.refused-versions/writers",
+        "store.refused-versions/recorded-as-made"
       ],
       "packet": "B3",
       "source": "packages/usage-store/src/connections.ts",
@@ -334,7 +339,7 @@
     }
   },
   "counts": {
-    "cases": { "covered": 99, "pending": 0 },
+    "cases": { "covered": 101, "pending": 0 },
     "cli.command": { "covered": 33, "pending": 12 },
     "collection.source": { "covered": 11, "pending": 54 },
     "engine.command": { "covered": 11, "pending": 64 },
@@ -572,7 +577,8 @@
           "degraded": [
             "collection.claude-histories/what-was-left-out-is-said",
             "collection.claude-histories/each-call-counts-once",
-            "collection.claude-histories/unreadable-remains-retire-nothing"
+            "collection.claude-histories/unreadable-remains-retire-nothing",
+            "collection.claude-histories/growing-transcript"
           ],
           "disabled": [
             "collection.claude-histories/source-states",
@@ -585,7 +591,6 @@
             "collection.claude-histories/source-states"
           ],
           "resumed": [
-            "collection.claude-histories/growing-transcript",
             "collection.claude-histories/retired-session",
             "collection.claude-histories/report"
           ]
@@ -1954,7 +1959,8 @@
             "report.pinned-revision/after-a-newer-revision",
             "report.pinned-revision/page-identity",
             "report.sessions-at-scale-small/pages",
-            "report.sessions-at-scale-small/next-pages"
+            "report.sessions-at-scale-small/next-pages",
+            "report.sessions-at-scale-small/whole-lists"
           ],
           "effects": [
             "report.pinned-revision/read-effects",

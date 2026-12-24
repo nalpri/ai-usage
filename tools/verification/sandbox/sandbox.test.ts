@@ -9,7 +9,15 @@ import { sandboxEnvironment } from './environment';
 import { CALL_SOCKET_NAME } from './fake-tool-protocol';
 import { decodeFixture, digestFixture, installFixture } from './fixture';
 import { loadedObjects, programInterpreter, resolveHostTools } from './host-tools';
-import { captureManifest, createWorld, manifestChanges, removeTree, type World, writeFixture } from './world';
+import {
+  captureManifest,
+  captureTree,
+  createWorld,
+  manifestChanges,
+  removeTree,
+  type World,
+  writeFixture,
+} from './world';
 
 let root = '';
 let world: World;
@@ -165,6 +173,21 @@ describe('the call log', () => {
 });
 
 describe('a manifest', () => {
+  test('tells the size alone of what is too large to be read', async () => {
+    await writeFixture(world.work, 'a/small', '1234');
+    await writeFixture(world.work, 'b/large', '12345678');
+    await writeFixture(world.work, 'c/small', '1234');
+    const { manifest } = await captureTree(world.work, undefined, 10);
+    expect(manifest.get('b/large')).toBe('file 600 unread 8');
+    expect(manifest.get('c/small')).toBe(manifest.get('a/small') ?? '');
+    // Larger than any disk, and nothing on this one.
+    Bun.spawnSync(['truncate', '--size=1T', path.join(world.work, 'b', 'large')]);
+    const unread = await captureManifest(world.work);
+    expect(unread.get('b/large')).toBe('file 600 unread 1099511627776');
+    // Nobody knows that it stayed the same.
+    expect(manifestChanges(unread, unread)).toEqual([{ change: 'modified', path: 'b/large' }]);
+  });
+
   test('names each added, modified and removed file', async () => {
     await writeFile(path.join(world.work, 'kept'), '1');
     await writeFile(path.join(world.work, 'edited'), '1');

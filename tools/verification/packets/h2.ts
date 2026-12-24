@@ -136,11 +136,6 @@ const detectsOversteps: Check = {
         program: onceStored(`new (require('bun:sqlite').Database)(${store}).run('PRAGMA user_version = 4')`),
       },
       {
-        caseName: 'stores-rewritten-by-readers',
-        fault: 'store written again with the same rows',
-        program: onceStored(`new (require('bun:sqlite').Database)(${store}).run('VACUUM')`),
-      },
-      {
         caseName: 'left-running',
         fault: 'process left running',
         program: `Bun.spawn([process.execPath, '-e', ${JSON.stringify(sleeper)}],

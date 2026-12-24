@@ -81,7 +81,6 @@ const rejectsUnlikeInputs: Check = {
       leftRunning: 0,
       name: 'read',
       result: 0,
-      rewrittenByReader: false,
       store: { exists: false, integrity: null, isPrivate: true, userVersion: null },
       stored: 'unchanged',
     } as const;

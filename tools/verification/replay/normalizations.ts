@@ -5,6 +5,7 @@ import { canonicalJson, type JsonValue } from '../digest';
 import { hostToolEnvironment, requireCommand } from '../run-command';
 import type { ToolCall } from '../sandbox/call-log';
 import { captureManifest } from '../sandbox/world';
+import type { HttpRequest } from './action';
 import { type Places, referenceAdapter, relocatedAdapter } from './adapter';
 import { comparedFiles } from './comparison';
 import { conversationsOf } from './conversations';
@@ -15,7 +16,8 @@ import { fileRecords } from './files';
 import { comparedHeaders } from './headers';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
-import { readContent, type StoreDump } from './store-content';
+import { restRequest, rpcResponse, withoutDeclaration } from './rest';
+import { readContent, STORE_VERSION, type StoreDump } from './store-content';
 import { withoutTelemetry } from './telemetry';
 import { readWire } from './wire';
 
@@ -91,9 +93,11 @@ const writtenAt = (places: Places, wrong: Partial<Places> = {}): JsonValue => {
 const toolCall = (process: number, method: string | null, parameters: JsonValue = null) =>
   ({ arguments: ['app-server'], method, parameters, process, tool: 'codex' }) satisfies ToolCall;
 
+/** A store that the application uses. How one that it has to refuse is laid out is compared. */
 const STORE = [
   'CREATE TABLE facts (id INTEGER PRIMARY KEY, name TEXT, value_json TEXT)',
   `INSERT INTO facts VALUES (1, 'a', NULL), (2, 'b', '{"a":1,"b":2}')`,
+  `PRAGMA user_version = ${STORE_VERSION}`,
 ];
 
 /** The store that some statements make, as SQL reads it. */
@@ -148,6 +152,28 @@ const TELEMETRY = '{"event":"wide-event","outcome":"success"}';
  * Everything two observations may differ in without a difference being reported. Each rule is shown on real inputs:
  * a variation it permits, and one just beside that it must not. Nothing else is set aside anywhere.
  */
+interface Answered {
+  /** The procedure, when the rule depends on it. */
+  readonly asked?: string;
+  readonly by: string;
+  readonly response: {
+    readonly body: string;
+    readonly headers: Readonly<Record<string, string>>;
+    readonly status: number;
+  };
+}
+
+/** One answer as the comparison sees it, whoever gave it. */
+const comparedAnswer = ({ asked = '/rpc/sync/setMachineLabel', by, response }: Answered): JsonValue => {
+  const translated =
+    by === 'candidate'
+      ? rpcResponse({ method: 'POST', path: asked }, response)
+      : withoutDeclaration({ method: 'POST', path: asked }, response);
+  return 'failure' in translated
+    ? translated
+    : { body: readWire(translated.body), headers: comparedHeaders(translated.headers), status: translated.status };
+};
+
 export const NORMALIZATIONS: readonly Normalization[] = [
   normalization('opaque-identifiers', 'replay/opaque.ts', () => {
     const observed = (current: string, history: readonly string[], chosen = CHOSEN, cursor = '0123456789abcdef') => ({
@@ -325,4 +351,151 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       'with a fraction': '{"id":9007199254740992,"used":30.0,"window":null}',
     },
   })),
+  normalization('procedure-question', 'replay/rest.ts', () => {
+    const PROCEDURE = '/rpc/sync/setMachineLabel';
+    const ASKED = '{"json":{"label":"on\u00e9","of":9007199254740992}}';
+    const BYTES = 64;
+    /** Every question is as long as the others, unless its length is what is wrong with it. */
+    const sent = (body: string, more: Partial<HttpRequest> = {}, bytes = BYTES) => ({
+      body: body + ' '.repeat(bytes - Buffer.byteLength(body)),
+      path: PROCEDURE,
+      ...more,
+    });
+    return {
+      from: sent(ASKED),
+      near: {
+        'a header added': sent(ASKED, { headers: { origin: 'http://127.0.0.1' } }),
+        'a key twice': sent('{"json":{"label":"","label":"on\u00e9","of":9007199254740992}}'),
+        'another input': sent('{"json":{"label":"two","of":9007199254740992}}'),
+        'another method': sent(ASKED, { method: 'DELETE' }),
+        'another procedure': sent(ASKED, { path: '/rpc/sync/setMachineLabels' }),
+        'as many characters and one byte less': sent('{"json":{"label":"one","of":9007199254740992}}', {}, BYTES - 1),
+        'one byte more': sent(ASKED, {}, BYTES + 1),
+        'outside the procedures': sent(ASKED, { path: '/rpcs/sync/setMachineLabel' }),
+        'the next integer, which a parser rounds to the first': sent(
+          '{"json":{"label":"on\u00e9","of":9007199254740993}}',
+        ),
+      },
+      normalize: ({ body, headers = {}, method = 'POST', path: asked }) => {
+        const request = restRequest({ body, headers, method, path: asked });
+        const input = request.body ?? '';
+        return { ...request, body: { bytes: Buffer.byteLength(input), value: readWire(input) }, headers };
+      },
+      permitted: {
+        'the same input, as long, spelled otherwise': sent('{ "json": {"of":9007199254740992 ,"label":"on\u00e9"} }'),
+      },
+    };
+  }),
+  normalization('procedure-answer', 'replay/rest.ts', () => {
+    const answer = (body: string, status = 200, headers = { 'content-type': 'application/json' }) => ({
+      body,
+      headers,
+      status,
+    });
+    const candidate = (body: string, status?: number, headers?: { 'content-type': string }) => ({
+      by: 'candidate',
+      response: answer(body, status, headers),
+    });
+    return {
+      from: { by: 'reference', response: answer('{"json":{"rows":[1],"next":null}}') },
+      near: {
+        'a key twice': candidate('{"rows":[1],"rows":[1],"next":null}'),
+        'a missing key': candidate('{"rows":[1]}'),
+        'another status': candidate('{"rows":[1],"next":null}', 201),
+        'another type': candidate('{"rows":[1],"next":null}', 200, { 'content-type': 'text/plain' }),
+        'no JSON': candidate('rows'),
+        'the envelope of the reference': candidate('{"json":{"rows":[1],"next":null}}'),
+      },
+      normalize: comparedAnswer,
+      permitted: { 'the result alone': candidate('{"next":null,"rows":[1]}') },
+    };
+  }),
+  normalization('procedure-refusal', 'replay/rest.ts', () => {
+    const refused = (by: string, body: JsonValue, status = 409) => ({
+      by,
+      response: { body: JSON.stringify(body), headers: {}, status },
+    });
+    const error = { code: 'RevisionExpired', data: { reason: 'gone' }, message: 'It expired.' };
+    return {
+      from: refused('reference', { json: { ...error, defined: true, status: 409 } }),
+      near: {
+        'another code': refused('candidate', { error: { ...error, code: 'Conflict' } }),
+        'another message': refused('candidate', { error: { ...error, message: 'Expired.' } }),
+        'another status': refused('candidate', { error }, 410),
+        'no data': refused('candidate', { error: { ...error, data: null } }),
+        'something beside': refused('candidate', { error, ok: false }),
+        'the shape of the reference': refused('candidate', { json: { ...error, status: 409 } }),
+      },
+      normalize: comparedAnswer,
+      permitted: { 'one shape of refusal, without a word on the contract': refused('candidate', { error }) },
+    };
+  }),
+  normalization('unavailable-procedure', 'replay/rest.ts', () => {
+    const refused = (by: string, body: JsonValue, status = 503) => ({
+      by,
+      response: { body: JSON.stringify(body), headers: {}, status },
+    });
+    const said = { code: 'Unavailable', message: 'It could not be recorded.' };
+    return {
+      from: refused('reference', { json: { ...said, defined: false, status: 503 } }),
+      near: {
+        'before the procedure': refused('candidate', { error: { ...said, data: null } }, 500),
+        'with a reason': refused('candidate', { error: { ...said, data: { reason: 'busy' } } }),
+        'without the word that there is no data': refused('candidate', { error: said }),
+      },
+      normalize: comparedAnswer,
+      permitted: { 'one shape of refusal, with no data': refused('candidate', { error: { ...said, data: null } }) },
+    };
+  }),
+  normalization('request-refusal', 'replay/rest.ts', () => {
+    const refused = (by: string, body: JsonValue, status = 403) => ({
+      by,
+      response: { body: JSON.stringify(body), headers: {}, status },
+    });
+    const message = 'It comes from another site.';
+    const error = { code: 'CsrfRejected', data: null, message };
+    return {
+      from: refused('reference', { error: { message, tag: 'CsrfRejected' }, ok: false }),
+      near: {
+        'another code': refused('candidate', { error: { ...error, code: 'InvalidOrigin' } }),
+        'another status': refused('candidate', { error }, 400),
+        'data the reference does not give': refused('candidate', { error: { ...error, data: {} } }),
+        'the refusal of a procedure': refused('candidate', { error: { ...error, code: 'Forbidden' } }),
+        'the shape of the reference': refused('candidate', { error: { message, tag: 'CsrfRejected' }, ok: false }),
+      },
+      normalize: comparedAnswer,
+      permitted: { 'one shape of refusal': refused('candidate', { error }) },
+    };
+  }),
+  normalization('procedure-method', 'replay/rest.ts', () => {
+    const refused = (by: string, body: JsonValue, allow: string, asked = '/rpc/report/revisionManifest') => ({
+      asked,
+      by,
+      response: { body: JSON.stringify(body), headers: { allow }, status: 405 },
+    });
+    const said = (method: string) => ({
+      code: 'MethodNotAllowed',
+      data: null,
+      message: `This operation requires ${method}.`,
+    });
+    return {
+      from: refused(
+        'reference',
+        { error: { message: 'This operation requires GET.', tag: 'MethodNotAllowed' }, ok: false },
+        'GET',
+      ),
+      near: {
+        'for a procedure that changes something': refused(
+          'candidate',
+          { error: said('POST') },
+          'POST',
+          '/rpc/sync/setMachineLabel',
+        ),
+        'the header of the other method': refused('candidate', { error: said('POST') }, 'GET'),
+        'the message of the other method': refused('candidate', { error: said('GET') }, 'POST'),
+      },
+      normalize: comparedAnswer,
+      permitted: { 'a procedure read with POST': refused('candidate', { error: said('POST') }, 'POST') },
+    };
+  }),
 ];

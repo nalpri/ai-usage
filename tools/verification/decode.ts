@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { Schema } from 'effect';
 import { errorCode, errorMessage, VerificationRefusal } from './refusal';
-import { wireFaultsOf } from './replay/wire';
+import { firstKeyTwice } from './replay/wire';
 
 /** Strict decoding: an unknown property is refused, so a newer or misspelled record is never half-read. */
 export const decodeRecord = <S extends Schema.Top & { readonly DecodingServices: never }>(
@@ -41,7 +41,7 @@ export const parseJsonText = (text: string, code: string, label: string): unknow
 
 /** A record whose key is there twice reads as if it held the last one only, and its reviewer may have seen the first. */
 const assertNoKeyTwice = (text: string, code: string, label: string): void => {
-  const twice = wireFaultsOf(text).find(({ fault }) => fault === 'duplicate-key');
+  const twice = firstKeyTwice(text);
   if (twice !== undefined) {
     throw new VerificationRefusal(code, `${label} holds ${twice.path} twice.`);
   }
@@ -59,6 +59,9 @@ export const readRecordFile = async <S extends Schema.Top & { readonly DecodingS
   } catch (error) {
     if (errorCode(error) === 'ENOENT') {
       throw new VerificationRefusal(code, `${label} is missing.`);
+    }
+    if (errorCode(error) === 'EISDIR') {
+      throw new VerificationRefusal(code, `${label} is a directory.`);
     }
     throw error;
   }

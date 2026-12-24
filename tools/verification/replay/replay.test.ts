@@ -1,22 +1,23 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { JsonValue } from '../digest';
 import { captureManifest } from '../sandbox/world';
-import { type ActionRecord, effectsOf, isWithoutEngine, type Observation, recordOf, valueAt } from './action';
-import type { Places } from './adapter';
+import { type ActionRecord, effectsOf, type Observation, recordOf, valueAt } from './action';
+import { type Places, referenceAdapter } from './adapter';
 import { withInterruption } from './alterations';
 import { conversationsOf } from './conversations';
 import { differences } from './difference';
-import { fileRecords, isPrivateFile, isStorePrivate, isStoreRewritten } from './files';
+import { fileRecords, isPrivateFile, isStorePrivate } from './files';
 import { missedCases, rejectDisagreement } from './judge';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { framed, unframed } from './procedures';
-import { assertInterruptible, inputOf } from './replay';
+import { assertInterruptible, filesToTell, inputOf, replay } from './replay';
 import { decidedOf, EARLIER_REVISIONS, labelContent, readContent, type StoreDump } from './store-content';
-import { readWire } from './wire';
+import { firstKeyTwice, readWire, wireFaultsOf } from './wire';
 
 const A = 'aaaaaaaa-0000-4000-8000-000000000001';
 const B = 'bbbbbbbb-0000-4000-8000-000000000002';
@@ -141,11 +142,26 @@ describe('text read from the wire', () => {
 
   test('lets one key stand in several objects', () => {
     expect(readWire('[{"a":1},{"a":{"a":":"}}]')).toEqual([{ a: 1 }, { a: { a: ':' } }]);
+    expect(readWire(String.raw`{"a":"\\","b":"\"a\":","c":"\\\""}`)).toEqual({ a: '\\', b: '"a":', c: '\\"' });
+  });
+
+  test('is looked through up to a number of faults, and a record up to its first key held twice', () => {
+    const depth = 200;
+    const nested = `${'{"a":1,"a":'.repeat(depth)}1${'}'.repeat(depth)}`;
+    expect(wireFaultsOf(nested)).toHaveLength(100);
+    expect(firstKeyTwice(`{"n":9007199254740993,"b":1,"b":2,"c":${nested}}`)).toEqual({
+      fault: 'duplicate-key',
+      path: '/b',
+    });
+    expect(firstKeyTwice('{"n":9007199254740993}')).toBeUndefined();
   });
 
   test('stays a text when it is not JSON', () => {
     expect(readWire('Not found')).toBe('Not found');
     expect(readWire('')).toBe('');
+    // An answer that is a text, an empty one included, is another one than the text alone and than none at all.
+    expect(readWire('""\n')).toBe('""');
+    expect(readWire('"Not found"')).toBe(readWire(String.raw`"\u004eot found"`));
   });
 });
 
@@ -279,25 +295,80 @@ describe('changed files', () => {
     expect(['.cache/other/x', '.config/ai-usage/machine.json', '.config/other'].some(isPrivate)).toBe(false);
   });
 
-  test('of the store are left to its logical reading', async () => {
-    const wal = path.join(work, CONFIGURATION, 'usage-store.sqlite-wal');
-    expect(await observe(() => writeFile(wal, ''))).toEqual({ files: [], mayHaveStored: true });
+  const STORE = '<home>/.config/ai-usage/usage-store.sqlite';
+  const FEED = { arguments: ['quota', '--stored'], kind: 'cli' } as const;
+
+  test('of the store are left to its logical reading when an engine may have written them', async () => {
+    const store = path.join(work, CONFIGURATION, 'usage-store.sqlite');
+    const changed = await observe(async () => {
+      await writeFile(store, 'x', { mode: 0o600 });
+      await writeFile(`${store}-wal`, 'x', { mode: 0o600 });
+    });
+    expect(changed).toMatchObject({ files: [], orphans: [], touchesStore: true });
+    expect(filesToTell({ kind: 'engine-once', request: '' }, false, changed)).toEqual([]);
+    expect(filesToTell({ arguments: ['quota'], kind: 'cli' }, false, changed)).toEqual([]);
+    expect(filesToTell(FEED, true, changed)).toEqual([]);
+    expect(filesToTell(FEED, false, changed).map((file) => file.path)).toEqual([STORE, `${STORE}-wal`]);
+    expect(filesToTell({ kind: 'web', requests: [] }, false, changed)).toHaveLength(2);
+    for (const words of [['quota', '--history'], ['work', 'context'], ['delegation', 'list'], ['machine']]) {
+      expect(filesToTell({ arguments: words, kind: 'cli' }, false, changed)).toHaveLength(2);
+    }
+    const [read, collect] = [FEED, { arguments: ['report'], kind: 'cli' } as const];
+    expect(filesToTell({ kind: 'steps', steps: { read } }, false, changed)).toHaveLength(2);
+    expect(filesToTell({ kind: 'steps', steps: { collect, read } }, false, changed)).toEqual([]);
+    expect(filesToTell({ besideEngine: true, kind: 'steps', steps: { read } }, false, changed)).toEqual([]);
   });
 
-  test('of the store are written again by whoever moves its bytes, and not by whoever opens it', async () => {
-    const store = path.join(work, CONFIGURATION, 'usage-store.sqlite');
-    await writeFile(store, 'pages', { mode: 0o600 });
-    const isRewrittenBy = async (change: () => Promise<unknown>) => {
-      const before = await captureManifest(work);
-      await change();
-      return isStoreRewritten({ after: await captureManifest(work), before }, PLACES);
+  test('of the store are left as they are by a reader, save an empty log and its index', async () => {
+    const file = path.join(work, CONFIGURATION, 'usage-store.sqlite');
+    const writer = new Database(file);
+    writer.run('PRAGMA journal_mode = WAL');
+    writer.run('CREATE TABLE one (value)');
+    writer.run('PRAGMA wal_checkpoint(TRUNCATE)');
+    const told = async (change: () => unknown) =>
+      filesToTell(FEED, false, await observe(async () => change())).map((found) => `${found.change} ${found.path}`);
+    const reading = () => {
+      const reader = new Database(file, { readonly: true });
+      reader.query('SELECT * FROM one').all();
+      reader.close();
     };
-    expect(await isRewrittenBy(() => writeFile(`${store}-wal`, ''))).toBe(false);
-    expect(await isRewrittenBy(() => writeFile(`${store}-shm`, 'index'))).toBe(false);
-    expect(await isRewrittenBy(() => writeFile(`${store}-wal`, 'frames'))).toBe(true);
-    expect(await isRewrittenBy(() => writeFile(`${store}-wal`, ''))).toBe(true);
-    expect(await isRewrittenBy(() => rm(`${store}-wal`))).toBe(false);
-    expect(await isRewrittenBy(() => writeFile(store, 'pages in another order'))).toBe(true);
+    expect(await told(reading)).toEqual([]);
+    writer.run('INSERT INTO one VALUES (1)');
+    expect(await told(reading)).toEqual([]);
+    // What the log holds is folded into the database: it holds the same rows, and other bytes.
+    expect(await told(() => writer.run('PRAGMA wal_checkpoint(TRUNCATE)'))).toEqual([
+      `modified ${STORE}`,
+      `modified ${STORE}-wal`,
+    ]);
+    writer.run('INSERT INTO one VALUES (2)');
+    expect(await told(() => writer.run('PRAGMA wal_checkpoint(PASSIVE)'))).toEqual([`modified ${STORE}`]);
+    writer.close();
+    expect(await told(() => writeFile(`${file}-shm`, 'x'))).toEqual([]);
+    expect(await told(() => writeFile(`${file}-wal`, ''))).toEqual([]);
+    expect(await told(() => writeFile(`${file}-wal`, 'x'))).toEqual([`modified ${STORE}-wal`]);
+    expect(await told(() => rm(`${file}-wal`))).toEqual([`removed ${STORE}-wal`]);
+  });
+
+  test('beside a store that is not there are told, whoever left them', async () => {
+    const file = path.join(work, CONFIGURATION, 'usage-store.sqlite');
+    const changed = await observe(async () => {
+      await writeFile(`${file}-wal`, '', { mode: 0o600 });
+      await writeFile(`${file}-shm`, '', { mode: 0o600 });
+    });
+    for (const action of [FEED, { kind: 'engine-once', request: '' } as const]) {
+      expect(filesToTell(action, false, changed)).toEqual([
+        { change: 'added', kind: 'file', mode: '600', path: `${STORE}-shm` },
+        { change: 'added', kind: 'file', mode: '600', path: `${STORE}-wal` },
+      ]);
+    }
+  });
+
+  test('of an engine are private as long as its directory is', async () => {
+    const directory = path.join(work, CONFIGURATION, 'engine');
+    const isPrivate = async (change: () => Promise<unknown>) => (await observe(change)).files.every(isPrivateFile);
+    expect(await isPrivate(() => mkdir(directory, { mode: 0o700 }))).toBeTrue();
+    expect(await isPrivate(() => chmod(directory, 0o777))).toBeFalse();
+    expect(await isPrivate(() => rm(directory, { recursive: true }))).toBeTrue();
   });
 
   test('of the store may be seen by their owner alone', async () => {
@@ -312,7 +383,7 @@ describe('changed files', () => {
     expect(await isPrivate()).toBe(false);
   });
 
-  test.each(['codex-session-cache.sqlite', 'codex-session-cache.sqlite-wal'])(
+  test.each(['codex-session-cache.sqlite', 'codex-session-cache.sqlite-wal', 'claude-cache.json'])(
     'of %s may too, though what it holds is not compared',
     async (name) => {
       const cache = path.join(work, CONFIGURATION, name);
@@ -384,22 +455,45 @@ describe('the content of the store', () => {
     });
   });
 
-  test('keeps the revision that is served when the earlier ones are left to chance', () => {
-    const rows = [
-      { row_count: 1, revision: 'earlier' },
-      { row_count: 2, revision: 'served' },
-    ];
-    const tables = {
+  describe('leaves to chance which revision of one instant is kept', () => {
+    const revision = (name: string, publishedAt: number, rowCount = 1) => ({
+      complete: 1,
+      expires_at: publishedAt + 100,
+      filter_key_count: 0,
+      published_at: publishedAt,
+      revision: name,
+      row_count: rowCount,
+      segment_count: 0,
+    });
+    const stored = (...revisions: readonly ReturnType<typeof revision>[]) => ({
       served_report_current: [{ revision: 'served', singleton: 1 }],
-      served_report_revisions: rows,
-      served_report_support: rows,
-      usage_rows: rows,
-    };
-    expect(decidedOf(tables, [EARLIER_REVISIONS])).toEqual({
-      served_report_current: [{ revision: 'served', singleton: 1 }],
-      served_report_revisions: [{ row_count: 2, revision: 'served' }],
-      served_report_support: [{ row_count: 2, revision: 'served' }],
-      usage_rows: rows,
+      served_report_revisions: revisions,
+      served_report_rows: revisions.map((row) => ({ project_key: row.revision, revision: row.revision })),
+      usage_rows: [{ project_key: 'one' }],
+    });
+    const decided = (tables: ReturnType<typeof stored>) => decidedOf(tables, [EARLIER_REVISIONS]);
+    const [served, second, first] = [revision('served', 3), revision('second', 2), revision('first', 1)];
+    const whole = stored(served, second, first);
+
+    test('and nothing else of those that are kept', () => {
+      expect(decided(whole)).toEqual({
+        ...whole,
+        served_report_revisions: [served, second, { expires_at: 101, isWhole: true, published_at: 1 }],
+        served_report_rows: whole.served_report_rows.slice(0, 2),
+      });
+      expect(decided(stored(served, second, revision('other', 1)))).toEqual(decided(whole));
+    });
+
+    test('but neither how many there are nor when they were published', () => {
+      expect(decided(stored(served, second))).not.toEqual(decided(whole));
+      expect(decided(stored(served, first))).not.toEqual(decided(whole));
+      expect(decided(stored(served, second, first, revision('older', 0)))).not.toEqual(decided(whole));
+      expect(decided(stored(served, revision('second', 2, 0), first))).not.toEqual(decided(whole));
+    });
+
+    test('nor whether the one that is kept has all its rows', () => {
+      const emptied = { ...whole, served_report_rows: whole.served_report_rows.slice(0, 2) };
+      expect(decided(emptied)).not.toEqual(decided(whole));
     });
   });
 
@@ -439,6 +533,32 @@ describe('the input of an action', () => {
   });
 });
 
+test('a replay gives this process its own file mode mask back, even when it is refused', async () => {
+  const masks: number[] = [];
+  const own = process.umask(0o077);
+  try {
+    const scenario = {
+      cases: [],
+      fixture: { files: { '../outside': { content: '' } }, id: 'mask', tools: {}, version: 1 as const },
+      id: 'mask',
+      perform: () => Promise.resolve(),
+    };
+    const options = {
+      adapter: referenceAdapter,
+      root: '/nowhere',
+      tree: { bun: '/nowhere/bun', directory: '/nowhere' },
+    };
+    const replays = [replay(scenario, options), replay(scenario, options)];
+    masks.push(process.umask());
+    const ended = await Promise.allSettled(replays);
+    expect(ended.map(({ status }) => status)).toEqual(['rejected', 'rejected']);
+    masks.push(process.umask());
+  } finally {
+    process.umask(own);
+  }
+  expect(masks).toEqual([0o022, 0o077]);
+});
+
 const actionRecord = (change: Partial<Omit<ActionRecord, 'written'>>): ActionRecord => ({
   calls: [],
   clock: { at: '2026-07-15T10:00:00.000Z', mode: 'frozen' },
@@ -446,34 +566,29 @@ const actionRecord = (change: Partial<Omit<ActionRecord, 'written'>>): ActionRec
   leftRunning: 0,
   name: 'read',
   result: null,
-  rewrittenByReader: false,
   store: { exists: false, integrity: null, isPrivate: true, userVersion: null },
   stored: 'unchanged',
   ...change,
 });
 
+test('the bytes of a store are compared when the application has to refuse it, and only then', () => {
+  const bytesOf = (dump: Partial<StoreDump>) => readContent({ bytes: 'digest', exists: true, ...dump }).bytes;
+  const tables = { objects: [], tables: {} };
+  expect(bytesOf({ integrity: 'ok', userVersion: 5, ...tables })).toBeUndefined();
+  expect(bytesOf({ integrity: 'ok', userVersion: 6, ...tables })).toBe('digest');
+  expect(bytesOf({ integrity: 'SQLITE_NOTADB' })).toBe('digest');
+});
+
 describe('effects', () => {
-  test('leave out the log of the application and nothing that resembles it', () => {
+  test('leave out the log and the caches of the application and nothing that resembles them', () => {
     const files = [
       { change: 'modified', path: '<logs>/today.ndjson' },
+      { change: 'added', path: '<home>/.cache/ai-usage/runtime' },
       { change: 'added', path: '<home>/.config/ai-usage/logs/data' },
     ] as const;
     expect(effectsOf(actionRecord({ files })).files).toEqual([
       { change: 'added', path: '<home>/.config/ai-usage/logs/data' },
     ]);
-  });
-});
-
-describe('an action', () => {
-  const procedures = { calls: [], kind: 'procedures' } as const;
-
-  test('is without an engine unless one takes part in it', () => {
-    expect(isWithoutEngine(procedures)).toBe(true);
-    expect(isWithoutEngine({ arguments: ['report'], kind: 'cli' })).toBe(true);
-    expect(isWithoutEngine({ besideEngine: true, kind: 'web', requests: [] })).toBe(false);
-    expect(isWithoutEngine({ kind: 'engine-once', request: '{}' })).toBe(false);
-    expect(isWithoutEngine({ kind: 'steps', steps: { one: procedures } })).toBe(true);
-    expect(isWithoutEngine({ besideEngine: true, kind: 'steps', steps: { one: procedures } })).toBe(false);
   });
 });
 
@@ -498,29 +613,6 @@ describe('a judged observation', () => {
     };
     expect(missedCases(scenario, observation(1))).toEqual([]);
     expect(missedCases(scenario, observation(2)).map(({ id }) => id)).toEqual(['test/value']);
-  });
-
-  test('misses a case that cannot read the answer, and does not hide an action that never ran', () => {
-    const reading = (action: string) => ({
-      cases: [
-        {
-          expected: 1,
-          id: 'test/value',
-          project: (seen: Observation) =>
-            (recordOf(seen, action).result as { rows: { value: number }[] }).rows[0]?.value ?? 0,
-        },
-      ],
-      fixture: { files: {}, id: 'test', tools: {}, version: 1 as const },
-      id: 'test',
-      perform: () => Promise.resolve(),
-    });
-    expect(missedCases(reading('read'), observation({ rows: [{ value: 1 }] }))).toEqual([]);
-    expect(
-      [null, [null], { rows: null }, { rows: [null] }].map((answer) =>
-        missedCases(reading('read'), observation(answer)).map(({ id }) => id),
-      ),
-    ).toEqual([['test/value'], ['test/value'], ['test/value'], ['test/value']]);
-    expect(() => missedCases(reading('never'), observation(null))).toThrow('Scenario test has no action never.');
   });
 
   test('disagrees with another by the action that differs', () => {

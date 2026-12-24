@@ -1,13 +1,13 @@
 import { byCodeUnit, canonicalJson, type JsonValue } from '../digest';
 import { valueAt } from './action';
 import type { Labeller } from './opaque';
-import { readWire } from './wire';
+import { parsedWire } from './wire';
 
 type Row = Readonly<Record<string, JsonValue>>;
 
 /** What `store-dump.ts` read, before anything in it was named or put in order. */
 export interface StoreDump {
-  /** Of a file that is no database, or a broken one: the digest of its bytes. */
+  /** The digest of its bytes, where nobody may change one: see `readContent`. */
   readonly bytes?: string;
   readonly exists: boolean;
   readonly integrity?: string;
@@ -15,6 +15,18 @@ export interface StoreDump {
   readonly tables?: Readonly<Record<string, readonly Row[]>>;
   readonly userVersion?: number;
 }
+
+/** The version the reference stamps on its store. It opens no store with another one. */
+export const STORE_VERSION = 5;
+
+/**
+ * A store of another version and one that cannot be read are nobody's to change, not even their pages, so their bytes
+ * are compared. How a store that the application uses lies on the disk is its own affair.
+ */
+const withBytesOfRefused = ({ bytes, ...described }: StoreDump): StoreDump =>
+  bytes === undefined || (described.integrity === 'ok' && described.userVersion === STORE_VERSION)
+    ? described
+    : { bytes, ...described };
 
 /** The columns that hold JSON. Any other one holds the text it holds, whatever that text looks like. */
 const JSON_COLUMN = /_json$/;
@@ -34,18 +46,20 @@ const readCell = (column: string, cell: JsonValue): JsonValue => {
   if (typeof cell !== 'string' || !JSON_COLUMN.test(column)) {
     return cell;
   }
-  const value = readWire(cell);
-  return value === cell ? cell : { json: value };
+  const parsed = parsedWire(cell);
+  return parsed === undefined ? cell : { json: parsed.value };
 };
 
 /**
  * Two readings of one content are equal, whatever the pages of the file look like: rows in the order of their text,
- * and neither the spelling of JSON nor the layout of a statement.
+ * and neither the spelling of JSON nor the layout of a statement. Only a store that the application has to refuse is
+ * compared by its bytes too.
  */
 export const readContent = (dump: StoreDump): StoreDump => {
-  const { objects, tables, ...rest } = dump;
+  const described = withBytesOfRefused(dump);
+  const { objects, tables, ...rest } = described;
   if (objects === undefined || tables === undefined) {
-    return dump;
+    return described;
   }
   const sorted = Object.entries(tables).map(([name, rows]) => {
     const keyed = rows
@@ -63,31 +77,64 @@ export const readContent = (dump: StoreDump): StoreDump => {
   };
 };
 
+type Tables = Readonly<Record<string, readonly Row[]>>;
+
 /**
- * Left to chance after an action that publishes twice in one instant: which of the earlier revisions of the report are
- * kept. The one that is served always is, and stays compared with everything that belongs to it.
+ * Left to chance after an action that publishes twice in one instant: which revision of the report is kept among those
+ * that were published at the earliest instant of which any is kept. The latest ones are kept, so that only there does
+ * the choice fall between revisions of one instant, and the reference then makes it by their random identifiers.
  */
 export const EARLIER_REVISIONS = 'earlier revisions of the report';
 const REVISION_TABLE = /^served_/;
+const REVISIONS = 'served_report_revisions';
+/** What a revision says it holds, by the table that holds it. */
+const COUNTED_ROWS = {
+  served_report_rows: 'row_count',
+  served_session_model_filter_keys: 'filter_key_count',
+  served_session_model_segments: 'segment_count',
+} as const;
 
-/** The rows of the revision that is served. */
-const servedOf = (tables: Readonly<Record<string, readonly Row[]>>): Readonly<Record<string, readonly Row[]>> => {
+/** The revisions one of which may be there in place of another: never the one that is served. */
+const interchangeableOf = (tables: Tables): ReadonlySet<JsonValue | undefined> => {
   const served = tables.served_report_current?.[0]?.revision;
+  const earlier = (tables[REVISIONS] ?? []).filter(({ complete, revision }) => complete === 1 && revision !== served);
+  const earliest = Math.min(...earlier.map((row) => Number(row.published_at)));
+  return new Set(earlier.filter((row) => Number(row.published_at) === earliest).map(({ revision }) => revision));
+};
+
+/**
+ * The tables with as many revisions as there are and everything in them. Of one that may stand for another, there
+ * remain its instants and whether it is whole.
+ */
+const withoutChoiceOf = (tables: Tables): Tables => {
+  const interchangeable = interchangeableOf(tables);
+  const rowsOf = (table: string, wanted: JsonValue | undefined) =>
+    (tables[table] ?? []).filter(({ revision }) => revision === wanted);
+  const reduced = (row: Row): Row => ({
+    expires_at: row.expires_at ?? null,
+    isWhole: Object.entries(COUNTED_ROWS).every(
+      ([table, column]) => rowsOf(table, row.revision).length === row[column],
+    ),
+    published_at: row.published_at ?? null,
+  });
   return Object.fromEntries(
-    Object.entries(tables).map(([table, rows]) => [
-      table,
-      REVISION_TABLE.test(table) ? rows.filter(({ revision }) => revision === undefined || revision === served) : rows,
-    ]),
+    Object.entries(tables).map(([table, rows]) => {
+      if (!REVISION_TABLE.test(table)) {
+        return [table, rows];
+      }
+      const [kept, others] = [
+        rows.filter(({ revision }) => !interchangeable.has(revision)),
+        rows.filter(({ revision }) => interchangeable.has(revision)),
+      ];
+      return [table, table === REVISIONS ? [...kept, ...others.map(reduced)] : kept];
+    }),
   );
 };
 
-/** The tables without what is left to chance: a `table`, one `table.column` of it, or the earlier revisions. */
-export const decidedOf = (
-  tables: Readonly<Record<string, readonly Row[]>>,
-  undecided: readonly string[],
-): Readonly<Record<string, readonly Row[]>> =>
+/** The tables without what is left to chance: a `table`, one `table.column` of it, or the choice of a revision. */
+export const decidedOf = (tables: Tables, undecided: readonly string[]): Tables =>
   Object.fromEntries(
-    Object.entries(undecided.includes(EARLIER_REVISIONS) ? servedOf(tables) : tables)
+    Object.entries(undecided.includes(EARLIER_REVISIONS) ? withoutChoiceOf(tables) : tables)
       .filter(([table]) => !undecided.includes(table))
       .map(([table, rows]) => [
         table,
