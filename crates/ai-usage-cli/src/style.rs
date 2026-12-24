@@ -1,5 +1,7 @@
 //! How a text looks in a terminal: colours, columns and dates.
 
+use std::ffi::OsStr;
+
 use ai_usage_domain::quota::instant::{instant_ms_in, instant_text};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -8,6 +10,7 @@ use jiff::tz::TimeZone;
 pub(crate) enum Style {
     Bold,
     Dim,
+    Red,
     Green,
     Yellow,
     Cyan,
@@ -52,10 +55,25 @@ pub(crate) struct Colours {
 }
 
 impl Colours {
+    /// The ones of an error. The runtime of the reference decides on them from the environment, and no option of a command
+    /// has a say.
+    pub(crate) fn of_errors(is_terminal: bool, force_color: Option<&OsStr>, no_color: Option<&OsStr>) -> Self {
+        let is_on = |value: &OsStr| {
+            let words = ["0", "false", "no", "off"];
+            !words.iter().any(|word| value.eq_ignore_ascii_case(word))
+        };
+        // A variable without a value only counts for the one that asks for colours.
+        let is_refused = no_color.is_some_and(|value| !value.is_empty() && is_on(value));
+        Self {
+            are_shown: force_color.is_some_and(is_on) || (is_terminal && !is_refused),
+        }
+    }
+
     pub(crate) fn paint(self, style: Style, text: &str) -> String {
         let code = match style {
             Style::Bold => "1",
             Style::Dim => "2",
+            Style::Red => "31",
             Style::Green => "32",
             Style::Yellow => "33",
             Style::Cyan => "36",
@@ -141,6 +159,31 @@ mod tests {
             ("ab🦀c", "ab🦀c", "ab\u{fffd}…"),
         ] {
             assert_eq!((pad(text, 4).as_str(), cut(text, 4).as_str()), (padded, shortened));
+        }
+    }
+
+    /// What `console.error` of Bun does, first in a pipe and then in a terminal.
+    #[test]
+    fn errors_have_the_colours_that_the_environment_asks_for() {
+        for (force_color, no_color, expected) in [
+            (None, None, [false, true]),
+            (Some(""), None, [true, true]),
+            (Some("1"), None, [true, true]),
+            (Some("1"), Some("1"), [true, true]),
+            (Some("0"), None, [false, true]),
+            (Some("False"), None, [false, true]),
+            (Some("no"), Some("1"), [false, false]),
+            (None, Some("1"), [false, false]),
+            (None, Some("n"), [false, false]),
+            (None, Some(""), [false, true]),
+            (None, Some("0"), [false, true]),
+            (None, Some("OFF"), [false, true]),
+        ] {
+            let shown = [false, true].map(|is_terminal| {
+                let [force_color, no_color] = [force_color, no_color].map(|value| value.map(OsStr::new));
+                Colours::of_errors(is_terminal, force_color, no_color).are_shown
+            });
+            assert_eq!(shown, expected, "FORCE_COLOR={force_color:?} NO_COLOR={no_color:?}");
         }
     }
 

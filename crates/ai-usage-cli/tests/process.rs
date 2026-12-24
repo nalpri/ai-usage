@@ -871,8 +871,14 @@ fn a_client_finds_no_terminal() {
         ": < /dev/tty && exec '{}' quota --no-color",
         machine.program().display()
     );
+    assert_eq!(in_a_terminal(&machine, &line), (Some(0), TABLE.to_owned()));
+    assert!(machine.at("temporary/refused").exists(), "it found a terminal");
+}
+
+/// Both outputs of a line of the shell are a terminal of its own, which has everything in the order it was written.
+fn in_a_terminal(machine: &Machine, line: &str) -> (Option<i32>, String) {
     let child = std::process::Command::new(installed("script"))
-        .args(["--quiet", "--return", "--command", &line, "/dev/null"])
+        .args(["--quiet", "--return", "--command", line, "/dev/null"])
         .env_clear()
         .envs(machine.environment())
         .envs([("SHELL", "/bin/sh"), ("TZ", "Europe/Paris")])
@@ -884,11 +890,26 @@ fn a_client_finds_no_terminal() {
         .unwrap();
     let answer = finish(child);
     // A terminal writes a line end as two characters.
-    assert_eq!(
-        (answer.code, answer.stdout.replace("\r\n", "\n").as_str()),
-        (Some(0), TABLE)
-    );
-    assert!(machine.at("temporary/refused").exists(), "it found a terminal");
+    (answer.code, answer.stdout.replace("\r\n", "\n"))
+}
+
+/// As `console.error` of Bun writes it. The options of the command are about its output, and not about errors.
+#[test]
+fn an_error_is_red_in_a_terminal() {
+    let machine = Machine::new();
+    let program = machine.program().display().to_string();
+    let message = "Error: --limit expects a positive integer";
+    let red = format!("\u{1b}[0m\u{1b}[31m{message}\u{1b}[0m\n");
+    let plain = format!("{message}\n");
+    for (before, after, expected) in [("", "", &red), ("", "> /dev/null", &red), ("NO_COLOR=1 ", "", &plain)] {
+        let line = format!("{before}'{program}' report --stored --no-color --limit 0 {after}");
+        let (_, shown) = in_a_terminal(&machine, &line);
+        assert_eq!(&shown, expected, "{line}");
+    }
+    let mut command = machine.command("report --stored --limit 0");
+    assert_eq!(Answer::of(command.output().unwrap()).stderr, plain);
+    let forced = command.env("FORCE_COLOR", "1").output().unwrap();
+    assert_eq!(Answer::of(forced).stderr, red);
 }
 
 #[test]

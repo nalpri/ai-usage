@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::output::Output;
 use crate::program::{FAILED, Program, tell_failure};
+use crate::style::Colours;
 
 #[derive(Deserialize)]
 struct Golden {
@@ -159,7 +160,7 @@ async fn run(program: &Program<'_>, arguments: &[String]) -> (u8, [String; 2]) {
     let code = match program.run(arguments, &output, &errors).await {
         Ok(code) => code,
         Err(error) => {
-            tell_failure(&error, &errors).await;
+            tell_failure(&error, &errors, Colours { are_shown: false }).await;
             FAILED
         }
     };
