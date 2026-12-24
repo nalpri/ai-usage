@@ -7,7 +7,34 @@ import {
   type ProviderState,
   type QuotaWindow,
 } from '../generated/schemas';
-import { array, integer, type Mismatch, number, text } from './check';
+import {
+  array,
+  type Check,
+  choice,
+  flagged,
+  integer,
+  literal,
+  type Mismatch,
+  none,
+  nullable,
+  number,
+  object,
+  text,
+} from './check';
+
+interface Given {
+  readonly ok: true;
+  readonly value: string;
+}
+interface Refused {
+  readonly ok: false;
+  readonly reason: string;
+}
+type Result = Given | Refused;
+
+const checkGiven: Check<Given> = object<Given>({ ok: literal(true), value: text() });
+const checkRefused: Check<Refused> = object<Refused>({ ok: literal(false), reason: text() });
+const checkResult: Check<Result> = flagged('ok', { false: checkRefused, true: checkGiven });
 
 const window = {
   blocked: false,
@@ -99,7 +126,110 @@ describe('a check', () => {
   });
 });
 
+describe('a check of a union that a boolean tells apart', () => {
+  test('checks the variant of the boolean', () => {
+    expect(checkResult({ ok: true, value: 'one' })).toBeNull();
+    expect(checkResult({ ok: false, reason: 'none' })).toBeNull();
+    expect(checkResult({ ok: true, reason: 'none' })).toEqual({
+      expected: 'a member that is required',
+      path: '.value',
+    });
+    expect(checkResult({ ok: false, reason: 3 })).toEqual({ expected: 'a text', path: '.reason' });
+  });
+
+  test.each([
+    ['the text of a boolean', { ok: 'true', value: 'one' }, '.ok', 'one of false, true'],
+    ['a number', { ok: 1, value: 'one' }, '.ok', 'one of false, true'],
+    ['no tag', { value: 'one' }, '.ok', 'one of false, true'],
+    ['a list', [true], '', 'an object'],
+    ['null', null, '', 'an object'],
+  ])('refuses %s', (_, value, path, expected) => {
+    expect(checkResult(value)).toEqual({ expected, path });
+  });
+
+  test('knows the one variant there is', () => {
+    const check: Check<Given> = flagged('ok', { true: checkGiven });
+    expect(check({ ok: true, value: 'one' })).toBeNull();
+    expect(check({ ok: false, reason: 'none' })).toEqual({ expected: 'one of true', path: '.ok' });
+  });
+});
+
+describe('a check of a choice without a tag', () => {
+  const checkEach: Check<boolean | number | readonly number[] | Result | string | null> = choice({
+    array: array(integer({ maximum: 9 }), { minimumItems: 1 }),
+    boolean: literal(true, false),
+    null: none,
+    number: integer({ maximum: 9, minimum: 0 }),
+    object: checkResult,
+    text: text({ minimumLength: 2 }),
+  });
+
+  test.each([[[1, 2]], [true], [null], [4], [{ ok: true, value: 'one' }], ['two']])('accepts %j', (value) => {
+    expect(checkEach(value)).toBeNull();
+  });
+
+  test.each([
+    [[1, 'two'], '[1]', 'a whole number up to 9'],
+    [[], '', 'a list of at least 1 items'],
+    [10, '', 'a whole number from 0 up to 9'],
+    [{ ok: true, value: 1 }, '.value', 'a text'],
+    ['a', '', 'a text of at least 2 characters'],
+  ])('refuses %j as the choice of its type does', (value, path, expected) => {
+    expect(checkEach(value)).toEqual({ expected, path });
+  });
+
+  test('says each choice when the value is of another type', () => {
+    const names: Check<string | readonly string[]> = choice({ array: array(text()), text: text() });
+    expect(names({ one: 1 })).toEqual({ expected: 'a list or a text', path: '' });
+    expect(names(null)).toEqual({ expected: 'a list or a text', path: '' });
+    expect(names(undefined)).not.toBeNull();
+    expect(nullable(names)(null)).toBeNull();
+    const whole = object<{ readonly names?: string | readonly string[] }>(
+      { names: choice({ array: array(text()), text: text() }) },
+      ['names'],
+    );
+    expect(whole({})).toBeNull();
+    expect(whole({ names: 3 })).toEqual({ expected: 'a list or a text', path: '.names' });
+    expect(whole({ names: ['one', 3] })).toEqual({ expected: 'a text', path: '.names[1]' });
+  });
+});
+
+describe('a check of a list', () => {
+  test('counts its items', () => {
+    const check = array(text(), { maximumItems: 2, minimumItems: 1 });
+    expect(check([])).toEqual({ expected: 'a list of at least 1 items', path: '' });
+    expect(check(['one'])).toBeNull();
+    expect(check(['one', 'two'])).toBeNull();
+    expect(check(['one', 'two', 'three'])).toEqual({ expected: 'a list of at most 2 items', path: '' });
+    expect(array(text())([])).toBeNull();
+  });
+});
+
 describe('the types', () => {
+  test('narrow a union by its boolean', () => {
+    const said = (result: Result): string => {
+      if (result.ok) {
+        return result.value;
+      }
+      return result.reason;
+    };
+    expect([said({ ok: true, value: 'one' }), said({ ok: false, reason: 'none' })]).toEqual(['one', 'none']);
+  });
+
+  test('refuse a check that stands for another variant or choice, and one that is left out', () => {
+    // @ts-expect-error the two are swapped
+    const swapped: Check<Result> = flagged('ok', { false: checkGiven, true: checkRefused });
+    // @ts-expect-error the variant of false is left out
+    const lacking: Check<Result> = flagged('ok', { true: checkGiven });
+    // @ts-expect-error the choice of a text checks a number
+    const wrong: Check<number | string> = choice({ number: number(), text: number() });
+    // @ts-expect-error the choice of a number is left out
+    const short: Check<number | string> = choice({ text: text() });
+    for (const check of [swapped, lacking, wrong, short]) {
+      expect(check(undefined)).not.toBeNull();
+    }
+  });
+
   test('refuse a value that no variant has, and a text for a number', () => {
     // @ts-expect-error the state is not one of a provider
     const state: ProviderState = 'asleep';

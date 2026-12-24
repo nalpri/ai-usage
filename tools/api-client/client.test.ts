@@ -59,6 +59,70 @@ describe('the client', () => {
     expect(text).toContain('export const checkNothing: Check<Nothing> = none;');
   });
 
+  describe('has a type and a check', () => {
+    const text = (schemas: Readonly<Record<string, unknown>>): string =>
+      clientOf(readDescription(documentOf({ schemas }))).get('schemas.ts') ?? '';
+    const count = { maximum: 9, minimum: 0, type: 'integer' };
+
+    test('of a union that a boolean tells apart', () => {
+      const variant = (ok: boolean) => objectOf({ ok: { enum: [ok], type: 'boolean' } });
+      const written = text({
+        Given: variant(true),
+        Refused: variant(false),
+        Result: {
+          discriminator: {
+            mapping: { true: '#/components/schemas/Given', false: '#/components/schemas/Refused' },
+            propertyName: 'ok',
+          },
+          oneOf: [{ $ref: '#/components/schemas/Given' }, { $ref: '#/components/schemas/Refused' }],
+        },
+      });
+      expect(written).toContain('export interface Given {\n  readonly ok: true;\n}');
+      expect(written).toContain(`export type Result = Given | Refused;
+export const checkResult: Check<Result> = /* @__PURE__ */ flagged('ok', {
+  true: checkGiven,
+  false: checkRefused,
+});`);
+      expect(written).toContain("import { type Check, flagged, literal, object, text } from '../src/check';");
+    });
+
+    test('of a choice that the type of a value tells apart', () => {
+      const written = text({
+        Count: { ...count, description: 'How many.' },
+        Limit: {
+          oneOf: [{ enum: ['none'], type: 'string' }, { $ref: '#/components/schemas/Count' }, { type: 'null' }],
+        },
+        Whole: objectOf({ names: { oneOf: [{ type: 'string' }, { items: { type: 'string' }, type: 'array' }] } }),
+      });
+      expect(written).toContain(`export type Limit = 'none' | Count | null;
+export const checkLimit: Check<Limit> = /* @__PURE__ */ nullable(/* @__PURE__ */ choice({
+  text: /* @__PURE__ */ literal('none'),
+  number: checkCount,
+}));`);
+      expect(written).toContain('  readonly names: string | ReadonlyArray<string>;');
+      expect(written).toContain(`  names: /* @__PURE__ */ choice({
+    text: /* @__PURE__ */ text(),
+    array: /* @__PURE__ */ array(/* @__PURE__ */ text()),
+  }),`);
+      expect(written).toContain(
+        "import { type Check, array, choice, integer, literal, nullable, object, text } from '../src/check';",
+      );
+    });
+
+    test('of a list with the least and the most items', () => {
+      const list = { items: count, type: 'array' };
+      const written = text({
+        Any: list,
+        Both: { ...list, maxItems: 4, minItems: 1 },
+        Least: { ...list, minItems: 2 },
+      });
+      const items = '/* @__PURE__ */ integer({ maximum: 9, minimum: 0 })';
+      expect(written).toContain(`Check<Any> = /* @__PURE__ */ array(${items});`);
+      expect(written).toContain(`Check<Both> = /* @__PURE__ */ array(${items}, { maximumItems: 4, minimumItems: 1 });`);
+      expect(written).toContain(`Check<Least> = /* @__PURE__ */ array(${items}, { minimumItems: 2 });`);
+    });
+  });
+
   test('is written whole, and only where it changed', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'ai-usage-api-client-'));
     directories.push(root);
