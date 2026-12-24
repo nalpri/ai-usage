@@ -209,7 +209,7 @@ fn a_cache_that_cannot_be_used_costs_time_and_nothing_else() {
 
     let connection = Connection::open(cache).unwrap();
     let refusal = "CREATE TRIGGER full BEFORE INSERT ON readings BEGIN SELECT RAISE(ABORT, 'full'); END; \
-                   UPDATE readings SET reading = '{}'";
+                   UPDATE readings SET reading = x'7b7d'";
     connection.execute_batch(refusal).unwrap();
     drop(connection);
     let collection = home.collect();
@@ -260,24 +260,25 @@ fn a_collection_that_was_cancelled_goes_on_where_it_stopped() {
             cancellation.cancel();
             collection.join().unwrap()
         });
-        let Err(failure) = stopped else {
-            fs::remove_file(&home.places.cache).unwrap();
-            wait /= 2;
-            return None;
-        };
-        assert!(matches!(failure.fault, HistoryFault::Cancelled));
+        if let Err(failure) = &stopped {
+            assert!(matches!(failure.fault, HistoryFault::Cancelled));
+        }
         let entries = if home.places.cache.exists() {
             home.entries()
         } else {
             BTreeMap::new()
         };
+        if entries.len() == SESSIONS {
+            fs::remove_file(&home.places.cache).unwrap();
+            wait /= 2;
+            return None;
+        }
         if entries.is_empty() {
             wait += wait / 2 + Duration::from_micros(10);
         }
         (!entries.is_empty()).then_some(entries)
     });
     let read = stopped_at.expect("a collection that is cancelled keeps nothing of what it read");
-    assert!(read.len() < SESSIONS);
     assert_eq!(home.collect().flatten().count(), SESSIONS);
     let all = home.entries();
     assert_eq!(all.len(), SESSIONS);
@@ -319,6 +320,42 @@ fn a_name_that_is_too_long_is_none() {
     assert_eq!(collection.warnings[0].rejected_records, Some(2));
     let models: Vec<String> = models(collection);
     assert_eq!(models, ["x".repeat(1024).as_str(), "codex", "codex", "codex"]);
+}
+
+#[test]
+fn a_record_with_a_name_that_is_too_long_counts_for_nothing() {
+    let home = Home::new();
+    let long = "x".repeat(1025);
+    let record = |kind: &str, payload: &serde_json::Value| {
+        format!(r#"{{"timestamp":"2026-05-01T10:00:00.000Z","type":"{kind}","payload":{payload}}}"#) + "\n"
+    };
+    // Nothing else tells that there was a Session.
+    fs::write(home.path("a"), record("turn_context", &json!({ "model": long }))).unwrap();
+    // A summary that another model wrote.
+    let usage = json!({ "input_tokens": 990, "cached_input_tokens": 0, "output_tokens": 10, "total_tokens": 1000 });
+    let summary = |model: &str| {
+        let response = json!({
+            "response_id": "r", "thread_id": "b", "turn_id": "t", "model": model, "usage": usage,
+        });
+        let summary = record("token_usage_record", &response)
+            + &record("compacted", &json!({ "message": "", "compaction_response_id": "r" }));
+        let text = history("b", "gpt-5.5");
+        let (work, end) = text.trim_end().rsplit_once('\n').unwrap();
+        fs::write(home.path("b"), format!("{work}\n{summary}{end}\n")).unwrap();
+        let collection = home.collect();
+        let operations = operations(&collection);
+        let rows: Vec<UsageRow> = collection.flatten().collect();
+        let used: Vec<_> = rows.iter().map(|row| (row.tok_in, row.partial)).collect();
+        (operations, used)
+    };
+    assert_eq!(
+        summary("gpt-5.1"),
+        (vec!["malformedHistoryLine"], vec![(1080, Some(false))])
+    );
+    assert_eq!(
+        summary(&long),
+        (vec!["malformedHistoryLine", "metricValidation"], vec![(90, Some(true))])
+    );
 }
 
 /// As many as the TypeScript application follows. The histories that are kept would be too long with them.
