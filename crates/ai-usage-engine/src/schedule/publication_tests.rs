@@ -171,6 +171,37 @@ async fn a_report_that_is_too_large_is_tried_again_when_something_changed() {
     assert_eq!(reports.count(), 1);
 }
 
+/// Whoever wants a report of all that is stored.
+#[tokio::test(start_paused = true)]
+async fn what_is_in_no_report_is_published_for_whoever_wants_it_unless_that_is_in_vain() {
+    let (too_large, failed) = (PublicationFailure::TooLarge, PublicationFailure::Failed);
+    for (failure, results, expected, began) in [
+        // It is known how it would end.
+        (Some(too_large), vec![], Err(Unanswered::NotPublished(too_large)), 0),
+        // The reason may be gone, and it need not be.
+        (Some(failed), vec![], Ok(()), 1),
+        (
+            Some(failed),
+            vec![Err(failed)],
+            Err(Unanswered::NotPublished(failed)),
+            1,
+        ),
+        // The report has everything.
+        (None, vec![], Ok(()), 0),
+    ] {
+        let reports = reports(results);
+        let first = failure.map(|failure| FirstPublication::Failed { failure, served: None });
+        let start = Start {
+            publications: first.map_or_else(Publications::after_a_start, Publications::new),
+            reports: Arc::clone(&reports),
+            ..Start::default()
+        };
+        let scheduled = Scheduled::start(start, Vec::new()).await;
+        let asked = scheduled.schedule.ask(Demand::PublishOwed).await;
+        assert_eq!((asked.map(|_| ()), reports.count()), (expected, began), "{failure:?}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_first_publication_is_made_up_for() {
     let reports = reports([]);

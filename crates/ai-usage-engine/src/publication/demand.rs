@@ -54,9 +54,21 @@ pub(crate) enum Next {
     After(Duration),
 }
 
+/// What the report lacks that is served.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Owed {
+    /// It has all that is stored.
+    Nothing,
+    Publication,
+    /// Another publication would fail as the last one did, for nothing has changed since.
+    InVain(PublicationFailure),
+}
+
 /// What is owed, and what was published last.
 pub(crate) struct Publications {
     state: PublicationState,
+    /// The last change of those that did not fit into a report, when the last publication failed for that.
+    too_large: Option<u64>,
     /// Somebody asked since the last one began, and is not to wait for more changes.
     has_request: bool,
     /// How many times in a row it failed for a reason that may pass.
@@ -98,6 +110,7 @@ impl Publications {
         };
         let mut publications = Self {
             state,
+            too_large: (failure == Some(PublicationFailure::TooLarge)).then_some(owed),
             has_request: false,
             failures: u32::from(failure == Some(PublicationFailure::Failed)),
         };
@@ -107,6 +120,23 @@ impl Publications {
 
     pub(crate) fn state(&self) -> &PublicationState {
         &self.state
+    }
+
+    pub(crate) fn owed(&self) -> Owed {
+        let PublicationState {
+            dirty,
+            dirty_generation,
+            queued,
+            running,
+            ..
+        } = self.state;
+        if !dirty {
+            Owed::Nothing
+        } else if self.too_large == Some(dirty_generation) && !queued && !running {
+            Owed::InVain(PublicationFailure::TooLarge)
+        } else {
+            Owed::Publication
+        }
     }
 
     /// Whether whoever asked waits for a publication that did not begin.
@@ -160,6 +190,7 @@ impl Publications {
         now: Timestamp,
     ) -> Next {
         let took = Duration::try_from(now.duration_since(attempt.since)).unwrap_or_default();
+        self.too_large = (*result == Err(PublicationFailure::TooLarge)).then_some(attempt.changes);
         let state = &mut self.state;
         state.running = false;
         state.last_duration_ms = Some(
@@ -304,13 +335,37 @@ pub(crate) mod tests {
         assert!(reason.is_some());
         assert_eq!(publications.state().last_failure, reason);
         // What changed while it was made may have made it small enough.
+        assert_eq!(publications.owed(), Owed::InVain(PublicationFailure::TooLarge));
         assert!(publications.queue());
+        assert_eq!(publications.owed(), Owed::Publication);
         let running = publications.start(NOW);
+        assert_eq!(publications.owed(), Owed::Publication);
         publications.note_change();
         let next = publications.finish(running, &Err(PublicationFailure::TooLarge), NOW);
-        assert_eq!(next, Next::AtOnce);
+        assert_eq!((next, publications.owed()), (Next::AtOnce, Owed::Publication));
         assert_eq!(attempt(&mut publications, &Ok(publication())), Next::Nothing);
         assert_eq!(publications.state().last_failure, None);
+        assert_eq!(publications.owed(), Owed::Nothing);
+    }
+
+    #[test]
+    fn a_report_lacks_what_was_stored_since_it_was_published() {
+        let mut publications = Publications::after_a_start();
+        assert_eq!(publications.owed(), Owed::Nothing);
+        publications.note_request();
+        assert_eq!(publications.owed(), Owed::Nothing);
+        publications.note_change();
+        assert_eq!(publications.owed(), Owed::Publication);
+        for (failure, owed) in [
+            (PublicationFailure::TooLarge, Owed::InVain(PublicationFailure::TooLarge)),
+            (PublicationFailure::Failed, Owed::Publication),
+        ] {
+            attempt(&mut publications, &Err(failure));
+            assert_eq!(publications.owed(), owed);
+            let served = Some(publication());
+            let started = Publications::new(FirstPublication::Failed { failure, served });
+            assert_eq!(started.owed(), owed);
+        }
     }
 
     #[test]

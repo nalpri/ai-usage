@@ -1,5 +1,5 @@
 //! The report an engine serves once it is ready, whatever the store held before it.
-#![allow(clippy::unwrap_used, reason = "helpers of the tests below")]
+#![allow(clippy::panic, clippy::unwrap_used, reason = "helpers of the tests below")]
 
 #[path = "../../ai-usage-store-writer/tests/older_stores/mod.rs"]
 mod older_stores;
@@ -10,6 +10,7 @@ use ai_usage_control::PROTOCOL_VERSION;
 use ai_usage_control::command::Command;
 use ai_usage_control::error::ErrorCode;
 use ai_usage_control::execution::Execution;
+use ai_usage_control::output::Output;
 use ai_usage_control::source_control::PublicationOutcome;
 use ai_usage_store::StoreSnapshot;
 use older_stores::OlderStores;
@@ -19,8 +20,27 @@ use support::{Machine, answering};
 use tokio_util::sync::CancellationToken;
 
 const STORE: &str = "store/usage.sqlite";
+const FRESH_REPORT: Command = Command::CollectFreshReport {
+    harness: None,
+    include_cursor: false,
+};
 const FAILURE: &str = "usage-engine publicationFailure=invalid-input detail=\"The store has more than the 50000 Sessions \
                        a report can have\"\n";
+
+/// Asks an engine that serves.
+async fn ask(machine: &Machine, command: Command) -> Result<Output, ErrorCode> {
+    let run = Execution::new(command, 5);
+    let ended = machine.client().complete(&run, &CancellationToken::new()).await;
+    ended.map(|completed| completed.output).map_err(|error| error.code())
+}
+
+/// Has an engine do nothing but this command. Returns its answer and what it said.
+async fn once(machine: &Machine, command: &Value) -> (Value, String) {
+    let request = json!({ "command": command, "commandId": "command-1", "protocolVersion": PROTOCOL_VERSION });
+    let ran = machine.run(&["once", &request.to_string()]).await;
+    let said = String::from_utf8(ran.stderr).unwrap();
+    (serde_json::from_slice(&ran.stdout).unwrap(), said)
+}
 
 /// What readers look for: the current revision when it is complete and of the version of the projection they know.
 fn served(machine: &Machine) -> Option<(String, u64)> {
@@ -80,9 +100,7 @@ async fn a_history_with_more_sessions_than_a_status_can_tell_is_told_as_the_most
     let entry = machine.ran(SourceId::ClaudeSessions).await;
     assert_eq!((entry.input_count, entry.output_count), (Some(50_000), Some(50_000)));
     assert_eq!(active_rows(&machine), 50_001);
-    let run = Execution::new(Command::Publish, 5);
-    let ended = machine.client().complete(&run, &CancellationToken::new()).await;
-    assert_eq!(ended.unwrap_err().code(), ErrorCode::CommandFailed);
+    assert_eq!(ask(&machine, Command::Publish).await, Err(ErrorCode::CommandFailed));
     let publication = machine.status().await.source_control.publication;
     assert!(publication.last_failure.unwrap().contains("50,000 Sessions"));
     let (code, said) = engine.stop().await;
@@ -117,17 +135,45 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
     let changed = "UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'";
     assert_eq!(store.execute(changed, []).unwrap(), 1);
 
-    // An engine for one command tries at its start and again for the command, and says why once.
-    let request = json!({
-        "command": {"command": "publish"}, "commandId": "command-1", "protocolVersion": PROTOCOL_VERSION,
-    });
-    let once = machine.run(&["once", &request.to_string()]).await;
-    let said = String::from_utf8(once.stderr).unwrap();
-    assert_eq!(said.matches(FAILURE).count(), 1, "{said}");
-    let answer: Value = serde_json::from_slice(&once.stdout).unwrap();
-    let reason = &answer["status"]["sourceControl"]["publication"]["lastFailure"];
-    assert!(reason.as_str().unwrap().contains("50,000 Sessions"), "{answer}");
-    assert_eq!(&answer["completion"]["error"]["message"], reason);
+    // An engine for one command tries at its start, and again when it is to publish. It says why once. The report before is
+    // no answer to whoever wants one of now, also when no source had anything new.
+    for command in [
+        json!({ "command": "publish" }),
+        json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": false }),
+    ] {
+        let (answer, said) = once(&machine, &command).await;
+        assert_eq!(said.matches(FAILURE).count(), 1, "{said}");
+        let reason = &answer["status"]["sourceControl"]["publication"]["lastFailure"];
+        assert!(reason.as_str().unwrap().contains("50,000 Sessions"), "{answer}");
+        assert_eq!(&answer["completion"]["error"]["message"], reason);
+    }
+
+    // The start finds the report as it was, and the command reads the Session that is one too many.
+    let too_many = i64::try_from(active_rows(&machine) - 50_000).unwrap();
+    let fewer = "DELETE FROM usage_rows WHERE row_key IN (
+                   SELECT row_key FROM usage_rows WHERE row_key LIKE 'copy-%' LIMIT ?)";
+    store.execute(fewer, [too_many]).unwrap();
+    let unchanged = "UPDATE usage_store_metadata SET value = value - 1 WHERE key = 'generation'";
+    store.execute(unchanged, []).unwrap();
+    let history = machine.path("home/.claude/history.jsonl");
+    std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+    let request = r#"{"display":"Begin","project":"/work","sessionId":"one","timestamp":1777629600000}"#;
+    std::fs::write(&history, request).unwrap();
+    let command = json!({ "command": "collect-fresh-report", "harness": "claude", "includeCursor": false });
+    let (answer, said) = once(&machine, &command).await;
+    assert_eq!(active_rows(&machine), 50_001);
+    let reason = answer["completion"]["error"]["message"].as_str();
+    assert!(
+        reason.is_some_and(|reason| reason.contains("50,000 Sessions")),
+        "{answer}"
+    );
+    let failed = "usage-engine commandFailure=collect-fresh-report reason=not-published\n";
+    assert_eq!(
+        (said.matches(FAILURE).count(), said.matches(failed).count()),
+        (1, 1),
+        "{said}"
+    );
+    std::fs::remove_file(history).unwrap();
 
     let engine = machine.serve().await;
     let publication = machine.status().await.source_control.publication;
@@ -137,25 +183,36 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
     assert_eq!(publication.revision.unwrap().as_str(), before.0);
     // An engine that tries again would have done it by now.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(ask(&machine, FRESH_REPORT).await, Err(ErrorCode::CommandFailed));
+    // Whoever wants quotas gets them.
+    let quotas = ask(&machine, Command::CollectFreshQuota).await;
+    assert!(matches!(quotas, Ok(Output::Collection { .. })), "{quotas:?}");
+    // This one names no report. That there is no new one is in the status.
+    assert_eq!(ask(&machine, Command::RunAllEnabled).await, Ok(Output::None));
+    let publication = machine.status().await.source_control.publication;
+    assert!(publication.last_failure.unwrap().contains("50,000 Sessions"));
 
     store
         .execute("DELETE FROM usage_rows WHERE row_key LIKE 'copy-%'", [])
         .unwrap();
     drop(store);
-    let run = Execution::new(Command::Publish, 5);
-    let ended = machine.client().complete(&run, &CancellationToken::new()).await;
-    assert!(ended.is_ok(), "{ended:?}");
+    assert!(ask(&machine, Command::Publish).await.is_ok());
+    let Ok(Output::Collection { publication: fresh, .. }) = ask(&machine, FRESH_REPORT).await else {
+        panic!("no report");
+    };
     let publication = machine.status().await.source_control.publication;
+    assert_eq!(publication.revision.as_ref(), Some(&fresh.revision));
     assert_eq!(publication.last_outcome, PublicationOutcome::Success);
     assert_eq!(publication.last_failure, None);
     assert!(!publication.pending_demand);
     let after = served(&machine).unwrap();
     assert_eq!(
         (publication.revision.unwrap().as_str(), after.1),
-        (after.0.as_str(), before.1)
+        // With the one that the command read.
+        (after.0.as_str(), before.1 + 1)
     );
 
     let (code, said) = engine.stop().await;
     assert_eq!(code, Some(0));
-    assert_eq!(said, FAILURE);
+    assert_eq!(said, format!("{FAILURE}{failed}"));
 }
