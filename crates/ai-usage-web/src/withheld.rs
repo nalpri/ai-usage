@@ -27,10 +27,15 @@ pub(crate) fn withheld(why: &Withheld) -> Response {
             "RequestTooLarge",
             "The request exceeded its byte limit.",
         ),
-        // The one refusal that no page has to read.
+        // The one refusal that no page reads: the current application sends it as bytes of no type.
         Withheld::Method(asked, allowed) => {
             let message = format!("{asked} method not allowed");
-            return (StatusCode::METHOD_NOT_ALLOWED, [(ALLOW, *allowed)], message).into_response();
+            return (
+                StatusCode::METHOD_NOT_ALLOWED,
+                [(ALLOW, *allowed)],
+                message.into_bytes(),
+            )
+                .into_response();
         }
         Withheld::Origin => (
             StatusCode::FORBIDDEN,

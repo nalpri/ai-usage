@@ -111,6 +111,7 @@ async fn a_file_is_brought_with_one_method() {
             (status, headers["allow"].as_bytes()),
             (StatusCode::METHOD_NOT_ALLOWED, &b"POST"[..])
         );
+        assert_eq!(headers["content-type"], "application/octet-stream");
         assert_eq!(body, json!(format!("{method} method not allowed")));
     }
 }
