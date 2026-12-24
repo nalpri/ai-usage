@@ -104,13 +104,15 @@ impl ServedRevision<'_> {
     ) -> Result<Vec<T>, StoreFailure> {
         let mut found = Vec::new();
         self.query_until(sql, bindings, |row| {
+            self.count_row()?;
             found.push(read(row)?);
             Ok(ControlFlow::Continue(()))
         })?;
         Ok(found)
     }
 
-    /// The same, for a reader that may have enough before the last row. The rows after that one are not made.
+    /// The same, for a reader that keeps a few of many rows, and may have enough before the last one. The rows after that
+    /// one are not made, and none counts for the budget of [`query`](Self::query): the reader bounds what it keeps.
     pub(crate) fn query_until(
         &self,
         sql: &str,
@@ -121,7 +123,6 @@ impl ServedRevision<'_> {
         let revision = Binding::Text(self.manifest.revision.clone());
         let mut rows = statement.query(params_from_iter(std::iter::once(revision).chain(bindings)))?;
         while let Some(row) = rows.next()? {
-            self.count_row()?;
             if read(row)?.is_break() {
                 break;
             }

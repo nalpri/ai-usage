@@ -81,6 +81,7 @@ const NUMBERS =
 const support = (change) => `UPDATE served_report_support SET support_json = ${change}`;
 const configured = (group) =>
   support(`json_set(support_json, '$.projectGroupConfigs', json('[${JSON.stringify(group)}]'))`);
+const ofColumns = (change) => `UPDATE served_report_rows SET ${change} WHERE ordinal = 3`;
 const GROUP = { id: 'one', name: 'One', sources: [{ project: 'alpha' }] };
 
 /** What a store is changed into before it is asked, each a statement of SQLite. */
@@ -93,9 +94,14 @@ const CHANGES = {
     UPDATE served_report_rows SET machine_label = '' WHERE ordinal % 7 = 0`,
   'costs that add up in one order only':
     'UPDATE served_report_rows SET cost_approx = 0.1 * ordinal; UPDATE served_session_model_segments SET cost_approx = 0.1 * ordinal',
-  'groups of the same cost': `UPDATE served_report_rows SET cost_approx = 1, cost_known = 1, unpriced_fresh_tokens = 0,
+  'groups of the same cost': `UPDATE served_report_rows SET cost_approx = 0, cost_known = 1, unpriced_fresh_tokens = 0,
       provider_display = CASE ordinal % 4 WHEN 0 THEN '\u{1f680}' WHEN 1 THEN '\uff5e' WHEN 2 THEN 'z' ELSE 'É' END,
       project_key = CASE ordinal % 4 WHEN 0 THEN '\u{1f680}' WHEN 1 THEN '\uff5e' WHEN 2 THEN 'z' ELSE 'É' END`,
+  'forks that count as a part of their root': `UPDATE served_report_rows SET usage_unavailable = 0 WHERE campaign_root = 1;
+    UPDATE served_report_rows SET project_key = CASE ordinal % 3 WHEN 0 THEN 'p' ELSE COALESCE(campaign_key, 'q') END;
+    UPDATE served_report_rows SET usage_unavailable = 1, cost_known = 1, unpriced_fresh_tokens = 0,
+      source_row_json = json_set(json_remove(source_row_json, '$.modelSegments'), '$.source.harnessKey', 'codex', '$.source.parentSourceSessionId', 'root')
+      WHERE campaign_root = 0`,
   'projects with several labels':
     "UPDATE served_report_rows SET project_label = 'label ' || (ordinal * 7 % 11), project_key = 'p' || (ordinal % 2)",
   'more projects and models than are shown': `UPDATE served_report_rows SET project_key = 'p' || ordinal, project_label = 'P' || ordinal;
@@ -118,6 +124,16 @@ const CHANGES = {
   'lines without a number':
     'UPDATE served_report_rows SET lines_measured = 1, lines_added = NULL, lines_deleted = NULL',
   'a name that is too long': "UPDATE served_report_rows SET project_label = replace(hex(zeroblob(1025)), '00', 'ab')",
+  'a cost that is a text': ofColumns("cost_approx = 'bad'"),
+  'a cost that is a text with a number': ofColumns("cost_approx = cost_approx || ' or so'"),
+  'tokens that are a text': ofColumns("tok_in = 'bad', fresh_tokens = 'bad', tok_cr = '7 or so'"),
+  'lines that are a text': ofColumns("lines_added = 'bad', lines_measured = 1"),
+  'a label that is bytes': ofColumns("project_label = x'ff41', machine_label = x'ff41'"),
+  'a key that is bytes': ofColumns("project_key = x'41', provider_display = x'41'"),
+  'a text that is no UTF-8': ofColumns("project_label = CAST(x'ff41' AS TEXT), harness = CAST(x'ff42' AS TEXT)"),
+  'a cost of a model that is a text': "UPDATE served_session_model_segments SET cost_approx = 'bad' WHERE ordinal = 3",
+  'tokens of a model that are a text': "UPDATE served_session_model_segments SET tok_in = 'bad' WHERE ordinal = 3",
+  'fewer tokens than none': ofColumns('fresh_tokens = -1e9'),
   'a support that is no support': support(`'{}'`),
   'a group that was configured': configured(GROUP),
   'a group of another version': configured({ ...GROUP, more: 1 }),

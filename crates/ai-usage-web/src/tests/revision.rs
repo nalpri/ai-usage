@@ -83,6 +83,60 @@ async fn answers_are_those_of(operation: &str, golden: &str) {
     }
 }
 
+/// Copies the first Session that is `chosen`. `changed` says what a copy has in a column in place of what is copied, and
+/// may name its `number`.
+fn copy_a_session(connection: &Connection, chosen: &str, copies: u32, changed: fn(&str) -> Option<&'static str>) {
+    let mut names = connection
+        .prepare("SELECT name FROM pragma_table_info('served_report_rows')")
+        .unwrap();
+    let columns = names.query_map([], |row| row.get::<_, String>(0)).unwrap();
+    let copied = columns.map(Result::unwrap).map(|column| match column.as_str() {
+        "ordinal" => "number".to_owned(),
+        "row_id" => "row_id || number".to_owned(),
+        name => changed(name).map_or_else(|| name.to_owned(), str::to_owned),
+    });
+    let copied = copied.collect::<Vec<_>>().join(", ");
+    connection
+        .execute_batch(&format!(
+            "WITH RECURSIVE numbers(number) AS (
+              SELECT 1000 UNION ALL SELECT number + 1 FROM numbers WHERE number < 999 + {copies}
+            )
+            INSERT INTO served_report_rows
+            SELECT {copied} FROM numbers, (SELECT * FROM served_report_rows WHERE {chosen} LIMIT 1);
+            UPDATE served_report_revisions SET row_count = (SELECT COUNT(*) FROM served_report_rows)"
+        ))
+        .unwrap();
+}
+
+/// The names are compared here, and not by SQLite, when a letter is not one of ASCII. Together the lists have more values
+/// than a report has Sessions.
+#[tokio::test]
+async fn a_value_is_found_among_more_of_them_than_a_request_may_keep() {
+    let store = Store::new(&sessions(), "varied");
+    let connection = Connection::open(store.path()).unwrap();
+    copy_a_session(&connection, "campaign_root = 1", 26_000, |column| match column {
+        "campaign_key" => Some("'campaign ' || number"),
+        "campaign_label" => Some("'Campaign ' || number"),
+        "project_key" => Some("'project ' || number || CASE number WHEN 26000 THEN ' É' ELSE '' END"),
+        _ => None,
+    });
+    drop(connection);
+    let server = Server::of(store).await;
+    let question = json!({
+        "partition": ["campaign", "project"],
+        "partitionText": "00 é",
+        "query": {
+            "filters": { "fields": {}, "harness": [], "machine": [], "query": "" },
+            "range": { "from": null, "to": null },
+            "revision": "revision-current",
+        },
+    });
+    let (_, _, body) = answer_of(server.post("/api/v1/report/focusedBreakdown", question.to_string())).await;
+    let values = body["data"]["partitions"].as_array().unwrap();
+    let keys: Vec<_> = values.iter().map(|value| (&value["parent"], &value["key"])).collect();
+    assert_eq!(keys, [(&json!("campaign 26000"), &json!("project 26000 É"))]);
+}
+
 /// A request reads as many rows as the largest report has, and a few more.
 #[tokio::test]
 async fn a_campaign_with_half_of_a_large_report_is_read_once() {
@@ -100,36 +154,11 @@ async fn a_campaign_with_half_of_a_large_report_is_read_once() {
             UPDATE served_session_model_segments SET cost_approx = 1e6 WHERE ordinal = ({root})"
         ))
         .unwrap();
-    let mut names = connection
-        .prepare("SELECT name FROM pragma_table_info('served_report_rows')")
-        .unwrap();
-    let columns: Vec<String> = names
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    let copied = columns.iter().map(|column| match column.as_str() {
-        "ordinal" => "number".to_owned(),
-        "row_id" => "row_id || number".to_owned(),
-        column => column.to_owned(),
-    });
-    let copied = copied.collect::<Vec<_>>().join(", ");
-    connection
-        .execute_batch(&format!(
-            "WITH RECURSIVE numbers(number) AS (
-              SELECT 1000 UNION ALL SELECT number + 1 FROM numbers WHERE number < 999 + {COPIES}
-            )
-            INSERT INTO served_report_rows
-            SELECT {copied} FROM numbers, (
-              SELECT * FROM served_report_rows
-              WHERE campaign_root = 0
-                AND campaign_key = (SELECT campaign_key FROM served_report_rows WHERE ordinal = ({root}))
-              LIMIT 1
-            );
-            UPDATE served_report_revisions SET row_count = (SELECT COUNT(*) FROM served_report_rows)"
-        ))
-        .unwrap();
-    drop(names);
+    let of_the_campaign = format!(
+        "campaign_root = 0
+        AND campaign_key = (SELECT campaign_key FROM served_report_rows WHERE ordinal = ({root}))"
+    );
+    copy_a_session(&connection, &of_the_campaign, COPIES, |_| None);
     drop(connection);
     let server = Server::of(store).await;
     let question = json!({
