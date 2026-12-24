@@ -619,6 +619,29 @@ async fn a_reading_that_was_due_for_a_cadence_was_missed_for_a_reason() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn only_the_readings_of_a_provider_can_be_missed() {
+    let due = Due {
+        at: Instant::now(),
+        asleep: Duration::ZERO,
+    };
+    pass(100 * CADENCE).await;
+    for (source, is_missed) in [
+        (SourceId::ClaudeUsageLimits, true),
+        (SourceId::CodexUsageLimits, true),
+        (SourceId::ClaudeSessions, false),
+        // It asks clients, and they can still be asked.
+        (SourceId::ExecutorsCapabilities, false),
+    ] {
+        assert_eq!(
+            missed(source, Some(due), Duration::ZERO).is_some(),
+            is_missed,
+            "{source}"
+        );
+        assert_eq!(missed(source, None, Duration::ZERO), None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_reading_during_which_the_machine_slept_is_not_made_again_at_once() {
     for slept in [100 * CADENCE, CADENCE - LOOK] {
         let permits = Arc::new(Semaphore::new(0));

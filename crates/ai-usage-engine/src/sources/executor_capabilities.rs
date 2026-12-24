@@ -50,7 +50,6 @@ impl ExecutorCapabilities {
                 RunFailure::Failed(events::observation_refused())
             }
         })?;
-        run.go_on()?;
         let input_count = u64::try_from(observations.len()).unwrap_or(u64::MAX);
         run.progress.tell(Progress {
             completed: Some(0),
@@ -154,12 +153,26 @@ mod tests {
         assert_eq!(source.run(run).await, Err(RunFailure::InputGone));
     }
 
+    #[tokio::test]
+    async fn a_run_that_is_stopped_stores_nothing() {
+        let machine = Fixture::new().await;
+        with_a_client(&machine);
+        let source = Arc::new(ExecutorCapabilities::new(machine.with_programs("programs")));
+        let (run, _progress) = run_of(SOURCE);
+        run.cancellation.cancel();
+        assert_eq!(source.run(run).await, Err(RunFailure::Stopped));
+    }
+
+    fn with_a_client(machine: &Fixture) {
+        std::fs::create_dir(machine.path("programs")).unwrap();
+        std::os::unix::fs::symlink("/bin/sh", machine.path("programs/codex")).unwrap();
+    }
+
     /// The clients are there, and neither can be started: that is an observation of each.
     #[tokio::test]
     async fn a_run_tells_how_far_it_is_and_what_it_stored() {
         let machine = Fixture::new().await;
-        std::fs::create_dir(machine.path("programs")).unwrap();
-        std::os::unix::fs::symlink("/bin/sh", machine.path("programs/codex")).unwrap();
+        with_a_client(&machine);
         let mut host = machine.with_programs("programs");
         let programs = Arc::get_mut(&mut host).unwrap();
         let environment = programs.quota.environment.clone();

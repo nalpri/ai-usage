@@ -325,6 +325,13 @@ impl Due {
     }
 }
 
+/// What was not read of a provider before this reading, and why. A history can still be read later, and a client asked.
+/// What a provider would have said is gone.
+fn missed(source: SourceId, due: Option<Due>, queued_for: Duration) -> Option<(Miss, u64)> {
+    let due = due.filter(|_| is_quota(source))?;
+    due.miss(source.definition().cadence, queued_for)
+}
+
 struct EndedRun {
     event: Execution,
     lane: Lane,
@@ -639,12 +646,8 @@ impl Scheduler {
         }
         match self.state.start(job, now) {
             Start::Run => {
-                // A history can still be read later. What a provider would have said is gone.
-                let cadence = job.source.definition().cadence;
-                if is_quota(job.source)
-                    && let Some((miss, missed)) = due.and_then(|due| due.miss(cadence, at.elapsed()))
-                {
-                    report::source_missed(job.source, miss, missed);
+                if let Some((miss, cadences)) = missed(job.source, due, at.elapsed()) {
+                    report::source_missed(job.source, miss, cadences);
                 }
                 let event = self.log.begin(events::SOURCE_RUN);
                 let event = event.with("queueDelayMs", job.queue_delay(now));

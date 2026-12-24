@@ -391,6 +391,21 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn an_answer_that_the_store_refuses_is_a_failure_of_the_provider() {
+        let machine = Fixture::new().await;
+        let source = UsageLimits::new(LiveQuota::Codex, machine.at("2026-07-15T12:00:00Z"));
+        let now = source.host.clock.now();
+        let answer = Ok(serde_json::json!({ "no": "observation" }));
+        let refreshed = source.store_answer(answer, now, false).await.unwrap();
+        assert_eq!(refreshed.failure, Some(QuotaErrorReason::MalformedResult));
+        assert_eq!((refreshed.latest, refreshed.has_stored), (0, false));
+        let key = source.key();
+        let asked = machine.host.store.write(move |writer| last_asked(writer, &key));
+        let asked = asked.await.unwrap();
+        assert_eq!((asked.attempt, asked.success), (Some(now), None));
+    }
+
     #[test]
     fn a_reading_was_missed_when_another_one_was_due_after_it() {
         let cadence = Duration::from_secs(300);
