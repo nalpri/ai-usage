@@ -1,6 +1,7 @@
 //! The overview as it is made from the sums of SQLite.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::served_row::SortField;
@@ -265,11 +266,13 @@ fn previous_summary(
     sums.map(|sums| summary(Some(sums), false)).transpose()
 }
 
-/// The campaigns whose rows were read. The longest one is often one of those that cost the most, and a campaign can have
-/// most of the Sessions of a report, of which a request reads each once.
+/// The rows that were read. The longest item is often one of those that cost the most, and a campaign can have most of the
+/// Sessions of a report, of which a request reads each once.
 #[derive(Default)]
 struct NotableRows {
     of_campaign: HashMap<String, SessionRow>,
+    /// By their places in the report.
+    of_session: HashMap<i64, SessionRow>,
 }
 
 impl NotableRows {
@@ -281,16 +284,11 @@ impl NotableRows {
         item: &NotableItem,
     ) -> Result<OverviewItem, StoreFailure> {
         let row = match &item.campaign_key {
-            None => row_at(revision, item.root_ordinal, &question.order)?,
-            Some(key) => match self.of_campaign.get(key) {
-                Some(row) => row.clone(),
-                None => {
-                    let row = campaign_row(revision, question, key)?;
-                    self.of_campaign.insert(key.clone(), row.clone());
-                    row
-                }
-            },
-        };
+            None => once(&mut self.of_session, &item.root_ordinal, || {
+                row_at(revision, item.root_ordinal, &question.order)
+            }),
+            Some(key) => once(&mut self.of_campaign, key, || campaign_row(revision, question, key)),
+        }?;
         Ok(OverviewItem {
             is_campaign: item.campaign_key.is_some(),
             cost: item.cost,
@@ -305,7 +303,23 @@ impl NotableRows {
     }
 }
 
+/// The row that was read before, or the one that is read now.
+fn once<K: Clone + Eq + Hash>(
+    rows: &mut HashMap<K, SessionRow>,
+    key: &K,
+    read: impl FnOnce() -> Result<SessionRow, StoreFailure>,
+) -> Result<SessionRow, StoreFailure> {
+    if let Some(row) = rows.get(key) {
+        return Ok(row.clone());
+    }
+    let row = read()?;
+    rows.insert(key.clone(), row.clone());
+    Ok(row)
+}
+
 fn campaign_row(revision: &ServedRevision<'_>, question: &Question<'_>, key: &str) -> Result<SessionRow, StoreFailure> {
+    // The fingerprint of the report, and how many Sessions the campaign has.
+    revision.count_rows(2)?;
     let mut filter = question.query.scope.filter().clone();
     filter.campaign_keys = vec![key.to_owned()];
     let by_date = [SessionSort {

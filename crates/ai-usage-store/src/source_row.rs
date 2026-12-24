@@ -94,7 +94,7 @@ pub fn visit_source_rows(
     let mut bytes = "[]".len();
     let mut separator = 0;
     while let Some(row) = rows.next()? {
-        revision.count_row()?;
+        revision.count_rows(1)?;
         let read = SourceRow::parse(row.get(0)?, text(row, 1)?.into_owned(), &text(row, 2)?, order)?;
         bytes += separator + read.written_bytes();
         separator = ",".len();

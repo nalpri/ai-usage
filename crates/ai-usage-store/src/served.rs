@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt::Display;
+use std::ops::ControlFlow;
 
 use ai_usage_domain::quota::instant::instant_ms;
 use jiff::tz::TimeZone;
@@ -112,15 +113,32 @@ impl ServedRevision<'_> {
         bindings: Vec<Binding>,
         mut read: impl FnMut(&Row<'_>) -> Result<T, StoreFailure>,
     ) -> Result<Vec<T>, StoreFailure> {
+        let mut found = Vec::new();
+        self.query_until(sql, bindings, |row| {
+            found.push(read(row)?);
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok(found)
+    }
+
+    /// The same, for a reader that may have enough before the last row. The rows after that one are not made, and do not
+    /// count for the budget of the request. Those that the reader leaves out do.
+    pub(crate) fn query_until(
+        &self,
+        sql: &str,
+        bindings: Vec<Binding>,
+        mut read: impl FnMut(&Row<'_>) -> Result<ControlFlow<()>, StoreFailure>,
+    ) -> Result<(), StoreFailure> {
         let mut statement = self.prepare(sql)?;
         let revision = Binding::Text(self.manifest.revision.clone());
         let mut rows = statement.query(params_from_iter(std::iter::once(revision).chain(bindings)))?;
-        let mut found = Vec::new();
         while let Some(row) = rows.next()? {
-            self.count_row()?;
-            found.push(read(row)?);
+            self.count_rows(1)?;
+            if read(row)?.is_break() {
+                break;
+            }
         }
-        Ok(found)
+        Ok(())
     }
 
     /// The statement that [`query`](Self::query) runs, for a read of the whole report. It answers with as many rows as were
@@ -129,8 +147,10 @@ impl ServedRevision<'_> {
         Ok(self.connection.prepare(&with_tables(sql))?)
     }
 
-    pub(crate) fn count_row(&self) -> Result<(), StoreFailure> {
-        let left = self.rows_left.get().checked_sub(1).ok_or_else(|| {
+    /// Counts rows for the budget, also those that only the TypeScript application reads for the same answer. So a request
+    /// needs too many in both or in none.
+    pub fn count_rows(&self, rows: usize) -> Result<(), StoreFailure> {
+        let left = self.rows_left.get().checked_sub(rows).ok_or_else(|| {
             StoreFailure::stated(
                 StoreErrorReason::InvalidInput,
                 "Served revision query exceeded its row budget",
@@ -163,11 +183,16 @@ impl<'a> ServedRevision<'a> {
             ));
         }
         record.require_whole(connection)?;
-        Ok(Self {
+        let revision = Self {
             connection,
             manifest: record.into_manifest()?,
             rows_left: Cell::new(MAX_ROWS_READ),
-        })
+        };
+        if wanted.is_some() {
+            // The version of its projection. Only the hours of a period are counted without it there, and never come close.
+            revision.count_rows(1)?;
+        }
+        Ok(revision)
     }
 }
 
