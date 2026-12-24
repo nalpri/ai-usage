@@ -18,6 +18,8 @@ use crate::{StoreErrorReason, StoreFailure};
 
 /// The most Sessions that one machine exports.
 const MAX_LOCAL_ROWS: i64 = 50_000;
+/// What tells that there are more of them.
+const READ_LOCAL: &str = "queryServedReportRevisionLocalSnapshot";
 const OF_THIS_MACHINE: &str = "FROM session_rows WHERE source_authority = 'local-observed' AND machine_id = ?2";
 
 /// The members that belong to the store and not to a report.
@@ -124,8 +126,11 @@ pub fn visit_local_rows(
     let parameters = (&revision.manifest().revision, machine_id);
     let mut counting = revision.prepare(&format!("SELECT count(*) {OF_THIS_MACHINE}"))?;
     if counting.query_row(parameters, |row| row.get::<_, i64>(0))? > MAX_LOCAL_ROWS {
-        let message = format!("Served local snapshot exceeds {MAX_LOCAL_ROWS} rows");
-        return Err(StoreFailure::stated(StoreErrorReason::InvalidInput, message));
+        return Err(StoreFailure::Stated {
+            reason: StoreErrorReason::InvalidInput,
+            message: format!("Served local snapshot exceeds {MAX_LOCAL_ROWS} rows"),
+            operation: Some(READ_LOCAL),
+        });
     }
     let mut statement = revision.prepare(&format!("SELECT source_row_json {OF_THIS_MACHINE} ORDER BY ordinal"))?;
     let mut rows = statement.query(parameters)?;

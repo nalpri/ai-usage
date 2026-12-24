@@ -8,6 +8,7 @@ use std::fs::{
     Permissions, create_dir, create_dir_all, metadata, read_dir, read_to_string, remove_file, set_permissions, write,
 };
 use std::io::pipe;
+use std::ops::RangeInclusive;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -67,13 +68,14 @@ fn the_sessions_of_this_machine_are_exported_and_merged_as_the_reference_does_it
         (name.clone(), machine)
     };
     let machines: BTreeMap<String, Machine> = golden.stores.iter().map(machine_with).collect();
+    let clock = Clock::from_environment().unwrap();
     for expected in &golden.answers {
         let machine = &machines[&expected.store];
         let what = format!("{:?} on `{}`", expected.arguments, expected.store);
         if let Some(outcome) = &expected.outcome {
             write(machine.at("work/outcome"), format!("{outcome}\n")).unwrap();
         }
-        let begun = Timestamp::now();
+        let begun = clock.now();
         let output = machine.command("").args(&expected.arguments).output().unwrap();
         let answer = Answer::of(output);
         let database = machine.paths().database;
@@ -84,7 +86,8 @@ fn the_sessions_of_this_machine_are_exported_and_merged_as_the_reference_does_it
             (Some(expected.code), expected.stderr.clone()),
             "{what}"
         );
-        assert_eq!(made_at(golden.now, begun, answer.stdout), expected.stdout, "{what}");
+        let made = made_at(golden.now, begun..=clock.now(), answer.stdout);
+        assert_eq!(made, expected.stdout, "{what}");
         assert_eq!(asked(machine), expected.command, "{what}");
         assert_eq!(written(machine, &expected.arguments), expected.written, "{what}");
         assert_eq!(temporary_files(&machine.at("work")), [""; 0], "{what}");
@@ -183,10 +186,40 @@ fn the_work_in_a_linked_worktree_counts_for_its_repository() {
     let answer = machine.run("projects list --local --paths");
     assert!(answer.stdout.contains("\nrepository "), "{}", answer.stdout);
 
+    // The root has no name, so the project keeps the one it has.
+    write(own.join("commondir"), "/.git\n").unwrap();
+    let answer = machine.run("projects list --local --paths");
+    let of_the_root = |line: &str| line.starts_with("raw ") && line.trim_end().ends_with(" /");
+    assert!(answer.stdout.lines().any(of_the_root), "{}", answer.stdout);
+
     // An export is read where these directories are not.
     assert_eq!(machine.run("snapshot --out out.json").code, Some(0));
     let export = read_to_string(machine.at("work/out.json")).unwrap();
     assert!(export.contains(&format!("\"sourcePath\": \"{}\"", linked.display())));
+}
+
+/// The current revision does not take the place of the one that the engine just published.
+#[test]
+fn another_revision_is_not_exported_or_merged() {
+    let machine = with_sessions();
+    let outcome = read_to_string(machine.at("work/outcome")).unwrap();
+    assert!(outcome.contains("\"revision-1\""), "{outcome}");
+    let other = outcome.replace("\"revision-1\"", "\"revision-2\"");
+    write(machine.at("work/outcome"), other).unwrap();
+    for line in [
+        "snapshot --out out.json",
+        "merge --local",
+        "projects list --local --paths",
+    ] {
+        let answer = machine.run(line);
+        assert_eq!((answer.code, answer.stdout.as_str()), (Some(1), ""), "{line}");
+        assert!(
+            answer.stderr.ends_with("Revision revision-2 is unavailable\n"),
+            "{line}: {}",
+            answer.stderr
+        );
+    }
+    assert!(!machine.at("work/out.json").exists());
 }
 
 /// Nobody may read what is said of it. As the reference, the program only fails for its warnings.
@@ -278,17 +311,15 @@ fn unnamed(text: &str) -> String {
     pieces.concat()
 }
 
-/// A payload says when it was made. This gives it the moment of the goldens, if it was made since `begun`.
-fn made_at(now: Timestamp, begun: Timestamp, stdout: String) -> String {
+/// A payload says when it was made. This gives it the moment of the goldens, if it was made in this time.
+fn made_at(now: Timestamp, time: RangeInclusive<Timestamp>, stdout: String) -> String {
     const MEMBER: &str = "{\"generatedAt\":\"";
     let Some((made, rest)) = stdout.strip_prefix(MEMBER).and_then(|rest| rest.split_once('"')) else {
         return stdout;
     };
     let made_ms = made.parse::<Timestamp>().unwrap().as_millisecond();
-    assert!(
-        (begun.as_millisecond()..=Timestamp::now().as_millisecond()).contains(&made_ms),
-        "{made}"
-    );
+    let time = time.start().as_millisecond()..=time.end().as_millisecond();
+    assert!(time.contains(&made_ms), "{made}");
     format!("{MEMBER}{now:.3}\"{rest}")
 }
 

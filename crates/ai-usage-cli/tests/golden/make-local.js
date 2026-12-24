@@ -4,6 +4,7 @@
  *
  * Run it with `bun crates/ai-usage-cli/tests/golden/make-local.js` at the commit that the port follows.
  */
+import { Database } from 'bun:sqlite';
 import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -14,6 +15,7 @@ import {
   groupsOf,
   HALF,
   LAPTOP,
+  MEASURED,
   NOW,
   publish,
   REFERENCE,
@@ -27,8 +29,18 @@ import { outcomeOf, runForFile, startEngine } from './stand-in-engine.js';
 const ZONE = 'Europe/Paris';
 const at = (sourcePath, options) => ({ ...options, source: { ...options?.source, sourcePath } });
 // None is so new that the table says it: the program under test has the clock of its machine.
+const WHOLE_SOURCE = {
+  artifactPath: '/synthetic/é.jsonl',
+  delegatedSessions: [{ harness: 'codex', sourceSessionId: 'delegated' }],
+  launchMode: 'exec',
+  parentSourceSessionId: null,
+  rootSourceSessionId: null,
+  vcs: { branches: [], headCommit: null, partial: true, pullRequests: [], repository: null },
+};
 const LOCAL = [
   session('atlas', 8, at('/synthetic/atlas')),
+  // Everything that a source can say, after the harness and the machine. An older version gave the label a sign.
+  session('whole', 9, at('/synthetic/atlas', { extra: { sessionLabel: '↳ Session whole' }, source: WHOLE_SOURCE })),
   session('worktree', 15, at('/synthetic/atlas/.claude/worktrees/one/inner', { project: 'one' })),
   session('of the root', 20, at('/.claude/worktrees/of the root', { project: 'nameless' })),
   session('claude', 25, at('/synthetic/tool', { harnessKey: 'claude', project: 'tool', extra: { rawProject: 'raw' } })),
@@ -39,6 +51,8 @@ const LOCAL = [
 const OTHERS = [
   session('laptop', 10, at('/synthetic/atlas/.claude/worktrees/one', { machine: LAPTOP })),
   session('imported', 30, at('/synthetic/imported', { project: 'imported' })),
+  // Of this machine, but it came back from another one.
+  session('returned', 5, at('/synthetic/atlas')),
 ];
 const WARNINGS = [
   { harness: 'Codex', message: 'Codex said "no", é 🦀.', path: '/synthetic', sql: 'SELECT 1' },
@@ -81,6 +95,24 @@ const STORES = {
   'a provider that is none': storeOf({ datasets: { providerStatus: providerStatus('unheard of') } }),
   'a row without a source': { ...storeOf(), damage: withoutSource('ordinal = 0') },
   'a row that is wrong': { ...storeOf(), damage: WRONG_TOTAL },
+  // The Sessions that are added are none, so the message tells whether they were counted or read first.
+  'as many Sessions as a file has': { ...storeOf(), sessions: 50_000 },
+  'more Sessions than a file has': { ...storeOf(), sessions: 50_001 },
+};
+
+/** A statement that adds rows which are no Sessions, until there are so many of this machine. */
+const growing = (file, sessions) => {
+  const database = new Database(file, { readonly: true });
+  try {
+    const changed = { ordinal: 'number', row_id: "'added ' || number", source_row_json: "'{}'" };
+    const columns = database.query("SELECT name FROM pragma_table_info('served_report_rows') ORDER BY cid").all();
+    const values = columns.map(({ name }) => changed[name] ?? `"${name}"`);
+    return `WITH RECURSIVE numbers(number) AS (SELECT 100 UNION ALL SELECT number + 1 FROM numbers LIMIT ${sessions - LOCAL.length})
+      INSERT INTO served_report_rows SELECT ${values.join(', ')} FROM numbers, served_report_rows WHERE ordinal = 0; ${MEASURED};
+      UPDATE served_report_revisions SET row_count = (SELECT COUNT(*) FROM served_report_rows)`;
+  } finally {
+    database.close();
+  }
 };
 
 const FILES = {
@@ -131,6 +163,10 @@ const cases = [
     '..',
     `${'long'.repeat(70)}.json`,
     `directory/${'long'.repeat(70)}/out.json`,
+    // The messages name the temporary file as Node joins its path.
+    `directory/../${'long'.repeat(70)}.json`,
+    `../../${'long'.repeat(70)}.json`,
+    `/../${'long'.repeat(70)}.json`,
   ].map((out) => ({ line: ['snapshot', '--out', out] })),
   ...[['merge', '--local', '--json'], LIST, SNAPSHOT].map((line) => ({ changes: CHANGES, line })),
   ...Object.keys(STORES)
@@ -171,6 +207,13 @@ try {
     await symlink('laptop.json', path.join(home, 'link.json'));
     await publish(path.join(home, DATABASE), content);
     stores[store] = contentOf(path.join(home, DATABASE));
+    if (content.sessions !== undefined) {
+      const statement = growing(path.join(home, DATABASE), content.sessions);
+      stores[store].statements.push(statement);
+      const database = new Database(path.join(home, DATABASE));
+      database.run(statement);
+      database.close();
+    }
   }
   const answers = [];
   for (const { changes, line, store = 'published' } of cases) {
