@@ -210,7 +210,7 @@ when upgrading either pinned version.
 ## Rust candidate
 
 The [Rust workspace](architecture.md#rust-candidate) needs Rust 1.99.0 and a C
-compiler for SQLite and zstd. `nix develop` provides both. Elsewhere rustup reads
+compiler for SQLite, zstd and TLS. `nix develop` provides both. Elsewhere rustup reads
 `rust-toolchain.toml`. `bun run verify` needs neither: a machine without cargo can
 still work on the application.
 
