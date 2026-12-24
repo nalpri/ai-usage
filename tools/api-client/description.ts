@@ -69,6 +69,12 @@ export interface ArrayShape {
   readonly minimumItems: number | null;
 }
 
+/** An object whose members have names that are data, each with a value of one shape. */
+export interface TableShape {
+  readonly kind: 'table';
+  readonly values: Shape;
+}
+
 export type Shape =
   | ArrayShape
   | ChoiceShape
@@ -79,6 +85,7 @@ export type Shape =
   | { readonly kind: 'reference'; readonly name: string }
   | NumberShape
   | ObjectShape
+  | TableShape
   | TextShape
   | UnionShape;
 
@@ -255,7 +262,19 @@ const readNumber = (place: Place, whole: boolean): Shape => {
   return { above, kind: 'number', maximum, minimum, whole };
 };
 
+const readTable = (place: Place, values: Place): Shape => {
+  const names = place.members(['type', 'description', 'additionalProperties', 'propertyNames']).get('propertyNames');
+  if (names !== undefined && names.must(names.members(['type']), 'type').value !== 'string') {
+    names.refuse('Expected names that may be any text.');
+  }
+  return { kind: 'table', values: readShape(values) };
+};
+
 const readObject = (place: Place): Shape => {
+  const others = place.entries().get('additionalProperties');
+  if (others !== undefined && typeof others.value !== 'boolean') {
+    return readTable(place, others);
+  }
   const members = place.members(['type', 'description', 'additionalProperties', 'properties', 'required']);
   if (members.get('additionalProperties')?.value !== false) {
     place.refuse('Expected an object without other members than its own.');
@@ -394,6 +413,8 @@ const shapesIn = (shape: Shape): readonly Shape[] => {
       return [shape, ...shapesIn(shape.shape)];
     case 'object':
       return [shape, ...shape.members.flatMap((member) => shapesIn(member.shape))];
+    case 'table':
+      return [shape, ...shapesIn(shape.values)];
     default:
       return [shape];
   }
@@ -421,6 +442,7 @@ export const jsonTypesOf = (shape: Shape, schemas: ReadonlyMap<string, Schema>):
       const target = schemas.get(shape.name);
       return target === undefined ? [] : jsonTypesOf(target.shape, schemas);
     }
+    case 'table':
     case 'union':
       return ['object'];
     default:

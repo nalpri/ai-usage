@@ -204,7 +204,7 @@ impl CampaignItem {
             row.insert((*name).to_owned(), Value::from(counter));
         }
         for ((name, _), measure) in MEASURES.iter().zip(self.measures) {
-            row.insert((*name).to_owned(), Value::from(measure));
+            row.insert((*name).to_owned(), amount(measure)?);
         }
         for ((name, _), flag) in FLAGS.iter().zip(self.flags) {
             row.insert((*name).to_owned(), Value::from(flag));
@@ -246,6 +246,14 @@ pub fn campaign_rows(
             })
         })
         .collect()
+}
+
+/// A sum as JSON has it. Numbers that are valid one by one can add up to none, which JSON would call unknown.
+fn amount(sum: Option<f64>) -> Result<Value, StoreFailure> {
+    if sum.is_some_and(|sum| !sum.is_finite()) {
+        return Err(StoreFailure::corrupt("A sum of a campaign is no finite number"));
+    }
+    Ok(Value::from(sum))
 }
 
 /// What a campaign cost, and when it took place. Its costs are those of the Sessions that pass the filter and of every
@@ -349,12 +357,12 @@ impl Summary {
 
     fn write_costs(&self, row: &mut Map<String, Value>) -> Result<(), StoreFailure> {
         let mut write = |name: &str, value: Value| row.insert(name.to_owned(), value);
-        write("costActual", Value::from(self.actual.sum));
+        write("costActual", amount(self.actual.sum)?);
         if let Some(missing) = self.actual.missing() {
             write("campaignActualUnknownCount", Value::from(missing));
         }
         if self.is_quota_declared {
-            write("costQuota", Value::from(self.quota.sum));
+            write("costQuota", amount(self.quota.sum)?);
         }
         if let Some(missing) = self.quota.missing() {
             write("campaignQuotaUnknownCount", Value::from(missing));
@@ -400,7 +408,7 @@ fn combined(prices: impl IntoIterator<Item = ApiPrice>) -> Result<ApiPrice, Stor
     clippy::cast_sign_loss,
     reason = "a whole number within the exact doubles"
 )]
-fn whole(row: &Row<'_>, column: impl RowIndex + Display) -> Result<u64, StoreFailure> {
+pub(crate) fn whole(row: &Row<'_>, column: impl RowIndex + Display) -> Result<u64, StoreFailure> {
     const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
     let value = number(row, column)?;
     if value.fract() != 0.0 || !(0.0..=MAX_SAFE_INTEGER).contains(&value) {

@@ -40,6 +40,7 @@ use crate::pages::tests::directory_of_pages;
 use crate::services::Services;
 
 mod campaign;
+mod overview;
 mod report;
 mod session;
 
