@@ -5,6 +5,7 @@
 use ai_usage_control::identity::Instant;
 use ai_usage_control::source_control::{LastOutcome, ReasonCode, Warning};
 use ai_usage_platform::event_log::{Cause, Execution, Note, Outcome};
+use ai_usage_sources::input::HistoryError;
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::served::{Publication, PublicationOutcome, RetainedRevisions};
 
@@ -70,6 +71,21 @@ fn of_store(error: &StoreError) -> Cause {
 /// The configuration that a report needs cannot be read.
 pub(crate) const fn configuration_refused() -> Cause {
     Cause::new("LocalHistoryError").with_operation("readAiUsageConfig")
+}
+
+/// Whether a source is collected cannot be kept.
+pub(crate) const fn policy_refused() -> Cause {
+    Cause::new("SourceControlCommandError").with_code("policy-write-failed")
+}
+
+/// The name of this machine cannot be kept.
+pub(crate) const fn name_refused() -> Cause {
+    Cause::new("LocalHistoryError").with_operation("writeMachineConfig")
+}
+
+/// The histories of a harness cannot be listed.
+pub(crate) fn of_history(error: &HistoryError) -> Cause {
+    Cause::new("LocalHistoryError").with_operation(error.listing_step())
 }
 
 /// Ends an execution that did all it was to do, or failed.
@@ -205,10 +221,9 @@ pub(crate) fn end_command(event: Execution, failure: Option<CommandFailure>) {
 fn of_command(failure: CommandFailure) -> Cause {
     let refused = |code| Cause::new("UsageEngineCommandError").with_code(code);
     match failure {
-        CommandFailure::NotPorted | CommandFailure::ConfigurationNotWritable => refused(failure.as_str()),
-        CommandFailure::ConfigurationRefused => {
-            Cause::new("SourceControlCommandError").with_code("policy-write-failed")
-        }
+        CommandFailure::NotPorted => refused(failure.as_str()),
+        CommandFailure::ConfigurationRefused(cause) | CommandFailure::NotStored(cause) => cause,
+        CommandFailure::Inconsistent => Cause::new("UsageEngineFatalConsistencyError"),
         CommandFailure::SourceNotCollected(uncollected) => {
             Cause::new("UsageEngineSoftSourceError").with_code(match uncollected {
                 Uncollected::Disabled => "disabled",

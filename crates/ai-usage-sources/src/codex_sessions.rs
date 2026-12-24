@@ -108,6 +108,13 @@ pub struct CodexCollection {
     now: Option<Instant>,
 }
 
+impl CodexCollection {
+    /// How many rows the batches still have.
+    pub fn row_count(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 impl Iterator for CodexCollection {
     type Item = Vec<UsageRow>;
 

@@ -10,18 +10,25 @@ use ai_usage_control::source_control::Availability;
 use ai_usage_control::status::Status;
 use ai_usage_platform::event_log::{EventLog, Note};
 use futures_util::FutureExt as _;
+use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
 use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{ConfigurationError, ConfigurationWriter};
 use crate::events;
+use crate::own_machine::OwnMachine;
 use crate::schedule::{Demand, Ended, Schedule, Unanswered};
+use crate::store::{Store, WriteError};
 
 pub(crate) struct Executor {
     pub(crate) board: Arc<Board>,
     pub(crate) configuration: ConfigurationWriter,
+    pub(crate) machine: OwnMachine,
     pub(crate) log: EventLog,
     pub(crate) schedule: Schedule,
+    pub(crate) store: Store,
+    /// Ends the schedule.
+    pub(crate) halting: CancellationToken,
 }
 
 type Outcome = Result<Output, CommandFailure>;
@@ -42,7 +49,11 @@ impl Executor {
                     outcome.unwrap_or(Err(CommandFailure::Panicked))
                 }
             };
+            let needs_recovery = outcome == Err(CommandFailure::Inconsistent);
             commands.finish(queue, turn, outcome, |failure| events::end_command(event, failure));
+            if needs_recovery {
+                self.halting.cancel();
+            }
         }
     }
 
@@ -79,7 +90,8 @@ impl Executor {
                 uncollected.map_or(Ok(Output::None), |why| Err(CommandFailure::SourceNotCollected(why)))
             }
             Command::SetMachineLabel { label } => {
-                let machine = self.configuration.write_machine_label(label)?;
+                let renaming = self.configuration.rename_machine(&self.machine, label, &self.store);
+                let machine = renaming.await?;
                 self.schedule.ask(Demand::Publish).await?;
                 Ok(Output::Machine {
                     machine: MachineIdentity {
@@ -160,9 +172,12 @@ impl From<Unanswered> for CommandFailure {
 impl From<ConfigurationError> for CommandFailure {
     fn from(error: ConfigurationError) -> Self {
         match error {
-            ConfigurationError::NotWritable => Self::ConfigurationNotWritable,
-            ConfigurationError::Refused(_) => Self::ConfigurationRefused,
+            ConfigurationError::Refused(_) => Self::ConfigurationRefused(events::policy_refused()),
+            ConfigurationError::NameRefused(_) => Self::ConfigurationRefused(events::name_refused()),
+            ConfigurationError::Store(WriteError::Closed) => Self::Stopping,
+            ConfigurationError::Store(error @ WriteError::Store(_)) => Self::NotStored(events::of_write(&error)),
             ConfigurationError::Unwritten => Self::Panicked,
+            ConfigurationError::Inconsistent => Self::Inconsistent,
         }
     }
 }

@@ -42,6 +42,13 @@ impl Instant {
     }
 }
 
+impl From<jiff::Timestamp> for Instant {
+    fn from(timestamp: jiff::Timestamp) -> Self {
+        // A timestamp goes from the year -9999 to 9999, and a JavaScript date further both ways.
+        Self(timestamp.as_millisecond())
+    }
+}
+
 impl fmt::Display for Instant {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&instant_text(self.0).ok_or(fmt::Error)?)

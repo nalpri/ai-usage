@@ -93,27 +93,21 @@ fn another_name_leaves_the_rest_of_the_file_as_it_is_now() {
 }
 
 #[test]
-fn another_name_replaces_no_other_identity_and_no_damaged_file() {
+fn another_name_brings_the_identity_in_use_back() {
     let home = home_with(r#"{"id":"machine-1","label":""}"#);
     let files = files(home.path());
     let machine = files.read_machine().unwrap().unwrap();
-    for (text, expected) in [
-        (
-            r#"{"id":"machine-2","label":"private"}"#,
-            "machine config holds another identity than the one in use: ",
-        ),
-        ("{ private", "machine config is not valid JSON"),
-        (r#"{"id":"machine-1"}"#, "Invalid machine config: "),
-        ("", "machine config is not valid JSON"),
+    for text in [
+        r#"{"id":"machine-2","label":"Office"}"#,
+        "{ damaged",
+        r#"{"id":"machine-1"}"#,
+        "",
     ] {
         fs::write(files.machine_file(), text).unwrap();
-        let error = files
-            .rename_machine(&machine, "Desk", &clock())
-            .unwrap_err()
-            .to_string();
-        let start = format!("writeMachineConfig {}: {expected}", files.machine_file().display());
-        assert!(error.starts_with(&start) && !error.contains("private"), "{error}");
-        assert_eq!(fs::read_to_string(files.machine_file()).unwrap(), text);
+        let renamed = files.rename_machine(&machine, "Desk", &clock()).unwrap();
+        assert_eq!((renamed.id.as_str(), renamed.label.as_str()), ("machine-1", "Desk"));
+        let expected = "{\n  \"id\": \"machine-1\",\n  \"label\": \"Desk\"\n}\n";
+        assert_eq!(fs::read_to_string(files.machine_file()).unwrap(), expected);
         assert_eq!(private_names(home.path()), ["machine.json"]);
     }
 }
