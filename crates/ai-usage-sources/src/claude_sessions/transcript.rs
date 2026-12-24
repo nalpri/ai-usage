@@ -137,21 +137,15 @@ pub struct Tokens {
 impl Session {
     /// The model that did most of the work. Of those that did the same, it is the one that answered first.
     pub fn main_model(&self) -> &str {
-        let work = |segment: &ModelSegment| {
-            let ModelSegment {
-                tok_in,
-                tok_out,
-                tok_cr,
-                tok_cw,
-                ..
-            } = segment;
-            tok_in
-                .saturating_add(*tok_out)
-                .saturating_add(*tok_cr)
-                .saturating_add(*tok_cw)
-        };
-        let most = self.segments.iter().rev().max_by_key(|segment| work(segment));
+        let work = |segment: &&ModelSegment| segment.tokens().total();
+        let most = self.segments.iter().rev().max_by_key(work);
         most.map_or("unknown", |segment| &segment.model)
+    }
+
+    /// The tokens of its row, which are the ones of its models. Unlike `tokens` they leave out no answer, however large.
+    pub(super) fn tokens_of_row(&self) -> u64 {
+        let tokens = self.segments.iter().map(|segment| segment.tokens().total());
+        tokens.fold(0, u64::saturating_add)
     }
 }
 
@@ -386,6 +380,14 @@ impl<'a> TranscriptReader<'a> {
 }
 
 impl UnknownTypes {
+    /// Adds the records of another transcript.
+    pub(super) fn add(&mut self, other: &Self) {
+        self.records += other.records;
+        for name in &other.names {
+            self.add_name(name.clone());
+        }
+    }
+
     fn add_name(&mut self, name: String) {
         if !name.is_empty() && self.names.len() < MAX_UNKNOWN_TYPES && !self.names.contains(&name) {
             self.names.push(name);
