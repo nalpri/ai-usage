@@ -1,0 +1,119 @@
+//! How a text looks in a terminal: colours, columns and dates.
+
+use ai_usage_domain::quota::instant::{instant_ms_in, instant_text};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Style {
+    Bold,
+    Dim,
+    Green,
+    Yellow,
+    Cyan,
+    Grey,
+    BoldRed,
+    BoldYellow,
+}
+
+/// The colours of one output, or none.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Colours {
+    pub(crate) are_shown: bool,
+}
+
+impl Colours {
+    pub(crate) fn paint(self, style: Style, text: &str) -> String {
+        let code = match style {
+            Style::Bold => "1",
+            Style::Dim => "2",
+            Style::Green => "32",
+            Style::Yellow => "33",
+            Style::Cyan => "36",
+            Style::Grey => "90",
+            Style::BoldRed => "1;31",
+            Style::BoldYellow => "1;33",
+        };
+        if self.are_shown {
+            format!("\u{1b}[{code}m{text}\u{1b}[0m")
+        } else {
+            text.to_owned()
+        }
+    }
+}
+
+/// How many columns the text counts for. JavaScript counts UTF-16 units, and so do the tables: an emoji counts for two.
+fn width(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// The text, with spaces after it up to a width. A longer one stays as it is.
+pub(crate) fn pad(text: &str, columns: usize) -> String {
+    format!("{text}{}", " ".repeat(columns.saturating_sub(width(text))))
+}
+
+/// The text, cut to a width. A character that is cut in half shows as U+FFFD.
+pub(crate) fn cut(text: &str, columns: usize) -> String {
+    if width(text) <= columns {
+        return text.to_owned();
+    }
+    let units: Vec<u16> = text.encode_utf16().take(columns.saturating_sub(1)).collect();
+    format!("{}…", String::from_utf16_lossy(&units))
+}
+
+/// `2026-07-15 12:00`, as a clock on the wall of this zone shows the instant that a stored text names.
+pub(crate) fn local_minute(instant: &str, zone: &TimeZone) -> String {
+    instant_ms_in(instant, zone)
+        .and_then(|epoch_ms| minute_on_the_wall(epoch_ms, zone))
+        // What JavaScript shows for a text that is no instant.
+        .unwrap_or_else(|| "NaN-NaN-NaN NaN:NaN".to_owned())
+}
+
+fn minute_on_the_wall(epoch_ms: i64, zone: &TimeZone) -> Option<String> {
+    // A `Timestamp` ends a day before the year 9999 does. The offset of its end is the one of what comes after.
+    let timestamp = Timestamp::from_millisecond(epoch_ms.min(Timestamp::MAX.as_millisecond())).ok()?;
+    let offset_ms = i64::from(zone.to_offset(timestamp).seconds()) * 1000;
+    let text = instant_text(epoch_ms + offset_ms)?;
+    let (day, time) = text.split_once('T')?;
+    // The year is the one part that is written without zeros before it.
+    let (year, month_and_day) = day.split_at_checked(day.len().checked_sub("-07-15".len())?)?;
+    let (year, minute) = (year.parse::<i64>().ok()?, time.get(.."12:00".len())?);
+    Some(format!("{year}{month_and_day} {minute}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The right columns are what `pad` and `trunc` of the reference give.
+    #[test]
+    fn columns_count_utf16_units() {
+        for (text, padded, shortened) in [
+            ("ab", "ab  ", "ab"),
+            ("abcd", "abcd", "abcd"),
+            ("abcde", "abcde", "abc…"),
+            ("é", "é   ", "é"),
+            ("🦀", "🦀  ", "🦀"),
+            ("ab🦀c", "ab🦀c", "ab\u{fffd}…"),
+        ] {
+            assert_eq!((pad(text, 4).as_str(), cut(text, 4).as_str()), (padded, shortened));
+        }
+    }
+
+    /// The right column is what `fmtDate` of the reference gives with `TZ=Europe/Paris`.
+    #[test]
+    fn dates_are_those_of_the_zone() {
+        let zone = TimeZone::get("Europe/Paris").unwrap();
+        for (instant, expected) in [
+            ("2026-07-15T10:00:00.000Z", "2026-07-15 12:00"),
+            ("2026-01-15T10:00:59.999Z", "2026-01-15 11:00"),
+            ("2026-07-15T23:30:00+02:00", "2026-07-15 23:30"),
+            ("9999-12-31T23:30:00Z", "10000-01-01 00:30"),
+            ("0045-03-15T12:00:00Z", "45-03-15 12:09"),
+            ("0000-01-01T00:00:00Z", "0-01-01 00:09"),
+            ("later", "NaN-NaN-NaN NaN:NaN"),
+        ] {
+            assert_eq!(local_minute(instant, &zone), expected, "{instant}");
+        }
+    }
+}

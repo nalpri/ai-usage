@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use ai_usage_control::bounds;
-use ai_usage_control::client::Timing;
+use ai_usage_control::client::{Client, Timing};
 use ai_usage_control::command::Command;
 use ai_usage_control::document::Document as _;
 use ai_usage_control::error::{ControlError, ErrorCode, Retry};
@@ -306,6 +306,16 @@ async fn a_rendezvous_of_another_engine_gets_no_request() {
     std::fs::remove_file(engine.rendezvous()).unwrap();
     assert_eq!(client.status().await.unwrap_err().code(), ErrorCode::EngineUnavailable);
     assert!(engine.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_client_of_one_engine_does_not_go_to_the_next_one() {
+    let engine = Engine::start([json(&status())]).await;
+    let first = Rendezvous::load(engine.rendezvous(), &support::target()).unwrap();
+    let client = Client::of_engine(first).unwrap();
+    std::fs::remove_file(engine.rendezvous()).unwrap();
+    client.status().await.unwrap();
+    assert_eq!(engine.requests(), ["GET /v1/status"]);
 }
 
 #[tokio::test]

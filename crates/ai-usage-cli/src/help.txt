@@ -1,0 +1,74 @@
+ai-usage — per-session token usage across Claude Code / Codex / OpenCode / Cursor
+
+Usage: bun ai-usage.ts [report] [options]   |   bun ai-usage.ts quota [--stored] [--json]
+
+Subcommands:
+  report (default)       per-session table + data analysis
+  snapshot               write a portable usage snapshot
+  merge                  merge usage snapshots into a report
+  machine                show or update this machine identity
+  work context           stored Work context of one checkout or project
+  delegation <command>   qualify, start, follow and cancel delegated read-only reviews
+  projects list          summarize detected projects
+  cursor import <csv>    copy a Cursor usage export into local ignored storage
+  quota                  subscription quota per provider (Codex, Claude, OpenCode)
+
+Options:
+  --since <30d|12w|24h>  only sessions active since
+  --harness <name>       claude|codex|opencode|cursor
+  --project <name>       filter by project dir basename (substring)
+  --min-tokens <n>       hide sessions below n total tokens (default 1)
+  --limit <n>            show only n table rows (analysis covers all)
+  --sort date|tokens|cost
+  --wide                 add Dur / Turns / Tools / ±Lines columns
+  --no-cursor            skip Cursor (local data is partial)
+  --stored               read the last compatible published revision without refreshing
+  --no-color / --color   disable / force ANSI colors (default: auto)
+  --json | --csv
+  --payload-json         full report payload JSON for compatible consumers
+
+Quota:
+  quota                  refresh, then show the newest observation per provider
+  quota --stored         show the newest stored observation per provider; starts no engine
+  quota --json           print the newest observation per provider as a versioned JSON feed
+                         (schemaVersion 1, stale state applied); combine with --stored
+  quota --history [range]
+                         trend from stored observations only (24h|7d|30d, default 7d)
+                         (cannot be combined with --stored or --json)
+
+Snapshot:
+  snapshot --out <file>  export local usage rows with machine provenance
+
+Merge:
+  merge [files...]       merge snapshot files
+  merge --local          include this machine's local history
+
+Machine:
+  machine                show this machine id and label
+  machine set-label <x>  update this machine label
+
+Work:
+  work context (--checkout <path> [--branch <name>]... | --project-label <name>) [--since-days <1-3650>] [--json]
+                         waits, settled decisions, linked facts and coverage from
+                         Claude Desktop sessions, and candidate tasks holding a branch the
+                         checkout's sessions recorded (--branch: your current branch, one per
+                         --checkout); reads the store only, starts no engine
+
+Delegation (qualify, start and cancel need a running engine and never start one):
+  delegation qualify --request <file|-> [--simulation] [--json]
+                         admissible routes for a request (JSON file or stdin, at most 64 KiB)
+  delegation start --request <file|-> --qualification <id> --key <idempotency-key>
+                   (--route <id> [--selector-version <v>] [--confidence <0..1>] | --abstain <reason>)
+                   [--json]  start the chosen route, or record an abstention
+  delegation status <jobId> [--json]
+                         one job: state, route, executed / verified / accepted; reads the store only
+  delegation list [--live] [--limit <n>] [--json]
+                         recent jobs, newest first; reads the store only
+  delegation cancel <jobId> [--json]
+                         stop a live job this engine runs
+
+Projects:
+  projects list --paths [files...] [--local]
+
+Cursor:
+  cursor import <csv>    import a cursor.com usage-events CSV export
