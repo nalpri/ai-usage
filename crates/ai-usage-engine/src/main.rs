@@ -26,6 +26,7 @@ mod suspension;
 mod termination;
 
 use std::cell::Cell;
+use std::io::IsTerminal as _;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -34,6 +35,7 @@ use ai_usage_config::paths::{RuntimePaths, resolve_from};
 use ai_usage_control::envelope::CommandRequest;
 use ai_usage_control::identity::InstanceId;
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::copy::Copying;
 use ai_usage_platform::event_log::{EventLog, Origin};
 use ai_usage_platform::process::environment::Environment;
 use serde::Serialize;
@@ -62,19 +64,18 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode, StartupFailure> {
     // What is wrong with the arguments is not told: they can hold paths and more.
     let mode = Mode::parse(std::env::args_os().skip(1)).map_err(|_| StartupFailure::Unnamed)?;
-    if let Some(reason) = log_settings::refusal(|name| std::env::var_os(name)) {
-        return Err(StartupFailure::Setting(reason));
-    }
+    let copying = log_settings::read(|name| std::env::var_os(name), std::io::stderr().is_terminal());
+    let copying = copying.map_err(StartupFailure::Setting)?;
     match mode {
-        Mode::Serve { port } => serve(port),
-        Mode::Once(request) => once(*request),
+        Mode::Serve { port } => serve(port, copying),
+        Mode::Once(request) => once(*request, copying),
         Mode::Check => check(),
         Mode::BackUp { directory } => back_up(&directory),
     }
 }
 
-fn serve(port: u16) -> Result<ExitCode, StartupFailure> {
-    let settings = settings()?;
+fn serve(port: u16, copying: Copying) -> Result<ExitCode, StartupFailure> {
+    let settings = settings(copying)?;
     let log = settings.log.clone();
     let ended = until_stopped(None, async |stopping, _| {
         engine::serve(settings, port, stopping).await?;
@@ -84,11 +85,11 @@ fn serve(port: u16) -> Result<ExitCode, StartupFailure> {
     ended
 }
 
-fn once(request: CommandRequest) -> Result<ExitCode, StartupFailure> {
+fn once(request: CommandRequest, copying: Copying) -> Result<ExitCode, StartupFailure> {
     let parent = termination::end_with_parent()
         .map_err(|_| StartupFailure::Unnamed)?
         .ok_or(StartupFailure::Unnamed)?;
-    let settings = settings()?;
+    let settings = settings(copying)?;
     let log = settings.log.clone();
     let ended = until_stopped(Some(parent), async |stopping, stopped_by| {
         let has_succeeded = engine::once(settings, request, stopping).await?;
@@ -168,7 +169,7 @@ fn to_its_end(
     })
 }
 
-fn settings() -> Result<Settings, StartupFailure> {
+fn settings(copying: Copying) -> Result<Settings, StartupFailure> {
     let instance_id = match std::env::var_os(INSTANCE) {
         Some(id) => id
             .to_str()
@@ -180,19 +181,19 @@ fn settings() -> Result<Settings, StartupFailure> {
     Ok(Settings {
         clock,
         environment: Environment::of_this_process(),
-        log: event_log(clock, &instance_id),
+        log: event_log(clock, copying, &instance_id),
         instance_id,
         paths,
     })
 }
 
 /// Starts the log of what this engine does.
-fn event_log(clock: Clock, instance_id: &InstanceId) -> EventLog {
+fn event_log(clock: Clock, copying: Copying, instance_id: &InstanceId) -> EventLog {
     let program = std::env::current_exe().ok();
     let directory = log_settings::directory(std::env::var_os(log_settings::DIRECTORY), program.as_deref());
     let mode = std::env::var("NODE_ENV").ok();
     let origin = Origin::new("engine", instance_id.as_str(), mode.as_deref());
-    EventLog::start(directory, origin, clock, report::events_lost)
+    EventLog::start(directory, Some(copying), origin, clock, report::copied)
 }
 
 fn clock() -> Result<Clock, StartupFailure> {

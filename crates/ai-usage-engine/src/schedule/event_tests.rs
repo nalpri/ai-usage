@@ -30,9 +30,10 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
     let place = directory.path().join("logs");
     let log = EventLog::start(
         Some(place.clone()),
+        None,
         Origin::new("engine", "engine-one", None),
         Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap()),
-        |reason, losses| panic!("{reason:?} {losses:?}"),
+        |lines| panic!("{lines}"),
     );
     let warned = RunReport {
         has_changed: true,

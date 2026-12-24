@@ -1,0 +1,624 @@
+[
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "migration",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "success",
+   "durationMs": 12.5,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {
+    "phase": "startup"
+   },
+   "services": []
+  },
+  "info": "04:14:40.179Z  \u001b[32m✓\u001b[0m  migration  12.5ms  event=7ed8d83d",
+  "debug": "04:14:40.179Z  \u001b[32m✓\u001b[0m  migration  12.5ms  event=7ed8d83d\nannotations phase=startup\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "publication",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "success",
+   "durationMs": 100,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {},
+   "services": [
+    {
+     "name": "publication.publish",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 90
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  100.0ms  event=7ed8d83d",
+  "debug": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  100.0ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 90.0ms\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "publication",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "success",
+   "durationMs": 100,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {},
+   "services": [
+    {
+     "name": "publication.publish",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 89
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  100.0ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 89.0ms",
+  "debug": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  100.0ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 89.0ms\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "source.run",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "success",
+   "durationMs": 8,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {
+    "sourceId": "codex.usage-limits",
+    "changed": true,
+    "inputCount": 1,
+    "rowsBytesDelta": -5
+   },
+   "services": [
+    {
+     "name": "source.execute",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 7,
+     "children": [
+      {
+       "name": "quota.refresh",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "success",
+       "durationMs": 6,
+       "annotations": {
+        "claudeCodeVersion": "2.1.0"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[32m✓\u001b[0m  source.run  8.0ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m source.execute 7.0ms",
+  "debug": "04:14:40.179Z  \u001b[32m✓\u001b[0m  source.run  8.0ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m source.execute 7.0ms\n   └─ \u001b[32m✓\u001b[0m quota.refresh 6.0ms  claudeCodeVersion=2.1.0\nannotations changed=true inputCount=1 rowsBytesDelta=-5 sourceId=codex.usage-limits\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "source.run",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "degraded",
+   "durationMs": 8,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {
+    "warningCodes": [
+     "a",
+     "b"
+    ],
+    "warningsCount": 2
+   },
+   "services": [
+    {
+     "name": "one",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 1
+    },
+    {
+     "name": "two",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 7,
+     "children": [
+      {
+       "name": "quota.refresh",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "success",
+       "durationMs": 1
+      },
+      {
+       "name": "quota.refresh",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "degraded",
+       "durationMs": 2,
+       "children": [
+        {
+         "name": "last",
+         "traceId": "0123456789abcdef0123456789abcdef",
+         "spanId": "0123456789abcdef",
+         "outcome": "timed-out",
+         "durationMs": 1
+        }
+       ]
+      },
+      {
+       "name": "quota.refresh",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "interrupted",
+       "durationMs": 3
+      }
+     ]
+    },
+    {
+     "name": "three",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "failure",
+     "durationMs": 1
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[33m!\u001b[0m  source.run  8.0ms  event=7ed8d83d\n├─ \u001b[32m✓\u001b[0m two 7.0ms\n│  ├─ \u001b[33m!\u001b[0m quota.refresh 2.0ms\n│  │  └─ \u001b[33m!\u001b[0m last 1.0ms\n│  └─ \u001b[33m!\u001b[0m quota.refresh 3.0ms\n└─ \u001b[31m✗\u001b[0m three 1.0ms\nannotations warningCodes=[\"a\",\"b\"] warningsCount=2",
+  "debug": "04:14:40.179Z  \u001b[33m!\u001b[0m  source.run  8.0ms  event=7ed8d83d\n├─ \u001b[32m✓\u001b[0m one 1.0ms\n├─ \u001b[32m✓\u001b[0m two 7.0ms\n│  ├─ \u001b[32m✓\u001b[0m quota.refresh 1.0ms\n│  ├─ \u001b[33m!\u001b[0m quota.refresh 2.0ms\n│  │  └─ \u001b[33m!\u001b[0m last 1.0ms\n│  └─ \u001b[33m!\u001b[0m quota.refresh 3.0ms\n└─ \u001b[31m✗\u001b[0m three 1.0ms\nannotations warningCodes=[\"a\",\"b\"] warningsCount=2\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "engine.command",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "failure",
+   "durationMs": 3,
+   "error": {
+    "tag": "UsageStoreError",
+    "code": "busy",
+    "operation": "publishServedReportRevision"
+   },
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {
+    "zulu": 0,
+    "Yankee": 1,
+    "xray": 2,
+    "Whiskey": 3,
+    "victor": 4,
+    "Uniform": 5,
+    "tango": 6,
+    "Sierra": 7,
+    "romeo": 8,
+    "Quebec": 9,
+    "papa": 10,
+    "Oscar": 11,
+    "november": 12,
+    "commandId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+   },
+   "services": []
+  },
+  "info": "04:14:40.179Z  \u001b[31m✗\u001b[0m  engine.command  3.0ms  event=7ed8d83d\nerror UsageStoreError/busy@publishServedReportRevision\nannotations commandId=ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc… november=12 Oscar=11 papa=10 Quebec=9 romeo=8 Sierra=7 tango=6 Uniform=5 victor=4 Whiskey=3 xray=2 +2 fields",
+  "debug": "04:14:40.179Z  \u001b[31m✗\u001b[0m  engine.command  3.0ms  event=7ed8d83d\nerror UsageStoreError/busy@publishServedReportRevision\nannotations commandId=ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc… november=12 Oscar=11 papa=10 Quebec=9 romeo=8 Sierra=7 tango=6 Uniform=5 victor=4 Whiskey=3 xray=2 Yankee=1 zulu=0\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "engine.command",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "interrupted",
+   "durationMs": 3,
+   "error": {
+    "tag": "AbortError"
+   },
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {},
+   "services": []
+  },
+  "info": "04:14:40.179Z  \u001b[33m!\u001b[0m  engine.command  3.0ms  event=7ed8d83d\nerror AbortError",
+  "debug": "04:14:40.179Z  \u001b[33m!\u001b[0m  engine.command  3.0ms  event=7ed8d83d\nerror AbortError\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "source.run",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "failure",
+   "durationMs": 3,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {},
+   "services": [
+    {
+     "name": "all",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "failure",
+     "durationMs": 1,
+     "children": [
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      },
+      {
+       "name": "each",
+       "traceId": "0123456789abcdef0123456789abcdef",
+       "spanId": "0123456789abcdef",
+       "outcome": "failure",
+       "durationMs": 1
+      }
+     ]
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[31m✗\u001b[0m  source.run  3.0ms  event=7ed8d83d\n└─ \u001b[31m✗\u001b[0m all 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n… additional hops omitted",
+  "debug": "04:14:40.179Z  \u001b[31m✗\u001b[0m  source.run  3.0ms  event=7ed8d83d\n└─ \u001b[31m✗\u001b[0m all 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   ├─ \u001b[31m✗\u001b[0m each 1.0ms\n   └─ \u001b[31m✗\u001b[0m each 1.0ms\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ }
+]

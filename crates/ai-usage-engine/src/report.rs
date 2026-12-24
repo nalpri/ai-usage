@@ -1,6 +1,6 @@
 //! What the engine says on standard error, for whoever reads its journal: one line for each failure, made of closed
-//! words. No line holds a path, an answer of a provider or the text of an error. Standard output is for the document that
-//! was asked for.
+//! words, and a copy of the events of its log. No line holds a path, an answer of a provider or the text of an error.
+//! Standard output is for the document that was asked for.
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -10,7 +10,6 @@ use std::{fmt, thread};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::CommandName;
-use ai_usage_platform::event_log::{LossReason, Losses};
 use ai_usage_store::StoreErrorReason;
 use tokio_util::sync::CancellationToken;
 
@@ -166,12 +165,15 @@ impl Journal {
         }
     }
 
-    fn add(&self, line: String) {
+    /// Answers with `false` when there is no room for the line.
+    fn add(&self, line: String) -> bool {
         let mut lines = self.lines();
-        if lines.len() < WAITING {
+        let has_room = lines.len() < WAITING;
+        if has_room {
             lines.push_back(line);
             self.has_changed.notify_all();
         }
+        has_room
     }
 
     fn finish(&self) {
@@ -188,7 +190,8 @@ impl Journal {
 }
 
 pub(crate) fn line(text: impl fmt::Display) {
-    JOURNAL.add(format!("{text}\n"));
+    // A line that is lost is no reason to say more.
+    let _has_room = JOURNAL.add(format!("{text}\n"));
 }
 
 /// Waits a moment for what was said to be written, before the process ends.
@@ -248,14 +251,9 @@ pub(crate) fn source_missed(source: SourceId, miss: Miss, cadences: u64) {
     ));
 }
 
-/// The log of events is not whole. Without a reason it is told at the end, with all that was lost.
-pub(crate) fn events_lost(reason: Option<LossReason>, Losses { dropped, failed }: Losses) {
-    match reason {
-        Some(reason) => line(format_args!(
-            "usage-engine logFailure={reason} dropped={dropped} failed={failed}"
-        )),
-        None => line(format_args!("usage-engine logLosses dropped={dropped} failed={failed}")),
-    }
+/// Copies what the log of events says. Answers with `false` when the lines find no room.
+pub(crate) fn copied(lines: &str) -> bool {
+    JOURNAL.add(format!("{lines}\n"))
 }
 
 /// `reason` is a closed word.
@@ -294,7 +292,7 @@ mod tests {
         let journal = Journal::writing_to(Unread { held, said });
         let line = |index: usize| format!("line {index}");
         for index in 0..10_000 {
-            journal.add(line(index));
+            assert_eq!(journal.add(line(index)), index < WAITING);
         }
         // The end of the process does not wait for ever either.
         journal.finish();
@@ -311,7 +309,7 @@ mod tests {
     fn the_last_line_is_written_before_the_end() {
         let (mut read, write) = io::pipe().unwrap();
         let journal = Journal::writing_to(write);
-        journal.add("the last line".to_owned());
+        assert!(journal.add("the last line".to_owned()));
         journal.finish();
         assert!(journal.lines().is_empty());
         let mut said = [0; 13];

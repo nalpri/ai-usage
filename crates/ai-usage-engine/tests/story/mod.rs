@@ -85,6 +85,14 @@ pub async fn tell(machine: &Machine, engine: Engine) {
 
 /// Every event in the log of the machine, in the order in which they were written.
 pub fn events(machine: &Machine) -> Vec<Value> {
+    lines(machine)
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// The same as they are in the files.
+pub fn lines(machine: &Machine) -> Vec<String> {
     let names = machine.names_in("logs").into_iter();
     let files = names.filter(|name| {
         std::path::Path::new(name)
@@ -95,8 +103,7 @@ pub fn events(machine: &Machine) -> Vec<Value> {
     texts
         .flat_map(|text| {
             assert!(text.ends_with('\n'), "{text}");
-            let lines = text.lines().map(|line| serde_json::from_str(line).unwrap());
-            lines.collect::<Vec<Value>>()
+            text.lines().map(str::to_owned).collect::<Vec<_>>()
         })
         .collect()
 }

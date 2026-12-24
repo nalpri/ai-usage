@@ -174,6 +174,20 @@ async fn the_typescript_command_line_drives_the_engine() {
     assert_eq!(engine.stop().await.0, Some(0));
 }
 
+/// Notes that only the TypeScript engine has, or that differ because it publishes after a quota reading.
+const ONLY_THERE: [&str; 10] = [
+    "dataTarget",
+    "deletedBytes",
+    "deletedRevisions",
+    "deletedRows",
+    "expiredRevisions",
+    "previousPublishedGeneration",
+    "publicationDataGeneration",
+    "requestTarget",
+    "servedProjectionChanged",
+    "skillObservationsDeleted",
+];
+
 /// What an engine told, one text for the start and the first command, one for each other command, and one for the stop.
 ///
 /// It leaves out what only one engine does: the parts of the TypeScript engine that this one does not have, and the
@@ -181,18 +195,6 @@ async fn the_typescript_command_line_drives_the_engine() {
 /// many revisions there are to delete. A publication and a run that a command asks for go on together, so their order
 /// is not compared.
 fn told_by(mut events: Vec<Value>) -> Vec<String> {
-    const ONLY_THERE: [&str; 10] = [
-        "dataTarget",
-        "deletedBytes",
-        "deletedRevisions",
-        "deletedRows",
-        "expiredRevisions",
-        "previousPublishedGeneration",
-        "publicationDataGeneration",
-        "requestTarget",
-        "servedProjectionChanged",
-        "skillObservationsDeleted",
-    ];
     events.retain(|event| {
         event["boundary"] != "work.branches" && event["annotations"]["sourceId"] != "executors.capabilities"
     });
@@ -280,6 +282,86 @@ async fn both_engines_tell_the_same_of_a_single_command() {
         let told = told_by(story::events(&found));
         assert_eq!(told, told_by(story::events(&reference)));
         assert!(told.concat().contains("source.run"), "{told:?}");
+    }
+}
+
+/// What a program copied for a terminal, one text for each event, without what is never the same twice. It leaves out the
+/// events that only the TypeScript engine has. A success shows its steps or not by how long they took, so at `info` only
+/// its first line is compared.
+fn shown_by(output: &Output, level: &str) -> Vec<String> {
+    let is_first = |line: &str| line.get(8..9) == Some(".") && line.contains("Z  \u{1b}[");
+    let mut events: Vec<Vec<String>> = Vec::new();
+    for line in text(&output.stderr).lines() {
+        if is_first(line) {
+            events.push(Vec::new());
+        } else if line.starts_with("usage-engine ") {
+            continue;
+        }
+        let is_shared = |word: &&str| !word.split_once('=').is_some_and(|(name, _)| ONLY_THERE.contains(&name));
+        let words = line
+            .split(' ')
+            .filter(is_shared)
+            .map(|word| match word.split_once('=') {
+                Some((name @ ("event" | "instance" | "publishedAt" | "queueDelayMs" | "revision"), _)) => {
+                    format!("{name}=")
+                }
+                _ if word.ends_with("ms") && word.starts_with(|first: char| first.is_ascii_digit()) => "ms".to_owned(),
+                _ if is_first(line) && word.ends_with('Z') => "time".to_owned(),
+                _ => word.to_owned(),
+            });
+        let words: Vec<String> = words.collect();
+        events.last_mut().unwrap().push(words.join(" "));
+    }
+    events.retain(|event| {
+        let has = |text: &str| event.iter().any(|line| line.contains(text));
+        // The report of the start has no request before it.
+        let is_after_a_reading = event[0].contains("  publication  ") && has("queueDelayMs=");
+        !is_after_a_reading && !has("  work.branches  ") && !has("sourceId=executors.capabilities")
+    });
+    if level == "info" {
+        for event in &mut events {
+            if event[0].contains('✓') {
+                event.truncate(1);
+            }
+        }
+    }
+    let mut events: Vec<String> = events.iter().map(|event| event.join("\n")).collect();
+    events.sort();
+    events.dedup();
+    events
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_show_the_same_on_a_terminal() {
+    let ask =
+        r#"{"command":{"command":"run-source","sourceId":"codex.usage-limits"},"commandId":"one","protocolVersion":5}"#;
+    for behaviour in [answering(), "exit 3".to_owned()] {
+        for level in ["debug", "info", "warn", "error"] {
+            let show = async |machine: &Machine, mut engine: std::process::Command| {
+                engine
+                    .args(["once", ask])
+                    .env("LOG_FORMAT", "pretty")
+                    .env("LOG_LEVEL", level);
+                let output = tokio::task::spawn_blocking(move || engine.output())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(!story::events(machine).is_empty());
+                shown_by(&output, level)
+            };
+            let reference = Machine::new(&behaviour);
+            let engine = typescript(&reference, "apps/usage-engine/src/main.ts", &[]);
+            let expected = show(&reference, engine).await;
+            let found = Machine::new(&behaviour);
+            let engine = found.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+            assert_eq!(show(&found, engine).await, expected, "{level}");
+            assert_eq!(
+                expected.is_empty(),
+                level == "error" || (level == "warn" && behaviour != "exit 3"),
+                "{level}"
+            );
+        }
     }
 }
 

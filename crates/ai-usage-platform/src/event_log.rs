@@ -4,13 +4,15 @@
 //! prompt, account or message of an error gets there.
 //!
 //! Nothing waits for the log, and nothing fails with it. A thread of its own writes the [files](files), and what finds no
-//! room meanwhile is lost and counted.
+//! room meanwhile is lost and counted. A program that has a journal gets a [copy](copy) of the events there.
 
+pub mod copy;
 mod files;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -19,6 +21,7 @@ use serde::ser::{Serialize, SerializeMap as _, Serializer};
 use uuid::Uuid;
 
 use crate::clock::Clock;
+use copy::Copying;
 use files::{AppendError, Files};
 
 /// The events that may wait for the disk.
@@ -239,7 +242,7 @@ impl Execution {
 
 impl Drop for Execution {
     fn drop(&mut self) {
-        let Some(writing) = &self.log.0 else {
+        let Some(log) = &self.log.0 else {
             return;
         };
         let (outcome, error) = self.ended.unwrap_or_else(|| (unended(), None));
@@ -249,7 +252,7 @@ impl Drop for Execution {
             schema_version: 2,
             event: "wide-event",
             boundary: self.boundary,
-            emitted_at: format!("{:.3}", writing.clock.now()),
+            emitted_at: format!("{:.3}", log.clock.now()),
             event_id: id.to_string(),
             span_id: span_id(),
             started_at: format!("{:.3}", self.started_at),
@@ -257,13 +260,19 @@ impl Drop for Execution {
             outcome,
             duration_ms: self.since.elapsed(),
             error,
-            resource: &writing.origin,
+            resource: &log.origin,
             annotations: &self.notes,
             services: self.steps.ended(&trace_id),
         };
         // It is made of texts and numbers, which always have a JSON.
         if let Ok(line) = serde_json::to_string(&event) {
-            writing.add(line);
+            let copy = log.copying.and_then(|copying| copying.of(&event, &line));
+            if let Some(writing) = &log.files {
+                writing.add(line);
+            }
+            if let Some(copy) = copy {
+                log.journal.add(&copy);
+            }
         }
     }
 }
@@ -445,7 +454,7 @@ fn in_milliseconds<S: Serializer>(duration: &Duration, serializer: S) -> Result<
 
 /// Why events are lost.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum LossReason {
+enum LossReason {
     /// There is no directory for them.
     NoDirectory,
     AppendFailure,
@@ -459,29 +468,61 @@ pub enum LossReason {
 impl fmt::Display for LossReason {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::NoDirectory => "directory-unresolved",
-            Self::AppendFailure => "append-failure",
-            Self::LockTimeout => "lock-timeout",
-            Self::QueueFull => "queue-full",
-            Self::SweepFailure => "sweep-failure",
+            Self::NoDirectory => {
+                "directory-unresolved No log directory could be resolved; wide events are not written to files."
+            }
+            Self::AppendFailure => "append-failure Wide-event file append failed.",
+            Self::LockTimeout => "lock-timeout Wide-event file lock acquisition timed out.",
+            Self::QueueFull => "queue-full Wide-event file queue is full; the record was dropped.",
+            Self::SweepFailure => "sweep-failure Wide-event file retention sweep failed.",
         })
     }
 }
 
 /// How many events were lost since the start.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Losses {
+struct Losses {
     /// They were not tried.
-    pub dropped: u64,
-    pub failed: u64,
+    dropped: u64,
+    failed: u64,
 }
 
-/// Is told of a loss, and at the end of all of them without a reason.
-type Tell = Box<dyn Fn(Option<LossReason>, Losses) + Send + Sync>;
+/// What a program says on standard error.
+struct Journal {
+    /// Takes one or more lines. It answers at once, and with `false` when it has no room for them.
+    say: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    dropped: AtomicU64,
+}
+
+impl Journal {
+    fn add(&self, copy: &str) {
+        if !(self.say)(copy) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn tell_of(&self, reason: LossReason, Losses { dropped, failed }: Losses) {
+        (self.say)(&format!("[wide-event:file] {reason} dropped={dropped} failed={failed}"));
+    }
+}
 
 /// Where executions are told.
 #[derive(Clone, Debug, Default)]
-pub struct EventLog(Option<Arc<Writing>>);
+pub struct EventLog(Option<Arc<Log>>);
+
+struct Log {
+    clock: Clock,
+    copying: Option<Copying>,
+    files: Option<Arc<Writing>>,
+    journal: Arc<Journal>,
+    origin: Origin,
+}
+
+impl fmt::Debug for Log {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Log").finish_non_exhaustive()
+    }
+}
 
 impl EventLog {
     /// Writes nothing.
@@ -489,32 +530,44 @@ impl EventLog {
         Self(None)
     }
 
-    /// Writes to files in `directory`, which is made with the first event.
+    /// Writes to files in `directory`, which is made with the first event, and copies to the journal. `say` puts lines
+    /// there. It never waits, and answers with `false` when it has no room for them. It also gets what is lost.
     pub fn start(
         directory: Option<PathBuf>,
+        copying: Option<Copying>,
         origin: Origin,
         clock: Clock,
-        tell: impl Fn(Option<LossReason>, Losses) + Send + Sync + 'static,
+        say: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) -> Self {
-        let Some(directory) = directory else {
-            tell(Some(LossReason::NoDirectory), Losses::default());
-            return Self::none();
-        };
-        let writing = Arc::new(Writing {
-            clock,
-            has_changed: Condvar::new(),
-            origin,
-            queue: Mutex::default(),
-            tell: Box::new(tell),
+        let journal = Arc::new(Journal {
+            say: Box::new(say),
+            dropped: AtomicU64::new(0),
         });
-        let written = Arc::clone(&writing);
-        // Without this thread the events are lost, and counted.
-        drop(
-            std::thread::Builder::new()
-                .name("event-log".to_owned())
-                .spawn(move || written.write(Files::in_directory(directory, clock))),
-        );
-        Self(Some(writing))
+        if directory.is_none() {
+            journal.tell_of(LossReason::NoDirectory, Losses::default());
+        }
+        let files = directory.map(|directory| {
+            let writing = Arc::new(Writing {
+                has_changed: Condvar::new(),
+                journal: Arc::clone(&journal),
+                queue: Mutex::default(),
+            });
+            let written = Arc::clone(&writing);
+            // Without this thread the events are lost, and counted.
+            drop(
+                std::thread::Builder::new()
+                    .name("event-log".to_owned())
+                    .spawn(move || written.write(Files::in_directory(directory, clock))),
+            );
+            writing
+        });
+        Self(Some(Arc::new(Log {
+            clock,
+            copying,
+            files,
+            journal,
+            origin,
+        })))
     }
 
     /// Begins an execution. `boundary` names its kind.
@@ -524,10 +577,7 @@ impl EventLog {
             log: self.clone(),
             notes: Notes::default(),
             since: Instant::now(),
-            started_at: self
-                .0
-                .as_ref()
-                .map_or(Timestamp::UNIX_EPOCH, |writing| writing.clock.now()),
+            started_at: self.0.as_ref().map_or(Timestamp::UNIX_EPOCH, |log| log.clock.now()),
             steps: Within::default(),
             ended: None,
         }
@@ -535,18 +585,28 @@ impl EventLog {
 
     /// Takes no more events, waits a moment for those that were told to be written, and tells what was lost.
     pub fn finish(&self) {
-        if let Some(writing) = &self.0 {
-            writing.finish(LAST_EVENTS);
+        let Some(log) = &self.0 else {
+            return;
+        };
+        let losses = log.files.as_ref().map(|writing| writing.finish(LAST_EVENTS));
+        let unsaid = log.journal.dropped.load(Ordering::Relaxed);
+        if unsaid == 0 && losses.unwrap_or_default() == Losses::default() {
+            return;
         }
+        let Losses { dropped, failed } = losses.unwrap_or_default();
+        // The TypeScript programs stop writing for a while after a write that hung, which they call an open circuit.
+        let circuit = if losses.is_some() { ",circuit=closed" } else { "" };
+        (log.journal.say)(&format!(
+            "[wide-event] delivery summary file(dropped={dropped},failed={failed}{circuit}) \
+             console(dropped={unsaid},failed=0)"
+        ));
     }
 }
 
 struct Writing {
-    clock: Clock,
     has_changed: Condvar,
-    origin: Origin,
+    journal: Arc<Journal>,
     queue: Mutex<Queue>,
-    tell: Tell,
 }
 
 #[derive(Default)]
@@ -557,12 +617,6 @@ struct Queue {
     lines: VecDeque<String>,
     losses: Losses,
     told: BTreeMap<LossReason, Instant>,
-}
-
-impl fmt::Debug for Writing {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("Writing").finish_non_exhaustive()
-    }
 }
 
 impl Writing {
@@ -620,10 +674,11 @@ impl Writing {
         queue.told.insert(reason, Instant::now());
         let losses = queue.losses;
         drop(queue);
-        (self.tell)(Some(reason), losses);
+        self.journal.tell_of(reason, losses);
     }
 
-    fn finish(&self, patience: Duration) {
+    /// Gives all that was lost.
+    fn finish(&self, patience: Duration) -> Losses {
         let mut queue = self.queue();
         queue.is_closed = true;
         self.has_changed.notify_all();
@@ -632,11 +687,7 @@ impl Writing {
         let (mut queue, _) = waited.unwrap_or_else(PoisonError::into_inner);
         let left = queue.lines.drain(..).count() + usize::from(queue.is_writing);
         queue.losses.dropped += u64::try_from(left).unwrap_or(u64::MAX);
-        let losses = queue.losses;
-        drop(queue);
-        if losses != Losses::default() {
-            (self.tell)(None, losses);
-        }
+        queue.losses
     }
 
     fn queue(&self) -> MutexGuard<'_, Queue> {
@@ -653,8 +704,8 @@ mod tests {
     fn log_in(directory: &std::path::Path) -> EventLog {
         let clock = Clock::frozen("2026-12-24T04:14:40.179Z".parse().unwrap());
         let origin = Origin::new("engine", "10000000-0000-4000-8000-000000000001", None);
-        EventLog::start(Some(directory.to_owned()), origin, clock, |reason, losses| {
-            panic!("{reason:?} {losses:?}")
+        EventLog::start(Some(directory.to_owned()), None, origin, clock, |lines| {
+            panic!("{lines}")
         })
     }
 
@@ -788,8 +839,8 @@ mod tests {
         let start = |place: Option<PathBuf>| {
             let (tell, origin) = (tell.clone(), Origin::new("engine", "one", Some("test")));
             let clock = Clock::frozen(Timestamp::UNIX_EPOCH);
-            EventLog::start(place, origin, clock, move |reason, losses| {
-                tell.send((reason, losses.dropped, losses.failed)).unwrap();
+            EventLog::start(place, None, origin, clock, move |lines| {
+                tell.send(lines.to_owned()).is_ok()
             })
         };
         let begin_and_end = |log: &EventLog| log.begin("migration").end(Outcome::Success, None);
@@ -799,7 +850,10 @@ mod tests {
         log.finish();
         assert_eq!(
             told.try_iter().collect::<Vec<_>>(),
-            [(Some(LossReason::NoDirectory), 0, 0)]
+            [
+                "[wide-event:file] directory-unresolved No log directory could be resolved; wide events are not written \
+              to files. dropped=0 failed=0"
+            ]
         );
 
         // Not even the user who may do everything makes a directory below a file.
@@ -809,8 +863,13 @@ mod tests {
         begin_and_end(&log);
         log.finish();
         begin_and_end(&log);
-        let failure = (Some(LossReason::AppendFailure), 0, 1);
-        assert_eq!(told.try_iter().collect::<Vec<_>>(), [failure, (None, 0, 2)]);
+        assert_eq!(
+            told.try_iter().collect::<Vec<_>>(),
+            [
+                "[wide-event:file] append-failure Wide-event file append failed. dropped=0 failed=1",
+                "[wide-event] delivery summary file(dropped=0,failed=2,circuit=closed) console(dropped=0,failed=0)",
+            ]
+        );
 
         // Another program keeps the lock, so the first line waits for it.
         std::fs::write(
@@ -824,11 +883,61 @@ mod tests {
             begin_and_end(&log);
         }
         assert!(since.elapsed() < Duration::from_millis(900), "{:?}", since.elapsed());
-        assert_eq!(told.try_recv().unwrap(), (Some(LossReason::QueueFull), 1, 0));
+        let full =
+            "[wide-event:file] queue-full Wide-event file queue is full; the record was dropped. dropped=1 failed=0";
+        assert_eq!(told.try_recv().unwrap(), full);
         std::fs::remove_file(directory.path().join("wide-events.lock")).unwrap();
         log.finish();
-        assert_eq!(told.try_iter().collect::<Vec<_>>(), [(None, 10, 0)]);
+        assert_eq!(
+            told.try_iter().collect::<Vec<_>>(),
+            ["[wide-event] delivery summary file(dropped=10,failed=0,circuit=closed) console(dropped=0,failed=0)"]
+        );
         let text = std::fs::read_to_string(directory.path().join("wide-events-1970-01-01.ndjson")).unwrap();
         assert_eq!(text.lines().count(), WAITING);
+    }
+
+    #[test]
+    fn a_journal_gets_the_lines_of_the_files_whether_there_are_files_or_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let copying = Copying {
+            format: copy::Format::Json,
+            level: copy::Level::Warn,
+        };
+        let (tell, told) = std::sync::mpsc::channel();
+        let start = |place: Option<PathBuf>, most: usize| {
+            let (tell, origin) = (tell.clone(), Origin::new("engine", "one", Some("test")));
+            let clock = Clock::frozen(Timestamp::UNIX_EPOCH);
+            let room = Mutex::new(most);
+            EventLog::start(place, Some(copying), origin, clock, move |lines| {
+                let mut room = room.lock().unwrap();
+                let has_room = *room > 0;
+                if has_room {
+                    *room -= 1;
+                    tell.send(lines.to_owned()).unwrap();
+                }
+                has_room
+            })
+        };
+        let log = start(Some(directory.path().to_owned()), 10);
+        log.begin("migration").end(Outcome::Success, None);
+        log.begin("publication").end(Outcome::Failure, None);
+        log.finish();
+        let text = std::fs::read_to_string(directory.path().join("wide-events-1970-01-01.ndjson")).unwrap();
+        let [first, second] = text.lines().collect::<Vec<_>>()[..] else {
+            panic!("{text}");
+        };
+        assert!(first.contains("migration"));
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), [second]);
+
+        // What finds no room there is counted.
+        let log = start(None, 3);
+        for _ in 0..4 {
+            log.begin("publication").end(Outcome::Failure, None);
+        }
+        assert_eq!(told.try_iter().count(), 3);
+        let Some(inner) = &log.0 else {
+            panic!("it copies");
+        };
+        assert_eq!(inner.journal.dropped.load(Ordering::Relaxed), 2);
     }
 }

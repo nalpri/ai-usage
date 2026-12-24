@@ -6,6 +6,8 @@ mod older_stores;
 mod story;
 mod support;
 
+use std::collections::BTreeSet;
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -99,12 +101,74 @@ async fn an_engine_that_cannot_write_its_log_does_everything_else() {
         assert!(machine.status().await.source_control.publication.revision.is_some());
         let (code, said) = engine.stop().await;
         assert_eq!(code, Some(0));
-        let lines: Vec<&str> = said.lines().filter(|line| line.contains(" log")).collect();
+        let lines: Vec<&str> = said.lines().filter(|line| line.starts_with("[wide-event")).collect();
         let [first, last] = lines.as_slice() else {
             unreachable!("{said}");
         };
-        assert_eq!(*first, "usage-engine logFailure=append-failure dropped=0 failed=1");
-        assert!(last.starts_with("usage-engine logLosses dropped=0 failed="), "{last}");
+        assert_eq!(
+            *first,
+            "[wide-event:file] append-failure Wide-event file append failed. dropped=0 failed=1"
+        );
+        let summary = "[wide-event] delivery summary file(dropped=0,failed=";
+        assert!(last.starts_with(summary), "{last}");
+        assert!(last.ends_with(",circuit=closed) console(dropped=0,failed=0)"), "{last}");
+    }
+}
+
+/// The lines on standard error that are copies.
+fn copies(machine: &Machine) -> Vec<String> {
+    let said = std::fs::read_to_string(machine.path("errors")).unwrap();
+    let own = support::own_words(&said);
+    let mut own = own.lines().peekable();
+    said.lines()
+        .filter(|line| own.next_if_eq(line).is_none())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn standard_error_gets_the_lines_of_the_log() {
+    for (level, has_successes) in [(None, true), (Some("debug"), true), (Some("warn"), false)] {
+        let machine = machine();
+        let mut engine = machine.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+        engine.args(["serve", "--port", "0"]).stdout(Stdio::null());
+        engine.envs(level.map(|level| ("LOG_LEVEL", level)));
+        let engine = machine.ready(machine.start_program(engine)).await;
+        story::tell(&machine, engine).await;
+        // Two that end at the same time may change places.
+        let expected: BTreeSet<String> = story::events(&machine)
+            .iter()
+            .zip(story::lines(&machine))
+            .filter(|(event, _)| has_successes || event["outcome"] != "success")
+            .map(|(_, line)| line)
+            .collect();
+        assert!(!expected.is_empty());
+        let copies = copies(&machine);
+        assert_eq!(copies.len(), expected.len());
+        assert_eq!(BTreeSet::from_iter(copies), expected, "{level:?}");
+    }
+}
+
+#[tokio::test]
+async fn nobody_has_to_read_standard_error() {
+    let machine = machine();
+    for (runs, is_closed) in [(1, true), (2, false)] {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let mut engine = machine.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+        engine.args(["serve", "--port", "0"]).stdout(Stdio::null());
+        let engine = machine.start_program_with(engine, writer.try_clone().unwrap());
+        let reader = (!is_closed).then_some(reader);
+        // Whatever is read, there is no room for a line.
+        let full = std::thread::spawn(move || drop(writer.write_all(&vec![b'.'; 1 << 24])));
+        let engine = machine.ready(engine).await;
+        assert!(machine.ran(SourceId::CodexUsageLimits).await.last_success_at.is_some());
+        let (code, _) = engine.stop().await;
+        assert_eq!(code, Some(0));
+        let events = story::events(&machine).into_iter();
+        let of_codex = events.filter(|event| event["annotations"]["sourceId"] == "codex.usage-limits");
+        assert_eq!(of_codex.count(), runs, "the log has them all the same");
+        drop(reader);
+        full.join().unwrap();
     }
 }
 

@@ -41,6 +41,12 @@ pub fn answering() -> String {
     )
 }
 
+/// What an engine said without the copies of its events.
+pub fn own_words(said: &str) -> String {
+    let is_own = |line: &&str| !line.starts_with(r#"{"schemaVersion":2,"event":"wide-event","#);
+    said.split_inclusive('\n').filter(is_own).collect()
+}
+
 pub struct Machine {
     root: TempDir,
 }
@@ -142,8 +148,14 @@ impl Machine {
     }
 
     /// Starts an engine, whatever program it is.
-    pub fn start_program(&self, mut engine: Program) -> Engine {
+    pub fn start_program(&self, engine: Program) -> Engine {
         let errors = std::fs::File::create(self.path("errors")).unwrap();
+        self.start_program_with(engine, errors)
+    }
+
+    /// Starts an engine whose standard error is `errors`. The file of the machine for it is empty.
+    pub fn start_program_with(&self, mut engine: Program, errors: impl Into<Stdio>) -> Engine {
+        std::fs::write(self.path("errors"), "").unwrap();
         let engine = engine.stderr(errors).spawn().unwrap();
         Engine {
             process: engine,
@@ -258,7 +270,7 @@ impl Engine {
         kill_process(pid, signal).unwrap();
     }
 
-    /// The code it ends with, and what it said after its start.
+    /// The code it ends with, and what it said after its start, without the copies of its events.
     pub async fn ended(mut self) -> (Option<i32>, String) {
         let deadline = Instant::now() + LONGEST;
         loop {
@@ -276,7 +288,7 @@ impl Engine {
     }
 
     fn errors(&self) -> String {
-        let errors = std::fs::read_to_string(&self.errors).unwrap();
+        let errors = own_words(&std::fs::read_to_string(&self.errors).unwrap());
         errors.strip_prefix(NOTHING_LEFT).unwrap_or(&errors).to_owned()
     }
 }

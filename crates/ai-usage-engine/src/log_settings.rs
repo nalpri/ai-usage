@@ -1,13 +1,13 @@
 //! The settings of the log of events in the environment. They are those of the TypeScript engine, and the values that it
 //! refuses are refused here, so that a machine that starts with one starts with the other.
 //!
-//! `LOG_LEVEL` and `LOG_FORMAT` are about the copy of the events that the TypeScript engine writes to standard error.
-//! This engine keeps standard error for its journal, and writes no such copy.
+//! `LOG_LEVEL` and `LOG_FORMAT` are about the copy of the events on standard error.
 
 use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use ai_usage_platform::event_log::copy::{Copying, Format, Level};
 use serde::Deserialize;
 
 pub(crate) const DIRECTORY: &str = "AI_USAGE_LOG_DIR";
@@ -16,25 +16,27 @@ const IN_A_CHECKOUT: &str = "logs";
 /// The largest `package.json` that is read to know a checkout.
 const LARGEST_MANIFEST: u64 = 1024 * 1024;
 
-/// The reason why these settings cannot be used, in one closed word that names the variable and not its value.
-pub(crate) fn refusal(variable: impl Fn(&str) -> Option<OsString>) -> Option<&'static str> {
-    let is_unset_or = |name: &str, known: &[&str]| {
-        variable(name).is_none_or(|value| known.iter().any(|known| value.as_os_str() == *known))
+/// How events are copied, or the reason why these settings cannot be used, in one closed word that names the variable and
+/// not its value. `is_terminal` is whether somebody looks at the copy.
+pub(crate) fn read(variable: impl Fn(&str) -> Option<OsString>, is_terminal: bool) -> Result<Copying, &'static str> {
+    let is_known_flag = |value: OsString| ["", "0", "false", "1", "true"].iter().any(|known| value == **known);
+    if !variable("AI_USAGE_PERF").is_none_or(is_known_flag) {
+        return Err("perf-flag-invalid");
+    }
+    let level = match variable("LOG_LEVEL") {
+        Some(name) => name.to_str().and_then(Level::named).ok_or("log-level-invalid")?,
+        None => Level::default(),
     };
-    if !is_unset_or("AI_USAGE_PERF", &["", "0", "false", "1", "true"]) {
-        return Some("perf-flag-invalid");
-    }
-    if !is_unset_or("LOG_LEVEL", &["debug", "info", "warn", "error"]) {
-        return Some("log-level-invalid");
-    }
-    if !is_unset_or("LOG_FORMAT", &["json", "pretty"]) {
-        return Some("log-format-invalid");
-    }
+    let format = match variable("LOG_FORMAT") {
+        Some(name) => name.to_str().and_then(Format::named).ok_or("log-format-invalid")?,
+        None if is_terminal => Format::Pretty,
+        None => Format::Json,
+    };
     let directory = variable(DIRECTORY);
     if directory.is_some_and(|directory| !Path::new(&directory).is_absolute()) {
-        return Some("log-dir-invalid");
+        return Err("log-dir-invalid");
     }
-    None
+    Ok(Copying { format, level })
 }
 
 /// Where the log is written: where the operator says, or in the checkout that holds `program`. An installed program has no
@@ -101,9 +103,28 @@ mod tests {
             ("AI_USAGE_LOG_DIR", "", Some("log-dir-invalid")),
             ("AI_USAGE_LOG_DIR", "logs", Some("log-dir-invalid")),
         ] {
-            let found = refusal(|asked| (asked == name).then(|| value.into()));
-            assert_eq!(found, expected, "{name}={value}");
+            let found = read(|asked| (asked == name).then(|| value.into()), false);
+            assert_eq!(found.err(), expected, "{name}={value}");
         }
-        assert_eq!(refusal(|_| None), None);
+    }
+
+    #[test]
+    fn everything_is_copied_in_the_form_for_whoever_reads_it() {
+        let copying = |level, format| Ok(Copying { format, level });
+        let of = |level: &'static str, format: Option<&'static str>, is_terminal| {
+            let variable = |asked: &str| match asked {
+                "LOG_LEVEL" => Some(level.into()),
+                "LOG_FORMAT" => format.map(Into::into),
+                _ => None,
+            };
+            read(variable, is_terminal)
+        };
+        assert_eq!(read(|_| None, false), copying(Level::Info, Format::Json));
+        assert_eq!(read(|_| None, true), copying(Level::Info, Format::Pretty));
+        assert_eq!(of("error", Some("json"), true), copying(Level::Error, Format::Json));
+        assert_eq!(
+            of("debug", Some("pretty"), false),
+            copying(Level::Debug, Format::Pretty)
+        );
     }
 }
