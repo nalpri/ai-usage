@@ -258,6 +258,11 @@ impl Server {
 
     /// The commands and events of this engine, over a store that does not exist.
     pub(crate) async fn of_engine(engine: Engine, stopping: CancellationToken) -> Self {
+        Self::of_engine_for(IDLE, engine, stopping).await
+    }
+
+    /// The same, which keeps a connection that is idle for this long.
+    async fn of_engine_for(idle: Duration, engine: Engine, stopping: CancellationToken) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
@@ -270,11 +275,15 @@ impl Server {
             reader("http://127.0.0.1:1/", || 0),
         )
         .unwrap();
-        Self::serving(listener, application(Some(services), None, port), port)
+        Self::serving_for(idle, listener, application(Some(services), None, port), port)
     }
 
     fn serving(listener: tokio::net::TcpListener, application: axum::Router, port: u16) -> Self {
-        let listener = IdleListener { limit: IDLE, listener };
+        Self::serving_for(IDLE, listener, application, port)
+    }
+
+    fn serving_for(limit: Duration, listener: tokio::net::TcpListener, application: axum::Router, port: u16) -> Self {
+        let listener = IdleListener { limit, listener };
         let application = application.into_make_service_with_connect_info::<ClientConnection>();
         tokio::spawn(axum::serve(listener, application).into_future());
         Self {

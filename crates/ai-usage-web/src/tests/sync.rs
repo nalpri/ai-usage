@@ -18,7 +18,7 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::watch;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use super::{Server, Store, answer_of, code_of};
@@ -30,6 +30,8 @@ use crate::source_control::tests::documents::{
 
 const FLEET: &str = "/api/v1/sync/fleet";
 const LABEL: &str = "/api/v1/sync/setMachineLabel";
+/// How long a server of these tests keeps a connection that is idle.
+const SHORT: Duration = Duration::from_millis(500);
 
 fn golden() -> Value {
     serde_json::from_str(include_str!("../../tests/golden/machine-fleet.json")).unwrap()
@@ -99,6 +101,8 @@ async fn machines_are_those_of_the_typescript_application() {
 #[derive(Clone)]
 struct Engine {
     status: Value,
+    /// How long it is at something else before it takes a command.
+    busy: Duration,
     refusal: Option<&'static str>,
     /// What the event says of the end of the command. A command without one stays under way.
     end: Option<Value>,
@@ -113,6 +117,7 @@ impl Engine {
         status["storeSchemaVersion"] = json!(5);
         Self {
             status,
+            busy: Duration::ZERO,
             refusal: None,
             end,
             ended: watch::Sender::default(),
@@ -140,7 +145,8 @@ impl Engine {
         let router = Router::new().fallback(play).with_state(self.clone());
         tokio::spawn(axum::serve(listener, router).into_future());
         let client = Client::new(&file, target()).unwrap().with_timing(QUICK);
-        (Server::of_engine(client, CancellationToken::new()).await, directory)
+        let server = Server::of_engine_for(SHORT, client, CancellationToken::new()).await;
+        (server, directory)
     }
 
     fn asked(&self) -> Vec<(Method, String, Value)> {
@@ -173,6 +179,7 @@ async fn play(State(engine): State<Engine>, request: Request) -> Response {
     if method == Method::DELETE {
         return respond(500, "text/plain", "");
     }
+    sleep(engine.busy).await;
     let command_id = body["commandId"].as_str().unwrap();
     let mut answer = accepted(command_id);
     if let Some(code) = engine.refusal {
@@ -260,6 +267,17 @@ async fn a_name_that_the_engine_did_not_give_is_told_as_one() {
         );
         assert_eq!(!engine.asked().is_empty(), is_asked, "{}", engine.status);
     }
+}
+
+#[tokio::test]
+async fn a_name_comes_from_an_engine_that_is_busy_for_longer_than_a_connection_may_be_idle() {
+    let engine = Engine {
+        busy: SHORT * 4,
+        ..Engine::ending(named("machine-one", "Study desk"))
+    };
+    let (server, _directory) = engine.server().await;
+    let (status, _, body) = answer_of(renaming(&server, &json!({ "label": "Study desk" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]
