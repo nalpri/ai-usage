@@ -6,6 +6,8 @@ explains how the pieces fit together and why the design works this way.
 ## Living reference
 
 - [`../README.md`](../README.md) — what ai-usage is and the quick start.
+- [`configuration.md`](configuration.md) — the home and installation files, how they
+  combine, and the data file the Rust candidate reads.
 - [`reports.md`](reports.md) — reading usage: CLI report and options, output
   formats, provider quota and its JSON feed, the interactive report.
 - [`multi-machine.md`](multi-machine.md) — usage snapshots, merging them, the
