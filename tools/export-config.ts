@@ -1,9 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, chmod, copyFile, link, lstat, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  access,
+  chmod,
+  copyFile,
+  link,
+  lstat,
+  mkdtemp,
+  open,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isProjectGroupConfigArray } from '@ai-usage/report-core/project-group';
 import schema from '../crates/ai-usage-config/ai-usage.config.schema.json';
 import { createProductionEnvironment } from './start-production';
 
@@ -89,7 +103,7 @@ const plainCopy = (value: unknown, place: string, above: readonly object[], prob
 
 const lineOf = (error: unknown): string => {
   const position: unknown = error instanceof Error && 'position' in error ? error.position : undefined;
-  if (typeof position === 'object' && position !== null && 'line' in position) {
+  if (typeof position === 'object' && position !== null && 'line' in position && typeof position.line === 'number') {
     return ` at line ${position.line}`;
   }
   const [, line] = (error instanceof Error && error.stack?.match(PLACE_IN_MODULE)) || [];
@@ -127,8 +141,9 @@ const evaluated = async (
     [process.execPath, '--no-orphans', '--no-env-file', import.meta.path, EVALUATE, module, answer],
     { cwd: ROOT, env: environment, killSignal: 'SIGKILL', stdio: ['ignore', 'ignore', 'ignore'], timeout: longestMs },
   );
-  await child.exited;
-  const text = await readFile(answer, 'utf8').catch(() => undefined);
+  const status = await child.exited;
+  // An answer without this status may be the first half of one.
+  const text = status === 0 ? await readFile(answer, 'utf8').catch(() => undefined) : undefined;
   if (text === undefined) {
     return {
       failure: child.signalCode === 'SIGKILL' ? `it did not end within ${longestMs / 1000} s` : 'it ended the process',
@@ -199,8 +214,16 @@ const refusals = (value: unknown, rule: Rule, place: string): readonly string[] 
   return [...missing.map((name) => `${placeOf(place, name, 0)} is missing`), ...members];
 };
 
-const { $schema: _namesTheSchema, ...settings } = schema.properties;
-const installation: Rule = { ...schema, properties: settings };
+/** What the candidate refuses in the settings of a module: first what the schema says, then what it cannot say. */
+const problemsOf = (config: unknown): readonly string[] => {
+  const problems = refusals(config, schema, '');
+  if (problems.length > 0 || !isRecord(config) || config.projectGroups === undefined) {
+    return problems;
+  }
+  return isProjectGroupConfigArray(config.projectGroups)
+    ? []
+    : ['projectGroups has two groups with the same id or with a source in common'];
+};
 
 const refusal = (module: string, problems: readonly string[]): Error =>
   new Error([`${module} cannot be written as JSON:`, ...problems.map((problem) => `  ${problem}`)].join('\n'));
@@ -218,7 +241,7 @@ const readModule = async (
       throw new Error(`${module} cannot be loaded: ${answer.failure}.`);
     }
     const { config } = answer;
-    const problems = answer.problems.length > 0 ? answer.problems : refusals(config, installation, '');
+    const problems = answer.problems.length > 0 ? answer.problems : problemsOf(config);
     if (problems.length > 0 || !isRecord(config)) {
       throw refusal(module, problems);
     }
@@ -237,16 +260,36 @@ const ifThere = async <Found>(find: Promise<Found>): Promise<Found | undefined> 
     throw error;
   });
 
-/** Puts `bytes` in the place of `previous`, or where there was no file. Whatever came there meanwhile stays. */
+/** The mode of a file that is no more open to other people than any of these. */
+const closedLike = async (...files: readonly string[]): Promise<number> => {
+  const found = await Promise.all(files.map((file) => stat(file)));
+  // biome-ignore lint/suspicious/noBitwiseOperators: the bits of a mode
+  return found.reduce((mode, { mode: other }) => mode & other, 0o644);
+};
+
+/**
+ * Puts `bytes` in the place of `previous`, or where there was no file. Whatever came there meanwhile stays. The file is
+ * no more open than `module`, which says the same, and than the file it replaces.
+ */
 export const publish = async (
   file: string,
   bytes: Uint8Array,
-  mode: number,
+  module: string,
   previous: Uint8Array | undefined,
 ): Promise<void> => {
   const temporary = `${file}.${randomUUID()}.tmp`;
+  // Somebody else's file of that name stays.
+  const made = await open(temporary, 'wx', await closedLike(module));
   try {
-    await writeFile(temporary, bytes, { flag: 'wx', flush: true, mode });
+    try {
+      await made.writeFile(bytes);
+      await made.sync();
+    } finally {
+      await made.close();
+    }
+    // Both may have been closed since.
+    const replaced = previous === undefined ? [] : [file];
+    await chmod(temporary, await closedLike(temporary, module, ...replaced));
     if (previous === undefined) {
       // Unlike a rename, this fails when somebody else's file came meanwhile.
       await link(temporary, file);
@@ -273,8 +316,7 @@ export const exportConfig = async (
   if ((await ifThere(lstat(module))) === undefined) {
     throw new Error(`There is no ${MODULE} in ${directory}, so there is nothing to export.`);
   }
-  const moduleFile = await ifThere(stat(module));
-  if (moduleFile === undefined) {
+  if ((await ifThere(stat(module))) === undefined) {
     throw new Error(`${module} is a link that leads nowhere.`);
   }
   const config = await readModule(module, environment, longestMs);
@@ -290,22 +332,19 @@ export const exportConfig = async (
   if (previousFile !== undefined && !previousFile.isFile()) {
     throw new Error(`${exported} is not a regular file.`);
   }
-  // As closed to other people as both files that say the same.
-  // biome-ignore lint/suspicious/noBitwiseOperators: the bits of a mode
-  const mode = 0o644 & moduleFile.mode & (previousFile?.mode ?? 0o644);
   const written = `Wrote ${exported}. ${MODULE} stays as it is.`;
   if (previousFile === undefined) {
-    await publish(exported, bytes, mode, undefined);
+    await publish(exported, bytes, module, undefined);
     return written;
   }
   const previous = await readFile(exported);
   if (previous.equals(bytes)) {
-    await chmod(exported, mode);
+    await chmod(exported, await closedLike(exported, module));
     return `${exported} already says what ${MODULE} says.`;
   }
   const copy = `${exported}.${new Date().toISOString().replaceAll(':', '-')}.bak`;
   await copyFile(exported, copy, constants.COPYFILE_EXCL);
-  await publish(exported, bytes, mode, previous);
+  await publish(exported, bytes, module, previous);
   return `${written}\nThe previous file is now ${copy}.`;
 };
 

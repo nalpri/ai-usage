@@ -63,6 +63,14 @@ describe('export of ai-usage.config.ts', () => {
     });
   });
 
+  test('keeps the schema that the module names', async () => {
+    const directory = await installationOf("{ cursor: {}, $schema: './own.json' }");
+
+    await exportConfig(environmentOf(directory));
+
+    expect(await exported(directory)).toBe('{\n  "cursor": {},\n  "$schema": "./own.json"\n}\n');
+  });
+
   test('reads the export named config when there is no default one', async () => {
     const directory = await installationOf('undefined');
     await writeFile(path.join(directory, 'ai-usage.config.ts'), "export const config = { cursor: { user: 'u' } };\n");
@@ -129,6 +137,16 @@ describe('export of ai-usage.config.ts', () => {
         '  skills.targets[0] is not a setting of an installation',
       ].join('\n'),
     );
+    const sharing = [
+      "[{ id: 'one', name: 'One', sources: [{ project: 'a' }] }, { id: 'one', name: 'One', sources: [{ project: 'b' }] }]",
+      "[{ id: 'one', name: 'One', sources: [{ project: 'a' }] }, { id: 'two', name: 'Two', sources: [{ project: 'A' }] }]",
+      "[{ id: 'one', name: 'One', sources: [{ project: 'a' }] }, { id: 'two', name: 'Two', sources: [{ sourcePath: '/a' }] }]",
+    ];
+    for (const groups of sharing) {
+      expect(await refusal(await installationOf(`{ projectGroups: ${groups} }`))).toEndWith(
+        '\n  projectGroups has two groups with the same id or with a source in common',
+      );
+    }
     for (const expression of ['() => ({})', '[]', 'null', '"private"']) {
       const other = await installationOf(expression);
       expect(await refusal(other)).toContain('\n  The configuration ');
@@ -150,7 +168,14 @@ describe('export of ai-usage.config.ts', () => {
     expect(await failureOf('export default {\n  private private };')).toBe('BuildMessage at line 2.');
     expect(await failureOf('import "./private";')).toBe('ResolveMessage.');
     expect(await failureOf('throw "private";')).toBe('a value was thrown.');
+    expect(await failureOf('throw Object.assign(new Error(), { position: { line: "private" }, stack: "" });')).toBe(
+      'Error.',
+    );
     expect(await failureOf('process.exit(0);')).toBe('it ended the process.');
+    // The answer is written then, by a process that failed.
+    expect(await failureOf('process.on("exit", () => process.exit(3));\nexport default {};')).toBe(
+      'it ended the process.',
+    );
   });
 
   test('stops a module that does not end, and needs no more of one that answered', async () => {
@@ -210,9 +235,10 @@ describe('export of ai-usage.config.ts', () => {
     const file = path.join(directory, 'ai-usage.config.json');
     await writeFile(file, 'saved meanwhile');
     const bytes = Buffer.from('{}\n');
+    const module = path.join(directory, 'ai-usage.config.ts');
 
-    await expect(publish(file, bytes, 0o600, undefined)).rejects.toThrow('EEXIST');
-    await expect(publish(file, bytes, 0o600, Buffer.from('before'))).rejects.toThrow('was changed meanwhile');
+    await expect(publish(file, bytes, module, undefined)).rejects.toThrow('EEXIST');
+    await expect(publish(file, bytes, module, Buffer.from('before'))).rejects.toThrow('was changed meanwhile');
 
     expect(await exported(directory)).toBe('saved meanwhile');
     expect((await readdir(directory)).sort()).toEqual(['ai-usage.config.json', 'ai-usage.config.ts']);
