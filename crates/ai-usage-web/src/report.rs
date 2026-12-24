@@ -1,5 +1,7 @@
 //! `report.revisionManifest` and `report.revisionBootstrap`.
 
+mod overview;
+
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
 use ai_usage_contract::operation::Operation;

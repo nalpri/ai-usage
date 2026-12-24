@@ -3,7 +3,7 @@
 //! counterpart of `packages/report-core/src/focused-report-support.ts`.
 
 mod projection;
-mod stored;
+pub(crate) mod stored;
 
 use ai_usage_store::report_support::report_support;
 use ai_usage_store::served::{ServedManifest, ServedRevision};

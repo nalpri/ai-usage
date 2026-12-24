@@ -178,6 +178,102 @@
         }
       }
     },
+    "/api/v1/report/focusedOverview": {
+      "post": {
+        "summary": "The sums, the timeline, the calendar and the most notable campaigns of the Sessions that a filter keeps.",
+        "operationId": "report.focusedOverview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OverviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverviewResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/RevisionExpiredRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "RevisionExpired": "#/components/schemas/RevisionExpiredRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
     "/api/v1/report/revisionBootstrap": {
       "post": {
         "summary": "The current revision of the report and what a page first shows of it, or why there is none.",
@@ -741,6 +837,23 @@
   },
   "components": {
     "schemas": {
+      "AdvancedSummary": {
+        "type": "object",
+        "required": ["hasPunchcard", "hasSessionShape", "summary"],
+        "properties": {
+          "hasPunchcard": {
+            "type": "boolean"
+          },
+          "hasSessionShape": {
+            "type": "boolean"
+          },
+          "summary": {
+            "type": "string",
+            "description": "The same in words."
+          }
+        },
+        "additionalProperties": false
+      },
       "Amount": {
         "type": "number",
         "minimum": 0
@@ -1021,6 +1134,32 @@
         },
         "additionalProperties": false
       },
+      "AxisDomain": {
+        "type": "object",
+        "required": ["max", "min"],
+        "properties": {
+          "max": {
+            "$ref": "#/components/schemas/Finite"
+          },
+          "min": {
+            "$ref": "#/components/schemas/Finite"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AxisTick": {
+        "type": "object",
+        "required": ["label", "value"],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/Amount"
+          }
+        },
+        "additionalProperties": false
+      },
       "BadRequestRefusal": {
         "type": "object",
         "required": ["code", "message", "data"],
@@ -1046,6 +1185,106 @@
               }
             },
             "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "BusiestDay": {
+        "type": "object",
+        "required": ["cost", "date", "sessions"],
+        "properties": {
+          "cost": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "date": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "When it begins."
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "unmeasuredSessions": {
+            "$ref": "#/components/schemas/Count",
+            "description": "There when it was asked for."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CalendarDay": {
+        "type": "object",
+        "required": ["cost", "date", "level", "priceMeasurement", "sessions"],
+        "properties": {
+          "cost": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "date": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "When it begins."
+          },
+          "level": {
+            "type": "integer",
+            "maximum": 4,
+            "minimum": 0
+          },
+          "priceMeasurement": {
+            "$ref": "#/components/schemas/PriceMeasurement"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "unmeasuredSessions": {
+            "$ref": "#/components/schemas/Count",
+            "description": "There when it was asked for and the day has a Session."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CalendarHeatmap": {
+        "type": "object",
+        "description": "A calendar of at most two years up to the last day with a Session, whatever the period that was asked for.",
+        "required": ["monthLabels", "todayKey", "weeks"],
+        "properties": {
+          "monthLabels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One for each week: the month when it is another one than the week before, and else an empty text.",
+            "maxItems": 106
+          },
+          "todayKey": {
+            "type": "string",
+            "description": "The day it is, as `YYYY-MM-DD` on the clocks of the machine."
+          },
+          "weeks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CalendarWeek"
+            },
+            "maxItems": 106
+          }
+        },
+        "additionalProperties": false
+      },
+      "CalendarWeek": {
+        "type": "object",
+        "required": ["days"],
+        "properties": {
+          "days": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/CalendarDay"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "From Monday. Null before the first day of the calendar and after its last.",
+            "maxItems": 7,
+            "minItems": 7
           }
         },
         "additionalProperties": false
@@ -1213,13 +1452,74 @@
           }
         ]
       },
-      "FailedSessionRead": {
+      "ExecutiveGroup": {
         "type": "object",
-        "description": "The store did not answer.",
+        "required": [
+          "key",
+          "label",
+          "priceMeasurement",
+          "processedTokens",
+          "sessions",
+          "total",
+          "unmeasuredSessions"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "priceMeasurement": {
+            "$ref": "#/components/schemas/PriceMeasurement"
+          },
+          "processedTokens": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "unmeasuredSessions": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ExecutiveOverview": {
+        "type": "object",
+        "description": "The groups that cost the most, from the greatest cost to the smallest.",
+        "required": ["harnesses", "models"],
+        "properties": {
+          "harnesses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutiveGroup"
+            },
+            "description": "The last one may stand for all that come after it.",
+            "maxItems": 5
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutiveGroup"
+            },
+            "maxItems": 5
+          }
+        },
+        "additionalProperties": false
+      },
+      "FailedRead": {
+        "type": "object",
+        "description": "The store did not answer. The revision and the fingerprint are the ones of the question.",
         "required": ["error", "ok", "requestFingerprint", "revision"],
         "properties": {
           "error": {
-            "$ref": "#/components/schemas/SessionReadError"
+            "$ref": "#/components/schemas/ReadError"
           },
           "ok": {
             "type": "boolean",
@@ -1415,6 +1715,10 @@
         },
         "additionalProperties": false
       },
+      "Is": {
+        "type": "boolean",
+        "enum": [true]
+      },
       "Issue": {
         "type": "object",
         "description": "One thing that is wrong with a request.",
@@ -1600,6 +1904,416 @@
       "OriginProvenance": {
         "type": "string",
         "enum": ["origin-unsupported", "origin-absent", "origin-degraded"]
+      },
+      "Overview": {
+        "type": "object",
+        "required": [
+          "dateDomain",
+          "metadata",
+          "requestFingerprint",
+          "revision",
+          "summary",
+          "timeline",
+          "view"
+        ],
+        "properties": {
+          "dateDomain": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DateDomain",
+                "description": "Whatever the period that was asked for. Null when no Session has a date."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "$ref": "#/components/schemas/OverviewMetadata"
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/OverviewSummary"
+          },
+          "timeline": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Timeline",
+                "description": "Whatever the period that was asked for. Null when no Session has a date."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "view": {
+            "$ref": "#/components/schemas/OverviewView"
+          }
+        },
+        "additionalProperties": false
+      },
+      "OverviewItem": {
+        "type": "object",
+        "description": "A campaign, with the sums of its Sessions that pass the filter and of its automated reviews.",
+        "required": [
+          "costApprox",
+          "costKnown",
+          "durationMs",
+          "harness",
+          "kind",
+          "label",
+          "row",
+          "sessionCount",
+          "unmeasuredSessions"
+        ],
+        "properties": {
+          "costApprox": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "costKnown": {
+            "type": "boolean"
+          },
+          "durationMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "harness": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OverviewItemKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "row": {
+            "$ref": "#/components/schemas/SessionRow"
+          },
+          "sessionCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions that pass the filter."
+          },
+          "unmeasuredSessions": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "OverviewItemKind": {
+        "type": "string",
+        "enum": ["campaign", "session"]
+      },
+      "OverviewMetadata": {
+        "type": "object",
+        "description": "What the report was made with.",
+        "required": ["filters", "generatedAt", "omittedRows", "timeZone"],
+        "properties": {
+          "filters": {
+            "$ref": "#/components/schemas/ReportFilters"
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "omittedRows": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "The one that the hours of the week are counted in."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OverviewRecords": {
+        "type": "object",
+        "required": ["busiest", "longest", "streak", "streakEnd", "topCost"],
+        "properties": {
+          "busiest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BusiestDay",
+                "description": "The day that cost the most."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "longest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OverviewItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "streak": {
+            "$ref": "#/components/schemas/Count",
+            "description": "How many days in a row have a Session, up to `streakEnd`."
+          },
+          "streakEnd": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "The last day with a Session."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "topCost": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OverviewItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "OverviewRequest": {
+        "type": "object",
+        "required": ["includeAdvanced", "query", "timeline"],
+        "properties": {
+          "includeAdvanced": {
+            "type": "boolean",
+            "description": "Asks for the hours of the week and for the campaigns by duration and cost."
+          },
+          "includeCounterCoverage": {
+            "$ref": "#/components/schemas/Is",
+            "description": "Asks how many Sessions of each day and hour have no token counters."
+          },
+          "query": {
+            "$ref": "#/components/schemas/ReportScope"
+          },
+          "timeline": {
+            "$ref": "#/components/schemas/TimelineOptions"
+          }
+        },
+        "additionalProperties": false
+      },
+      "OverviewResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ReadOverview"
+          },
+          {
+            "$ref": "#/components/schemas/FailedRead"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "ok",
+          "mapping": {
+            "false": "#/components/schemas/FailedRead",
+            "true": "#/components/schemas/ReadOverview"
+          }
+        }
+      },
+      "OverviewSummary": {
+        "type": "object",
+        "description": "The sums of a number of Sessions. Costs are in US dollars.",
+        "required": [
+          "actualCost",
+          "cacheRead",
+          "cacheWrite",
+          "costQuota",
+          "fresh",
+          "meanCost",
+          "priceMeasurement",
+          "pricedSessions",
+          "rtkInput",
+          "rtkOutput",
+          "rtkSaved",
+          "rtkSessions",
+          "sessionCount",
+          "tokIn",
+          "tokOut",
+          "tools",
+          "totalCost",
+          "turns",
+          "unknownActual",
+          "unmeasuredSessions"
+        ],
+        "properties": {
+          "actualCost": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "cacheRead": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "cacheWrite": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "costQuota": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "fresh": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "meanCost": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "Of the Sessions whose model has a price."
+          },
+          "priceMeasurement": {
+            "$ref": "#/components/schemas/PriceMeasurement",
+            "description": "Whether `totalCost` is all of the cost."
+          },
+          "pricedMeasuredSessions": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions with token counters whose tokens all have a price. There when it was asked for."
+          },
+          "pricedSessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "rtkInput": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "rtkOutput": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "rtkSaved": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "rtkSessions": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions in which RTK saved something."
+          },
+          "sessionCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tokIn": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "tokOut": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "tools": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "totalCost": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "turns": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "unknownActual": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions that nothing says the actual cost of."
+          },
+          "unmeasuredSessions": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions without token counters whose usage no other of these Sessions holds."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OverviewView": {
+        "type": "object",
+        "required": [
+          "advancedSummary",
+          "executive",
+          "heatmap",
+          "previousSummary",
+          "punchcard",
+          "records",
+          "sessionShape",
+          "topSessions"
+        ],
+        "properties": {
+          "advancedSummary": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdvancedSummary",
+                "description": "Null when neither `punchcard` nor `sessionShape` is there."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "executive": {
+            "$ref": "#/components/schemas/ExecutiveOverview"
+          },
+          "heatmap": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CalendarHeatmap"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previousSummary": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OverviewSummary",
+                "description": "The sums of as long a time before the period that was asked for. Null when that has no start or nothing was used."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "punchcard": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Punchcard",
+                "description": "Null when it was not asked for."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "records": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/OverviewRecords"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sessionShape": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionShape",
+                "description": "Null when it was not asked for, or with less than three campaigns that have a cost and a duration."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "topSessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OverviewItem"
+            },
+            "description": "The campaigns that cost the most.",
+            "maxItems": 5
+          }
+        },
+        "additionalProperties": false
       },
       "Percent": {
         "type": "number",
@@ -1808,6 +2522,53 @@
       "PullRequestProvenance": {
         "type": "string",
         "enum": ["session-pr-link"]
+      },
+      "Punchcard": {
+        "type": "object",
+        "description": "The hours of the week, in the time zone of the report.",
+        "required": ["cells", "maxSessions"],
+        "properties": {
+          "cells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PunchcardDay"
+            },
+            "description": "The days from Monday.",
+            "maxItems": 7,
+            "minItems": 7
+          },
+          "maxSessions": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PunchcardCell": {
+        "type": "object",
+        "required": ["cost", "sessions"],
+        "properties": {
+          "cost": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "Of the Sessions whose model has a price."
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "unmeasuredSessions": {
+            "$ref": "#/components/schemas/Count",
+            "description": "There when it was asked for and the hour has a Session."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PunchcardDay": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/PunchcardCell"
+        },
+        "description": "The 24 hours of a day from midnight.",
+        "maxItems": 24,
+        "minItems": 24
       },
       "QuotaConfidence": {
         "type": "string",
@@ -2149,6 +2910,47 @@
         "description": "What a window limits.",
         "enum": ["global", "model", "provider", "unknown"]
       },
+      "ReadError": {
+        "type": "object",
+        "required": ["message", "revision", "tag"],
+        "properties": {
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "string"
+          },
+          "tag": {
+            "$ref": "#/components/schemas/ReadErrorTag"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReadErrorTag": {
+        "type": "string",
+        "enum": ["QueryFailed", "RevisionExpired"]
+      },
+      "ReadOverview": {
+        "type": "object",
+        "required": ["data", "ok", "requestFingerprint", "revision"],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Overview"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "ReadSession": {
         "type": "object",
         "required": ["data", "ok", "requestFingerprint", "revision"],
@@ -2257,6 +3059,19 @@
         },
         "additionalProperties": false
       },
+      "ReportDimension": {
+        "type": "string",
+        "description": "What Sessions are grouped by.",
+        "enum": [
+          "campaign",
+          "harness",
+          "machine",
+          "model",
+          "origin",
+          "provider",
+          "project"
+        ]
+      },
       "ReportFilters": {
         "type": "object",
         "description": "What the report was made with.",
@@ -2352,6 +3167,23 @@
             "true": "#/components/schemas/AvailableManifest"
           }
         }
+      },
+      "ReportScope": {
+        "type": "object",
+        "description": "The Sessions of a revision that a filter keeps.",
+        "required": ["filters", "range", "revision"],
+        "properties": {
+          "filters": {
+            "$ref": "#/components/schemas/SessionFilters"
+          },
+          "range": {
+            "$ref": "#/components/schemas/SessionRange"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          }
+        },
+        "additionalProperties": false
       },
       "ReportSort": {
         "type": "string",
@@ -2894,13 +3726,13 @@
             "$ref": "#/components/schemas/ReadSessionCampaignChildren"
           },
           {
-            "$ref": "#/components/schemas/FailedSessionRead"
+            "$ref": "#/components/schemas/FailedRead"
           }
         ],
         "discriminator": {
           "propertyName": "ok",
           "mapping": {
-            "false": "#/components/schemas/FailedSessionRead",
+            "false": "#/components/schemas/FailedRead",
             "true": "#/components/schemas/ReadSessionCampaignChildren"
           }
         }
@@ -3002,13 +3834,13 @@
             "$ref": "#/components/schemas/ReadSession"
           },
           {
-            "$ref": "#/components/schemas/FailedSessionRead"
+            "$ref": "#/components/schemas/FailedRead"
           }
         ],
         "discriminator": {
           "propertyName": "ok",
           "mapping": {
-            "false": "#/components/schemas/FailedSessionRead",
+            "false": "#/components/schemas/FailedRead",
             "true": "#/components/schemas/ReadSession"
           }
         }
@@ -3059,13 +3891,13 @@
             "$ref": "#/components/schemas/ReadSessionNeighbors"
           },
           {
-            "$ref": "#/components/schemas/FailedSessionRead"
+            "$ref": "#/components/schemas/FailedRead"
           }
         ],
         "discriminator": {
           "propertyName": "ok",
           "mapping": {
-            "false": "#/components/schemas/FailedSessionRead",
+            "false": "#/components/schemas/FailedRead",
             "true": "#/components/schemas/ReadSessionNeighbors"
           }
         }
@@ -3186,13 +4018,13 @@
             "$ref": "#/components/schemas/ReadSessionPage"
           },
           {
-            "$ref": "#/components/schemas/FailedSessionRead"
+            "$ref": "#/components/schemas/FailedRead"
           }
         ],
         "discriminator": {
           "propertyName": "ok",
           "mapping": {
-            "false": "#/components/schemas/FailedSessionRead",
+            "false": "#/components/schemas/FailedRead",
             "true": "#/components/schemas/ReadSessionPage"
           }
         }
@@ -3268,27 +4100,6 @@
           }
         },
         "additionalProperties": false
-      },
-      "SessionReadError": {
-        "type": "object",
-        "required": ["message", "revision", "tag"],
-        "properties": {
-          "message": {
-            "type": "string",
-            "minLength": 1
-          },
-          "revision": {
-            "type": "string"
-          },
-          "tag": {
-            "$ref": "#/components/schemas/SessionReadErrorTag"
-          }
-        },
-        "additionalProperties": false
-      },
-      "SessionReadErrorTag": {
-        "type": "string",
-        "enum": ["QueryFailed", "RevisionExpired"]
       },
       "SessionRow": {
         "type": "object",
@@ -3624,6 +4435,80 @@
         },
         "additionalProperties": false
       },
+      "SessionShape": {
+        "type": "object",
+        "description": "The campaigns by their duration and their cost, both on logarithmic scales.",
+        "required": [
+          "harnesses",
+          "harnessSummaries",
+          "outliers",
+          "points",
+          "totalPoints",
+          "xDomain",
+          "xTicks",
+          "yDomain",
+          "yTicks"
+        ],
+        "properties": {
+          "harnesses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 240
+          },
+          "harnessSummaries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShapeHarness"
+            },
+            "maxItems": 240
+          },
+          "outliers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OverviewItem"
+            },
+            "description": "The campaigns that cost the most, lasted the longest, or did both.",
+            "maxItems": 6
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ShapePoint"
+            },
+            "description": "One campaign for all that are close to each other.",
+            "maxItems": 240
+          },
+          "totalPoints": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions of all these campaigns."
+          },
+          "xDomain": {
+            "$ref": "#/components/schemas/AxisDomain",
+            "description": "The logarithms of durations in milliseconds."
+          },
+          "xTicks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AxisTick"
+            },
+            "maxItems": 4
+          },
+          "yDomain": {
+            "$ref": "#/components/schemas/AxisDomain",
+            "description": "The logarithms of costs."
+          },
+          "yTicks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AxisTick"
+            },
+            "maxItems": 5
+          }
+        },
+        "additionalProperties": false
+      },
       "SessionSort": {
         "type": "object",
         "required": ["desc", "id"],
@@ -3720,6 +4605,100 @@
         },
         "additionalProperties": false
       },
+      "ShapeHarness": {
+        "type": "object",
+        "required": [
+          "costMax",
+          "costMin",
+          "durationMax",
+          "durationMin",
+          "groups",
+          "harness",
+          "sessions"
+        ],
+        "properties": {
+          "costMax": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "costMin": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "durationMax": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "durationMin": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "groups": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Its campaigns."
+          },
+          "harness": {
+            "type": "string"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ShapePoint": {
+        "type": "object",
+        "description": "The campaign that costs the most and lasts the longest of the ones near it.",
+        "required": [
+          "aggregateCount",
+          "costApprox",
+          "costKnown",
+          "durationMs",
+          "harness",
+          "kind",
+          "label",
+          "row",
+          "sessionCount",
+          "unmeasuredSessions"
+        ],
+        "properties": {
+          "aggregateCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions of all the campaigns that it stands for."
+          },
+          "costApprox": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "costKnown": {
+            "type": "boolean"
+          },
+          "durationMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "harness": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OverviewItemKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "row": {
+            "$ref": "#/components/schemas/SessionRow"
+          },
+          "sessionCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "unmeasuredSessions": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
       "SupportTruncation": {
         "type": "object",
         "description": "How much of each list is not in the answer.",
@@ -3754,6 +4733,359 @@
           },
           "warningsOmitted": {
             "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Timeline": {
+        "type": "object",
+        "description": "What was used over time, by the values of one dimension.",
+        "required": [
+          "buckets",
+          "dimension",
+          "first",
+          "grandSessions",
+          "grandTokens",
+          "grandTotal",
+          "granularity",
+          "last",
+          "maxBucketSessions",
+          "maxBucketTokens",
+          "maxBucketTotal",
+          "priceMeasurement",
+          "rangeTotals",
+          "series",
+          "unclassified"
+        ],
+        "properties": {
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimelineBucket"
+            },
+            "description": "Without a gap from the first to the last."
+          },
+          "dimension": {
+            "$ref": "#/components/schemas/ReportDimension"
+          },
+          "first": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "grandSessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "grandTokens": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "grandTotal": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "granularity": {
+            "$ref": "#/components/schemas/TimelineGranularity"
+          },
+          "last": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "maxBucketSessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "maxBucketTokens": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "maxBucketTotal": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "priceMeasurement": {
+            "$ref": "#/components/schemas/PriceMeasurement"
+          },
+          "rangeTotals": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TimelineRangeTotals",
+                "description": "Null unless the period that was asked for is made of whole days."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimelineSeries"
+            },
+            "description": "From the greatest cost to the smallest. The last one may stand for all that come after it.",
+            "maxItems": 12
+          },
+          "unclassified": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TimelineGap",
+                "description": "The Sessions without a value."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "TimelineBucket": {
+        "type": "object",
+        "required": [
+          "byKey",
+          "date",
+          "priceMeasurement",
+          "sessions",
+          "tokens",
+          "total",
+          "unclassified"
+        ],
+        "properties": {
+          "byKey": {
+            "type": "object",
+            "description": "By the key of the series. One that has nothing here is left out.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TimelineEntry"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "date": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "When it begins."
+          },
+          "priceMeasurement": {
+            "$ref": "#/components/schemas/PriceMeasurement"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "unclassified": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TimelineGap"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "TimelineEntry": {
+        "type": "object",
+        "required": ["cost", "priceMeasurement", "sessions", "tokens"],
+        "properties": {
+          "cost": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "priceMeasurement": {
+            "$ref": "#/components/schemas/PriceMeasurement"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TimelineGap": {
+        "type": "object",
+        "description": "The Sessions without a value, and why they have none.",
+        "required": [
+          "causes",
+          "priceMeasurement",
+          "sessions",
+          "tokens",
+          "total"
+        ],
+        "properties": {
+          "causes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimelineGapCause"
+            },
+            "maxItems": 3
+          },
+          "priceMeasurement": {
+            "$ref": "#/components/schemas/PriceMeasurement"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Amount"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TimelineGapCause": {
+        "type": "object",
+        "required": ["kind", "sessions"],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/OriginProvenance"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TimelineGranularity": {
+        "type": "string",
+        "description": "How long each part of a timeline is, on the clocks of the machine. A week begins on Monday.",
+        "enum": ["day", "month", "week"]
+      },
+      "TimelineMember": {
+        "type": "object",
+        "required": ["label", "sessions", "total"],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Amount"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TimelineOptions": {
+        "type": "object",
+        "required": ["dimension", "granularity"],
+        "properties": {
+          "dimension": {
+            "$ref": "#/components/schemas/ReportDimension"
+          },
+          "granularity": {
+            "$ref": "#/components/schemas/TimelineGranularity"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TimelineRangeTotals": {
+        "type": "object",
+        "description": "The sums of the days of the period that was asked for.",
+        "required": [
+          "byKey",
+          "firstDay",
+          "lastDay",
+          "priceMeasurement",
+          "sessions",
+          "tokens",
+          "total",
+          "unclassified"
+        ],
+        "properties": {
+          "byKey": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TimelineEntry"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "firstDay": {
+            "type": "string",
+            "description": "On the clocks of the machine.",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "lastDay": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          },
+          "priceMeasurement": {
+            "$ref": "#/components/schemas/PriceMeasurement"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "unclassified": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TimelineGap"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "TimelineSeries": {
+        "type": "object",
+        "description": "One value of the dimension, or the ones past the first eleven together.",
+        "required": [
+          "key",
+          "label",
+          "priceMeasurement",
+          "sessions",
+          "tokens",
+          "total"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "labelConflict": {
+            "$ref": "#/components/schemas/Is",
+            "description": "Its Sessions name it in several ways."
+          },
+          "memberKeys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The keys that it stands for."
+          },
+          "memberSummaries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimelineMember"
+            },
+            "description": "The first of them.",
+            "maxItems": 10
+          },
+          "priceMeasurement": {
+            "$ref": "#/components/schemas/PriceMeasurement"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Amount"
           }
         },
         "additionalProperties": false

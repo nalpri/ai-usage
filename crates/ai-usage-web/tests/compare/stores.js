@@ -97,6 +97,17 @@ const varied = makeSessions({ count: 400, seed: seed + 20_261_224 });
 await published('varied', varied);
 add('varied', 'whole');
 
+// Around the two Sundays when the clocks of New York change, half an hour apart.
+const SUNDAYS = ['2025-11-02T03:00:00.000Z', '2026-03-08T04:00:00.000Z'].map((from) => Date.parse(from));
+await published(
+  'clocks',
+  makeSessions({ count: 120, seed: seed + 11 }).map((session, number) => {
+    const date = new Date(SUNDAYS[number % 2] + Math.floor(number / 2) * 30 * 60_000);
+    return { ...session, date, endDate: new Date(date.getTime() + 60_000) };
+  }),
+);
+add('clocks', 'whole');
+
 await published('empty', []);
 add('empty', 'whole');
 

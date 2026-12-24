@@ -2,28 +2,27 @@
 
 use std::sync::Arc;
 
-use ai_usage_contract::answer::Unwritten;
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
 use ai_usage_contract::operation::Operation;
+use ai_usage_contract::read::FailedRead;
 use ai_usage_contract::refusal::{Family, Refusal};
 use ai_usage_contract::session as contract;
-use ai_usage_contract::text::{Instant, Revision};
+use ai_usage_contract::text::Revision;
 use ai_usage_domain::campaigns::CampaignChronology;
-use ai_usage_domain::usage_row::SessionOrigin;
+use ai_usage_reports::scope::ReadError;
 use ai_usage_reports::sessions::{
-    ChildrenPage, SessionPage, SessionQuery, SessionReadError, SessionReference, campaign_children, session,
-    session_neighbors,
+    ChildrenPage, SessionPage, SessionQuery, SessionReference, campaign_children, session, session_neighbors,
 };
-use ai_usage_store::session_filter::{LocalTimeCell, SessionFilter, SessionSort};
+use ai_usage_store::StoreSnapshot;
+use ai_usage_store::session_filter::SessionSort;
 use ai_usage_store::session_read::{ServedCampaign, SessionSource};
 use ai_usage_store::session_row::SessionRow;
-use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::operation::{Answer, Encoded, Failure};
-use crate::output::tell_failure;
+use crate::question::{Question, filter_of};
 use crate::services::Services;
 
 impl Answer<contract::Page> for Services {
@@ -139,106 +138,17 @@ impl Answer<contract::Lookup> for Services {
 }
 
 impl Services {
-    /// Reads the store with the time it is, and writes the answer: `describe` makes it of what was read, `failed` of why
-    /// nothing was.
+    /// Answers from the Sessions of a revision: `describe` makes the answer of what was read, `failed` of why nothing was.
     async fn read_sessions<O: Operation<Answer: 'static> + 'static, T>(
         &self,
         question: Question,
-        read: impl FnOnce(&StoreSnapshot, i64) -> Result<T, SessionReadError> + Send + 'static,
+        read: impl FnOnce(&StoreSnapshot, i64) -> Result<T, ReadError> + Send + 'static,
         describe: impl FnOnce(T, &Question) -> Result<O::Answer, Failure> + Send + 'static,
-        failed: fn(contract::FailedSessionRead) -> O::Answer,
+        failed: fn(FailedRead) -> O::Answer,
     ) -> Result<Encoded<O>, Failure> {
-        let clock = self.clock;
-        let asked = question.clone();
-        let read = self.read_served(move |snapshot| {
-            let read = read(snapshot, clock.now().as_millisecond())?;
-            Ok(describe(read, &question).and_then(|answer| question.encoded(&answer, failed)))
-        });
-        match read.await? {
-            Ok(answer) => answer,
-            Err(error) => Encoded::of(&failed(asked.failed::<O>(&error))),
-        }
+        self.answer_from_revision(question, read, describe, failed, unavailable::<O>())
+            .await
     }
-}
-
-/// What an answer repeats of its question.
-#[derive(Clone)]
-struct Question {
-    fingerprint: String,
-    revision: String,
-}
-
-impl Question {
-    fn new(fingerprint: String, revision: &str) -> Self {
-        Self {
-            fingerprint,
-            revision: revision.to_owned(),
-        }
-    }
-
-    /// Writes the answer, unless it is too large. When its data alone passes the limit, the page is told that the question
-    /// failed and can ask for less. When only the whole does, the operation refuses.
-    fn encoded<O: Operation>(
-        &self,
-        answer: &O::Answer,
-        failed: fn(contract::FailedSessionRead) -> O::Answer,
-    ) -> Result<Encoded<O>, Failure> {
-        // What stands around the data, whose length only depends on these two.
-        let envelope = r#"{"data":,"ok":true,"requestFingerprint":,"revision":}"#.len()
-            + Value::from(self.fingerprint.as_str()).to_string().len()
-            + Value::from(self.revision.as_str()).to_string().len();
-        match Encoded::within(answer, O::MAXIMUM_ANSWER_BYTES + envelope) {
-            Ok(encoded) if encoded.len() > O::MAXIMUM_ANSWER_BYTES => {
-                let cause = format!("its answer has {} bytes", encoded.len());
-                Err(Failure::new(unavailable::<O>(), cause))
-            }
-            Ok(encoded) => Ok(encoded),
-            Err(Unwritten::TooLarge(_)) => {
-                let cause = format!("its data has more than {} bytes", O::MAXIMUM_ANSWER_BYTES);
-                tell_failure(O::ID, &cause);
-                Encoded::of(&failed(self.query_failed()))
-            }
-            Err(Unwritten::Json(error)) => Err(Failure::new(Refusal::invalid_answer(), error)),
-        }
-    }
-
-    fn failed<O: Operation>(&self, error: &SessionReadError) -> contract::FailedSessionRead {
-        tell_failure(O::ID, &error.to_string());
-        match error {
-            SessionReadError::Store(error) if is_gone(error) => self.failure(
-                contract::SessionReadErrorTag::RevisionExpired,
-                "The requested report revision is unavailable.",
-            ),
-            SessionReadError::Store(_) | SessionReadError::Cursor | SessionReadError::Answer(_) => self.query_failed(),
-        }
-    }
-
-    fn query_failed(&self) -> contract::FailedSessionRead {
-        self.failure(
-            contract::SessionReadErrorTag::QueryFailed,
-            "The report query could not be completed.",
-        )
-    }
-
-    fn failure(&self, tag: contract::SessionReadErrorTag, message: &str) -> contract::FailedSessionRead {
-        contract::FailedSessionRead {
-            error: contract::SessionReadError {
-                message: message.to_owned(),
-                revision: self.revision.clone(),
-                tag,
-            },
-            ok: Is,
-            request_fingerprint: self.fingerprint.clone(),
-            revision: self.revision.clone(),
-        }
-    }
-}
-
-fn is_gone(error: &StoreError) -> bool {
-    matches!(
-        error.reason(),
-        StoreErrorReason::RevisionExpired | StoreErrorReason::RevisionUnavailable
-    )
 }
 
 fn unavailable<O: Operation>() -> Refusal {
@@ -264,35 +174,6 @@ fn query_of(request: contract::SessionQuery) -> SessionQuery {
         revision,
         sort,
     } = request;
-    let contract::SessionFilters {
-        fields,
-        harness,
-        local_time_cell,
-        machine,
-        origin,
-        query,
-    } = filters;
-    let values =
-        |values: Option<contract::ExactValues>| values.map(contract::ExactValues::into_list).unwrap_or_default();
-    let instant = |instant: Option<Instant>| {
-        instant.and_then(|instant| ai_usage_domain::instant::Instant::from_ms(instant.epoch_ms()))
-    };
-    let filter = SessionFilter {
-        campaign_keys: values(fields.campaign),
-        harnesses: harness,
-        local_time: local_time_cell.map(|cell| LocalTimeCell {
-            hour: cell.hour,
-            weekday: cell.weekday,
-        }),
-        machine_ids: machine,
-        model_keys: values(fields.model),
-        origins: origin.unwrap_or_default().into_iter().map(origin_of).collect(),
-        project_keys: values(fields.project),
-        providers: values(fields.provider),
-        text: query,
-        from: instant(range.from),
-        to: instant(range.to),
-    };
     let sort = sort
         .into_iter()
         .map(|sort| SessionSort {
@@ -300,15 +181,13 @@ fn query_of(request: contract::SessionQuery) -> SessionQuery {
             is_descending: sort.desc,
         })
         .collect();
-    SessionQuery::new(revision.as_str().to_owned(), filter, sort, page_size, cursor)
-}
-
-const fn origin_of(origin: contract::SessionOrigin) -> SessionOrigin {
-    match origin {
-        contract::SessionOrigin::Human => SessionOrigin::Human,
-        contract::SessionOrigin::Subagent => SessionOrigin::Subagent,
-        contract::SessionOrigin::Classifier => SessionOrigin::Classifier,
-    }
+    SessionQuery::new(
+        revision.as_str().to_owned(),
+        filter_of(filters, range),
+        sort,
+        page_size,
+        cursor,
+    )
 }
 
 fn reference_to(request: &contract::SessionLookupRequest) -> SessionReference<'_> {
@@ -365,7 +244,7 @@ fn children_of(
     })
 }
 
-fn row_of(row: SessionRow) -> Result<contract::SessionRow, Failure> {
+pub(crate) fn row_of(row: SessionRow) -> Result<contract::SessionRow, Failure> {
     described(Value::Object(row.into_members()))
 }
 

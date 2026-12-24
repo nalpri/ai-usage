@@ -10,41 +10,29 @@ mod perf;
 
 use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::served_row::fnv1a64;
-use ai_usage_domain::text::{trimmed, utf16_order};
-use ai_usage_domain::usage_row::SessionOrigin;
 use ai_usage_store::served::ServedRevision;
-use ai_usage_store::session_filter::{LocalTimeCell, SessionFilter, SessionSort};
+use ai_usage_store::session_filter::{SessionFilter, SessionSort};
 use ai_usage_store::session_read::{
     self, CampaignChildren, ServedCampaign, SessionNeighbors, SessionSource, SessionTotals,
 };
 use ai_usage_store::session_row::SessionRow;
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::{StoreError, StoreFailure, StoreSnapshot};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use cache::{Cache, ListIdentity};
 use perf::{Counter, Phase};
 pub use perf::{SessionPerf, SessionPerfReport};
 
+use crate::scope::{ReadError, ReportScope};
+
 const CURSOR: &str = "sq1";
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
-
-#[derive(Debug, thiserror::Error)]
-pub enum SessionReadError {
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error("Session query cursor does not match the requested revision and query")]
-    Cursor,
-    /// The rows of the store do not answer what was asked.
-    #[error("{0}")]
-    Answer(&'static str),
-}
 
 /// A list of Sessions, in the one form that its fingerprint is made of.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionQuery {
-    revision: String,
-    filter: SessionFilter,
+    scope: ReportScope,
     /// Never empty, and each field once.
     sort: Vec<SessionSort>,
     page_size: u32,
@@ -55,27 +43,13 @@ impl SessionQuery {
     /// The values of the filter may be in any order, repeated and with spaces around them.
     pub fn new(
         revision: String,
-        mut filter: SessionFilter,
+        filter: SessionFilter,
         sort: Vec<SessionSort>,
         page_size: u32,
         cursor: Option<String>,
     ) -> Self {
-        for values in [
-            &mut filter.campaign_keys,
-            &mut filter.harnesses,
-            &mut filter.machine_ids,
-            &mut filter.model_keys,
-            &mut filter.project_keys,
-            &mut filter.providers,
-        ] {
-            normalize(values);
-        }
-        filter.origins.sort_by_key(|origin| origin_name(*origin));
-        filter.origins.dedup();
-        filter.text = trimmed(&filter.text).to_lowercase();
         Self {
-            revision,
-            filter,
+            scope: ReportScope::new(revision, filter),
             sort,
             page_size,
             cursor,
@@ -83,103 +57,60 @@ impl SessionQuery {
     }
 
     pub fn revision(&self) -> &str {
-        &self.revision
+        self.scope.revision()
     }
 
     /// Names the pages of this list.
     pub fn page_fingerprint(&self) -> String {
-        format!("session-query-v1:{}", fnv1a64(&self.scope()))
+        format!("session-query-v1:{}", fnv1a64(&self.list()))
     }
 
     pub fn children_fingerprint(&self, campaign_key: &str) -> String {
-        let scope = format!("{campaign_key}\n{}", self.scope());
+        let scope = format!("{campaign_key}\n{}", self.list());
         format!("session-campaign-children-v2:{}", fnv1a64(&scope))
     }
 
     pub fn neighbors_fingerprint(&self, row_id: &str) -> String {
-        format!(
-            "session-neighbor-v1:{}",
-            fnv1a64(&format!("{row_id}\n{}", self.scope()))
-        )
+        format!("session-neighbor-v1:{}", fnv1a64(&format!("{row_id}\n{}", self.list())))
     }
 
     /// Everything that decides what the list holds, but for the revision and the place in it.
-    fn scope(&self) -> String {
-        let SessionFilter {
-            campaign_keys,
-            harnesses,
-            local_time,
-            machine_ids,
-            model_keys,
-            origins,
-            project_keys,
-            providers,
-            text,
-            from,
-            to,
-        } = &self.filter;
-        let mut fields = Map::new();
-        for (name, values) in [
-            ("campaign", campaign_keys),
-            ("provider", providers),
-            ("model", model_keys),
-            ("project", project_keys),
-        ] {
-            match values.as_slice() {
-                [] => {}
-                [value] => {
-                    fields.insert(name.to_owned(), json!(value));
-                }
-                values => {
-                    fields.insert(name.to_owned(), json!(values));
-                }
-            }
-        }
-        let mut filters = Map::new();
-        filters.insert("fields".to_owned(), Value::Object(fields));
-        filters.insert("harness".to_owned(), json!(harnesses));
-        if let Some(LocalTimeCell { hour, weekday }) = local_time {
-            filters.insert("localTimeCell".to_owned(), json!({ "hour": hour, "weekday": weekday }));
-        }
-        filters.insert("machine".to_owned(), json!(machine_ids));
-        let origins: Vec<&str> = origins.iter().map(|origin| origin_name(*origin)).collect();
-        filters.insert("origin".to_owned(), json!(origins));
-        filters.insert("query".to_owned(), json!(text));
+    fn list(&self) -> String {
         let sort: Vec<Value> = self
             .sort
             .iter()
             .map(|SessionSort { field, is_descending }| json!({ "desc": is_descending, "id": field.as_str() }))
             .collect();
         stringify(&json!({
-            "filters": filters,
+            "filters": self.scope.filters(),
             "pageSize": self.page_size,
-            "range": { "from": from, "to": to },
+            "range": self.scope.range(),
             "sort": sort,
         }))
     }
 
     /// How many entries of the list come before the page.
-    fn offset(&self, fingerprint: &str) -> Result<u64, SessionReadError> {
+    fn offset(&self, fingerprint: &str) -> Result<u64, ReadError> {
         let Some(cursor) = &self.cursor else {
             return Ok(0);
         };
         let mut parts = cursor.split('.');
         let (Some(CURSOR), Some(scope), Some(offset), None) = (parts.next(), parts.next(), parts.next(), parts.next())
         else {
-            return Err(SessionReadError::Cursor);
+            return Err(ReadError::Cursor);
         };
         if scope != self.cursor_scope(fingerprint) || offset.is_empty() {
-            return Err(SessionReadError::Cursor);
+            return Err(ReadError::Cursor);
         }
         offset.bytes().try_fold(0_u64, |offset, digit| {
             let digit = match digit {
                 b'0'..=b'9' => digit - b'0',
                 b'a'..=b'z' => digit - b'a' + 10,
-                _ => return Err(SessionReadError::Cursor),
+                _ => return Err(ReadError::Cursor),
             };
             Some(offset * 36 + u64::from(digit))
                 .filter(|offset| *offset <= MAX_SAFE_INTEGER)
-                .ok_or(SessionReadError::Cursor)
+                .ok_or(ReadError::Cursor)
         })
     }
 
@@ -192,24 +123,7 @@ impl SessionQuery {
     }
 
     fn cursor_scope(&self, fingerprint: &str) -> String {
-        fnv1a64(&format!("{}\n{fingerprint}", self.revision))
-    }
-}
-
-/// Without the spaces around them, each once, in the order that JavaScript compares texts in.
-fn normalize(values: &mut Vec<String>) {
-    for value in values.iter_mut() {
-        *value = trimmed(value).to_owned();
-    }
-    values.sort_by(|left, right| utf16_order(left, right));
-    values.dedup();
-}
-
-const fn origin_name(origin: SessionOrigin) -> &'static str {
-    match origin {
-        SessionOrigin::Human => "human",
-        SessionOrigin::Subagent => "subagent",
-        SessionOrigin::Classifier => "classifier",
+        fnv1a64(&format!("{}\n{fingerprint}", self.revision()))
     }
 }
 
@@ -266,17 +180,12 @@ impl SessionLists {
     }
 
     /// `now` is in milliseconds since 1970, here and below.
-    pub fn page(
-        &self,
-        snapshot: &StoreSnapshot,
-        query: &SessionQuery,
-        now: i64,
-    ) -> Result<SessionPage, SessionReadError> {
+    pub fn page(&self, snapshot: &StoreSnapshot, query: &SessionQuery, now: i64) -> Result<SessionPage, ReadError> {
         let fingerprint = query.page_fingerprint();
         let offset = query.offset(&fingerprint)?;
         let (totals, campaigns, has_more) = read(snapshot, query.revision(), now, |revision, order| {
             let identity = self.perf.measure(Phase::Identity, || ListIdentity {
-                revision: query.revision.clone(),
+                revision: query.revision().to_owned(),
                 capture_fingerprint: revision.manifest().capture_fingerprint.clone(),
                 list: fingerprint.clone(),
             });
@@ -289,14 +198,14 @@ impl SessionLists {
                 rest.get(..query.page_size as usize).unwrap_or(rest)
             });
             let campaigns = self.perf.measure(Phase::Materialize, || {
-                session_read::campaign_rows(revision, &query.filter, page, order)
+                session_read::campaign_rows(revision, query.scope.filter(), page, order)
             })?;
             let shown = offset.saturating_add(page.len() as u64);
             Ok((totals, campaigns, shown < items.len() as u64))
         })?;
         require_covered(totals.campaigns, totals.sessions, campaigns.len())?;
         if campaigns.iter().any(|campaign| !campaign.is_whole()) {
-            return Err(SessionReadError::Answer(
+            return Err(ReadError::Answer(
                 "A campaign does not have the number of Sessions that its rows name",
             ));
         }
@@ -321,9 +230,9 @@ impl SessionLists {
             return Ok(totals);
         }
         self.perf.count(Counter::TotalsCacheMisses);
-        let totals = self
-            .perf
-            .measure(Phase::Count, || session_read::session_totals(revision, &query.filter))?;
+        let totals = self.perf.measure(Phase::Count, || {
+            session_read::session_totals(revision, query.scope.filter())
+        })?;
         self.cache.keep_totals(identity.clone(), totals);
         Ok(totals)
     }
@@ -340,7 +249,7 @@ impl SessionLists {
         }
         self.perf.count(Counter::ProjectionCacheMisses);
         let items = self.perf.measure(Phase::Projection, || {
-            session_read::campaign_items(revision, &query.filter, &query.sort)
+            session_read::campaign_items(revision, query.scope.filter(), &query.sort)
         })?;
         Ok(self.cache.keep_items(identity, items))
     }
@@ -352,12 +261,12 @@ pub fn campaign_children(
     query: &SessionQuery,
     campaign_key: &str,
     now: i64,
-) -> Result<ChildrenPage, SessionReadError> {
+) -> Result<ChildrenPage, ReadError> {
     let fingerprint = query.children_fingerprint(campaign_key);
     let offset = query.offset(&fingerprint)?;
     let children = read(snapshot, query.revision(), now, |revision, order| {
         let window = (query.page_size, offset);
-        session_read::campaign_children(revision, campaign_key, &query.filter, &query.sort, window, order)
+        session_read::campaign_children(revision, campaign_key, query.scope.filter(), &query.sort, window, order)
     })?;
     require_covered(children.shown, children.matched, children.rows.len())?;
     if children
@@ -365,7 +274,7 @@ pub fn campaign_children(
         .as_ref()
         .is_some_and(|root| root.campaign_key() != campaign_key)
     {
-        return Err(SessionReadError::Answer(
+        return Err(ReadError::Answer(
             "campaign children result root has a mismatched campaign key",
         ));
     }
@@ -381,11 +290,11 @@ pub fn session_neighbors(
     query: &SessionQuery,
     row_id: &str,
     now: i64,
-) -> Result<Option<SessionNeighbors>, SessionReadError> {
+) -> Result<Option<SessionNeighbors>, ReadError> {
     read(snapshot, query.revision(), now, |revision, order| {
-        session_read::session_neighbors(revision, row_id, &query.filter, &query.sort, order)
+        session_read::session_neighbors(revision, row_id, query.scope.filter(), &query.sort, order)
     })
-    .map_err(SessionReadError::from)
+    .map_err(ReadError::from)
 }
 
 /// What names one Session. The identity of a row changes while the Session goes on, so a link also names the Session as
@@ -426,7 +335,7 @@ pub fn session(
     snapshot: &StoreSnapshot,
     reference: SessionReference<'_>,
     now: i64,
-) -> Result<Option<SessionRow>, SessionReadError> {
+) -> Result<Option<SessionRow>, ReadError> {
     let found = read(snapshot, reference.revision, now, |revision, order| {
         let found = session_read::session_by_id(revision, reference.row_id, order)?;
         match reference.source {
@@ -435,7 +344,7 @@ pub fn session(
         }
     })?;
     if found.as_ref().is_some_and(|row| !reference.names(row)) {
-        return Err(SessionReadError::Answer(
+        return Err(ReadError::Answer(
             "session lookup result.row does not match the requested identity",
         ));
     }
@@ -455,10 +364,10 @@ fn read<T>(
 
 /// A page never holds more than what was counted. The Sessions of a campaign can: its automated reviews are shown, and
 /// only the Sessions that pass the filter are counted as such. The TypeScript application gives no answer then.
-fn require_covered(items: u64, sessions: u64, shown: usize) -> Result<(), SessionReadError> {
+fn require_covered(items: u64, sessions: u64, shown: usize) -> Result<(), ReadError> {
     let shown = shown as u64;
     if items < shown || sessions < shown {
-        return Err(SessionReadError::Answer(
+        return Err(ReadError::Answer(
             "The counts of a list are smaller than the page it returned",
         ));
     }

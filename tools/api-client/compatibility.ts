@@ -161,6 +161,9 @@ const problemsOfOneType = (
   if (given.kind === 'object' && accepted.kind === 'object') {
     return objectProblems({ of: givenBy, shape: given }, { of: acceptedBy, shape: accepted }, at);
   }
+  if (given.kind === 'table' && accepted.kind === 'table') {
+    return problems({ of: givenBy, shape: given.values }, { of: acceptedBy, shape: accepted.values }, `${at}{}`);
+  }
   if (given.kind === 'text' && accepted.kind === 'text') {
     return textProblems(given, accepted, at);
   }
