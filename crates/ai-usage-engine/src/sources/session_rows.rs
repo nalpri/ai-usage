@@ -1,8 +1,8 @@
 //! How a source of Sessions reads the histories of its harness, and what it stores of them.
 //!
 //! The rows are one transaction, and the Sessions to retire another one after it. So the report that an engine publishes
-//! when it starts never has a part of the rows, however the one before ended. The launches come last, and no report shows
-//! them.
+//! when it starts never has a part of the rows, however the one before ended. The Skills that the Sessions used are a third
+//! one. The launches come last, and no report shows them.
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
@@ -12,6 +12,7 @@ use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::source_control::{Progress, ProgressPhase};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::launch_evidence::LaunchEvidence;
+use ai_usage_domain::skill_observation::SkillEvidence;
 use ai_usage_domain::usage_row::UsageRow;
 use ai_usage_sources::input::HistoryError;
 use ai_usage_sources::warning::CollectionWarning;
@@ -20,6 +21,7 @@ use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::launches::{MAX_SESSIONS, record_launches};
 use ai_usage_store_writer::rows::import::import_collection;
 use ai_usage_store_writer::rows::retire::retire_sessions;
+use ai_usage_store_writer::skills::record_skills;
 use tokio_util::sync::CancellationToken;
 
 use super::{Host, Run, RunFailure, RunReport, RunResult, warnings};
@@ -39,8 +41,8 @@ pub(super) struct Unpublished(Arc<Mutex<Changes>>);
 
 #[derive(Clone, Copy, Default)]
 struct Changes {
-    /// A Session is new, says something else or counts no more.
-    has_other_sessions: bool,
+    /// A Session is new, says something else or counts no more, or something else is known of its Skills.
+    has_other_facts: bool,
     /// The report shows the machine, or when it was last seen, in another way.
     has_other_machine: bool,
 }
@@ -48,7 +50,7 @@ struct Changes {
 impl Unpublished {
     fn note(&self, changes: Changes) {
         let mut noted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        noted.has_other_sessions |= changes.has_other_sessions;
+        noted.has_other_facts |= changes.has_other_facts;
         noted.has_other_machine |= changes.has_other_machine;
     }
 
@@ -67,6 +69,8 @@ pub(super) struct Collected<Batches> {
     pub(super) retired_session_ids: Vec<String>,
     /// Which Sessions each one started, for a harness that says so.
     pub(super) launches: Vec<LaunchEvidence>,
+    /// `None` for a harness of which nobody looks whether it says so. Then no reader takes it for one that used none.
+    pub(super) skills: Option<SkillEvidence>,
     /// The worst ones first.
     pub(super) warnings: Vec<CollectionWarning>,
 }
@@ -123,6 +127,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         let (row_count, harness_key) = (count(self.row_count), self.harness_key);
         let mut warnings = std::mem::take(&mut self.warnings);
         let launches = std::mem::take(&mut self.launches);
+        let skills = self.skills.take();
         let tell = |phase, completed, message| {
             run.progress.tell(Progress {
                 completed: Some(completed),
@@ -153,7 +158,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             let machine = sharing.machine.of_rows();
             let retired = retire_sessions(writer, &machine, harness_key, &to_retire, sharing.clock.now())?;
             noting.note(Changes {
-                has_other_sessions: retired.retired > 0,
+                has_other_facts: retired.retired > 0,
                 has_other_machine: false,
             });
             Ok(Some(retired))
@@ -166,6 +171,20 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
                 retired.retired, definition.label
             );
             tell(ProgressPhase::Importing, stored, Some(message));
+        }
+        if let Some(skills) = skills {
+            run.go_on()?;
+            let (sharing, noting) = (Arc::clone(host), unpublished.clone());
+            let record = move |writer: &mut StoreWriter| {
+                let machine = sharing.machine.of_rows();
+                let has_other_facts = record_skills(writer, &machine.id, harness_key, skills, sharing.clock.now())?;
+                noting.note(Changes {
+                    has_other_facts,
+                    has_other_machine: false,
+                });
+                Ok(())
+            };
+            host.write(source, record).await?;
         }
         let launches_refused = store_launches(source, host, run, harness_key, launches).await?;
         let refused = |operation, sessions: u64| {
@@ -182,15 +201,15 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
         run.go_on()?;
         let Changes {
-            has_other_sessions,
+            has_other_facts,
             has_other_machine,
         } = unpublished.take();
         Ok(RunReport {
             input_count: row_count,
             output_count: row_count,
             warnings,
-            has_changed: has_other_sessions || has_other_machine,
-            has_stored: has_other_sessions,
+            has_changed: has_other_facts || has_other_machine,
+            has_stored: has_other_facts,
             has_to_back_off: false,
         })
     }
@@ -229,7 +248,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
             ControlFlow::Break(ended) => ControlFlow::Break(ended),
             ControlFlow::Continue(rows) => {
                 unpublished.note(Changes {
-                    has_other_sessions: rows.inserted > 0 || rows.updated > 0,
+                    has_other_facts: rows.inserted > 0 || rows.updated > 0,
                     has_other_machine: rows.is_fleet_changed,
                 });
                 imported.to_retire = to_retire.into_iter().collect();
@@ -326,6 +345,7 @@ mod tests {
                 harness_key: "codex",
                 retired_session_ids: retired.iter().copied().map(str::to_owned).collect(),
                 launches,
+                skills: None,
                 warnings: vec![unreadable, deleting],
             };
             collected

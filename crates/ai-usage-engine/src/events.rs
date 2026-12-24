@@ -103,20 +103,31 @@ pub(crate) fn end(event: Execution, failure: Option<Cause>) {
     event.end(outcome, failure);
 }
 
-/// `observations` are the quota readings that were deleted. Both have to succeed to be counted, although what only takes
+/// What was too old when the engine started.
+#[derive(Clone, Copy)]
+pub(crate) struct DeletedObservations {
+    /// Of quotas.
+    pub(crate) readings: usize,
+    /// That a Skill was offered in a Session.
+    pub(crate) skills: usize,
+}
+
+/// Both have to succeed to be counted, although what only takes
 /// room stops no start.
 pub(crate) fn end_startup_retention(
     mut event: Execution,
     served: Result<RetainedRevisions, &StoreError>,
-    observations: Result<usize, &StoreError>,
+    observations: Result<DeletedObservations, &StoreError>,
 ) {
     let failure = match (served, observations) {
         (Err(error), _) | (Ok(_), Err(error)) => Some(of_store(error)),
         (Ok(served), Ok(deleted)) => {
-            event.note("quotaObservationsDeleted", u64::try_from(deleted).unwrap_or(u64::MAX));
+            let count = |deleted| u64::try_from(deleted).unwrap_or(u64::MAX);
+            event.note("quotaObservationsDeleted", count(deleted.readings));
             event.note("servedBytesDeleted", served.deleted_bytes);
             event.note("servedRevisionsDeleted", served.deleted);
             event.note("servedRowsDeleted", served.deleted_rows);
+            event.note("skillObservationsDeleted", count(deleted.skills));
             None
         }
     };

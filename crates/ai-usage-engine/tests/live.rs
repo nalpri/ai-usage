@@ -183,7 +183,7 @@ async fn the_typescript_command_line_drives_the_engine() {
 }
 
 /// The notes that are not compared.
-const ONLY_THERE: [&str; 10] = [
+const ONLY_THERE: [&str; 9] = [
     // A quota reading changes no report of this engine, so it counts no change of the data for one, and publishes none.
     "dataTarget",
     "previousPublishedGeneration",
@@ -195,8 +195,6 @@ const ONLY_THERE: [&str; 10] = [
     "deletedRevisions",
     "deletedRows",
     "expiredRevisions",
-    // This engine observes no Skills yet.
-    "skillObservationsDeleted",
 ];
 
 /// What an engine told, one text for the start and the first command, one for each other command, and one for the stop.
