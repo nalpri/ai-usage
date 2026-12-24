@@ -108,6 +108,18 @@ const FILES = {
       }),
     ]),
   ),
+  // The same for ids that are empty.
+  'unmeasured with empty ids.json': text(
+    snapshotOf([
+      session('', 10, { name: 'Measured' }),
+      session('', 20, {
+        name: 'Unmeasured',
+        source: { parentSourceSessionId: 'gone' },
+        tokens: { cr: 0, cw: 0, in: 0, out: 0 },
+        usageUnavailable: true,
+      }),
+    ]),
+  ),
   // The Sessions of a campaign, one of which was only read elsewhere, and what the machine said beside them.
   'a campaign.json': text(
     snapshotOf(
@@ -251,6 +263,7 @@ const PAIRS = [
   ['a campaign.json', 'the same moment.json'],
   ['a retired dataset.json'],
   ['unmeasured without ids.json'],
+  ['unmeasured with empty ids.json'],
   ['two models.json', 'two models again.json'],
 ];
 const DATASETS = ['datasets in other words.json', 'a deep dataset.json', 'a retired dataset.json'];
