@@ -1,5 +1,6 @@
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
+import { contentSecurityPolicyDirectives } from './sveltekit-content-security-policy.ts';
 import { loopbackBunAdapter } from './sveltekit-loopback-adapter.ts';
 import { resolveSvelteKitOutputPaths, resolveSvelteKitVersionName } from './sveltekit-output-paths.ts';
 import { webClientModuleManifest } from './vite-client-module-manifest.ts';
@@ -36,22 +37,8 @@ export default defineConfig(({ command }) => ({
     sveltekit({
       adapter: loopbackBunAdapter({ out: adapterDirectory, precompress: true }),
       outDir: intermediateDirectory,
-      // ADR 0101: scripts carry a per-response nonce; inline style attributes cannot, so styles stay open.
-      csp: {
-        mode: 'nonce',
-        directives: {
-          'default-src': ['self'],
-          'script-src': ['self'],
-          'style-src': ['self', 'unsafe-inline'],
-          'img-src': ['self'],
-          'font-src': ['self'],
-          'connect-src': ['self'],
-          'object-src': ['none'],
-          'base-uri': ['none'],
-          'form-action': ['self'],
-          'frame-ancestors': ['none'],
-        },
-      },
+      // ADR 0101: scripts carry a per-response nonce.
+      csp: { mode: 'nonce', directives: contentSecurityPolicyDirectives },
       // SvelteKit 3 polls `version.json` hourly by default; this app has never polled.
       version: { name: resolveSvelteKitVersionName(), pollInterval: 0 },
     }),

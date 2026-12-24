@@ -233,7 +233,7 @@ Use [Public package interfaces](public-package-interfaces.md) for import paths.
 The crates under `crates/` port the engine, the store, the reports, the web API,
 the CLI and the MCP server to Rust ([plan 163](../plans/163-rust-backend-and-static-web.md)).
 They stand beside the packages above. No script, launcher or build of the
-application starts or bundles them, and a program that is not ported yet exits
+current application starts or bundles them, and a program that is not ported yet exits
 with status 64 without touching anything. The TypeScript application remains the
 product and the specification.
 
@@ -270,6 +270,19 @@ server fails with a cause instead of showing a wrong value. The
 [crate documentation](../crates/ai-usage-contract/src/lib.rs) says how to add an
 operation. Only `ai-usage-web` may open a connection to another machine, for the
 public page that `quota.announcements` reads.
+
+The web server also gives the pages, as files. They are the pages of
+`apps/web`: [static-app](../apps/web/static-app/shell-adapter.ts) holds routes
+that render the current ones without a server load, and a
+[client](../apps/web/static-app/rpc-client.ts) that implements the interface of
+the current one over the generated client. An operation the server does not have
+fails there with a typed error, which each page shows in its own place. Every
+page starts from one document, the shell. The build names its inline scripts by
+their hash in the content security policy, and lists the paths that are pages.
+An unknown address is a 404 that the application presents, a file that is not
+there a plain 404, and an unknown API its JSON error. No answer carries the date
+of a file, because a browser would then keep the shell of another build. The
+TypeScript server keeps its own build of the same sources.
 
 The harness states the time and stops the candidate in the middle of a write.
 That code is behind the `verification` feature of `ai-usage-platform`. The build

@@ -169,11 +169,14 @@ fn objects_of(connection: &Connection) -> Result<HashSet<(String, String)>, rusq
 }
 
 /// The keys of the metadata, each with whether its migration still has to run. The counters move with every import, and
-/// only their presence matters.
+/// only their presence matters. A key that is no text is none of ours.
 fn metadata_of(connection: &Connection) -> Result<HashSet<(String, bool)>, rusqlite::Error> {
     connection
         .prepare("SELECT key, key LIKE 'migration.%' AND value = 0 FROM usage_store_metadata")?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map([], |row| {
+            let key = row.get_ref(0)?.as_str().unwrap_or_default();
+            Ok((key.to_owned(), row.get::<_, Option<bool>>(1)?.unwrap_or_default()))
+        })?
         .collect()
 }
 

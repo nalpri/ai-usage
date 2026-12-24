@@ -143,6 +143,11 @@ const CASES = [
       UPDATE usage_store_metadata SET value = x'01ff' WHERE key = 'migration.machine-fleet-order-v1'`,
   },
   {
+    name: 'metadata without a name',
+    store: storeOf('88b45743'),
+    change: "INSERT INTO usage_store_metadata VALUES (NULL, 1), (x'6d696772', 0), (x'ff', 0)",
+  },
+  {
     name: 'accounts seen at instants in other spellings, and on a machine without a visible name',
     store: latest,
     change: `
