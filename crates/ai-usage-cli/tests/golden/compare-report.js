@@ -9,7 +9,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DATABASE, publish, REFERENCE, randomOf, randomStore, run } from './report-stores.js';
+import { DATABASE, publish, REFERENCE, randomOf, randomStore, run, withoutSource } from './report-stores.js';
 
 const LINES_OF_A_STORE = 12;
 const MAX_SHOWN = 5;
@@ -77,7 +77,9 @@ try {
     const random = randomOf(seed);
     const home = path.join(directory, String(seed));
     const zone = random.pick(ZONES);
-    const isUsable = await isPublished(path.join(home, DATABASE), randomStore(random));
+    const store = randomStore(random);
+    const damage = random.chance(0.3) ? withoutSource(`ordinal % ${2 + random.below(5)} = 0`) : undefined;
+    const isUsable = await isPublished(path.join(home, DATABASE), { ...store, damage });
     const lines = Array.from({ length: isUsable ? LINES_OF_A_STORE : 0 }, () => linesOf(random));
     const answers = await Promise.all(
       lines.map(async (line) => [line, await run(REFERENCE, home, line, zone), await run([program], home, line, zone)]),

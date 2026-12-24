@@ -1,8 +1,9 @@
 //! A document on its way from the thread that reads the store to whoever reads the output.
 //!
-//! A reader that is slow, as a pager is, holds back the thread that writes the document, so that a long one is never whole
-//! in memory. But that thread keeps one state of the store open, and the engine cannot clean its journal up meanwhile. So
-//! it waits for a few seconds in all, and then goes on: what nobody took yet is kept here.
+//! A reader that is slow, as a pager is, holds back the thread that writes the document, so that little of a long one is in
+//! memory. But that thread keeps one state of the store open, and the engine cannot clean its journal up meanwhile. So it
+//! waits for a few seconds in all, and then goes on: what nobody took yet is kept here, which is all the rest of the
+//! document when nobody reads any more.
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +17,7 @@ use crate::output::Output;
 const CHUNK_BYTES: usize = 64 * 1024;
 /// What may wait for the reader before the writer does.
 const MAX_WAITING_BYTES: usize = 32 * CHUNK_BYTES;
+/// How long the writer waits for the reader in all. Nothing bounds what is kept after that but the document.
 const PATIENCE: Duration = Duration::from_secs(5);
 
 enum Part {

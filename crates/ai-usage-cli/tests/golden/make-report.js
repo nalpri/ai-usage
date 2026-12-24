@@ -10,7 +10,20 @@ import { Database } from 'bun:sqlite';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DATABASE, NOW, publish, REFERENCE, randomOf, randomStore, run, session, supportOf } from './report-stores.js';
+import {
+  DATABASE,
+  groupsOf,
+  MEASURED,
+  NOW,
+  publish,
+  REFERENCE,
+  randomOf,
+  randomStore,
+  run,
+  session,
+  supportOf,
+  withoutSource,
+} from './report-stores.js';
 
 const PRIVATE = 0o700;
 const ZONES = ['Europe/Paris', 'America/St_Johns', 'UTC'];
@@ -34,11 +47,13 @@ const THREE = [
 
 /** Changes the text of the rows, and what the revision says of their length, so that only the change itself is wrong. */
 const rewriteRows = (from, to) =>
-  `UPDATE served_report_rows SET source_row_json = replace(source_row_json, '${from}', '${to}');
-   UPDATE served_report_revisions SET rows_bytes = (
-     SELECT 1 + COUNT(*) + SUM(length(CAST(source_row_json AS BLOB))) FROM served_report_rows)`;
+  `UPDATE served_report_rows SET source_row_json = replace(source_row_json, '${from}', '${to}'); ${MEASURED}`;
 
 const damaged = (damage, content = {}) => ({ damage, rows: THREE, ...content });
+
+const NOTHING = { cr: 0, cw: 0, in: 0, out: 0 };
+const UNMEASURED = { tokens: NOTHING, usageUnavailable: true };
+const IN_A_GROUP = { extra: { projectGroupId: 'group', projectSourceId: 'source' } };
 
 const STORES = {
   // Nothing was ever read here, not even by an engine.
@@ -57,6 +72,28 @@ const STORES = {
     }),
   },
   ...Object.fromEntries([11, 15, 23, 24, 31].map((seed) => [`random ${seed}`, randomStore(randomOf(seed))])),
+  'rows without a source': {
+    damage: withoutSource('ordinal > 0'),
+    isReadable: true,
+    rows: [...THREE, session('unmeasured', 2, UNMEASURED)],
+  },
+  // A negative zero is no less than another one.
+  'a negative zero': {
+    damage: `UPDATE served_report_rows SET source_row_json = replace(source_row_json, '"tokenTotal":0', '"tokenTotal":-0')
+      WHERE ordinal = 0`,
+    isReadable: true,
+    rows: ['negative', 'zero'].map((id) => session(id, 5, UNMEASURED)),
+  },
+  // No number holds their sum exactly, so it tells the order in which they were added. Nothing publishes so many.
+  'very large counters': {
+    damage: rewriteRows(':1000001', `:${Number.MAX_SAFE_INTEGER}`),
+    isReadable: true,
+    rows: [
+      session('large', 5, { ...IN_A_GROUP, tokens: { ...NOTHING, in: 1_000_001 } }),
+      session('small', 4, { ...IN_A_GROUP, tokens: { cr: 1, cw: 1, in: 1, out: 1 } }),
+    ],
+    support: supportOf({ projectGroups: groupsOf({ group: ['source'] }) }),
+  },
   'an older version': damaged('PRAGMA user_version = 4'),
   'the first version': damaged('PRAGMA user_version = 1'),
   'a newer version': damaged('PRAGMA user_version = 99'),
@@ -132,7 +169,8 @@ const linesOf = (store, content) => {
   if (store === 'three') {
     return [...VIEWS, ...FILTERS, ...REFUSED];
   }
-  return content === null || content.rows === undefined || content.damage !== undefined ? OF_A_DAMAGED_STORE : VIEWS;
+  const isReadable = content?.rows !== undefined && (content.damage === undefined || content.isReadable);
+  return isReadable ? VIEWS : OF_A_DAMAGED_STORE;
 };
 
 /** What the reference left in the tables of its reports, as statements for a store of the same version. */

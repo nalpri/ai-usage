@@ -39,7 +39,7 @@ impl Report<'_> {
         }
         let mut separator = "[\n  ";
         self.visit(usize::MAX, |row| {
-            let (json, members) = row.members(row.entry.fact.root_source_session_id.as_deref())?;
+            let (json, members) = row.members(row.entry.root.as_deref())?;
             // No text holds an end of line in JSON.
             let lines = json.spelled(&pretty(&members)).replace('\n', "\n  ");
             out.write_all(separator.as_bytes())?;

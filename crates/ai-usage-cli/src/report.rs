@@ -12,6 +12,7 @@ use std::io::Write as _;
 use ai_usage_control::command::Command;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::provenance::InvalidPrice;
+use ai_usage_platform::clock::Clock;
 use ai_usage_reports::report::{Report, ReportError, ReportQuery};
 use ai_usage_store::StoreSnapshot;
 use ai_usage_store::served::ServedRevision;
@@ -37,9 +38,9 @@ struct Published {
 
 /// How the report is written.
 struct Writing {
+    clock: Clock,
     colours: Colours,
     format: Format,
-    now: Instant,
     query: ReportQuery,
     since: Result<(), NoSuchDay>,
     zone: TimeZone,
@@ -47,8 +48,8 @@ struct Writing {
 
 impl Program<'_> {
     /// Nothing is written before every Session was read and judged, and a person who stops the program before that gets
-    /// nothing. From then on it is written to its end, also after a first signal. All of it is a document: a reader that
-    /// leaves before its end makes the command fail, whatever the format.
+    /// nothing. From then on it is written to its end, also after a first signal, unless the terminal was closed. All of
+    /// it is a document: a reader that leaves before its end makes the command fail, whatever the format.
     pub(crate) async fn report(
         &self,
         arguments: ReportArguments,
@@ -64,11 +65,11 @@ impl Program<'_> {
             self.collect(&arguments).await?
         };
         let writing = Writing {
+            clock: self.clock,
             colours: Colours {
                 are_shown: arguments.colours.unwrap_or(self.is_terminal),
             },
             format: arguments.format,
-            now: Instant::from(self.clock.now()),
             query: arguments.query(since.unwrap_or_default()),
             since: since.map(|_| ()),
             zone: self.zone.clone(),
@@ -106,8 +107,8 @@ impl Writing {
         published: Published,
         mut writer: StreamWriter,
     ) -> Result<Result<(), CliError>, ai_usage_store::StoreError> {
-        let now = self.now.ms();
-        ServedRevision::read(snapshot, published.revision.as_deref(), now, |revision| {
+        let now = || self.now().ms();
+        ServedRevision::read_when(snapshot, published.revision.as_deref(), now, |revision| {
             let report = Report::read(revision, self.query.clone(), published.warnings)?;
             match self.write_report(report, &mut writer) {
                 Ok(()) => Ok(Ok(())),
@@ -115,6 +116,10 @@ impl Writing {
                 Err(failure) => Ok(Err(failure.into())),
             }
         })
+    }
+
+    fn now(&self) -> Instant {
+        Instant::from(self.clock.now())
     }
 
     fn write_report(&self, mut report: Report<'_>, writer: &mut StreamWriter) -> Result<(), ReportFailure> {
@@ -140,7 +145,7 @@ impl Writing {
     fn table(&self, report: &mut Report<'_>, is_wide: bool, warnings: &str) -> Result<String, ReportFailure> {
         let mut table = Table::new(self.colours, is_wide, self.zone.clone());
         let mut priced: Result<(), InvalidPrice> = Ok(());
-        let summary = report.summarize(self.now, |row| {
+        let summary = report.summarize(self.now(), |row| {
             if priced.is_ok() {
                 priced = table.add(row);
             }

@@ -47,6 +47,7 @@ impl SourceRow {
         self.stored(self.member(name))
     }
 
+    /// `None` as well for a row that says nothing of where it was read.
     pub fn source_text(&self, name: &str) -> Option<String> {
         self.stored(self.member("source")?.get(name))
     }
@@ -64,7 +65,8 @@ impl SourceRow {
 fn is_valid(row: &Map<String, Value>, order: &TextOrder) -> bool {
     REQUIRED
         .iter()
-        .filter(|name| !OF_THE_STORE.contains(name))
+        // The store needs to know where a row was read, a report does not.
+        .filter(|name| !OF_THE_STORE.contains(name) && **name != "source")
         .all(|name| row.contains_key(*name))
         && row.iter().all(|(name, value)| match name.as_str() {
             // The one spelling of `Date.toISOString`.

@@ -77,6 +77,17 @@ impl ServedRevision<'_> {
         now: i64,
         read: impl FnOnce(&ServedRevision<'_>) -> Result<T, StoreFailure>,
     ) -> Result<T, StoreError> {
+        Self::read_when(snapshot, wanted, || now, read)
+    }
+
+    /// The same for whoever may have waited long for the store. The clock is only read once the revision was found, so that
+    /// one that expired meanwhile is not taken for one that is there.
+    pub fn read_when<T>(
+        snapshot: &StoreSnapshot,
+        wanted: Option<&str>,
+        now: impl FnOnce() -> i64,
+        read: impl FnOnce(&ServedRevision<'_>) -> Result<T, StoreFailure>,
+    ) -> Result<T, StoreError> {
         snapshot.read(READ, |connection| {
             ServedRevision::open(connection, wanted, now)
                 .and_then(|revision| read(&revision))
@@ -131,7 +142,7 @@ impl ServedRevision<'_> {
 }
 
 impl<'a> ServedRevision<'a> {
-    fn open(connection: &'a Connection, wanted: Option<&str>, now: i64) -> Result<Self, StoreFailure> {
+    fn open(connection: &'a Connection, wanted: Option<&str>, now: impl FnOnce() -> i64) -> Result<Self, StoreFailure> {
         let unavailable = || {
             StoreFailure::stated(
                 StoreErrorReason::RevisionUnavailable,
@@ -145,7 +156,7 @@ impl<'a> ServedRevision<'a> {
             return Err(unavailable());
         }
         let record = Record::find(connection, wanted)?.ok_or_else(unavailable)?;
-        if !record.is_current && record.expires_at <= now {
+        if !record.is_current && record.expires_at <= now() {
             return Err(StoreFailure::stated(
                 StoreErrorReason::RevisionExpired,
                 format!("Revision {} expired at {}", record.revision, record.expires_at),

@@ -114,6 +114,14 @@ const groupOf = (id, sources) => ({
 
 export const groupsOf = (groups) => Object.entries(groups).map(([id, sources]) => groupOf(id, sources));
 
+/** Has a revision say of its rows how long they are now. */
+export const MEASURED = `UPDATE served_report_revisions SET rows_bytes = (
+  SELECT max(2, 1 + COUNT(*) + TOTAL(length(CAST(source_row_json AS BLOB)))) FROM served_report_rows)`;
+
+/** Published rows need not say where they were read. These no longer do. */
+export const withoutSource = (rows) =>
+  `UPDATE served_report_rows SET source_row_json = json_remove(source_row_json, '$.source') WHERE ${rows}; ${MEASURED}`;
+
 /** Publishes the rows as the one revision of a new store. */
 export const publish = async (dbPath, { damage, rows, support = supportOf() }) => {
   await mkdir(path.dirname(dbPath), { mode: PRIVATE, recursive: true });
@@ -164,6 +172,10 @@ export const REFERENCE = [
   path.join(root, 'apps/cli/src/main.ts'),
 ];
 
+/** Two texts are the same only when their bytes are. Bytes that are no text are refused. */
+const textOf = async (stream) =>
+  new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await new Response(stream).arrayBuffer());
+
 /** The exit code and the bytes of both outputs of one command line. */
 export const run = async (program, home, options, zone) => {
   const child = Bun.spawn([...program, ...options], {
@@ -172,11 +184,7 @@ export const run = async (program, home, options, zone) => {
     stderr: 'pipe',
     stdout: 'pipe',
   });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
+  const [stdout, stderr, code] = await Promise.all([textOf(child.stdout), textOf(child.stderr), child.exited]);
   return { code, stderr: stderr.replaceAll(home, '<home>'), stdout };
 };
 
