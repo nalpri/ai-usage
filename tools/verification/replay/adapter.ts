@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
+import type { Found } from '../sandbox/discovery';
 import { type Clock, DEFAULT_LAYOUT, INNER, INTERRUPTED_LOG, type Layout } from '../sandbox/environment';
 import type { RunningStep, Sandbox, StepResult } from '../sandbox/sandbox';
 import type { HttpRequest, InterruptionPoint, ProductAction } from './action';
@@ -25,7 +26,8 @@ const NOTICE_MS = 1000;
 const DETAIL_LENGTH = 2000;
 /**
  * What is left in one replay, which has one sandbox, of the time for documents that are there to become right. Only one
- * that never does costs some of it. A right one is waited for as long as it takes, at each start of an engine.
+ * that never does costs some of it, and only the time since it was there. A right one is waited for as long as it takes,
+ * at each start of an engine.
  */
 const publishingTime = new WeakMap<Sandbox, number>();
 /** What the decoy prints holds both outputs of a command, each up to the limit of a step, as JSON spells them. */
@@ -289,17 +291,16 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
               };
         });
       };
-      /** Why no client would trust the document of an engine. A server that is asked at a known port has none. */
-      const refusedFor = async ({ port, rendezvous }: typeof reached): Promise<string | null> => {
+      /** Whether a client would trust the document of an engine. A server that is asked at a known port has none. */
+      const find = async ({ port, rendezvous }: typeof reached): Promise<Found> => {
         if (rendezvous === undefined) {
-          return null;
+          return { canBeAsked: true, refusal: null, thereMs: 0 };
         }
         const publishMs = publishingTime.get(sandbox) ?? READY_TIMEOUT_MS;
-        const found = [rendezvous, product, port, databaseIn(places), READY_TIMEOUT_MS, publishMs].map(String);
-        const askedAt = performance.now();
+        const place = [rendezvous, product, port, databaseIn(places), READY_TIMEOUT_MS, publishMs].map(String);
         const probe = sandbox.start({
           clock,
-          command: [...BUN, `${INNER.verifier}/discovery-check.ts`, ...found],
+          command: [...BUN, `${INNER.verifier}/discovery-check.ts`, ...place],
           env: environment,
           timeoutMs: PROBE_TIMEOUT_MS,
         });
@@ -307,18 +308,22 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         if (!isDone(answered)) {
           throw probeFailed('The reader of the discovery document', answered);
         }
-        const refusal = JSON.parse(answered.stdout) as string | null;
-        if (refusal !== null) {
-          publishingTime.set(sandbox, Math.max(0, publishMs - (performance.now() - askedAt)));
+        const found = JSON.parse(answered.stdout) as Found;
+        if (found.refusal !== null) {
+          publishingTime.set(sandbox, Math.max(0, publishMs - found.thereMs));
         }
-        return refusal;
+        return found;
       };
       let result: Result | null = null;
       let discovery: string | null = null;
       try {
-        discovery = await refusedFor(reached);
+        const { canBeAsked, refusal } = await find(reached);
+        discovery = refusal;
         // It is asked all the same: what is wrong with the document is told, and everything else is still compared.
-        result = await during(ask);
+        // Only without a token there is nothing to ask it with. The action then has no answers, and says why.
+        if (canBeAsked) {
+          result = await during(ask);
+        }
       } catch (error) {
         // A server that ended by itself is a fact about the application. Any other failure is the harness's own.
         if (!hasEnded) {

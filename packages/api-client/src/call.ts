@@ -63,18 +63,15 @@ export const call = async <Answer, Refusal>(
   { headers, origin = '', signal }: CallOptions = {},
 ): Promise<Called<Answer, Refusal>> => {
   const body = JSON.stringify(request);
-  let status: number;
-  let answer: string;
+  let response: Response;
   try {
-    const response = await fetch(`${origin}${operation.path}`, {
+    response = await fetch(`${origin}${operation.path}`, {
       body,
       headers: { ...headers, 'content-type': 'application/json' },
       method: 'POST',
       redirect: 'error',
       signal: signal ?? null,
     });
-    status = response.status;
-    answer = await response.text();
   } catch {
     signal?.throwIfAborted();
     return {
@@ -83,7 +80,14 @@ export const call = async <Answer, Refusal>(
       status: null,
     };
   }
-  const value = parsed(answer);
+  const { status } = response;
+  let value: unknown;
+  try {
+    value = parsed(await response.text());
+  } catch {
+    signal?.throwIfAborted();
+    return incompatible(status, { expected: 'an answer that is whole', path: '' });
+  }
   if (status === 200) {
     const given = conforming(operation.answer, value);
     return given.mismatch === null ? { ok: true, value: given.value } : incompatible(status, given.mismatch);

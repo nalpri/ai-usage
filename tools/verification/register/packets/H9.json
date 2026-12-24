@@ -1,0 +1,31 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "What a collection keeps of the histories of a coding tool: each call once, whoever copied it, and nothing it could not read without saying so",
+    "What pages, searches, filters, cursors, campaigns and activity tell of a few hundred Sessions, and what they refuse",
+    "What is said of a store of another version, of another shape or in pieces, which is left as it is"
+  ],
+  "checks": [
+    "H9.collection-claude-histories",
+    "H9.collection-codex-histories",
+    "H9.report-sessions-at-scale-small",
+    "H9.store-refused-versions",
+    "H9.detects-collection-mutations",
+    "H9.detects-codex-mutations",
+    "H9.detects-session-mutations",
+    "H9.detects-refused-store-mutations"
+  ],
+  "data": [],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H9",
+  "owner": "histories",
+  "prerequisites": ["H4"],
+  "stopCondition": "What the reference stores of a history cannot be told from what it stores by chance.",
+  "title": "Hold what is collected from histories and shown of it to observable facts",
+  "version": 1
+}

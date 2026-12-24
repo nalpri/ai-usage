@@ -8,7 +8,11 @@ import { ToolBehaviour, toolFiles } from './fake-tools';
 import { assertRelativePath, type World, writeFixture } from './world';
 
 const FixtureFile = Schema.Struct({
+  /** Added at the end of the file that is there, which stays the same file, as a program that keeps it open does. */
+  appended: Schema.optionalKey(Schema.Literal(true)),
   content: Schema.String,
+  /** How `content` spells bytes that are no text. */
+  encoding: Schema.optionalKey(Schema.Literal('base64')),
   /** Modification time as a canonical UTC instant. Histories are ordered and selected by it. */
   modifiedAt: Schema.optionalKey(Schema.String),
 });
@@ -54,7 +58,9 @@ export const decodeFixture = (value: unknown): Fixture => {
       throw new VerificationRefusal('provider.real-forbidden', `The fixture asks for the installed ${name}.`);
     }
   }
-  decodeFiles(fixture.files);
+  if (Object.values(decodeFiles(fixture.files)).some(({ appended }) => appended)) {
+    throw new VerificationRefusal('fixture.nothing-to-append', 'The fixture adds to a file before there is one.');
+  }
   return fixture;
 };
 
@@ -68,8 +74,8 @@ export const installFixture = async (world: World, fixture: Fixture): Promise<vo
   for (const [name, behaviour] of Object.entries(fixture.tools)) {
     await installTool(world, name, behaviour);
   }
-  for (const [relativePath, { content, modifiedAt }] of Object.entries(fixture.files)) {
-    const target = await writeFixture(world.work, relativePath, content);
+  for (const [relativePath, { content, encoding = 'utf8', modifiedAt }] of Object.entries(fixture.files)) {
+    const target = await writeFixture(world.work, relativePath, Buffer.from(content, encoding));
     if (modifiedAt !== undefined) {
       await utimes(target, new Date(modifiedAt), new Date(modifiedAt));
     }

@@ -61,6 +61,7 @@ describe('the client of the static pages', () => {
     ['InvalidInput', 500, { reason: 'range-invalid' }, true],
     ['Unavailable', 500, {}, true],
     ['Unavailable', 500, null, false],
+    ['ForbiddenDemo', 500, {}, true],
     ['INTERNAL_SERVER_ERROR', 500, null, false],
     ['UntrustedHost', 403, null, false],
     ['NotFound', 404, null, false],
@@ -100,6 +101,12 @@ describe('the client of the static pages', () => {
       code: 'Unavailable',
       defined: true,
       message: 'This server does not answer report.revisionBootstrap yet.',
+    });
+    // This one declares no such error, so its page tells a failure of the server.
+    expect(await refusalOf(rpc.runtime.reportPerfEnabled({}))).toMatchObject({
+      code: 'Unavailable',
+      defined: false,
+      status: 501,
     });
     expect(requests).toEqual([]);
   });

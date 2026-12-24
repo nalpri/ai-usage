@@ -104,13 +104,19 @@
       "statement": "Tokens without a price stay counted, and the price says that it is partial"
     },
     "report.repeated-call-counts-once": {
-      "evidence": ["report.pinned-revision/first-revision"],
+      "evidence": [
+        "report.pinned-revision/first-revision",
+        "collection.claude-histories/each-call-counts-once"
+      ],
       "packet": "P",
       "source": "packages/local-machine/src/claude-session-facts.ts",
       "statement": "A call written twice in a transcript counts once"
     },
     "report.unchanged-capture-renews-only-its-term": {
-      "evidence": [],
+      "evidence": [
+        "collection.claude-histories/unchanged-histories-write-nothing",
+        "collection.codex-histories/unchanged-histories-write-nothing"
+      ],
       "packet": "P",
       "source": "packages/usage-store/src/served-report-store.ts",
       "statement": "Collecting the same facts again extends a revision and writes no other"
@@ -134,7 +140,10 @@
       "statement": "Days, weeks and months follow the reader's time zone, both clock changes included"
     },
     "report.search-and-filters": {
-      "evidence": [],
+      "evidence": [
+        "report.sessions-at-scale-small/pages",
+        "report.sessions-at-scale-small/whole-lists"
+      ],
       "packet": "C2",
       "source": "packages/usage-store/src/served-query-catalog.ts",
       "statement": "Search and filters treat Unicode, unknown values and combinations as the reference does"
@@ -157,13 +166,25 @@
       "statement": "Each supported version is upgraded once, on a copy, and opens unchanged afterwards"
     },
     "store.newer-is-refused": {
-      "evidence": [],
+      "evidence": [
+        "store.refused-versions/commands",
+        "store.refused-versions/pages",
+        "store.refused-versions/readers-change-nothing",
+        "store.refused-versions/writers",
+        "store.refused-versions/recorded-as-made"
+      ],
       "packet": "B3",
       "source": "packages/usage-store/src/connections.ts",
       "statement": "A store of a later version is refused and left as it is"
     },
     "store.corrupt-is-refused": {
-      "evidence": [],
+      "evidence": [
+        "store.refused-versions/commands",
+        "store.refused-versions/pages",
+        "store.refused-versions/readers-change-nothing",
+        "store.refused-versions/writers",
+        "store.refused-versions/recorded-as-made"
+      ],
       "packet": "B3",
       "source": "packages/usage-store/src/connections.ts",
       "statement": "A damaged store is refused, neither repaired nor replaced"
@@ -318,15 +339,15 @@
     }
   },
   "counts": {
-    "cases": { "covered": 67, "pending": 0 },
+    "cases": { "covered": 101, "pending": 0 },
     "cli.command": { "covered": 33, "pending": 12 },
-    "collection.source": { "covered": 3, "pending": 62 },
-    "engine.command": { "covered": 9, "pending": 66 },
+    "collection.source": { "covered": 11, "pending": 54 },
+    "engine.command": { "covered": 11, "pending": 64 },
     "engine.endpoint": { "covered": 3, "pending": 9 },
     "engine.mode": { "covered": 6, "pending": 6 },
     "mcp.tool": { "covered": 0, "pending": 21 },
     "store.migration-marker": { "covered": 0, "pending": 4 },
-    "store.object": { "covered": 135, "pending": 26 },
+    "store.object": { "covered": 139, "pending": 22 },
     "store.query": { "covered": 0, "pending": 16 },
     "store.version-gate": { "covered": 0, "pending": 4 },
     "web.handler": { "covered": 0, "pending": 4 },
@@ -335,11 +356,11 @@
     "web.page": { "covered": 0, "pending": 28 },
     "web.path-reading": { "covered": 0, "pending": 9 },
     "web.redirect": { "covered": 0, "pending": 3 },
-    "web.rpc": { "covered": 11, "pending": 139 },
+    "web.rpc": { "covered": 36, "pending": 114 },
     "web.server-load": { "covered": 0, "pending": 18 },
     "web.shell": { "covered": 0, "pending": 4 },
     "web.universal-load": { "covered": 0, "pending": 16 },
-    "behaviours": { "covered": 13, "pending": 34 }
+    "behaviours": { "covered": 17, "pending": 30 }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
   "surfaces": {
@@ -552,15 +573,27 @@
       },
       "claude.sessions": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
+          "absent": ["collection.claude-histories/source-states"],
+          "degraded": [
+            "collection.claude-histories/what-was-left-out-is-said",
+            "collection.claude-histories/each-call-counts-once",
+            "collection.claude-histories/unreadable-remains-retire-nothing",
+            "collection.claude-histories/growing-transcript"
+          ],
+          "disabled": [
+            "collection.claude-histories/source-states",
+            "collection.claude-histories/retired-session"
+          ],
           "healthy": [
             "report.pinned-revision/first-revision",
             "report.pinned-revision/after-a-newer-revision",
-            "cli.reports/rows"
+            "cli.reports/rows",
+            "collection.claude-histories/source-states"
           ],
-          "resumed": []
+          "resumed": [
+            "collection.claude-histories/retired-session",
+            "collection.claude-histories/report"
+          ]
         },
         "packet": "P"
       },
@@ -576,11 +609,26 @@
       },
       "codex.sessions": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": ["cli.reports/rows"],
-          "resumed": []
+          "absent": ["collection.codex-histories/source-states"],
+          "degraded": [
+            "collection.codex-histories/what-was-left-out-is-said",
+            "collection.codex-histories/each-answer-counts-once",
+            "collection.codex-histories/archive-that-becomes-whole",
+            "collection.codex-histories/report"
+          ],
+          "disabled": [
+            "collection.codex-histories/source-states",
+            "collection.codex-histories/served-sessions"
+          ],
+          "healthy": [
+            "cli.reports/rows",
+            "collection.codex-histories/source-states",
+            "collection.codex-histories/record-across-two-reads"
+          ],
+          "resumed": [
+            "collection.codex-histories/growing-rollout",
+            "collection.codex-histories/new-while-disabled"
+          ]
         },
         "packet": "C1"
       },
@@ -778,7 +826,11 @@
         "packet": "C2"
       },
       "set-source-enabled": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["collection.claude-histories/parity/disable"],
+          "effects": ["collection.claude-histories/public-files"],
+          "refusal": []
+        },
         "packet": "C1"
       },
       "start-delegation": {
@@ -1181,14 +1233,14 @@
       "table codex_work_collection_coverage": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.codex-histories/parity/first"]
         },
         "packet": "B3"
       },
       "table codex_work_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.codex-histories/parity/first"]
         },
         "packet": "B3"
       },
@@ -1363,7 +1415,7 @@
       "table session_launch_edges": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.claude-histories/lineage"]
         },
         "packet": "B3"
       },
@@ -1377,7 +1429,7 @@
       "table skill_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.claude-histories/skill-is-used-once"]
         },
         "packet": "B3"
       },
@@ -1748,11 +1800,22 @@
     },
     "web.rpc": {
       "campaign.labelOverrides": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [
+            "report.sessions-at-scale-small/campaign-name",
+            "report.sessions-at-scale-small/current-revision"
+          ],
+          "effects": ["report.sessions-at-scale-small/read-effects"],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "campaign.setLabelOverride": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["report.sessions-at-scale-small/campaign-name"],
+          "effects": ["report.sessions-at-scale-small/public-files"],
+          "refusal": ["report.sessions-at-scale-small/campaign-name"]
+        },
         "packet": "C2"
       },
       "delegation.cancel": {
@@ -1803,19 +1866,35 @@
         "packet": "Q"
       },
       "report.activityRange": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["report.sessions-at-scale-small/activity"],
+          "effects": ["report.sessions-at-scale-small/read-effects"],
+          "refusal": ["report.sessions-at-scale-small/refusals"]
+        },
         "packet": "C2"
       },
       "report.focusedBreakdown": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": ["report.sessions-at-scale-small/refusals"]
+        },
         "packet": "C2"
       },
       "report.focusedOverview": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": ["report.sessions-at-scale-small/refusals"]
+        },
         "packet": "C2"
       },
       "report.focusedSupport": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": ["report.sessions-at-scale-small/refusals"]
+        },
         "packet": "C2"
       },
       "report.revisionBootstrap": {
@@ -1829,7 +1908,7 @@
             "report.pinned-revision/read-effects",
             "store.missing/effects"
           ],
-          "refusal": ["store.missing/pages"]
+          "refusal": ["store.missing/pages", "store.refused-versions/pages"]
         },
         "packet": "P"
       },
@@ -1838,19 +1917,38 @@
         "packet": "I"
       },
       "session.campaignChildren": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [
+            "report.sessions-at-scale-small/followed",
+            "report.sessions-at-scale-small/next-pages"
+          ],
+          "effects": ["report.sessions-at-scale-small/read-effects"],
+          "refusal": ["report.sessions-at-scale-small/refusals"]
+        },
         "packet": "C2"
       },
       "session.detail": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["report.sessions-at-scale-small/followed"],
+          "effects": ["report.sessions-at-scale-small/read-effects"],
+          "refusal": ["report.sessions-at-scale-small/refusals"]
+        },
         "packet": "C1"
       },
       "session.lookup": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["report.sessions-at-scale-small/followed"],
+          "effects": ["report.sessions-at-scale-small/read-effects"],
+          "refusal": ["report.sessions-at-scale-small/refusals"]
+        },
         "packet": "C2"
       },
       "session.neighbors": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["report.sessions-at-scale-small/followed"],
+          "effects": ["report.sessions-at-scale-small/read-effects"],
+          "refusal": ["report.sessions-at-scale-small/refusals"]
+        },
         "packet": "C2"
       },
       "session.page": {
@@ -1859,18 +1957,29 @@
             "report.pinned-revision/first-revision",
             "report.pinned-revision/next-page",
             "report.pinned-revision/after-a-newer-revision",
-            "report.pinned-revision/page-identity"
+            "report.pinned-revision/page-identity",
+            "report.sessions-at-scale-small/pages",
+            "report.sessions-at-scale-small/next-pages",
+            "report.sessions-at-scale-small/whole-lists"
           ],
-          "effects": ["report.pinned-revision/read-effects"],
+          "effects": [
+            "report.pinned-revision/read-effects",
+            "report.sessions-at-scale-small/read-effects"
+          ],
           "refusal": [
             "report.pinned-revision/expired-revision",
-            "report.pinned-revision/unknown-revision"
+            "report.pinned-revision/unknown-revision",
+            "report.sessions-at-scale-small/refusals"
           ]
         },
         "packet": "P"
       },
       "session.vcs": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": ["report.sessions-at-scale-small/read-effects"],
+          "refusal": ["report.sessions-at-scale-small/refusals"]
+        },
         "packet": "C1"
       },
       "skills.createTargetDirectory": {

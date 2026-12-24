@@ -21,6 +21,7 @@ use crate::envelope::{CancellationResult, CommandRequest, CommandResult, ErrorRe
 use crate::error::{ContractError, ControlError, ErrorCode, ErrorPayload, Operation, Refusal};
 use crate::event::{Event, Payload};
 use crate::identity::{CommandId, EventId, InstanceId, TargetId};
+use crate::javascript::decoded;
 use crate::rendezvous::{Rendezvous, RendezvousError};
 use crate::status::Status;
 use crate::stream::EventStream;
@@ -122,12 +123,12 @@ impl Client {
     /// [`ErrorCode::CommandRejected`] and what is wrong in it, and nothing is sent.
     pub async fn execute(&self, command: &Command, command_id: &CommandId) -> Result<CommandResult, ControlError> {
         let operation = Operation::Command;
-        let request = CommandRequest {
-            command: command.clone(),
-            command_id: command_id.clone(),
-        };
-        let body = request
-            .to_json()
+        let body = command
+            .as_read()
+            .and_then(|command| {
+                let command_id = command_id.clone();
+                CommandRequest { command, command_id }.to_json()
+            })
             .map_err(|error| ControlError::new(ErrorCode::CommandRejected, operation, error.to_string()))?;
         let exchange = Exchange {
             operation,
@@ -389,8 +390,8 @@ async fn read_json(mut response: Response, largest: usize, operation: Operation)
         }
         bytes.extend_from_slice(&chunk);
     }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| ControlError::invalid(operation, "Usage engine response is not valid UTF-8."))?;
+    let text =
+        decoded(bytes).ok_or_else(|| ControlError::invalid(operation, "Usage engine response is not valid UTF-8."))?;
     json_input::from_str(&text)
         .map_err(|_| ControlError::invalid(operation, "Usage engine response is not valid JSON."))
 }
