@@ -37,7 +37,7 @@ const DEMANDS: usize = 16;
 const PROGRESS: usize = 32;
 /// A provider that keeps failing is asked at every second cadence. That is as slow as it gets: one that answers again is
 /// then never without a reading for three cadences.
-const LONGEST_BACK_OFF: u32 = 2;
+pub(crate) const LONGEST_BACK_OFF: u32 = 2;
 
 /// How often it is looked whether the machine slept. A provider is best not asked right when it wakes: the network needs
 /// longer.
@@ -176,21 +176,23 @@ struct Queued {
 #[derive(Clone, Copy)]
 struct Due {
     at: Instant,
-    /// Whether the machine slept while the source waited.
-    has_slept: bool,
+    /// How long the machine slept after that.
+    asleep: Duration,
 }
 
 impl Due {
     /// The clock stood still for so long.
     fn advance(&mut self, slept: Duration) {
         self.at = self.at.checked_sub(slept).unwrap_or_else(Instant::now);
-        self.has_slept = true;
+        self.asleep += slept.min(self.at.elapsed());
     }
 
     /// Why nothing was read for a cadence or longer after it was due, and for how many. What was not read is unknown.
     fn miss(self, cadence: Duration, queued_for: Duration) -> Option<(Miss, u64)> {
-        let missed = self.at.elapsed().as_secs() / cadence.as_secs().max(1);
-        let miss = if self.has_slept {
+        let late = self.at.elapsed();
+        let missed = late.as_secs() / cadence.as_secs().max(1);
+        // A nap does not explain a morning.
+        let miss = if self.asleep >= late / 2 {
             Miss::MachineAsleep
         } else if queued_for >= cadence {
             Miss::LaneBusy
@@ -431,6 +433,8 @@ impl Scheduler {
             return;
         };
         self.lane(lane).is_running = false;
+        // A sleep during the run is over, and moves nothing that is set from here on.
+        self.note_sleep();
         let now = self.clock.now();
         self.state.finish(source, &result, now);
         self.schedule_next(source, lane, &result, now);
@@ -446,7 +450,7 @@ impl Scheduler {
         if !self.stopping.is_cancelled() && self.state.schedule(source, due_at.unwrap_or(now), now) {
             let due = Due {
                 at: Instant::now() + due_in,
-                has_slept: false,
+                asleep: Duration::ZERO,
             };
             self.timers.insert(source, due);
         }

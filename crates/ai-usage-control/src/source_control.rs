@@ -21,7 +21,8 @@ pub const MOST_RUNNING: u64 = 8;
 pub const WARNINGS_OF_A_SOURCE: usize = 8;
 
 const MILLISECONDS_OF_A_DAY: u64 = 24 * 60 * 60 * 1000;
-const LONGEST_QUEUE_DELAY: u64 = LARGEST_QUEUE * MILLISECONDS_OF_A_DAY;
+/// The longest time that a status tells a source to have waited, in milliseconds.
+pub const LONGEST_QUEUE_DELAY: u64 = LARGEST_QUEUE * MILLISECONDS_OF_A_DAY;
 
 vocabulary! {
     pub enum Policy {

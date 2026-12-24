@@ -428,7 +428,7 @@ async fn a_source_that_was_due_while_the_machine_slept_is_read_once_soon_after()
 async fn a_reading_that_was_due_for_a_cadence_was_missed_for_a_reason() {
     let mut due = Due {
         at: Instant::now(),
-        has_slept: false,
+        asleep: Duration::ZERO,
     };
     pass(CADENCE - MOMENT).await;
     assert_eq!(due.miss(CADENCE, Duration::ZERO), None);
@@ -437,6 +437,35 @@ async fn a_reading_that_was_due_for_a_cadence_was_missed_for_a_reason() {
     assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::LaneBusy, 1)));
     due.advance(10 * CADENCE);
     assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::MachineAsleep, 11)));
+
+    // A sleep that was over before the date has nothing to do with it, and a short one after it explains little.
+    let mut due = Due {
+        at: Instant::now() + CADENCE,
+        asleep: Duration::ZERO,
+    };
+    due.advance(CADENCE / 2);
+    pass(2 * CADENCE).await;
+    due.advance(SHORTEST_SLEEP);
+    assert_eq!(due.miss(CADENCE, Duration::ZERO), Some((Miss::EngineHeldUp, 1)));
+    assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::LaneBusy, 1)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reading_during_which_the_machine_slept_is_not_made_again_at_once() {
+    for slept in [100 * CADENCE, CADENCE - LOOK] {
+        let permits = Arc::new(Semaphore::new(0));
+        let source = held(SourceId::ClaudeUsageLimits, Lane::Provider, &permits);
+        let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+        pass(MOMENT).await;
+        assert_eq!(source.started(), 1);
+        // The end of the run is the first thing that the engine hears of after it woke.
+        *scheduled.slept.lock().unwrap() += slept;
+        permits.add_permits(2);
+        pass(CADENCE - MOMENT).await;
+        assert_eq!(source.started(), 1, "{slept:?}");
+        pass(2 * MOMENT).await;
+        assert_eq!(source.started(), 2, "{slept:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

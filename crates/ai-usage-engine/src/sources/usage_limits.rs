@@ -23,6 +23,7 @@ use serde_json::Value;
 
 use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source};
 use crate::report::{self, Miss};
+use crate::schedule::LONGEST_BACK_OFF;
 use crate::store::WriteError;
 
 /// The name the attempts of a live reading are kept under.
@@ -156,7 +157,7 @@ impl UsageLimits {
         let key = self.key();
         let mut failure = answer.as_ref().err().copied();
         let store = move |writer: &mut StoreWriter| {
-            let last = last_asked(writer, &key)?.attempt;
+            let last = last_asked(writer, &key)?;
             let refused = match answer {
                 Ok(observation) => import_answer(writer, &batch_of(observation, now), &key, LIVE_READING).err(),
                 Err(_) => None,
@@ -174,8 +175,8 @@ impl UsageLimits {
         if let Some(reason) = failure {
             report::source_failed(self.source(), reason.as_str());
         }
-        if let Some(last) = last.filter(|_| follows_a_stop) {
-            let missed = missed_since(last, now, self.source().definition().cadence);
+        if follows_a_stop {
+            let missed = last.missed(now, self.source().definition().cadence);
             if missed > 0 {
                 report::source_missed(self.source(), Miss::EngineStopped, missed);
             }
@@ -222,17 +223,28 @@ fn batch_of(observation: Value, now: Timestamp) -> QuotaBatch {
     }
 }
 
-/// How many readings were due since the last attempt, before the one that is made now.
-fn missed_since(last: Timestamp, now: Timestamp, cadence: Duration) -> u64 {
-    let since = u64::try_from(now.duration_since(last).as_secs()).unwrap_or(0);
-    (since / cadence.as_secs().max(1)).saturating_sub(1)
-}
-
 /// When the provider was asked last, by this engine or by one before it, and when it answered last.
 #[derive(Clone, Copy, Default)]
 struct Asked {
     attempt: Option<Timestamp>,
     success: Option<Timestamp>,
+}
+
+impl Asked {
+    /// How many readings were due since the last attempt, before the one that is made now.
+    fn missed(self, now: Timestamp, cadence: Duration) -> u64 {
+        let Some(attempt) = self.attempt else {
+            return 0;
+        };
+        let since = u64::try_from(now.duration_since(attempt).as_secs()).unwrap_or(0);
+        // An engine that got no answer may have meant to wait longer. How long, it took with it.
+        let waited = if self.success == self.attempt {
+            1
+        } else {
+            LONGEST_BACK_OFF
+        };
+        (since / cadence.as_secs().max(1)).saturating_sub(waited.into())
+    }
 }
 
 fn last_asked(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result<Asked, StoreError> {
@@ -368,9 +380,25 @@ mod tests {
     fn a_reading_was_missed_when_another_one_was_due_after_it() {
         let cadence = Duration::from_secs(300);
         let last: Timestamp = "2026-07-15T10:00:00Z".parse().unwrap();
-        for (seconds, missed) in [(-60, 0), (0, 0), (599, 0), (600, 1), (899, 1), (900, 2), (86_400, 287)] {
+        let asked = |success: Option<Timestamp>| Asked {
+            attempt: Some(last),
+            success,
+        };
+        for (seconds, missed, missed_after_a_failure) in [
+            (-60, 0, 0),
+            (0, 0, 0),
+            (599, 0, 0),
+            (600, 1, 0),
+            (899, 1, 0),
+            (900, 2, 1),
+            (86_400, 287, 286),
+        ] {
             let now = last + jiff::SignedDuration::from_secs(seconds);
-            assert_eq!(missed_since(last, now, cadence), missed, "{seconds}");
+            assert_eq!(asked(Some(last)).missed(now, cadence), missed, "{seconds}");
+            for before in [None, Some(last - jiff::SignedDuration::from_secs(300))] {
+                assert_eq!(asked(before).missed(now, cadence), missed_after_a_failure, "{seconds}");
+            }
         }
+        assert_eq!(Asked::default().missed(last, cadence), 0);
     }
 }

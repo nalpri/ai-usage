@@ -270,8 +270,8 @@ When the quota of a provider is old, the journal of the engine says why:
 | Line on standard error | What happened |
 | --- | --- |
 | `usage-engine sourceFailure=<source> reason=<word>` | The provider was asked. It gave no answer that can be used, or the store refused it. |
-| `usage-engine sourceMissed=<source> reason=engine-stopped cadences=<n>` | No engine ran when `n` readings were due. |
-| `… reason=machine-asleep …` | The machine was suspended. |
+| `usage-engine sourceMissed=<source> reason=engine-stopped cadences=<n>` | No engine ran when `n` readings were due, or the source was disabled then. |
+| `… reason=machine-asleep …` | The machine was suspended for most of the delay. |
 | `… reason=lane-busy …` | Another provider was still being asked. |
 | `… reason=engine-held-up …` | The engine came late for another reason. |
 
