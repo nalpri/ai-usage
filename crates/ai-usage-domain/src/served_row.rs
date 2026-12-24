@@ -207,9 +207,13 @@ impl ServedRow {
             row.model,
             row.models.as_deref().unwrap_or_default(),
             project.name,
-            row.name,
         ]);
-        format!("session-row-v1:{}", fnv1a64(&stringify(&identity)))
+        let identity = stringify(&identity);
+        let before_the_name = identity.strip_suffix(']').unwrap_or(&identity);
+        format!(
+            "session-row-v1:{}",
+            fnv1a64(&format!("{before_the_name},{}]", row.name_json()))
+        )
     }
 
     fn write<M: SerializeMap>(&self, to: &mut M) -> Result<(), M::Error> {

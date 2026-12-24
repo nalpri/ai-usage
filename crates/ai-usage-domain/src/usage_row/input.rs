@@ -1,5 +1,7 @@
 //! From what a harness says of a Session to its row.
 
+use std::collections::{HashMap, HashSet};
+
 use super::{
     MAX_MODEL_SEGMENTS, ModelSegment, OriginProvenance, RowSource, SessionOrigin, TitleSource, TokenCounts,
     UNSEGMENTED_MODELS, UsageRow,
@@ -136,6 +138,7 @@ impl UsageRowInput {
             title_source: self.title_source,
             source: self.source,
             rtk: None,
+            cut_name: None,
         }
     }
 }
@@ -143,15 +146,13 @@ impl UsageRowInput {
 /// One segment for each model, and no more than a row may hold. The dominant one is always among them.
 fn bounded(segments: Vec<ModelSegment>, dominant: &str) -> Vec<ModelSegment> {
     let mut merged: Vec<ModelSegment> = Vec::new();
+    let mut places: HashMap<String, usize> = HashMap::new();
     for segment in segments {
-        match merged.iter_mut().find(|other| other.model == segment.model) {
-            Some(same) => same.add(&segment),
-            None => {
-                let mut only = ModelSegment::empty(segment.model.clone());
-                only.add(&segment);
-                merged.push(only);
-            }
-        }
+        let place = *places.entry(segment.model.clone()).or_insert_with(|| {
+            merged.push(ModelSegment::empty(segment.model.clone()));
+            merged.len() - 1
+        });
+        merged[place].add(&segment);
     }
     if merged.len() <= MAX_MODEL_SEGMENTS {
         return merged;
@@ -176,12 +177,7 @@ fn bounded(segments: Vec<ModelSegment>, dominant: &str) -> Vec<ModelSegment> {
     bounded
 }
 
-fn unique(names: impl Iterator<Item = String>) -> Vec<String> {
-    let mut unique: Vec<String> = Vec::new();
-    for name in names {
-        if !unique.contains(&name) {
-            unique.push(name);
-        }
-    }
-    unique
+pub(super) fn unique(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    names.filter(|name| seen.insert(name.clone())).collect()
 }

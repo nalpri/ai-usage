@@ -22,7 +22,7 @@ impl ModelIdentity {
         };
         let canonical_id = if id.is_empty() { "unknown" } else { id }.to_owned();
         Self {
-            base_id: base_of(&canonical_id),
+            base_id: base_of(&canonical_id).to_owned(),
             provider_prefix: provider.filter(|provider| !provider.is_empty()).map(str::to_owned),
             canonical_id,
         }
@@ -34,27 +34,20 @@ pub fn group_key(name: &str) -> String {
     ModelIdentity::parse(name).base_id
 }
 
-fn base_of(canonical_id: &str) -> String {
-    let mut base = canonical_id.to_owned();
-    while let Some(shorter) = without_mode(&base) {
+fn base_of(canonical_id: &str) -> &str {
+    let mut base = canonical_id;
+    while let Some(shorter) = without_mode(base) {
         base = shorter;
     }
     base
 }
 
 /// The name without the last mode in it.
-fn without_mode(name: &str) -> Option<String> {
-    const PAIRS: [&str; 4] = ["-high-thinking", "-xhigh-thinking", "-thinking-high", "-thinking-xhigh"];
+fn without_mode(name: &str) -> Option<&str> {
     const MODES: [&str; 7] = ["-thinking", "-fast", "-medium", "-high", "-xhigh", "-max", "-preview"];
-    if let Some(base) = without_dated_preview(name) {
-        return Some(base.to_owned());
-    }
     // A mode alone is a name.
     let without = |suffix: &str| name.strip_suffix(suffix).filter(|base| !base.is_empty());
-    if let Some(base) = PAIRS.into_iter().find_map(without) {
-        return Some(format!("{base}-thinking"));
-    }
-    MODES.into_iter().find_map(without).map(str::to_owned)
+    without_dated_preview(name).or_else(|| MODES.into_iter().find_map(without))
 }
 
 /// Without the end of `gemini-2.5-pro-preview-06-05`.

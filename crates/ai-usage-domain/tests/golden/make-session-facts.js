@@ -13,6 +13,10 @@ globalThis.Date = class extends RealDate {
   constructor(...parts) {
     super(...(parts.length === 0 ? [NOW] : parts));
   }
+
+  static now() {
+    return RealDate.parse(NOW);
+  }
 };
 const root = path.resolve(import.meta.dir, '../../../..');
 const reference = async (name) => await import(path.join(root, 'packages', name));
@@ -28,7 +32,7 @@ const {
   withClaudeDesktopTitles,
   claudeDesktopTitleKey,
 } = await reference('report-core/src/usage-row.ts');
-const { deserializeMergeRow, isSerializedMergeRow, stableUsageJson, toSerializedMergeRow, usageContentHash } =
+const { deserializeMergeRow, isSerializedMergeRow, toSerializedMergeRow, usageContentHash } =
   await reference('report-core/src/merge-bundle.ts');
 const { modelGroupKey, parseModelIdentity } = await reference('report-core/src/model-identity.ts');
 const { priceFor } = await reference('report-core/src/pricing.ts');
@@ -43,11 +47,15 @@ const { providerStatusKeyForUsage, providerStatusScopeKey } = await reference('r
 const { serializeUsageRow } = await reference('report-core/src/report-data.ts');
 const { normalizeSessionLineage } = await reference('report-core/src/session-lineage.ts');
 const { buildSessionCampaignViews } = await reference('report-core/src/session-campaigns.ts');
+const { compactSessionVcsBranchObservations, normalizeSessionVcsRepository, sessionVcsCommitUrl } = await reference(
+  'report-core/src/session-vcs.ts',
+);
 const { buildCampaignChronology } = await reference('report-core/src/campaign-chronology.ts');
 const { enrichSessionPresentationRow, sessionModelKeys, sessionSortFields, sortValueForSessionColumn } =
   await reference('report-core/src/session-presentation.ts');
 const { parseReportTimeZone, zonedWeekdayHourForTimestamp } = await reference('report-core/src/time-zone.ts');
 const { buildProjectProjection } = await reference('report-data/src/project-projection.ts');
+const { prepareMergeRow } = await reference('usage-store/src/local-rows.ts');
 
 /** The same numbers for the same seed. */
 let state = Number(seed);
@@ -138,7 +146,9 @@ const PRICE_DATES = [
 ];
 const moment = () => {
   const base = Date.parse(pick(PRICE_DATES));
-  return new Date(chance(0.02) ? below(2) * -62_000_000_000_000 : base + below(200_000_000) - 100_000_000);
+  // The years 1970, 5, -1 and 10000.
+  const odd = [0, -62_000_000_000_000, -62_170_000_000_000, 253_402_300_800_000];
+  return new Date(chance(0.02) ? pick(odd) : base + below(200_000_000) - 100_000_000);
 };
 
 const ODD_TEXTS = [
@@ -193,12 +203,30 @@ const PROVIDERS = [
   'opencode-go (OC)',
 ];
 const PATHS = ['/work/a', '/work/b c', '/work/É', '', '/work/a/.claude/worktrees/x'];
-const vcs = () =>
-  present({
-    branch: maybe(0.5, () => pick(['main', 'feat/x'])),
-    pullRequests: maybe(0.4, () => [{ number: below(400), repository: 'owner/name' }]),
-    repositories: maybe(0.4, () => ['owner/name']),
+const REMOTES = ['https://github.com/owner/name.git', 'git@gitlab.com:group/part/name.git', 'https://git.test/a/Näme'];
+const vcs = () => {
+  const provenance = pick(['harness-recorded', 'local-derived']);
+  const observedAt = '2026-09-10T04:00:00.000Z';
+  const repository = maybe(0.8, () => normalizeSessionVcsRepository(pick(REMOTES), provenance)) ?? null;
+  const names = several(3, () => ({ name: pick(['main', 'feat/x', 'été #1']), observedAt }));
+  const { spans } = compactSessionVcsBranchObservations(names, provenance, repository);
+  const hash = pick(['ab12', '0123456789abcdef0123456789abcdef01234567']);
+  const commit = () => ({
+    hash,
+    observedAt: chance(0.5) ? observedAt : null,
+    provenance,
+    webUrl: repository ? sessionVcsCommitUrl(repository, hash) : null,
   });
+  const number = 1 + below(400);
+  const url = `https://github.com/owner/name/pull/${number}`;
+  return {
+    branches: spans,
+    headCommit: maybe(0.6, commit) ?? null,
+    partial: chance(0.3),
+    pullRequests: maybe(0.4, () => [{ number, observedAt, repository: 'owner/name', url }]) ?? [],
+    repository,
+  };
+};
 const MACHINES = [
   { id: 'machine-1', label: 'Machine one' },
   { id: 'machine-2', label: 'ΣΑΣ' },
@@ -281,7 +309,7 @@ const caseOf = () => {
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const storedCase = (made) => {
   const row = { ...normalizeUsageRow(made.input), source: made.source };
-  const stored = toSerializedMergeRow(row, made.machine, made.status);
+  const stored = prepareMergeRow(toSerializedMergeRow(row, made.machine, made.status)).row;
   return isSerializedMergeRow(stored) ? { ...made, stored } : null;
 };
 /** Two variants of one model of which one has no price, so that only a part of its tokens is unpriced. */
@@ -303,13 +331,33 @@ const variants = () => {
   ];
   return { ...made, input: { ...input, modelSegments } };
 };
-/** More models than a row holds, and most of the work is the last one's. */
+/** More models than a row holds, and most of the work is the last one's. Some of it was not told apart to begin with. */
 const crowd = () => {
   const { input, ...made } = caseOf();
-  const modelSegments = Array.from({ length: 66 }, (_, index) => ({ ...segment(), model: `m${index}` }));
+  const modelSegments = Array.from({ length: 66 }, (_, index) => ({
+    ...segment(),
+    model: index === 3 ? '(multi-model, unsegmented)' : `m${index}`,
+  }));
   return { ...made, input: { ...input, model: 'm65', modelSegments } };
 };
-const FIRST = [variants, crowd];
+/** A Session during which the price of its model changes, from a provider whose name ends with what is no blank. */
+const crossing = () => {
+  const { input, ...made } = caseOf();
+  const { costApprox: _costApprox, costKnown: _costKnown, modelSegments: _modelSegments, ...rest } = input;
+  const [date, endDate] = [new Date('2026-07-29T23:00:00.000Z'), new Date('2026-07-30T01:00:00.000Z')];
+  const counts = { in: 1_000_000, out: 1_000_000, cr: 0, cw: 0 };
+  const prices = (model) => [date, endDate].map((at) => JSON.stringify(priceFor(model, { at })));
+  const model = TABLE_NAMES.find((name) => new Set(prices(name)).size === 2);
+  if (!model) {
+    throw new Error('No price changes on that day');
+  }
+  const cost = { _tag: 'ApproximateApiCost' };
+  return {
+    ...made,
+    input: { ...rest, cost, date, endDate, model, pricingModel: model, provider: 'x (OC)\u{85}', tokens: counts },
+  };
+};
+const FIRST = [variants, crowd, crossing];
 const cases = [];
 while (cases.length < size) {
   const made = storedCase((FIRST[cases.length] ?? caseOf)());
@@ -318,14 +366,18 @@ while (cases.length < size) {
   }
 }
 
+if (!cases.some(({ stored }) => stored.source.vcs)) {
+  throw new Error('No Session has a source control context');
+}
+
 /** What `updateUsageMachineLabel` and `retireDeclaredRows` of the store make of a row. */
 const rewritten = (stored, change) => {
   const { contentHash: _contentHash, ...content } = { ...stored, ...change };
   return JSON.stringify({ ...content, contentHash: usageContentHash(content) });
 };
-const relabeled = (stored) => {
+const relabeled = (stored, machineLabel = 'Machine “two”') => {
   const { contentHash: _contentHash, ...content } = stored;
-  const change = { source: { ...stored.source, machineLabel: 'Machine “two”' } };
+  const change = { source: { ...stored.source, machineLabel } };
   return {
     digest: digest(rewritten(stored, change)),
     activeBefore: usageContentHash({ ...content, status: 'active' }),
@@ -409,7 +461,12 @@ const familyOf = () =>
       rootSourceSessionId: maybe(0.8, () => pick(['s0', 's1', 'row-0', 'gone'])) ?? null,
     },
   }));
-const families = Array.from({ length: isWide ? 3000 : 40 }, familyOf).map((rows) => ({
+/** A Session of no length counts as one that is dated. */
+const instantFamily = () => {
+  const at = '2026-09-10T04:00:00.000Z';
+  return familyOf().map((row) => ({ ...row, date: at, endDate: at }));
+};
+const families = [instantFamily(), ...Array.from({ length: isWide ? 3000 : 40 }, familyOf)].map((rows) => ({
   rows: rows.map(({ date, endDate, origin, rowId, source }) => ({
     date,
     endDate,
@@ -421,7 +478,18 @@ const families = Array.from({ length: isWide ? 3000 : 40 }, familyOf).map((rows)
 }));
 
 /** Sessions that name each other, themselves or nobody. */
-const lineages = Array.from({ length: isWide ? 5000 : 60 }, () => {
+const rooted = (sources) => {
+  const roots = normalizeSessionLineage(sources.map((source) => ({ source }))).map(
+    ({ source }) => source.rootSourceSessionId,
+  );
+  return [sources, roots];
+};
+/** A parent that is an empty text hides the root that is declared beside it. */
+const emptyParent = [
+  { harnessKey: 'codex', sourceSessionId: 's0', parentSourceSessionId: '', rootSourceSessionId: 's1' },
+  { harnessKey: 'codex', sourceSessionId: 's1' },
+];
+const familyTree = () => {
   const relative = () => maybe(0.6, () => pick(['s0', 's1', 's2', 's3', 'gone', '', null]));
   const sources = Array.from({ length: 2 + below(5) }, () => {
     const id = pick(['s0', 's1', 's2', 's3', '', null]);
@@ -433,11 +501,9 @@ const lineages = Array.from({ length: isWide ? 5000 : 60 }, () => {
       machineId: chance(0.9) ? 'machine-1' : 'machine-2',
     });
   });
-  const roots = normalizeSessionLineage(sources.map((source) => ({ source }))).map(
-    ({ source }) => source.rootSourceSessionId,
-  );
-  return [sources, roots];
-});
+  return rooted(sources);
+};
+const lineages = [rooted(emptyParent), ...Array.from({ length: isWide ? 5000 : 60 }, familyTree)];
 
 const names = [...ODD_NAMES, ...TABLE_NAMES, ...Array.from({ length: isWide ? 3000 : 60 }, modelName)];
 const models = names.map((name) => {
@@ -558,6 +624,7 @@ const aliasOf = () => {
 };
 const aliases = [
   ['/work/*', '/work/a/b', aliasTakes('/work/*', '/work/a/b')],
+  ['/work/*', '/work/', aliasTakes('/work/*', '/work/')],
   ['/Work/../work//a/', '/work/a/', aliasTakes('/Work/../work//a/', '/work/a/')],
   ...Array.from({ length: isWide ? 20_000 : 120 }, aliasOf).filter((alias) => alias !== null),
 ];
@@ -665,16 +732,18 @@ const golden = {
     }),
   // A name that was cut inside a character, which only a digest of the exact text finds again.
   cut: (() => {
-    const stored = toSerializedMergeRow(
-      { ...deserializeMergeRow(cases[0].stored), name: 'cut \u{D83D}' },
-      MACHINES[0],
-      'active',
-    );
+    const row = deserializeMergeRow(cases[0].stored);
+    const cut = { ...row, name: 'cut \u{D83D}', source: { ...row.source, sourceSessionId: null } };
+    const stored = prepareMergeRow(toSerializedMergeRow(cut, MACHINES[0], 'active')).row;
+    const project = { project: 'p', projectGroupId: 'g', projectSourceId: 's', rawProject: 'r' };
     return {
       stored: JSON.stringify(stored),
-      isStored: isSerializedMergeRow(stored),
-      canonical: digest(stableUsageJson(stored)),
+      rowId: enrichSessionPresentationRow(serializeUsageRow({ ...deserializeMergeRow(stored), ...project })).rowId,
+      rowKey: stored.rowKey,
+      sourceFingerprint: stored.sourceFingerprint,
       relabeled: relabeled(stored),
+      // The first character that a reader marks a cut text with.
+      relabeledAsMark: relabeled(stored, 'a\u{FDD0}b'),
     };
   })(),
 };
