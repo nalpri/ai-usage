@@ -268,7 +268,8 @@
     "delegation.never-recurses": {
       "evidence": [
         "mcp.conversation/worker",
-        "delegation.jobs/one-read-only-review"
+        "delegation.jobs/one-read-only-review",
+        "delegation.rules/worker-never-delegates"
       ],
       "packet": "C3",
       "source": "docs/delegation.md",
@@ -361,10 +362,33 @@
       "statement": "Twenty-four hours leave no orphan, no growing queue and no lost sample"
     },
     "delegation.survives-a-crash": {
-      "evidence": ["delegation.interruptions/lost-with-its-engine"],
+      "evidence": [
+        "delegation.interruptions/lost-with-its-engine",
+        "delegation.interruptions/free-once-its-reviewer-is-gone"
+      ],
       "packet": "C3",
       "source": "docs/delegation.md",
-      "statement": "A crash leaves no delegated job running or lost"
+      "statement": "After a crash of the engine a job whose reviewer is gone is told as lost, and its place is free for the next one"
+    },
+    "delegation.outlives-its-engine": {
+      "evidence": ["delegation.interruptions/kept-while-its-reviewer-runs"],
+      "packet": "C3",
+      "source": "docs/delegation.md",
+      "statement": "A lost job keeps its place for as long as its reviewer runs, and no second review starts beside it"
+    },
+    "delegation.attempts-are-limited": {
+      "evidence": [],
+      "packet": "C3",
+      "pendingBecause": "It takes several failed reviews, each a retry of the one before, and no scenario has more than one in a chain",
+      "source": "packages/usage-store/src/delegation-store.ts",
+      "statement": "A review that failed is not tried again more often than its owner allows"
+    },
+    "delegation.checks-again-at-the-start": {
+      "evidence": [],
+      "packet": "C3",
+      "pendingBecause": "A fake tool answers one question the same way throughout a scenario, so none can sign out in between",
+      "source": "packages/usage-engine-runtime/src/delegation.ts",
+      "statement": "An account that signed out after it was qualified starts nothing"
     },
     "mcp.answers-are-bounded": {
       "evidence": [],
@@ -375,7 +399,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 139,
+      "covered": 142,
       "pending": 0
     },
     "cli.command": {
@@ -459,8 +483,8 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 22,
-      "pending": 28
+      "covered": 23,
+      "pending": 30
     }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
@@ -496,7 +520,8 @@
         "evidence": {
           "answer": [
             "delegation.interruptions/lost-with-its-engine",
-            "delegation.interruptions/ended-with-its-engine"
+            "delegation.interruptions/ended-with-its-engine",
+            "delegation.interruptions/kept-while-its-reviewer-runs"
           ],
           "effects": [
             "cli.stored-lookups/questions-change-nothing",
@@ -521,7 +546,8 @@
           "refusal": [
             "cli.refused-lines/reasons",
             "cli.refused-lines/effects",
-            "delegation.rules/refused-requests"
+            "delegation.rules/refused-requests",
+            "delegation.rules/worker-never-delegates"
           ]
         },
         "packet": "C3"
@@ -538,7 +564,9 @@
             "cli.refused-lines/effects",
             "delegation.jobs/one-key-one-job",
             "delegation.interruptions/reserved-while-running",
-            "delegation.rules/nothing-starts-on-old-rules"
+            "delegation.rules/nothing-starts-on-old-rules",
+            "delegation.rules/worker-never-delegates",
+            "delegation.jobs/simulation-starts-nothing"
           ]
         },
         "packet": "C3"
@@ -2406,7 +2434,10 @@
         "evidence": {
           "answer": ["delegation.interruptions/cancelled"],
           "effects": ["delegation.interruptions/cancelled"],
-          "refusal": ["delegation.interruptions/cancelled"]
+          "refusal": [
+            "delegation.interruptions/cancelled",
+            "delegation.interruptions/kept-while-its-reviewer-runs"
+          ]
         },
         "packet": "C3"
       },

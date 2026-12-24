@@ -19,6 +19,8 @@ const OperationObligation = Schema.Struct({
 const BehaviourObligation = Schema.Struct({
   evidence: Evidence,
   packet: PortPacket,
+  /** What keeps the harness from showing it yet, where that is more than nobody having come to it. */
+  pendingBecause: Schema.optionalKey(Schema.String),
   /** The file of the reference that decides it. */
   source: Schema.String,
   statement: Schema.String,

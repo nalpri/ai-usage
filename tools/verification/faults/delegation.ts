@@ -11,6 +11,8 @@ const QUALIFICATION = 'packages/report-core/src/delegation-qualification.ts';
 const REVIEWER = 'packages/local-collectors/src/codex-review-worker.ts';
 const STORE = 'packages/usage-store/src/delegation-store.ts';
 const WORKER = 'packages/local-collectors/src/review-worker.ts';
+const COMMANDS = 'apps/cli/src/delegation.ts';
+const PROCESSES = 'packages/usage-engine-runtime/src/review-attempts-process.ts';
 
 /** What a port of the delegation could do wrong and still have its reviews done. */
 export const DELEGATION_MUTATIONS: readonly Mutation[] = [
@@ -48,6 +50,83 @@ export const DELEGATION_MUTATIONS: readonly Mutation[] = [
     scenario: delegationJobs,
   },
   {
+    fault: { file: REVIEWER, from: "flag: 'wx', mode: 0o600", kind: 'source', to: "flag: 'wx', mode: 0o644" },
+    id: 'schema-is-readable-by-everybody',
+    invariants: ['one-read-only-review'],
+    parity: { 'parity.calls': ['reviewed'] },
+    scenario: delegationJobs,
+  },
+  {
+    fault: {
+      file: REVIEWER,
+      from: 'await writeFile(schemaPath, JSON.stringify(spec.outputSchema)',
+      kind: 'source',
+      to: "await writeFile(schemaPath, ''",
+    },
+    id: 'reviewer-is-given-an-empty-schema',
+    invariants: ['one-key-one-job', 'one-read-only-review', 'result', 'three-separate-facts'],
+    parity: { 'parity.calls': ['reviewed'], 'parity.result': ['reviewed'], 'parity.stored': ['reviewed'] },
+    scenario: delegationJobs,
+  },
+  {
+    fault: {
+      file: COMMANDS,
+      from: '      return renderDelegationJob(await readJobView(dependencies, command.args.jobId), command.args.json);',
+      kind: 'source',
+      to: `      {
+        const view = await readJobView(dependencies, command.args.jobId);
+        if (view.reservation.held) {
+          throw new CliDelegationError('store-missing', 'The job is busy.');
+        }
+        return renderDelegationJob(view, command.args.json);
+      }`,
+    },
+    id: 'status-fails-while-a-review-runs',
+    invariants: ['endings', 'one-key-one-job', 'result', 'three-separate-facts'],
+    parity: { 'parity.result': ['reviewed'] },
+    scenario: delegationJobs,
+  },
+  {
+    fault: {
+      file: ENGINE,
+      from: "return { evaluationId: recorded.evaluationId, kind: 'delegation-evaluation', refusal: null };",
+      kind: 'source',
+      to: "return { evaluationId: command.jobId, kind: 'delegation-evaluation', refusal: null };",
+    },
+    id: 'judgment-is-answered-under-another-name',
+    invariants: ['three-separate-facts'],
+    parity: { 'parity.result': ['reviewed'] },
+    scenario: delegationJobs,
+  },
+  {
+    fault: {
+      file: QUALIFICATION,
+      from: "    cited.purpose !== 'delegation' ||\n",
+      kind: 'source',
+      to: '',
+    },
+    id: 'simulation-passes-for-a-qualification',
+    invariants: ['simulation-starts-nothing'],
+    parity: {
+      'parity.calls': ['simulated'],
+      'parity.result': ['simulated'],
+      'parity.stored': ['reviewed', 'simulated'],
+    },
+    scenario: delegationJobs,
+  },
+  {
+    fault: {
+      file: STORE,
+      from: '            job.selectionDigest,\n',
+      kind: 'source',
+      to: '            job.requestDigest,\n',
+    },
+    id: 'choice-is-kept-under-another-digest',
+    invariants: [],
+    parity: { 'parity.stored': ['simulated', 'reviewed'] },
+    scenario: delegationJobs,
+  },
+  {
     fault: {
       file: ENGINE,
       from: 'if (existing.requestDigest === requestDigest && sameSelection) {',
@@ -67,19 +146,83 @@ export const DELEGATION_MUTATIONS: readonly Mutation[] = [
       to: 'if (scans.get(jobId) === null) {',
     },
     id: 'lost-review-keeps-its-place',
-    invariants: ['lost-with-its-engine', 'ended-with-its-engine'],
+    invariants: ['ended-with-its-engine', 'lost-with-its-engine'],
     parity: {
       'parity.calls': ['recovered'],
-      'parity.result': ['recovered', 'afterwards'],
+      'parity.result': ['afterwards', 'recovered'],
       'parity.stored': ['recovered'],
+    },
+    scenario: delegationInterruptions,
+  },
+  {
+    fault: {
+      file: ENGINE,
+      from: "if (scans.get(jobId)?.kind === 'absent') {",
+      kind: 'source',
+      to: 'if (scans.get(jobId) !== undefined) {',
+    },
+    id: 'lost-review-loses-its-place-at-once',
+    invariants: ['kept-while-its-reviewer-runs'],
+    parity: {
+      'parity.calls': ['outlived'],
+      'parity.result': ['crashed again', 'outlived'],
+      'parity.stored': ['crashed again', 'outlived', 'recovered'],
+    },
+    scenario: delegationInterruptions,
+  },
+  {
+    fault: { file: ENGINE, from: "if (scan?.kind !== 'absent') {", kind: 'source', to: 'if (scan === null) {' },
+    id: 'next-review-takes-a-place-still-in-use',
+    invariants: ['kept-while-its-reviewer-runs'],
+    parity: {
+      'parity.calls': ['outlived'],
+      'parity.result': ['crashed again', 'outlived'],
+      'parity.stored': ['crashed again', 'outlived', 'recovered'],
+    },
+    scenario: delegationInterruptions,
+  },
+  {
+    fault: {
+      file: PROCESSES,
+      from: 'if (argument.includes(token)) {',
+      kind: 'source',
+      to: 'if (argument === token) {',
+    },
+    id: 'reviewer-that-goes-on-is-not-found',
+    invariants: ['kept-while-its-reviewer-runs'],
+    parity: {
+      'parity.calls': ['outlived'],
+      'parity.result': ['crashed again', 'outlived'],
+      'parity.stored': ['crashed again', 'outlived', 'recovered'],
+    },
+    scenario: delegationInterruptions,
+  },
+  {
+    fault: {
+      file: REVIEWER,
+      from: 'return { args, guarantee, outcome, pid: child.pid,',
+      kind: 'source',
+      to: `const seen = globalThis as { firstReviewer?: number };
+  seen.firstReviewer ??= child.pid;
+  return { args, guarantee, outcome, pid: seen.firstReviewer,`,
+    },
+    id: 'job-is-kept-with-the-process-of-another',
+    invariants: [],
+    parity: {
+      'parity.result': ['cancelled'],
+      'parity.stored': ['cancelled', 'crashed', 'crashed again', 'outlived', 'recovered'],
     },
     scenario: delegationInterruptions,
   },
   {
     fault: { file: STORE, from: "SET state = 'lost'", kind: 'source', to: "SET state = 'failed'" },
     id: 'nobody-saw-it-end-and-it-failed',
-    invariants: ['lost-with-its-engine', 'ended-with-its-engine'],
-    parity: { 'parity.result': ['recovered', 'afterwards'], 'parity.stored': ['recovered'] },
+    invariants: ['ended-with-its-engine', 'kept-while-its-reviewer-runs', 'lost-with-its-engine'],
+    parity: {
+      'parity.calls': ['outlived'],
+      'parity.result': ['afterwards', 'crashed again', 'outlived', 'recovered'],
+      'parity.stored': ['crashed again', 'outlived', 'recovered'],
+    },
     scenario: delegationInterruptions,
   },
   {
@@ -118,7 +261,7 @@ export const DELEGATION_MUTATIONS: readonly Mutation[] = [
     },
     id: 'unknown-fact-lifts-a-rule',
     invariants: ['who-may-review'],
-    parity: { 'parity.result': ['ruled'], 'parity.stored': ['ruled'] },
+    parity: { 'parity.result': ['ruled'], 'parity.stored': ['later', 'ruled'] },
     scenario: delegationRules,
   },
   {
@@ -130,7 +273,31 @@ export const DELEGATION_MUTATIONS: readonly Mutation[] = [
     },
     id: 'starts-on-old-rules',
     invariants: ['nothing-starts-on-old-rules'],
-    parity: { 'parity.result': ['ruled'], 'parity.stored': ['ruled'] },
+    parity: { 'parity.calls': ['ruled'], 'parity.result': ['ruled'], 'parity.stored': ['later', 'ruled'] },
+    scenario: delegationRules,
+  },
+  {
+    fault: {
+      file: QUALIFICATION,
+      from: 'if (compareText(input.now, cited.validUntil) > 0) {',
+      kind: 'source',
+      to: "if (cited.validUntil === '') {",
+    },
+    id: 'starts-on-an-expired-qualification',
+    invariants: ['nothing-starts-on-old-rules'],
+    parity: { 'parity.calls': ['later'], 'parity.result': ['later'], 'parity.stored': ['later'] },
+    scenario: delegationRules,
+  },
+  {
+    fault: {
+      file: COMMANDS,
+      from: 'if (DELEGATION_DEPTH_ENVIRONMENT_KEY in dependencies.environment) {',
+      kind: 'source',
+      to: "if (dependencies.environment[DELEGATION_DEPTH_ENVIRONMENT_KEY] === '') {",
+    },
+    id: 'worker-delegates-on-the-command-line',
+    invariants: ['worker-never-delegates'],
+    parity: { 'parity.result': ['worker qualifies', 'worker starts'] },
     scenario: delegationRules,
   },
   {
@@ -142,7 +309,7 @@ export const DELEGATION_MUTATIONS: readonly Mutation[] = [
     },
     id: 'later-save-wins',
     invariants: ['saved-over-what-was-read', 'who-may-review'],
-    parity: { 'parity.result': ['ruled'], 'parity.stored': ['ruled'] },
+    parity: { 'parity.result': ['ruled'], 'parity.stored': ['later', 'ruled'] },
     scenario: delegationRules,
   },
 ];

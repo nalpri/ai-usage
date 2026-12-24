@@ -1,9 +1,10 @@
 import type { JsonValue } from '../digest';
-import { NO_EFFECTS, valueAt } from '../replay/action';
+import { NO_EFFECTS, recordOf, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import {
   besideEngine,
   delegationFixture,
+  type Fields,
   factsIn,
   factsOf,
   jobHasEnded,
@@ -15,6 +16,7 @@ import {
   page,
   pageAnswer,
   qualify,
+  reviewsAmong,
   start,
   startIn,
 } from './delegations';
@@ -31,19 +33,32 @@ const SLOW_REQUEST = reviewRequest(SLOW_CHECKOUT);
 const LEFT_BY_AN_ENGINE = ['engine/rendezvous.json', 'usage-store.sqlite.engine.lock'].map(
   (file) => `<home>/.config/ai-usage/${file}`,
 );
+/** Each action that kills its engine, and the next one, whose engine takes the place of that one. */
+const KILLED_THEN_REPLACED = [
+  ['crashed', 'outlived'],
+  ['crashed again', 'recovered'],
+] as const;
+
+/** The one that was asked for last. No two that are listed so were asked for in one instant. */
+const LAST_JOB = cli('delegation', 'list', '--limit', '1', '--json');
+
+/** A review that is at work when its engine ends. */
+const unendedReview = (key: string, qualified: string) => ({
+  start: start(SLOW_REQUEST, qualified, key),
+  running: jobIsRunning('start'),
+});
 
 /** Reviews that somebody stops, or that lose the engine that watches them. */
 export const delegationInterruptions: Scenario = {
   cases: [
     ...sharedCases('delegation.interruptions', {
-      endings: [{ action: 'crashed', ending: 'signalled null', process: 'engine' }],
+      endings: KILLED_THEN_REPLACED.map(([action]) => ({ action, ending: 'signalled null', process: 'engine' })),
       // What other programs find the engine by stays behind it, until the next one takes its place.
-      files: [
-        ...LEFT_BY_AN_ENGINE.map((path) => ({ action: 'crashed', change: 'added', kind: 'file', mode: '600', path })),
-        ...LEFT_BY_AN_ENGINE.map((path) => ({ action: 'recovered', change: 'removed', path })),
-      ],
-      // The reviewer outlives an engine that had no time to end it.
-      leftRunning: [{ action: 'crashed', processes: 1 }],
+      files: KILLED_THEN_REPLACED.flatMap(([killed, replaced]) => [
+        ...LEFT_BY_AN_ENGINE.map((path) => ({ action: killed, change: 'added', kind: 'file', mode: '600', path })),
+        ...LEFT_BY_AN_ENGINE.map((path) => ({ action: replaced, change: 'removed', path })),
+      ]),
+      mayLeaveRunning: ['crashed', 'outlived', 'crashed again'],
     }),
     {
       // While one runs, nobody starts the same again nor another one on the same account.
@@ -91,6 +106,31 @@ export const delegationInterruptions: Scenario = {
           unknown: answered('cancel again', 1),
         };
       },
+    },
+    {
+      // As long as a reviewer goes on without its engine nobody starts another one beside it, and nobody stops it either.
+      // One that ended with its engine keeps no place, and which of the two happens is not for this case to say.
+      expected: { isLost: true, isReservedAsLongAsItRuns: true, othersBesideIt: 0, stopped: 'as told' },
+      id: 'delegation.interruptions/kept-while-its-reviewer-runs',
+      project: (observation) => {
+        const { cancel, list = null } = stepsOf(observation, 'outlived');
+        const { calls, leftRunning } = recordOf(observation, 'outlived');
+        const { isReserved = null, state = null } = factsOf(valueAt(list, ['stdout', 'jobs', 0])) as Fields;
+        const goesOn = leftRunning > 0;
+        const answer = valueAt(pageAnswer(cancel), ['result']) ?? null;
+        return {
+          isLost: state === 'lost',
+          isReservedAsLongAsItRuns: isReserved === goesOn,
+          othersBesideIt: goesOn ? reviewsAmong(calls).length : 0,
+          stopped: answer === (goesOn ? 'not-cancellable-lost' : 'already-ended') ? 'as told' : answer,
+        };
+      },
+    },
+    {
+      // Once it is gone, the next one who starts a review has its place.
+      expected: NEW_JOB,
+      id: 'delegation.interruptions/free-once-its-reviewer-is-gone',
+      project: (observation) => startIn(observation, 'crashed again', 'start'),
     },
     {
       // Nobody knows how it went, and it says so. Its place is free, since its process is gone.
@@ -144,7 +184,7 @@ export const delegationInterruptions: Scenario = {
         same: start(SLOW_REQUEST, 'qualified', 'synthetic-key-4'),
         other: start(REQUEST, 'other qualified', 'synthetic-key-5'),
         cancel: page(['delegation.cancel', { jobId: jobOf('start') }]),
-        ended: jobHasEnded('start'),
+        ended: jobHasEnded('start', 'cancelled'),
         'cancel again': page(
           ['delegation.cancel', { jobId: jobOf('start') }],
           ['delegation.cancel', { jobId: '50000000-0000-4000-8000-000000000001' }],
@@ -157,25 +197,35 @@ export const delegationInterruptions: Scenario = {
     );
     await play(
       'crashed',
+      // The reviewer has nothing more to do: it stays until it is stopped, and changes nothing meanwhile.
       besideEngine(
-        {
-          qualified: qualify(SLOW_REQUEST),
-          start: start(SLOW_REQUEST, 'qualified', 'synthetic-key-7'),
-          running: jobIsRunning('start'),
-        },
-        { engineIsKilled: true },
+        { qualified: qualify(SLOW_REQUEST), ...unendedReview('synthetic-key-7', 'qualified') },
+        { engineIsKilled: true, leavesRunning: true },
       ),
       instant(1),
     );
     await play(
-      'recovered',
+      'outlived',
       besideEngine({
-        list: cli('delegation', 'list', '--limit', '1', '--json'),
-        qualified: qualify(SLOW_REQUEST),
-        start: start(SLOW_REQUEST, 'qualified', 'synthetic-key-8'),
-        running: jobIsRunning('start'),
+        list: LAST_JOB,
+        same: start(SLOW_REQUEST, 'crashed/qualified', 'synthetic-key-8'),
+        cancel: page(['delegation.cancel', { jobId: '<from list: stdout/jobs/0/jobId>' }]),
       }),
       instant(2),
+    );
+    await play(
+      'crashed again',
+      besideEngine(unendedReview('synthetic-key-9', 'crashed/qualified'), { engineIsKilled: true }),
+      instant(3),
+    );
+    await play(
+      'recovered',
+      besideEngine({
+        list: LAST_JOB,
+        qualified: qualify(SLOW_REQUEST),
+        ...unendedReview('synthetic-key-10', 'qualified'),
+      }),
+      instant(4),
     );
     await play(
       'afterwards',
@@ -187,8 +237,8 @@ export const delegationInterruptions: Scenario = {
           status: cli('delegation', 'status', '<from page: answers/0/value/jobs/0/jobId>', '--json'),
         },
       },
-      instant(3),
+      instant(5),
     );
   },
-  undecided: leftToChance('cancelled', 'crashed', 'recovered'),
+  undecided: leftToChance('cancelled', 'crashed', 'outlived', 'crashed again', 'recovered'),
 };

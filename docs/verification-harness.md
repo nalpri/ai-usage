@@ -139,14 +139,20 @@ installation then has a directory of its own, `<installation>`, that the
 application may write to, and the scenario may change its settings on the way.
 
 A step may repeat what an earlier one was answered,
-`<from start: stdout/job/jobId>`, and may be asked again until it is answered
-what it waits for. An action may also kill its engine at the end, in place of
-telling it to stop.
+`<from start: stdout/job/jobId>`, or one of an earlier action,
+`<from crashed/start: stdout/job/jobId>`. It may be asked again until it is
+answered what it waits for. It names the answers that it may have meanwhile, and
+any other one is final: a question that fails once is not asked until it
+succeeds. An action may also kill its engine at the end, in place of telling it
+to stop. What the engine had started is then ended before the next action,
+unless the scenario has the next action meet it.
 
 A fake `git`, or a fake reviewer, is a *script*: what it prints for the words
 it is asked with, and whether it then ends or stays until it is stopped. It
-reports where it was started and what it was given to read, and refuses a
-question that nobody scripted. A checkout is a file below `<work>`, which every
+reports where it was started and what it was given to read, whole or, when it is
+long, by its size, its digest and how it begins. It refuses a question that
+nobody scripted. A fake reviewer also reads the file with the shape of its
+answer, reports it with its permissions, and fails without one. A checkout is a file below `<work>`, which every
 implementation has at the same place, because digests of its path are stored.
 
 | Scenario | What it holds the application to |
@@ -168,8 +174,8 @@ implementation has at the same place, because digests of its path are stored.
 | `mcp.conversation` | A client over standard input and output: what the seven tools say of themselves, what they answer without a store, without an engine and beside one, what they refuse, that each question has one answer, and how the server ends |
 | `mcp.delegated-review` | An assistant hands a review to another harness, watches it and stops it, and may judge neither what never finished nor what its owner wants |
 | `delegation.jobs` | A simulation starts nothing. One key starts one read-only review, which is told that it is one. That it ran, that it holds and that its owner wants it stay three facts |
-| `delegation.interruptions` | A review that runs keeps others from starting. It is cancelled, lost with an engine that was killed, or ended with one that was told to stop, and its place is free again |
-| `delegation.rules` | Who may review is what the owner of the machine wrote down: rules saved over what was read, a reserve, a fact nobody knows, and nothing started on rules that changed |
+| `delegation.interruptions` | A review that runs keeps others from starting. It is cancelled, lost with an engine that was killed, or ended with one that was told to stop, and its place is free again once it is gone, not before |
+| `delegation.rules` | Who may review is what the owner of the machine wrote down: rules saved over what was read, a reserve, a fact nobody knows, and nothing started on rules that changed, on a qualification that expired or by a reviewer |
 | `report.sessions-at-scale-small` | Three hundred Sessions, one of them with five sub-agents. Searches, filters, orders with ties, lists followed to their last page, neighbours, campaigns, their names, activity by the hour, and the questions that are refused |
 | `store.refused-versions` | A store of a later or an earlier version, one without a table, one with a broken page and a file that is no store. Everybody who meets one says why, no provider is asked, and what is there stays as it is |
 | `collection.claude-histories` | Forked, resumed, damaged, growing and emptied transcripts, and sub-agents that only a file beside them names. Each call counts once, and what cannot be read is said, retires no Session and is read again later. The same histories collected again write nothing |
@@ -182,7 +188,9 @@ scenario then has facts of its own to meet, so that two runs that fail alike do
 not pass. Four facts hold for every action of every scenario: each process
 ends as expected, none is left running, only the expected public files change,
 and the store is sound: once created it stays, SQLite finds it intact, it has the
-reference's version, and only its owner can open it. An answer in a shape that a
+reference's version, and only its owner can open it. What an engine had started
+may go on or not once a scenario kills that engine: only the comparison with the
+reference looks at it. An answer in a shape that a
 fact cannot read misses that fact. A probe of the harness that fails gives no
 verdict. A server that closes on a request, or a command that hangs, fails the
 application. So does a tool server that never answers, answers late or says more
@@ -270,7 +278,8 @@ name:
 | `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, whether `engine/rendezvous.json` or the writer's lock is left behind, an `engine/` that others can open, and whether only their owner can open the caches. Two runs of one implementation must also change the same private files |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
-| `process-numbers` | Another process number for a tool the application started, under `pid` and after `pid=` in a text | Which tool it was, by its name and first argument. A number that no tool had stays as it is |
+| `process-numbers` | Another process number for a tool the application started, under `pid` and after `pid` in a text | Which start of which tool it was, by its first argument and the identifiers it was given, and by its turn among starts that are alike. A number that no tool had stays as it is |
+| `selection-digests` | Another digest of the choice a job was started on, where the choice names another random identifier | That it is the digest of the choice stored beside it. Any other value, and none, stay as they are |
 | `procedure-question` | A procedure asked at the address of a candidate, with the input alone | The input to the letter, a key sent twice and an integer no JavaScript number holds included, the headers and the size in bytes, so that a limit is met by the same one |
 | `procedure-answer` | A result without its envelope | The result, the status and the headers |
 | `procedure-refusal` | A refusal of a procedure in the shape of a candidate, without the word of the contract library on whether the contract declares it | Code, message, data and status |
@@ -322,7 +331,8 @@ such as an atomic import, are listed beside them with the file of the reference
 that decides them.
 
 Each *aspect* names the cases that show it. An empty list means that nothing
-does yet: the aspect is *pending*. The totals are written in the same file, so
+does yet: the aspect is *pending*. A behavior says why, where it is more than that
+nobody came to it. The totals are written in the same file, so
 an aspect cannot turn pending, nor a case disappear, without a line that says
 so. The register is joined to the inventory and to the scenarios in both
 directions:

@@ -1,5 +1,5 @@
 import type { JsonValue } from '../digest';
-import { type Observation, type Step, valueAt } from '../replay/action';
+import { effectsOf, NO_EFFECTS, type Observation, recordOf, type Step, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import {
   besideEngine,
@@ -8,6 +8,7 @@ import {
   page,
   pageAnswer,
   qualify,
+  reviewsAmong,
   start,
   startIn,
 } from './delegations';
@@ -15,7 +16,7 @@ import { CHECKOUT, REVIEW_ROUTES, reviewRequest, reviewSettings } from './review
 import { sharedCases } from './shared-cases';
 import { cli, stepsOf } from './step-results';
 
-const AT = new Date(Date.UTC(2026, 6, 15, 12)).toISOString();
+const instant = (minute: number): string => new Date(Date.UTC(2026, 6, 15, 12, minute)).toISOString();
 
 const REQUEST = reviewRequest();
 
@@ -77,6 +78,14 @@ const REFUSED: Readonly<Record<string, Step>> = {
   'outside the checkouts': qualify(reviewRequest('/work')),
 };
 
+/** What a reviewer would do to hand its work on, though it has the request and an engine to ask. */
+const AS_WORKER: Readonly<Record<string, readonly string[]>> = {
+  'worker qualifies': ['qualify'],
+  'worker starts': ['start', ...NOBODY_QUALIFIED, '--key', 'synthetic-key-4'],
+};
+const WORKER = { AI_USAGE_DELEGATION_DEPTH: '1' };
+const REQUEST_FILE = '<home>/request.json';
+
 const DEFAULTS = { identityEvidence: 'declared', maxAttempts: 2, maxConcurrent: 1, reservePercent: 20 };
 const FOR_TEN_MINUTES = '2026-07-15T12:10:00.000Z';
 
@@ -84,11 +93,10 @@ const FOR_TEN_MINUTES = '2026-07-15T12:10:00.000Z';
 export const delegationRules: Scenario = {
   cases: [
     ...sharedCases('delegation.rules', {
-      endings: ['another field', 'not a review'].map((step) => ({
-        action: 'ruled',
-        ending: 'exited 1',
-        process: `${step}: command`,
-      })),
+      endings: [
+        ...['another field', 'not a review'].map((step) => ({ action: 'ruled', process: `${step}: command` })),
+        ...Object.keys(AS_WORKER).map((action) => ({ action, process: 'command' })),
+      ].map((failed) => ({ ...failed, ending: 'exited 1' })),
       files: [
         {
           action: 'ruled',
@@ -184,19 +192,41 @@ export const delegationRules: Scenario = {
     },
     {
       expected: {
+        // The account may still be used, under other rules than those it was qualified by.
         'after a change': { reason: 'policy-changed', reused: false, state: 'refused' },
         'nobody qualified': { reason: 'qualification-unknown', reused: false, state: 'refused' },
         reviews: 0,
+        // Under the same rules, after the time they give a qualification.
+        'too late': { reason: 'qualification-expired', reused: false, state: 'refused' },
       },
       id: 'delegation.rules/nothing-starts-on-old-rules',
       project: (observation) => ({
         'after a change': startIn(observation, 'ruled', 'after a change'),
         'nobody qualified': startIn(observation, 'ruled', 'nobody qualified'),
-        reviews:
-          observation.actions[0]?.calls.filter(
-            ({ arguments: [command, option] }) => command === 'exec' && option === '-C',
-          ).length ?? null,
+        reviews: reviewsAmong(observation.actions.flatMap(({ calls }) => calls)).length,
+        'too late': startIn(observation, 'later', 'too late'),
       }),
+    },
+    {
+      // Nobody is asked anything: no engine is spoken to, and nothing is stored.
+      expected: Object.keys(AS_WORKER).map((action) => ({
+        action,
+        effects: NO_EFFECTS,
+        engineConnections: 0,
+        stderr:
+          'Error: This process runs as a delegated worker (AI_USAGE_DELEGATION_DEPTH is set); a worker never delegates. Keep the task.',
+        stdout: '',
+      })),
+      id: 'delegation.rules/worker-never-delegates',
+      project: (observation) =>
+        Object.keys(AS_WORKER).map((action) => {
+          const record = recordOf(observation, action);
+          const said = ['engineConnections', 'stderr', 'stdout'].map((key) => [
+            key,
+            valueAt(record.result, [key]) ?? null,
+          ]);
+          return { action, effects: effectsOf(record), ...Object.fromEntries(said) };
+        }),
     },
     {
       expected: {
@@ -212,7 +242,7 @@ export const delegationRules: Scenario = {
         Object.fromEntries(Object.keys(REFUSED).map((step) => [step, refusalIn(observation, step)])),
     },
   ],
-  fixture: delegationFixture('delegation.rules'),
+  fixture: delegationFixture('delegation.rules', { 'request.json': { content: JSON.stringify(REQUEST) } }),
   id: 'delegation.rules',
   perform: async ({ play }) => {
     await play(
@@ -226,21 +256,33 @@ export const delegationRules: Scenario = {
           save('settings: answers/0', withRules([])),
         ),
         'one rule forbids it': qualify(REQUEST),
-        'after a change': start(REQUEST, 'no rule', 'synthetic-key-1'),
         reserved: page(save('forbidden: answers/1', withRules([], { reservePercent: 90 }))),
         'more is kept in reserve than is left': qualify(REQUEST),
         unknown: page(save('reserved: answers/0', withRules([NOT_FOR_THIS_ACCOUNT, ONCE]))),
         'one rule may forbid it': qualify(REQUEST),
         lifted: page(save('unknown: answers/0', RULES_IN_THE_END)),
         'the rules are lifted': qualify(REQUEST),
+        'after a change': start(REQUEST, 'no rule', 'synthetic-key-1'),
         'nobody qualified': {
           ...cli('delegation', 'start', '--request', '-', '--key', 'synthetic-key-2', '--json', ...NOBODY_QUALIFIED),
           input: REQUEST,
         },
         ...REFUSED,
       }),
-      AT,
+      instant(0),
     );
+    await play(
+      'later',
+      besideEngine({ 'too late': start(REQUEST, 'ruled/the rules are lifted', 'synthetic-key-3') }),
+      instant(2),
+    );
+    for (const [name, words] of Object.entries(AS_WORKER)) {
+      await play(
+        name,
+        { ...cli('delegation', ...words, '--request', REQUEST_FILE, '--json'), besideEngine: true, env: WORKER },
+        instant(3),
+      );
+    }
   },
-  undecided: leftToChance('ruled'),
+  undecided: leftToChance('ruled', 'later'),
 };

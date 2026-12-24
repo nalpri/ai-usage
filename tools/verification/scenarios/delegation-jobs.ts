@@ -1,7 +1,7 @@
 import type { JsonValue } from '../digest';
 import { type Observation, recordOf, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
-import { CLIENT_NAME, talk, usesTool } from './conversations';
+import { CLIENT_NAME, talk, toldBy, usesTool } from './conversations';
 import {
   besideEngine,
   delegationFixture,
@@ -15,6 +15,7 @@ import {
   page,
   pageAnswer,
   qualify,
+  reviewsAmong,
   start,
   startIn,
 } from './delegations';
@@ -27,39 +28,59 @@ const instant = (minute: number): string => new Date(Date.UTC(2026, 6, 15, 10, m
 const REQUEST = reviewRequest();
 const SCOPE = { commit: 'HEAD', kind: 'commit' };
 
-/** What each review was started with, the questions a caller asks a tool before it trusts it aside. */
+/** What each review was started with. */
 const reviewsIn = (observation: Observation, action: string): JsonValue[] =>
-  recordOf(observation, action)
-    .calls.filter(({ arguments: [command, option] }) => command === 'exec' && option === '-C')
-    .map(({ arguments: given, requests }) => {
-      const prompt = requests.find(({ method }) => method === 'read')?.parameters;
-      return {
-        checkout: given[2] ?? null,
-        isDeep: valueAt(requests[0]?.parameters ?? null, ['AI_USAGE_DELEGATION_DEPTH']) ?? null,
-        isReadOnly: given[given.indexOf('-s') + 1] === 'read-only',
-        startedIn: valueAt(requests[0]?.parameters ?? null, ['directory']) ?? null,
-        // The change and what was asked reach the reviewer, and nobody who lists the processes.
-        tellsTheChange:
-          typeof prompt === 'string' &&
-          prompt.includes('+export const total = 1;') &&
-          prompt.includes(REQUEST.objective),
-        tellsTheProcessTable: given.some((argument) => argument.includes(REQUEST.objective)),
-      };
-    });
+  reviewsAmong(recordOf(observation, action).calls).map(({ arguments: given, requests }) => {
+    const told = (method: string, key: string): JsonValue =>
+      valueAt(requests.find((request) => request.method === method)?.parameters ?? null, [key]) ?? null;
+    const prompt = told('read', 'text');
+    return {
+      checkout: given[2] ?? null,
+      isDeep: valueAt(requests[0]?.parameters ?? null, ['AI_USAGE_DELEGATION_DEPTH']) ?? null,
+      isReadOnly: given[given.indexOf('-s') + 1] === 'read-only',
+      // The shape its answer must have is in a file, which only the owner of the machine can open.
+      schemaMode: told('schema', 'mode'),
+      startedIn: valueAt(requests[0]?.parameters ?? null, ['directory']) ?? null,
+      // The change and what was asked reach the reviewer, and nobody who lists the processes.
+      tellsTheChange:
+        typeof prompt === 'string' && prompt.includes('+export const total = 1;') && prompt.includes(REQUEST.objective),
+      tellsTheProcessTable: given.some((argument) => argument.includes(REQUEST.objective)),
+    };
+  });
 
 const statusOf = (observation: Observation, step: string): JsonValue =>
   valueAt(stepsOf(observation, 'reviewed')[step] ?? null, ['stdout']) ?? null;
+
+/** Who judged it, and whether each was answered with the judgment that is then told of the job, and with no refusal. */
+const judgmentsIn = (observation: Observation): JsonValue => {
+  const { accept, verify } = stepsOf(observation, 'reviewed');
+  const judgments: (readonly [readonly (number | string)[], JsonValue])[] = [
+    [['verifications', 0], toldBy(verify, 1)],
+    [['acceptance'], pageAnswer(accept)],
+  ];
+  return judgments.map(([which, answer]) => {
+    const judgment = valueAt(statusOf(observation, 'accepted'), ['evaluations', ...which]) ?? null;
+    const [recorded, answered] = [judgment, answer].map((said) => valueAt(said, ['evaluationId']));
+    return {
+      author: valueAt(judgment, ['author']) ?? null,
+      isTheOneAnswered:
+        typeof recorded === 'string' && recorded === answered && (valueAt(answer, ['refusal']) ?? null) === null,
+      label: valueAt(judgment, ['authorLabel']) ?? null,
+    };
+  });
+};
 
 /** A review handed to another harness, from what would happen to what its owner thinks of it. */
 export const delegationJobs: Scenario = {
   cases: [
     ...sharedCases('delegation.jobs'),
     {
-      // It says who could do it, and nobody does.
+      // It says who could do it, and nobody does, not even when it is taken for more than it is.
       expected: {
         jobs: { jobs: [], omitted: 0, skipped: 0 },
         outcomes: ['routes-available', 'routes-available'],
         reviews: [],
+        start: { reason: 'qualification-mismatch', reused: false, state: 'refused' },
       },
       id: 'delegation.jobs/simulation-starts-nothing',
       project: (observation) => {
@@ -70,6 +91,7 @@ export const delegationJobs: Scenario = {
             (qualification) => valueAt(qualification, ['outcome']) ?? null,
           ),
           reviews: reviewsIn(observation, 'simulated'),
+          start: startIn(observation, 'simulated', 'start'),
         };
       },
     },
@@ -79,6 +101,7 @@ export const delegationJobs: Scenario = {
           checkout: CHECKOUT,
           isDeep: '1',
           isReadOnly: true,
+          schemaMode: '600',
           startedIn: CHECKOUT,
           tellsTheChange: true,
           tellsTheProcessTable: false,
@@ -121,8 +144,8 @@ export const delegationJobs: Scenario = {
         },
         finished: { ...PENDING, executed: 'succeeded', state: 'finished' },
         judges: [
-          { author: 'calling-model', label: CLIENT_NAME },
-          { author: 'operator', label: 'web' },
+          { author: 'calling-model', isTheOneAnswered: true, label: CLIENT_NAME },
+          { author: 'operator', isTheOneAnswered: true, label: 'web' },
         ],
         verified: { ...PENDING, executed: 'succeeded', state: 'finished', verified: 'partially-confirmed' },
       },
@@ -130,10 +153,7 @@ export const delegationJobs: Scenario = {
       project: (observation) => ({
         accepted: factsIn(observation, 'reviewed', 'accepted'),
         finished: factsIn(observation, 'reviewed', 'finished'),
-        judges: [['verifications', 0], ['acceptance']].map((which) => {
-          const judgment = valueAt(statusOf(observation, 'accepted'), ['evaluations', ...which]) ?? null;
-          return { author: valueAt(judgment, ['author']) ?? null, label: valueAt(judgment, ['authorLabel']) ?? null };
-        }),
+        judges: judgmentsIn(observation),
         verified: factsIn(observation, 'reviewed', 'verified'),
       }),
     },
@@ -171,6 +191,7 @@ export const delegationJobs: Scenario = {
           ['delegation.simulate', { checkoutPath: CHECKOUT, scope: SCOPE, taskCategory: 'correctness' }],
           ['delegation.jobs'],
         ),
+        start: start(REQUEST, 'command', 'synthetic-key-0'),
       }),
       instant(0),
     );
