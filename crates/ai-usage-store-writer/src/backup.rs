@@ -3,26 +3,41 @@
 //! `VACUUM INTO` reads the store in one transaction, so a copy holds one state of it, also while an engine writes. The
 //! copy is private from its first byte. It is written under a partial name, synced, checked, and only then gets its
 //! own name. The manifest comes last: a copy without one was never finished.
+//!
+//! An operator asks for a manual copy. The other kind is made by the program, before it changes a store of an older
+//! version. No copy is ever deleted by the program.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use ai_usage_platform::clock::Clock;
 use ai_usage_store::private_files::{PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE, PrivateFileError, metadata_of};
-use ai_usage_store::schema::version_of;
+use ai_usage_store::schema::{USAGE_STORE_SCHEMA_VERSION, has_table, version_of};
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, connect_read_only, json};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use rusqlite::Connection;
 use serde::Serialize;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::private_store::{create_directories, set_mode, sync_directory};
+use crate::quota::read_instant;
 
 const BACKUP: &str = "backupUsageStore";
 const DIGEST_CHUNK_BYTES: usize = 1024 * 1024;
 const STORE_KEY_LENGTH: usize = 16;
+
+/// So many copies before one and the same migration in a day mean that it keeps failing. Another would only fill the disk.
+const MAX_SNAPSHOTS: usize = 3;
+const SNAPSHOT_WINDOW: SignedDuration = SignedDuration::from_hours(24);
+const MAX_SNAPSHOT_NAMES: i64 = 1000;
+const MAX_DIRECTORY_ENTRIES: usize = 10_000;
+const MAX_MANIFEST_BYTES: u64 = 4096;
+/// As long as the writer waits.
+const SNAPSHOT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A finished copy.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,6 +54,12 @@ pub struct BackupManifest {
     pub kind: BackupKind,
     pub created_at: String,
     pub source_schema_version: i64,
+    /// Tells the migration that followed from another one. Only a copy from before a migration has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migration_digest: Option<String>,
+    /// The version that migration brings the store to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_schema_version: Option<i64>,
     pub bytes: u64,
     pub sha256: String,
 }
@@ -47,12 +68,14 @@ pub struct BackupManifest {
 #[serde(rename_all = "kebab-case")]
 pub enum BackupKind {
     Manual,
+    PreMigration,
 }
 
 impl BackupKind {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Manual => "manual",
+            Self::PreMigration => "pre-migration",
         }
     }
 }
@@ -64,7 +87,7 @@ impl BackupKind {
 pub fn back_up(database: &Path, directory: &Path, clock: &Clock) -> Result<StoreBackup, StoreError> {
     let copy = || {
         let source = connect_read_only_after(database, || prepare_destination(directory))?;
-        write_copy(&source, database, directory, clock.now())
+        write_copy(&source, database, directory, clock.now(), None)
     };
     copy().map_err(|failure| StoreError::reading(BACKUP, database, failure))
 }
@@ -99,33 +122,197 @@ fn prepare_destination(directory: &Path) -> Result<(), StoreFailure> {
     Ok(())
 }
 
+/// Copies the store as it was before a migration that is not committed yet, into `backups/pre-migration` beside it.
+///
+/// The transaction of the migration keeps every other writer out meanwhile, and this reads through a connection of its
+/// own, which sees only what was committed. `changed_by` names the steps that found work.
+pub(crate) fn snapshot_before_migration(
+    database: &Path,
+    changed_by: &[&str],
+    now: Timestamp,
+) -> Result<(), StoreFailure> {
+    let snapshot = || {
+        let directory = prepare_snapshot_directory(database)?;
+        let source = connect_read_only(database)?;
+        source.busy_timeout(SNAPSHOT_BUSY_TIMEOUT)?;
+        let digest = migration_digest(&source, database, changed_by)?;
+        let names = names_in(&directory)?;
+        remove_abandoned_copies(&directory, &names, &store_key_of(database))?;
+        refuse_repeated_migration(&directory, &names, &digest, now)?;
+        write_copy(&source, database, &directory, now, Some(digest))
+    };
+    snapshot().map(drop).map_err(|failure| {
+        StoreFailure::stated(
+            StoreErrorReason::MigrationFailure,
+            format!("The pre-migration snapshot failed: {failure}"),
+        )
+    })
+}
+
+/// `backups` may be there with copies of the operator, so its mode is left alone. The directory in it is ours.
+fn prepare_snapshot_directory(database: &Path) -> Result<PathBuf, StoreFailure> {
+    let backups = database.parent().unwrap_or(Path::new(".")).join("backups");
+    let snapshots = backups.join("pre-migration");
+    for (directory, name) in [(&backups, "backups"), (&snapshots, "pre-migration")] {
+        match metadata_of(directory)? {
+            None => create_directories(directory, |created| sync(created.parent().unwrap_or(Path::new("/"))))?,
+            Some(metadata) if metadata.is_dir() && metadata.uid() == rustix::process::getuid().as_raw() => {}
+            Some(_) => {
+                return Err(failed(format!(
+                    "The {name} directory beside the usage store is unsafe."
+                )));
+            }
+        }
+    }
+    set_mode(&snapshots, PRIVATE_DIRECTORY_MODE)?;
+    Ok(snapshots)
+}
+
+/// Two migrations are the same when the same steps were about to change the same store in the same state. A migration
+/// that failed leaves all three as they were, and one that succeeded does not.
+fn migration_digest(source: &Connection, database: &Path, changed_by: &[&str]) -> Result<String, StoreFailure> {
+    let schema: Vec<Value> = source
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")?
+        .query_map([], |row| {
+            Ok(json!({
+                "type": row.get::<_, String>(0)?,
+                "name": row.get::<_, String>(1)?,
+                "tbl_name": row.get::<_, String>(2)?,
+                "sql": row.get::<_, Option<String>>(3)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+    let markers: Vec<Value> = if has_table(source, "usage_store_metadata")? {
+        source
+            .prepare("SELECT key, value FROM usage_store_metadata WHERE key LIKE 'migration.%' ORDER BY key")?
+            .query_map([], |row| {
+                Ok(json!({ "key": row.get::<_, String>(0)?, "value": row.get::<_, i64>(1)? }))
+            })?
+            .collect::<Result<_, _>>()?
+    } else {
+        Vec::new()
+    };
+    Ok(json::sha256_hex(&json::stringify(&json!({
+        "markers": markers,
+        "schema": schema,
+        "sourceSchemaVersion": version_of(source)?,
+        "steps": changed_by,
+        "store": name_of(database),
+        "targetSchemaVersion": USAGE_STORE_SCHEMA_VERSION,
+    }))))
+}
+
+fn names_in(directory: &Path) -> Result<Vec<String>, StoreFailure> {
+    let read = || -> io::Result<Vec<String>> {
+        fs::read_dir(directory)?
+            // One more than are allowed is enough to tell.
+            .take(MAX_DIRECTORY_ENTRIES + 1)
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect()
+    };
+    let names = read().map_err(|error| PrivateFileError::io(directory, error))?;
+    if names.len() > MAX_DIRECTORY_ENTRIES {
+        return Err(failed(
+            "The pre-migration snapshot directory holds too many entries to inspect.",
+        ));
+    }
+    Ok(names)
+}
+
+/// Removes what a start left that was killed while it copied this store: the partial copy, and the empty file that kept
+/// its name. Only one start at a time migrates a store, so nobody writes them any more. Those of another store stay.
+fn remove_abandoned_copies(directory: &Path, names: &[String], store_key: &str) -> Result<(), StoreFailure> {
+    for name in names {
+        let Some((stem, key)) = name.strip_suffix(".partial").and_then(|name| name.rsplit_once('.')) else {
+            continue;
+        };
+        if key != store_key || !is_snapshot_stem(stem) {
+            continue;
+        }
+        let kept_name = directory.join(format!("{stem}.sqlite"));
+        let is_empty = metadata_of(&kept_name)?.is_some_and(|metadata| metadata.is_file() && metadata.len() == 0);
+        // The empty file goes first: cut short here, the next start still finds it through the partial copy.
+        if is_empty && metadata_of(&directory.join(format!("{stem}.json")))?.is_none() {
+            fs::remove_file(&kept_name).map_err(|error| PrivateFileError::io(&kept_name, error))?;
+        }
+        let partial = directory.join(name);
+        fs::remove_file(&partial).map_err(|error| PrivateFileError::io(&partial, error))?;
+    }
+    Ok(())
+}
+
+fn refuse_repeated_migration(
+    directory: &Path,
+    names: &[String],
+    digest: &str,
+    now: Timestamp,
+) -> Result<(), StoreFailure> {
+    let since = now.as_millisecond().saturating_sub(SNAPSHOT_WINDOW.as_secs() * 1000);
+    let recent = names
+        .iter()
+        .filter(|name| name.strip_suffix(".json").is_some_and(is_snapshot_stem))
+        .filter(|name| made_before(&directory.join(name), digest).is_some_and(|created_at| created_at > since))
+        .count();
+    if recent < MAX_SNAPSHOTS {
+        return Ok(());
+    }
+    Err(failed(format!(
+        "Pre-migration snapshot limit reached: {recent} snapshots of this migration in the last 24 hours; inspect the \
+         store before starting again."
+    )))
+}
+
+/// When the copy of a manifest was made, if it is one from before this migration. Any other file is none.
+fn made_before(manifest: &Path, digest: &str) -> Option<i64> {
+    let metadata = metadata_of(manifest).ok()??;
+    if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let manifest: Value = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
+    let text = |member: &str| manifest.get(member).and_then(Value::as_str);
+    let is_same = text("kind") == Some(BackupKind::PreMigration.as_str()) && text("migrationDigest") == Some(digest);
+    text("createdAt").filter(|_| is_same).and_then(read_instant)
+}
+
+/// `usage-store-20260715T100000000Z-schema4-pre-migration`
+fn is_snapshot_stem(stem: &str) -> bool {
+    let is_digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    stem.strip_prefix("usage-store-")
+        .and_then(|stem| stem.strip_suffix("-pre-migration"))
+        .and_then(|stem| stem.split_once("Z-schema"))
+        .filter(|(_, version)| is_digits(version))
+        .and_then(|(created_at, _)| created_at.split_once('T'))
+        .is_some_and(|(day, time)| day.len() == 8 && time.len() == 9 && is_digits(day) && is_digits(time))
+}
+
 fn write_copy(
     source: &Connection,
     database: &Path,
     directory: &Path,
     now: Timestamp,
+    migration_digest: Option<String>,
 ) -> Result<StoreBackup, StoreFailure> {
-    let kind = BackupKind::Manual;
     let source_schema_version = version_of(source)?;
-    let created_at = format!("{now:.3}");
-    let stem = format!(
-        "usage-store-{}-schema{source_schema_version}-{}",
-        created_at.replace(['-', ':', '.'], ""),
-        kind.as_str()
-    );
+    let mut created = CreatedFiles::default();
+    let (kind, (created_at, stem)) = if migration_digest.is_some() {
+        let kind = BackupKind::PreMigration;
+        (
+            kind,
+            created.keep_free_name(directory, kind, source_schema_version, now)?,
+        )
+    } else {
+        let kind = BackupKind::Manual;
+        (kind, created.keep_name(directory, kind, source_schema_version, now)?)
+    };
     let file = format!("{stem}.sqlite");
     let partial = directory.join(format!("{stem}.{}.partial", store_key_of(database)));
     let copy = directory.join(&file);
     let manifest_file = directory.join(format!("{stem}.json"));
-
-    let mut created = CreatedFiles::default();
     let write = || {
-        // An empty file keeps the name. The checked copy takes its place.
-        created.create(&copy)?;
         created.create(&partial)?;
         source.execute("VACUUM INTO ?", [text_of(&partial)?])?;
         sync(&partial)?;
-        check_copy(source, &partial, source_schema_version)?;
+        check_copy(source, &partial, kind, source_schema_version)?;
         let (bytes, sha256) = digest_of(&partial).map_err(|error| PrivateFileError::io(&partial, error))?;
         fs::rename(&partial, &copy).map_err(|error| PrivateFileError::io(&partial, error))?;
         sync(directory)?;
@@ -133,6 +320,8 @@ fn write_copy(
             kind,
             created_at,
             source_schema_version,
+            target_schema_version: migration_digest.is_some().then_some(USAGE_STORE_SCHEMA_VERSION),
+            migration_digest,
             bytes,
             sha256,
         };
@@ -147,11 +336,66 @@ fn write_copy(
     }
 }
 
+const NAME_IS_TAKEN: &str = "A backup file of the same name already exists.";
+
 /// The files of one attempt, which go again when it fails.
 #[derive(Default)]
 struct CreatedFiles(Vec<PathBuf>);
 
 impl CreatedFiles {
+    /// Keeps the name of a copy with an empty file, whose place the checked copy takes. The name says when it was made.
+    fn keep_name(
+        &mut self,
+        directory: &Path,
+        kind: BackupKind,
+        source_schema_version: i64,
+        now: Timestamp,
+    ) -> Result<(String, String), StoreFailure> {
+        let created_at = format!("{now:.3}");
+        let stem = format!(
+            "usage-store-{}-schema{source_schema_version}-{}",
+            created_at.replace(['-', ':', '.'], ""),
+            kind.as_str()
+        );
+        self.create(&directory.join(format!("{stem}.sqlite")))?;
+        Ok((created_at, stem))
+    }
+
+    /// Keeps the first name from this millisecond on that neither a copy nor a manifest has: a migration must not fail
+    /// because two stores share a directory.
+    fn keep_free_name(
+        &mut self,
+        directory: &Path,
+        kind: BackupKind,
+        source_schema_version: i64,
+        now: Timestamp,
+    ) -> Result<(String, String), StoreFailure> {
+        for later in 0..MAX_SNAPSHOT_NAMES {
+            let now = now
+                .checked_add(SignedDuration::from_millis(later))
+                .map_err(|error| failed(error.to_string()))?;
+            let (created_at, stem) = match self.keep_name(directory, kind, source_schema_version, now) {
+                Err(StoreFailure::Stated {
+                    reason: StoreErrorReason::InvalidInput,
+                    ..
+                }) => continue,
+                kept => kept?,
+            };
+            if metadata_of(&directory.join(format!("{stem}.json")))?.is_none() {
+                return Ok((created_at, stem));
+            }
+            self.give_back_last()?;
+        }
+        Err(refused(NAME_IS_TAKEN))
+    }
+
+    fn give_back_last(&mut self) -> Result<(), StoreFailure> {
+        match self.0.pop() {
+            Some(path) => fs::remove_file(&path).map_err(|error| PrivateFileError::io(&path, error).into()),
+            None => Ok(()),
+        }
+    }
+
     /// Makes an empty private file. Another file is never written over.
     fn create(&mut self, path: &Path) -> Result<File, StoreFailure> {
         match OpenOptions::new()
@@ -164,9 +408,7 @@ impl CreatedFiles {
                 self.0.push(path.to_path_buf());
                 Ok(file)
             }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                Err(refused("A backup file of the same name already exists."))
-            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(refused(NAME_IS_TAKEN)),
             Err(error) => Err(PrivateFileError::io(path, error).into()),
         }
     }
@@ -195,16 +437,20 @@ impl CreatedFiles {
     }
 }
 
-/// Reads the copy as a database of its own.
-fn check_copy(source: &Connection, copy: &Path, expected_version: i64) -> Result<(), StoreFailure> {
+/// Reads the copy as a database of its own. A start waits for the check of a snapshot, so that one is the shorter.
+fn check_copy(source: &Connection, copy: &Path, kind: BackupKind, expected_version: i64) -> Result<(), StoreFailure> {
+    let name = match kind {
+        BackupKind::Manual => "integrity_check",
+        BackupKind::PreMigration => "quick_check",
+    };
     source.execute("ATTACH DATABASE ? AS backup_copy", [text_of(copy)?])?;
     let check = || {
         let verdicts: Vec<String> = source
-            .prepare("PRAGMA backup_copy.integrity_check")?
+            .prepare(&format!("PRAGMA backup_copy.{name}"))?
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         if verdicts != ["ok"] {
-            return Err(failed("The backup copy failed its integrity_check."));
+            return Err(failed(format!("The backup copy failed its {name}.")));
         }
         let version: i64 = source.query_row("PRAGMA backup_copy.user_version", [], |row| row.get(0))?;
         if version != expected_version {
@@ -242,10 +488,13 @@ fn write_manifest(output: &mut File, manifest: &BackupManifest) -> io::Result<()
 
 /// Tells the partial copies of one store from those of another in the same directory, without writing a path.
 fn store_key_of(database: &Path) -> String {
-    let name = database.file_name().unwrap_or_default().to_string_lossy();
-    let mut key = json::sha256_hex(&name);
+    let mut key = json::sha256_hex(&name_of(database));
     key.truncate(STORE_KEY_LENGTH);
     key
+}
+
+fn name_of(database: &Path) -> String {
+    database.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 /// Syncs a file or a directory. A backup is finished only once its directory is durable.
@@ -262,6 +511,6 @@ fn refused(message: &str) -> StoreFailure {
     StoreFailure::stated(StoreErrorReason::InvalidInput, message)
 }
 
-fn failed(message: &str) -> StoreFailure {
+fn failed(message: impl Into<String>) -> StoreFailure {
     StoreFailure::stated(StoreErrorReason::StorageFailure, message)
 }

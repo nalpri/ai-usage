@@ -15,6 +15,10 @@ use tempfile::TempDir;
 
 const STEM: &str = "usage-store-20261205T100000000Z-schema5-manual";
 
+fn fixture_clock() -> Clock {
+    Clock::frozen("2026-12-05T10:00:00Z".parse().unwrap())
+}
+
 struct Fixture {
     root: TempDir,
 }
@@ -25,7 +29,7 @@ impl Fixture {
         let fixture = Self {
             root: TempDir::new().unwrap(),
         };
-        StoreWriter::open(&fixture.store())
+        StoreWriter::open(&fixture.store(), &fixture_clock())
             .unwrap()
             .transaction("test", |transaction| {
                 Ok(transaction.execute("INSERT INTO usage_store_metadata (key, value) VALUES ('kept', 7)", [])?)
@@ -43,8 +47,7 @@ impl Fixture {
     }
 
     fn back_up_into(&self, directory: &Path) -> Result<StoreBackup, StoreError> {
-        let clock = Clock::frozen("2026-12-05T10:00:00Z".parse().unwrap());
-        back_up(&self.store(), directory, &clock)
+        back_up(&self.store(), directory, &fixture_clock())
     }
 
     fn private_directory(&self, name: &str, mode: u32) -> PathBuf {
@@ -119,7 +122,7 @@ fn a_copy_takes_the_place_of_the_store() {
     fs::create_dir(restored.parent().unwrap()).unwrap();
     fs::copy(fixture.destination().join(backup.file), &restored).unwrap();
 
-    StoreWriter::open(&restored)
+    StoreWriter::open(&restored, &fixture_clock())
         .unwrap()
         .transaction("test", |transaction| {
             Ok(transaction.execute("UPDATE usage_store_metadata SET value = 8 WHERE key = 'kept'", [])?)
@@ -132,7 +135,7 @@ fn a_copy_takes_the_place_of_the_store() {
 #[test]
 fn a_copy_holds_what_was_committed_when_it_was_made() {
     let fixture = Fixture::new();
-    let mut writer = StoreWriter::open(&fixture.store()).unwrap();
+    let mut writer = StoreWriter::open(&fixture.store(), &fixture_clock()).unwrap();
     let backup = writer
         .transaction("test", |transaction| {
             transaction.execute("INSERT INTO usage_store_metadata (key, value) VALUES ('later', 1)", [])?;

@@ -13,6 +13,7 @@ pub mod quota_observation;
 pub mod schema;
 mod snapshot;
 pub mod text_order;
+pub mod usage_row;
 
 use std::path::{Path, PathBuf};
 

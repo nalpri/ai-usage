@@ -310,7 +310,11 @@ fn import(store: &Path, is_rust: bool, readings: &[Value]) -> [u64; 3] {
             cursors: Vec::new(),
             imported_at: "2026-07-15T12:00:00Z".parse().unwrap(),
         };
-        let result = import_batch(&mut StoreWriter::open(store).unwrap(), &batch).unwrap();
+        let result = import_batch(
+            &mut StoreWriter::open(store, &Clock::from_environment().unwrap()).unwrap(),
+            &batch,
+        )
+        .unwrap();
         return [result.inserted, result.coalesced, result.unchanged].map(|count| u64::try_from(count).unwrap());
     }
     let batch = json!({ "checkpointUpdates": [], "importedAt": "2026-07-15T12:00:00.000Z", "items": readings });
@@ -386,7 +390,11 @@ fn a_text_cut_inside_a_character_is_stored_as_the_typescript_application_stores_
         }],
         imported_at: "2026-07-15T12:00:00Z".parse().unwrap(),
     };
-    import_batch(&mut StoreWriter::open(&rust.database()).unwrap(), &batch).unwrap();
+    import_batch(
+        &mut StoreWriter::open(&rust.database(), &Clock::from_environment().unwrap()).unwrap(),
+        &batch,
+    )
+    .unwrap();
     assert_eq!(quota_rows(&rust.database()), quota_rows(&typescript.database()));
 }
 

@@ -5,6 +5,7 @@
 //! store they read.
 
 mod backup;
+mod fleet_order;
 mod lease;
 mod migration;
 mod private_store;
