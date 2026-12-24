@@ -3,9 +3,9 @@
 use ai_usage_domain::quota::instant::{instant_ms, instant_text};
 use ai_usage_domain::quota::observation::QuotaState;
 use ai_usage_domain::quota::status::{ProviderStatus, ProviderStatusSource};
-use ai_usage_store::quota_observation;
+use ai_usage_store::local_machine::local_machine;
 use ai_usage_store::quota_read::latest_observations_here;
-use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
+use ai_usage_store::{StoreError, StoreSnapshot};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Serialize;
@@ -17,7 +17,7 @@ const FRESH_FOR_MS: i64 = 15 * 60 * 1000;
 /// What each provider last said to this machine, one entry for each account, the best source first and then the latest
 /// reading. `zone` is the one of this machine.
 pub fn current_quotas(snapshot: &StoreSnapshot, zone: &TimeZone) -> Result<Vec<ProviderStatus>, StoreError> {
-    let machine_id = local_machine_id(snapshot)?;
+    let machine_id = local_machine(snapshot)?.id;
     Ok(latest_observations_here(snapshot, &machine_id, zone)?
         .observations
         .into_iter()
@@ -68,38 +68,4 @@ fn state_at(now_ms: i64, provider: &ProviderStatus) -> QuotaState {
     } else {
         provider.state
     }
-}
-
-/// The identity the engine gave this machine in the store.
-fn local_machine_id(snapshot: &StoreSnapshot) -> Result<String, StoreError> {
-    snapshot.read("queryUsageLocalMachine", |connection| {
-        let mut statement = connection.prepare(
-            "SELECT
-               machine_id,
-               updated_at,
-               typeof(machine_id) = 'text' AND typeof(machine_label) = 'text' AND typeof(updated_at) = 'text'
-             FROM usage_local_machine
-             WHERE singleton = 1",
-        )?;
-        let mut rows = statement.query([])?;
-        let Some(row) = rows.next()? else {
-            return Err(StoreFailure::stated(
-                StoreErrorReason::MachineUnavailable,
-                "The usage engine has not published its local machine identity.",
-            ));
-        };
-        let invalid = || StoreFailure::corrupt("The local machine projection is invalid.");
-        if !row.get::<_, bool>(2)? {
-            return Err(invalid());
-        }
-        let text = |column: usize| -> Result<String, StoreFailure> {
-            let bytes = row.get_ref(column)?.as_bytes().map_err(|_| invalid())?;
-            Ok(String::from_utf8_lossy(bytes).into_owned())
-        };
-        let (machine_id, updated_at) = (text(0)?, text(1)?);
-        if machine_id.is_empty() || quota_observation::instant_ms(&updated_at).is_none() {
-            return Err(invalid());
-        }
-        Ok(machine_id)
-    })
 }

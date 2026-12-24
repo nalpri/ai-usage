@@ -128,6 +128,24 @@ impl Machine {
         Answer::of(self.command(line).output().unwrap())
     }
 
+    /// The same with so many megabytes of addresses at most, which a program that asks for more does not survive.
+    pub fn run_within(&self, megabytes: u32, line: &str) -> Answer {
+        let limit = format!("ulimit -v {} && exec \"$@\"", megabytes * 1024);
+        let limited = self.command(line);
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", &limit, "sh"])
+            .arg(limited.get_program())
+            .args(limited.get_args())
+            .env_clear()
+            .envs(self.environment())
+            // Otherwise each thread puts 64 MB aside.
+            .env("MALLOC_ARENA_MAX", "1")
+            .current_dir(self.at("work"))
+            .stdin(Stdio::null());
+        Answer::of(command.output().unwrap())
+    }
+
     /// Puts the script in the place of the engine that is started for one command.
     pub fn engine(&self, script: &str) {
         write(self.at("work/once"), script).unwrap();

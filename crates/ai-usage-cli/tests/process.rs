@@ -507,7 +507,7 @@ fn a_refresh_that_fails_says_why_and_shows_nothing() {
         ),
         (
             "an answer without an end",
-            format!("while :; do echo '{long}'; done\n"),
+            format!("while [ -d \"$HOME\" ]; do echo '{long}'; done\n"),
             "Usage engine foreground response is too large.",
         ),
     ] {
@@ -830,10 +830,19 @@ fn respond(stream: &mut TcpStream, code: u16, document: &Value) {
     stream.write_all(body.as_bytes()).unwrap();
 }
 
-/// The engine says who it is, and then never ends by itself.
-const ENDLESS: &str = "echo $$ > \"$AI_USAGE_TEMP_ROOT/engine\"
-while :; do read -r _ < \"$AI_USAGE_TEMP_ROOT/never\"; done
-";
+/// Does nothing for as long as the test takes, whose home goes with it. A signal does not wait for the end of the second.
+fn stay() -> String {
+    let pause = installed("sleep");
+    format!(
+        "while [ -d \"$HOME\" ]; do '{}' 1 > /dev/null 2>&1 & wait $!; done",
+        pause.display()
+    )
+}
+
+/// The engine says who it is, and then does not end by itself.
+fn endless() -> String {
+    format!("echo $$ > \"$AI_USAGE_TEMP_ROOT/engine\"\n{}\n", stay())
+}
 
 /// Starts a refresh with this engine, and waits until the engine wrote its number.
 fn refreshing(machine: &Machine, script: &str) -> (Child, Pid) {
@@ -842,11 +851,6 @@ fn refreshing(machine: &Machine, script: &str) -> (Child, Pid) {
 
 /// The same, with this command.
 fn refreshing_by(mut command: std::process::Command, machine: &Machine, script: &str) -> (Child, Pid) {
-    let status = std::process::Command::new("mkfifo")
-        .arg(machine.at("temporary/never"))
-        .status()
-        .unwrap();
-    assert!(status.success());
     machine.engine(script);
     let child = command
         .env_clear()
@@ -881,7 +885,7 @@ fn an_interrupted_refresh_stops_its_engine() {
         let traps = "line=$(printf '%0200d' 0)\n\
                      trap 'left=1000; while [ $left -gt 0 ]; do echo $line >&2; left=$((left - 1)); done; echo interrupted > \"$AI_USAGE_TEMP_ROOT/told\"; exit 0' INT\n\
                      trap 'echo terminated > \"$AI_USAGE_TEMP_ROOT/told\"; exit 0' TERM\n";
-        let (child, engine) = refreshing(&machine, &format!("{traps}{ENDLESS}"));
+        let (child, engine) = refreshing(&machine, &format!("{traps}{}", endless()));
         kill_process(pid_of(&child), signal).unwrap();
         let answer = finish(child);
         assert_eq!(answer.code, Some(code));
@@ -891,10 +895,14 @@ fn an_interrupted_refresh_stops_its_engine() {
     }
 }
 
-/// Starts a process that holds both outputs of the engine, says when it is told to stop and never does.
-const HELPER: &str = "(trap ': > \"$AI_USAGE_TEMP_ROOT/helper-told\"' INT TERM; while :; do read -r _ < \"$AI_USAGE_TEMP_ROOT/never\"; done) &
-echo $! > \"$AI_USAGE_TEMP_ROOT/helper\"
-";
+/// Starts a process that holds both outputs of the engine, says when it is told to stop and does not.
+fn beside_a_helper() -> String {
+    format!(
+        "(trap ': > \"$AI_USAGE_TEMP_ROOT/helper-told\"' INT TERM; {}) &\n\
+         echo $! > \"$AI_USAGE_TEMP_ROOT/helper\"\n",
+        stay()
+    )
+}
 
 fn helper_of(machine: &Machine) -> Pid {
     let helper = read_to_string(machine.at("temporary/helper")).unwrap();
@@ -908,7 +916,7 @@ fn a_program_that_was_told_to_outlive_its_terminal_does() {
     command
         .args(["-c", "trap '' HUP; exec \"$0\" quota"])
         .arg(machine.program());
-    let (mut child, engine) = refreshing_by(command, &machine, ENDLESS);
+    let (mut child, engine) = refreshing_by(command, &machine, &endless());
     kill_process(pid_of(&child), Signal::HUP).unwrap();
     sleep(Duration::from_millis(100));
     assert!(child.try_wait().unwrap().is_none() && test_kill_process(engine).is_ok());
@@ -920,7 +928,7 @@ fn a_program_that_was_told_to_outlive_its_terminal_does() {
 fn what_an_engine_leaves_behind_ends_with_it() {
     let machine = Machine::new();
     machine.fill();
-    let at_once = format!("{HELPER}trap 'exit 0' INT\n{ENDLESS}");
+    let at_once = format!("{}trap 'exit 0' INT\n{}", beside_a_helper(), endless());
     let (child, engine) = refreshing(&machine, &at_once);
     let helper = helper_of(&machine);
     kill_process(pid_of(&child), Signal::INT).unwrap();
@@ -932,7 +940,7 @@ fn what_an_engine_leaves_behind_ends_with_it() {
 
     // Nor does its answer wait for them.
     let begun = Instant::now();
-    machine.engine(&format!("{HELPER}{}", answering(&collected())));
+    machine.engine(&format!("{}{}", beside_a_helper(), answering(&collected())));
     let child = machine
         .command("quota")
         .stdout(Stdio::piped())
@@ -956,7 +964,7 @@ fn what_an_engine_leaves_behind_ends_with_it() {
 #[test]
 fn an_engine_that_does_not_stop_is_killed_with_all_that_it_started() {
     let machine = Machine::new();
-    let deaf = format!("{HELPER}trap '' INT TERM\n{ENDLESS}");
+    let deaf = format!("{}trap '' INT TERM\n{}", beside_a_helper(), endless());
     let (child, engine) = refreshing(&machine, &deaf);
     let helper = helper_of(&machine);
     let begun = Instant::now();
@@ -1038,7 +1046,7 @@ fn the_last_signal_gives_the_code_unless_the_terminal_was_closed() {
         ([S::HUP, S::TERM], 129),
     ] {
         let machine = Machine::new();
-        let (child, engine) = refreshing(&machine, &format!("trap '' INT TERM\n{ENDLESS}"));
+        let (child, engine) = refreshing(&machine, &format!("trap '' INT TERM\n{}", endless()));
         for signal in signals {
             kill_process(pid_of(&child), signal).unwrap();
             sleep(Duration::from_millis(100));
@@ -1051,7 +1059,7 @@ fn the_last_signal_gives_the_code_unless_the_terminal_was_closed() {
 #[test]
 fn a_second_signal_does_not_wait() {
     let machine = Machine::new();
-    let (child, engine) = refreshing(&machine, &format!("trap '' INT TERM\n{ENDLESS}"));
+    let (child, engine) = refreshing(&machine, &format!("trap '' INT TERM\n{}", endless()));
     let begun = Instant::now();
     kill_process(pid_of(&child), Signal::INT).unwrap();
     // Two signals that are not read yet are one.
