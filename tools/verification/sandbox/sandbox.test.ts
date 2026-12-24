@@ -55,6 +55,13 @@ describe('a fixture', () => {
     expect((await stat(file)).mtime.toISOString()).toBe(modifiedAt);
   });
 
+  test('holds bytes that are no text', async () => {
+    const bytes = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xff]);
+    const content = bytes.toString('base64');
+    await installFixture(world, decodeFixture(fixture({ files: { a: { content, encoding: 'base64' } } })));
+    expect(await readFile(path.join(world.work, 'a'))).toEqual(bytes);
+  });
+
   test.each([
     ['a parent path', { files: { '../a': { content: '' } } }, 'fixture.path-escape'],
     ['an absolute path', { files: { '/a': { content: '' } } }, 'fixture.path-escape'],
@@ -62,6 +69,11 @@ describe('a fixture', () => {
     ['a host tool', { tools: { claude: { kind: 'host' } } }, 'provider.real-forbidden'],
     ['a local time', { files: { a: { content: '', modifiedAt: '2026-07-15 10:00' } } }, 'fixture.invalid-instant'],
     ['an unknown property', { mounts: [] }, 'fixture.invalid'],
+    [
+      'an addition to a file that is not there',
+      { files: { a: { appended: true, content: '' } } },
+      'fixture.nothing-to-append',
+    ],
   ])('is refused with %s', (_label, change, code) => {
     expect(refusal(() => decodeFixture(fixture(change)))).toMatchObject({ code });
   });
@@ -219,13 +231,19 @@ describe('recorded evidence', () => {
     ['a home path after an option letter', 'git -C/home/someone/file'],
     ['a Windows home', String.raw`C:\Users\someone\file`],
     ['a home path as a key', { '/home/someone/file': 1 }],
+    ['a home path in a JSON pointer', '/steps/~1home~1someone~1file/0'],
     ['a bearer token', 'Authorization: Bearer abcdefghijklmnop1234'],
   ])('is refused with %s', (_label, value) => {
     expect(refusal(() => assertPublishable('Evidence', [value]))).toMatchObject({ code: 'evidence.private-text' });
   });
 
   test('may name paths of the sandbox', () => {
-    const paths = ['/work/home/.codex/sessions', '/work/tmp/copy.db', 'in /product/apps, not on the host'];
+    const paths = [
+      '/work/home/.codex/sessions',
+      '/work/tmp/copy.db',
+      'in /product/apps, not on the host',
+      '/~1work~1home~1.codex/0',
+    ];
     expect(refusal(() => assertPublishable('Evidence', paths))).toBeUndefined();
   });
 });
