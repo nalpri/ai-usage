@@ -64,6 +64,10 @@ fn close_to_others(directory: &Path) -> Result<(), ConfigFault> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     match rustix::fs::open(directory, flags, Mode::empty()) {
         Ok(opened) => rustix::fs::fchmod(opened, Mode::RWXU).map_err(|error| ConfigFault::Io(error.into())),
+        // One that its owner cannot read cannot be opened to be repaired.
+        Err(Errno::ACCESS) => {
+            std::fs::set_permissions(directory, Permissions::from_mode(0o700)).map_err(ConfigFault::Io)
+        }
         Err(Errno::LOOP | Errno::NOTDIR) => Err(ConfigFault::UnsafeDirectory(directory.to_path_buf())),
         Err(error) => Err(ConfigFault::Io(error.into())),
     }
@@ -97,15 +101,18 @@ pub(crate) fn create(path: &Path, text: &str) -> Result<bool, ConfigFault> {
     create_by(rename_to_new, path, text)
 }
 
-type Publish = fn(&Path, &Path) -> Result<(), Errno>;
+type Rename = fn(&Path, &Path) -> Result<(), Errno>;
 
-fn create_by(publish: Publish, path: &Path, text: &str) -> Result<bool, ConfigFault> {
+fn create_by(rename_to_new: Rename, path: &Path, text: &str) -> Result<bool, ConfigFault> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(format!(".{}.{}.tmp", std::process::id(), Uuid::new_v4()));
     let temporary = PathBuf::from(temporary);
-    let published = write_synced(&temporary, text).and_then(|()| match publish(&temporary, path) {
+    let published = write_synced(&temporary, text).and_then(|()| match rename_to_new(&temporary, path) {
         Ok(()) => Ok(true),
         Err(Errno::EXIST) => Ok(false),
+        // Not every system and file system can. Then only the lock keeps two writers apart. A hard link would replace
+        // nothing either, but a process that is killed before it removes the first name leaves a file that is refused.
+        Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => std::fs::rename(&temporary, path).map(|()| true),
         Err(error) => Err(error.into()),
     });
     // After a rename there is nothing to remove, and a failure to write is the one to tell.
@@ -117,16 +124,7 @@ fn create_by(publish: Publish, path: &Path, text: &str) -> Result<bool, ConfigFa
 }
 
 fn rename_to_new(temporary: &Path, path: &Path) -> Result<(), Errno> {
-    match rustix::fs::renameat_with(CWD, temporary, CWD, path, RenameFlags::NOREPLACE) {
-        // Not every file system can.
-        Err(Errno::INVAL | Errno::NOTSUP) => link_to_new(temporary, path),
-        renamed => renamed,
-    }
-}
-
-/// Never replaces a file either. Until the temporary name is removed the file has two, and whoever reads it refuses it.
-fn link_to_new(temporary: &Path, path: &Path) -> Result<(), Errno> {
-    rustix::fs::link(temporary, path)
+    rustix::fs::renameat_with(CWD, temporary, CWD, path, RenameFlags::NOREPLACE)
 }
 
 fn write_synced(path: &Path, text: &str) -> io::Result<()> {
@@ -217,20 +215,49 @@ mod tests {
 
     #[test]
     fn a_file_that_is_there_is_never_replaced() {
-        for publish in [rename_to_new as Publish, link_to_new] {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("machine.json");
+        let created: Vec<String> = std::thread::scope(|scope| {
+            let path = &path;
+            let write = |index: usize| move || create(path, &index.to_string()).unwrap().then_some(index);
+            let writers: Vec<_> = (0..8).map(|index| scope.spawn(write(index))).collect();
+            let created = writers.into_iter().filter_map(|writer| writer.join().unwrap());
+            created.map(|index| index.to_string()).collect()
+        });
+        assert_eq!(created, [std::fs::read_to_string(&path).unwrap()]);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_file_is_created_where_the_system_cannot_rename_without_replacing() {
+        let without: [Rename; 3] = [
+            |_, _| Err(Errno::INVAL),
+            |_, _| Err(Errno::NOTSUP),
+            |_, _| Err(Errno::NOSYS),
+        ];
+        for rename in without {
             let directory = TempDir::new().unwrap();
             let path = directory.path().join("machine.json");
-            let created: Vec<String> = std::thread::scope(|scope| {
-                let path = &path;
-                let write =
-                    |index: usize| move || create_by(publish, path, &index.to_string()).unwrap().then_some(index);
-                let writers: Vec<_> = (0..8).map(|index| scope.spawn(write(index))).collect();
-                let created = writers.into_iter().filter_map(|writer| writer.join().unwrap());
-                created.map(|index| index.to_string()).collect()
-            });
-            assert_eq!(created, [std::fs::read_to_string(&path).unwrap()]);
+            assert!(create_by(rename, &path, "{}").unwrap());
+            assert_eq!(read_text(&path).unwrap().as_deref(), Some("{}"));
             assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
-            assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        }
+        let directory = TempDir::new().unwrap();
+        let refused = create_by(|_, _| Err(Errno::IO), &directory.path().join("machine.json"), "{}");
+        assert!(matches!(refused, Err(ConfigFault::Io(_))));
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_directory_is_opened_to_its_owner_and_closed_to_others() {
+        for mode in [0o300, 0o500, 0o755] {
+            let root = TempDir::new().unwrap();
+            let directory = root.path().join("directory");
+            std::fs::create_dir(&directory).unwrap();
+            std::fs::set_permissions(&directory, Permissions::from_mode(mode)).unwrap();
+            ensure_private_directory(&directory).unwrap();
+            assert_eq!(std::fs::metadata(&directory).unwrap().mode() & 0o777, 0o700, "{mode:o}");
         }
     }
 
