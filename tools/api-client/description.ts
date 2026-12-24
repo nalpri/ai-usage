@@ -224,13 +224,15 @@ const readText = (place: Place): Shape => {
 
 const readNumber = (place: Place, whole: boolean): Shape => {
   const members = place.members(['type', 'description', 'exclusiveMinimum', 'maximum', 'minimum']);
-  return {
-    above: numberOf(members.get('exclusiveMinimum')),
-    kind: 'number',
-    maximum: numberOf(members.get('maximum')),
-    minimum: numberOf(members.get('minimum')),
-    whole,
-  };
+  const above = numberOf(members.get('exclusiveMinimum'));
+  const maximum = numberOf(members.get('maximum'));
+  const minimum = numberOf(members.get('minimum'));
+  // The client refuses a whole number that JavaScript does not hold exactly, so the description has to exclude it.
+  const least = Math.max(above ?? Number.NEGATIVE_INFINITY, minimum ?? Number.NEGATIVE_INFINITY);
+  if (whole && !(least >= Number.MIN_SAFE_INTEGER && maximum !== null && maximum <= Number.MAX_SAFE_INTEGER)) {
+    place.refuse('Expected both bounds of a whole number, within what JavaScript counts exactly.');
+  }
+  return { above, kind: 'number', maximum, minimum, whole };
 };
 
 const readObject = (place: Place): Shape => {
@@ -317,6 +319,9 @@ const readUnion = (discriminator: Place, choices: readonly Place[]): Shape => {
   if (described.toSorted().join() !== [...variants.values()].toSorted().join()) {
     discriminator.refuse('Expected one value of the tag for each variant.');
   }
+  if (variants.has('__proto__')) {
+    discriminator.refuse('The client cannot name __proto__ in an object.');
+  }
   return { kind: 'union', tag: discriminator.must(members, 'propertyName').text(), variants };
 };
 
@@ -348,44 +353,49 @@ const readSchema = (place: Place): Schema => ({
   shape: readShape(place),
 });
 
-/** The schemas a shape names. */
-const namesIn = (shape: Shape): readonly string[] => {
+/** A shape and each one inside it. */
+const shapesIn = (shape: Shape): readonly Shape[] => {
   switch (shape.kind) {
     case 'array':
-      return namesIn(shape.items);
+      return [shape, ...shapesIn(shape.items)];
     case 'nullable':
-      return namesIn(shape.shape);
+      return [shape, ...shapesIn(shape.shape)];
     case 'object':
-      return shape.members.flatMap((member) => namesIn(member.shape));
-    case 'reference':
-      return [shape.name];
-    case 'union':
-      return [...shape.variants.values()];
+      return [shape, ...shape.members.flatMap((member) => shapesIn(member.shape))];
     default:
-      return [];
+      return [shape];
   }
 };
 
-const unionsIn = (shape: Shape): readonly UnionShape[] => {
-  switch (shape.kind) {
-    case 'array':
-      return unionsIn(shape.items);
-    case 'nullable':
-      return unionsIn(shape.shape);
-    case 'object':
-      return shape.members.flatMap((member) => unionsIn(member.shape));
-    case 'union':
-      return [shape];
-    default:
-      return [];
-  }
+/** The schemas a shape names. */
+const namesIn = (shape: Shape): readonly string[] =>
+  shapesIn(shape).flatMap((inner) => {
+    if (inner.kind === 'reference') {
+      return [inner.name];
+    }
+    return inner.kind === 'union' ? [...inner.variants.values()] : [];
+  });
+
+/** Whether null is a value of this shape. */
+const allowsNull = (shape: Shape, schemas: ReadonlyMap<string, Schema>): boolean => {
+  const target = shape.kind === 'reference' ? schemas.get(shape.name) : undefined;
+  return target === undefined ? shape.kind === 'null' || shape.kind === 'nullable' : allowsNull(target.shape, schemas);
 };
 
 /** Whether each value of this schema has this value in its tag, and no other. */
 const isVariant = (schema: Schema | undefined, tag: string, value: string): boolean => {
   const members = schema?.shape.kind === 'object' ? schema.shape.members : [];
   const member = members.find(({ name }) => name === tag);
-  return member?.required === true && member.shape.kind === 'literals' && member.shape.values.join() === value;
+  const values = member?.required === true && member.shape.kind === 'literals' ? member.shape.values : [];
+  return values.length === 1 && values[0] === value;
+};
+
+const requireVariants = (place: Place, { tag, variants }: UnionShape, schemas: ReadonlyMap<string, Schema>): void => {
+  for (const [value, name] of variants) {
+    if (!isVariant(schemas.get(name), tag, value)) {
+      place.refuse(`Expected ${name} to have ${value} as its ${tag}.`);
+    }
+  }
 };
 
 /** Gives back a shape when the schemas have what it names. */
@@ -394,11 +404,13 @@ const settled = (place: Place, shape: Shape, schemas: ReadonlyMap<string, Schema
   if (missing !== undefined) {
     return place.refuse(`${missing} is not described.`);
   }
-  for (const { tag, variants } of unionsIn(shape)) {
-    for (const [value, name] of variants) {
-      if (!isVariant(schemas.get(name), tag, value)) {
-        place.refuse(`Expected ${name} to have ${value} as its ${tag}.`);
-      }
+  for (const inner of shapesIn(shape)) {
+    // A value that two choices of `oneOf` allow is none of it.
+    if (inner.kind === 'nullable' && allowsNull(inner.shape, schemas)) {
+      place.refuse('Expected null once among the choices.');
+    }
+    if (inner.kind === 'union') {
+      requireVariants(place, inner, schemas);
     }
   }
   return shape;

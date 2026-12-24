@@ -7,7 +7,7 @@ const between = (before: DocumentParts, after: DocumentParts): readonly string[]
   incompatibilities(readDescription(documentOf(before)), readDescription(documentOf(after)));
 
 const text = { type: 'string' };
-const count = { minimum: 0, type: 'integer' };
+const count = { maximum: Number.MAX_SAFE_INTEGER, minimum: 0, type: 'integer' };
 const share = { maximum: 100, minimum: 0, type: 'number' };
 const states = (...values: readonly string[]) => ({ enum: values, type: 'string' });
 const nullable = (type: string) => ({ type: [type, 'null'] });
@@ -25,7 +25,7 @@ describe('two descriptions', () => {
     ['a format', { format: 'iso-instant', type: 'string' }, text],
     ['a length', { maxLength: 5, minLength: 2, type: 'string' }, { maxLength: 6, minLength: 1, type: 'string' }],
     ['null', text, nullable('string')],
-    ['a schema or null', { type: 'integer' }, { oneOf: [{ type: 'integer' }, { type: 'null' }] }],
+    ['a schema or null', count, { oneOf: [count, { type: 'null' }] }],
     ['a member that may be left out', objectOf({ one: text }), objectOf({ one: text, two: text }, ['one'])],
     ['a member that must be there', objectOf({ one: text }), objectOf({ one: text }, [])],
     ['the items of a list', { items: count, type: 'array' }, { items: { type: 'number' }, type: 'array' }],

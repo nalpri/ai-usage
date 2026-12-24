@@ -56,10 +56,10 @@ describe('a call', () => {
     const incompatible = (expected: string, path: string, status = 200) =>
       expect.objectContaining({ code: 'IncompatibleAnswer', data: { mismatch: { expected, path }, status } });
     expect(await failureOf(JSON.stringify({ ...empty, skipped: '0' }))).toEqual(
-      incompatible('a whole number from 0', '.skipped'),
+      incompatible('a whole number from 0 up to 9007199254740991', '.skipped'),
     );
     expect(await failureOf(JSON.stringify({ ...empty, skipped: -1 }))).toEqual(
-      incompatible('a whole number from 0', '.skipped'),
+      incompatible('a whole number from 0 up to 9007199254740991', '.skipped'),
     );
     expect(await failureOf('<!doctype html>')).toEqual(incompatible('an object', ''));
     expect(await failureOf('')).toEqual(incompatible('an object', ''));

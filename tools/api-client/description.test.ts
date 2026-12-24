@@ -48,6 +48,8 @@ describe('a description', () => {
     ['a value of another type', { enum: ['one', 2], type: 'string' }, `${SCHEMA}/enum/1`],
     ['listed values or null', { enum: ['one'], type: ['string', 'null'] }, `${SCHEMA}/type`],
     ['no value', { enum: [], type: 'string' }, `${SCHEMA}/enum`],
+    ['a whole number without an end', { minimum: 0, type: 'integer' }, SCHEMA],
+    ['a whole number past the exact ones', { maximum: 2 ** 53, minimum: 0, type: 'integer' }, SCHEMA],
     ['a bound beside values', { enum: ['one'], minLength: 1, type: 'string' }, `${SCHEMA}/minLength`],
     ['an open object', { properties: {}, type: 'object' }, SCHEMA],
     ['a member that is required only', { ...objectOf({}), required: ['one'] }, SCHEMA],
@@ -83,6 +85,30 @@ describe('a description', () => {
     expect(refusalOf({ answer: union({ one: refs.one }), schemas })).toContain('/discriminator: ');
     expect(refusalOf({ answer: union({ one: refs.two, two: refs.one }), schemas })).toEndWith(
       'Expected Two to have one as its code.',
+    );
+  });
+
+  test('is refused for null twice', () => {
+    const answer = { oneOf: [{ $ref: '#/components/schemas/Maybe' }, { type: 'null' }] };
+    expect(refusalOf({ answer, schemas: { Maybe: { type: 'string' } } })).toBe('accepted');
+    const schemas = { Maybe: { $ref: '#/components/schemas/Text' }, Text: { type: ['string', 'null'] } };
+    const problem = 'Expected null once among the choices.';
+    expect(refusalOf({ answer, schemas })).toEndWith(problem);
+    expect(refusalOf({ answer: { oneOf: [schemas.Text, { type: 'null' }] } })).toEndWith(problem);
+    expect(refusalOf({ schemas: { ...schemas, Whole: objectOf({ list: { items: answer, type: 'array' } }) } })).toBe(
+      `/components/schemas/Whole: ${problem}`,
+    );
+  });
+
+  test('is refused for a tag that an object cannot name', () => {
+    // As JSON gives it: a literal would set the prototype.
+    const answer: unknown = JSON.parse(`{
+      "discriminator": { "mapping": { "__proto__": "#/components/schemas/One" }, "propertyName": "code" },
+      "oneOf": [{ "$ref": "#/components/schemas/One" }]
+    }`);
+    const schemas = { One: objectOf({ code: { enum: ['__proto__'], type: 'string' } }) };
+    expect(refusalOf({ answer, schemas })).toBe(
+      `${SCHEMA}/discriminator: The client cannot name __proto__ in an object.`,
     );
   });
 
