@@ -75,11 +75,11 @@ impl SidecarFiles {
         let name = transcript.file_name().unwrap_or_default().as_bytes();
         let stem = OsStr::from_bytes(name.strip_suffix(b".jsonl").unwrap_or(name));
         // The name may be nothing but dots, which a path takes for something else than a name with an extension.
-        let directory = transcript.with_file_name(stem).join("subagents");
-        // What cannot be looked at may be there, and so may what a link leads to. Nothing is in a file.
-        if let Err(error) = directory.symlink_metadata()
-            && matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
-        {
+        let session = transcript.with_file_name(stem);
+        let directory = session.join("subagents");
+        // In the directory of the Session, a link that leads nowhere is seen. Behind a link to that directory it is not.
+        let is_listed = !stem.is_empty() && !session.is_symlink();
+        if !(directory.exists() || (is_listed && directory.is_symlink())) {
             return Self::default();
         }
         let mut found = Self {
@@ -230,6 +230,7 @@ fn is_safe_id(id: &str, most_bytes: usize) -> bool {
 #[allow(clippy::unwrap_used, reason = "a test that stops says where")]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::symlink;
 
     use tempfile::TempDir;
 
@@ -244,6 +245,23 @@ mod tests {
         assert_eq!(unreadable(), 0);
         fs::write(directory.path().join("session"), "").unwrap();
         assert_eq!(unreadable(), 0);
+    }
+
+    /// As the TypeScript application sees them: it lists the directories, and follows a link only when it asks for a path.
+    #[test]
+    fn a_link_that_leads_nowhere_counts_in_the_directory_of_the_session_only() {
+        for (session, unreadable) in [("session", 1), ("link", 0), ("", 0)] {
+            let place = TempDir::new().unwrap();
+            let directory = place.path().join("session");
+            fs::create_dir(&directory).unwrap();
+            symlink(&directory, place.path().join("link")).unwrap();
+            for parent in [&directory, place.path()] {
+                symlink(place.path().join("nowhere"), parent.join("subagents")).unwrap();
+            }
+            let transcript = place.path().join(format!("{session}.jsonl"));
+            let found = SidecarFiles::beside(&transcript, &TextOrder::new().unwrap());
+            assert_eq!(found.read().unreadable, unreadable, "{session}");
+        }
     }
 
     #[test]

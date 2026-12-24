@@ -1,3 +1,4 @@
+import type { JsonValue } from '../digest';
 import { type Action, type HttpRequest, partsOf, valueAt } from './action';
 import type { StoreDump } from './store-content';
 import { readWire } from './wire';
@@ -57,6 +58,11 @@ const byCommandLine = (words: readonly string[]): string[] => {
   return isGroup ? [] : ['cli.command/Report'];
 };
 
+const toolIn = (message: JsonValue): string[] => {
+  const name = valueAt(message, ['params', 'name']);
+  return valueAt(message, ['method']) === 'tools/call' && typeof name === 'string' ? [`mcp.tool/${name}`] : [];
+};
+
 /** Operations of the inventory that an action asks for, as `<surface>/<id>`. One it asks for wrongly counts. */
 export const operationsAskedFor = (action: Action): string[] => {
   switch (action.kind) {
@@ -67,6 +73,8 @@ export const operationsAskedFor = (action: Action): string[] => {
       ];
     case 'cli':
       return byCommandLine(action.arguments);
+    case 'mcp':
+      return action.messages.flatMap(toolIn);
     case 'engine-once':
       return ['engine.mode/once', ...commandIn(action.request)];
     case 'engine-http':

@@ -6,7 +6,7 @@
 //! TypeScript application, so that they are the same to the last digit.
 
 mod counted;
-mod coverage;
+pub(crate) mod coverage;
 mod days;
 mod executive;
 mod heatmap;

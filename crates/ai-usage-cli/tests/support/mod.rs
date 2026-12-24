@@ -19,6 +19,7 @@ use ai_usage_config::paths::{Environment, RuntimePaths};
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -158,6 +159,20 @@ impl Machine {
         writer.quiesce().unwrap();
     }
 
+    /// Makes a store with one of the reports that the reference published for `golden/report.json`.
+    pub fn publish(&self, name: &str) {
+        let golden: Value = serde_json::from_str(include_str!("../golden/report.json")).unwrap();
+        let database = self.at("store/usage.sqlite");
+        drop(StoreWriter::open(&database, &Clock::frozen(GENERATED_AT.parse().unwrap())).unwrap());
+        let mut store = Connection::open(&database).unwrap();
+        let writing = store.transaction().unwrap();
+        writing.execute_batch("PRAGMA defer_foreign_keys = ON").unwrap();
+        for statement in golden["stores"][name]["statements"].as_array().unwrap() {
+            writing.execute_batch(statement.as_str().unwrap()).unwrap();
+        }
+        writing.commit().unwrap();
+    }
+
     /// Every file and its bytes, without the program and without what a reader leaves beside a store.
     pub fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = BTreeMap::new();
@@ -232,6 +247,15 @@ pub fn reading() -> Value {
             "usedPercent": 20,
         }],
     })
+}
+
+/// A script that answers with this outcome, for the command that it is asked for.
+pub fn answering(outcome: &Value) -> String {
+    let outcome = outcome.to_string();
+    assert!(!outcome.contains('\''));
+    format!(
+        "id=${{1#*'\"commandId\":\"'}}\noutcome='{outcome}'\nprintf '%s\\n' \"${{outcome%%<command>*}}${{id%%'\"'*}}${{outcome#*<command>}}\"\n"
+    )
 }
 
 /// The entry of a source that was read.
