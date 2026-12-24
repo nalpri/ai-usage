@@ -117,6 +117,8 @@ test('retries an unavailable bootstrap before acquiring campaigns without reload
     await enterCampaigns(page);
     expect(bootstrap.attempts()).toBe(1);
     expect(requests.campaigns).toEqual([]);
+    // Only the static pages tell campaigns that could not be read from none.
+    await expect(page.getByText('No campaigns match this period and search.', { exact: false })).toBeVisible();
 
     const retry = page.getByRole('button', { name: 'Retry', exact: true });
     await retry.click({ timeout: 20_000 });

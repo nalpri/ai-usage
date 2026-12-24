@@ -7,6 +7,7 @@
   import {
     createInfiniteQuery,
     createQuery,
+    hashKey,
     keepPreviousData,
     type QueryKey,
     useQueryClient,
@@ -64,6 +65,7 @@
     bootstrapCampaignRevision,
     campaignMapFor,
     campaignRefreshFor,
+    campaignsTold,
     campaignTimelineContext,
     detailNavigationRowsFor,
     mergeRowsById,
@@ -71,6 +73,7 @@
     recordedAt,
     sessionCount,
     syntheticCampaignRevision,
+    unansweredCampaignsTold,
   } from './campaigns-page-model';
   import {
     type CampaignExplorationData,
@@ -136,9 +139,12 @@
   // asks again. The failure stays shown, its Retry busy, until an answer settles.
   const retainedBootstrapFailure = createRetainedQueryFailure(() => bootstrapQuery);
   const bootstrapFailure = $derived(retainedBootstrapFailure.current);
-  const labelsQuery = createQuery(() =>
-    campaignLabelOverridesQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
-  );
+  const labelsQuery = createQuery(() => ({
+    ...campaignLabelOverridesQueryOptions(clients.report, { browser: browser && data.mode === 'live' }),
+    // The names are read with the first campaign that is drawn. They can come before it, and a query tells only of what
+    // was read.
+    ...(data.tellsUnanswered ? { notifyOnChangeProps: 'all' as const } : {}),
+  }));
   const labels = $derived(indexCampaignLabelOverrides(data.mode === 'live' ? (labelsQuery.data ?? []) : []));
   const latest = $derived.by(() =>
     data.mode === 'live' ? bootstrapCampaignRevision(bootstrap) : syntheticCampaignRevision(),
@@ -200,6 +206,16 @@
       browser && revision !== undefined && (data.mode !== 'live' || (bootstrap !== null && !bootstrapQuery.error)),
     placeholderData: keepPreviousData,
   }));
+  const retainedExplorationFailure = createRetainedQueryFailure(
+    () => ({
+      error: exploration.error,
+      fetchStatus: exploration.fetchStatus,
+      // What was shown before stands in for an answer that has not come.
+      status: exploration.isPlaceholderData ? 'pending' : exploration.status,
+    }),
+    () => hashKey(options.queryKey),
+  );
+  const explorationFailure = $derived(data.tellsUnanswered ? retainedExplorationFailure.current : exploration.error);
   const retained = createQuery(() => retainedCampaignOptions<CampaignExplorationData>(previousKey));
   const visible = $derived(exploration.data ?? retained.data);
   const listPages = $derived(visible?.list.pages ?? []);
@@ -319,6 +335,19 @@
   };
   const pendingRevision = $derived(latest && visibleRevision && latest.revision !== visibleRevision);
   const isRefreshing = $derived(exploration.isFetching);
+  const told = $derived(
+    (data.tellsUnanswered ? unansweredCampaignsTold : campaignsTold)({
+      answersRequest: Boolean(listAnswersRequest),
+      isFetching: exploration.isFetching,
+      itemCount: listPages[0]?.itemCount,
+      reportFailed: Boolean(bootstrapFailure),
+      requestFailed: Boolean(explorationFailure),
+    }),
+  );
+  // Without a report there is none to look the Session up in. The Retry of the report brings both.
+  const detailUnread = $derived(
+    Boolean(data.tellsUnanswered) && detailSelection.kind === 'loading' && !visibleRevision && told.list === 'failed',
+  );
   // The shell observes this from its first render, before conditional Retry controls appear.
   const shellBusy = $derived(bootstrapQuery.isFetching || isRefreshing);
   const bootstrapNeedsRecovery = $derived(data.mode === 'live' && (!bootstrap || Boolean(bootstrapQuery.error)));
@@ -491,6 +520,11 @@
         <button class={ghostButton} onclick={() => selectedLookup.refetch()} type="button">Retry session</button>
         <button class={ghostButton} onclick={() => changeSelection(null)} type="button">Close session details</button>
       </p>
+    {:else if detailUnread}
+      <p class={notice} data-session-route-status="failed" role="status">
+        The selected session could not be loaded.
+        <button class={ghostButton} onclick={() => changeSelection(null)} type="button">Close session details</button>
+      </p>
     {:else if detailSelection.kind === 'loading'}
       <p class={notice} data-session-route-status="loading" role="status">Loading session details…</p>
     {/if}
@@ -500,9 +534,9 @@
         <button class={ghostButton} onclick={clearSelection} type="button">Clear selection</button>
       </p>
     {/if}
-    {#if bootstrapFailure || exploration.error}
+    {#if bootstrapFailure || explorationFailure}
       <div class={notice} role="status">
-        {bootstrapFailure?.message ?? exploration.error?.message}
+        {bootstrapFailure?.message ?? explorationFailure?.message}
         <button aria-busy={recoveryBusy} class={ghostButton} disabled={recoveryBusy} onclick={retry} type="button">
           Retry
         </button>
@@ -526,7 +560,7 @@
         <button class={ghostButton} disabled={isRefreshing} onclick={refresh} type="button">Apply new data</button>
       </p>
     {/if}
-    {#if exploration.error}
+    {#if explorationFailure}
       <button class={ghostButton} onclick={restart} type="button">Return to latest results</button>
     {/if}
     {#if visible?.missingAnchors.length}
@@ -536,12 +570,12 @@
     {/if}
     {#snippet listFooter()}
       <div class={notice}>
-        {#if exploration.error}
+        {#if told.list === 'failed'}
           <span role="status">More campaigns are unavailable.</span>
           <button aria-busy={recoveryBusy} class={ghostButton} disabled={recoveryBusy} onclick={retry} type="button">
             Retry campaigns
           </button>
-        {:else if isRefreshing}
+        {:else if told.list === 'loading'}
           <span role="status">Loading campaigns…</span>
         {:else if hasMoreCampaigns}
           More campaigns appear as you scroll.
@@ -552,7 +586,7 @@
     {/snippet}
     {#snippet membersFooter()}
       <div class={notice}>
-        {#if exploration.error}
+        {#if explorationFailure}
           <span role="status">More sessions are unavailable.</span>
           <button aria-busy={recoveryBusy} class={ghostButton} disabled={recoveryBusy} onclick={retry} type="button">
             Retry sessions
@@ -650,7 +684,7 @@
         {hasMoreSessions}
         labelFor={(key, label) => campaignDisplayLabelFor(labels, key, label)}
         map={timelineMap}
-        mapError={exploration.error?.message ?? null}
+        mapError={explorationFailure?.message ?? null}
         mapLoading={isRefreshing}
         onLoadMoreCampaigns={loadCampaigns}
         onLoadMoreSessions={() => {
@@ -670,9 +704,11 @@
         bind:virtualList={focusRestoration.timelineVirtualList}
       />
       <p class={notice}>
-        {items.length}
-        of {listPages[0]?.itemCount ?? 0} campaigns loaded. Campaign discovery uses recorded activity; bars show
-        recorded chronology.
+        {#if told.count !== null}
+          {items.length}
+          of {told.count} campaigns loaded.
+        {/if}
+        Campaign discovery uses recorded activity; bars show recorded chronology.
       </p>
       {#if selectedKey && memberPages.length > 0 && !root && !isRefreshing}
         <p class={notice} role="status">
@@ -696,7 +732,9 @@
       </button>
       <div class={layout} data-mobile-map={explorationState.mobileMap ? 'true' : 'false'}>
         <section aria-label="Recent campaigns" class={campaignList} data-campaign-list>
-          <p class={muted}>{items.length} of {listPages[0]?.itemCount ?? 0} campaigns · most recent first</p>
+          {#if told.count !== null}
+            <p class={muted}>{items.length} of {told.count} campaigns · most recent first</p>
+          {/if}
           <CampaignVirtualList
             estimate={150}
             footer={listFooter}
@@ -751,8 +789,10 @@
               bind:navigation={explorationState.mapNavigation}
               bind:virtualList={focusRestoration.mapVirtualList}
             />
-          {:else if isRefreshing}
+          {:else if told.hierarchy === 'loading'}
             <p role="status">Loading campaign hierarchy…</p>
+          {:else if told.hierarchy === 'failed'}
+            <p role="status">The campaign hierarchy could not be read.</p>
           {:else if selectedKey}
             <p role="status">This campaign is unavailable in the current served revision.</p>
           {:else}
@@ -761,7 +801,7 @@
         </div>
       </div>
     {/if}
-    {#if items.length === 0 && !isRefreshing}
+    {#if items.length === 0 && told.saysNone}
       <div class={empty}>No campaigns match this period and search. Try a wider period or clear the search.</div>
     {/if}
     {#if timelineMap && mapRevision}

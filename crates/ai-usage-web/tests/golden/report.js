@@ -143,6 +143,13 @@ const CHANGES = {
   'a newer version': 'PRAGMA user_version = 6',
   'an older version': 'PRAGMA user_version = 4',
 };
+/** The same for the store that has Sessions. */
+const ofTimes = (time, where) => `UPDATE served_report_rows SET active_time = ${time} WHERE ${where}`;
+const CHANGES_OF_SESSIONS = {
+  'a time that is a text': ofTimes("'bad'", 'ordinal = 3'),
+  'times that are texts': ofTimes("active_time || ' or so'", 'active_time IS NOT NULL'),
+  'a time without an end': ofTimes('9e999', 'ordinal = 3'),
+};
 const REQUESTS = ['{}', 'null', '[]', '"text"', '{"a":1,"b":null}'];
 /** An answer this large is told by its digest. */
 const MAXIMUM_WRITTEN_BYTES = 6000;
@@ -201,12 +208,15 @@ try {
   for (const [store, dbPath] of Object.entries(paths)) {
     exchanges.push({ store, change: null, ...(await answered(dbPath, 'revisionBootstrap', '{}')) });
   }
-  for (const [index, [change, statement]] of Object.entries(CHANGES).entries()) {
+  const changesOf = (store, statements) =>
+    Object.entries(statements).map(([name, statement]) => ({ name, statement, store }));
+  const changed = [...changesOf('empty', CHANGES), ...changesOf('varied', CHANGES_OF_SESSIONS)];
+  for (const [index, { name, statement, store }] of changed.entries()) {
     const to = path.join(directory, `change-${index}`, 'usage-store.sqlite');
-    await damaged({ from: paths.empty, row: 0, statement, to });
-    exchanges.push({ store: 'empty', change, ...(await answered(to, 'revisionBootstrap', '{}')) });
+    await damaged({ from: paths[store], row: 0, statement, to });
+    exchanges.push({ store, change: name, ...(await answered(to, 'revisionBootstrap', '{}')) });
   }
-  const changes = lines(Object.entries(CHANGES).map(([name, statement]) => ({ name, statement })));
+  const changes = lines(changed.map(({ name, statement }) => ({ name, statement })));
   await Bun.write(
     path.join(import.meta.dir, 'report.json'),
     `{\n"changes": ${changes},\n"exchanges": ${lines(exchanges)}\n}\n`,

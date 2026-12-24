@@ -1,6 +1,8 @@
-//! `report.revisionManifest` and `report.revisionBootstrap`.
+//! `report.revisionManifest` and `report.revisionBootstrap`, and what the reads of the current revision have in common.
 
+mod activity;
 mod overview;
+mod support;
 
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
@@ -28,7 +30,7 @@ impl Answer<contract::RevisionManifest> for Services {
                     request_fingerprint: contract::CurrentFingerprint::Current,
                 }))
             },
-            contract::ReportManifestResult::Unavailable,
+            |error| contract::ReportManifestResult::Unavailable(unavailable_report(error)),
         )
         .await
     }
@@ -48,7 +50,7 @@ impl Answer<contract::RevisionBootstrap> for Services {
                     },
                 ))
             },
-            contract::ReportBootstrapResult::Unavailable,
+            |error| contract::ReportBootstrapResult::Unavailable(unavailable_report(error)),
         )
         .await
     }
@@ -57,9 +59,9 @@ impl Answer<contract::RevisionBootstrap> for Services {
 impl Services {
     async fn read_current<O: Operation<Answer: 'static> + 'static, T: 'static>(
         &self,
-        read: fn(&StoreSnapshot, i64) -> Result<T, StoreError>,
+        read: impl FnOnce(&StoreSnapshot, i64) -> Result<T, StoreError> + Send + 'static,
         available: fn(T) -> Result<O::Answer, Failure>,
-        unavailable: fn(contract::UnavailableReport) -> O::Answer,
+        unavailable: fn(contract::RevisionUnavailable) -> O::Answer,
     ) -> Result<Encoded<O>, Failure> {
         let clock = self.clock;
         let read = self.read_served(move |snapshot| {
@@ -68,21 +70,25 @@ impl Services {
         });
         match read.await? {
             Ok(answer) => answer,
-            Err(error) => Encoded::of(&unavailable(unavailable_report::<O>(&error))),
+            Err(error) => Encoded::of(&unavailable(unavailable_revision::<O>(&error))),
         }
     }
 }
 
 /// A store without a report is an answer too. The page is told the reason, and the output of the server the cause, which
 /// names paths of the machine.
-fn unavailable_report<O: Operation>(error: &StoreError) -> contract::UnavailableReport {
+fn unavailable_revision<O: Operation>(error: &StoreError) -> contract::RevisionUnavailable {
     tell_failure(O::ID, &error.to_string());
+    contract::RevisionUnavailable {
+        message: "Report data is unavailable.".to_owned(),
+        reason: reason_of(error.reason()),
+        tag: contract::RevisionUnavailableTag::RevisionUnavailable,
+    }
+}
+
+fn unavailable_report(error: contract::RevisionUnavailable) -> contract::UnavailableReport {
     contract::UnavailableReport {
-        error: contract::RevisionUnavailable {
-            message: "Report data is unavailable.".to_owned(),
-            reason: reason_of(error.reason()),
-            tag: contract::RevisionUnavailableTag::RevisionUnavailable,
-        },
+        error,
         ok: Is,
         request_fingerprint: contract::CurrentFingerprint::Current,
     }
