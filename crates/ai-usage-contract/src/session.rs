@@ -4,7 +4,7 @@
 //! A store that does not answer is an answer here, with `ok` false: the page that asked keeps what it shows and says so.
 //! Each answer repeats the revision and the fingerprint of its question, so that a page knows a late one.
 
-mod request;
+pub(crate) mod request;
 mod row;
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,7 @@ pub use row::{
 use crate::choice::{Is, choice};
 use crate::number::Count;
 use crate::operation::{Access, Operation};
+use crate::read::FailedRead;
 use crate::refusal::Family;
 use crate::text::Instant;
 
@@ -86,19 +87,19 @@ operation!(
 
 choice!(SessionPageResult by "ok" {
     "true" => Read(ReadSessionPage),
-    "false" => Failed(FailedSessionRead),
+    "false" => Failed(FailedRead),
 });
 choice!(SessionCampaignChildrenResult by "ok" {
     "true" => Read(ReadSessionCampaignChildren),
-    "false" => Failed(FailedSessionRead),
+    "false" => Failed(FailedRead),
 });
 choice!(SessionNeighborResult by "ok" {
     "true" => Read(ReadSessionNeighbors),
-    "false" => Failed(FailedSessionRead),
+    "false" => Failed(FailedRead),
 });
 choice!(SessionLookupResult by "ok" {
     "true" => Read(ReadSession),
-    "false" => Failed(FailedSessionRead),
+    "false" => Failed(FailedRead),
 });
 
 /// Declares what an operation answers when the store does.
@@ -120,33 +121,6 @@ read!(ReadSessionPage of SessionPage);
 read!(ReadSessionCampaignChildren of SessionCampaignChildren);
 read!(ReadSessionNeighbors of SessionNeighbors);
 read!(ReadSession of FoundSession);
-
-/// The store did not answer.
-#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct FailedSessionRead {
-    pub error: SessionReadError,
-    #[schema(inline)]
-    pub ok: Is<false>,
-    pub request_fingerprint: String,
-    pub revision: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SessionReadError {
-    #[schema(min_length = 1)]
-    pub message: String,
-    pub revision: String,
-    pub tag: SessionReadErrorTag,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, ToSchema)]
-pub enum SessionReadErrorTag {
-    QueryFailed,
-    /// The revision is not kept any more, or never was. The current one has the answer.
-    RevisionExpired,
-}
 
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

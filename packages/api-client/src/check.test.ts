@@ -19,6 +19,7 @@ import {
   nullable,
   number,
   object,
+  table,
   text,
 } from './check';
 
@@ -89,6 +90,17 @@ describe('a check', () => {
     const check = array(integer({ maximum: 30, minimum: 0 }));
     expect(check(JSON.parse('[1.0, 3e1, 0]'))).toBeNull();
     expect(check(JSON.parse('[1.5]'))).toEqual({ expected: 'a whole number from 0 up to 30', path: '[0]' });
+  });
+
+  test('reads an object whose names are data', () => {
+    const check = table(integer({ minimum: 0 }));
+    expect(check({})).toBeNull();
+    expect(check(JSON.parse('{"a b":1,"__proto__":2}'))).toBeNull();
+    expect(check(JSON.parse('{"one":1,"__proto__":"2"}'))).toEqual({
+      expected: 'a whole number from 0',
+      path: '["__proto__"]',
+    });
+    expect(check([1])).toEqual({ expected: 'an object', path: '' });
   });
 
   test('refuses a count that JavaScript does not hold exactly, and an infinite number', () => {

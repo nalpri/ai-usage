@@ -60,6 +60,8 @@ const typeOf = (shape: Shape, indent: string): string => {
       return objectType(shape.members, indent);
     case 'reference':
       return shape.name;
+    case 'table':
+      return `Readonly<Record<string, ${typeOf(shape.values, indent)}>>`;
     case 'text':
       return 'string';
     case 'union':
@@ -118,6 +120,8 @@ const checkOf = (shape: Shape, indent: string, schemas: Schemas, type?: string):
       return objectCheck(shape.members, indent, schemas, type ?? typeOf(shape, indent));
     case 'reference':
       return `check${shape.name}`;
+    case 'table':
+      return `${PURE}table(${checkOf(shape.values, indent, schemas)})`;
     case 'text': {
       const { maximumLength, minimumLength } = shape;
       const format = shape.format === null ? null : quoted(shape.format);
@@ -155,6 +159,7 @@ const CHECKS = [
   'nullable',
   'number',
   'object',
+  'table',
   'tagged',
   'text',
 ];

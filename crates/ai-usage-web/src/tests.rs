@@ -38,6 +38,7 @@ use crate::pages::Pages;
 use crate::pages::tests::directory_of_pages;
 use crate::services::Services;
 
+mod overview;
 mod report;
 mod session;
 

@@ -34,7 +34,7 @@ const SORT_FIELDS = [
   'partial',
   'ambiguous',
 ];
-const SEARCHES = [
+export const SEARCHES = [
   ...TITLES.filter((title) => title.trim() !== ''),
   ' Refactor  THE ',
   'e\u0301',
@@ -68,8 +68,8 @@ const SEARCHES = [
   'İ'.repeat(512),
   `${' '.repeat(500)}refactor`,
 ];
-const ALWAYS = { from: null, to: null };
-const RANGES = [
+export const ALWAYS = { from: null, to: null };
+export const RANGES = [
   { from: '2026-06-10T00:00:00.000Z', to: '2026-06-20T00:00:00.000Z' },
   { from: '2026-06-10T00:00:00.000Z', to: null },
   { from: null, to: '2026-06-10T00:00:00.000Z' },
@@ -80,14 +80,14 @@ const RANGES = [
   { from: '+010000-01-01T00:00:00.000Z', to: null },
   { from: '-000001-01-01T00:00:00.000Z', to: null },
 ];
-const CELLS = [
+export const CELLS = [
   { hour: 0, weekday: 0 },
   { hour: 23, weekday: 6 },
   { hour: 20, weekday: 2 },
   { hour: 9, weekday: 4 },
-  // The hour that a change of the clocks takes away or gives twice.
-  { hour: 1, weekday: 0 },
-  { hour: 2, weekday: 0 },
+  // On a Sunday a change of the clocks gives one of these twice, and takes the other away.
+  { hour: 1, weekday: 6 },
+  { hour: 2, weekday: 6 },
 ];
 const CURSORS = [
   'nope',
@@ -103,7 +103,7 @@ const CURSORS = [
 ];
 const NO_ROW = 'session-row-v1:0000000000000000';
 
-const filters = (change = {}) => ({ fields: {}, harness: [], machine: [], query: '', ...change });
+export const filters = (change = {}) => ({ fields: {}, harness: [], machine: [], query: '', ...change });
 const queryOf = (revision) => (change) => ({
   cursor: null,
   filters: filters(),

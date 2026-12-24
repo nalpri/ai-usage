@@ -177,6 +177,22 @@ export const object = <T extends object>(
   };
 };
 
+/** An object with any members, each with a value of one kind. */
+export const table =
+  <T>(check: Check<T>): Check<Readonly<Record<string, T>>> =>
+  (value) => {
+    if (!isObject(value)) {
+      return { expected: 'an object', path: '' };
+    }
+    for (const [name, member] of Object.entries(value)) {
+      const mismatch = check(member);
+      if (mismatch !== null) {
+        return within(`[${JSON.stringify(name)}]`, mismatch);
+      }
+    }
+    return null;
+  };
+
 /** Checks an object as the variant that the value of its tag names. */
 const variantCheck = (
   tag: string,
