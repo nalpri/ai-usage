@@ -2,13 +2,13 @@
  * Drives an engine with the TypeScript client, for `tests/live.rs`, and prints what the client understood as one line of
  * JSON. The arguments are the rendezvous file and the target of the engine.
  */
-import { createUsageEngineControlClient } from '../../../../packages/usage-engine-control/src/client';
-import { executeUsageEngineCommandToCompletion } from '../../../../packages/usage-engine-control/src/completion';
+import { createUsageEngineControlClient } from '@ai-usage/usage-engine-control/client';
+import { executeUsageEngineCommandToCompletion } from '@ai-usage/usage-engine-control/completion';
 import {
   assertUsageEngineRendezvousTarget,
   loadUsageEngineRendezvous,
   parseUsageEngineTargetId,
-} from '../../../../packages/usage-engine-control/src/rendezvous';
+} from '@ai-usage/usage-engine-control/node';
 
 const [rendezvousPath, target] = process.argv.slice(2);
 const client = createUsageEngineControlClient({
