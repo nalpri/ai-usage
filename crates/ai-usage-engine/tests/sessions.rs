@@ -137,7 +137,7 @@ impl Histories for Machine {
         let tables = "PRAGMA journal_mode = WAL;
             CREATE TABLE session (id, parent_id, title, directory, summary_additions, summary_deletions);
             CREATE TABLE message (id INTEGER PRIMARY KEY, session_id, time_created, data);
-            CREATE TABLE part (message_id, session_id, data);";
+            CREATE TABLE part (id, message_id, session_id, time_created, data);";
         database.execute_batch(tables).unwrap();
         database
     }

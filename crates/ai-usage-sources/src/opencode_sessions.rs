@@ -39,7 +39,7 @@ use crate::warning::CollectionWarning;
 /// Of what [`CachedDatabase`] holds and of how it is read. Another number makes the next collection read every database.
 ///
 /// What is kept has its price, so another price needs another number too.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 /// Little enough for one transaction of the store.
 const ROWS_IN_A_BATCH: usize = 500;
 
@@ -111,6 +111,9 @@ impl Iterator for OpencodeCollection {
 struct CachedDatabase {
     /// The log beside it, which changes without it.
     log: Option<(u64, i64, i64, u64)>,
+    /// Whether nobody had written to it lately. Otherwise the last thing that was written may be missing in the reading,
+    /// which counts only while the database cannot be read then.
+    is_settled: bool,
     reading: Reading,
 }
 
@@ -270,6 +273,9 @@ impl Pass {
 }
 
 /// What the cache knows of a database, or what is read of it now.
+///
+/// A database that does not change says the same, also while it cannot be read. If nothing were said of it then, another
+/// database would decide alone what becomes of the Sessions that are in both.
 fn reading_of(
     path: &Path,
     cache: &mut FileCache<CachedDatabase>,
@@ -287,20 +293,22 @@ fn reading_of(
         } = log;
         (size, modified, changed, inode)
     });
-    if let Some(cached) = cache.get(path, database).filter(|cached| cached.log == log) {
-        return Ok(cached.reading);
-    }
+    let last = match cache.get(path, database).filter(|cached| cached.log == log) {
+        Some(cached) if cached.is_settled => return Ok(cached.reading),
+        unsettled => unsettled,
+    };
+    let reading = match (read(path), last) {
+        (Ok(reading), _) => reading,
+        (Err(_), Some(last)) => return Ok(last.reading),
+        (Err(unread), None) => return Err(unread),
+    };
     let read = CachedDatabase {
         log,
-        reading: read(path)?,
+        is_settled: files.are_settled(now),
+        reading,
     };
     // Under the stamps from before it was read, so one that OpenCode writes to meanwhile is read again the next time.
-    if files.are_settled(now) {
-        cache.keep(path, database, &read);
-    } else {
-        // The older reading would count again if the clock went back.
-        cache.finish(|kept| kept == path);
-    }
+    cache.keep(path, database, &read);
     Ok(read.reading)
 }
 
@@ -338,7 +346,7 @@ mod tests {
             home.write(&format!(
                 r#"CREATE TABLE session (id, parent_id, title, directory, summary_additions, summary_deletions);
                 CREATE TABLE message (id, session_id, time_created, data);
-                CREATE TABLE part (message_id, session_id, data);
+                CREATE TABLE part (id, message_id, session_id, time_created, data);
                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {count})
                 INSERT INTO message SELECT i, printf('s%05d', i), 0,
                     '{{"role":"assistant","providerID":"openai","modelID":"gpt-5.5","tokens":{{"input":1}}}}' FROM n;"#
@@ -450,6 +458,18 @@ mod tests {
             self.cache.save();
             self.reads > before
         }
+
+        /// How many records were refused in what counts, when `read` is what a look at the database gives.
+        fn counts(&mut self, now: Instant, read: Result<u64, Unread>) -> Result<u64, Unread> {
+            let reading = reading_of(self.path, &mut self.cache, now, |_| {
+                Ok(Reading {
+                    refused_records: read?,
+                    ..Reading::default()
+                })
+            });
+            self.cache.save();
+            Ok(reading?.refused_records)
+        }
     }
 
     #[test]
@@ -492,7 +512,7 @@ mod tests {
 
     /// The program may have written it, and not said so yet to those who read.
     #[test]
-    fn a_database_that_was_just_written_is_not_kept() {
+    fn a_database_that_was_just_written_is_read_again() {
         let home = Home::with_sessions(1);
         let mut kept = Kept::of(&home);
         let writer = Connection::open(kept.path).unwrap();
@@ -508,10 +528,30 @@ mod tests {
             for (after, is_read) in [(0, true), (59_999, true), (60_000, true), (60_000, false), (0, false)] {
                 let now = Instant::from_ms(written + after).unwrap();
                 assert_eq!(kept.is_read(now, || {}), is_read, "{statement}, after {after} ms");
-                // Not even what was read of it before.
-                assert_eq!(home.kept_readings(), i64::from(after == 60_000 || !is_read));
+                assert_eq!(home.kept_readings(), 1);
             }
         }
+    }
+
+    #[test]
+    fn the_first_reading_of_what_was_just_written_counts_only_while_there_is_no_other() {
+        let home = Home::with_sessions(1);
+        let mut kept = Kept::of(&home);
+        let locked = || Err(Unread::Closed(rusqlite::Error::InvalidQuery));
+        let written = Instant::from_ms(Files::of(kept.path).unwrap().database.modified / 1_000_000).unwrap();
+        assert!(kept.counts(written, locked()).is_err());
+        assert_eq!(kept.counts(written, Ok(1)).unwrap(), 1);
+        for now in [written, long_after()] {
+            assert_eq!(kept.counts(now, locked()).unwrap(), 1);
+        }
+        assert_eq!(kept.counts(written, Ok(2)).unwrap(), 2);
+        assert_eq!(kept.counts(written, locked()).unwrap(), 2);
+        // It is as it was then, and that is long ago.
+        assert_eq!(kept.counts(long_after(), Ok(3)).unwrap(), 3);
+        assert_eq!(kept.counts(long_after(), Ok(4)).unwrap(), 3);
+
+        home.write("CREATE TABLE other (value)");
+        assert!(kept.counts(long_after(), locked()).is_err());
     }
 
     #[test]
@@ -545,7 +585,7 @@ mod tests {
         let digest = sha256_hex(&sources.concat());
         assert_eq!(
             (CACHE_VERSION, digest.as_str()),
-            (1, "24654db296d9c1ef060b1c5697f52dd6fe0f2f61c076cdd160b34df4bd7d0b25")
+            (2, "24654db296d9c1ef060b1c5697f52dd6fe0f2f61c076cdd160b34df4bd7d0b25")
         );
     }
 }

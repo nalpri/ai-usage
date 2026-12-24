@@ -4,10 +4,11 @@
 #![allow(clippy::unwrap_used, reason = "a test that stops says where")]
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, UNIX_EPOCH};
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::stored_row::{RowMachine, RowStatus, StoredRow};
@@ -19,8 +20,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
-/// A call without a date has the prices of then. It is long after the databases were written, for what was read of one is
-/// not kept while it is new.
+/// A call without a date has the prices of then. It is long after the databases were written, unless they are dated so.
 const NOW_MS: i64 = 4_102_444_800_000;
 
 #[derive(Deserialize)]
@@ -48,6 +48,9 @@ struct Change {
     /// The program that wrote to the database goes on, so what it wrote is still in its log.
     #[serde(default)]
     is_open: bool,
+    /// The program lets nobody read from now on.
+    #[serde(default)]
+    is_locked: bool,
     text: Option<String>,
     link: Option<String>,
     #[serde(default)]
@@ -60,6 +63,12 @@ impl Change {
         let written = |text: &str| text.replace("{home}", home.to_str().unwrap());
         open.remove(&self.path);
         fs::create_dir_all(target.parent().unwrap()).unwrap();
+        if self.is_locked {
+            let database = Connection::open(&target).unwrap();
+            database.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            open.insert(self.path.clone(), database);
+            return;
+        }
         if let Some(sql) = &self.sql {
             let database = Connection::open(&target).unwrap();
             database.execute_batch("PRAGMA synchronous = OFF").unwrap();
@@ -81,21 +90,40 @@ impl Change {
             fs::write(&target, self.text.as_ref().unwrap()).unwrap();
         }
     }
+
+    /// Dates what it wrote, if it wrote something.
+    fn date(&self, home: &Path, now: Instant) {
+        let now = UNIX_EPOCH + Duration::from_millis(now.ms().unsigned_abs());
+        for ending in ["", "-wal"].into_iter().filter(|_| self.sql.is_some()) {
+            if let Ok(file) = File::options()
+                .append(true)
+                .open(home.join(format!("{}{ending}", self.path)))
+            {
+                file.set_modified(now).unwrap();
+            }
+        }
+    }
 }
 
 impl Home {
-    /// Twice after each change: from what changed, then from the cache alone.
-    fn difference(&self) -> Option<String> {
+    /// Twice after each change: from what changed, then from the cache alone, or from the databases again when they are
+    /// as old as the collection.
+    fn difference(&self, are_new: bool) -> Option<String> {
         let directory = TempDir::new().unwrap();
         let home = directory.path().join("home");
         fs::create_dir(&home).unwrap();
         let places = OpencodePlaces::below(&home);
         let mut open = HashMap::new();
+        let now = Instant::from_ms(NOW_MS).unwrap();
         self.passes.iter().enumerate().find_map(|(index, pass)| {
-            pass.changes.iter().for_each(|change| change.apply(&home, &mut open));
+            for change in &pass.changes {
+                change.apply(&home, &mut open);
+                if are_new {
+                    change.date(&home, now);
+                }
+            }
             let before = files_beside(&places);
             ["changed", "unchanged"].into_iter().find_map(|files| {
-                let now = Instant::from_ms(NOW_MS).unwrap();
                 let found = collect(&places, now, &CancellationToken::new()).unwrap();
                 let made = (files_beside(&places) != before).then(|| "it made a file beside a database".to_owned());
                 let difference = pass.difference(found, home.to_str().unwrap()).or(made);
@@ -179,10 +207,18 @@ fn members(expected: Option<&String>, found: Option<&String>) -> String {
 fn differences(golden: &str) -> Vec<String> {
     let homes: Vec<Home> = serde_json::from_str(golden).unwrap();
     let homes = homes.iter().enumerate();
-    let differences = homes.filter_map(|(index, home)| Some((index, &home.name, home.difference()?)));
-    differences
-        .map(|(index, name, difference)| format!("home {index} ({name}), {difference}"))
-        .collect()
+    let differences = homes.flat_map(|(index, home)| {
+        [("older", false), ("new", true)]
+            .into_iter()
+            .filter_map(move |(age, are_new)| {
+                let difference = home.difference(are_new)?;
+                Some(format!(
+                    "home {index} ({}) with {age} databases, {difference}",
+                    home.name
+                ))
+            })
+    });
+    differences.collect()
 }
 
 #[test]

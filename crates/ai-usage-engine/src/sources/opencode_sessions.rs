@@ -76,7 +76,7 @@ impl Source for OpencodeSessions {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use rusqlite::Connection;
     use serde_json::json;
@@ -87,7 +87,7 @@ mod tests {
 
     const TABLES: &str = "CREATE TABLE session (id, parent_id, title, directory, summary_additions, summary_deletions);
         CREATE TABLE message (id INTEGER PRIMARY KEY, session_id, time_created, data);
-        CREATE TABLE part (message_id, session_id, data);";
+        CREATE TABLE part (id, message_id, session_id, time_created, data);";
 
     /// A machine that OpenCode is used on.
     struct Used {
@@ -107,8 +107,12 @@ mod tests {
         }
 
         fn create(&self) -> Connection {
-            fs::create_dir_all(self.database().parent().unwrap()).unwrap();
-            let database = Connection::open(self.database()).unwrap();
+            Self::create_at(&self.database())
+        }
+
+        fn create_at(path: &Path) -> Connection {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let database = Connection::open(path).unwrap();
             database.execute_batch(TABLES).unwrap();
             database
         }
@@ -150,6 +154,38 @@ mod tests {
         assert!(used.source.detect().is_detected());
         assert_eq!(used.run().await.unwrap().output_count, 1);
         assert_eq!(used.stored(), [("one".to_owned(), true)]);
+    }
+
+    #[tokio::test]
+    async fn the_database_of_the_stable_release_is_enough() {
+        let used = Used::new().await;
+        let database = Used::create_at(&used.database().with_file_name("opencode-stable.db"));
+        answer(&database, "one", "openai");
+        assert!(used.source.detect().is_detected());
+        assert_eq!(used.run().await.unwrap().output_count, 1);
+    }
+
+    /// A database may take long to read, and quotas are asked for beside it.
+    #[tokio::test]
+    async fn no_provider_waits_for_a_database() {
+        assert_ne!(Used::new().await.source.lane(), Lane::Provider);
+    }
+
+    /// OpenCode writes to one of them as the collection begins.
+    #[tokio::test]
+    async fn a_locked_database_is_not_decided_by_another_one() {
+        let used = Used::new().await;
+        let database = used.create();
+        answer(&database, "one", "openai");
+        answer(&database, "two", "openai");
+        let older = Used::create_at(&used.database().with_file_name("opencode-stable.db"));
+        answer(&older, "one", "claude-agent");
+        assert_eq!(used.run().await.unwrap().output_count, 2);
+        let stored = used.stored();
+        database.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let report = used.run().await.unwrap();
+        assert_eq!((report.has_changed, report.warnings), (false, Vec::new()));
+        assert_eq!(used.stored(), stored);
     }
 
     #[tokio::test]
