@@ -593,16 +593,7 @@ fn a_command_stays_with_the_engine_that_was_found() {
     let machine = Machine::new();
     machine.engine(STARTED);
     let [found, next] = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
-    let file_of = |listener: &TcpListener| {
-        let rendezvous = Rendezvous {
-            instance_id: InstanceId::parse(INSTANCE).unwrap(),
-            port: listener.local_addr().unwrap().port(),
-            target: TargetId::of(&machine.paths()),
-            token: Token::random(),
-        };
-        rendezvous.document()
-    };
-    leave(&machine, &file_of(&found));
+    leave(&machine, &file_of(&machine, &found));
     let child = machine
         .command("quota")
         .stdout(Stdio::piped())
@@ -611,7 +602,7 @@ fn a_command_stays_with_the_engine_that_was_found() {
         .unwrap();
     let mut asked = accepted(&found);
     assert!(request_of(&mut asked).starts_with("GET /v1/status "));
-    leave(&machine, &file_of(&next));
+    leave(&machine, &file_of(&machine, &next));
     respond(&mut asked, 200, &status());
     let mut asked = accepted(&found);
     request_of(&mut asked);
@@ -626,6 +617,54 @@ fn a_command_stays_with_the_engine_that_was_found() {
     next.set_nonblocking(true).unwrap();
     assert!(next.accept().is_err(), "the next engine was asked");
     assert!(!machine.at("temporary/started").exists());
+}
+
+/// Cargo gives every program of a build the features that one of them asks of a library. Built with the web server, as in a
+/// release and in a test of the workspace, this program has TLS in it, and TLS looks for certificates.
+#[test]
+fn an_engine_is_reached_on_a_machine_without_certificates() {
+    for line in ["quota", "report"] {
+        let machine = Machine::new();
+        machine.engine(STARTED);
+        let engine = TcpListener::bind("127.0.0.1:0").unwrap();
+        leave(&machine, &file_of(&machine, &engine));
+        let child = machine
+            .command(line)
+            .env("SSL_CERT_FILE", "/dev/null")
+            .env("SSL_CERT_DIR", machine.at("none"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut asked = accepted(&engine);
+        assert!(request_of(&mut asked).starts_with("GET /v1/status "), "{line}");
+        respond(&mut asked, 200, &status());
+        let mut asked = accepted(&engine);
+        request_of(&mut asked);
+        let refusal = json!({
+            "error": { "code": "authentication-failed", "message": "Not you." },
+            "ok": false,
+            "protocolVersion": 5,
+        });
+        respond(&mut asked, 401, &refusal);
+        assert_eq!(
+            finish(child),
+            Answer::failed("Usage engine authentication failed."),
+            "{line}"
+        );
+        assert!(!machine.at("temporary/started").exists(), "{line}");
+    }
+}
+
+/// What the engine that listens there leaves for its clients.
+fn file_of(machine: &Machine, listener: &TcpListener) -> String {
+    let rendezvous = Rendezvous {
+        instance_id: InstanceId::parse(INSTANCE).unwrap(),
+        port: listener.local_addr().unwrap().port(),
+        target: TargetId::of(&machine.paths()),
+        token: Token::random(),
+    };
+    rendezvous.document()
 }
 
 fn accepted(listener: &TcpListener) -> TcpStream {
