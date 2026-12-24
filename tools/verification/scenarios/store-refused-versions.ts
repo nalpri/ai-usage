@@ -2,6 +2,7 @@ import type { JsonValue } from '../digest';
 import { NO_EFFECTS, type Observation, recordOf, valueAt } from '../replay/action';
 import type { Case, Scenario } from '../replay/replay';
 import { answersOf, effectsOfActions } from './projections';
+import { RECORDED_OBJECTS, storeAfter } from './recorded-store';
 import { sharedCases } from './shared-cases';
 import { codexTool, engineRequest, machineFiles } from './synthetic';
 
@@ -19,29 +20,23 @@ const READERS = {
   report: read('report', '--stored', '--json'),
 } as const;
 
-/** What becomes of the store that the application made, one after the other. */
-const ALTERED = {
-  newer: 'PRAGMA user_version = 6',
-  older: 'PRAGMA user_version = 4',
-  reshaped: 'PRAGMA user_version = 5; ALTER TABLE usage_rows RENAME TO usage_rows_elsewhere',
+/** The kind of the first page of a database, behind its header. There is none of this one. */
+const [FIRST_PAGE_KIND, NO_KIND] = [100, 99];
+const broken = (): Buffer => {
+  const store = storeAfter('SELECT 1');
+  store.writeUInt8(NO_KIND, FIRST_PAGE_KIND);
+  return store;
 };
 
-const PAGE_BYTES = 4096;
-/** The bytes of a number that takes four of them. */
-const word = (value: number): number[] => [24, 16, 8, 0].map((shift) => Math.floor(value / 2 ** shift) % 256);
-/** The header of a store of this version that keeps a write-ahead log. Its only page is of a kind there is none of. */
-const BROKEN = Buffer.concat(
-  [
-    Buffer.from('SQLite format 3\0'),
-    Buffer.from([PAGE_BYTES / 256, 0, 2, 2, 0, 64, 32, 32]),
-    Buffer.from([1, 1, 0, 0, 0, 0, 0, 0, 1, 5, 0, 0, 0, 0, 0, 0, 0, 1, 3_046_000].flatMap(word)),
-    Buffer.from([99]),
-  ],
-  PAGE_BYTES,
-).toString('base64');
-/** Files that take the place of the store. */
-const REPLACED = { broken: BROKEN, damaged: Buffer.from('not a store').toString('base64') };
-const NAMES = [...Object.keys(ALTERED), ...Object.keys(REPLACED)];
+/** What the application finds in the place of its store. Each is made of a copy of the same one, which holds a Session. */
+const STORES: Readonly<Record<string, Buffer>> = {
+  newer: storeAfter('PRAGMA user_version = 6'),
+  older: storeAfter('PRAGMA user_version = 4'),
+  reshaped: storeAfter('ALTER TABLE usage_rows RENAME TO usage_rows_elsewhere'),
+  broken: broken(),
+  damaged: Buffer.from('not a store'),
+};
+const NAMES = Object.keys(STORES);
 /** A writer brings an older store up to date, which is another matter than to refuse it. */
 const WRITERS = ['newer-writer', 'broken-writer', 'damaged-writer'];
 const readersOf = (store: string): string[] => Object.keys(READERS).map((reader) => `${store}-${reader}`);
@@ -140,7 +135,16 @@ export const storeRefusedVersions: Scenario = {
       project: (observation) => effectsOfActions(observation, NAMES.flatMap(readersOf)),
     },
     {
-      // The engine stops before it asks a provider, and touches nothing of the store. The same command asked one before.
+      // The stores below are what the application itself makes, and not what one looked like at another time.
+      expected: [...RECORDED_OBJECTS],
+      id: 'store.refused-versions/recorded-as-made',
+      project: (observation) => {
+        const objects = valueAt(recordOf(observation, 'made').written ?? null, ['objects']);
+        return (Array.isArray(objects) ? objects : []).map((object) => valueAt(object, ['name']) ?? null).sort();
+      },
+    },
+    {
+      // The engine stops before it asks a provider, and changes no byte of the store. The same command asked one before.
       expected: {
         'broken-writer': { calls: 0, reason: 'storage-failure', stored: 'unchanged' },
         'damaged-writer': { calls: 0, reason: 'storage-failure', stored: 'unchanged' },
@@ -165,7 +169,7 @@ export const storeRefusedVersions: Scenario = {
     version: 1,
   },
   id: 'store.refused-versions',
-  perform: async ({ alter, play, write }) => {
+  perform: async ({ play, write }) => {
     let asked = 0;
     const collect = async (name: string): Promise<void> => {
       asked += 1;
@@ -181,12 +185,8 @@ export const storeRefusedVersions: Scenario = {
       }
     };
     await collect('made');
-    for (const [store, statements] of Object.entries(ALTERED)) {
-      await alter(statements);
-      await meet(store);
-    }
-    for (const [store, content] of Object.entries(REPLACED)) {
-      await write({ [STORE]: { content, encoding: 'base64' } });
+    for (const store of NAMES) {
+      await write({ [STORE]: { content: STORES[store]?.toString('base64') ?? '', encoding: 'base64' } });
       await meet(store);
     }
   },

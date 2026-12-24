@@ -35,6 +35,19 @@ export const REFUSED_STORE_MUTATIONS: readonly Mutation[] = [
     scenario: storeRefusedVersions,
   },
   {
+    // No row, no table and no version of it is another one afterwards.
+    fault: {
+      file: MIGRATION,
+      from: 'if (schemaVersion.user_version > USAGE_STORE_SCHEMA_VERSION) {',
+      kind: 'source',
+      to: "if (schemaVersion.user_version > USAGE_STORE_SCHEMA_VERSION) {\n    db.exec('PRAGMA application_id = 321');",
+    },
+    id: 'writer-leaves-its-mark-in-a-later-version',
+    invariants: ['writers'],
+    parity: { 'parity.stored': ['newer-writer'] },
+    scenario: storeRefusedVersions,
+  },
+  {
     fault: {
       file: CONNECTIONS,
       from: 'const db = createTrackedSqliteDatabase(new Database(dbPath) as unknown as RawSqliteDatabase);',
