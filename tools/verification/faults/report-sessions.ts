@@ -67,8 +67,11 @@ export const SESSION_MUTATIONS: readonly Mutation[] = [
       to: "}`.normalize('NFC').toLowerCase()",
     },
     id: 'search-takes-two-names-for-one',
-    invariants: ['pages', 'next-pages'],
-    parity: { 'parity.result': ['pages', 'next-pages'], 'parity.stored': ['collect'] },
+    invariants: ['pages', 'next-pages', 'whole-lists'],
+    parity: {
+      'parity.result': ['pages', 'next-pages', 'whole-1', 'whole-2', 'whole-3', 'whole-4'],
+      'parity.stored': ['collect'],
+    },
     scenario: reportSessionsAtScaleSmall,
   },
   {
@@ -79,8 +82,11 @@ export const SESSION_MUTATIONS: readonly Mutation[] = [
       to: "localTimeCellForTimestamp(row.activeTime, 'Europe/Paris')",
     },
     id: 'hours-are-those-of-another-place',
-    invariants: ['pages', 'next-pages'],
-    parity: { 'parity.result': ['pages', 'next-pages'], 'parity.stored': ['collect'] },
+    invariants: ['pages', 'next-pages', 'whole-lists'],
+    parity: {
+      'parity.result': ['pages', 'next-pages', 'whole-1', 'whole-2', 'whole-3'],
+      'parity.stored': ['collect'],
+    },
     scenario: reportSessionsAtScaleSmall,
   },
   {
@@ -123,7 +129,8 @@ export const SESSION_MUTATIONS: readonly Mutation[] = [
     },
     id: 'cursor-leads-nowhere',
     invariants: ['next-pages'],
-    parity: { 'parity.result': ['next-pages'] },
+    // One day is listed by three a second time, and the cursor to its second page is then another one.
+    parity: { 'parity.result': ['next-pages', 'whole-1', 'whole-2'] },
     scenario: reportSessionsAtScaleSmall,
   },
   {
@@ -277,6 +284,18 @@ export const SESSION_MUTATIONS: readonly Mutation[] = [
     id: 'page-writes-to-the-store',
     invariants: ['read-effects'],
     parity: { 'parity.stored': ['pages'] },
+    scenario: reportSessionsAtScaleSmall,
+  },
+  {
+    // The first two pages are right, and so is the word that the list goes on.
+    fault: {
+      action: 'whole-3',
+      change: answering((answer) => withData(answer, (data) => ({ ...data, items: listIn(data, ['items']).slice(1) }))),
+      kind: 'answer',
+    },
+    id: 'third-page-skips-a-session',
+    invariants: ['whole-lists'],
+    parity: { 'parity.result': ['whole-3'] },
     scenario: reportSessionsAtScaleSmall,
   },
 ];

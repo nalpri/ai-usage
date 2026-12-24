@@ -285,6 +285,44 @@ const nextPages = (
   childrenOf(CAMPAIGN, revision, { ...SMALLEST_CHILDREN, cursor: childCursor }, ['query.cursor']),
 ];
 
+/** The numbers of the Sessions of which this holds, by their place in time. */
+const numbersWhere = (holds: (index: number) => boolean): number[] =>
+  SESSIONS.flatMap(({ input }, index) => (holds(index) ? [input] : []));
+const inProjects = (...places: readonly number[]): number[] =>
+  numbersWhere((index) => places.includes(index % PROJECTS.length));
+/** The line of the parent counts what its children used. */
+const EVERY_LINE = numbersWhere(() => true).map((input) => (input === PARENT.input ? WITH_CHILDREN : input));
+
+/** Every line of each question that has a next page, in whatever order. */
+const WHOLE: Readonly<Record<string, readonly number[]>> = {
+  'a composed letter': inProjects(0),
+  'a day of the week and an hour': numbersWhere((index) => index % 56 === 48),
+  'a decomposed letter': inProjects(1),
+  'a last letter with a form of its own': inProjects(3),
+  'none that another Session launched': numbersWhere(() => true),
+  'one day': numbersWhere((index) => index >= 208 && index < 216),
+  'signs of a pattern': inProjects(7),
+  'largest first': EVERY_LINE,
+  'least written first': EVERY_LINE,
+  everything: EVERY_LINE,
+  'two projects': inProjects(8, 9),
+  children: CHILDREN.map(({ input }) => input),
+};
+/** So many lines that the list ends on its third or fourth page, which only a cursor of a later page leads to. */
+const sizeOf = (name: string): number => Math.ceil((WHOLE[name]?.length ?? 0) / 3.5);
+const LISTS_BY_ROUND: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
+  [1, 2, 3, 4].map((round) => [
+    `whole-${round}`,
+    Object.entries(WHOLE).flatMap(([name, lines]) => (Math.ceil(lines.length / sizeOf(name)) >= round ? [name] : [])),
+  ]),
+);
+const partOf = (name: string, revision: JsonValue, cursor: JsonValue): ProcedureCall => {
+  const asking = { ...QUESTIONS[name]?.asking, cursor, pageSize: sizeOf(name) };
+  return name === 'children'
+    ? childrenOf(CAMPAIGN, revision, asking, ['query.cursor'])
+    : page(revision, asking, ['cursor']);
+};
+
 /** Questions that have no answer. `row` and `next` are those that a page listed and ended with. */
 const refusedCalls = (revision: JsonValue, row: JsonValue, next: JsonValue): Record<string, ProcedureCall> => ({
   'next page of another question': page(revision, { cursor: next, desc: false }, ['cursor']),
@@ -362,6 +400,21 @@ const toldBy = (answer: JsonValue): JsonValue => {
   return { found: valueAt(data, ['found']) ?? null, session: sessionNumber(valueAt(data, ['row'])) };
 };
 
+/** What a list told once every cursor of it was followed: its lines in the order of their numbers, and where it ended. */
+const toldInWhole = (observation: Observation, name: string): JsonValue => {
+  const pages = Object.entries(LISTS_BY_ROUND).flatMap(([round, names]) =>
+    names.includes(name)
+      ? [valueAt(answersOf(observation, round)[names.indexOf(name)] ?? null, ['value', 'data']) ?? null]
+      : [],
+  );
+  return {
+    lines: pages
+      .flatMap((data) => listIn(data, ['items']).map((item) => sessionNumber(valueAt(item, ['row']) ?? item)))
+      .sort((one, other) => Number(one) - Number(other)),
+    more: pages.map(isLonger),
+  };
+};
+
 const named = (names: readonly string[], answers: readonly JsonValue[]): Row =>
   Object.fromEntries(names.map((name, index) => [name, toldBy(answers[index] ?? null)]));
 
@@ -402,7 +455,7 @@ const NIGHT_SHIFT = { names: [{ campaignKey: CAMPAIGN, label: 'Night shift' }], 
 const nameAnswer = (observation: Observation, index: number): JsonValue =>
   valueAt(stepsOf(observation, 'named').name ?? null, ['answers', index]) ?? null;
 
-const READS = ['current', 'pages', 'followed', 'next-pages', 'refused', 'names'];
+const READS = ['current', 'pages', 'followed', 'next-pages', ...Object.keys(LISTS_BY_ROUND), 'refused', 'names'];
 
 export const reportSessionsAtScaleSmall: Scenario = {
   cases: [
@@ -441,6 +494,24 @@ export const reportSessionsAtScaleSmall: Scenario = {
       ],
       id: 'report.sessions-at-scale-small/next-pages',
       project: (observation) => answersOf(observation, 'next-pages').map(toldBy),
+    },
+    {
+      // Followed to the end, each list tells every line once and then says that nothing follows.
+      expected: Object.fromEntries(
+        Object.entries(WHOLE).map(([name, lines]) => {
+          const pages = Object.values(LISTS_BY_ROUND).filter((names) => names.includes(name)).length;
+          return [
+            name,
+            {
+              lines: [...lines].sort((one, other) => one - other),
+              more: Array.from({ length: pages }, (_, index) => index < pages - 1),
+            },
+          ];
+        }),
+      ),
+      id: 'report.sessions-at-scale-small/whole-lists',
+      project: (observation) =>
+        Object.fromEntries(Object.keys(WHOLE).map((name) => [name, toldInWhole(observation, name)])),
     },
     {
       expected: {
@@ -547,6 +618,13 @@ export const reportSessionsAtScaleSmall: Scenario = {
     const children = ['answers', FOLLOWED.indexOf('smallest children'), 'value', 'data', 'nextCursor'];
     const continued = nextPages(revision, cursorAfter, valueAt(followed, children) ?? null);
     await play('next-pages', { calls: continued, kind: 'procedures' }, COLLECTED);
+    let cursors: Readonly<Record<string, JsonValue>> = {};
+    for (const [round, names] of Object.entries(LISTS_BY_ROUND)) {
+      const asked = names.map((list) => partOf(list, revision, cursors[list] ?? null));
+      const told = await play(round, { calls: asked, kind: 'procedures' }, COLLECTED);
+      const next = (index: number) => valueAt(told, ['answers', index, 'value', 'data', 'nextCursor']) ?? null;
+      cursors = Object.fromEntries(names.map((list, index) => [list, next(index)]));
+    }
     const refused = Object.values(refusedCalls(revision, rows[2] ?? null, cursorAfter('everything')));
     await play('refused', { calls: refused, kind: 'procedures' }, COLLECTED);
     const naming = [' Night shift ', ''].map((label) => ({
