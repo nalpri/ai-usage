@@ -5,11 +5,12 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use ai_usage_domain::launch_evidence::LaunchEvidence;
 use ai_usage_domain::text::utf16_order;
 use ai_usage_domain::text_order::TextOrder;
 use tokio_util::sync::CancellationToken;
 
-use super::launch_evidence::LaunchEvidence;
+use super::launch_evidence::add_copies;
 use super::transcript::{Outcome, Session, Transcript};
 use crate::input::{HistoryError, HistoryFault};
 
@@ -104,6 +105,6 @@ impl Reading {
         let evidence: Vec<Option<&LaunchEvidence>> = others
             .map(|other| other.session().map(|session| &session.launches))
             .collect();
-        session.launches.add_copies(evidence, cancellation)
+        add_copies(&mut session.launches, evidence, cancellation)
     }
 }

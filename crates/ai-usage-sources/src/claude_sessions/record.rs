@@ -3,6 +3,7 @@
 //! Claude Code writes a record for each block of an answer, each request and each result of a tool, and many of its own.
 
 use ai_usage_domain::instant::Instant;
+use ai_usage_domain::json_input;
 use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::text::{cut, single_spaced, trimmed};
 use ai_usage_domain::usage_row::{MAX_EXACT_INTEGER, TokenCounts};
@@ -103,17 +104,10 @@ pub(super) enum LaunchKind {
     Workflow,
     /// For an agent that runs already.
     Message {
-        to: Option<Recipient>,
+        to: Option<Name>,
     },
     /// A command, and what it says of Codex if it runs it.
     Command(Option<CodexCommand>),
-}
-
-/// Whom a message is for.
-pub(super) struct Recipient {
-    pub(super) name: Name,
-    /// The name was too long, and was cut inside a character. It is then the name of nobody.
-    pub(super) is_broken: bool,
 }
 
 pub(super) struct PullRequest {
@@ -132,12 +126,12 @@ pub(super) struct RecordReader<'a> {
 }
 
 impl RecordReader<'_> {
-    /// `None` for a record without a date.
-    pub(super) fn event(&mut self, record: &Value) -> Option<Event> {
+    /// Of the `record` that `line` holds. `None` for one without a date.
+    pub(super) fn event(&mut self, record: &Value, line: &str) -> Option<Event> {
         let at = instant(record.get("timestamp"), self.zone)?;
         let content = match text(record, "type") {
-            Some("user") => self.of_user(record),
-            Some("assistant") => self.of_assistant(record),
+            Some("user") => self.of_user(record, line),
+            Some("assistant") => self.of_assistant(record, line),
             Some("system") if is(record, "subtype", "turn_duration") => {
                 Content::TurnEnd(record.get("durationMs").and_then(count).filter(|ms| *ms > 0))
             }
@@ -174,6 +168,13 @@ impl RecordReader<'_> {
         some_text(record, member).map(|text| self.names.name(text))
     }
 
+    /// What a call or an agent is named by, in a record that `line` holds.
+    fn id(&mut self, text: &str, line: &str) -> Name {
+        // Of the few with this character, nearly none is in a line with a half elsewhere.
+        let is_broken = text.contains('\u{fffd}') && json_input::has_half(line);
+        self.names.name_of(text, is_broken)
+    }
+
     fn type_name(&mut self, record: &Value) -> Option<Name> {
         match record.get("type")? {
             Value::Null => None,
@@ -184,29 +185,30 @@ impl RecordReader<'_> {
         }
     }
 
-    fn of_user(&mut self, record: &Value) -> Content {
+    fn of_user(&mut self, record: &Value, line: &str) -> Content {
         let Some(message) = object(record, "message") else {
             return Content::Other;
         };
         let has_results = blocks(message).iter().any(|block| is_block(block, "tool_result"));
         if has_results {
-            return Content::Results(self.results(record, message));
+            return Content::Results(self.results(record, message, line));
         }
         let is_by_person = !is_true(record, "isMeta") && !is_true(record, "isSynthetic");
         let request = is_by_person.then(|| request(message)).flatten();
         request.map_or(Content::Other, |request| Content::Request { bytes: request.len() })
     }
 
-    fn results(&mut self, record: &Value, message: &Value) -> Vec<ToolResult> {
+    fn results(&mut self, record: &Value, message: &Value, line: &str) -> Vec<ToolResult> {
         let outcome = object(record, "toolUseResult");
-        let agent = outcome.and_then(|outcome| self.some_name(outcome, "agentId"));
+        let agent = outcome.and_then(|outcome| some_text(outcome, "agentId"));
+        let agent = agent.map(|agent| self.id(agent, line));
         let workflow_run = outcome.and_then(|outcome| self.some_name(outcome, "runId"));
         let results = blocks(message).iter().filter(|block| is_block(block, "tool_result"));
         results
             .filter_map(|block| {
                 let thread = codex_thread(block.get("content"));
                 Some(ToolResult {
-                    call: self.named(block, "tool_use_id")?,
+                    call: self.id(text(block, "tool_use_id")?, line),
                     is_error: is_true(block, "is_error"),
                     codex_thread: thread.map(|thread| self.names.name(&thread)),
                     agent,
@@ -216,7 +218,7 @@ impl RecordReader<'_> {
             .collect()
     }
 
-    fn of_assistant(&mut self, record: &Value) -> Content {
+    fn of_assistant(&mut self, record: &Value, line: &str) -> Content {
         let Some(message) = object(record, "message") else {
             return Content::Answer {
                 reply: Reply::Malformed,
@@ -224,7 +226,7 @@ impl RecordReader<'_> {
             };
         };
         let calls = || blocks(message).iter().filter(|block| is_block(block, "tool_use"));
-        let launches = calls().filter_map(|call| self.launch(call)).collect();
+        let launches = calls().filter_map(|call| self.launch(call, line)).collect();
         let reply = if is(message, "model", LOCAL_MODEL) {
             Reply::Local
         } else {
@@ -237,13 +239,15 @@ impl RecordReader<'_> {
                     usage if !is_truthy(usage) => Usage::NotSaid,
                     usage => usage.and_then(tokens).map_or(Usage::Unreadable, Usage::Counted),
                 },
-                tools: calls().map(|call| self.some_name(call, "id")).collect(),
+                tools: calls()
+                    .map(|call| some_text(call, "id").map(|id| self.id(id, line)))
+                    .collect(),
             })
         };
         Content::Answer { reply, launches }
     }
 
-    fn launch(&mut self, call: &Value) -> Option<LaunchCall> {
+    fn launch(&mut self, call: &Value, line: &str) -> Option<LaunchCall> {
         let input = object(call, "input");
         let kind = match text(call, "name")? {
             "Agent" | "Task" => LaunchKind::Agent,
@@ -251,9 +255,9 @@ impl RecordReader<'_> {
             "SendMessage" => {
                 let to = input.and_then(|input| label(input, "to"));
                 LaunchKind::Message {
-                    to: to.map(|to| Recipient {
-                        name: self.names.name(&to.text),
-                        is_broken: to.is_broken,
+                    to: to.map(|to| match to.is_broken {
+                        true => self.names.name_of(&to.text, true),
+                        false => self.id(&to.text, line),
                     }),
                 }
             }
@@ -264,7 +268,7 @@ impl RecordReader<'_> {
             _ => return None,
         };
         Some(LaunchCall {
-            id: self.some_name(call, "id"),
+            id: some_text(call, "id").map(|id| self.id(id, line)),
             kind,
         })
     }

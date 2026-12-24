@@ -11,8 +11,9 @@ const RECENT: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 /// Those that say something of all histories, not of one that was read. They come first, for a collector may have as many
 /// others as a source shows.
-const FIRST: [&str; 3] = [
+const FIRST: [&str; 4] = [
     "claude.settings",
+    super::session_rows::LAUNCHES_REFUSED,
     super::session_rows::EMITTED_AND_RETIRED,
     super::session_rows::NOT_RETIRED,
 ];
@@ -90,6 +91,12 @@ fn sentence(label: &str, warning: &CollectionWarning) -> Option<String> {
             "{label}: {} history file(s) exceed the record budget; their sessions are lower bounds.",
             rejected?
         ),
+        super::session_rows::LAUNCHES_REFUSED => {
+            let sessions = rejected.map_or_else(|| "some".to_owned(), |rejected| rejected.to_string());
+            format!(
+                "{label}: the usage store refused the launch evidence of {sessions} session(s); it was not stored this pass and usage is unaffected."
+            )
+        }
         "malformedHistoryLine" => format!(
             "{label} dropped {} unreadable history record(s); the affected sessions are lower bounds.",
             rejected?

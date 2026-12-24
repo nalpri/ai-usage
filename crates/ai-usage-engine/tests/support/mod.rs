@@ -28,7 +28,7 @@ pub const LONGEST: Duration = Duration::from_secs(60);
 pub const NOTHING_LEFT: &str = "usage-engine recovery deletedRoots=0 deletedEntries=0 deletedBytes=0 \
      deletedInboxFiles=0 deletedInboxBytes=0 skippedSuspicious=0 skippedSuspiciousInboxEntries=0\n";
 
-const ACCOUNT: &str = r#"{"account":{"type":"chatgpt","email":"person@example.test","planType":"pro"}}"#;
+pub const ACCOUNT: &str = r#"{"account":{"type":"chatgpt","email":"person@example.test","planType":"pro"}}"#;
 const LIMITS: &str = r#"{"accountId":"account-one","rateLimits":{"limitId":"codex","planType":"pro","primary":{"resetsAt":1784120400,"usedPercent":20,"windowDurationMins":300}}}"#;
 
 /// What a Codex client does that answers.
@@ -266,8 +266,13 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The number of its process.
+    pub fn id(&self) -> u32 {
+        self.process.id()
+    }
+
     pub fn signal(&self, signal: Signal) {
-        let pid = Pid::from_raw(self.process.id().cast_signed()).unwrap();
+        let pid = Pid::from_raw(self.id().cast_signed()).unwrap();
         kill_process(pid, signal).unwrap();
     }
 
