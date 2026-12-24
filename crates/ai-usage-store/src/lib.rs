@@ -14,11 +14,12 @@ pub mod quota_read;
 pub mod schema;
 mod snapshot;
 pub mod text_order;
+pub mod usage_row;
 
 use std::path::{Path, PathBuf};
 
 pub use error::{StoreError, StoreErrorReason, StoreFailure};
-pub use snapshot::{StoreSnapshot, use_memory_for_sorts};
+pub use snapshot::{StoreSnapshot, connect_read_only, require_present, use_memory_for_sorts};
 
 /// Where the store of a user is, unless the configuration names another place.
 pub fn usage_store_path(home: &Path) -> PathBuf {

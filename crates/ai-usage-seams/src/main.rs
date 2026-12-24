@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ai_usage_domain::json_input;
+use ai_usage_platform::clock::{Clock, ClockError};
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
@@ -27,6 +28,8 @@ enum SeamError {
     Input(#[from] serde_json::Error),
     #[error("the input cannot be read or the answer written: {0}")]
     Stream(#[from] io::Error),
+    #[error("the clock cannot be read: {0}")]
+    Clock(#[from] ClockError),
 }
 
 #[expect(
@@ -80,8 +83,9 @@ fn import_quota() -> Result<(), SeamError> {
         cursors: Vec::new(),
         imported_at: input.imported_at,
     };
+    let clock = Clock::from_environment()?;
     let import = || -> Result<Value, StoreError> {
-        let result = import_batch(&mut StoreWriter::open(&input.db_path)?, &batch)?;
+        let result = import_batch(&mut StoreWriter::open(&input.db_path, &clock)?, &batch)?;
         Ok(json!({ "coalesced": result.coalesced, "inserted": result.inserted, "unchanged": result.unchanged }))
     };
     let answer = import().unwrap_or_else(|error| json!({ "failure": format!("UsageStoreError: {error}") }));

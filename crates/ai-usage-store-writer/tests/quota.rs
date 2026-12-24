@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use ai_usage_platform::clock::Clock;
 use ai_usage_store::json::stringify;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 use ai_usage_store_writer::StoreWriter;
@@ -45,7 +46,10 @@ const TABLES: [(&str, &str); 7] = [
 
 fn new_store(directory: &TempDir) -> (StoreWriter, PathBuf) {
     let path = directory.path().join("usage-store.sqlite");
-    (StoreWriter::open(&path).unwrap(), path)
+    (
+        StoreWriter::open(&path, &Clock::from_environment().unwrap()).unwrap(),
+        path,
+    )
 }
 
 fn text_of(value: &Value) -> String {

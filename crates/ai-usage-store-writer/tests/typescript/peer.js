@@ -33,6 +33,24 @@ const operations = {
     const { inspectUsageEngineLock } = await load('apps/usage-engine/src/engine-lock.ts');
     say(await inspectUsageEngineLock(databasePath));
   },
+  /** Opens stores to write them, which migrates them, at an instant of the test. */
+  migrate: async ({ dbPaths, now }) => {
+    const RealDate = Date;
+    globalThis.Date = class extends RealDate {
+      constructor(...given) {
+        super(...(given.length === 0 ? [now] : given));
+      }
+      static now() {
+        return RealDate.parse(now);
+      }
+    };
+    const { initializeUsageStore } = await load('packages/usage-store/src/testing.ts');
+    const { runPromise } = await load('node_modules/effect/dist/Effect.js');
+    for (const dbPath of dbPaths) {
+      await runPromise(initializeUsageStore({ dbPath }));
+    }
+    say({ migrated: dbPaths.length });
+  },
   /** Opens a store to write it, which migrates it, and imports one batch of quota readings. */
   import: async ({ batch, dbPath }) => {
     const { importProviderQuotaBatch } = await load('packages/usage-store/src/testing.ts');
