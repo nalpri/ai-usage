@@ -12,6 +12,7 @@ mod migration;
 mod private_store;
 mod projection;
 pub mod quota;
+pub mod rows;
 pub mod served;
 mod writer;
 

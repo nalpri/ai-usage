@@ -5,5 +5,13 @@
 //! A source publishes nothing and opens no usage database. The web server, the CLI and the MCP server never depend on
 //! this crate, directly or not.
 
+mod cache;
 mod codex_app_server;
+pub mod codex_sessions;
+pub mod input;
+mod jsonl;
+mod pattern;
 pub mod quota;
+mod session_label;
+mod session_vcs;
+pub mod warning;

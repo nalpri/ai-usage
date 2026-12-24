@@ -83,6 +83,8 @@ jobs:
               # A tools test runs the hook command this file declares.
               .claude/settings.json) code=true ;;
               *.md|docs/*|plans/*|.claude/*|.agent-memory/*|LICENSE) ;;
+              # The Rust crates are compared with what this code says and does.
+              apps/cli/src/*) code=true; rust=true ;;
               apps/cli/*) code=true ;;
               package.json|bun.lock|bunfig.toml|.github/workflows/pr-checks.yml)
                 code=true; browser=true; rust=true
@@ -93,7 +95,10 @@ jobs:
               # The Rust programs share the protocol and the machine with these.
               packages/usage-engine-control/*|packages/local-machine/*|apps/usage-engine/*)
                 code=true; browser=true; rust=true ;;
-              packages/report-core/src/source-control.ts|packages/usage-engine-runtime/src/runtime.ts)
+              packages/usage-engine-runtime/src/runtime.ts|packages/usage-engine-runtime/src/live.ts)
+                code=true; browser=true; rust=true ;;
+              # The Rust crates are compared with what these say.
+              packages/report-core/src/*|packages/usage-store/src/*|packages/report-data/src/*|packages/local-collectors/src/*)
                 code=true; browser=true; rust=true ;;
               # The verification candidate draws the Quotas chart with these.
               apps/web/src/lib/features/quotas/plot.ts|apps/web/src/lib/features/quotas/analysis.ts)
@@ -188,8 +193,16 @@ jobs:
         run: cargo test --locked --package ai-usage-config --test writing --test updating -- --ignored
       - name: Speak the engine protocol with the TypeScript application
         run: cargo test --locked --package ai-usage-control --test live -- --ignored
-      - name: Compare the log of events with the one of the TypeScript engine
-        run: cargo test --locked --package ai-usage-engine --test live -- --ignored both_engines
+      - name: Drive the engine with the TypeScript application
+        run: cargo test --locked --package ai-usage-engine --test live -- --ignored
+      - name: Compare random data with the TypeScript application
+        # Each run makes data of its own. A test that fails prints the seed of it.
+        env:
+          SEED: ${{ github.run_number }}
+        run: |
+          cargo test --locked --package ai-usage-domain --test session_facts -- --ignored
+          cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
+          SEED=163 cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
 
   # Builds the production candidate, and opens its pages in a browser through its
   # own web server. The pages are those of the application, so a change of either
