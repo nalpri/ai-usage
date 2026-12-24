@@ -19,6 +19,7 @@
 //! - A whole number written `1.0` or `1e3` is no integer to a derived type. Read a double where that may come.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::hash::{BuildHasher as _, RandomState};
 use std::sync::LazyLock;
 
@@ -67,28 +68,48 @@ pub struct ExactJson {
 }
 
 impl ExactJson {
+    /// Refuses what [`from_str`] refuses, and a cut text that no character is left to mark in.
     pub fn read(text: &str) -> Result<Self, serde_json::Error> {
+        if !text.contains("\\u") {
+            return from_str(text).map(|value| Self { value, mark: None });
+        }
         // These characters are no text to anybody, so the first is free in all but a JSON made to hold it.
         let is_free = |mark: &char| {
-            let escape = format!("\\u{:04x}", u32::from(*mark));
+            let escape = format!("\\u{}", digits_of(*mark));
             !text.contains(*mark) && !text.to_ascii_lowercase().contains(&escape)
         };
-        let Some(mark) = text
-            .contains("\\u")
-            .then(|| ('\u{fdd0}'..='\u{fdef}').find(is_free))
-            .flatten()
-        else {
-            return from_str(text).map(|value| Self { value, mark: None });
-        };
-        let marked = replaced(text, &|half| format!("{mark}{half:04x}"));
-        Ok(Self {
-            value: from_str(marked.as_deref().unwrap_or(text))?,
-            mark: marked.is_some().then_some(mark),
-        })
+        let free = ('\u{fdd0}'..='\u{fdef}').find(is_free);
+        let is_cut = Cell::new(false);
+        let marked = replaced(text, &|half| {
+            is_cut.set(true);
+            format!("{}{half:04x}", free.unwrap_or_default())
+        });
+        let mark = free.filter(|_| is_cut.get());
+        if is_cut.get() && mark.is_none() {
+            return Err(serde_json::Error::custom("a cut text cannot be told apart"));
+        }
+        from_str(marked.as_deref().unwrap_or(text)).map(|value| Self { value, mark })
     }
 
     pub fn value(&self) -> &Value {
         &self.value
+    }
+
+    /// A value from elsewhere, to be written with parts of this one: a mark in its texts is that character, and no half.
+    pub fn adopted(&self, value: Value) -> Value {
+        let Some(mark) = self.mark else {
+            return value;
+        };
+        let adopted = |text: String| text.replace(mark, &format!("{mark}{}", digits_of(mark)));
+        match value {
+            Value::String(text) => Value::String(adopted(text)),
+            Value::Array(items) => items.into_iter().map(|item| self.adopted(item)).collect(),
+            Value::Object(members) => members
+                .into_iter()
+                .map(|(name, member)| (adopted(name), self.adopted(member)))
+                .collect(),
+            Value::Null | Value::Bool(_) | Value::Number(_) => value,
+        }
     }
 
     /// JSON that was written from this value or a part of it, with each half spelled as JavaScript spells it: `\ud800`.
@@ -107,11 +128,16 @@ impl ExactJson {
         let mut parts = text.split(mark);
         let mut stored = parts.next().unwrap_or_default().to_owned();
         for part in parts {
-            stored.push('\u{fffd}');
+            let is_adopted = part.starts_with(&digits_of(mark));
+            stored.push(if is_adopted { mark } else { '\u{fffd}' });
             stored.push_str(part.get(4..).unwrap_or_default());
         }
         Cow::Owned(stored)
     }
+}
+
+fn digits_of(mark: char) -> String {
+    format!("{:04x}", u32::from(mark))
 }
 
 fn without_position(error: &serde_json::Error) -> serde_json::Error {
@@ -292,6 +318,31 @@ mod tests {
         let stored: Vec<_> = texts.iter().map(|text| json.stored(text)).collect();
         assert_eq!(stored, ["\u{fffd}", "a\u{fffd}b\u{fffd}", "whole"]);
         assert!(ExactJson::read("{\"a\": ").is_err());
+    }
+
+    #[test]
+    fn a_value_from_elsewhere_keeps_its_texts_beside_a_cut_one() {
+        let json = ExactJson::read(r#"["\ud83d"]"#).unwrap();
+        let half = json.value()[0].clone();
+        let other = json!({ "\u{fdd0}d83d": ["\u{fdd0}", "\u{fdd1}", 1, null, true] });
+        let both = json!([half, json.adopted(other.clone())]).to_string();
+        let written = json.spelled(&both);
+        let expected = r#"["\ud83d",{"\ufdd0d83d":["\ufdd0","@",1,null,true]}]"#;
+        assert_eq!(written, expected.replace('@', "\u{fdd1}"));
+        assert_eq!(from_str::<Value>(&written).unwrap()[1], other);
+        let adopted = json.adopted("a\u{fdd0}b".into());
+        assert_eq!(json.stored(adopted.as_str().unwrap()), "a\u{fdd0}b");
+        // Without a cut text, nothing is told apart.
+        let plain = ExactJson::read(r#""\u00e9""#).unwrap();
+        assert_eq!(plain.adopted(other.clone()), other);
+    }
+
+    #[test]
+    fn a_cut_text_is_refused_when_nothing_is_left_to_mark_it_with() {
+        let marks: String = ('\u{fdd0}'..='\u{fdef}').collect();
+        assert!(ExactJson::read(&format!(r#""{marks} \ud800""#)).is_err());
+        let whole = ExactJson::read(&format!(r#""{marks} \ud83d\ude00""#)).unwrap();
+        assert_eq!(whole.value(), &json!(format!("{marks} 😀")));
     }
 
     #[test]
