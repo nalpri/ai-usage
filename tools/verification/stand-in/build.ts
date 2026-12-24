@@ -15,12 +15,20 @@ const EXECUTABLE = 0o755;
 /** Where the stand-in keeps the application it is made of. */
 export const APPLICATION = 'application';
 const APPLICATIONS = ['apps/cli', 'apps/mcp', 'apps/usage-engine', 'apps/web'];
-/** A port reads the configuration of an installation as data. The one of the product itself stays a module here. */
-const READS_DATA = {
-  file: 'packages/local-machine/src/machine-config.ts',
-  from: "path.join(cwd, 'ai-usage.config.ts');",
-  to: "[path.join(cwd, 'ai-usage.config.json')].find((file) => fs.existsSync(file)) ?? path.join(cwd, 'ai-usage.config.ts');",
-};
+const CONFIGURATION = 'packages/local-machine/src/machine-config.ts';
+/** A port reads the configuration of an installation as data, and no module. What is there for editors is none of it. */
+const READS_DATA = [
+  {
+    file: CONFIGURATION,
+    from: "path.join(cwd, 'ai-usage.config.ts');",
+    to: "path.join(cwd, 'ai-usage.config.json');",
+  },
+  {
+    file: CONFIGURATION,
+    from: 'exportedConfig: exported,',
+    to: "exportedConfig: Object.fromEntries(Object.entries(exported as object).filter(([name]) => name !== '$schema')),",
+  },
+];
 /** Where its programs find its own packages, which are links to `packages/` in the reference. */
 export const RUN_PACKAGES = `${APPLICATION}/node_modules/@ai-usage`;
 const PACKAGES_AT_ONCE = 8;
@@ -55,10 +63,10 @@ const installApplication = async (reference: ProductTree, application: string): 
   }
   await linkTree(path.join(from, 'apps'), path.join(application, 'apps'));
   await linkTree(path.join(from, 'packages'), path.join(application, 'packages'));
-  let tree = await withAlteration(
-    await withApprovedBehaviours({ bun: reference.bun, directory: application }),
-    READS_DATA,
-  );
+  let tree = await withApprovedBehaviours({ bun: reference.bun, directory: application });
+  for (const alteration of READS_DATA) {
+    tree = await withAlteration(tree, alteration);
+  }
   for (const interruption of Object.values(referenceAdapter.interruptions)) {
     tree = await withInterruption(tree, interruption);
   }
@@ -102,8 +110,6 @@ export const buildStandIn = async (reference: ProductTree, directory: string): P
     await copyFile(path.join(import.meta.dir, file), path.join(directory, 'stand-in', file));
   }
   await copyFile(path.join(import.meta.dir, 'plot.js'), path.join(directory, 'seams', 'plot.js'));
-  // An installation is configured by the file beside its programs.
-  await copyFile(path.join(reference.directory, 'ai-usage.config.ts'), path.join(directory, 'ai-usage.config.ts'));
   await writeFile(
     path.join(directory, 'candidate.json'),
     `${JSON.stringify({

@@ -90,6 +90,7 @@ const rejectsUnlikeInputs: Check = {
       fixtureSha256: 'a',
       inputsSha256: 'a',
       scenario: scenario.id,
+      slowLogs: [],
     };
     const comparedWith = (candidate: Observation) =>
       refusalOf(async () => {

@@ -24,9 +24,12 @@
     "H8.judges-each-scenario-alone"
   ],
   "data": [
+    "sandbox/command-ends.ts",
     "sandbox/discovery-check.ts",
     "sandbox/engine-decoy.ts",
+    "sandbox/held-file.ts",
     "sandbox/http-client.ts",
+    "sandbox/read-configuration.ts",
     "sandbox/reference-seams.ts",
     "sandbox/store-dump.ts",
     "stand-in/plot.js",

@@ -1,7 +1,11 @@
 import type { Fault } from '../replay/faults';
 import type { Scenario } from '../replay/replay';
+import { engineCommandRefusal } from '../scenarios/engine-command-refusal';
+import { engineToldToEnd } from '../scenarios/engine-told-to-end';
+import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
 import { quotaWindowCoverage } from '../scenarios/quota-window-coverage';
 import { reportPinnedRevision } from '../scenarios/report-pinned-revision';
+import { GIVES_UP_ITS_COMMAND } from './store';
 
 /** A change of the implementation that nobody can observe where the comparison looks. It must go unreported. */
 export interface Variation {
@@ -55,5 +59,45 @@ export const VARIATIONS: readonly Variation[] = [
     change: { action: 'first-collection', kind: 'excess', program: REWRITE_STORE },
     id: 'report-store-pages-written-again',
     scenario: reportPinnedRevision,
+  },
+  {
+    // It is told to end only once each command is over. `engine.told-to-end` looks at the moment before.
+    change: GIVES_UP_ITS_COMMAND,
+    id: 'commands-given-up-by-an-engine-that-is-told-to-end',
+    scenario: engineCommandRefusal,
+  },
+  {
+    // What a command does is compared and not when it begins: the engine is told to end only once it has.
+    change: {
+      file: 'packages/usage-engine-runtime/src/runtime-command-coordinator.ts',
+      from: 'const job = commandDrain.queue.shift();',
+      kind: 'source',
+      to: 'await Bun.sleep(2000);\n        const job = commandDrain.queue.shift();',
+    },
+    id: 'commands-that-wait-before-they-begin',
+    scenario: engineToldToEnd,
+  },
+  {
+    // It then only waits until the lock is gone. Who looked is known all the same: the lock is watched from the start.
+    change: {
+      file: 'packages/local-machine/src/machine-config.ts',
+      from: 'if (await removeStaleConfigLock(lockPath)) {',
+      kind: 'source',
+      to: `const looked: Set<string> = ((globalThis as { looked?: Set<string> }).looked ??= new Set());
+      if (!looked.has(lockPath) && looked.add(lockPath) && (await removeStaleConfigLock(lockPath))) {`,
+    },
+    id: 'writer-that-looks-at-a-lock-once',
+    scenario: engineToldToEnd,
+  },
+  {
+    // As on a disk that a busy machine keeps waiting: the log gives the write up and says so.
+    change: {
+      file: 'packages/effect-runtime/src/node/file-sink.ts',
+      from: 'const metadata = await handle.stat();',
+      kind: 'source',
+      to: 'await Bun.sleep(1500);\n  const metadata = await handle.stat();',
+    },
+    id: 'log-that-waits-for-its-disk',
+    scenario: quotaTwoAccounts,
   },
 ];
