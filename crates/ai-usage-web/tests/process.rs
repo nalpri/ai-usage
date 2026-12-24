@@ -23,7 +23,9 @@ static CANDIDATE: LazyLock<PathBuf> = LazyLock::new(|| {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("candidate");
     fs::create_dir_all(root.join("bin")).unwrap();
     fs::create_dir_all(root.join("web/client")).unwrap();
-    fs::write(root.join("web/shell.html"), "the pages").unwrap();
+    for shell in ["shell.html", "shell.html.br", "shell.html.gz"] {
+        fs::write(root.join("web").join(shell), "the pages").unwrap();
+    }
     fs::write(
         root.join("web/shell.json"),
         r#"{"contentSecurityPolicy":"script-src 'self'","documentRoutes":["/"]}"#,

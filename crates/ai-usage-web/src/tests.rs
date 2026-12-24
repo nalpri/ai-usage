@@ -674,6 +674,44 @@ async fn pages_are_one_document_and_files_are_themselves() {
 }
 
 #[tokio::test]
+async fn an_address_that_cannot_be_decoded_is_a_bad_request() {
+    let directory = directory_of_pages().unwrap();
+    let server = Server::of_pages(&directory).await;
+    // By hand: a client that knows addresses would correct them.
+    for path in ["/%", "/sessions/100%", "/sessions/%E0%A4%A", "/quotas/%ff", "/_app/%ff"] {
+        let mut connection = TcpStream::connect(server.origin.trim_start_matches("http://"))
+            .await
+            .unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+        connection.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{path}: {answer}");
+        assert!(answer.contains("cache-control: no-store\r\n"), "{path}: {answer}");
+        assert!(
+            answer.ends_with("\r\n\r\nThis address cannot be read.\n"),
+            "{path}: {answer}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_shell_stays_the_one_of_its_policy() {
+    let directory = directory_of_pages().unwrap();
+    let server = Server::of_pages(&directory).await;
+    for name in ["shell.html", "shell.html.br", "shell.html.gz", "shell.json"] {
+        std::fs::write(directory.path().join(name), "another build").unwrap();
+    }
+    for accepted in ["br", "gzip", "identity"] {
+        let request = server
+            .request(Method::GET, "/quotas")
+            .header("accept-encoding", accepted);
+        let content = request.send().await.unwrap().text().await.unwrap();
+        assert!(content.starts_with("shell.html "), "{accepted}: {content}");
+    }
+}
+
+#[tokio::test]
 async fn pages_are_compressed_before_they_are_asked_for() {
     let directory = directory_of_pages().unwrap();
     let server = Server::of_pages(&directory).await;

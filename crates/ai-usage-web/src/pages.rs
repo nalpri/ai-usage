@@ -3,19 +3,25 @@
 //!
 //! Every page is one document, the shell, which asks the API for what it shows. The server tells documents from files: a
 //! file that is not there is not found, and never the shell, which a script could not read.
+//!
+//! The shell, its policy and the list of pages are of one build, so they are read together when the server starts. Files
+//! are read when they are asked for. A new build put in their place needs a new start of the server.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::Request;
-use axum::http::header::{ACCEPT_ENCODING, ACCEPT_RANGES, CACHE_CONTROL, CONTENT_SECURITY_POLICY, ETAG, LAST_MODIFIED};
+use axum::http::header::{
+    ACCEPT_ENCODING, ACCEPT_RANGES, ALLOW, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_SECURITY_POLICY, CONTENT_TYPE,
+    ETAG, LAST_MODIFIED, VARY,
+};
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse as _, Redirect, Response};
 use serde::Deserialize;
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeDir;
 
 /// What the build names by its content, so that a name never stands for two files.
 const IMMUTABLE: &str = "/_app/immutable/";
@@ -42,12 +48,18 @@ pub(crate) enum PagesError {
     Policy { path: PathBuf },
 }
 
-#[derive(Clone)]
 pub(crate) struct Pages {
     documents: Vec<DocumentRoute>,
     files: ServeDir,
+    shell: Shell,
+}
+
+/// The one document, in each form the build writes, with the policy that names its scripts.
+struct Shell {
+    brotli: Bytes,
+    gzip: Bytes,
+    plain: Bytes,
     policy: HeaderValue,
-    shell: ServeFile,
 }
 
 impl Pages {
@@ -71,10 +83,12 @@ impl Pages {
             }
         }
         let read = |path: PathBuf| match fs::read(&path) {
-            Ok(content) => Ok((path, content)),
+            Ok(content) => Ok((path, Bytes::from(content))),
             Err(error) => Err(PagesError::Unreadable { path, error }),
         };
-        let (shell, _) = read(directory.join("shell.html"))?;
+        let (_, plain) = read(directory.join("shell.html"))?;
+        let (_, brotli) = read(directory.join("shell.html.br"))?;
+        let (_, gzip) = read(directory.join("shell.html.gz"))?;
         let (path, description) = read(directory.join("shell.json"))?;
         let description: ShellDescription = match serde_json::from_slice(&description) {
             Ok(description) => description,
@@ -92,8 +106,12 @@ impl Pages {
                 .append_index_html_on_directories(false)
                 .precompressed_br()
                 .precompressed_gzip(),
-            policy,
-            shell: ServeFile::new(shell).precompressed_br().precompressed_gzip(),
+            shell: Shell {
+                brotli,
+                gzip,
+                plain,
+                policy,
+            },
         }))
     }
 
@@ -101,11 +119,22 @@ impl Pages {
     pub(crate) async fn answer(&self, request: Request) -> Response {
         // Nothing of the pages reads a body.
         let (request, _) = request.into_parts();
-        let path = request.uri.path();
-        if self.is_document(path) {
-            return self.shell(&request, StatusCode::OK).await;
+        if request.method != Method::GET && request.method != Method::HEAD {
+            return (StatusCode::METHOD_NOT_ALLOWED, [(ALLOW, "GET,HEAD")]).into_response();
         }
-        if let Some(canonical) = path.strip_suffix('/').filter(|path| self.is_document(path)) {
+        let path = request.uri.path();
+        let Some(segments) = segments_of(path) else {
+            // The application cannot read its own address then, so the shell would stay blank.
+            let headers = [(CACHE_CONTROL, "no-store"), (CONTENT_TYPE, "text/plain; charset=utf-8")];
+            return (StatusCode::BAD_REQUEST, headers, "This address cannot be read.\n").into_response();
+        };
+        if self.is_document(&segments) {
+            return self.shell.answer(&request.headers, StatusCode::OK);
+        }
+        let is_page_with_slash = segments
+            .split_last()
+            .is_some_and(|(last, page)| last.is_empty() && self.is_document(page));
+        if let Some(canonical) = path.strip_suffix('/').filter(|_| is_page_with_slash) {
             let query = request.uri.query().map(|query| format!("?{query}")).unwrap_or_default();
             return Redirect::permanent(&format!("{canonical}{query}")).into_response();
         }
@@ -115,7 +144,7 @@ impl Pages {
         let mut response = without_dates(file.try_call(plain(&request)).await);
         if response.status() == StatusCode::NOT_FOUND && !path.starts_with(BUILT) {
             // The application says itself, in its own words, that there is no such page.
-            return self.shell(&request, StatusCode::NOT_FOUND).await;
+            return self.shell.answer(&request.headers, StatusCode::NOT_FOUND);
         }
         let cached = match response.status() {
             StatusCode::OK if is_immutable => "public,max-age=31536000,immutable",
@@ -128,22 +157,70 @@ impl Pages {
         response
     }
 
+    fn is_document(&self, segments: &[String]) -> bool {
+        self.documents.iter().any(|route| route.holds(segments))
+    }
+}
+
+impl Shell {
     /// Never kept without asking: it names the files of one build, which leave with it.
-    async fn shell(&self, request: &Parts, status: StatusCode) -> Response {
-        let mut shell = self.shell.clone();
-        let mut response = without_dates(shell.try_call(plain(request)).await);
-        if response.status() == StatusCode::OK {
-            *response.status_mut() = status;
-        }
+    fn answer(&self, request: &HeaderMap, status: StatusCode) -> Response {
+        let (content, encoding) = match encoding_of(request) {
+            Some(Encoding::Brotli) => (&self.brotli, Some("br")),
+            Some(Encoding::Gzip) => (&self.gzip, Some("gzip")),
+            None => (&self.plain, None),
+        };
+        let mut response = (status, content.clone()).into_response();
         let headers = response.headers_mut();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/html"));
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        headers.insert(VARY, HeaderValue::from_static("accept-encoding"));
         headers.insert(CONTENT_SECURITY_POLICY, self.policy.clone());
+        if let Some(encoding) = encoding {
+            headers.insert(CONTENT_ENCODING, HeaderValue::from_static(encoding));
+        }
         response
     }
+}
 
-    fn is_document(&self, path: &str) -> bool {
-        self.documents.iter().any(|route| route.holds(path))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Encoding {
+    Brotli,
+    Gzip,
+}
+
+/// What the client likes best of the forms there are, and the smaller one when it does not say. Nothing is as it is.
+fn encoding_of(request: &HeaderMap) -> Option<Encoding> {
+    let accepted: Vec<(String, f32)> = request
+        .get_all(ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|accepted| {
+            let mut parts = accepted.split(';').map(str::trim);
+            let name = parts.next().unwrap_or_default().to_ascii_lowercase();
+            let weight = parts.find_map(|part| part.strip_prefix("q=").or_else(|| part.strip_prefix("Q=")));
+            // A weight that is no number is of no client that is known.
+            (name, weight.map_or(1.0, |weight| weight.parse().unwrap_or(0.0)))
+        })
+        .collect();
+    let weight = |name: &str| {
+        accepted
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, weight)| *weight)
+    };
+    let compressed = |name: &str| weight(name).or_else(|| weight("*")).unwrap_or(0.0);
+    let (brotli, gzip) = (compressed("br"), compressed("gzip"));
+    let best = brotli.max(gzip);
+    if best <= 0.0 || weight("identity").is_some_and(|identity| identity > best) {
+        return None;
     }
+    Some(if brotli >= gzip {
+        Encoding::Brotli
+    } else {
+        Encoding::Gzip
+    })
 }
 
 /// Whether the API answers there, whatever it knows of the path.
@@ -212,14 +289,37 @@ impl DocumentRoute {
         Self(segments.collect())
     }
 
-    fn holds(&self, path: &str) -> bool {
-        let segments: Vec<&str> = path.split('/').collect();
+    fn holds(&self, segments: &[String]) -> bool {
         segments.len() == self.0.len()
             && self.0.iter().zip(segments).all(|(known, segment)| match known {
                 Segment::Literal(literal) => literal == segment,
                 Segment::Parameter => !segment.is_empty(),
             })
     }
+}
+
+/// The path as the application reads it, which matches its pages after it has decoded the address. Nothing when it cannot
+/// be decoded: an escape that is not finished, or bytes that are no text.
+fn segments_of(path: &str) -> Option<Vec<String>> {
+    path.split('/').map(decoded).collect()
+}
+
+fn decoded(segment: &str) -> Option<String> {
+    let mut bytes = segment.bytes();
+    let mut content = Vec::with_capacity(segment.len());
+    while let Some(byte) = bytes.next() {
+        content.push(match byte {
+            b'%' => hexadecimal(bytes.next()?)? << 4 | hexadecimal(bytes.next()?)?,
+            _ => byte,
+        });
+    }
+    String::from_utf8(content).ok()
+}
+
+fn hexadecimal(digit: u8) -> Option<u8> {
+    char::from(digit)
+        .to_digit(16)
+        .and_then(|digit| u8::try_from(digit).ok())
 }
 
 #[cfg(test)]
@@ -259,8 +359,18 @@ pub(crate) mod tests {
     fn a_page_is_told_from_everything_else() -> Result<(), Box<dyn Error>> {
         let directory = directory_of_pages()?;
         let pages = Pages::open(directory.path())?.ok_or("no pages")?;
-        for path in ["/", "/quotas", "/sessions/a", "/sessions/a%2Fb"] {
-            assert!(pages.is_document(path), "{path}");
+        let is_document = |path: &str| segments_of(path).is_some_and(|segments| pages.is_document(&segments));
+        for path in [
+            "/",
+            "/quotas",
+            "/%71uotas",
+            "/%73essions/a",
+            "/sessions/a",
+            "/sessions/a%2Fb",
+            "/sessions/100%25",
+            "/sessions/%C3%A9",
+        ] {
+            assert!(is_document(path), "{path}");
         }
         for path in [
             "",
@@ -273,8 +383,57 @@ pub(crate) mod tests {
             "/sessions/a/b",
             "//quotas",
             "/shell.html",
+            "/sessions%2Fa",
+            "/%2571uotas",
         ] {
-            assert!(!pages.is_document(path), "{path}");
+            assert!(!is_document(path), "{path}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_address_that_cannot_be_decoded_is_none() {
+        for path in [
+            "/%",
+            "/sessions/100%",
+            "/sessions/%E0%A4%A",
+            "/%ff",
+            "/%zz",
+            "/%+1",
+            "/%C3/%A9",
+            "/%ED%A0%80",
+        ] {
+            assert_eq!(segments_of(path), None, "{path}");
+        }
+        assert_eq!(
+            segments_of("/a%2Fb/%25"),
+            Some(["", "a/b", "%"].map(str::to_owned).to_vec())
+        );
+    }
+
+    #[test]
+    fn the_shell_has_the_encoding_the_client_likes_best() -> Result<(), Box<dyn Error>> {
+        use Encoding::{Brotli, Gzip};
+        for (accepted, expected) in [
+            (None, None),
+            (Some(""), None),
+            (Some("identity"), None),
+            (Some("deflate, zstd"), None),
+            (Some("gzip, deflate, br, zstd"), Some(Brotli)),
+            (Some("GZIP"), Some(Gzip)),
+            (Some("br;q=0.5, gzip;q=0.8"), Some(Gzip)),
+            (Some("br; q=0, gzip"), Some(Gzip)),
+            (Some("br;q=0, gzip;q=0"), None),
+            (Some("*"), Some(Brotli)),
+            (Some("br;q=0, *"), Some(Gzip)),
+            (Some("*;q=1, identity;q=0"), Some(Brotli)),
+            (Some("identity, gzip;q=0.5"), None),
+        ] {
+            let mut headers = HeaderMap::new();
+            if let Some(accepted) = accepted {
+                headers.insert(ACCEPT_ENCODING, HeaderValue::from_str(accepted)?);
+            }
+            assert_eq!(encoding_of(&headers), expected, "{accepted:?}");
         }
         Ok(())
     }
@@ -290,7 +449,6 @@ pub(crate) mod tests {
             "/_app/..%2f..%2fshell.json",
             "/_app/%2Fetc/passwd",
             "/_app/%00",
-            "/_app/%ff",
         ] {
             let mut request = Request::new(Body::empty());
             *request.uri_mut() = path.parse()?;
