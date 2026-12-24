@@ -35,7 +35,7 @@ fn document(output: &Output) -> Value {
 }
 
 fn errors(output: &Output) -> String {
-    String::from_utf8(output.stderr.clone()).unwrap()
+    support::own_words(std::str::from_utf8(&output.stderr).unwrap())
 }
 
 #[tokio::test]
@@ -132,7 +132,7 @@ async fn one_command_ends_with_the_program_that_asked_for_it() {
         let mut parent = machine.program("/bin/sh");
         parent.args(["-c", "\"$0\" once \"$1\" & echo $! >home/engine; wait"]);
         parent.args([env!("CARGO_BIN_EXE_ai-usage-engine"), &run_codex()]);
-        let mut parent = parent.process_group(0).spawn().unwrap();
+        let mut parent = parent.process_group(0).stderr(Stdio::null()).spawn().unwrap();
         machine.has("home/arrived").await;
         let engine = machine.noted("engine").pop().unwrap();
         let engine = Pid::from_raw(engine.parse().unwrap()).unwrap();
