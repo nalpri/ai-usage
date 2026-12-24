@@ -1,11 +1,10 @@
-//! The overview of a report. `tests/golden/overview.js` says how the TypeScript application answered.
+//! What a report says of one revision. The scripts in `tests/golden` that are called like the files say how the TypeScript
+//! application answered.
 
 use ai_usage_domain::json_output::{canonical, sha256_hex};
 use serde_json::{Value, json};
 
 use super::{Server, Store, answer_of};
-
-const OVERVIEW: &str = "/api/v1/report/focusedOverview";
 
 fn sessions() -> Value {
     serde_json::from_str(include_str!("../../tests/golden/sessions.json")).unwrap()
@@ -13,8 +12,25 @@ fn sessions() -> Value {
 
 #[tokio::test]
 async fn overviews_are_those_of_the_typescript_application() {
+    answers_are_those_of(
+        "/api/v1/report/focusedOverview",
+        include_str!("../../tests/golden/overview.json"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn activity_is_counted_as_the_typescript_application_does() {
+    answers_are_those_of(
+        "/api/v1/report/activityRange",
+        include_str!("../../tests/golden/activity.json"),
+    )
+    .await;
+}
+
+async fn answers_are_those_of(operation: &str, golden: &str) {
     let sessions = sessions();
-    let golden: Value = serde_json::from_str(include_str!("../../tests/golden/overview.json")).unwrap();
+    let golden: Value = serde_json::from_str(golden).unwrap();
     let mut server: Option<(Value, Server)> = None;
     for exchange in golden["exchanges"].as_array().unwrap() {
         let about = json!([exchange["store"], exchange["change"]]);
@@ -31,7 +47,7 @@ async fn overviews_are_those_of_the_typescript_application() {
         }
         let (_, server) = server.as_ref().unwrap();
         let question = exchange["question"].as_str().unwrap();
-        let (status, _, body) = answer_of(server.post(OVERVIEW, question)).await;
+        let (status, _, body) = answer_of(server.post(operation, question)).await;
         let context = format!("{about}: {question}");
         assert_eq!(status.as_u16(), exchange["status"], "{context}: {body}");
         match exchange.get("answer") {

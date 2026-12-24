@@ -38,8 +38,8 @@ use crate::pages::Pages;
 use crate::pages::tests::directory_of_pages;
 use crate::services::Services;
 
-mod overview;
 mod report;
+mod revision;
 mod session;
 
 const HISTORY: &str = "/api/v1/quota/history";
