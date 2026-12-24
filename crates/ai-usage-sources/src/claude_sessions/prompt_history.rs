@@ -1,7 +1,7 @@
 //! The requests that Claude Code keeps of every Session, in `history.jsonl`. It deletes a transcript after some weeks and
 //! keeps these, so they are what is left of an old Session: when the person wrote, where, and no usage.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 use ai_usage_domain::instant::Instant;
@@ -47,7 +47,6 @@ pub(super) fn old_sessions(
     let real = database_path(path).map_err(|error| HistoryFault::from(error).at(path))?;
     let mut sessions: Vec<(String, OldSession)> = Vec::new();
     let mut places: HashMap<String, usize> = HashMap::new();
-    let mut known = HashSet::new();
     read_records(&real, limits, cancellation, |line| {
         let Some(request) = object_in(line) else {
             return;
@@ -55,11 +54,7 @@ pub(super) fn old_sessions(
         let Some(id) = some_text(&request, "sessionId") else {
             return;
         };
-        if known.contains(id) {
-            return;
-        }
-        if !places.contains_key(id) && is_known(id) {
-            known.insert(id.to_owned());
+        if is_known(id) {
             return;
         }
         let Some(at) = request.get("timestamp").and_then(number).and_then(instant_of_ms) else {

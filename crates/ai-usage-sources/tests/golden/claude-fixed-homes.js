@@ -51,10 +51,15 @@ const copies = () => {
     ...twice('more-tokens', worked('x', { tokens: 100, seconds: 99 }), worked('x', { tokens: 101 })),
     ...twice('later-end', worked('x'), worked('x', { seconds: 11 })),
     ...twice('first-path', named('x', 'In a'), named('x', 'In B')),
+    // The files of a directory come before the directories in it, and the path of this one is later all the same.
+    transcript('later-path', named('x', 'Above'), { project: '.claude/projects/a' }),
+    transcript('later-path', named('x', 'Below'), { project: '.claude/projects/a/b' }),
     ...twice('no-usage', idle(), worked('x')),
     ...twice('nothing-in-both', idle(), idle()),
     ...twice('nothing-in-one', idle(), [{ type: 'user' }]),
     ...twice('launches', launching('x', 'one'), [...launching('x', 'two', 'one'), ...worked('x')]),
+    // One copy ends before it says which agent it was.
+    ...twice('launches-cut', [...launching('x', 'one').slice(0, 2), ...worked('x')], launching('x', 'one')),
     ...twice('launches-unknown', launching('x', 'one'), [{ type: 'user' }]),
     ...twice('launches-none', launching('x', 'one'), idle()),
     // What the copies lost is only counted for the one that counts.
@@ -257,11 +262,19 @@ const lineage = () => [
     transcript('agent-beside', worked('agent-beside')),
     agentOf('a', 'agent-b'),
     agentOf('b', 'agent-a'),
-    agentOf('into', 'agent-a'),
-    transcript('agent-into', launching('agent-into', 'found', 'found-too')),
-    transcript('agent-found', worked('agent-found')),
-    transcript('agent-found-too', launching('agent-found-too', 'last')),
-    transcript('agent-last', worked('agent-last')),
+    // Several of each, for it must not matter which one is looked at first.
+    ...many(8, (index) => [
+      transcript(
+        `agent-into${index}`,
+        launching(`agent-into${index}`, `found${index}`, `next${index}`).map((record) => ({ ...record, sessionId: 'agent-a' })),
+      ),
+      transcript(`agent-found${index}`, worked('found')),
+      transcript(`agent-next${index}`, launching('next', `last${index}`)),
+      transcript(`agent-last${index}`, worked('last')),
+    ]).flat(),
+    // It says that it started itself, and another one does too.
+    transcript('agent-both', launching('agent-both', 'both')),
+    transcript('starter', launching('starter', 'both')),
     transcript('agent-c', launching('agent-c', 'd')),
     transcript('agent-d', launching('agent-d', 'e')),
     transcript('agent-e', launching('agent-e', 'c')),

@@ -6,7 +6,7 @@ use ai_usage_domain::usage_row::{
     Cost, DelegatedSession, Duration, OriginProvenance, RowSource, SessionOrigin, TitleSource, UsageRow, UsageRowInput,
 };
 
-use super::checkouts::{Checkouts, last_name};
+use super::checkouts::{Checkout, last_name};
 use super::lineage::Kin;
 use super::prompt_history::OldSession;
 use super::transcript::Session;
@@ -30,7 +30,7 @@ pub(super) struct Entry {
 }
 
 pub(super) enum Work {
-    Known(Box<Session>),
+    Known(Box<Session>, Checkout),
     /// The transcript is gone.
     Forgotten(OldSession),
 }
@@ -54,7 +54,7 @@ impl Entry {
             is_incomplete: false,
         };
         match &self.work {
-            Work::Known(session) => Kin {
+            Work::Known(session, _) => Kin {
                 children: &session.children,
                 children_beside: &session.children_beside,
                 is_incomplete: session.is_lineage_incomplete,
@@ -64,7 +64,7 @@ impl Entry {
         }
     }
 
-    pub(super) fn row(self, provider: Provider, checkouts: &mut Checkouts, now: Instant) -> UsageRow {
+    pub(super) fn row(self, provider: Provider, now: Instant) -> UsageRow {
         let Self { id, parent, work } = self;
         let source = RowSource {
             harness_key: HARNESS_KEY.to_owned(),
@@ -78,7 +78,7 @@ impl Entry {
             ..UsageRowInput::default()
         };
         let input = match work {
-            Work::Known(session) => known(*session, source, input, provider, checkouts),
+            Work::Known(session, checkout) => known(*session, checkout, source, input, provider),
             Work::Forgotten(session) => forgotten(session, source, input),
         };
         input.normalize(now)
@@ -87,12 +87,11 @@ impl Entry {
 
 fn known(
     session: Session,
+    checkout: Checkout,
     source: RowSource,
     input: UsageRowInput,
     provider: Provider,
-    checkouts: &mut Checkouts,
 ) -> UsageRowInput {
-    let checkout = checkouts.of(&session.workplace);
     let vcs = checkout.versions(&session.workplace);
     let model = session.main_model().to_owned();
     let delegated = session.codex_threads.into_iter().map(|thread| DelegatedSession {

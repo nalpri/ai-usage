@@ -132,7 +132,6 @@ pub struct ClaudeCollection {
     /// The worst ones first, since a source shows only some of them.
     pub warnings: Vec<CollectionWarning>,
     entries: std::vec::IntoIter<Entry>,
-    checkouts: Checkouts,
     provider: Provider,
     now: Instant,
 }
@@ -149,8 +148,7 @@ impl Iterator for ClaudeCollection {
 
     fn next(&mut self) -> Option<Vec<UsageRow>> {
         let entries = self.entries.by_ref().take(ROWS_IN_A_BATCH);
-        let rows = entries.map(|entry| entry.row(self.provider, &mut self.checkouts, self.now));
-        let rows: Vec<UsageRow> = rows.collect();
+        let rows: Vec<UsageRow> = entries.map(|entry| entry.row(self.provider, self.now)).collect();
         (!rows.is_empty()).then_some(rows)
     }
 }
@@ -193,9 +191,8 @@ pub fn collect(
     } else {
         Vec::new()
     };
-    input::go_on(cancellation).map_err(|fault| fault.at(&places.projects))?;
     let sessions = Sessions::of(pass.readings, &order);
-    let mut collected = Collected::of(sessions.readings, &files, &pass.failures);
+    let mut collected = Collected::of(sessions.readings, &files, &pass.failures, cancellation)?;
     collected
         .entries
         .extend(old_sessions.into_iter().map(|(id, session)| Entry {
@@ -230,7 +227,6 @@ pub fn collect(
         launch_evidence: collected.launch_evidence,
         warnings,
         entries: collected.entries.into_iter(),
-        checkouts: Checkouts::default(),
         provider: if settings::has_api_key(&places.configuration) {
             Provider::Api
         } else {
@@ -304,8 +300,8 @@ fn transcript_of(
     }
     let transcript = read(&files)?;
     let read = CachedTranscript { beside, transcript };
-    // One that Claude Code writes to while it is read is read again the next time.
-    if let Some(stamp) = stamp.filter(|stamp| Stamp::of(path) == Some(*stamp)) {
+    // Under the stamp from before it was read, so one that Claude Code writes to meanwhile is read again the next time.
+    if let Some(stamp) = stamp {
         cache.keep(path, stamp, &read);
     }
     Ok(read.transcript)
@@ -362,11 +358,19 @@ struct Collected {
 }
 
 impl Collected {
-    fn of(readings: Vec<Reading>, files: &NewestFiles, failures: &[HistoryError]) -> Self {
+    fn of(
+        readings: Vec<Reading>,
+        files: &NewestFiles,
+        failures: &[HistoryError],
+        cancellation: &CancellationToken,
+    ) -> Result<Self, HistoryError> {
         let omitted: HashSet<&str> = files.omitted.iter().map(|name| session_id_of(name)).collect();
         let unread: HashSet<String> = failures.iter().map(|failure| id_of(&failure.path)).collect();
+        let mut checkouts = Checkouts::default();
         let mut collected = Self::default();
-        for Reading { id, transcript, .. } in readings {
+        for Reading { path, id, transcript } in readings {
+            // The checkouts may be slow to look at.
+            input::go_on(cancellation).map_err(|fault| fault.at(&path))?;
             let Some(transcript) = transcript else {
                 continue;
             };
@@ -382,14 +386,15 @@ impl Collected {
             session.launches.is_complete &= !is_withheld;
             collected.launch_evidence.push(std::mem::take(&mut session.launches));
             if !is_withheld {
+                let checkout = checkouts.of(&session.workplace);
                 collected.entries.push(Entry {
                     id,
                     parent: session.parent.take(),
-                    work: Work::Known(session),
+                    work: Work::Known(session, checkout),
                 });
             }
         }
-        collected
+        Ok(collected)
     }
 }
 
@@ -430,7 +435,7 @@ mod tests {
         }
 
         fn cache(&self) -> FileCache<CachedTranscript> {
-            let method = Method::new(CACHE_VERSION, Budget::default().limits(), &TimeZone::UTC);
+            let method = Method::new(CACHE_VERSION, Budget::default().limits(), &TimeZone::system());
             FileCache::open(&self.places.cache, method)
         }
     }
@@ -452,6 +457,35 @@ mod tests {
             ),
             "raise CACHE_VERSION, then write it here with the digest of the prices"
         );
+    }
+
+    #[test]
+    fn either_the_transcripts_or_the_requests_say_that_it_was_used() {
+        let home = Home::with_sessions(1);
+        assert!(home.places.exists());
+        fs::rename(&home.places.projects, home.places.projects.with_extension("old")).unwrap();
+        assert!(!home.places.exists());
+        fs::write(&home.places.prompt_history, "").unwrap();
+        assert!(home.places.exists());
+    }
+
+    #[test]
+    fn what_is_left_out_stays_in_the_cache_and_what_is_gone_does_not() {
+        let home = Home::with_sessions(3);
+        let paths = [0, 1, 2].map(|index| home.places.projects.join(format!("one/s000{index}.jsonl")));
+        let stamps = [&paths[0], &paths[1], &paths[2]].map(|path| Stamp::of(path).unwrap());
+        let kept = || {
+            let mut cache = home.cache();
+            [0, 1, 2].map(|index| cache.get(&paths[index], stamps[index]).is_some())
+        };
+        let (now, all) = (Instant::from_ms(0).unwrap(), Budget::default());
+        home.collect(&CancellationToken::new()).unwrap();
+        fs::remove_file(&paths[0]).unwrap();
+        let few = Budget { files: 1, ..all };
+        collect(&home.places, &few, now, &CancellationToken::new()).unwrap();
+        assert_eq!(kept(), [true, true, true]);
+        home.collect(&CancellationToken::new()).unwrap();
+        assert_eq!(kept(), [false, true, true]);
     }
 
     #[test]

@@ -222,7 +222,6 @@ fn origin_in(config: &str) -> Option<String> {
         LazyLock::new(|| pattern(r"^\s*([A-Za-z][A-Za-z0-9-]*)\s*=\s*([^\n\r\u{2028}\u{2029}]*?)\s*$"));
     let mut is_origin = false;
     for line in config.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
         if let Some(remote) = REMOTE.captures(line) {
             is_origin = remote.get(1).is_some_and(|name| name.as_str() == "origin");
         } else if ai_usage_domain::text::trimmed(line).starts_with('[') {
@@ -284,7 +283,20 @@ fn epoch() -> Instant {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test that stops says where")]
 mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
     use super::*;
+
+    #[test]
+    fn a_folder_that_does_not_say_where_it_is_has_no_checkout() {
+        let directory = TempDir::new().unwrap();
+        fs::create_dir(directory.path().join(".git")).unwrap();
+        let folder = directory.path().to_str().unwrap();
+        assert_eq!(root_of(folder).as_deref(), Some(folder));
+        assert_eq!(root_of(folder.trim_start_matches('/')), None);
+    }
 
     /// The reference stops there, and with it the whole collection.
     #[test]
