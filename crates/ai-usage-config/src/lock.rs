@@ -670,8 +670,9 @@ mod tests {
         assert!(held.is_still(&fixture.lock()) && !first.exists());
 
         let mut slower = fixture.prepare();
-        slower.made -= OLDEST_NEW;
+        let first = slower.path.clone();
         assert!(slower.take(&fixture.lock(), &fixture.clock).unwrap().is_none());
+        assert_eq!(slower.path, first);
         assert!(held.is_still(&fixture.lock()));
     }
 
