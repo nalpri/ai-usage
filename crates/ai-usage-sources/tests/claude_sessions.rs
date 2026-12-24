@@ -50,6 +50,11 @@ struct Pass {
     warnings: Vec<Value>,
     #[serde(default)]
     launches: Vec<Value>,
+    #[serde(default)]
+    skills: Vec<Value>,
+    /// Of the invocations, then of the exposures.
+    #[serde(default)]
+    missed_skills: Vec<(u64, bool)>,
 }
 
 /// `{home}` in a text or in a link is the home itself.
@@ -159,12 +164,20 @@ impl Pass {
             .iter()
             .map(|launches| json!(launches).to_string())
             .collect();
+        let evidence = &found.skill_evidence;
+        let skills = evidence.observations.iter();
+        let skills: Vec<String> = skills
+            .map(|observation| json!(observation).to_string().replace(home, "{home}"))
+            .collect();
+        let missed = [evidence.invocations, evidence.exposures].map(|missed| (missed.rejected, missed.is_cut));
         let retired = found.retired_session_ids.clone();
         let rows: Vec<String> = found.flatten().map(|row| stored(row, home)).collect();
         first_difference("row", &self.rows, &rows)
             .or_else(|| first_difference("retired", &self.retired, &retired))
             .or_else(|| first_difference("warning", &texts(&self.warnings), &warnings))
             .or_else(|| first_difference("launches", &texts(&self.launches), &launches))
+            .or_else(|| first_difference("skill", &texts(&self.skills), &skills))
+            .or_else(|| (self.missed_skills != missed).then(|| format!("{missed:?} skills were missed")))
             .or_else(|| (row_count != rows.len()).then(|| format!("{row_count} rows were announced")))
     }
 }

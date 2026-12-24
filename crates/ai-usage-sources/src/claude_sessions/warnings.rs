@@ -14,6 +14,8 @@ pub(super) struct Lost {
     refused_usages: u64,
     unreadable_lines: u64,
     oversized_lines: u64,
+    unsound_skills: u64,
+    pub(super) has_more_skills: bool,
     unknown: UnknownTypes,
 }
 
@@ -23,7 +25,14 @@ impl Lost {
         self.refused_usages += transcript.refused_usages;
         self.unreadable_lines += transcript.unreadable_lines;
         self.oversized_lines += transcript.oversized_lines;
+        self.unsound_skills += transcript.skills.rejected;
+        self.has_more_skills |= transcript.skills.is_cut;
         self.unknown.add(&transcript.unknown_types);
+    }
+
+    /// The calls of a Skill that make no sense, and the lines that may have held one.
+    pub(super) const fn refused_skills(&self) -> u64 {
+        self.unreadable_lines + self.unsound_skills
     }
 }
 
@@ -69,17 +78,21 @@ impl Told<'_> {
                 "the first records of each file were read",
             ),
             rejected("metricValidation", lost.refused_usages, "usage that makes no sense"),
-            // Each of them may hold the call of a Skill.
             rejected(
                 "skillObservationValidation",
-                lost.unreadable_lines,
-                "lines that hold no JSON object",
+                lost.refused_skills(),
+                "lines that hold no JSON object, or calls of a Skill that make no sense",
             ),
             rejected(
                 "oversizedHistoryLine",
                 lost.oversized_lines,
                 "longer than a record may be",
             ),
+            lost.has_more_skills.then(|| CollectionWarning {
+                operation: "skillObservationTruncated",
+                detail: "a transcript has more calls of Skills, or more records, than are read".to_owned(),
+                ..CollectionWarning::default()
+            }),
             affected(
                 "claude.lineage-partial",
                 lineage.incomplete,
