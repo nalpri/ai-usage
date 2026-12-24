@@ -17,7 +17,7 @@ use support::{LONGEST, Machine, answering};
 
 const FAILED: &str = "Usage engine failed to start or complete its command.\nusage-engine startupFailureKind=";
 /// A client that asks for nothing and does not end.
-const WAITING: &str = "leave_behind; arrive; while :; do sleep 1; done";
+const WAITING: &str = "leave_behind; arrive; stay";
 
 fn request(command: &Value) -> String {
     json!({ "command": command, "commandId": "command-1", "protocolVersion": 5 }).to_string()

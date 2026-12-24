@@ -1,6 +1,6 @@
 //! The calls of models in a Session, and what they come to.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ai_usage_domain::instant::Instant;
@@ -130,24 +130,41 @@ pub(super) struct Work {
     pub(super) cost: Option<f64>,
 }
 
-/// The calls of one provider and one model.
-struct Share {
-    provider: Rc<str>,
-    model: Rc<str>,
-    segment: ModelSegment,
+/// What the calls of each model come to.
+#[derive(Default)]
+struct Shares {
+    /// In the order in which they were asked first.
+    segments: Vec<ModelSegment>,
+    /// The place of each model, by its provider and its name.
+    places: HashMap<(Rc<str>, Rc<str>), usize>,
+    /// And by both as they are written, for each may hold a slash, and two pairs may be written the same way.
+    places_as_written: HashMap<String, usize>,
+}
+
+impl Shares {
+    fn of(&mut self, call: &Call) -> &mut ModelSegment {
+        let names = (Rc::clone(&call.provider), Rc::clone(&call.model));
+        let place = *self.places.entry(names).or_insert_with_key(|(provider, model)| {
+            let written = format!("{provider}/{model}");
+            *self.places_as_written.entry(written).or_insert_with_key(|written| {
+                self.segments.push(ModelSegment::empty(written.clone()));
+                self.segments.len() - 1
+            })
+        });
+        &mut self.segments[place]
+    }
 }
 
 impl Work {
     /// `None` when a sum is larger than a counter. A call without any date has the prices of `now`.
     pub(super) fn of(calls: &[Call], now: Instant) -> Option<Self> {
-        let mut shares: Vec<Share> = Vec::new();
+        let mut shares = Shares::default();
         let mut all = TokenCounts::default();
         for call in calls {
             all = sum_of(&all, &call.tokens)?;
             let at = call.end.or(call.start).unwrap_or(now);
             let rates = rates_for(&call.model, at);
-            let share = share_of(&mut shares, call);
-            share.add(&ModelSegment {
+            shares.of(call).add(&ModelSegment {
                 cost_approx: rates.map_or(0.0, |rates| rates.cost(&call.tokens)),
                 cost_known: rates.is_some(),
                 tok_cr: call.tokens.cache_read,
@@ -157,7 +174,7 @@ impl Work {
                 ..ModelSegment::empty(String::new())
             });
         }
-        let segments: Vec<ModelSegment> = shares.into_iter().map(|share| share.segment).collect();
+        let segments = shares.segments;
         let most = segments.iter().map(|segment| segment.tokens().total()).max()?;
         // The first one of several that did as much.
         let dominant = segments.iter().find(|segment| segment.tokens().total() == most)?;
@@ -176,26 +193,6 @@ impl Work {
             model,
         })
     }
-}
-
-/// The share that a call belongs to. The names of two calls are the same text when they are equal, so a new one is only
-/// written for a new pair of them.
-fn share_of<'shares>(shares: &'shares mut Vec<Share>, call: &Call) -> &'shares mut ModelSegment {
-    let is_same = |share: &Share| Rc::ptr_eq(&share.provider, &call.provider) && Rc::ptr_eq(&share.model, &call.model);
-    let known = shares.iter().position(is_same).or_else(|| {
-        // Another pair may be written the same way, for each may hold a slash.
-        let written = format!("{}/{}", call.provider, call.model);
-        shares.iter().position(|share| share.segment.model == written)
-    });
-    let index = known.unwrap_or_else(|| {
-        shares.push(Share {
-            provider: Rc::clone(&call.provider),
-            model: Rc::clone(&call.model),
-            segment: ModelSegment::empty(format!("{}/{}", call.provider, call.model)),
-        });
-        shares.len() - 1
-    });
-    &mut shares[index].segment
 }
 
 fn sum_of(left: &TokenCounts, right: &TokenCounts) -> Option<TokenCounts> {
@@ -222,10 +219,12 @@ fn cost_of<'calls>(mut calls: impl Iterator<Item = &'calls Call>) -> Option<Opti
 /// Who was paid for the model that did most.
 fn payee_of(calls: &[Call], model: &str) -> Option<String> {
     let provider = model.split_once('/').map_or(model, |(provider, _)| provider);
-    let paid = || calls.iter().filter(|call| &*call.provider == provider);
+    let mut paid = calls.iter().filter(|call| &*call.provider == provider).peekable();
+    // A provider with a slash in its name is cut there, and nobody knows then what its calls cost.
+    let is_paid = paid.peek().is_some();
     Some(match provider {
         // The subscription costs nothing by the call.
-        "openai" => match cost_of(paid())? {
+        "openai" => match cost_of(paid)?.filter(|_| is_paid) {
             None => "OpenAI via OpenCode".to_owned(),
             Some(cost) if cost > 0.0 => "OpenAI API".to_owned(),
             Some(_) => "Codex sub (OC)".to_owned(),

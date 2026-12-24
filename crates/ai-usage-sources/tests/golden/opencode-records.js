@@ -60,7 +60,7 @@ const count = (odds) => {
 };
 const PROVIDERS = [
   ...['openai', 'openai', 'anthropic', 'opencode', 'opencode-go', 'cursor', 'claude-agent', 'claude-agent'],
-  ...['github-copilot', ' openai ', '', 'a/b', '\u{feff}claude-agent', 'é😀', 'x'.repeat(513)],
+  ...['github-copilot', ' openai ', '', 'a/b', 'openai/b', '\u{feff}claude-agent', 'é😀', 'x'.repeat(513)],
 ];
 const MODELS = [
   ...['gpt-5.5', 'gpt-5.5', 'gpt-5.3-codex', 'claude-sonnet-4-5', 'claude-opus-4-6', 'minimax-m3', 'big-pickle'],

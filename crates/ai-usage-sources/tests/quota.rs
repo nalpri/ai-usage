@@ -375,7 +375,7 @@ async fn a_client_can_be_named_but_not_by_a_relative_path() {
     }
 }
 
-const STUBBORN: &str = "trap '' TERM; leave_behind; while :; do sleep 1; done";
+const STUBBORN: &str = "trap '' TERM; leave_behind; stay";
 
 impl Client {
     /// Reads until the deadline, without waiting for it: once the client noted this many lines, the clock leaps to the
@@ -425,7 +425,7 @@ async fn codex_that_stops_reading_is_given_up() {
         LiveQuota::Codex,
         "ask; long=$(head -c 200000 /dev/zero | tr '\\0' x)
         say \"{\\\"id\\\":\\\"$long\\\",\\\"method\\\":\\\"approve\\\"}\"
-        say '{\"id\":1,\"result\":{}}'; arrive; while :; do sleep 1; done",
+        say '{\"id\":1,\"result\":{}}'; arrive; stay",
     );
     let (reason, seconds) = client.read_to_the_deadline("arrived", 1).await;
     assert_eq!(reason, Some(Timeout));
@@ -439,7 +439,7 @@ async fn claude_that_stops_reading_is_given_up() {
         LiveQuota::Claude,
         "ask; long=$(head -c 200000 /dev/zero | tr '\\0' x)
         say \"{\\\"type\\\":\\\"control_request\\\",\\\"request_id\\\":\\\"$long\\\"}\"
-        arrive; while :; do sleep 1; done",
+        arrive; stay",
     );
     let (reason, seconds) = client.read_to_the_deadline("arrived", 1).await;
     assert_eq!(reason, Some(Timeout));
@@ -469,7 +469,7 @@ async fn a_cancelled_reading_ends_its_client() {
 #[tokio::test]
 async fn a_reading_that_is_cancelled_at_the_end_has_no_result() {
     let ready = "trap 'arrive; sleep 5' TERM;";
-    let lingers = "while :; do sleep 0.05; done";
+    let lingers = "while [ -d \"$HOME\" ]; do sleep 0.05; done";
     let codex = format!(
         "{ready} ask; say '{{\"id\":1}}'; ask; ask; say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}'
         ask; say '{{\"id\":3,\"result\":{CODEX_LIMITS}}}'; {lingers}"

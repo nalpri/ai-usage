@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 const CODEX: SourceId = SourceId::CodexUsageLimits;
 const FAILED: &str = "Usage engine failed to start or complete its command.\nusage-engine startupFailureKind=";
 /// A client that asks for nothing, ignores polite requests, and so does what it started.
-const STUBBORN: &str = "trap '' TERM; leave_behind; arrive; while :; do sleep 1; done";
+const STUBBORN: &str = "trap '' TERM; leave_behind; arrive; stay";
 
 #[tokio::test]
 async fn a_quota_is_read_and_stored_and_leads_to_no_report() {

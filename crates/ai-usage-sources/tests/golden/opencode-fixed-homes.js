@@ -137,6 +137,8 @@ const payees = () =>
           call(id, { cost, provider, model: 'minimax-m3' }),
         ),
       ),
+      // The name is cut at its slash, and what its calls cost is not found any more.
+      each({ 'cut-paid': 1, 'cut-free': 0 }, (id, cost) => call(id, { cost, provider: 'openai/other' })),
       // The cost of the other provider says nothing of this one.
       session('two-providers'),
       call('two-providers', { cost: 0 }),
@@ -538,6 +540,14 @@ const repositories = () =>
 
 const NO_DATABASES = {
   'an empty file': [{ path: LIVE, text: '' }],
+  'an empty file with a log': [
+    { path: LIVE, text: '' },
+    { path: `${LIVE}-wal`, text: 'what is left' },
+  ],
+  'an empty file with an empty log': [
+    { path: LIVE, text: '' },
+    { path: `${LIVE}-wal`, text: '' },
+  ],
   'a file that is no database': [{ path: LIVE, text: 'x'.repeat(5000) }],
   'the start of a database': [{ path: LIVE, text: 'SQLite format 3\0' }],
   'a directory': [{ path: `${LIVE}/file`, text: '' }],

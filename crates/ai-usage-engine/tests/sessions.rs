@@ -404,7 +404,7 @@ async fn a_quota_is_read_while_the_histories_are_scanned() {
 /// A store that has another name than the configuration would mix both, so nothing is written until the next start.
 #[tokio::test]
 async fn an_engine_that_cannot_put_a_name_back_writes_nothing_any_more() {
-    let machine = Machine::new("arrive; while :; do sleep 1; done");
+    let machine = Machine::new("arrive; stay");
     machine.codex_wrote("one", &history("one", "/work/parser", 100));
     let engine = machine.serve().await;
     machine.ran(CODEX).await;

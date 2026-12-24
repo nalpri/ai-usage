@@ -123,27 +123,26 @@ enum CacheError {
     Unsafe,
     #[error("the database holds something else")]
     Foreign,
-    #[error("the cache cannot be made: {0}")]
-    Unmade(#[source] io::Error),
 }
 
 impl CacheError {
-    const fn trouble(&self) -> CacheTrouble {
-        match self {
-            Self::Directory(_) | Self::Unmade(_) => CacheTrouble::Unmade,
-            Self::Database(_) | Self::Io(_) | Self::Unsafe | Self::Foreign | Self::Unfit(_) => CacheTrouble::Unreadable,
-        }
-    }
-
     /// Whether SQLite says that the file itself is wrong, or finds in it what the table does not take. One that is only locked
-    /// is not damaged, and neither is one that is closed.
+    /// is not damaged, and neither is one that is closed. One that SQLite only reads is: its
+    /// format is not the one that this program writes.
     fn is_damage(&self) -> bool {
         let Self::Database(error) = self else {
             return false;
         };
         let code = error.sqlite_error_code();
-        matches!(code, Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
-            || matches!(error, rusqlite::Error::InvalidColumnType(..))
+        let is_wrong = matches!(
+            code,
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase | ErrorCode::ReadOnly)
+        );
+        is_wrong
+            || matches!(
+                error,
+                rusqlite::Error::InvalidColumnType(..) | rusqlite::Error::Utf8Error(..)
+            )
     }
 }
 
@@ -152,7 +151,18 @@ impl<Reading: DeserializeOwned + Serialize> FileCache<Reading> {
         let mut cache = Self::unused(method);
         match connect(path) {
             Ok(connection) => cache.connection = Some(connection),
-            Err(error) => cache.give_up(path, error.trouble(), &error),
+            Err(error) => {
+                // As the TypeScript application tells them: it looks for the cache before it makes one.
+                let nothing = path
+                    .symlink_metadata()
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+                let trouble = if nothing {
+                    CacheTrouble::Unmade
+                } else {
+                    CacheTrouble::Unreadable
+                };
+                cache.give_up(path, trouble, &error);
+            }
         }
         cache
     }
@@ -296,13 +306,19 @@ fn emptied(path: &Path) -> Result<Connection, CacheError> {
 
 /// Whether a database with this start is a cache that this program or an older one made. The places of the numbers are the
 /// ones of the file format of SQLite.
+///
+/// One with a write-ahead log may say something newer there, and a cache has none.
 fn is_own(header: &[u8; HEADER_BYTES]) -> bool {
     let number = |at: usize| {
         let bytes = header.get(at..at + 4)?;
         Some(i64::from(i32::from_be_bytes(bytes.try_into().ok()?)))
     };
     let (layout, owner) = (number(60), number(68));
-    header.starts_with(b"SQLite format 3\0") && owner == Some(OWNER) && layout.is_some_and(|layout| layout <= LAYOUT)
+    let has_log = header.get(18..20) == Some(&[2, 2]);
+    header.starts_with(b"SQLite format 3\0")
+        && !has_log
+        && owner == Some(OWNER)
+        && layout.is_some_and(|layout| layout <= LAYOUT)
 }
 
 /// The layout of a cache, or [`NOTHING`] when the database is empty. Any other database is refused.
@@ -321,7 +337,7 @@ fn make_unless_there(path: &Path) -> Result<(), CacheError> {
     match OpenOptions::new().write(true).create_new(true).mode(0o600).open(path) {
         // Maybe by another process that starts at the same moment.
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        made => drop(made.map_err(CacheError::Unmade)?),
+        made => drop(made?),
     }
     let metadata = path.symlink_metadata()?;
     if !metadata.is_file() || metadata.nlink() != 1 {
@@ -375,6 +391,8 @@ fn forget(connection: &mut Connection, is_gone: impl Fn(&Path) -> bool) -> Resul
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test that stops says where")]
 mod tests {
+    use std::os::unix::fs::symlink;
+
     use tempfile::TempDir;
 
     use super::*;
@@ -558,11 +576,13 @@ mod tests {
         let paths: Vec<PathBuf> = (0..200).map(|index| PathBuf::from(format!("/{index}"))).collect();
         let long = "what was read ".repeat(100);
         type Damage = dyn Fn(&mut Vec<u8>);
-        let damages: [(&str, &Damage); 4] = [
+        let damages: [(&str, &Damage); 5] = [
             ("all but the header", &|bytes| bytes[100..].fill(b'x')),
             ("cut", &|bytes| bytes.truncate(bytes.len() / 2)),
             ("the first page", &|bytes| bytes[100..4096].fill(0)),
             ("the later pages", &|bytes| bytes[8192..].fill(b'x')),
+            // It is no database any more.
+            ("the size of the pages", &|bytes| bytes[16] = 0xff),
         ];
         for (name, damage) in damages {
             let kept = Kept {
@@ -585,6 +605,64 @@ mod tests {
             assert_eq!(pass(), (0, false), "{name}");
             assert_eq!(mode_of(&path), 0o600);
         }
+    }
+
+    /// The index is not asked when a file is looked for, so only the end of a pass meets such a path.
+    #[test]
+    fn a_path_that_is_no_text_is_damage() {
+        let kept = Kept::new();
+        let store = Connection::open(kept.place.path().join("cache.sqlite")).unwrap();
+        store
+            .execute("INSERT INTO readings VALUES (CAST(x'2fff' AS TEXT), x'', x'')", ())
+            .unwrap();
+        for trouble in [Some(CacheTrouble::Unwritable), None] {
+            let mut cache = kept.open(1, LIMITS, "Europe/Paris");
+            cache.finish(|_| false);
+            assert_eq!(cache.trouble(), trouble);
+        }
+    }
+
+    /// What it has is still found, so nothing is wrong until something new is kept.
+    #[test]
+    fn a_format_that_may_only_be_read_is_damage() {
+        let kept = Kept::new();
+        let path = kept.place.path().join("cache.sqlite");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[18] = 9;
+        std::fs::write(&path, &bytes).unwrap();
+        for trouble in [Some(CacheTrouble::Unwritable), None] {
+            assert_eq!(kept.has(1, LIMITS, "Europe/Paris"), trouble.is_some());
+            let mut cache = kept.open(1, LIMITS, "Europe/Paris");
+            cache.keep(Path::new("/two"), STAMP, &"again".to_owned());
+            cache.save();
+            assert_eq!(cache.trouble(), trouble);
+        }
+    }
+
+    #[test]
+    fn a_cache_is_emptied_once_in_a_pass() {
+        let kept = Kept::new();
+        let path = kept.place.path().join("cache.sqlite");
+        // Past what says whose it is, so that nothing SQLite remembers of the file holds.
+        let damage = || {
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes[72..].fill(b'x');
+            bytes[24..28].fill(b'x');
+            std::fs::write(&path, &bytes).unwrap();
+            bytes
+        };
+        damage();
+        let mut cache = kept.open(1, LIMITS, "Europe/Paris");
+        assert_eq!(cache.trouble(), Some(CacheTrouble::Unreadable));
+        assert!(cache.connection.is_some());
+        let damaged = damage();
+        cache.keep(Path::new("/one"), STAMP, &"again".to_owned());
+        cache.save();
+        assert!(cache.connection.is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), damaged);
+        // What went wrong first is what is told.
+        assert_eq!(cache.trouble(), Some(CacheTrouble::Unreadable));
+        assert!(kept.open(1, LIMITS, "Europe/Paris").connection.is_some());
     }
 
     #[test]
@@ -623,15 +701,19 @@ mod tests {
             assert_eq!(is_same, !is_ours, "{pragma}");
             assert_eq!(kept.open(1, LIMITS, "Europe/Paris").trouble().is_none(), is_ours);
         }
-        // It does not even say that it is a database.
-        let kept = Kept::new();
-        let path = kept.place.path().join("cache.sqlite");
-        std::fs::write(&path, "x".repeat(8192)).unwrap();
-        assert_eq!(
-            kept.open(1, LIMITS, "Europe/Paris").trouble(),
-            Some(CacheTrouble::Unreadable)
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x".repeat(8192));
+        // What only its start says is not enough: it is no database, or something newer may be in the file beside it.
+        for start in [&b"x"[..], b"SQLite format 3\0\x10\0\x02\x02"] {
+            let kept = Kept::new();
+            let path = kept.place.path().join("cache.sqlite");
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes[100..].fill(b'x');
+            bytes[..start.len()].copy_from_slice(start);
+            std::fs::write(&path, &bytes).unwrap();
+            let cache = kept.open(1, LIMITS, "Europe/Paris");
+            assert_eq!(cache.trouble(), Some(CacheTrouble::Unreadable));
+            assert!(cache.connection.is_none());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
     }
 
     #[test]
@@ -664,13 +746,21 @@ mod tests {
     fn one_that_cannot_be_made_is_not_one_that_cannot_be_read() {
         let method = || Method::new(1, LIMITS, &TimeZone::UTC);
         let place = TempDir::new().unwrap();
-        std::fs::write(place.path().join("file"), "").unwrap();
-        let cache = FileCache::<String>::open(&place.path().join("file/cache.sqlite"), method());
-        assert_eq!(cache.trouble(), Some(CacheTrouble::Unmade));
-        let directory = place.path().join("directory");
-        std::fs::create_dir(&directory).unwrap();
-        let cache = FileCache::<String>::open(&directory, method());
-        assert_eq!(cache.trouble(), Some(CacheTrouble::Unreadable));
+        let at = |name: &str| place.path().join(name);
+        std::fs::write(at("file"), "").unwrap();
+        std::fs::create_dir_all(at("directory/cache.sqlite")).unwrap();
+        symlink(at("nowhere"), at("lost")).unwrap();
+        symlink(at("loop"), at("loop")).unwrap();
+        // Only where nothing is in the way of looking for one.
+        for (directory, trouble) in [
+            ("lost", CacheTrouble::Unmade),
+            ("file", CacheTrouble::Unreadable),
+            ("loop", CacheTrouble::Unreadable),
+            ("directory", CacheTrouble::Unreadable),
+        ] {
+            let cache = FileCache::<String>::open(&at(directory).join("cache.sqlite"), method());
+            assert_eq!(cache.trouble(), Some(trouble), "{directory}");
+        }
     }
 
     #[test]
