@@ -136,7 +136,7 @@ impl Served {
     /// Runs the next command to its end.
     async fn complete_one(&self) {
         let turn = self.commands.next(Queue::Ordinary).await.unwrap();
-        self.commands.finish(Queue::Ordinary, turn, Ok(Output::None));
+        self.commands.finish(Queue::Ordinary, turn, Ok(Output::None), |_| ());
     }
 }
 

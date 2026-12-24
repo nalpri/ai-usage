@@ -8,16 +8,19 @@ use ai_usage_control::command::{Command, fresh_report_sources};
 use ai_usage_control::output::{MachineIdentity, Output, Publication};
 use ai_usage_control::source_control::Availability;
 use ai_usage_control::status::Status;
+use ai_usage_platform::event_log::{EventLog, Note};
 use futures_util::FutureExt as _;
 
 use crate::board::Board;
 use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{ConfigurationError, ConfigurationWriter};
-use crate::schedule::{Asked, Demand, Ended, Schedule, Unanswered};
+use crate::events;
+use crate::schedule::{Demand, Ended, Schedule, Unanswered};
 
 pub(crate) struct Executor {
     pub(crate) board: Arc<Board>,
     pub(crate) configuration: ConfigurationWriter,
+    pub(crate) log: EventLog,
     pub(crate) schedule: Schedule,
 }
 
@@ -27,6 +30,9 @@ impl Executor {
     /// Runs the commands of a queue one after the other, until the engine takes no more.
     pub(crate) async fn serve(self: Arc<Self>, commands: Arc<Commands>, queue: Queue) {
         while let Some(turn) = commands.next(queue).await {
+            let event = self.log.begin(events::COMMAND);
+            let event = event.with("command", turn.command.name().as_str());
+            let event = event.with("commandId", Note::text(turn.command_id.as_str()));
             // A command that is stopped no longer waits for its sources. They go on for whoever else waits.
             let outcome = tokio::select! {
                 biased;
@@ -36,7 +42,7 @@ impl Executor {
                     outcome.unwrap_or(Err(CommandFailure::Panicked))
                 }
             };
-            commands.finish(queue, turn, outcome);
+            commands.finish(queue, turn, outcome, |failure| events::end_command(event, failure));
         }
     }
 
@@ -60,13 +66,17 @@ impl Executor {
                 self.schedule.ask(Demand::DetectAll).await?;
                 Ok(Output::None)
             }
-            Command::RunAllEnabled => run(self.schedule.demand(Demand::RunAllEnabled).await?).await,
-            Command::RunSource { source_id } => {
-                let ended = self.schedule.ask(Demand::Run(*source_id)).await?;
-                if ended.iter().any(|ended| !ended.has_run || ended.has_failed()) {
-                    return Err(CommandFailure::SourceNotCollected);
+            Command::RunAllEnabled => {
+                let ended = self.schedule.ask(Demand::RunAllEnabled).await?;
+                if ended.iter().any(Ended::has_failed) {
+                    return Err(CommandFailure::SourcesNotCollected);
                 }
                 Ok(Output::None)
+            }
+            Command::RunSource { source_id } => {
+                let ended = self.schedule.ask(Demand::Run(*source_id)).await?;
+                let uncollected = ended.iter().find_map(|ended| ended.uncollected);
+                uncollected.map_or(Ok(Output::None), |why| Err(CommandFailure::SourceNotCollected(why)))
             }
             Command::SetMachineLabel { label } => {
                 let machine = self.configuration.write_machine_label(label)?;
@@ -81,7 +91,10 @@ impl Executor {
             Command::SetSourceEnabled { enabled, source_id } => {
                 let demand = self.schedule.demand(Demand::SetEnabled(*source_id, *enabled));
                 let asked = self.configuration.keep_source_policy(*source_id, *enabled, demand);
-                run(asked.await??).await
+                let ended = asked.await??.ended().await?;
+                let failed = ended.iter().find(|ended| ended.has_failed());
+                let uncollected = failed.and_then(|ended| ended.uncollected);
+                uncollected.map_or(Ok(Output::None), |why| Err(CommandFailure::SourceNotCollected(why)))
             }
             Command::CancelDelegation { .. }
             | Command::ConfirmMerge { .. }
@@ -133,15 +146,6 @@ impl Executor {
     fn publication(&self) -> Result<Publication, CommandFailure> {
         Status::current_publication(&self.board.status()).ok_or(CommandFailure::NoPublication)
     }
-}
-
-/// Waits for the runs that were asked for. One that failed fails the command.
-async fn run(asked: Asked) -> Outcome {
-    let ended = asked.ended().await?;
-    if ended.iter().any(Ended::has_failed) {
-        return Err(CommandFailure::SourceNotCollected);
-    }
-    Ok(Output::None)
 }
 
 impl From<Unanswered> for CommandFailure {

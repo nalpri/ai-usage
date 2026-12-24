@@ -8,6 +8,7 @@
 //! the interruption points of [`interruption`]. A production build has neither.
 
 pub mod clock;
+pub mod event_log;
 pub mod interruption;
 pub mod process;
 pub mod time_zone;
