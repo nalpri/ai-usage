@@ -713,7 +713,8 @@ mod tests {
             assert_eq!(home.cache_warnings(), unreadable);
             // There is none, and there can be none.
             let home = Home::with_sessions(sessions);
-            fs::write(home.places.projects.join("../../.config"), "").unwrap();
+            let settings = home.places.projects.join("../../.config");
+            std::os::unix::fs::symlink("nowhere", settings).unwrap();
             assert_eq!(home.cache_warnings(), unwritable);
         }
     }
