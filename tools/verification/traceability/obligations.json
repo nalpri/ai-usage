@@ -444,7 +444,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 164,
+      "covered": 187,
       "pending": 0
     },
     "cli.command": {
@@ -452,8 +452,8 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 17,
-      "pending": 48
+      "covered": 22,
+      "pending": 43
     },
     "engine.command": {
       "covered": 13,
@@ -476,8 +476,8 @@
       "pending": 4
     },
     "store.object": {
-      "covered": 142,
-      "pending": 19
+      "covered": 145,
+      "pending": 16
     },
     "store.query": {
       "covered": 0,
@@ -781,11 +781,43 @@
       },
       "claude.desktop-sessions": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": ["collection.desktop-registry/source-states"],
+          "degraded": [
+            "collection.desktop-registry/source-states",
+            "collection.desktop-registry/what-was-left-out-is-said",
+            "collection.desktop-registry/how-much-was-read",
+            "collection.desktop-registry/member-of-an-unknown-shape",
+            "collection.desktop-registry/known-session-of-an-unknown-shape",
+            "collection.desktop-registry/number-that-counts-nothing",
+            "collection.desktop-registry/long-texts-are-cut",
+            "collection.desktop-registry/what-a-session-says",
+            "collection.desktop-registry/who-started-a-session",
+            "collection.desktop-registry/session-that-went-on",
+            "collection.desktop-registry/turn-that-is-no-longer-told",
+            "collection.desktop-registry/title-from-an-unknown-shape",
+            "collection.desktop-registry/session-in-two-places",
+            "collection.desktop-registry/shapes-that-are-read",
+            "collection.desktop-registry/unchanged-registry-says-nothing-new"
+          ],
+          "disabled": [
+            "collection.desktop-registry/source-states",
+            "collection.desktop-registry/sessions-that-are-known"
+          ],
+          "healthy": [
+            "collection.desktop-registry/source-states",
+            "collection.desktop-registry/what-became-of-each-turn",
+            "collection.desktop-registry/title-in-the-report",
+            "collection.desktop-registry/title-of-claude-code-stays",
+            "collection.desktop-registry/which-turn-a-message-answers",
+            "collection.desktop-registry/file-that-was-written-again",
+            "collection.desktop-registry/turn-makes-no-other-report",
+            "collection.desktop-registry/what-a-suggestion-starts-with-is-not-repeated",
+            "collection.desktop-registry/sessions-that-are-known"
+          ],
+          "resumed": [
+            "collection.desktop-registry/sessions-that-are-known",
+            "collection.desktop-registry/what-became-of-each-turn"
+          ]
         },
         "packet": "C1"
       },
@@ -1738,21 +1770,21 @@
       "table claude_desktop_collection_state": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.desktop-registry/parity/first"]
         },
         "packet": "B3"
       },
       "table claude_desktop_sessions": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.desktop-registry/parity/first"]
         },
         "packet": "B3"
       },
       "table claude_desktop_turn_declarations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.desktop-registry/parity/first"]
         },
         "packet": "B3"
       },
