@@ -1,7 +1,14 @@
 import { labelOverrides } from '@ai-usage/api-client/campaign';
 import { announcements, history } from '@ai-usage/api-client/quota';
-import { revisionBootstrap, revisionManifest } from '@ai-usage/api-client/report';
+import {
+  activityRange,
+  focusedOverview,
+  focusedSupport,
+  revisionBootstrap,
+  revisionManifest,
+} from '@ai-usage/api-client/report';
 import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
+import type { ReportActivityCell } from '@ai-usage/report-core/report-activity-range';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { SessionOrigin } from '@ai-usage/report-core/session-query';
 import type { WebContractClient } from '@ai-usage/web-contract';
@@ -38,8 +45,13 @@ type Asked<Value> = {
   readonly [Key in keyof Value]: Key extends 'origin' ? readonly SessionOrigin[] : Asked<Value[Key]>;
 };
 
-/** The API bounds a version to the one there is. A type cannot tell that, so it is a number here. */
-type Told<Value> = { readonly [Key in keyof Value]: Key extends 'schemaVersion' ? number : Told<Value[Key]> };
+/**
+ * The API bounds a version to the one there is, and gives a cell of the activity (day, hour, Sessions) as a list of three
+ * numbers. A type tells neither, so they are a number and a list of numbers here. The client checks both.
+ */
+type Told<Value> = Value extends ReportActivityCell
+  ? readonly number[]
+  : { readonly [Key in keyof Value]: Key extends 'schemaVersion' ? number : Told<Value[Key]> };
 
 /** Each procedure of the contract that is there takes the same input and gives the same answer. */
 type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]) => Promise<infer Answer>
@@ -50,7 +62,7 @@ type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]
 const served = {
   campaign: { labelOverrides },
   quota: { announcements, history },
-  report: { revisionBootstrap, revisionManifest },
+  report: { activityRange, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
   session: { campaignChildren, lookup, neighbors, page },
 } satisfies Served<WebContractClient>;
 
