@@ -136,9 +136,9 @@ A scenario may also configure the installation. It says what the settings are,
 and each adapter writes them where its implementation reads them: the reference
 runs `ai-usage.config.ts`, a port reads `ai-usage.config.json`. A scenario that
 configures nothing leaves the installation as its owner has it, see
-[Candidate](#candidate). A configured
-installation has a directory of its own, `<installation>`, that the
-application may write to, and the scenario may change its settings on the way.
+[Candidate](#candidate). A configured installation has a directory of its own,
+`<installation>`, that the application may write to, and the scenario may change
+its settings on the way.
 
 A step may repeat what an earlier one was answered,
 `<from start: stdout/job/jobId>`, or one of an earlier action,
