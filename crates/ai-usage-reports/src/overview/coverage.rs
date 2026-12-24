@@ -5,7 +5,7 @@ use std::collections::HashSet;
 /// Counts the Sessions of one aggregate. A Codex Session that was forked from another says nothing of its usage because the
 /// root of its campaign counts it, so it is not one of them when that root is in the same aggregate and has counters.
 #[derive(Clone, Debug, Default)]
-pub(super) struct UnmeasuredCounter {
+pub(crate) struct UnmeasuredCounter {
     /// Campaigns are named by their positions.
     measured_roots: HashSet<usize>,
     forks: Vec<usize>,
@@ -14,15 +14,15 @@ pub(super) struct UnmeasuredCounter {
 
 /// What the counter needs of a Session.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct SessionFacts {
-    pub(super) campaign: usize,
-    pub(super) is_root: bool,
-    pub(super) is_usage_unavailable: bool,
-    pub(super) is_owned_by_root: bool,
+pub(crate) struct SessionFacts {
+    pub(crate) campaign: usize,
+    pub(crate) is_root: bool,
+    pub(crate) is_usage_unavailable: bool,
+    pub(crate) is_owned_by_root: bool,
 }
 
 impl UnmeasuredCounter {
-    pub(super) fn add(&mut self, session: SessionFacts) {
+    pub(crate) fn add(&mut self, session: SessionFacts) {
         if session.is_usage_unavailable {
             self.unavailable += 1;
             if session.is_owned_by_root && !session.is_root {
@@ -33,7 +33,7 @@ impl UnmeasuredCounter {
         }
     }
 
-    pub(super) fn count(&self) -> u64 {
+    pub(crate) fn count(&self) -> u64 {
         let is_covered = |campaign: &&usize| self.measured_roots.contains(campaign);
         self.unavailable - self.forks.iter().filter(is_covered).count() as u64
     }

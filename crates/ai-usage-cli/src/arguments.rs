@@ -1,6 +1,7 @@
 //! What the person asked for.
 
 use crate::quota::arguments::QuotaArguments;
+use crate::report::arguments::ReportArguments;
 
 /// A line that says something else than a command. The text says what, in one sentence.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
@@ -8,8 +9,7 @@ use crate::quota::arguments::QuotaArguments;
 pub(crate) struct ArgumentError(pub(crate) String);
 
 /// The command families that this program does not have yet. Each port takes its line away.
-const NOT_PORTED: [&str; 8] = [
-    "report",
+const NOT_PORTED: [&str; 7] = [
     "snapshot",
     "merge",
     "machine",
@@ -18,34 +18,41 @@ const NOT_PORTED: [&str; 8] = [
     "work",
     "delegation",
 ];
-/// What a line without the name of a command asks for.
-const DEFAULT: &str = "report";
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) enum Command {
     Help,
     /// One of [`NOT_PORTED`].
     NotPorted(&'static str),
     Quota(QuotaArguments),
+    Report(ReportArguments),
 }
 
 impl Command {
     pub(crate) fn parse(arguments: &[String]) -> Result<Self, ArgumentError> {
+        // The runtime of the reference takes a first `--` away.
+        let arguments = match arguments {
+            [first, rest @ ..] if first == "--" => rest,
+            all => all,
+        };
         if arguments
             .iter()
             .any(|argument| argument == "-h" || argument == "--help")
         {
             return Ok(Self::Help);
         }
-        if let Some((family, options)) = arguments.split_first()
-            && family == "quota"
-        {
+        let (named, options) = arguments
+            .split_first()
+            .map_or(("", arguments), |(named, options)| (named.as_str(), options));
+        if named == "quota" {
             return QuotaArguments::parse(options).map(Self::Quota);
         }
+        if let Some(family) = NOT_PORTED.into_iter().find(|family| *family == named) {
+            return Ok(Self::NotPorted(family));
+        }
         // Whatever names no command is an option of the report, as it is in the reference.
-        let named = arguments.first().map_or(DEFAULT, String::as_str);
-        let family = NOT_PORTED.into_iter().find(|family| *family == named);
-        Ok(Self::NotPorted(family.unwrap_or(DEFAULT)))
+        let options = if named == "report" { options } else { arguments };
+        ReportArguments::parse(options).map(Self::Report)
     }
 }
 
@@ -74,10 +81,6 @@ mod tests {
     #[test]
     fn the_other_families_say_that_they_are_not_ported() {
         for (line, family) in [
-            ("", "report"),
-            ("report --json", "report"),
-            ("--since 24h", "report"),
-            ("analyses prepare", "report"),
             ("snapshot --out file.json", "snapshot"),
             ("merge", "merge"),
             ("machine set-label Desk", "machine"),
