@@ -2,6 +2,7 @@ import { labelOverrides } from '@ai-usage/api-client/campaign';
 import { announcements, history } from '@ai-usage/api-client/quota';
 import {
   activityRange,
+  focusedBreakdown,
   focusedOverview,
   focusedSupport,
   revisionBootstrap,
@@ -40,9 +41,14 @@ interface CallOptions {
   readonly signal?: AbortSignal;
 }
 
-/** The API names the origins of a Session. The contract writes any text there, and refuses what is none of them. */
+/**
+ * The API names the origins of a Session. The contract writes any text there, and refuses what is none of them. A member
+ * that is undefined is not in the JSON of a question, so it is one that is not there.
+ */
 type Asked<Value> = {
-  readonly [Key in keyof Value]: Key extends 'origin' ? readonly SessionOrigin[] : Asked<Value[Key]>;
+  readonly [Key in keyof Value]: Key extends 'origin'
+    ? readonly SessionOrigin[]
+    : Asked<Exclude<Value[Key], undefined>>;
 };
 
 /**
@@ -62,7 +68,7 @@ type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]
 const served = {
   campaign: { labelOverrides },
   quota: { announcements, history },
-  report: { activityRange, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
+  report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
   session: { campaignChildren, lookup, neighbors, page },
 } satisfies Served<WebContractClient>;
 
