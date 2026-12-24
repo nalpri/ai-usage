@@ -1,0 +1,117 @@
+import { expect, type Page } from '@playwright/test';
+import { quietMachineTest, test } from './machine-test';
+import { staticSessions } from './report-fixture';
+
+const NO_STORE = 'No usage store exists yet. The report appears after the usage engine has collected once.';
+const NO_REPORT = 'The usage engine has not published a report yet. It appears after the first collection finishes.';
+const NOTHING = 'No campaigns match this period and search. Try a wider period or clear the search.';
+const NEWER = 'New data is available. Your current exploration is preserved.';
+/** After this long, a page that is looked at again asks which report is the newest. */
+const STALE_MS = 31_000;
+
+const main = (page: Page) => page.locator('main[data-route-shell="campaigns"]');
+const campaigns = (page: Page) => page.getByRole('region', { name: 'Recent campaigns' });
+
+/** One campaign less, so that a report can be told from another one. */
+const withoutLogs = (now: Date) => staticSessions(now).filter((session) => session.source?.sourceSessionId !== 'logs');
+
+const lookAgain = (page: Page): Promise<boolean> =>
+  page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+
+for (const [name, message] of [
+  ['no store', NO_STORE],
+  ['a store without a report', NO_REPORT],
+] as const) {
+  // The browser writes to its console what could not be read: the quotas here, the page itself in the application in use.
+  test(`with ${name} the page says what it waits for, and finds the report`, async ({ machine, page }) => {
+    if (message === NO_REPORT) {
+      await machine.createStore();
+    }
+    await page.goto('/campaigns');
+    await expect(page.getByText(message)).toBeVisible();
+    await expect(page.locator('[data-report-revision]')).toHaveCount(0);
+
+    await machine.publish('revision-one', staticSessions);
+    await page.getByRole('button', { name: 'Retry', exact: true }).press('Enter');
+    await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
+    await expect(page.getByText(message)).toHaveCount(0);
+  });
+}
+
+quietMachineTest('a report without a Session is told as one that has none', async ({ machine, page }) => {
+  await machine.publish('revision-one', () => []);
+  await page.goto('/campaigns');
+  await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-one');
+  await expect(campaigns(page)).toContainText('0 of 0 campaigns · most recent first');
+  await expect(main(page)).toContainText(NOTHING);
+});
+
+quietMachineTest('a newer report waits until the reader takes it', async ({ machine, page }) => {
+  await machine.publish('revision-one', withoutLogs);
+  await page.clock.install();
+  await page.goto('/campaigns');
+  await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-one');
+  await expect(campaigns(page)).toContainText('2 of 2 campaigns');
+
+  await machine.publish('revision-two', staticSessions);
+  await page.clock.fastForward(STALE_MS);
+  await lookAgain(page);
+  await expect(main(page)).toContainText(NEWER);
+  await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-one');
+  await main(page).getByRole('button', { name: 'Apply new data' }).click();
+  await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-two');
+  await expect(campaigns(page)).toContainText('3 of 3 campaigns');
+  await expect(main(page)).not.toContainText(NEWER);
+});
+
+quietMachineTest(
+  'a report that expires under an open page is told, and the newest one is a step away',
+  async ({ machine, page }) => {
+    await page.clock.install();
+    const expiresAt = new Date(Date.now() + 5000);
+    await machine.publish('revision-one', staticSessions, expiresAt);
+    await page.goto('/campaigns?range=all');
+    await expect(campaigns(page)).toContainText('40 of 4996 campaigns');
+    await machine.publish('revision-two', staticSessions);
+    await expect.poll(() => Date.now()).toBeGreaterThan(expiresAt.getTime());
+
+    await page.locator('[data-campaign-scroll="list"]').hover();
+    await page.mouse.wheel(0, 1_000_000);
+    await expect(campaigns(page)).toContainText('More campaigns are unavailable.');
+    await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-one');
+    await main(page).getByRole('button', { name: 'Return to latest results' }).click();
+    await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-two');
+    await expect(campaigns(page)).toContainText('of 4996 campaigns');
+    await expect(main(page)).not.toContainText('unavailable');
+  },
+);
+
+quietMachineTest('the report stays when the engine stops', async ({ machine, page }) => {
+  await machine.startEngine('Rust');
+  await machine.publish('revision-one', staticSessions);
+  await page.goto('/campaigns');
+  await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
+  await machine.stopEngine();
+  await page.locator('[data-campaign-card]', { hasText: 'Plan the release' }).click();
+  await expect(page.getByRole('region', { name: 'Agent Map' })).toContainText('End of campaign · 2 sessions');
+  await page.reload();
+  await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
+});
+
+/** The browser writes to its console each request that finds no server. */
+test('without its server the page keeps what it shows, and goes on when it is back', async ({ machine, page }) => {
+  await machine.publish('revision-one', staticSessions);
+  await page.goto('/campaigns');
+  await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
+  await machine.stopWeb();
+  await page.locator('.period summary').click();
+  await page.getByRole('region', { name: 'Report period' }).getByRole('button', { name: '90d', exact: true }).click();
+  await expect(main(page)).toContainText(
+    'Showing last loaded campaigns. The requested filters or revision are unavailable.',
+  );
+  await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
+
+  await machine.startWeb();
+  await main(page).getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(campaigns(page)).toContainText('4 of 4 campaigns · most recent first');
+});

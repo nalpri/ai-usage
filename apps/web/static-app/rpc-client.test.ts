@@ -97,10 +97,10 @@ describe('the client of the static pages', () => {
 
   test('fails an operation that the server does not have, and names it', async () => {
     const rpc = createBrowserWebRpcClient();
-    expect(await refusalOf(rpc.report.revisionBootstrap({}))).toMatchObject({
+    expect(await refusalOf(rpc.delegation.settings({}))).toMatchObject({
       code: 'Unavailable',
       defined: true,
-      message: 'This server does not answer report.revisionBootstrap yet.',
+      message: 'This server does not answer delegation.settings yet.',
     });
     // This one declares no such error, so its page tells a failure of the server.
     expect(await refusalOf(rpc.runtime.reportPerfEnabled({}))).toMatchObject({

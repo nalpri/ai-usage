@@ -1,4 +1,7 @@
+import { labelOverrides } from '@ai-usage/api-client/campaign';
 import { announcements, history } from '@ai-usage/api-client/quota';
+import { revisionBootstrap, revisionManifest } from '@ai-usage/api-client/report';
+import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { WebContractClient } from '@ai-usage/web-contract';
 import { PublicErrorData } from '@ai-usage/web-contract/errors';
@@ -38,7 +41,10 @@ type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]
 
 /** The operations of the server, at the place each has in the contract. An operation is moved by adding its line. */
 const served = {
+  campaign: { labelOverrides },
   quota: { announcements, history },
+  report: { revisionBootstrap, revisionManifest },
+  session: { campaignChildren, lookup, neighbors, page },
 } satisfies Served<WebContractClient>;
 
 const decodePublicErrorData = decodeOwned(PublicErrorData);
