@@ -10,6 +10,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::Path;
 use std::process::Command;
@@ -17,6 +18,8 @@ use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
 use ai_usage_config::error::ConfigFault;
+use rustix::io::Errno;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use serde_json::{Value, json};
 use support::{Writers, clock, files, private_names, turn};
 use tempfile::TempDir;
@@ -247,6 +250,45 @@ fn a_process_that_is_killed_stops_no_other_one() {
         left.set_modified(written - Duration::from_secs(61)).unwrap();
     }
     files.ensure_machine(&clock()).unwrap();
+    // One that was writing the identity left what it wrote, which is no file of the lock.
+    let names = private_names(home.path());
+    assert!(
+        !names.iter().any(|name| name.starts_with("machine.json.lock")),
+        "{names:?}"
+    );
+}
+
+/// It has the name before it can look at it, and would wait for itself.
+#[test]
+fn a_process_without_a_file_to_spare_gives_the_lock_back() {
+    let name = "a_process_without_a_file_to_spare_gives_the_lock_back";
+    if let Some((home, _)) = turn() {
+        let files = files(&home);
+        let next = fs::File::open("/dev/null").unwrap().as_raw_fd();
+        let usual = getrlimit(Resource::Nofile);
+        // Enough to write the lock, and not to open it once more.
+        let few = Rlimit {
+            current: u64::try_from(next).ok().map(|next| next + 1),
+            ..usual
+        };
+        setrlimit(Resource::Nofile, few).unwrap();
+        let refused = files.ensure_machine(&clock());
+        setrlimit(Resource::Nofile, usual).unwrap();
+        let refused = refused.unwrap_err();
+        let ConfigFault::Io(error) = refused.fault() else {
+            unreachable!("{refused}");
+        };
+        assert_eq!(error.raw_os_error(), Some(Errno::MFILE.raw_os_error()));
+        assert!(private_names(&home).is_empty());
+        let start = Instant::now();
+        files.ensure_machine(&clock()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let mut writers = Writers::new(home.path());
+    writers.start(name);
+    writers.finish();
     assert_eq!(private_names(home.path()), ["machine.json"]);
 }
 

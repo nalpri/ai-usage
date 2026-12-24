@@ -39,7 +39,6 @@ const LONGEST_WAIT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(10);
 const EXPIRATION_MS: i64 = 60_000;
 const LARGEST: u64 = 1024;
-const PREPARED_SUFFIX: &str = ".tmp";
 
 /// When a writer that starts to wait now gives up.
 pub(crate) fn deadline() -> Instant {
@@ -70,7 +69,8 @@ impl ConfigLock {
         let held = loop {
             match metadata_of(&path)? {
                 None => {
-                    if let Some(held) = take(&path, clock)? {
+                    let prepared = Prepared::new(&path, clock).map_err(ConfigFault::Io)?;
+                    if let Some(held) = prepared.give_name(&path)? {
                         break held;
                     }
                 }
@@ -119,33 +119,80 @@ impl Drop for ConfigLock {
     }
 }
 
-/// The name under which a lock is written, for as long as this lives.
-struct Prepared(PathBuf);
+/// A lock that says whose it is, under a name that nobody else makes. The name goes when this does.
+struct Prepared {
+    path: PathBuf,
+    file: File,
+    owner: String,
+}
+
+impl Prepared {
+    fn new(lock: &Path, clock: &Clock) -> io::Result<Self> {
+        let owner = Uuid::new_v4().to_string();
+        let mut path = lock.as_os_str().to_owned();
+        path.push(format!(".{}.{owner}.tmp", std::process::id()));
+        let path = PathBuf::from(path);
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        let prepared = Self { path, file, owner };
+        sign(&prepared.file, &prepared.owner, clock)?;
+        Ok(prepared)
+    }
+
+    /// Whether a file beside `lock` has such a name. A person may keep a copy of a lock under another one.
+    fn has_made(name: &OsStr, lock: &OsStr) -> bool {
+        let rest = name.as_bytes().strip_prefix(lock.as_bytes());
+        let rest = rest.and_then(|rest| str::from_utf8(rest).ok());
+        let parts = rest.and_then(|rest| rest.strip_prefix('.')?.strip_suffix(".tmp")?.split_once('.'));
+        parts.is_some_and(|(process, owner)| {
+            process.parse::<u32>().is_ok_and(|number| number.to_string() == process)
+                && Uuid::try_parse(owner).is_ok_and(|id| id.to_string() == owner)
+        })
+    }
+
+    /// Gives it the name that all writers know. `None` when another lock has the name.
+    fn give_name(self, lock: &Path) -> Result<Option<Seen>, ConfigFault> {
+        if !is_named(rustix::fs::link(&self.path, lock), lock)? {
+            return Ok(None);
+        }
+        // As the others see it: not every file system gives one inode number to both names.
+        match Seen::read(lock) {
+            Ok(Some(seen)) if seen.is_of(&self.owner) => {
+                // To the others it was stale before it was there, so one of them may be about to replace it.
+                if seen.was_named_late() {
+                    seen.remove(lock);
+                    return Ok(None);
+                }
+                Ok(Some(seen))
+            }
+            Ok(_) => Ok(None),
+            Err(error) => {
+                // This process would wait for itself.
+                if self.is_at(lock) {
+                    drop(std::fs::remove_file(lock));
+                }
+                Err(ConfigFault::Io(error))
+            }
+        }
+    }
+
+    /// Told without opening the other name, for it can be the last descriptor that is missing.
+    fn is_at(&self, lock: &Path) -> bool {
+        let (Ok(ours), Ok(there)) = (self.file.metadata(), std::fs::symlink_metadata(lock)) else {
+            return false;
+        };
+        (ours.dev(), ours.ino()) == (there.dev(), there.ino())
+    }
+}
 
 impl Drop for Prepared {
     fn drop(&mut self) {
         // The next writer removes one that stays behind.
-        drop(std::fs::remove_file(&self.0));
+        drop(std::fs::remove_file(&self.path));
     }
-}
-
-/// Makes a lock that says whose it is and gives it the name that all writers know. `None` when another one has the name.
-fn take(path: &Path, clock: &Clock) -> Result<Option<Seen>, ConfigFault> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(format!(".{}.{}{PREPARED_SUFFIX}", std::process::id(), Uuid::new_v4()));
-    let prepared = Prepared(PathBuf::from(name));
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&prepared.0)
-        .map_err(ConfigFault::Io)?;
-    let owner = sign(&file, clock).map_err(ConfigFault::Io)?;
-    if !is_named(rustix::fs::link(&prepared.0, path), path)? {
-        return Ok(None);
-    }
-    // As the others see it: not every file system gives one inode number to both names.
-    Ok(Seen::at(path).filter(|seen| seen.is_of(&owner)))
 }
 
 /// Whether the lock got its name.
@@ -166,12 +213,8 @@ fn remove_abandoned(lock: &Path, clock: &Clock) {
     let (Some(directory), Some(name)) = (lock.parent(), lock.file_name()) else {
         return;
     };
-    let is_prepared = |found: &OsStr| {
-        let rest = found.as_bytes().strip_prefix(name.as_bytes());
-        rest.is_some_and(|rest| rest.starts_with(b".") && rest.ends_with(PREPARED_SUFFIX.as_bytes()))
-    };
     let entries = std::fs::read_dir(directory).into_iter().flatten().flatten();
-    for entry in entries.filter(|entry| is_prepared(&entry.file_name())) {
+    for entry in entries.filter(|entry| Prepared::has_made(&entry.file_name(), name)) {
         remove_if_stale(&entry.path(), clock);
     }
 }
@@ -180,25 +223,19 @@ fn remove_if_stale(path: &Path, clock: &Clock) -> bool {
     Seen::at(path).is_some_and(|seen| seen.is_stale(clock) && seen.remove(path))
 }
 
-/// Says in the lock whose it is, and answers the id of this owner.
-fn sign(mut lock: &File, clock: &Clock) -> io::Result<String> {
-    let owner = Owner {
-        host: host_name(),
-        id: Uuid::new_v4().to_string(),
-        pid: getpid(),
-    };
+/// Says in the lock whose it is.
+fn sign(mut lock: &File, owner: &str, clock: &Clock) -> io::Result<()> {
     let line = json!({
         "createdAt": format!("{:.3}", clock.now()),
-        "hostname": owner.host,
-        "ownerId": owner.id,
-        "pid": owner.pid.as_raw_nonzero(),
+        "hostname": host_name(),
+        "ownerId": owner,
+        "pid": getpid().as_raw_nonzero(),
         "version": 1,
     });
     // The umask may have closed it to its owner too, and then nobody could tell whose it is.
     lock.set_permissions(Permissions::from_mode(0o600))?;
     lock.write_all(format!("{line}\n").as_bytes())?;
-    lock.sync_all()?;
-    Ok(owner.id)
+    lock.sync_all()
 }
 
 pub(crate) fn host_name() -> String {
@@ -243,6 +280,8 @@ struct Seen {
     device: u64,
     inode: u64,
     modified: (i64, i64),
+    /// When it got its name, unless something was done to it since.
+    changed: (i64, i64),
     /// Whose it is. Half a line, or one of another kind, names nobody.
     owner: Option<Owner>,
     size: u64,
@@ -254,35 +293,49 @@ impl Seen {
             device: metadata.dev(),
             inode: metadata.ino(),
             modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
             owner,
             size: metadata.size(),
         }
     }
 
+    /// One that cannot be read is nobody's to remove.
     fn at(path: &Path) -> Option<Self> {
+        Self::read(path).ok().flatten()
+    }
+
+    /// `None` when no file is there.
+    fn read(path: &Path) -> io::Result<Option<Self>> {
         let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
         let mut options = OpenOptions::new();
-        options.read(true).custom_flags(flags.bits().try_into().ok()?);
-        let file = options.open(path).ok()?;
-        let metadata = file.metadata().ok()?;
+        options.read(true).custom_flags(flags.bits().cast_signed());
+        let file = match options.open(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            file => file?,
+        };
+        let metadata = file.metadata()?;
         if !metadata.is_file() {
-            return None;
+            return Ok(None);
         }
         let mut line = Vec::new();
-        file.take(LARGEST + 1).read_to_end(&mut line).ok()?;
+        file.take(LARGEST + 1).read_to_end(&mut line)?;
         let is_whole = metadata.size() <= LARGEST;
         let owner = if is_whole { Owner::parse(&line) } else { None };
-        Some(Self::new(&metadata, owner))
+        Ok(Some(Self::new(&metadata, owner)))
     }
 
     fn is_of(&self, owner_id: &str) -> bool {
         self.owner.as_ref().is_some_and(|owner| owner.id == owner_id)
     }
 
+    /// Whether its writer was held up for a minute before the lock had its name. The file system gave both dates, so the
+    /// clock of this process says nothing of it.
+    fn was_named_late(&self) -> bool {
+        ms(self.changed).saturating_sub(ms(self.modified)) >= EXPIRATION_MS
+    }
+
     fn is_stale(&self, clock: &Clock) -> bool {
-        let (seconds, nanoseconds) = self.modified;
-        let modified = seconds.saturating_mul(1000).saturating_add(nanoseconds / 1_000_000);
-        let age = clock.now().as_millisecond().saturating_sub(modified);
+        let age = clock.now().as_millisecond().saturating_sub(ms(self.modified));
         age >= EXPIRATION_MS || self.owner.as_ref().is_some_and(Owner::is_gone)
     }
 
@@ -303,6 +356,10 @@ impl Seen {
     fn remove(&self, path: &Path) -> bool {
         self.is_still(path) && std::fs::remove_file(path).is_ok()
     }
+}
+
+fn ms((seconds, nanoseconds): (i64, i64)) -> i64 {
+    seconds.saturating_mul(1000).saturating_add(nanoseconds / 1_000_000)
 }
 
 #[cfg(test)]
@@ -338,8 +395,8 @@ mod tests {
         }
 
         /// Where a lock is before it has its name.
-        fn prepared(&self, middle: &str) -> PathBuf {
-            self.directory.path().join(format!("config.json.lock.{middle}.tmp"))
+        fn prepared(&self, number: u32) -> PathBuf {
+            self.directory.path().join(prepared_name(number))
         }
 
         fn write_lock(&self, owner_id: &str, host: &str, pid: u32) {
@@ -350,9 +407,7 @@ mod tests {
         }
 
         fn age_lock(&self, age: Duration) {
-            let lock = File::options().write(true).open(self.lock()).unwrap();
-            let modified = lock.metadata().unwrap().modified().unwrap();
-            lock.set_modified(modified - age).unwrap();
+            make_older(&File::options().write(true).open(self.lock()).unwrap(), age);
         }
 
         fn acquire(&self) -> Result<ConfigLock, ConfigFault> {
@@ -367,10 +422,19 @@ mod tests {
         }
     }
 
+    fn make_older(file: &File, age: Duration) {
+        let modified = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(modified - age).unwrap();
+    }
+
     fn exited_process() -> u32 {
         let mut process = Command::new("true").spawn().unwrap();
         process.wait().unwrap();
         process.id()
+    }
+
+    fn prepared_name(number: u32) -> String {
+        format!("config.json.lock.{number}.{}.tmp", Uuid::from_u128(number.into()))
     }
 
     const MINUTE: Duration = Duration::from_secs(61);
@@ -474,9 +538,33 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write_lock("another writer", &host_name(), std::process::id());
         let written = fs::read_to_string(fixture.lock()).unwrap();
-        assert!(take(&fixture.lock(), &fixture.clock).unwrap().is_none());
+        let prepared = Prepared::new(&fixture.lock(), &fixture.clock).unwrap();
+        assert!(!prepared.is_at(&fixture.lock()));
+        assert!(prepared.give_name(&fixture.lock()).unwrap().is_none());
         assert_eq!(fs::read_to_string(fixture.lock()).unwrap(), written);
         assert_eq!(fixture.names(), ["config.json.lock"]);
+        // The other one can be done at any moment, and that is no error.
+        fs::remove_file(fixture.lock()).unwrap();
+        assert!(Seen::read(&fixture.lock()).unwrap().is_none());
+    }
+
+    /// The others would take it for a stale one, and two would write at once.
+    #[test]
+    fn a_lock_that_gets_its_name_a_minute_late_is_let_go() {
+        let fixture = Fixture::new();
+        for (age, is_held) in [(Duration::from_secs(50), true), (MINUTE, false)] {
+            let prepared = Prepared::new(&fixture.lock(), &fixture.clock).unwrap();
+            make_older(&prepared.file, age);
+            assert_eq!(
+                prepared.give_name(&fixture.lock()).unwrap().is_some(),
+                is_held,
+                "{age:?}"
+            );
+            assert_eq!(fixture.lock().exists(), is_held);
+            drop(fs::remove_file(fixture.lock()));
+        }
+        fixture.acquire().unwrap();
+        assert!(fixture.names().is_empty());
     }
 
     #[test]
@@ -498,7 +586,7 @@ mod tests {
     fn a_stale_lock_with_both_names_is_replaced() {
         let fixture = Fixture::new();
         fixture.write_lock("killed", &host_name(), exited_process());
-        fs::hard_link(fixture.lock(), fixture.prepared("1.one")).unwrap();
+        fs::hard_link(fixture.lock(), fixture.prepared(1)).unwrap();
         fixture.acquire().unwrap();
         assert!(fixture.names().is_empty());
     }
@@ -506,40 +594,51 @@ mod tests {
     #[test]
     fn what_killed_writers_left_is_removed_by_the_next_one() {
         let fixture = Fixture::new();
-        let leave = |name: &str, age: Duration| {
+        let leave = |number: u32, age: Duration| {
             fixture.age_lock(age);
-            fs::rename(fixture.lock(), fixture.prepared(name)).unwrap();
+            fs::rename(fixture.lock(), fixture.prepared(number)).unwrap();
         };
         let (gone, here) = (exited_process(), std::process::id());
-        for (name, pid, age) in [
-            ("1.killed", gone, Duration::ZERO),
-            ("1.held-up", here, MINUTE),
-            ("1.at-work", here, Duration::ZERO),
+        let (killed, held_up, at_work, cut_off, begun, link) = (1, 2, 3, 4, 5, 6);
+        for (number, pid, age) in [
+            (killed, gone, Duration::ZERO),
+            (held_up, here, MINUTE),
+            (at_work, here, Duration::ZERO),
         ] {
-            fixture.write_lock(name, &host_name(), pid);
-            leave(name, age);
+            fixture.write_lock("prepared", &host_name(), pid);
+            leave(number, age);
         }
-        for (name, age) in [("1.cut-off", MINUTE), ("1.begun", Duration::ZERO)] {
+        for (number, age) in [(cut_off, MINUTE), (begun, Duration::ZERO)] {
             fs::write(fixture.lock(), "").unwrap();
-            leave(name, age);
+            leave(number, age);
         }
-        symlink("elsewhere", fixture.prepared("1.link")).unwrap();
-        // What belongs to other files and other programs.
+        symlink("elsewhere", fixture.prepared(link)).unwrap();
+        // What belongs to other files, and what a person keeps.
+        let name = prepared_name(1);
         let others = [
-            "config.json.1.one.tmp",
-            "config.json.lock.old",
-            "config.json.locks.tmp",
-            "machine.json.lock.1.one.tmp",
+            name.replace(".lock", ""),
+            name.replace("config", "machine"),
+            name.replace(".lock", ".locks"),
+            name.replace(".tmp", ""),
+            name.replace(".tmp", ".tmp.old"),
+            name.replace(".1.", "."),
+            name.replace(".1.", ".01."),
+            name.replace(".1.", ".me."),
+            name.replace('-', ""),
+            name.replace("-0000", "-000A"),
+            "config.json.lock.backup.tmp".to_owned(),
+            "config.json.lock.1.backup.tmp".to_owned(),
+            "config.json.lock.tmp".to_owned(),
         ];
-        for name in others {
-            fs::copy(fixture.prepared("1.killed"), fixture.directory.path().join(name)).unwrap();
+        for name in &others {
+            fs::copy(fixture.prepared(killed), fixture.directory.path().join(name)).unwrap();
         }
 
         fixture.acquire().unwrap();
         let mut names = fixture.names();
         names.sort();
-        let stay = ["1.at-work", "1.begun", "1.link"].map(|name| format!("config.json.lock.{name}.tmp"));
-        let mut expected: Vec<String> = others.map(str::to_owned).into_iter().chain(stay).collect();
+        let mut expected: Vec<String> = [at_work, begun, link].map(prepared_name).into();
+        expected.extend(others);
         expected.sort();
         assert_eq!(names, expected);
     }
