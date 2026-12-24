@@ -6,7 +6,9 @@ import { test } from './machine-test';
 const SOON_ENOUGH = { timeout: 45_000 };
 /** The first with what the engine told before it left, the second for a page that never heard of one. */
 const OUT_OF_REACH = /^Collection status: (?:Reconnecting|Unavailable)$/;
+const FAILED_READING = 'Codex quota refresh failed; the last successful history remains available.';
 const STATUS = /^Collection status: /;
+const COMMAND = '/api/source-control/command';
 
 test.setTimeout(120_000);
 
@@ -32,6 +34,9 @@ const readsWeekly = async (page: Page, usedPercent: number): Promise<void> => {
 const codexLimits = (page: Page) =>
   page.locator('[data-healthy-source-row], [data-source-card]').filter({ hasText: 'codex.usage-limits' });
 
+/** The one word that the page has for the state of the source. */
+const codexHealth = (page: Page) => codexLimits(page).locator('[data-source-health]');
+
 /** With the keyboard alone. */
 const press = async (page: Page, name: string, key: 'Enter' | 'Space'): Promise<void> => {
   const role = key === 'Space' ? 'checkbox' : 'button';
@@ -56,7 +61,7 @@ const readsWhenAsked = async (machine: Machine, page: Page, usedPercent: number)
   await openSources(page);
   const starts = await machine.codexStarts();
   await machine.codexUses(usedPercent);
-  const answered = page.waitForResponse((response) => response.url().endsWith('/api/source-control/command'));
+  const answered = page.waitForResponse((response) => response.url().endsWith(COMMAND));
   await press(page, 'Run now', 'Enter');
   expect((await answered).status()).toBe(200);
   await expect.poll(() => machine.codexStarts()).toBe(starts + 1);
@@ -115,21 +120,56 @@ for (const kind of ENGINES) {
       await readsWhenAsked(machine, page, 65);
       expect(errors).toEqual([]);
     });
+
+    test('Sources tells where the tools would write their Sessions when there are none', async ({ machine, page }) => {
+      const errors = errorsOf(page);
+      await machine.startEngine(kind);
+      await page.goto('/sources');
+      await expect(page.getByRole('main')).toContainText('No local history detected yet', SOON_ENOUGH);
+      await expect(page.getByRole('main')).toContainText('~/.codex/sessions/**/*.jsonl');
+      expect(errors).toEqual([]);
+    });
+
+    test('a source tells that it runs, and what went wrong until it went well again', async ({ machine, page }) => {
+      const errors = errorsOf(page);
+      await machine.startEngine(kind);
+      await page.goto('/quotas');
+      await readsWeekly(page, 57);
+      await openSources(page);
+
+      await machine.codexFails();
+      await press(page, 'Run now', 'Enter');
+      await expect(codexLimits(page)).toContainText(FAILED_READING, SOON_ENOUGH);
+      await expect(page.getByRole('button', { name: 'Collection status: Needs attention' })).toBeVisible();
+
+      await machine.codexUses(61);
+      await press(page, 'Run now', 'Enter');
+      // The failure is gone from the page as soon as the next run begins.
+      await expect(codexHealth(page)).toHaveText('Ready', SOON_ENOUGH);
+      await expect(page.getByRole('main')).not.toContainText(FAILED_READING);
+
+      await machine.codexHangs();
+      await press(page, 'Run now', 'Enter');
+      await expect(codexLimits(page)).toContainText('Running', SOON_ENOUGH);
+      expect(errors).toEqual([]);
+    });
+
+    test('a source that is switched off stays off when the engine starts again', async ({ machine, page }) => {
+      await machine.startEngine(kind);
+      await page.goto('/quotas');
+      await openSources(page);
+      await press(page, 'Enabled', 'Space');
+      await expect(codexLimits(page).getByRole('checkbox')).not.toBeChecked();
+      const run = codexLimits(page).getByRole('button', { name: 'Run now' });
+      await expect(run).toBeDisabled();
+      // The box changes at once. The reason changes when the engine tells that the source is off, which it writes down first.
+      await expect(run).toHaveAttribute('title', 'Enable this source before running it.');
+
+      await machine.stopEngine();
+      await machine.startEngine(kind);
+      await page.reload();
+      await expect(codexLimits(page).getByRole('checkbox')).toBeEnabled(SOON_ENOUGH);
+      await expect(codexLimits(page).getByRole('checkbox')).not.toBeChecked();
+    });
   });
 }
-
-/** The Rust engine does not write the configuration yet. */
-test('a source that is switched off stays off when the engine starts again', async ({ machine, page }) => {
-  await machine.startEngine('TypeScript');
-  await page.goto('/quotas');
-  await openSources(page);
-  await press(page, 'Enabled', 'Space');
-  await expect(codexLimits(page).getByRole('checkbox')).not.toBeChecked();
-  await expect(codexLimits(page).getByRole('button', { name: 'Run now' })).toBeDisabled();
-
-  await machine.stopEngine();
-  await machine.startEngine('TypeScript');
-  await page.reload();
-  await expect(codexLimits(page).getByRole('checkbox')).toBeEnabled(SOON_ENOUGH);
-  await expect(codexLimits(page).getByRole('checkbox')).not.toBeChecked();
-});
