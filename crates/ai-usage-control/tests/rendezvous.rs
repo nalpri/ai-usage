@@ -108,6 +108,15 @@ fn only_a_private_file_of_the_owner_is_read() {
     symlink(directory.path(), &linked).unwrap();
     let through_link = linked.join("rendezvous.json");
     assert!(matches!(refusal(&through_link), RendezvousError::UnsafeDirectory));
+
+    // The directory is a private one, and a link stands above it.
+    let state = directory.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    set_mode(&state, 0o700);
+    write_private(&state.join("rendezvous.json"), &document().to_string());
+    assert!(Rendezvous::load(&state.join("rendezvous.json"), &target()).is_ok());
+    let below_link = linked.join("state").join("rendezvous.json");
+    assert!(matches!(refusal(&below_link), RendezvousError::UnsafeDirectory));
 }
 
 #[test]
@@ -161,6 +170,22 @@ fn an_engine_of_another_version_is_told_apart_but_its_owner_is_known() {
         };
         assert_eq!(refused.reason(), Refusal::ProtocolMismatch);
     }
+    // Neither of these texts is one for `serde_json`, and JavaScript reads both.
+    let valid = document().to_string();
+    for text in [
+        valid.replace("\"protocolVersion\":5", "\"protocolVersion\":1e400"),
+        valid.replace("\"protocolVersion\":5", "\"protocolVersion\":4,\"host\":\"\\ud800\""),
+    ] {
+        assert_ne!(text, valid);
+        let (_directory, path) = published(&text);
+        let error = Rendezvous::load(&path, &target()).unwrap_err();
+        assert!(
+            matches!(&error, RendezvousError::Refused(refused) if refused.reason() == Refusal::ProtocolMismatch),
+            "{error:?}"
+        );
+    }
+    let (_directory, path) = published(&valid.replace("\"port\":41321", "\"port\":1e400,\"port\":41321"));
+    assert_eq!(Rendezvous::load(&path, &target()).unwrap().port, 41321);
     for version in [
         json!(0),
         json!(-1),
