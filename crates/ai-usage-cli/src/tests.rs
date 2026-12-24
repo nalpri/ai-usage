@@ -66,7 +66,7 @@ fn make(database: &Path, content: Content, machine: &Machine, now: Timestamp) {
         .mode(0o700)
         .create(database.parent().unwrap())
         .unwrap();
-    let mut writer = StoreWriter::open(database).unwrap();
+    let mut writer = StoreWriter::open(database, &Clock::frozen(now)).unwrap();
     if content.machine.is_none() {
         writer
             .transaction("test", |store| {

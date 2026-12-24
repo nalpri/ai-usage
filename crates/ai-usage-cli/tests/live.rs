@@ -51,7 +51,8 @@ fn installed(program: &str) -> PathBuf {
 /// Readings of two accounts of one provider and of another machine, up to a minute ago, with a gap between them.
 fn fill(machine: &Machine) {
     machine.fill();
-    let now = Clock::from_environment().unwrap().now();
+    let clock = Clock::from_environment().unwrap();
+    let now = clock.now();
     let ago = |minutes: i64| instant_text(now.as_millisecond() - minutes * MINUTE_MS).unwrap();
     let mut items = Vec::new();
     for (index, minutes) in [3000, 2990, 400, 395, 390, 200, 30, 25, 20, 1].into_iter().enumerate() {
@@ -76,7 +77,7 @@ fn fill(machine: &Machine) {
         cursors: Vec::new(),
         imported_at: now,
     };
-    let mut writer = StoreWriter::open(&machine.at("store/usage.sqlite")).unwrap();
+    let mut writer = StoreWriter::open(&machine.at("store/usage.sqlite"), &clock).unwrap();
     import_batch(&mut writer, &batch).unwrap();
     writer.quiesce().unwrap();
 }

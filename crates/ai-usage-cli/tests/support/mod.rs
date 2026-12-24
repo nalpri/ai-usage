@@ -15,6 +15,7 @@ use std::process::{Command, Output, Stdio};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::paths::{Environment, RuntimePaths};
+use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
 use serde_json::{Value, json};
@@ -123,7 +124,8 @@ impl Machine {
 
     /// Makes a store with one old reading of one provider.
     pub fn fill(&self) {
-        let mut writer = StoreWriter::open(&self.at("store/usage.sqlite")).unwrap();
+        let clock = Clock::frozen(GENERATED_AT.parse().unwrap());
+        let mut writer = StoreWriter::open(&self.at("store/usage.sqlite"), &clock).unwrap();
         writer
             .transaction("test", |store| {
                 store.execute(
