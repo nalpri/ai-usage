@@ -77,7 +77,8 @@ impl HistoryError {
             HistoryFault::NotUtf8 => "history-not-text",
             HistoryFault::TooLarge(_) => "history-too-large",
             HistoryFault::TooDeep(_) => "history-too-deep",
-            HistoryFault::TooManyFiles(_) => "history-too-many-files",
+            HistoryFault::TextOrder(_) => "text-order",
+            HistoryFault::TooManyEntries(_) => "history-too-many-entries",
         }
     }
 

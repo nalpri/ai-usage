@@ -6,7 +6,7 @@ mod support;
 use std::fs;
 
 use ai_usage_config::catalogue::SourceId;
-use ai_usage_control::command::{Command, Harness};
+use ai_usage_control::command::Command;
 use ai_usage_control::execution::Execution;
 use ai_usage_control::output::Output;
 use ai_usage_control::source_control::{Availability, LastOutcome, PublicationOutcome};
@@ -123,28 +123,18 @@ async fn sessions_are_collected_and_published() {
     let dropped = "Codex sessions dropped 1 unreadable history record(s); the affected sessions are lower bounds.";
     assert_eq!(told, [dropped]);
 
-    // Whoever asks for a fresh report gets one with what was written since.
+    // Whoever asks for a run is answered once what it changed is published.
     machine.codex_wrote("two", &history("two", "/work/lexer", 200));
-    let fresh = Command::CollectFreshReport {
-        harness: Some(Harness::Codex),
-        include_cursor: false,
-    };
-    let Output::Collection { publication, sources } = machine.ask(fresh.clone()).await else {
-        panic!("no collection");
-    };
-    let codex = sources.iter().find(|source| source.id == CODEX).unwrap();
-    assert_eq!(
-        (codex.last_outcome, codex.output_count),
-        (LastOutcome::Warning, Some(2))
-    );
+    let run = Command::RunSource { source_id: CODEX };
+    machine.ask(run.clone()).await;
     let first = [served("one", "Machine one", 100), served("two", "Machine one", 200)];
     assert_eq!(machine.served(), first);
+    let published = machine.status().await.current_publication();
+    assert!(published.is_some());
 
     // Nothing changed, so the report is the same.
-    let Output::Collection { publication: again, .. } = machine.ask(fresh).await else {
-        panic!("no collection");
-    };
-    assert_eq!(again.revision, publication.revision);
+    machine.ask(run).await;
+    assert_eq!(machine.status().await.current_publication(), published);
 
     let state = machine.status().await.source_control.publication;
     assert_eq!((state.last_outcome, state.dirty), (PublicationOutcome::Success, false));
