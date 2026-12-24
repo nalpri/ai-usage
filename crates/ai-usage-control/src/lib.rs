@@ -2,9 +2,12 @@
 //! loopback HTTP, and the client the web server, the CLI and the MCP server share. The Rust counterpart of
 //! `packages/usage-engine-control`.
 //!
-//! Report data never travels here: it stays in SQLite. The client sends the engine's token, so it accepts a numeric
-//! loopback address only, uses no proxy (`ClientBuilder::no_proxy`) and refuses redirects (`redirect::Policy::none`).
-//! `reqwest` does none of the three by itself.
+//! Report data never travels here: it stays in SQLite. The client sends the engine's token, so it connects to 127.0.0.1
+//! only, uses no proxy (`ClientBuilder::no_proxy`) and follows no redirect (`redirect::Policy::none`). `reqwest` does
+//! none of the three by itself.
+//!
+//! An engine reads and writes the [`document`]s, and publishes a [`rendezvous`] file with a [`token`]. A client only
+//! needs [`client`], with [`changes`] and [`execution`].
 
 pub mod bounds;
 pub mod changes;

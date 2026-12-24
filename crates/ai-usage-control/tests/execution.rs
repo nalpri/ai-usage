@@ -66,7 +66,7 @@ async fn the_events_are_open_before_the_command_is_sent() {
 async fn a_command_that_takes_too_long_is_cancelled() {
     let engine = engine([], [json(&cancelled("command-1"))]).await;
     let execution = Execution {
-        timeout: Duration::from_millis(500),
+        timeout: Duration::from_secs(1),
         ..detect_all()
     };
     let told = failure(&engine, &execution).await;

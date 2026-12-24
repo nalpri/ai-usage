@@ -78,9 +78,11 @@ impl Client {
 
     pub fn new(rendezvous: &Path, target: TargetId) -> Result<Self, ControlError> {
         // The token goes to this machine only: no proxy of the environment sees it, and no answer sends it elsewhere.
+        // A connection serves one request, since the next one may find another engine behind the same port.
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(Policy::none())
+            .pool_max_idle_per_host(0)
             .build()
             .map_err(|_| ControlError::known(ErrorCode::TransportFailed, Operation::Status))?;
         Ok(Self {

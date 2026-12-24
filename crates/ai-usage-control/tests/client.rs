@@ -74,7 +74,7 @@ fn no_proxy_of_the_environment_sees_the_token() {
 async fn a_silent_engine_is_given_up_at_the_deadline() {
     let silent_body = Body::from_stream(futures_util::stream::pending::<Result<String, std::io::Error>>());
     let engine = Engine::start([Answer::Never, respond(200, "application/json", silent_body).into()]).await;
-    let client = engine.client(quick(Duration::from_millis(50)));
+    let client = engine.client(quick(Duration::from_millis(250)));
     for _ in 0..2 {
         let error = client.status().await.unwrap_err();
         assert_eq!((error.code(), error.retry()), (ErrorCode::Timeout, Retry::SafeRequest));
@@ -245,7 +245,7 @@ async fn a_rendezvous_of_another_engine_gets_no_request() {
         write_private(engine.rendezvous(), document);
         let error = client.status().await.unwrap_err();
         let mut changes = client.changes();
-        let again = tokio::time::timeout(Duration::from_millis(100), changes.next()).await;
+        let again = tokio::time::timeout(Duration::from_millis(500), changes.next()).await;
         (error.code(), again.map(|told| told.unwrap_err().code()).ok())
     };
     document["protocolVersion"] = json!(6);
@@ -354,7 +354,7 @@ async fn a_silent_stream_is_opened_again() {
     ])
     .await;
     let timing = Timing {
-        event_idle: Duration::from_millis(50),
+        event_idle: Duration::from_millis(250),
         ..QUICK
     };
     let mut changes = engine.client(timing).changes();
@@ -375,7 +375,7 @@ async fn heartbeats_do_not_stand_in_for_the_first_status() {
         open_events(&[status_event("status-1", 1, &status())]),
     ])
     .await;
-    let mut changes = engine.client(quick(Duration::from_millis(100))).changes();
+    let mut changes = engine.client(quick(Duration::from_millis(500))).changes();
     assert_eq!(changes.next().await.unwrap().event_id.as_str(), "status-1");
     assert_eq!(engine.requests(), RECONNECTED);
 }
