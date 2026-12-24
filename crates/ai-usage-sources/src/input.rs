@@ -230,3 +230,90 @@ fn entries_of(directory: &Path) -> Result<Vec<(String, Metadata)>, HistoryFault>
     }
     Ok(entries)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that stops says where")]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const LIMITS: WalkLimits = WalkLimits {
+        depth: 2,
+        files: 100,
+        visited_files: 100,
+    };
+
+    fn is_history(name: &str) -> bool {
+        name.ends_with(".jsonl")
+    }
+
+    fn write(root: &Path, name: &str, seconds: u64) {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, name).unwrap();
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
+    }
+
+    #[test]
+    fn the_files_that_changed_last_are_kept() {
+        let root = TempDir::new().unwrap();
+        for index in 0..20 {
+            write(root.path(), &format!("{}/{index}.jsonl", index % 3), 1000 + index);
+        }
+        write(root.path(), "newest.txt", 9000);
+        let limits = WalkLimits { files: 4, ..LIMITS };
+        let found = newest_files(root.path(), limits, is_history).unwrap();
+        let mut names: Vec<_> = found.paths.iter().map(|path| path.file_name().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["16.jsonl", "17.jsonl", "18.jsonl", "19.jsonl"]);
+        assert_eq!(found.omitted.len(), 16);
+    }
+
+    #[test]
+    fn a_search_has_an_end() {
+        let root = TempDir::new().unwrap();
+        for name in ["a/b/1.jsonl", "a/b/2.jsonl", "a/b/no history"] {
+            write(root.path(), name, 1);
+        }
+        let fault = |limits| newest_files(root.path(), limits, is_history).unwrap_err().fault;
+        assert!(newest_files(root.path(), LIMITS, is_history).is_ok());
+        assert!(matches!(
+            fault(WalkLimits { depth: 1, ..LIMITS }),
+            HistoryFault::TooDeep(1)
+        ));
+        let few = WalkLimits {
+            visited_files: 1,
+            ..LIMITS
+        };
+        assert!(matches!(fault(few), HistoryFault::TooManyFiles(1)));
+    }
+
+    #[test]
+    fn no_link_is_followed() {
+        let root = TempDir::new().unwrap();
+        write(root.path(), "real/1.jsonl", 1);
+        let linked = root.path().join("linked");
+        symlink(root.path().join("real"), &linked).unwrap();
+        symlink(root.path().join("real/1.jsonl"), root.path().join("2.jsonl")).unwrap();
+        let found = newest_files(root.path(), LIMITS, is_history).unwrap();
+        assert_eq!(found.paths, [root.path().join("real/1.jsonl")]);
+        let failure = newest_files(&linked, LIMITS, is_history).unwrap_err();
+        assert!(matches!(failure.fault, HistoryFault::NotADirectory));
+        assert!(matches!(
+            OpenFile::open(&root.path().join("2.jsonl"), 100).err(),
+            Some(HistoryFault::NotAFile)
+        ));
+        assert!(
+            newest_files(&root.path().join("nowhere"), LIMITS, is_history)
+                .unwrap()
+                .paths
+                .is_empty()
+        );
+    }
+}

@@ -166,3 +166,162 @@ impl<Visit: FnMut(&str)> Records<Visit> {
         self.pending.clear();
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that stops says where")]
+mod tests {
+    use std::fs;
+    use std::io;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const LIMITS: ReadLimits = ReadLimits {
+        file_bytes: 1_000_000,
+        archive_content_bytes: 1_000_000,
+        record_bytes: 8,
+    };
+
+    /// Gives a text in pieces of a few bytes, as a slow disk could.
+    struct Pieces<'a> {
+        rest: &'a [u8],
+        size: usize,
+    }
+
+    impl Read for Pieces<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let (piece, rest) = self.rest.split_at(self.size.min(self.rest.len()));
+            buffer.get_mut(..piece.len()).unwrap().copy_from_slice(piece);
+            self.rest = rest;
+            Ok(piece.len())
+        }
+    }
+
+    fn read_in_pieces(text: &[u8], size: usize) -> Result<(Vec<String>, u64), HistoryFault> {
+        let mut lines = Vec::new();
+        let records = Records::new(LIMITS.record_bytes, |line: &str| lines.push(line.to_owned()));
+        let oversized = records.read_all(&mut Pieces { rest: text, size }, 1000, &CancellationToken::new())?;
+        Ok((lines, oversized))
+    }
+
+    #[test]
+    fn a_record_is_the_same_wherever_the_pieces_are_cut() {
+        // Eight bytes are a record, and nine are none. The end of a line counts for neither.
+        let text = "\u{feff}12345678\r\n123456789\r\n1234567é\n123456é\r\n\r\n\n1234567\r\r\nlast é";
+        let lines = ["12345678", "123456é", "", "", "1234567\r", "last é"];
+        for size in 1..=text.len() {
+            let (found, oversized) = read_in_pieces(text.as_bytes(), size).unwrap();
+            assert_eq!(found, lines, "in pieces of {size}");
+            assert_eq!(oversized, 2, "in pieces of {size}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_never_ends_is_dropped_as_it_comes() {
+        let text = "x".repeat(900);
+        assert_eq!(read_in_pieces(text.as_bytes(), 7).unwrap(), (Vec::new(), 1));
+        let mut records = Records::new(LIMITS.record_bytes, |_: &str| {});
+        records.push(&text);
+        assert_eq!(records.pending.capacity(), 0);
+    }
+
+    #[test]
+    fn a_text_that_is_no_utf8_is_refused() {
+        for text in [&b"ab\xffcd\n"[..], b"abc\xc3"] {
+            for size in 1..=text.len() {
+                assert!(matches!(read_in_pieces(text, size), Err(HistoryFault::NotUtf8)));
+            }
+        }
+    }
+
+    fn read_file(path: &Path, limits: ReadLimits) -> Result<Vec<String>, HistoryFault> {
+        let mut lines = Vec::new();
+        let read = read_records(path, limits, &CancellationToken::new(), |line| {
+            lines.push(line.to_owned())
+        });
+        read.map_err(|error| error.fault)?;
+        Ok(lines)
+    }
+
+    #[test]
+    fn an_archive_holds_the_same_records() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("history.jsonl.zst");
+        let archive = zstd::encode_all(&b"one\ntwo\n"[..], 3).unwrap();
+        fs::write(&path, &archive).unwrap();
+        assert_eq!(read_file(&path, LIMITS).unwrap(), ["one", "two"]);
+
+        // The end of a frame is missing while the harness still writes it.
+        for size in 0..archive.len() {
+            fs::write(&path, archive.get(..size).unwrap()).unwrap();
+            assert!(
+                matches!(read_file(&path, LIMITS), Err(HistoryFault::Archive(_))),
+                "{size} bytes"
+            );
+        }
+        fs::write(&path, [&archive[..], &archive].concat()).unwrap();
+        assert!(matches!(read_file(&path, LIMITS), Err(HistoryFault::Archive(_))));
+    }
+
+    #[test]
+    fn a_history_that_is_too_large_is_not_read() {
+        let directory = TempDir::new().unwrap();
+        let plain = directory.path().join("history.jsonl");
+        fs::write(&plain, "a\n".repeat(50)).unwrap();
+        let small = |file_bytes, archive_content_bytes| ReadLimits {
+            file_bytes,
+            archive_content_bytes,
+            ..LIMITS
+        };
+        assert_eq!(read_file(&plain, small(100, 1)).unwrap().len(), 50);
+        assert!(matches!(
+            read_file(&plain, small(99, 1000)),
+            Err(HistoryFault::TooLarge(99))
+        ));
+
+        // With the size of its content in the frame, then without.
+        let archive = directory.path().join("history.jsonl.zst");
+        let text = b"a\n".repeat(50_000);
+        let mut streamed = zstd::Encoder::new(Vec::new(), 3).unwrap();
+        io::copy(&mut &text[..], &mut streamed).unwrap();
+        for content in [zstd::bulk::compress(&text, 3).unwrap(), streamed.finish().unwrap()] {
+            assert!(content.len() < 1000);
+            fs::write(&archive, content).unwrap();
+            assert_eq!(read_file(&archive, small(200_000, 100_000)).unwrap().len(), 50_000);
+            assert!(matches!(
+                read_file(&archive, small(200_000, 99_999)),
+                Err(HistoryFault::TooLarge(99_999))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_reading_stops_when_it_is_cancelled() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("history.jsonl");
+        // More than one chunk.
+        fs::write(&path, "a\n".repeat(CHUNK_BYTES)).unwrap();
+        let cancellation = CancellationToken::new();
+        let mut visited = 0;
+        let read = read_records(&path, LIMITS, &cancellation, |_| {
+            visited += 1;
+            cancellation.cancel();
+        });
+        assert!(read.unwrap_err().is_cancelled());
+        assert_eq!(visited, CHUNK_BYTES / 2);
+    }
+
+    #[test]
+    fn a_file_that_another_one_replaced_was_not_read() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("history.jsonl");
+        let other = directory.path().join("other");
+        fs::write(&path, "a\n").unwrap();
+        fs::write(&other, "b\n").unwrap();
+        let read = read_records(&path, LIMITS, &CancellationToken::new(), |_| {
+            fs::rename(&other, &path).unwrap();
+        });
+        assert!(matches!(read.unwrap_err().fault, HistoryFault::Changed));
+    }
+}

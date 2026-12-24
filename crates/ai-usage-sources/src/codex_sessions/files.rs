@@ -132,3 +132,57 @@ fn where_it_may_be(listed: &Path, archived_sessions: &Path) -> Vec<PathBuf> {
     }
     places
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that stops says where")]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn read(path: &Path) -> Result<String, HistoryError> {
+        fs::read_to_string(path).map_err(|error| crate::input::HistoryFault::Io(error).at(path))
+    }
+
+    #[test]
+    fn a_history_is_found_where_codex_moved_it() {
+        let home = TempDir::new().unwrap();
+        let archived = home.path().join("archived");
+        fs::create_dir(&archived).unwrap();
+        let listed = home.path().join("rollout-1.jsonl");
+        assert!(read_where_it_went(&listed, &archived, read).unwrap_err().is_missing());
+        // The last one first, so that each goes before the one that was there.
+        for place in [
+            "archived/rollout-1.jsonl.zst",
+            "archived/rollout-1.jsonl",
+            "rollout-1.jsonl.zst",
+            "rollout-1.jsonl",
+        ] {
+            let path = home.path().join(place);
+            fs::write(&path, place).unwrap();
+            let found = read_where_it_went(&listed, &archived, read).unwrap();
+            assert_eq!(found, (path, place.to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_history_that_cannot_be_read_is_not_searched_elsewhere() {
+        let home = TempDir::new().unwrap();
+        let listed = home.path().join("rollout-1.jsonl");
+        fs::create_dir(&listed).unwrap();
+        fs::write(home.path().join("rollout-1.jsonl.zst"), "another").unwrap();
+        let failure = read_where_it_went(&listed, home.path(), read).unwrap_err();
+        assert_eq!(failure.path, listed);
+        assert!(!failure.is_missing());
+    }
+
+    #[test]
+    fn a_name_may_end_with_an_id_that_holds_dashes() {
+        let ids: Vec<&str> = session_ids_in("rollout-2026-a1-b2.jsonl.zst").collect();
+        assert_eq!(ids, ["rollout-2026-a1-b2", "2026-a1-b2", "a1-b2", "b2"]);
+        assert_eq!(stem_of("a.jsonl.zst.jsonl"), Some("a.jsonl.zst"));
+        assert_eq!(stem_of("a.zst"), None);
+    }
+}
