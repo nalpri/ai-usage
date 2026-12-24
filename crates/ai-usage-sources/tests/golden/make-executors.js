@@ -236,7 +236,9 @@ const observed = async ({ behaviour, clients, files: broken = {}, variables }) =
   const place = await realpath(await mkdtemp(path.join(tmpdir(), 'executors-')));
   try {
     await Promise.all(['bin', 'home'].map((directory) => mkdir(path.join(place, directory))));
-    await Promise.all(clients.map((name) => symlink(path.join(files, broken[name] ?? 'client'), path.join(place, 'bin', name))));
+    await Promise.all(
+      clients.map((name) => symlink(path.join(files, broken[name] ?? 'client'), path.join(place, 'bin', name))),
+    );
     await writeFile(path.join(place, 'home/behaviour'), behaviour);
     await writeFile(path.join(place, 'home/tools'), tools);
     const placed = Object.entries(variables).map(([name, value]) => [name, value.replaceAll('<root>', place)]);
