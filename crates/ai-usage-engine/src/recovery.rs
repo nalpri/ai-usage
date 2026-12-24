@@ -1,21 +1,24 @@
 //! What an earlier version or a client left on the disk and nothing uses any more. A start takes it away.
 //!
 //! The temporary root is shared with every other program of the user, or of the host. So a tree goes only when its name
-//! is one an earlier version gave, all of it belongs to this user alone, it is old enough and no running process owns
-//! it. Whatever is not so is left there and counted.
+//! is one an earlier version gave, all of it belongs to this user alone, it is old enough, no running process owns it and
+//! the engine was not told to keep anything in it. Whatever is not so is left there and counted.
+//!
+//! What was judged is what goes: whatever took its place meanwhile stays.
 
 use std::fmt;
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{Metadata, OpenOptions};
 use std::io::{self, Read as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use ai_usage_config::paths::RuntimePaths;
+use ai_usage_domain::json_input;
+use ai_usage_platform::process::owner::{MAX_SAFE_INTEGER, Owner, is_start};
 use jiff::{SignedDuration, Timestamp};
 use rustix::fs::OFlags;
-use rustix::io::Errno;
-use rustix::process::{Pid, getuid, test_kill_process};
-use serde::Deserialize;
+use rustix::process::getuid;
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::private_directory::{self, PrivateDirectoryError};
@@ -76,16 +79,58 @@ impl fmt::Display for Removed {
     }
 }
 
-pub(crate) fn remove_leftovers(paths: &RuntimePaths, now: Timestamp) -> Result<Removed, RecoveryError> {
+/// `logs` is the directory of the logs, when the operator named one.
+pub(crate) fn remove_leftovers(
+    paths: &RuntimePaths,
+    logs: Option<&Path>,
+    now: Timestamp,
+) -> Result<Removed, RecoveryError> {
     let mut removed = Removed::default();
     let is_old = |metadata: &Metadata| {
         let changed_ms = metadata.mtime() * 1000 + metadata.mtime_nsec() / 1_000_000;
         changed_ms <= now.as_millisecond() - i64::try_from(GRACE.as_millis()).unwrap_or(i64::MAX)
     };
-    remove_earlier_trees(&trusted_root(&paths.temporary_root)?, is_old, &mut removed)?;
-    private_directory::ensure(&paths.inbox)?;
+    let root = trusted_root(&paths.temporary_root)?;
+    remove_earlier_trees(&root, &places_in_use(paths, logs), is_old, &mut removed)?;
+    private_directory::require(&paths.inbox)?;
     remove_forgotten_handoffs(&paths.inbox, is_old, &mut removed)?;
     Ok(removed)
+}
+
+/// Where this engine keeps something, or was told to look for it. The temporary root is above every tree, and its home
+/// may be: only a tree that holds one of them has to stay.
+fn places_in_use(paths: &RuntimePaths, logs: Option<&Path>) -> Vec<PathBuf> {
+    let RuntimePaths {
+        database,
+        home,
+        inbox,
+        installation,
+        rendezvous,
+        state,
+        temporary_root,
+        working_directory,
+    } = paths;
+    let places = [
+        database,
+        home,
+        inbox,
+        installation,
+        rendezvous,
+        state,
+        temporary_root,
+        working_directory,
+    ];
+    let places = places.into_iter().map(PathBuf::as_path).chain(logs);
+    places.map(without_links).collect()
+}
+
+/// The path, without a link on the part of it that is there.
+fn without_links(path: &Path) -> PathBuf {
+    let resolved = path.ancestors().find_map(|ancestor| {
+        let resolved = std::fs::canonicalize(ancestor).ok()?;
+        Some(resolved.join(path.strip_prefix(ancestor).ok()?))
+    });
+    resolved.unwrap_or_else(|| path.to_owned())
 }
 
 /// The root without a link on the way to it.
@@ -97,14 +142,20 @@ fn trusted_root(root: &Path) -> Result<PathBuf, RecoveryError> {
     } else {
         metadata.mode() & SHARED == SHARED
     };
-    if metadata.is_dir() && is_trusted {
-        std::fs::canonicalize(root).map_err(|_| untrusted())
-    } else {
-        Err(untrusted())
+    if !(metadata.is_dir() && is_trusted) {
+        return Err(untrusted());
     }
+    let canonical = std::fs::canonicalize(root).map_err(|_| untrusted())?;
+    let is_the_same = std::fs::symlink_metadata(&canonical).is_ok_and(|found| identity(&found) == identity(&metadata));
+    if is_the_same { Ok(canonical) } else { Err(untrusted()) }
 }
 
-fn remove_earlier_trees(root: &Path, is_old: impl Fn(&Metadata) -> bool, removed: &mut Removed) -> io::Result<()> {
+fn remove_earlier_trees(
+    root: &Path,
+    in_use: &[PathBuf],
+    is_old: impl Fn(&Metadata) -> bool,
+    removed: &mut Removed,
+) -> io::Result<()> {
     for (index, entry) in std::fs::read_dir(root)?.enumerate() {
         if index == LARGEST_DIRECTORY {
             removed.suspicious += 1;
@@ -123,10 +174,11 @@ fn remove_earlier_trees(root: &Path, is_old: impl Fn(&Metadata) -> bool, removed
         }
         let path = root.join(&name);
         // One that is gone was taken away by its owner.
-        if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| is_old(&metadata)) {
+        let Some(judged) = std::fs::symlink_metadata(&path).ok().filter(&is_old) else {
             continue;
-        }
-        match remove_tree(root, &path) {
+        };
+        let is_free = !in_use.iter().any(|place| place.starts_with(&path));
+        match is_free.then(|| remove_tree(root, &path, identity(&judged))).flatten() {
             Some(tree) => {
                 removed.roots += 1;
                 removed.entries += tree.entries;
@@ -139,12 +191,13 @@ fn remove_earlier_trees(root: &Path, is_old: impl Fn(&Metadata) -> bool, removed
 }
 
 /// Takes a tree away under a name nobody else knows, once it was looked at under that name too. `None` when it stays.
-fn remove_tree(root: &Path, path: &Path) -> Option<Tree> {
-    let found = Tree::inspect(path)?;
+fn remove_tree(root: &Path, path: &Path, judged: Identity) -> Option<Tree> {
+    let is_judged = |tree: &Tree| tree.identity == judged;
+    Tree::inspect(path).filter(is_judged)?;
     let hidden = root.join(format!(".ai-usage-scavenge-{}-{}", std::process::id(), Uuid::new_v4()));
     std::fs::rename(path, &hidden).ok()?;
     let is_removed = Tree::inspect(&hidden)
-        .filter(|tree| tree.identity == found.identity)
+        .filter(is_judged)
         .filter(|_| std::fs::remove_dir_all(&hidden).is_ok());
     if is_removed.is_none() && std::fs::symlink_metadata(path).is_err() {
         drop(std::fs::rename(&hidden, path));
@@ -156,7 +209,7 @@ fn remove_tree(root: &Path, path: &Path) -> Option<Tree> {
 struct Tree {
     bytes: u64,
     entries: u64,
-    identity: (u64, u64),
+    identity: Identity,
 }
 
 impl Tree {
@@ -168,7 +221,7 @@ impl Tree {
         let mut tree = Self {
             bytes: 0,
             entries: 1,
-            identity: (metadata.dev(), metadata.ino()),
+            identity: identity(&metadata),
         };
         let mut directories = vec![root.to_owned()];
         while let Some(directory) = directories.pop() {
@@ -187,7 +240,7 @@ impl Tree {
                     return None;
                 }
                 tree.bytes = tree.bytes.checked_add(metadata.len())?;
-                if directory == root && path.ends_with(OWNER) && Owner::read(&path)?.may_run() {
+                if directory == root && path.ends_with(OWNER) && read_owner(&path)?.is_live() {
                     return None;
                 }
             }
@@ -196,39 +249,35 @@ impl Tree {
     }
 }
 
-/// The process that made a tree.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Owner {
-    pid: u64,
-    #[serde(rename = "processStartTimeTicks")]
-    _started_at: Option<String>,
-}
-
-impl Owner {
-    fn read(path: &Path) -> Option<Self> {
-        let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits();
-        let mut options = OpenOptions::new();
-        let file: File = options
-            .read(true)
-            .custom_flags(i32::try_from(flags).ok()?)
-            .open(path)
-            .ok()?;
-        let mut text = String::new();
-        file.take(LARGEST_OWNER + 1).read_to_string(&mut text).ok()?;
-        if u64::try_from(text.len()).ok()? > LARGEST_OWNER {
-            return None;
-        }
-        serde_json::from_str(&text).ok()
+/// The process that made a tree, as the tree says. `None` for anything else than what an earlier version wrote.
+fn read_owner(path: &Path) -> Option<Owner> {
+    let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits();
+    let mut options = OpenOptions::new();
+    let file = options
+        .read(true)
+        .custom_flags(i32::try_from(flags).ok()?)
+        .open(path)
+        .ok()?;
+    if !is_private_file(&file.metadata().ok()?) {
+        return None;
     }
-
-    /// Another process that has its number now is taken for it. Then the tree stays until a later start.
-    fn may_run(&self) -> bool {
-        match i32::try_from(self.pid).ok().and_then(Pid::from_raw) {
-            Some(pid) => test_kill_process(pid) != Err(Errno::SRCH),
-            None => true,
-        }
+    let mut text = String::new();
+    file.take(LARGEST_OWNER + 1).read_to_string(&mut text).ok()?;
+    if u64::try_from(text.len()).ok()? > LARGEST_OWNER {
+        return None;
     }
+    let document: Value = json_input::from_str(&text).ok()?;
+    let members = document.as_object().filter(|members| members.len() == 2)?;
+    let pid = members.get("pid")?.as_u64();
+    let start = match members.get("processStartTimeTicks")? {
+        Value::Null => None,
+        Value::String(start) if is_start(start) => Some(start.clone()),
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => return None,
+    };
+    Some(Owner {
+        pid: pid.filter(|pid| (1..=MAX_SAFE_INTEGER).contains(pid))?,
+        start,
+    })
 }
 
 /// Files a client handed over to an engine that never took them.
@@ -247,22 +296,24 @@ fn remove_forgotten_handoffs(
             removed.suspicious_in_inbox += 1;
             continue;
         }
-        let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
+        let path = entry.path();
+        let Some(judged) = std::fs::symlink_metadata(&path).ok().filter(&is_old) else {
             continue;
         };
-        if !is_old(&metadata) {
-            continue;
-        }
-        let is_safe =
-            metadata.is_file() && metadata.nlink() == 1 && is_own(&metadata) && is_closed_to_others(&metadata);
-        if is_safe && std::fs::remove_file(entry.path()).is_ok() {
+        if remove_file(&path, identity(&judged)) {
             removed.inbox_files += 1;
-            removed.inbox_bytes += metadata.len();
+            removed.inbox_bytes += judged.len();
         } else {
             removed.suspicious_in_inbox += 1;
         }
     }
     Ok(())
+}
+
+/// Takes the file away unless another one has its name now, or somebody else could read or change it.
+fn remove_file(path: &Path, judged: Identity) -> bool {
+    let is_judged = |found: Metadata| is_private_file(&found) && identity(&found) == judged;
+    std::fs::symlink_metadata(path).is_ok_and(is_judged) && std::fs::remove_file(path).is_ok()
 }
 
 fn is_handoff(name: &str) -> bool {
@@ -272,6 +323,17 @@ fn is_handoff(name: &str) -> bool {
             && name.bytes().all(is_allowed)
             && name.starts_with(|first: char| first.is_ascii_alphanumeric())
     })
+}
+
+/// The device and the number of the file on it.
+type Identity = (u64, u64);
+
+fn identity(metadata: &Metadata) -> Identity {
+    (metadata.dev(), metadata.ino())
+}
+
+fn is_private_file(metadata: &Metadata) -> bool {
+    metadata.is_file() && metadata.nlink() == 1 && is_own(metadata) && is_closed_to_others(metadata)
 }
 
 fn is_own(metadata: &Metadata) -> bool {
@@ -314,7 +376,7 @@ mod tests {
         path
     }
 
-    fn remove(root: &Path, now: Timestamp) -> Result<Removed, RecoveryError> {
+    fn paths(root: &Path) -> RuntimePaths {
         let variable = |name: &str| {
             let place = match name {
                 "AI_USAGE_TEMP_ROOT" => "temporary",
@@ -329,7 +391,11 @@ mod tests {
             system_home: None,
             working_directory: Some(root.to_owned()),
         };
-        remove_leftovers(&RuntimePaths::resolve(&environment, None).unwrap(), now)
+        RuntimePaths::resolve(&environment, None).unwrap()
+    }
+
+    fn remove(root: &Path, now: Timestamp) -> Result<Removed, RecoveryError> {
+        remove_leftovers(&paths(root), None, now)
     }
 
     fn place() -> (tempfile::TempDir, PathBuf) {
@@ -337,6 +403,7 @@ mod tests {
         std::fs::set_permissions(place.path(), Permissions::from_mode(0o700)).unwrap();
         let root = place.path().canonicalize().unwrap();
         directory(&root.join("temporary"));
+        directory(&root.join("state"));
         (place, root)
     }
 
@@ -376,6 +443,54 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_that_holds_what_the_engine_was_told_to_use_stays() {
+        let (_place, root) = place();
+        let tree = earlier_tree(&root.join("temporary"), "ai-usage-report-revisions-Ab1234");
+        directory(&tree.join("db"));
+        file(&tree.join("db/usage.sqlite"), "a store");
+        symlink(&tree, root.join("linked")).unwrap();
+        let stays = |change: &dyn Fn(&mut RuntimePaths), logs: Option<&Path>| {
+            let mut paths = paths(&root);
+            change(&mut paths);
+            let removed = remove_leftovers(&paths, logs, tomorrow()).unwrap();
+            assert_eq!((removed.roots, removed.suspicious), (0, 1));
+            assert!(tree.join("db/usage.sqlite").exists());
+        };
+        stays(&|paths| paths.database = tree.join("db/usage.sqlite"), None);
+        // A store that is not there yet, and one that a link leads to.
+        stays(&|paths| paths.database = tree.join("later/usage.sqlite"), None);
+        stays(&|paths| paths.database = root.join("linked/db/usage.sqlite"), None);
+        stays(&|paths| paths.home = tree.clone(), None);
+        stays(&|paths| paths.installation = tree.join("db"), None);
+        stays(&|paths| paths.working_directory = tree.join("db"), None);
+        stays(&|_| {}, Some(&tree.join("logs")));
+        assert_eq!(remove(&root, tomorrow()).unwrap().roots, 1);
+    }
+
+    #[test]
+    fn what_took_the_place_of_a_leftover_stays() {
+        let (_place, root) = place();
+        let judge = |path: &Path| identity(&std::fs::symlink_metadata(path).unwrap());
+        let temporary = root.join("temporary");
+        let tree = earlier_tree(&temporary, "ai-usage-report-revisions-Ab1234");
+        let judged = judge(&tree);
+        std::fs::rename(&tree, root.join("moved")).unwrap();
+        earlier_tree(&temporary, "ai-usage-report-revisions-Ab1234");
+        assert!(remove_tree(&temporary, &tree, judged).is_none());
+        assert!(tree.join("artifact.bin").exists());
+        assert!(remove_tree(&temporary, &tree, judge(&tree)).is_some());
+
+        let handoff = root.join("state/one.upload");
+        file(&handoff, "judged");
+        let judged = judge(&handoff);
+        std::fs::rename(&handoff, root.join("state/moved")).unwrap();
+        file(&handoff, "another");
+        assert!(!remove_file(&handoff, judged));
+        assert!(handoff.exists());
+        assert!(remove_file(&handoff, judge(&handoff)));
+    }
+
+    #[test]
     fn a_tree_that_may_be_in_use_or_leads_elsewhere_stays() {
         let (_place, root) = place();
         let temporary = root.join("temporary");
@@ -389,12 +504,24 @@ mod tests {
         symlink(&root, temporary.join("ai-usage-report-revisions-direct")).unwrap();
         let this = std::process::id();
         owned_by("living", &format!(r#"{{"pid":{this},"processStartTimeTicks":null}}"#));
-        owned_by("broken", "{}");
+        for (letters, owner) in [
+            ("broken", "{}"),
+            ("nostrt", r#"{"pid":2147483647}"#),
+            ("notick", r#"{"pid":2147483647,"processStartTimeTicks":"no ticks"}"#),
+            ("number", r#"{"pid":2147483647,"processStartTimeTicks":1}"#),
+            ("nobody", r#"{"pid":0,"processStartTimeTicks":null}"#),
+            (
+                "others",
+                r#"{"pid":2147483647,"processStartTimeTicks":null,"host":"one"}"#,
+            ),
+        ] {
+            owned_by(letters, owner);
+        }
         let long = "1".repeat(2000);
         owned_by("larger", &format!(r#"{{"pid":1,"processStartTimeTicks":"{long}"}}"#));
         let before = std::fs::read_dir(&temporary).unwrap().count();
         let expected = Removed {
-            suspicious: 7,
+            suspicious: 12,
             ..Removed::default()
         };
         assert_eq!(remove(&root, tomorrow()).unwrap(), expected);
@@ -403,7 +530,10 @@ mod tests {
 
         let gone = i32::MAX;
         owned_by("vacant", &format!(r#"{{"pid":{gone},"processStartTimeTicks":"1"}}"#));
-        assert_eq!(remove(&root, tomorrow()).unwrap().roots, 1);
+        owned_by("unsaid", &format!(r#"{{"pid":{gone},"processStartTimeTicks":null}}"#));
+        // Another process has the number now.
+        owned_by("reused", &format!(r#"{{"pid":{this},"processStartTimeTicks":"1"}}"#));
+        assert_eq!(remove(&root, tomorrow()).unwrap().roots, 3);
     }
 
     #[test]
@@ -423,7 +553,7 @@ mod tests {
     fn a_handoff_nobody_took_goes() {
         let (_place, root) = place();
         let inbox = root.join("state/inbox");
-        private_directory::ensure(&inbox).unwrap();
+        directory(&inbox);
         file(&inbox.join("handoff-1.upload"), "1234");
         for stays in [".hidden.upload", "handoff-1.txt", ".upload"] {
             file(&inbox.join(stays), "stays");
@@ -442,5 +572,14 @@ mod tests {
         };
         assert_eq!(remove(&root, tomorrow()).unwrap(), expected);
         assert_eq!(std::fs::read_dir(&inbox).unwrap().count(), 4);
+
+        // One that others may look into is refused as it is.
+        file(&inbox.join("handoff-2.upload"), "1234");
+        for mode in [0o755, 0o500] {
+            std::fs::set_permissions(&inbox, Permissions::from_mode(mode)).unwrap();
+            assert!(matches!(remove(&root, tomorrow()), Err(RecoveryError::Inbox(_))));
+            assert_eq!(std::fs::metadata(&inbox).unwrap().mode() & 0o777, mode);
+            assert!(inbox.join("handoff-2.upload").exists());
+        }
     }
 }

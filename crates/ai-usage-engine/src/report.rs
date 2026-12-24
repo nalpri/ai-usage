@@ -10,11 +10,15 @@ use std::{fmt, thread};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::CommandName;
+use tokio_util::sync::CancellationToken;
 
 /// The lines that may wait for whoever reads standard error.
 const WAITING: usize = 256;
 /// How long the end of the process waits for its last lines to be read.
 const LAST_LINES: Duration = Duration::from_secs(1);
+
+/// How long the answer may still wait for its reader once the engine was told to stop.
+const LAST_READER: Duration = Duration::from_secs(5);
 
 static JOURNAL: LazyLock<Arc<Journal>> = LazyLock::new(|| Journal::writing_to(io::stderr()));
 
@@ -190,11 +194,20 @@ pub(crate) fn finish() {
     JOURNAL.finish();
 }
 
-/// The document that whoever started the engine asked for.
-pub(crate) fn answer(document: impl fmt::Display) -> io::Result<()> {
-    let mut output = io::stdout().lock();
-    writeln!(output, "{document}")?;
-    output.flush()
+/// Writes the document that whoever started the engine asked for. They may take as long as they like to read it, until
+/// `stopping`: whoever waits here holds nothing that somebody else could need.
+pub(crate) async fn answer(document: String, stopping: CancellationToken) -> io::Result<()> {
+    let mut writing = tokio::task::spawn_blocking(move || {
+        let mut output = io::stdout().lock();
+        writeln!(output, "{document}")?;
+        output.flush()
+    });
+    let written = tokio::select! {
+        biased;
+        written = &mut writing => written,
+        () = stopping.cancelled() => tokio::time::timeout(LAST_READER, writing).await?,
+    };
+    written.map_err(io::Error::other)?
 }
 
 pub(crate) fn cleanup_failed(cleanup: Cleanup) {

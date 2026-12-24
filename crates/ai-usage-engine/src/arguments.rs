@@ -26,6 +26,7 @@ pub(crate) enum Mode {
     },
 }
 
+/// Why there is no mode. Only the tests read it: a journal is no place for the arguments.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub(crate) enum ArgumentError {
     #[error("Usage engine mode must be serve, once, check, or backup.")]

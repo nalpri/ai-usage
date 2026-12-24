@@ -4,10 +4,13 @@
 mod support;
 
 use std::io::Write as _;
-use std::process::Output;
+use std::os::unix::process::CommandExt as _;
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use ai_usage_platform::clock::Clock;
+use ai_usage_store_writer::StoreWriter;
+use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
 use support::{LONGEST, Machine, answering};
 
@@ -88,7 +91,7 @@ async fn one_command_that_is_interrupted_says_so_with_its_code() {
 }
 
 #[tokio::test]
-async fn an_outcome_that_nobody_reads_does_not_keep_the_signals_away() {
+async fn an_outcome_that_nobody_reads_keeps_neither_the_store_nor_the_signals() {
     let machine = Machine::new(&answering());
     let (unread, mut output) = std::io::pipe().unwrap();
     let command = run_codex();
@@ -97,11 +100,21 @@ async fn an_outcome_that_nobody_reads_does_not_keep_the_signals_away() {
     let filling = std::thread::spawn(move || while output.write_all(&[b' '; 4096]).is_ok() {});
     machine.has("home/processes").await;
     machine.has_no_client_left().await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let deadline = Instant::now() + LONGEST;
+    while machine.stored() != ["usage.sqlite"] {
+        assert!(Instant::now() < deadline, "the store is not free");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Another engine can have it already.
+    assert_eq!(machine.run(&["once", &command]).await.status.code(), Some(0));
+
+    // The second signal ends at once what the first one leaves a few seconds to.
     engine.signal(Signal::TERM);
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    engine.signal(Signal::TERM);
-    assert_eq!(engine.ended().await.0, Some(143));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    engine.signal(Signal::INT);
+    let (code, said) = engine.ended().await;
+    assert_eq!(code, Some(130));
+    assert!(said.contains("forced shutdown"), "{said}");
     drop(unread);
     filling.join().unwrap();
 }
@@ -110,25 +123,34 @@ async fn an_outcome_that_nobody_reads_does_not_keep_the_signals_away() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn one_command_ends_with_the_program_that_asked_for_it() {
-    let machine = Machine::new(WAITING);
-    let mut parent = machine.program("/bin/sh");
-    parent.args(["-c", "\"$0\" once \"$1\" & echo $! >home/engine; wait"]);
-    parent.args([env!("CARGO_BIN_EXE_ai-usage-engine"), &run_codex()]);
-    let mut parent = parent.spawn().unwrap();
-    machine.has("home/arrived").await;
-    let engine = machine.noted("engine").pop().unwrap();
-    let engine = Pid::from_raw(engine.parse().unwrap()).unwrap();
-    assert!(test_kill_process(engine).is_ok());
-    kill_process(Pid::from_child(&parent), Signal::KILL).unwrap();
-    parent.wait().unwrap();
+    // In a terminal, Ctrl-C reaches both. The end of the parent is then no second signal.
+    for (signal, reaches_both) in [(Signal::KILL, false), (Signal::INT, true), (Signal::TERM, true)] {
+        let machine = Machine::new(WAITING);
+        let mut parent = machine.program("/bin/sh");
+        parent.args(["-c", "\"$0\" once \"$1\" & echo $! >home/engine; wait"]);
+        parent.args([env!("CARGO_BIN_EXE_ai-usage-engine"), &run_codex()]);
+        let mut parent = parent.process_group(0).spawn().unwrap();
+        machine.has("home/arrived").await;
+        let engine = machine.noted("engine").pop().unwrap();
+        let engine = Pid::from_raw(engine.parse().unwrap()).unwrap();
+        assert!(test_kill_process(engine).is_ok());
+        let parent_id = Pid::from_child(&parent);
+        if reaches_both {
+            kill_process_group(parent_id, signal).unwrap();
+        } else {
+            kill_process(parent_id, signal).unwrap();
+        }
+        parent.wait().unwrap();
 
-    let deadline = Instant::now() + LONGEST;
-    while test_kill_process(engine).is_ok() {
-        assert!(Instant::now() < deadline, "the engine goes on");
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        let deadline = Instant::now() + LONGEST;
+        while test_kill_process(engine).is_ok() {
+            assert!(Instant::now() < deadline, "the engine goes on");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        machine.has_no_client_left().await;
+        // One that was forced to end leaves its lock.
+        assert_eq!(machine.stored(), ["usage.sqlite"], "{signal:?}");
     }
-    machine.has_no_client_left().await;
-    assert_eq!(machine.stored(), ["usage.sqlite"]);
 }
 
 #[tokio::test]
@@ -187,12 +209,50 @@ async fn a_store_is_copied_while_an_engine_writes_it() {
     assert!(machine.path("copies").join(report["file"].as_str().unwrap()).is_file());
     assert_eq!(engine.stop().await.0, Some(0));
 
+    // It may lead through a directory that is not there.
+    let copied = machine.run(&["backup", "--to", "none/../other/./copies"]).await;
+    let report = document(&copied);
+    assert!(
+        machine
+            .path("other/copies")
+            .join(report["file"].as_str().unwrap())
+            .is_file()
+    );
+    assert!(!machine.path("none").exists());
+
     std::fs::write(machine.path("taken"), "").unwrap();
     let refused = machine.run(&["backup", "--to", "taken"]).await;
     assert_eq!(refused.status.code(), Some(1));
     let report = document(&refused);
     assert_eq!(report["ok"], false);
     assert!(report["reason"].is_string(), "{report}");
+}
+
+#[tokio::test]
+async fn a_copy_that_is_interrupted_is_finished() {
+    let machine = Machine::new("");
+    let mut store =
+        StoreWriter::open(&machine.path("store/usage.sqlite"), &Clock::from_environment().unwrap()).unwrap();
+    // Large enough to be interrupted.
+    let fill = "CREATE TABLE filling AS
+                WITH RECURSIVE counted(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM counted WHERE n < 64)
+                SELECT randomblob(1000000) AS content FROM counted";
+    store
+        .transaction("fill", |transaction| Ok(transaction.execute_batch(fill)?))
+        .unwrap();
+    drop(store);
+
+    let copying = machine.start_with(&["backup", "--to", "copies"], Stdio::null());
+    let deadline = Instant::now() + LONGEST;
+    while machine.names_in("copies").is_empty() {
+        assert!(Instant::now() < deadline, "no copy begins");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    copying.signal(Signal::TERM);
+    assert_eq!(copying.ended().await, (Some(0), String::new()));
+    let names = machine.names_in("copies");
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(!names.iter().any(|name| name.contains("partial")), "{names:?}");
 }
 
 #[tokio::test]
@@ -203,6 +263,7 @@ async fn what_is_no_mode_is_refused_before_anything_is_made() {
         &["watch"],
         &["serve", "--port", "none"],
         &["once", "{}"],
+        &["once", "{\"secret\\nname\":1}"],
         &["check", "now"],
         &["backup", "copies"],
     ] {
@@ -212,9 +273,8 @@ async fn what_is_no_mode_is_refused_before_anything_is_made() {
             (Some(1), 0),
             "{arguments:?}"
         );
-        let said = errors(&refused);
-        assert!(said.ends_with(&format!("{FAILED}startup-failure\n")), "{said}");
-        assert_eq!(said.lines().count(), 3, "{said}");
+        // Nothing of what was asked is told.
+        assert_eq!(errors(&refused), format!("{FAILED}startup-failure\n"));
     }
     assert!(!machine.path("store").exists() && !machine.path("state").exists());
 }

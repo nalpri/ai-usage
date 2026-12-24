@@ -148,17 +148,21 @@ impl Machine {
         }
     }
 
-    /// Runs the engine to its end, and gives what it said.
+    /// Runs the engine to its end, and gives what it said. One that does not end is killed.
     pub async fn run(&self, arguments: &[&str]) -> Output {
         let mut engine = self.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
         engine.args(arguments);
-        let running = tokio::task::spawn_blocking(move || engine.output());
-        tokio::time::timeout(LONGEST, running).await.unwrap().unwrap().unwrap()
+        let running = tokio::process::Command::from(engine).kill_on_drop(true).output();
+        tokio::time::timeout(LONGEST, running).await.unwrap().unwrap()
     }
 
     /// The names in the directory of the store.
     pub fn stored(&self) -> Vec<String> {
-        let entries = std::fs::read_dir(self.path("store")).into_iter().flatten().flatten();
+        self.names_in("store")
+    }
+
+    pub fn names_in(&self, directory: &str) -> Vec<String> {
+        let entries = std::fs::read_dir(self.path(directory)).into_iter().flatten().flatten();
         let mut names: Vec<_> = entries.map(|entry| entry.file_name().into_string().unwrap()).collect();
         names.sort();
         names

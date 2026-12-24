@@ -33,7 +33,7 @@ use crate::report::{self, Cleanup, Phase, StartupFailure};
 use crate::schedule::state::State;
 use crate::schedule::{Collecting, Schedule, Setup};
 use crate::store::{Store, WriteError};
-use crate::{private_directory, publication, recovery, sources, suspension};
+use crate::{log_settings, private_directory, publication, recovery, sources, suspension};
 
 /// Empty, for the clients that are asked for a quota. They must find no project where they start.
 const QUOTA_HELPERS: &str = "quota-helpers";
@@ -61,7 +61,8 @@ pub(crate) async fn serve(settings: Settings, port: u16, stopping: CancellationT
 }
 
 /// Starts an engine for one command, which no client can reach, and gives everything back. The outcome is written as
-/// soon as it is known: what is left to do cannot change it.
+/// soon as it is known: what is left to do cannot change it. Nothing waits for whoever reads it but the end of the
+/// process.
 ///
 /// Says whether the command did what was asked, and `None` when the engine was told to stop first.
 pub(crate) async fn once(
@@ -70,6 +71,7 @@ pub(crate) async fn once(
     stopping: CancellationToken,
 ) -> Result<Option<bool>, StartupFailure> {
     let mut has_started = false;
+    let mut telling = None;
     let running = async |runtime: &Runtime| {
         has_started = true;
         let command_id = request.command_id.clone();
@@ -89,20 +91,23 @@ pub(crate) async fn once(
                 instance_id: settings.instance_id.clone(),
             },
         };
-        let told = match outcome.to_json() {
-            Ok(outcome) => blocking(&stopping, move || report::answer(outcome)).await,
-            Err(_) => None,
+        let Ok(outcome) = outcome.to_json() else {
+            return (Err(StartupFailure::Unnamed), Left::Nothing);
         };
-        let told = if told.is_some_and(|told| told.is_ok()) {
-            Ok(has_succeeded)
-        } else {
-            Err(StartupFailure::Unnamed)
-        };
-        (told, Left::Nothing)
+        telling = Some(tokio::spawn(report::answer(outcome, stopping.clone())));
+        (Ok(has_succeeded), Left::Nothing)
     };
     let ended = hold_lease(&settings, Collecting::OnDemand, &stopping, running).await;
+    let is_told = match telling {
+        Some(telling) => telling.await.is_ok_and(|told| told.is_ok()),
+        None => true,
+    };
     // An engine that has started and fails did not fail to start.
-    ended.map_err(|failure| if has_started { StartupFailure::Command } else { failure })
+    match ended.map_err(|failure| if has_started { StartupFailure::Command } else { failure })? {
+        Some(_) if !is_told && stopping.is_cancelled() => Ok(None),
+        Some(_) if !is_told => Err(StartupFailure::Command),
+        ended => Ok(ended),
+    }
 }
 
 /// Runs an engine for as long as `work` takes. `None` when it was told to stop before the work was done.
@@ -126,7 +131,7 @@ async fn hold_lease<Done>(
             released.await.is_some_and(|released| released.is_ok())
         }
         Left::RendezvousFile => return done.and(Err(StartupFailure::Unnamed)),
-        Left::OpenStore => false,
+        Left::Work => false,
     };
     if !is_given_back {
         report::cleanup_failed(Cleanup::Runtime);
@@ -151,8 +156,7 @@ async fn unless_stuck<T>(stopping: &CancellationToken, step: impl Future<Output 
     tokio::time::timeout(GIVING_UP, step).await.ok()
 }
 
-/// Runs what blocks, on the disk or on an output that nobody reads, on a thread of its own, so that this task goes on
-/// hearing the signals. `None` when it may
+/// Runs what blocks on the disk on a thread of its own, so that this task goes on hearing the signals. `None` when it may
 /// still run a moment after `stopping`.
 async fn blocking<T: Send + 'static>(
     stopping: &CancellationToken,
@@ -166,7 +170,21 @@ enum Left {
     Nothing,
     /// Or the file of somebody else in its place.
     RendezvousFile,
-    OpenStore,
+    /// Something that may still use the store, or change the disk.
+    Work,
+}
+
+/// A start that failed, and what it left.
+struct Unstarted {
+    failure: StartupFailure,
+    left: Left,
+}
+
+impl From<StartupFailure> for Unstarted {
+    fn from(failure: StartupFailure) -> Self {
+        let left = Left::Nothing;
+        Self { failure, left }
+    }
 }
 
 async fn hold_store<Done>(
@@ -183,20 +201,20 @@ async fn hold_store<Done>(
     let store = match unless_stuck(stopping, Store::open(database, settings.clock)).await {
         Some(Ok(store)) => store,
         Some(Err(error)) => return (Err(of_store(Phase::StoreInitialization, &error)), Left::Nothing),
-        None => return (Err(StartupFailure::Unnamed), Left::OpenStore),
+        None => return (Err(StartupFailure::Unnamed), Left::Work),
     };
     let (done, left) = match Runtime::start(settings, collecting, &store, stopping).await {
         Ok(runtime) => {
             let (done, left) = work(&runtime).await;
             // What still runs then can still write.
             let is_over = tokio::time::timeout(GIVING_UP, runtime.stop()).await.is_ok();
-            (done, if is_over { left } else { Left::OpenStore })
+            (done, if is_over { left } else { Left::Work })
         }
-        Err(failure) => (Err(failure), Left::Nothing),
+        Err(Unstarted { failure, left }) => (Err(failure), left),
     };
     match tokio::time::timeout(GIVING_UP, store.close()).await {
         Ok(Ok(())) => (done, left),
-        Ok(Err(_)) | Err(_) => (done, Left::OpenStore),
+        Ok(Err(_)) | Err(_) => (done, Left::Work),
     }
 }
 
@@ -279,7 +297,7 @@ impl Runtime {
         collecting: Collecting,
         store: &Store,
         stopping: &CancellationToken,
-    ) -> Result<Self, StartupFailure> {
+    ) -> Result<Self, Unstarted> {
         let Settings {
             clock,
             environment,
@@ -287,7 +305,6 @@ impl Runtime {
             paths,
             ..
         } = settings;
-        let failed_in = |phase| StartupFailure::In { phase, reason: None };
         // A start that is told to stop ends the step it is in, and begins no other.
         let go_on = || {
             if stopping.is_cancelled() {
@@ -299,9 +316,7 @@ impl Runtime {
         go_on()?;
         let (files, own_clock) = (ConfigFiles::of(paths), *clock);
         let configuration = blocking(stopping, move || Configuration::read(&files, &own_clock)).await;
-        let Some(Ok(Configuration { machine, policies })) = configuration else {
-            return Err(failed_in(Phase::ConfigValidation));
-        };
+        let Configuration { machine, policies } = finished(configuration, Phase::ConfigValidation)?;
 
         go_on()?;
         let now = clock.now();
@@ -318,18 +333,19 @@ impl Runtime {
         });
         let recovered = unless_stuck(stopping, recovered).await.ok_or(StartupFailure::Unnamed)?;
         let published = recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
-        let places = paths.clone();
-        let removing = blocking(stopping, move || recovery::remove_leftovers(&places, now));
-        let Some(Ok(removed)) = removing.await else {
-            return Err(failed_in(Phase::Recovery));
-        };
-        report::line(removed);
+        let (places, logs) = (
+            paths.clone(),
+            environment.get(log_settings::DIRECTORY).map(PathBuf::from),
+        );
+        let removing = blocking(stopping, move || {
+            recovery::remove_leftovers(&places, logs.as_deref(), now)
+        });
+        report::line(finished(removing.await, Phase::Recovery)?);
 
         go_on()?;
         let state = paths.state.clone();
-        let Some(Ok(empty_directory)) = blocking(stopping, move || quota_directory(&state)).await else {
-            return Err(failed_in(Phase::SourceControlStart));
-        };
+        let empty_directory = blocking(stopping, move || quota_directory(&state)).await;
+        let empty_directory = finished(empty_directory, Phase::SourceControlStart)?;
         let sources = sources::ported(&Arc::new(sources::Host {
             clock: *clock,
             home: paths.home.clone(),
@@ -365,7 +381,7 @@ impl Runtime {
         // It only looks for the input of the sources, which can be left at any time.
         let (schedule, scheduling) = tokio::select! {
             started = starting => started,
-            () = stopping.cancelled() => return Err(StartupFailure::Unnamed),
+            () = stopping.cancelled() => return Err(StartupFailure::Unnamed.into()),
         };
         let told = Arc::clone(&board);
         let scheduling = tokio::spawn(async move {
@@ -404,6 +420,13 @@ impl Runtime {
         // None of them fails: what a command or a source does wrong ends with it.
         drop(tokio::join!(self.scheduling, ordinary, overtaking));
     }
+}
+
+/// What a step on the disk gave. One that is given up may still go on.
+fn finished<T, E>(step: Option<Result<T, E>>, phase: Phase) -> Result<T, Unstarted> {
+    let failure = StartupFailure::In { phase, reason: None };
+    let left = Left::Work;
+    step.ok_or(Unstarted { failure, left })?.map_err(|_| failure.into())
 }
 
 fn quota_directory(state: &Path) -> Result<PathBuf, private_directory::PrivateDirectoryError> {
@@ -510,6 +533,20 @@ mod tests {
         assert!(heard.await.is_err());
         answer.send("written").unwrap();
         assert_eq!(working.await, Some(Ok("written")));
+    }
+
+    #[test]
+    fn a_step_that_is_given_up_keeps_the_lease_of_the_engine() {
+        let failure = StartupFailure::In {
+            phase: Phase::Recovery,
+            reason: None,
+        };
+        let step = |step: Option<Result<(), ()>>| finished(step, Phase::Recovery);
+        assert!(step(Some(Ok(()))).is_ok());
+        assert!(
+            matches!(step(Some(Err(()))), Err(Unstarted { failure: told, left: Left::Nothing }) if told == failure)
+        );
+        assert!(matches!(step(None), Err(Unstarted { failure: told, left: Left::Work }) if told == failure));
     }
 
     #[tokio::test(start_paused = true)]

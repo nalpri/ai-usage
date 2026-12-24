@@ -58,10 +58,8 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode, StartupFailure> {
-    let mode = Mode::parse(std::env::args_os().skip(1)).map_err(|error| {
-        report::line(error);
-        StartupFailure::Unnamed
-    })?;
+    // What is wrong with the arguments is not told: they can hold paths and more.
+    let mode = Mode::parse(std::env::args_os().skip(1)).map_err(|_| StartupFailure::Unnamed)?;
     if let Some(reason) = log_settings::refusal(|name| std::env::var_os(name)) {
         return Err(StartupFailure::Setting(reason));
     }
@@ -97,9 +95,9 @@ fn once(request: CommandRequest) -> Result<ExitCode, StartupFailure> {
     })
 }
 
-/// Runs an engine that a signal stops. The second one ends the process, whatever the engine still does.
+/// Runs what a signal stops. The second one ends the process, whatever is still being done.
 fn until_stopped(
-    engine: impl AsyncFnOnce(CancellationToken, &Cell<Option<u8>>) -> Result<ExitCode, StartupFailure>,
+    work: impl AsyncFnOnce(CancellationToken, &Cell<Option<u8>>) -> Result<ExitCode, StartupFailure>,
 ) -> Result<ExitCode, StartupFailure> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(THREADS)
@@ -111,7 +109,7 @@ fn until_stopped(
         let stopping = CancellationToken::new();
         let stopped_by = Cell::new(None);
         tokio::select! {
-            ended = Box::pin(engine(stopping.clone(), &stopped_by)) => ended,
+            ended = Box::pin(work(stopping.clone(), &stopped_by)) => ended,
             code = signals.watch(stopping, &stopped_by) => Ok(ExitCode::from(code)),
         }
     });
@@ -120,21 +118,45 @@ fn until_stopped(
 }
 
 fn check() -> Result<ExitCode, StartupFailure> {
-    let report = maintenance::check(&paths()?).map_err(|_| StartupFailure::Unnamed)?;
-    answer(&report, report.is_ok())
+    let paths = paths()?;
+    to_its_end(move || {
+        let report = maintenance::check(&paths).map_err(|_| StartupFailure::Unnamed)?;
+        Answer::of(&report, report.is_ok())
+    })
 }
 
 fn back_up(directory: &Path) -> Result<ExitCode, StartupFailure> {
-    let paths = paths()?;
+    let (paths, clock) = (paths()?, clock()?);
     let directory = resolve_from(&paths.working_directory, directory);
-    let report = maintenance::back_up(&paths, &directory, &clock()?);
-    answer(&report, report.is_ok())
+    to_its_end(move || {
+        let report = maintenance::back_up(&paths, &directory, &clock);
+        Answer::of(&report, report.is_ok())
+    })
 }
 
-fn answer(report: &impl Serialize, is_ok: bool) -> Result<ExitCode, StartupFailure> {
-    let document = serde_json::to_string(report).map_err(|_| StartupFailure::Unnamed)?;
-    report::answer(document).map_err(|_| StartupFailure::Unnamed)?;
-    Ok(if is_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+struct Answer {
+    document: String,
+    is_ok: bool,
+}
+
+impl Answer {
+    fn of(report: &impl Serialize, is_ok: bool) -> Result<Self, StartupFailure> {
+        let document = serde_json::to_string(report).map_err(|_| StartupFailure::Unnamed)?;
+        Ok(Self { document, is_ok })
+    }
+}
+
+/// Does what needs no engine, and says how it ended. The first signal lets it end, so that no half of a copy stays.
+fn to_its_end(
+    work: impl FnOnce() -> Result<Answer, StartupFailure> + Send + 'static,
+) -> Result<ExitCode, StartupFailure> {
+    until_stopped(async |stopping, _| {
+        let done = tokio::task::spawn_blocking(work).await;
+        let Answer { document, is_ok } = done.map_err(|_| StartupFailure::Unnamed)??;
+        let told = report::answer(document, stopping).await;
+        told.map_err(|_| StartupFailure::Unnamed)?;
+        Ok(if is_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    })
 }
 
 fn settings() -> Result<Settings, StartupFailure> {

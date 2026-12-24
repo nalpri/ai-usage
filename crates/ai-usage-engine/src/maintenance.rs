@@ -8,7 +8,7 @@ use ai_usage_config::paths::RuntimePaths;
 use ai_usage_control::PROTOCOL_VERSION;
 use ai_usage_control::bounds::LARGEST_INTEGER;
 use ai_usage_control::identity::{InstanceId, TargetId};
-use ai_usage_control::rendezvous::{Rendezvous, RendezvousError};
+use ai_usage_control::rendezvous::Rendezvous;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
 use ai_usage_store_writer::{BackupManifest, LeaseState, back_up as copy_store, inspect_lease};
@@ -112,15 +112,10 @@ fn way_to_the_engine(paths: &RuntimePaths, lock: &Lock) -> io::Result<Way> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Way::Absent),
         found => found?,
     };
-    let (rendezvous, leads_here) = match Rendezvous::load(path, &TargetId::of(paths)) {
-        Ok(rendezvous) => (rendezvous, true),
-        // The file is as it should be, or it would have been refused for that.
-        Err(RendezvousError::AnotherTarget) => match read_again(path) {
-            Some(rendezvous) => (rendezvous, false),
-            None => return Ok(Way::Unsafe),
-        },
-        Err(_) => return Ok(Way::Unsafe),
+    let Ok(rendezvous) = Rendezvous::load_any(path) else {
+        return Ok(Way::Unsafe);
     };
+    let leads_here = rendezvous.target == TargetId::of(paths);
     let holds_the_lease = match lock {
         Lock::Live { instance_id, .. } | Lock::Stale { instance_id, .. } => {
             instance_id == rendezvous.instance_id.as_str()
@@ -137,11 +132,6 @@ fn way_to_the_engine(paths: &RuntimePaths, lock: &Lock) -> io::Result<Way> {
     } else {
         Way::Mismatched(engine)
     })
-}
-
-fn read_again(path: &Path) -> Option<Rendezvous> {
-    let text = std::fs::read_to_string(path).ok()?;
-    Rendezvous::read(&serde_json::from_str(&text).ok()?).ok()
 }
 
 fn state_of_the_store(database: &Path) -> StoreState {
