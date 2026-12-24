@@ -234,6 +234,37 @@ fn read<T: DeserializeOwned>(file: &Path) -> T {
     serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
 }
 
+/// The script replaces the configuration of its home. So it takes only one that it makes, whatever another one holds: this
+/// one has the name and the mark by which it once knew its own.
+#[test]
+#[ignore = "runs a script of the TypeScript application, which needs bun and the installed packages"]
+fn the_labels_are_not_made_in_a_home_that_was_there() {
+    let run = Run::new();
+    let mut script = run.command(&run.bun, "labels");
+    let home = run
+        .root
+        .path()
+        .join("homes/labels/temporary/ai-usage-web-golden-before");
+    fs::create_dir(&home).unwrap();
+    for name in ["made-for-campaign-labels", "notes"] {
+        fs::write(home.join(name), "mark").unwrap();
+    }
+    let ended = script
+        .env("HOME", &home)
+        .arg("--no-env-file")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/campaign-labels.js"))
+        .args(["--in", "mark"])
+        .status()
+        .unwrap();
+    assert!(!ended.success(), "the script took a home that it did not make");
+    let mut left: Vec<_> = fs::read_dir(&home)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["made-for-campaign-labels", "notes"]);
+}
+
 #[test]
 #[ignore = "runs the TypeScript application, which needs bun and the installed packages"]
 fn it_answers_as_the_typescript_application_does() {

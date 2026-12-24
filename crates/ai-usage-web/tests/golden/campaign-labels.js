@@ -3,12 +3,12 @@
  * `bun crates/ai-usage-web/tests/golden/campaign-labels.js`.
  *
  * Its handler of `/rpc` reads one configuration of the home after the other. The answers are written as the Rust
- * server sends them: without the envelope of oRPC. The home is a directory made for the run and removed after it. Bun
- * reads the home once, when it starts, so the answers are made by a second process that starts in that home. That one
- * replaces the configuration of its home, so it refuses every home but the one that this run has just made.
+ * server sends them: without the envelope of oRPC. Bun reads the home once, when it starts, so the answers are made by
+ * a second process that starts with a home of its own. That one replaces the configuration of its home, so it makes the
+ * home itself and ends when the directory is there already. It removes what it made.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -16,8 +16,6 @@ const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
 const ORIGIN = 'http://127.0.0.1:3000';
 const HOME_PREFIX = 'ai-usage-web-golden-';
-/** A file of the home that was just made. It holds what only the process that made it knows. */
-const MARK = 'made-for-campaign-labels';
 /** An answer this large is told by its digest. */
 const MAXIMUM_WRITTEN_BYTES = 2000;
 
@@ -83,19 +81,7 @@ const written = (name, configuration) => {
   return { name, count: campaignLabelOverrides.length, label: campaignLabelOverrides[0].label };
 };
 
-/** Throws unless the home of this process is new, temporary, and made by the process that gave `mark`. */
-const requireHomeOfThisRun = async (mark) => {
-  const home = await realpath(homedir());
-  const isTemporary = path.dirname(home) === (await realpath(tmpdir())) && path.basename(home).startsWith(HOME_PREFIX);
-  const isNew = isTemporary && !(await readdir(home)).includes('.config');
-  if (!(isNew && mark && (await readFile(path.join(home, MARK), 'utf8').catch(() => null)) === mark)) {
-    throw new Error('This home was not made for this run. Nothing was changed. Run the script without arguments.');
-  }
-};
-
-/** In a home of the run alone. */
-const makeAnswers = async (mark) => {
-  await requireHomeOfThisRun(mark);
+const makeAnswers = async () => {
   const { handleWebRpcRequest } = await load('apps/web/src/lib/server/rpc/handler.server.ts');
   // The causes of the refusals go to the output of a server.
   console.error = () => undefined;
@@ -113,20 +99,29 @@ const makeAnswers = async (mark) => {
   console.log(`${lines.length} configurations`);
 };
 
-if (process.argv[2] === '--in') {
-  await makeAnswers(process.argv[3]);
-} else {
-  const home = await mkdtemp(path.join(tmpdir(), HOME_PREFIX));
-  const mark = randomUUID();
+/** Makes the home of this process and nothing above it. It throws, and changes nothing, when anything has that name. */
+const inNewHome = async (use) => {
+  const home = homedir();
+  await mkdir(home, { mode: 0o700 });
   try {
-    await writeFile(path.join(home, MARK), mark, { flag: 'wx', mode: 0o600 });
-    const inside = Bun.spawn([process.execPath, import.meta.path, '--in', mark], {
-      env: { ...process.env, HOME: home },
-      stderr: 'inherit',
-      stdout: 'inherit',
-    });
-    process.exitCode = await inside.exited;
+    await use();
   } finally {
     await rm(home, { force: true, recursive: true });
   }
+};
+
+if (process.argv[2] === '--in') {
+  await inNewHome(makeAnswers);
+} else {
+  const inside = Bun.spawn([process.execPath, import.meta.path, '--in'], {
+    // Bun would make the home by itself, for a cache of its own.
+    env: {
+      ...process.env,
+      BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0',
+      HOME: path.join(tmpdir(), `${HOME_PREFIX}${randomUUID()}`),
+    },
+    stderr: 'inherit',
+    stdout: 'inherit',
+  });
+  process.exitCode = await inside.exited;
 }
