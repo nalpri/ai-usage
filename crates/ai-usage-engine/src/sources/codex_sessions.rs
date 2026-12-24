@@ -171,6 +171,26 @@ mod tests {
         assert_eq!(statuses(), [("one".to_owned(), "deleted".to_owned())]);
     }
 
+    /// The scan waits for its cache. The one thread of this runtime has to give it back meanwhile.
+    #[tokio::test]
+    async fn a_scan_leaves_the_threads_of_the_engine_alone() {
+        let machine = Fixture::new().await;
+        write(&machine, &work());
+        let source = Arc::new(CodexSessions::new(Arc::clone(&machine.host)));
+        let (run, _progress) = run_of(SOURCE);
+        Arc::clone(&source).run(run).await.unwrap();
+        let holder = Connection::open(&source.places.cache).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let (run, _progress) = run_of(SOURCE);
+        let releasing = async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            holder.execute_batch("ROLLBACK").unwrap();
+        };
+        let (report, ()) = tokio::join!(source.run(run), releasing);
+        // A cache that is not given back in time is a warning.
+        assert_eq!(report.unwrap().warnings, []);
+    }
+
     #[tokio::test]
     async fn a_run_that_is_stopped_reads_no_further() {
         let machine = Fixture::new().await;

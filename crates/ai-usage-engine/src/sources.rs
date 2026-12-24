@@ -146,7 +146,8 @@ pub(crate) struct RunReport {
     pub(crate) warnings: Vec<Warning>,
     /// The report may say something else now, so it is published. A quota reading never changes it.
     pub(crate) has_changed: bool,
-    /// Something is stored that was not, whether a report shows it or not.
+    /// Something was read that the store did not have, whether a report shows it or not. That the same was seen again is
+    /// nothing new.
     pub(crate) has_stored: bool,
     /// What was asked did not answer. It is asked less often while that lasts.
     pub(crate) has_to_back_off: bool,

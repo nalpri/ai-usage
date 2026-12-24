@@ -83,9 +83,9 @@ pub(crate) const fn name_refused() -> Cause {
     Cause::new("LocalHistoryError").with_operation("writeMachineConfig")
 }
 
-/// The histories of a harness cannot be read.
+/// The histories of a harness cannot be listed.
 pub(crate) fn of_history(error: &HistoryError) -> Cause {
-    Cause::new("LocalHistoryError").with_code(error.reason())
+    Cause::new("LocalHistoryError").with_operation(error.listing_step())
 }
 
 /// Ends an execution that did all it was to do, or failed.

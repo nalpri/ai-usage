@@ -82,6 +82,24 @@ impl HistoryError {
         }
     }
 
+    /// What the log of events calls the step that failed, when the histories could not be listed.
+    pub fn listing_step(&self) -> &'static str {
+        match self.fault {
+            HistoryFault::TooDeep(_) => "walkFiles.depthLimit",
+            HistoryFault::TooManyEntries(_) => "walkFiles.completenessLimit",
+            HistoryFault::Archive(_)
+            | HistoryFault::Cancelled
+            | HistoryFault::Changed
+            | HistoryFault::Database(_)
+            | HistoryFault::Io(_)
+            | HistoryFault::NotADirectory
+            | HistoryFault::NotAFile
+            | HistoryFault::NotUtf8
+            | HistoryFault::TextOrder(_)
+            | HistoryFault::TooLarge(_) => "readDir",
+        }
+    }
+
     /// Whether nothing has this name any more.
     pub(crate) fn is_missing(&self) -> bool {
         matches!(&self.fault, HistoryFault::Io(error) if error.kind() == io::ErrorKind::NotFound)
@@ -379,16 +397,16 @@ mod tests {
         for name in ["a/b/1.jsonl", "a/b/2.jsonl", "a/b/no history"] {
             write(root.path(), name, 1);
         }
-        let fault = |limits| newest(root.path(), limits).unwrap_err().fault;
+        let error = |limits| newest(root.path(), limits).unwrap_err();
         // Two directories, and the file that is no history.
         let enough = WalkLimits { entries: 5, ..LIMITS };
         assert!(newest(root.path(), enough).is_ok());
-        assert!(matches!(
-            fault(WalkLimits { depth: 1, ..LIMITS }),
-            HistoryFault::TooDeep(1)
-        ));
-        let few = WalkLimits { entries: 4, ..LIMITS };
-        assert!(matches!(fault(few), HistoryFault::TooManyEntries(4)));
+        let shallow = error(WalkLimits { depth: 1, ..LIMITS });
+        assert!(matches!(shallow.fault, HistoryFault::TooDeep(1)));
+        assert_eq!(shallow.listing_step(), "walkFiles.depthLimit");
+        let few = error(WalkLimits { entries: 4, ..LIMITS });
+        assert!(matches!(few.fault, HistoryFault::TooManyEntries(4)));
+        assert_eq!(few.listing_step(), "walkFiles.completenessLimit");
     }
 
     #[test]
