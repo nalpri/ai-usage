@@ -3261,7 +3261,7 @@
           "maximum": 9007199254740991,
           "minimum": 0
         },
-        "description": "One hour with Sessions: its day, counted from the first one which is 0, the hour, and how many Sessions it has.",
+        "description": "One hour with Sessions: its day, counted from the first one which is 0, the hour from 0 to 23, and how many Sessions it has, at least one.",
         "maxItems": 3,
         "minItems": 3
       },
@@ -3308,7 +3308,8 @@
             "items": {
               "$ref": "#/components/schemas/ReportActivityCell"
             },
-            "description": "Only the hours with Sessions, in their order."
+            "description": "Only the hours with Sessions, in their order.",
+            "maxItems": 43920
           },
           "from": {
             "$ref": "#/components/schemas/Day",
