@@ -11,10 +11,16 @@ use ai_usage_domain::json_output::stringify;
 use rusqlite::Statement;
 use serde_json::{Map, Value};
 
-use crate::StoreFailure;
 use crate::served::{ServedRevision, text};
 use crate::text_order::TextOrder;
 use crate::usage_row::{REQUIRED, has_valid_totals, is_valid_member};
+use crate::{StoreErrorReason, StoreFailure};
+
+/// The most Sessions that one machine exports.
+const MAX_LOCAL_ROWS: i64 = 50_000;
+/// What tells that there are more of them.
+const READ_LOCAL: &str = "queryServedReportRevisionLocalSnapshot";
+const OF_THIS_MACHINE: &str = "FROM session_rows WHERE source_authority = 'local-observed' AND machine_id = ?2";
 
 /// The members that belong to the store and not to a report.
 const OF_THE_STORE: [&str; 4] = ["contentHash", "rowKey", "sourceFingerprint", "status"];
@@ -105,6 +111,35 @@ pub fn visit_source_rows(
         return Err(StoreFailure::corrupt(
             "Served report revision row bytes do not match metadata",
         ));
+    }
+    Ok(())
+}
+
+/// Shows the rows of the Sessions that this machine read itself, in the order they were published in. The Rust counterpart
+/// of the rows of `queryServedReportRevisionLocalSnapshot`.
+pub fn visit_local_rows(
+    revision: &ServedRevision<'_>,
+    machine_id: &str,
+    order: &TextOrder,
+    mut visit: impl FnMut(&ExactJson) -> Result<(), StoreFailure>,
+) -> Result<(), StoreFailure> {
+    let parameters = (&revision.manifest().revision, machine_id);
+    let mut counting = revision.prepare(&format!("SELECT count(*) {OF_THIS_MACHINE}"))?;
+    if counting.query_row(parameters, |row| row.get::<_, i64>(0))? > MAX_LOCAL_ROWS {
+        return Err(StoreFailure::Stated {
+            reason: StoreErrorReason::InvalidInput,
+            message: format!("Served local snapshot exceeds {MAX_LOCAL_ROWS} rows"),
+            operation: Some(READ_LOCAL),
+        });
+    }
+    let mut statement = revision.prepare(&format!("SELECT source_row_json {OF_THIS_MACHINE} ORDER BY ordinal"))?;
+    let mut rows = statement.query(parameters)?;
+    while let Some(row) = rows.next()? {
+        revision.count_rows(1)?;
+        let json = ExactJson::read(&text(row, 0)?).ok();
+        let json = json.filter(|json| json.value().as_object().is_some_and(|row| is_source_row(row, order)));
+        let invalid = || StoreFailure::corrupt("Served local snapshot contains an invalid serialized row");
+        visit(&json.ok_or_else(invalid)?)?;
     }
     Ok(())
 }

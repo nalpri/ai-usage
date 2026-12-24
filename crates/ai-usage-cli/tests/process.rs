@@ -895,6 +895,23 @@ fn an_interrupted_refresh_stops_its_engine() {
     }
 }
 
+#[test]
+fn an_interrupted_export_leaves_what_was_there() {
+    let machine = Machine::new();
+    write(machine.at("work/out.json"), "before").unwrap();
+    let (child, engine) = refreshing_by(machine.command("snapshot --out out.json"), &machine, &endless());
+    let before = machine.files();
+    kill_process(pid_of(&child), Signal::INT).unwrap();
+    let interrupted = Answer {
+        code: Some(130),
+        ..Answer::failed("Usage engine command was cancelled.")
+    };
+    assert_eq!(finish(child), interrupted);
+    assert!(test_kill_process(engine).is_err());
+    assert_eq!(machine.files(), before);
+    assert_eq!(read_to_string(machine.at("work/out.json")).unwrap(), "before");
+}
+
 /// Starts a process that holds both outputs of the engine, says when it is told to stop and does not.
 fn beside_a_helper() -> String {
     format!(

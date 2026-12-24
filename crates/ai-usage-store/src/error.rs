@@ -67,7 +67,12 @@ pub enum StoreFailure {
     #[error(transparent)]
     PrivateFile(#[from] PrivateFileError),
     #[error("{message}")]
-    Stated { reason: StoreErrorReason, message: String },
+    Stated {
+        reason: StoreErrorReason,
+        message: String,
+        /// The operation inside another one that failed. The text of the error names it, and not the one around it.
+        operation: Option<&'static str>,
+    },
 }
 
 impl StoreFailure {
@@ -75,6 +80,7 @@ impl StoreFailure {
         Self::Stated {
             reason,
             message: message.into(),
+            operation: None,
         }
     }
 
@@ -111,8 +117,12 @@ impl StoreFailure {
 
 impl StoreError {
     pub fn new(operation: &'static str, path: &Path, reason: StoreErrorReason, failure: StoreFailure) -> Self {
+        let named = match failure {
+            StoreFailure::Stated { operation, .. } => operation,
+            StoreFailure::Sqlite(_) | StoreFailure::PrivateFile(_) => None,
+        };
         Self {
-            operation,
+            operation: named.unwrap_or(operation),
             path: path.to_path_buf(),
             reason,
             failure,

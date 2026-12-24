@@ -64,12 +64,18 @@ impl ReportSort {
     }
 }
 
+/// The harnesses whose Sessions a person asks for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Selection {
+    /// The key of the only one, such as `codex`.
+    pub harness: Option<&'static str>,
+    pub has_cursor: bool,
+}
+
 /// Which Sessions a person asks for, and in which order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReportQuery {
-    /// The key of the only harness, such as `codex`.
-    pub harness: Option<&'static str>,
-    pub has_cursor: bool,
+    pub selection: Selection,
     pub since: Option<Instant>,
     /// A part of the name of the project, in lower case.
     pub project: Option<String>,
@@ -155,7 +161,7 @@ impl Warning {
 pub(crate) struct WrittenWarning {
     pub(crate) said: Warning,
     /// As `JSON.stringify` writes it.
-    json: String,
+    pub(crate) json: String,
 }
 
 impl WrittenWarning {
@@ -250,7 +256,8 @@ impl<'a> Report<'a> {
         let mut ids = Ids::default();
         let mut grouped = Vec::new();
         visit_source_rows(revision, &TextOrder::new()?, |row| {
-            if query.has_harness_of(&row) {
+            let harness = row.source_text("harnessKey");
+            if query.selection.has_harness(harness.as_deref().unwrap_or_default()) {
                 let named = |name: &str| row.text(name).filter(|name| !name.is_empty());
                 grouped.extend(named("projectGroupId").map(|group| Membership {
                     ordinal: row.ordinal,
@@ -261,14 +268,7 @@ impl<'a> Report<'a> {
                 candidates.push(Candidate::of(&row, &query, is_in_project, &mut ids));
             }
         })?;
-        let published = support.value().get("warnings").and_then(Value::as_array);
-        let published = published.into_iter().flatten();
-        let mut all: Vec<WrittenWarning> = published.map(|warning| WrittenWarning::of(&support, warning)).collect();
-        for warning in warnings {
-            let warning = WrittenWarning::read(&stringify(warning));
-            all.push(warning.map_err(|error| StoreFailure::corrupt(error.to_string()))?);
-        }
-        all.retain(|warning| query.has_warning(&warning.said));
+        let warnings = selected_warnings(&support, warnings, query.selection)?;
         Ok(Self {
             rows: entries_of(candidates, &ids, query.sort, Lineage::OfThoseLeft),
             query,
@@ -277,7 +277,7 @@ impl<'a> Report<'a> {
                 grouped,
             },
             support,
-            warnings: all,
+            warnings,
         })
     }
 
@@ -455,13 +455,8 @@ impl From<Savings> for RtkSavings {
     }
 }
 
-impl ReportQuery {
-    fn has_harness_of(&self, row: &SourceRow) -> bool {
-        let key = row.source_text("harnessKey");
-        self.has_harness(key.as_deref().unwrap_or_default())
-    }
-
-    fn has_harness(&self, key: &str) -> bool {
+impl Selection {
+    pub(crate) fn has_harness(&self, key: &str) -> bool {
         self.harness.is_none_or(|harness| key == harness) && (self.has_cursor || key != CURSOR)
     }
 
@@ -470,7 +465,34 @@ impl ReportQuery {
         let named = warning.harness.to_lowercase();
         !HARNESSES.contains(&named.as_str()) || self.has_harness(&named)
     }
+}
 
+/// The warnings of a support and the ones that came since, about the harnesses that were asked for.
+pub(crate) fn selected_warnings(
+    support: &ExactJson,
+    since: &[Value],
+    selection: Selection,
+) -> Result<Vec<WrittenWarning>, StoreFailure> {
+    let published = support.value().get("warnings").and_then(Value::as_array);
+    let published = published.into_iter().flatten();
+    let mut all: Vec<WrittenWarning> = published.map(|warning| WrittenWarning::of(support, warning)).collect();
+    for warning in since {
+        let warning = WrittenWarning::read(&stringify(warning));
+        all.push(warning.map_err(|error| StoreFailure::corrupt(error.to_string()))?);
+    }
+    all.retain(|warning| selection.has_warning(&warning.said));
+    Ok(all)
+}
+
+/// When the report was made that a support belongs to.
+pub(crate) fn generated_at(support: &ExactJson) -> Result<Instant, StoreFailure> {
+    let written = support.value().get("generatedAt").and_then(Value::as_str);
+    written
+        .and_then(Instant::parse)
+        .ok_or_else(|| StoreFailure::corrupt("Report revision has no date"))
+}
+
+impl ReportQuery {
     fn has_project(&self, name: &str) -> bool {
         self.project
             .as_ref()
