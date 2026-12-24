@@ -64,6 +64,40 @@ fn observation_of(row: &Row<'_>, zone: &TimeZone) -> Option<ExecutorObservation>
 mod tests {
     use super::*;
 
+    /// The number of a row says when it was stored, and not when the client was seen.
+    #[test]
+    fn a_change_has_the_date_at_which_the_new_account_was_seen_first() -> Result<(), StoreFailure> {
+        let store = Connection::open_in_memory()?;
+        store.execute_batch(include_str!("../schema/base.sql"))?;
+        for (harness, day, account) in [
+            ("codex", 3, "b"),
+            ("codex", 2, "b"),
+            ("codex", 1, "a"),
+            ("claude-code", 1, "a"),
+            ("claude-code", 1, "b"),
+        ] {
+            store.execute(
+                "INSERT INTO executor_observations
+                   (machine_id, harness, observed_at, auth_state, auth_evidence, account_fingerprint, outcome)
+                 VALUES ('machine', ?, '2026-07-0' || ? || 'T00:00:00.000Z', 'logged-in', 'exit 0', ?, 'observed')",
+                (harness, day, account.repeat(16)),
+            )?;
+        }
+        assert!(create(&store)?);
+        let mut select = store.prepare(
+            "SELECT harness, substr(account_fingerprint, 1, 1), substr(observed_at, 1, 10), substr(changed_at, 1, 10)
+             FROM executor_account_changes ORDER BY harness",
+        )?;
+        let accounts = select.query_map([], |row| Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?]))?;
+        let accounts = accounts.collect::<Result<Vec<[String; 4]>, _>>()?;
+        let expected = [
+            ["claude-code", "b", "2026-07-01", "2026-07-01"],
+            ["codex", "b", "2026-07-03", "2026-07-02"],
+        ];
+        assert_eq!(accounts, expected);
+        Ok(())
+    }
+
     #[test]
     fn a_time_without_an_offset_is_one_of_this_place() -> Result<(), rusqlite::Error> {
         let paris = TimeZone::get("Europe/Paris").ok();
