@@ -19,6 +19,16 @@ use tokio_util::sync::CancellationToken;
 
 use crate::support::{Engine, Machine};
 
+/// For the store of the machine: two Skills that were offered long ago, which an engine forgets when it starts, and one
+/// that was used then, which it keeps.
+pub const OLD_SKILLS: &str =
+    "WITH old (tier, name) AS (VALUES ('exposed', 'one'), ('exposed', 'two'), ('inferred', 'one')),
+         day (at) AS (VALUES ('2020-01-01T00:00:00.000Z'))
+    INSERT INTO skill_observations
+      (harness_key, skill_name, tier, machine_id, session_id, observation_key, observed_at, first_observed_at,
+       last_observed_at)
+    SELECT 'codex', name, tier, 'machine', 'session', name, at, at, at FROM old, day;";
+
 const CONFIGURATION: &str = "home/.config/ai-usage/config.json";
 const CODEX: SourceId = SourceId::CodexUsageLimits;
 
@@ -43,6 +53,7 @@ async fn ask(machine: &Machine, command: Command) -> Result<(), ErrorCode> {
 pub async fn tell(machine: &Machine, engine: Engine) {
     let failed = Err(ErrorCode::CommandFailed);
     machine.ran(CODEX).await;
+    machine.ran(SourceId::ExecutorsCapabilities).await;
     assert_eq!(ask(machine, enable(false)).await, Ok(()));
     assert_eq!(ask(machine, Command::Publish).await, Ok(()));
     assert_eq!(ask(machine, read(CODEX)).await, failed);

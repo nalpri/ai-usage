@@ -6,6 +6,7 @@ import { cliStoredLookups } from './cli-stored-lookups';
 import { cliWorkContext } from './cli-work-context';
 import { collectionClaudeHistories } from './collection-claude-histories';
 import { collectionCodexHistories } from './collection-codex-histories';
+import { collectionDesktopRegistry } from './collection-desktop-registry';
 import { collectionOpencodeHistories } from './collection-opencode-histories';
 import { configEffectiveValues } from './config-effective-values';
 import { configInvalidValues } from './config-invalid-values';
@@ -51,5 +52,6 @@ export const SCENARIOS: readonly Scenario[] = [
   reportSessionsAtScaleSmall,
   collectionCodexHistories,
   collectionOpencodeHistories,
+  collectionDesktopRegistry,
   storeRefusedVersions,
 ];

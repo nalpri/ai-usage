@@ -27,7 +27,7 @@ futures-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 jiff.workspace = true
-rustix = { workspace = true, features = ["time"] }
+rustix = { workspace = true, features = ["event", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

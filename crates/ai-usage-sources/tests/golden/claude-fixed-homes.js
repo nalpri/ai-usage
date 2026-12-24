@@ -2,7 +2,7 @@
  * Homes of Claude Code, one for each rule of a collection. A home is a list of passes, each with what changed before it.
  * `{home}` in a text or in a link is the home itself. A file with a `size` has blanks before its text.
  */
-import { answer, ask, at } from './claude-fixed-transcripts';
+import { answer, ask, at, calls, uses } from './claude-fixed-transcripts';
 
 const lines = (records) => records.map((record) => `${JSON.stringify(record)}\n`).join('');
 const many = (count, make) => Array.from({ length: count }, (_, index) => make(index));
@@ -21,6 +21,7 @@ const worked = (id, { tokens = 100, seconds = 10, folder = '/work/alpha', ...mor
     ...more,
   },
 ];
+const invoking = (id) => calls(`${id}-s`, `${id}-a`, 11, uses('Skill', `${id}-t`, { skill: 'deploy' }));
 const idle = () => [{ type: 'mode', timestamp: at(0) }];
 const home = (...passes) => ({ budget: {}, passes: passes.map((changes) => ({ changes })) });
 const agentOf = (agent, parent, more = {}) =>
@@ -92,7 +93,7 @@ const retired = () => {
   ];
 };
 
-/** Fewer files are read than there are, the ones that changed last. */
+/** Fewer files are read than there are, the ones that changed last. A Session that is not told gives its Skills. */
 const omitted = () => ({
   budget: { files: 4 },
   passes: [
@@ -100,7 +101,7 @@ const omitted = () => ({
       changes: [
         transcript('left-out', worked('left-out'), { modified: SECOND - 9 }),
         transcript('held', worked('held'), { modified: SECOND - 8, project: '.claude/projects/old' }),
-        transcript('held', launching('held', 'one')),
+        transcript('held', [...launching('held', 'one'), invoking('held')]),
         transcript('empty', idle()),
         transcript('empty-elsewhere', idle(), { modified: SECOND - 7 }),
         transcript('read', worked('read')),
@@ -118,7 +119,7 @@ const unread = () =>
   home(
     [
       transcript('closed', worked('closed'), { mode: 0 }),
-      transcript('closed-copy', worked('x', { tokens: 7 })),
+      transcript('closed-copy', [...worked('x', { tokens: 7 }), invoking('x')]),
       transcript('closed-copy', worked('x'), { mode: 0, project: '.claude/projects/old' }),
       transcript('closed-empty', idle()),
       transcript('closed-empty', idle(), { mode: 0, project: '.claude/projects/old' }),

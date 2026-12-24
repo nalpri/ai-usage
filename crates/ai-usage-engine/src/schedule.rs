@@ -25,7 +25,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_control::output::Publication;
 use ai_usage_control::source_control::{
     Availability, LONGEST_SOURCE_RUN, LastOutcome, Policy, Progress, Snapshot, SourceEntry,
@@ -67,6 +67,11 @@ const SHORTEST_WAIT: Duration = Duration::from_millis(250);
 const LOOK: Duration = Duration::from_secs(30);
 /// A shorter sleep moves nothing.
 const SHORTEST_SLEEP: Duration = Duration::from_secs(1);
+
+/// Whether the source asks a provider for the limits of a subscription.
+fn is_quota(source: SourceId) -> bool {
+    source.definition().group == SourceGroup::ProviderUsage
+}
 
 /// When sources run without being asked.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -320,6 +325,13 @@ impl Due {
         };
         (missed > 0).then_some((miss, missed))
     }
+}
+
+/// What was not read of a provider before this reading, and why. A history can still be read later, and a client asked.
+/// What a provider would have said is gone.
+fn missed(source: SourceId, due: Option<Due>, queued_for: Duration) -> Option<(Miss, u64)> {
+    let due = due.filter(|_| is_quota(source))?;
+    due.miss(source.definition().cadence, queued_for)
 }
 
 struct EndedRun {
@@ -647,12 +659,8 @@ impl Scheduler {
         }
         match self.state.start(job, now) {
             Start::Run => {
-                // A history can still be read later. What a provider would have said is gone.
-                let cadence = job.source.definition().cadence;
-                if lane == Lane::Provider
-                    && let Some((miss, missed)) = due.and_then(|due| due.miss(cadence, at.elapsed()))
-                {
-                    report::source_missed(job.source, miss, missed);
+                if let Some((miss, cadences)) = missed(job.source, due, at.elapsed()) {
+                    report::source_missed(job.source, miss, cadences);
                 }
                 let event = self.log.begin(events::SOURCE_RUN);
                 let event = event.with("queueDelayMs", job.queue_delay(now));
@@ -819,15 +827,15 @@ impl Scheduler {
         if request.is_some() && self.publication_due.is_none() {
             self.queue_publication(PATIENCE);
         }
-        self.schedule_next(source, lane, &result, now);
+        self.schedule_next(source, &result, now);
         self.release(source, Some(Ran { request }));
     }
 
-    fn schedule_next(&mut self, source: SourceId, lane: Lane, result: &RunResult, now: Timestamp) {
+    fn schedule_next(&mut self, source: SourceId, result: &RunResult, now: Timestamp) {
         if self.collecting == Collecting::OnDemand || self.closing.is_cancelled() {
             return;
         }
-        let due_in = self.next_delay(source, lane, result);
+        let due_in = self.next_delay(source, result);
         let due_at = now.checked_add(SignedDuration::try_from(due_in).unwrap_or(SignedDuration::MAX));
         if !self.stopping.is_cancelled() && self.state.schedule(source, due_at.unwrap_or(now), now) {
             let due = Due {
@@ -839,11 +847,11 @@ impl Scheduler {
     }
 
     /// The cadence of the source, or more for a provider that keeps failing.
-    fn next_delay(&mut self, source: SourceId, lane: Lane, result: &RunResult) -> Duration {
+    fn next_delay(&mut self, source: SourceId, result: &RunResult) -> Duration {
         let cadence = source.definition().cadence;
         let has_failed = match result {
             Ok(report) => report.has_to_back_off,
-            Err(RunFailure::Failed(_) | RunFailure::TimedOut) => lane == Lane::Provider,
+            Err(RunFailure::Failed(_) | RunFailure::TimedOut) => is_quota(source),
             Err(RunFailure::InputGone | RunFailure::Stopped) => false,
         };
         if !has_failed {

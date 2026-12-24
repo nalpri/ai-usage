@@ -25,10 +25,10 @@ use tokio_util::sync::CancellationToken;
 fn machine() -> Machine {
     let stores = OlderStores::load();
     let machine = Machine::new(&answering());
-    stores.build(
-        stores.released_ones().last().unwrap(),
-        &machine.path("store/usage.sqlite"),
-    );
+    let store = machine.path("store/usage.sqlite");
+    stores.build(stores.released_ones().last().unwrap(), &store);
+    let store = rusqlite::Connection::open(store).unwrap();
+    store.execute_batch(story::OLD_SKILLS).unwrap();
     machine
 }
 
@@ -119,10 +119,22 @@ async fn an_engine_that_cannot_write_its_log_does_everything_else() {
     }
 }
 
-async fn until(is_so: impl Fn() -> bool) {
+/// One that waited in vain says what became of the engine and what it left.
+async fn until(machine: &Machine, engine: &mut Engine, is_so: impl Fn() -> bool) {
     let deadline = Instant::now() + LONGEST;
     while !is_so() {
-        assert!(Instant::now() < deadline);
+        if Instant::now() >= deadline {
+            let left = ["logs", "state", "store"].map(|directory| {
+                let names = machine.names_in(directory).into_iter();
+                let sizes = names.map(|name| {
+                    let file = std::fs::symlink_metadata(machine.path(directory).join(&name));
+                    (name, file.map(|file| file.len()).ok())
+                });
+                (directory, sizes.collect::<Vec<_>>())
+            });
+            let (has_ended, said) = (engine.has_ended(), engine.errors());
+            unreachable!("has ended: {has_ended}, left: {left:?}, said: {said}");
+        }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -138,7 +150,10 @@ async fn an_engine_waits_for_its_last_events() {
     let answer = machine.path("answer");
     let mut engine = machine.start_with(&["once", publish], std::fs::File::create(&answer).unwrap());
     // It has done everything else once its answer is there.
-    until(|| std::fs::read(&answer).unwrap().ends_with(b"\n")).await;
+    until(&machine, &mut engine, || {
+        std::fs::read(&answer).unwrap().ends_with(b"\n")
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!engine.has_ended());
     std::fs::remove_file(&lock).unwrap();
@@ -151,7 +166,7 @@ async fn an_engine_waits_for_its_last_events() {
 #[tokio::test]
 async fn a_second_signal_ends_an_engine_that_waits_for_its_log() {
     let machine = machine();
-    let engine = machine.serve().await;
+    let mut engine = machine.serve().await;
     machine.ran(SourceId::CodexUsageLimits).await;
     std::fs::write(
         machine.path("logs/wide-events.lock"),
@@ -166,7 +181,7 @@ async fn a_second_signal_ends_an_engine_that_waits_for_its_log() {
     let rendezvous = machine.paths().rendezvous;
     engine.signal(Signal::TERM);
     // What the engine takes away at its very end.
-    until(|| !rendezvous.exists()).await;
+    until(&machine, &mut engine, || !rendezvous.exists()).await;
     let since = Instant::now();
     tokio::time::sleep(Duration::from_millis(100)).await;
     engine.signal(Signal::TERM);
@@ -182,11 +197,11 @@ async fn a_second_signal_ends_an_engine_whose_standard_error_nobody_reads() {
     engine.args(["serve", "--port", "0"]).stdout(Stdio::null());
     let engine = machine.start_program_with(engine, writer.try_clone().unwrap());
     let full = std::thread::spawn(move || drop(writer.write_all(&vec![b'.'; 1 << 24])));
-    let engine = machine.ready(engine).await;
+    let mut engine = machine.ready(engine).await;
     machine.ran(SourceId::CodexUsageLimits).await;
     let rendezvous = machine.paths().rendezvous;
     engine.signal(Signal::TERM);
-    until(|| !rendezvous.exists()).await;
+    until(&machine, &mut engine, || !rendezvous.exists()).await;
     let since = Instant::now();
     tokio::time::sleep(Duration::from_millis(100)).await;
     engine.signal(Signal::TERM);
@@ -373,10 +388,11 @@ async fn an_engine_that_is_killed_leaves_whole_lines() {
     };
     let mut written = 0;
     for round in 0..8 {
-        let engine = machine.start(&["serve", "--port", "0"]);
-        // Before it writes anything, or as soon as so many bytes are there.
+        // Before it writes anything, or as soon as so many bytes are there. They are counted from before its start: it
+        // may have written everything already when this test goes on, and then nothing more comes for a long time.
         let enough = bytes() + 200 * round;
-        until(|| bytes() >= enough).await;
+        let mut engine = machine.start(&["serve", "--port", "0"]);
+        until(&machine, &mut engine, || bytes() >= enough).await;
         engine.signal(Signal::KILL);
         engine.ended().await;
         let events = story::events(&machine).len();

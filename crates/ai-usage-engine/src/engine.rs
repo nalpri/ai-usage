@@ -20,6 +20,7 @@ use ai_usage_platform::process::environment::Environment;
 use ai_usage_sources::quota::QuotaHost;
 use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
 use ai_usage_store_writer::quota::retain_observations;
+use ai_usage_store_writer::skills::retain_exposures;
 use ai_usage_store_writer::{LeaseError, LeaseRequest, WriterLease};
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
@@ -353,7 +354,12 @@ impl Runtime {
         let event = log.begin(events::RETENTION).with(events::PHASE, events::STARTUP);
         let recovered = store.write(move |writer| {
             let served = publication::remove_expired(writer, now);
-            let observations = retain_observations(writer, now);
+            let observations = retain_observations(writer, now).and_then(|readings| {
+                Ok(events::DeletedObservations {
+                    readings,
+                    skills: retain_exposures(writer, now)?,
+                })
+            });
             events::end_startup_retention(event, served.as_ref().copied(), observations.as_ref().copied());
             observations
         });
@@ -369,7 +375,14 @@ impl Runtime {
         report::line(finished(removing.await, Phase::Recovery)?);
 
         go_on()?;
-        let publisher = Publisher::new(*clock, ConfigFiles::of(paths), log.clone(), store.clone());
+        let publisher = Publisher::new(
+            *clock,
+            ConfigFiles::of(paths),
+            paths.home.clone(),
+            log.clone(),
+            machine.clone(),
+            store.clone(),
+        );
         let published = unless_stuck(stopping, publisher.publish_first()).await;
         let published = published.ok_or(StartupFailure::Unnamed)?;
 

@@ -8,7 +8,7 @@
 mod support;
 
 use std::fs::File;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
@@ -30,9 +30,12 @@ const FAILED: &str = "Usage engine failed to start or complete its command.\nusa
 const STUBBORN: &str = "trap '' TERM; leave_behind; arrive; stay";
 
 #[tokio::test]
-async fn a_quota_is_read_and_stored_and_leads_to_no_report() {
+async fn a_quota_and_the_clients_are_read_and_stored_and_lead_to_no_report() {
     let machine = Machine::new(&answering());
     let engine = machine.serve().await;
+    let entry = machine.ran(SourceId::ExecutorsCapabilities).await;
+    assert_eq!(entry.last_outcome, LastOutcome::Success, "{entry:?}");
+    assert_eq!((entry.input_count, entry.output_count), (Some(2), Some(2)));
     let entry = machine.ran(CODEX).await;
     assert_eq!(entry.last_outcome, LastOutcome::Success, "{entry:?}");
     assert_eq!((entry.input_count, entry.output_count), (Some(1), Some(1)));
@@ -45,11 +48,8 @@ async fn a_quota_is_read_and_stored_and_leads_to_no_report() {
     assert_eq!((publication.requested_generation, publication.dirty_generation), (0, 0));
     assert_eq!(status.store_schema_version, Some(5));
     for entry in &status.source_control.sources {
-        let expected = if entry.id == CODEX {
+        let expected = if [CODEX, SourceId::ExecutorsCapabilities].contains(&entry.id) {
             Availability::Detected
-        } else if entry.id == SourceId::ExecutorsCapabilities {
-            // The client of Codex is there, and what it can do is not collected yet.
-            Availability::Unsupported
         } else {
             Availability::NotDetected
         };
@@ -78,7 +78,7 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     let opened = changes.next().await;
     assert!(opened.is_ok_and(|event| matches!(event.payload, Payload::Status(_))));
 
-    let asked = machine.noted("processes").len();
+    let asked = machine.conversations();
     let savings = SourceId::RtkSavings;
     let report = Command::CollectFreshReport {
         harness: None,
@@ -144,7 +144,7 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         };
         assert_eq!(outcome, expected, "{command:?}");
     }
-    assert_eq!(machine.noted("processes").len(), asked + 3);
+    assert_eq!(machine.conversations(), asked + 3);
     let failure = |command: &str, reason: &str| format!("usage-engine commandFailure={command} reason={reason}\n");
     let said = [
         failure("run-source", "source-not-collected"),
@@ -214,13 +214,13 @@ async fn a_source_stays_disabled_until_somebody_enables_it() {
     assert_eq!((entry.policy, entry.next_due_at), (Policy::Disabled, None));
     assert_eq!(engine.stop().await, (Some(0), String::new()));
 
-    let asked = machine.noted("processes").len();
+    let asked = machine.conversations();
     let engine = machine.serve().await;
     assert_eq!(shown().await.policy, Policy::Disabled);
-    assert_eq!(machine.noted("processes").len(), asked);
+    assert_eq!(machine.conversations(), asked);
     // It runs at once, and whoever enabled it waits for that.
     assert_eq!(set(true).await, Ok(Output::None));
-    assert_eq!(machine.noted("processes").len(), asked + 1);
+    assert_eq!(machine.conversations(), asked + 1);
     assert_eq!(kept()["sourcePolicies"], json!({"rtk.savings": {"enabled": false}}));
 
     // What cannot be read is not written over, and the source stays as it is.
@@ -252,11 +252,8 @@ async fn a_provider_that_gives_no_answer_is_a_warning() {
     assert_eq!((entry.last_outcome, entry.input_count), (LastOutcome::Success, Some(1)));
     let (code, said) = engine.stop().await;
     assert_eq!(code, Some(0));
-    assert!(
-        said.starts_with("usage-engine sourceFailure=codex.usage-limits reason="),
-        "{said}"
-    );
-    assert_eq!(said.lines().count(), 1);
+    // The status told it, and no run failed.
+    assert_eq!(said, "");
 }
 
 #[tokio::test]
@@ -266,6 +263,29 @@ async fn an_engine_that_stops_takes_its_clients_with_it() {
     machine.has("home/arrived").await;
     assert_eq!(engine.stop().await, (Some(0), String::new()));
     machine.has_no_client_left().await;
+}
+
+/// Whichever question the client does not answer, when it is asked for itself and not for a quota.
+#[tokio::test]
+async fn an_engine_that_stops_does_not_wait_for_what_a_client_says_of_itself() {
+    for question in ["--version", "login status"] {
+        let machine = Machine::new("");
+        machine.behaves_always(&format!(
+            "case \"$*\" in
+            '{question}') trap '' TERM; leave_behind; arrive; stay ;;
+            --version) say 1.2 ;;
+            esac"
+        ));
+        let engine = machine.serve().await;
+        machine.has("home/arrived").await;
+        let asked_at = Instant::now();
+        assert_eq!(engine.stop().await, (Some(0), String::new()), "{question}");
+        assert!(asked_at.elapsed() < Duration::from_secs(4), "{question}");
+        machine.has_no_client_left().await;
+        let store = rusqlite::Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let count = "SELECT count(*) FROM executor_observations";
+        assert_eq!(store.query_row(count, [], |row| row.get::<_, u32>(0)).unwrap(), 0);
+    }
 }
 
 #[tokio::test]
@@ -309,6 +329,28 @@ async fn an_engine_that_was_killed_is_replaced() {
     assert_ne!(machine.status().await.instance_id(), before.instance_id());
     assert_eq!(next.stop().await, (Some(0), String::new()));
     assert!(!lock.exists());
+}
+
+/// The store has to be its own alone when it takes the write-ahead log away at its end.
+#[tokio::test]
+async fn an_engine_whose_store_is_open_elsewhere_ends_with_an_error_and_is_replaced() {
+    let machine = Machine::new(&answering());
+    let engine = machine.serve().await;
+    let before = machine.status().await;
+    // It read once, and does nothing any more.
+    let store = rusqlite::Connection::open_with_flags(
+        machine.path("store/usage.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let count = "SELECT count(*) FROM usage_rows";
+    assert_eq!(store.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    let unfinished = format!("usage-engine cleanupFailure=runtime\n{FAILED}startup-failure\n");
+    assert_eq!(engine.stop().await, (Some(1), unfinished));
+    drop(store);
+    let next = machine.serve().await;
+    assert_ne!(machine.status().await.instance_id(), before.instance_id());
+    assert_eq!(next.stop().await, (Some(0), String::new()));
 }
 
 #[tokio::test]

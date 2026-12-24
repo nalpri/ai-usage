@@ -39,7 +39,8 @@ if (refused.length === 0) {
       writeFileSync(written, bytes, { flag: 'wx', mode: 0o600 });
     }
     if (modifiedAt !== undefined) {
-      utimesSync(written, Date.parse(modifiedAt) / 1000, Date.parse(modifiedAt) / 1000);
+      // As dates: a number of seconds is a double, which puts most milliseconds a little too early.
+      utimesSync(written, new Date(modifiedAt), new Date(modifiedAt));
     }
     if (!appended) {
       renameSync(written, target);

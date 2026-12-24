@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -13,13 +14,15 @@ use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::CommandName;
 use ai_usage_platform::event_log::Console;
 use ai_usage_store::StoreErrorReason;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use tokio_util::sync::CancellationToken;
 
 /// The lines that may wait for whoever reads standard error.
 const WAITING: usize = 256;
 /// How long the end of the process waits for its last lines to be read.
 const LAST_LINES: Duration = Duration::from_secs(1);
-/// The same once somebody asked twice for the end: enough for whoever reads to get the line that says so.
+/// The same once somebody asked twice for the end, when standard error is full: a reader who is only late still gets the
+/// line that says so.
 const LAST_LINE: Duration = Duration::from_millis(200);
 /// How long a pipe that does not block is left alone when it is full.
 const LOOK_AGAIN: Duration = Duration::from_millis(10);
@@ -65,7 +68,7 @@ pub(crate) enum Cleanup {
     Runtime,
 }
 
-/// Why a provider was not asked when it was due. What it answered when it was asked is told by [`source_failed`].
+/// Why a provider was not asked when it was due.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Miss {
     /// No engine ran.
@@ -244,7 +247,17 @@ pub(crate) fn finish() {
 
 /// The same for somebody who does not want to wait.
 pub(crate) fn finish_at_once() {
-    JOURNAL.finish(LAST_LINE);
+    JOURNAL.finish(last_patience(io::stderr()));
+}
+
+/// Only somebody who does not read makes the last wait a short one. Where a line has room it is written, but a busy host can
+/// take longer than [`LAST_LINE`] for that.
+fn last_patience(output: impl AsFd) -> Duration {
+    let mut output = [PollFd::new(&output, PollFlags::OUT)];
+    match poll(&mut output, Some(&Timespec::default())) {
+        Ok(0) => LAST_LINE,
+        _ => LAST_LINES,
+    }
 }
 
 /// Where the log of events is copied.
@@ -292,7 +305,8 @@ pub(crate) fn events_failed() {
     line("usage-engine controlFailure=event-stream");
 }
 
-/// `failure` is a closed word: the reason of a provider or of the store.
+/// A run of a source failed, or the look for its input. `failure` is a closed word. A provider that gives no answer fails
+/// no run: the status tells it as a warning.
 pub(crate) fn source_failed(source: SourceId, failure: &str) {
     line(format_args!("usage-engine sourceFailure={source} reason={failure}"));
 }
@@ -418,6 +432,21 @@ mod tests {
         drop(release);
         journal.finish(LAST_LINES);
         assert!(heard.try_iter().eq((0..WAITING).map(line)));
+    }
+
+    #[test]
+    fn only_an_output_that_takes_no_more_is_given_up_early() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let file = std::fs::File::create(directory.path().join("errors")).unwrap();
+        assert_eq!(last_patience(file), LAST_LINES);
+        let (read, mut write) = io::pipe().unwrap();
+        assert_eq!(last_patience(&write), LAST_LINES);
+        rustix::io::ioctl_fionbio(&write, true).unwrap();
+        while write.write(&[b'.'; 4096]).is_ok() {}
+        assert_eq!(last_patience(&write), LAST_LINE);
+        drop(read);
+        // Then a line fails, and nobody waits for it.
+        assert_eq!(last_patience(&write), LAST_LINES);
     }
 
     #[test]

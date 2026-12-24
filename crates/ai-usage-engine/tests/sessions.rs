@@ -1,11 +1,13 @@
 //! The Sessions of a harness, from the histories on the machine to the report that is served.
 #![allow(clippy::unwrap_used, reason = "helpers of the tests below")]
 
+mod story;
 mod support;
 
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::slice;
 use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
@@ -18,7 +20,9 @@ use ai_usage_control::identity::CommandId;
 use ai_usage_control::output::Output;
 use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle, PublicationOutcome};
 use ai_usage_control::status::Readiness;
+use ai_usage_platform::clock::Clock;
 use ai_usage_store::StoreSnapshot;
+use jiff::SignedDuration;
 use rusqlite::Connection;
 use rustix::process::Signal;
 use serde_json::{Value, json};
@@ -54,6 +58,18 @@ fn history(id: &str, cwd: &str, input: u64) -> String {
         format!("{record}\n")
     };
     records.map(line).concat()
+}
+
+/// One of the last hour, which the operator began on a branch of `garden/allotment`.
+fn history_on(id: &str, cwd: &str, host: &str, branch: &str) -> String {
+    let began = Clock::from_environment().unwrap().now() - SignedDuration::from_hours(1);
+    let place = json!({ "branch": branch, "repository_url": format!("git@{host}:garden/allotment.git") });
+    history(id, cwd, 100)
+        .replace("2026-05-01T10:00:00.000Z", &format!("{began:.3}"))
+        .replace(
+            "\"originator\"",
+            &format!("\"git\":{place},\"thread_source\":\"user\",\"originator\""),
+        )
 }
 
 /// A Session of one answer, as Claude Code writes it.
@@ -344,6 +360,120 @@ async fn the_sessions_of_opencode_are_read_while_it_runs() {
     machine.ask(Command::Publish).await;
     assert_eq!(machine.served(), sessions);
     assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
+/// The names of hosts, the shared branches and the default branch are those that the machine says at that moment.
+#[tokio::test]
+async fn the_tasks_of_work_follow_a_report_that_says_something_new() {
+    let machine = Machine::new(&answering());
+    let clone = machine.path("work/allotment");
+    fs::create_dir_all(clone.join(".git/refs/remotes/origin")).unwrap();
+    fs::write(
+        clone.join(".git/refs/remotes/origin/HEAD"),
+        "ref: refs/remotes/origin/usual\n",
+    )
+    .unwrap();
+    fs::create_dir_all(machine.path("home/.ssh")).unwrap();
+    let hosts = "Host gh-work\n  HostName github.com\nHost lab\n  HostName lab.example\n";
+    fs::write(machine.path("home/.ssh/config"), hosts).unwrap();
+    let settings = json!({ "github": { "hostAliases": { "lab": "gitlab.example" }, "sharedBranches": ["release"] } });
+    fs::write(machine.path("home/.config/ai-usage/config.json"), settings.to_string()).unwrap();
+    let wrote = |id: &str, host: &str, branch: &str| {
+        machine.codex_wrote(id, &history_on(id, clone.to_str().unwrap(), host, branch));
+    };
+    let tasks = || -> Vec<(String, String)> {
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let mut tasks = store
+            .prepare("SELECT origin_key, title FROM work_threads ORDER BY origin_key")
+            .unwrap();
+        let tasks = tasks.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        tasks.collect::<Result<_, _>>().unwrap()
+    };
+    let of = |branch: &str, title: &str| (format!("branch:{branch}"), title.to_owned());
+    for (id, host, branch) in [
+        ("a", "gh-work", "feature/a"),
+        ("b", "gh-work", "usual"),
+        ("c", "lab", "release"),
+    ] {
+        wrote(id, host, branch);
+    }
+
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    machine.ask(Command::Publish).await;
+    let first = of("github.com/garden/allotment@feature/a", "feature/a");
+    assert_eq!(tasks(), slice::from_ref(&first));
+
+    let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+    store.execute("UPDATE work_threads SET title = 'My name'", ()).unwrap();
+    drop(store);
+    wrote("d", "gh-work", "feature/a");
+    wrote("e", "lab", "feature/e");
+    machine.ask(Command::RunSource { source_id: CODEX }).await;
+    machine.ask(Command::Publish).await;
+    let second = of("gitlab.example/garden/allotment@feature/e", "feature/e");
+    assert_eq!(tasks(), [(first.0, "My name".to_owned()), second]);
+    assert_eq!(engine.stop().await.0, Some(0));
+}
+
+/// The task that nobody can read keeps the branches from all of them, and nothing else. They follow as soon as it is put
+/// right, though the report has nothing new to say then.
+#[tokio::test]
+async fn a_look_at_the_branches_that_fails_is_told_and_made_up_for() {
+    let machine = Machine::new(&answering());
+    let wrote =
+        |id: &str, branch: &str| machine.codex_wrote(id, &history_on(id, "/work/allotment", "github.com", branch));
+    let run = |script: &str| {
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        store.execute_batch(script).unwrap();
+    };
+    let held = || -> Vec<(String, String)> {
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let mut held = store
+            .prepare(
+                "SELECT title, replace(link_key, 'branch:github.com/garden/allotment@', '')
+                 FROM work_threads JOIN work_thread_links USING (thread_id) WHERE kind = 'branch' ORDER BY 1, 2",
+            )
+            .unwrap();
+        let held = held.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        held.collect::<Result<_, _>>().unwrap()
+    };
+    let of = |title: &str, branch: &str| (title.to_owned(), branch.to_owned());
+    wrote("a", "fix/KEY-12/plan");
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    machine.ask(Command::Publish).await;
+    run("UPDATE work_threads SET title = 'Beans', note = ''");
+    wrote("b", "fix/KEY-12/build");
+    wrote("c", "feature/c");
+    machine.ask(Command::RunSource { source_id: CODEX }).await;
+    machine.ask(Command::Publish).await;
+    assert_eq!(machine.served().len(), 3);
+    assert_eq!(held(), [of("Beans", "fix/KEY-12/plan")]);
+
+    run("UPDATE work_threads SET note = NULL");
+    machine.ask(Command::Publish).await;
+    let all = [
+        of("Beans", "fix/KEY-12/build"),
+        of("Beans", "fix/KEY-12/plan"),
+        of("feature/c", "feature/c"),
+    ];
+    assert_eq!(held(), all);
+    machine.ask(Command::Publish).await;
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+
+    let looks = story::events(&machine).into_iter();
+    let looks = looks.filter(|event| event["boundary"] == "work.branches");
+    let failures: Vec<Option<String>> = looks
+        .map(|event| (event["outcome"] != "success").then(|| event["error"].to_string()))
+        .collect();
+    let unreadable = r#"{"tag":"UsageStoreError","code":"corrupt","operation":"work-thread"}"#;
+    assert!(
+        failures.iter().flatten().all(|error| error == unreadable),
+        "{failures:?}"
+    );
+    let made_up_for = failures.rsplit(Option::is_some).next().unwrap();
+    assert!(made_up_for.len() == 1 && failures.len() > 2, "{failures:?}");
 }
 
 /// The engines of these tests run in Paris. What one of another zone kept of the same file does not hold there.
