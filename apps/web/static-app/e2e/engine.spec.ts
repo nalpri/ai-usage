@@ -90,6 +90,8 @@ for (const kind of ENGINES) {
       await readsWeekly(page, 57);
       await expect(page.getByRole('button', { name: STATUS })).not.toHaveAccessibleName(OUT_OF_REACH);
 
+      // Both engines end with an error when they are stopped while somebody reads the store.
+      await page.waitForLoadState('networkidle');
       await machine.stopEngine();
       await expect(page.getByRole('button', { name: OUT_OF_REACH })).toBeVisible(SOON_ENOUGH);
       await page.reload();
@@ -165,7 +167,7 @@ for (const kind of ENGINES) {
       // The box changes at once. The reason changes when the engine tells that the source is off, which it writes down first.
       await expect(run).toHaveAttribute('title', 'Enable this source before running it.');
 
-      // The page reads again once the source is off, and the TypeScript engine ends with an error while somebody does.
+      // The page reads again once the source is off, and both engines end with an error while somebody has the store open.
       await machine.stopWeb();
       await machine.stopEngine();
       await machine.startEngine(kind);
