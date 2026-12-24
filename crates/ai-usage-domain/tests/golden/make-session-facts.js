@@ -479,16 +479,29 @@ const instantFamily = () => {
   const source = { harnessKey: 'codex', sourceSessionId: 's0', rootSourceSessionId: 's0' };
   return [{ ...alone, date: at, endDate: at, source }];
 };
-const families = [instantFamily(), ...Array.from({ length: isWide ? 3000 : 40 }, familyOf)].map((rows) => ({
-  rows: rows.map(({ date, endDate, origin, rowId, source }) => ({
-    date,
-    endDate,
-    rowId,
-    ...source,
-    isClassifier: origin === 'classifier',
-  })),
-  expected: campaignsOf(rows),
-}));
+/** The root has an empty id, so that only its row says that it is the one. */
+const namelessRoot = () => {
+  const [one] = familyOf();
+  const source = { harnessKey: 'codex', rootSourceSessionId: 'row-1' };
+  return ['s0', ''].map((sourceSessionId, index) => ({
+    ...one,
+    origin: 'human',
+    rowId: `row-${index}`,
+    source: { ...source, sourceSessionId },
+  }));
+};
+const families = [instantFamily(), namelessRoot(), ...Array.from({ length: isWide ? 3000 : 40 }, familyOf)].map(
+  (rows) => ({
+    rows: rows.map(({ date, endDate, origin, rowId, source }) => ({
+      date,
+      endDate,
+      rowId,
+      ...source,
+      isClassifier: origin === 'classifier',
+    })),
+    expected: campaignsOf(rows),
+  }),
+);
 
 /** Sessions that name each other, themselves or nobody. */
 const rooted = (sources) => {
