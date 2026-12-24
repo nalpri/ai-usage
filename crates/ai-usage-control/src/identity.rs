@@ -2,9 +2,12 @@
 
 use std::fmt;
 
+use ai_usage_config::paths::RuntimePaths;
 use ai_usage_platform::clock::Clock;
 use jiff::Timestamp;
 use serde::Serialize;
+use serde_json::json;
+use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::bounds::LARGEST_INTEGER;
@@ -100,6 +103,20 @@ identifier!(
     "Expected an instant in UTC with milliseconds",
     |text| text.parse::<Timestamp>().is_ok_and(|instant| Instant::from(instant).0 == text)
 );
+
+identifier!(
+    /// What an engine serves: one store with the configuration of one installation. It tells neither path.
+    TargetId,
+    "Expected the digest of a target",
+    is_digest
+);
+
+impl TargetId {
+    pub fn of(paths: &RuntimePaths) -> Self {
+        let target = json!([paths.database.to_string_lossy(), paths.installation.to_string_lossy()]);
+        Self(hex::encode(Sha256::digest(target.to_string())))
+    }
+}
 
 impl InstanceId {
     pub fn random() -> Self {

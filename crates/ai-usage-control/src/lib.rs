@@ -7,19 +7,25 @@
 //! `reqwest` does none of the three by itself.
 
 pub mod bounds;
+pub mod changes;
+pub mod client;
 pub mod command;
 pub mod completion;
 pub mod document;
 pub mod envelope;
 pub mod error;
 pub mod event;
+pub mod execution;
 pub mod identity;
 mod javascript;
 pub mod output;
 mod reading;
+pub mod rendezvous;
 pub mod routing;
 pub mod source_control;
 pub mod status;
+mod stream;
+pub mod token;
 mod vocabulary;
 pub mod work_thread;
 

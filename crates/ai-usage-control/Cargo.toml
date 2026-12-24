@@ -11,7 +11,6 @@ publish.workspace = true
 ai-usage-config.workspace = true
 ai-usage-domain.workspace = true
 ai-usage-platform.workspace = true
-futures-util.workspace = true
 hex.workspace = true
 jiff.workspace = true
 reqwest.workspace = true
@@ -26,6 +25,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+futures-util.workspace = true
 tempfile.workspace = true
 
 [lints]

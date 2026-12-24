@@ -1,7 +1,11 @@
 //! What the TypeScript parsers accept, refuse and answer, and what is accepted, refused and written here. The answers
 //! are recorded by `golden/record.js`, which describes the format of a line.
 
-#![allow(clippy::unwrap_used, reason = "a line that cannot be read fails the test")]
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "a line that cannot be read fails the test"
+)]
 
 use std::collections::BTreeMap;
 
@@ -12,8 +16,9 @@ use ai_usage_control::envelope::{CancellationResult, CommandRequest, CommandResu
 use ai_usage_control::error::{ContractError, Refusal};
 use ai_usage_control::event::Event;
 use ai_usage_control::identity::{
-    CommandId, EventId, HandoffId, InstanceId, ProjectSourceReference, PublicationRevision, ReplayCursor,
+    CommandId, EventId, HandoffId, InstanceId, ProjectSourceReference, PublicationRevision, ReplayCursor, TargetId,
 };
+use ai_usage_control::rendezvous::Rendezvous;
 use ai_usage_control::source_control::{ReportPublished, Snapshot, SourceEntry};
 use ai_usage_control::status::Status;
 use ai_usage_domain::json_input;
@@ -108,8 +113,8 @@ fn identified<T: ToString>(value: &Value, parse: fn(&str) -> Result<T, ContractE
 }
 
 /// A value where the protocol has it, and then the same place of what was written.
-fn within<D: Document>(document: Value, pointer: &str) -> Outcome {
-    let written = rewritten::<D>(&document)?;
+fn within<D: Document>(document: &Value, pointer: &str) -> Outcome {
+    let written = rewritten::<D>(document)?;
     Ok(written.pointer(pointer).unwrap().clone())
 }
 
@@ -121,7 +126,7 @@ fn output(command: &str, value: &Value) -> Outcome {
         "output": value,
         "state": "succeeded",
     });
-    within::<Completion>(completion, "/output")
+    within::<Completion>(&completion, "/output")
 }
 
 fn answer(parser: &str, value: &Value) -> Outcome {
@@ -145,6 +150,12 @@ fn answer(parser: &str, value: &Value) -> Outcome {
         "parseUsageEngineEventId" => identified(value, EventId::parse),
         "parseUsageEngineHandoffId" => identified(value, HandoffId::parse),
         "parseUsageEngineInstanceId" => identified(value, InstanceId::parse),
+        "parseUsageEngineTargetId" => identified(value, TargetId::parse),
+        "parseUsageEngineRendezvous" => Rendezvous::read(value).map(|rendezvous| {
+            let mut document: Value = serde_json::from_str(&rendezvous.document()).unwrap();
+            document["token"] = json!(format!("{:?}", rendezvous.token));
+            document
+        }),
         "parseUsageEngineProjectSourceReference" => identified(value, ProjectSourceReference::parse),
         "parseUsageEnginePublicationRevision" => identified(value, PublicationRevision::parse),
         "parseUsageEngineReplayCursor" => ReplayCursor::parse(value.as_str().unwrap_or_default()).map(|cursor| {
@@ -168,18 +179,16 @@ fn answer(parser: &str, value: &Value) -> Outcome {
                 "instanceId": "11111111-1111-4111-8111-111111111111",
                 "sequence": value,
             });
-            within::<Event>(event, "/sequence")
+            within::<Event>(&event, "/sequence")
         }
         "parseUsageEngineProtocolVersion" => {
             let error = json!({ "code": "engine-busy", "message": "Busy." });
             within::<ErrorResponse>(
-                json!({ "error": error, "ok": false, "protocolVersion": value }),
+                &json!({ "error": error, "ok": false, "protocolVersion": value }),
                 "/protocolVersion",
             )
         }
-        "parseWorkThreadCommand" => {
-            within::<Command>(json!({ "command": "work-thread", "input": value }), "/input")
-        }
+        "parseWorkThreadCommand" => within::<Command>(&json!({ "command": "work-thread", "input": value }), "/input"),
         "parseRoutingQualification" => {
             let answer = json!({ "kind": "routing-qualification", "qualification": value });
             output("qualify-review-routing", &answer).map(|written| written["qualification"].clone())
@@ -203,12 +212,8 @@ fn answer(parser: &str, value: &Value) -> Outcome {
     }
 }
 
-/// The rendezvous parsers have a test of their own.
-const ELSEWHERE: [&str; 3] = [
-    "parseUsageEngineLoopbackOrigin",
-    "parseUsageEngineRendezvous",
-    "parseUsageEngineTargetId",
-];
+/// It reads the text of an origin. Here an origin is a port, and nothing reads it from a text.
+const NOT_HERE: &str = "parseUsageEngineLoopbackOrigin";
 
 /// The differences there are on purpose.
 fn is_known(case: &Case, answer: &Answer) -> bool {
@@ -236,7 +241,7 @@ fn every_value_is_judged_as_the_typescript_parser_judges_it() {
     assert!(cases.len() > 4000, "{} cases were recorded", cases.len());
     let mut differences = Vec::new();
     let mut known = 0;
-    for case in cases.iter().filter(|case| !ELSEWHERE.contains(&case.parser.as_str())) {
+    for case in cases.iter().filter(|case| case.parser != NOT_HERE) {
         let answer = match answer(&case.parser, &case.value) {
             Ok(document) => Answer::Accepted(document),
             Err(error) => Answer::Refused {

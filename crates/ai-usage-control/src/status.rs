@@ -7,7 +7,7 @@ use crate::PROTOCOL_VERSION;
 use crate::bounds::{self, LARGEST_INTEGER};
 use crate::document::{Document, refuse_another_version};
 use crate::error::ContractError;
-use crate::identity::{Instant, InstanceId, begins_plain};
+use crate::identity::{InstanceId, Instant, begins_plain};
 use crate::output::Publication;
 use crate::reading::{Field, Members, Read, count, hold, read, shaped, text, within_size};
 use crate::source_control::Snapshot;

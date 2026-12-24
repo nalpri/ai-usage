@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::io;
 
+use ai_usage_domain::json_input::is_out_of_range;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -66,7 +67,7 @@ impl<'a> Field<'a> {
 
     /// The members of an object that may have more than the ones that are read.
     pub(crate) fn any_members(&self) -> Read<Members<'a>> {
-        match self.value.as_object() {
+        match object_of(self.value) {
             Some(members) => Ok(Members {
                 path: self.path.clone(),
                 members,
@@ -95,6 +96,11 @@ impl<'a> Field<'a> {
             None => self.refused("Expected a text"),
         }
     }
+}
+
+/// The members of an object. The object that stands for a number out of range is a number.
+fn object_of(value: &Value) -> Option<&Map<String, Value>> {
+    value.as_object().filter(|_| !is_out_of_range(value))
 }
 
 fn join(path: &str, name: &str) -> String {
@@ -262,7 +268,7 @@ pub(crate) fn flag(field: &Field<'_>) -> Read<bool> {
 
 /// An object this protocol carries and does not read.
 pub(crate) fn object(field: &Field<'_>) -> Read<Map<String, Value>> {
-    match field.value.as_object() {
+    match object_of(field.value) {
         Some(object) => Ok(object.clone()),
         None => field.refused("Expected an object"),
     }

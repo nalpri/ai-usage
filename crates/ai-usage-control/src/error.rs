@@ -1,5 +1,7 @@
 //! Why a document of the protocol is refused, and what a command or a request may fail with.
 
+use std::borrow::Cow;
+
 use serde::Serialize;
 
 use crate::reading::{Fault, Field, Read, text, word};
@@ -140,6 +142,42 @@ impl ErrorCode {
             | Self::RequestTooLarge
             | Self::ResponseTooLarge => Retry::Never,
         }
+    }
+}
+
+/// Why a client did not get what it asked for. It holds nothing of what a connection, a file or the engine said.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("{message}")]
+pub struct ControlError {
+    code: ErrorCode,
+    operation: Operation,
+    message: Cow<'static, str>,
+}
+
+impl ControlError {
+    pub(crate) fn new(code: ErrorCode, operation: Operation, message: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            code,
+            operation,
+            message: message.into(),
+        }
+    }
+
+    /// With the message of the code.
+    pub(crate) fn known(code: ErrorCode, operation: Operation) -> Self {
+        Self::new(code, operation, code.message())
+    }
+
+    pub(crate) fn invalid(operation: Operation, message: &'static str) -> Self {
+        Self::new(ErrorCode::InvalidResponse, operation, message)
+    }
+
+    pub fn code(&self) -> ErrorCode {
+        self.code
+    }
+
+    pub fn retry(&self) -> Retry {
+        self.code.retry(self.operation)
     }
 }
 

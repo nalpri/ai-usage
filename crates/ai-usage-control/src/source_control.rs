@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::bounds::{self, LARGEST_INTEGER, PORTABLE_ROWS};
 use crate::document::Document;
 use crate::error::ContractError;
-use crate::identity::{Instant, InstanceId, PublicationRevision};
+use crate::identity::{InstanceId, Instant, PublicationRevision};
 use crate::reading::{Field, Read, count, each, flag, hold, read, shaped, text, within_size, word};
 use crate::vocabulary::vocabulary;
 

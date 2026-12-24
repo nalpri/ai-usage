@@ -176,14 +176,12 @@ pub struct Refused<Reason> {
     pub reason: Reason,
 }
 
-impl<Reason: Word> Refused<Reason> {
-    fn read(field: &Field<'_>) -> Read<Self> {
-        let members = field.members(&["message", "reason"])?;
-        Ok(Self {
-            message: members.required("message", text(bounds::REVIEW_MESSAGE))?,
-            reason: members.required("reason", word)?,
-        })
-    }
+fn read_refusal<Reason: Word>(field: &Field<'_>) -> Read<Refused<Reason>> {
+    let members = field.members(&["message", "reason"])?;
+    Ok(Refused {
+        message: members.required("message", text(bounds::REVIEW_MESSAGE))?,
+        reason: members.required("reason", word)?,
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -492,7 +490,7 @@ fn delegation_start(field: &Field<'_>) -> Read<Output> {
             state: members.required("state", word)?,
         })
     })?;
-    let refusal = members.nullable("refusal", Refused::read)?;
+    let refusal = members.nullable("refusal", read_refusal)?;
     hold(
         &members,
         "job",
@@ -505,7 +503,7 @@ fn delegation_start(field: &Field<'_>) -> Read<Output> {
 fn delegation_evaluation(field: &Field<'_>) -> Read<Output> {
     let members = answer(field, "delegation-evaluation", &["evaluationId", "refusal"])?;
     let evaluation_id = members.nullable("evaluationId", identifier())?;
-    let refusal = members.nullable("refusal", Refused::read)?;
+    let refusal = members.nullable("refusal", read_refusal)?;
     hold(
         &members,
         "evaluationId",
@@ -553,7 +551,7 @@ fn review_attempt(field: &Field<'_>) -> Read<Output> {
     })?;
     Ok(Output::ReviewAttempt {
         attempt,
-        refusal: members.nullable("refusal", Refused::read)?,
+        refusal: members.nullable("refusal", read_refusal)?,
     })
 }
 
