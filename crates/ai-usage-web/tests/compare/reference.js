@@ -7,6 +7,8 @@
  */
 import path from 'node:path';
 
+import { throwUnlessInNewYork } from '../golden/zone.js';
+
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
 const [{ handleWebRpcRequest }, { rpcPolicyForPath }, observability, registry, runtime, sinks] = await Promise.all([
@@ -32,6 +34,8 @@ registry.webReadObservabilityRuntimeRegistry.install(
 );
 // The causes of thousands of expected refusals would hide the one of a failure to start.
 console.error = () => undefined;
+
+throwUnlessInNewYork();
 
 const TRANSPORT = '/api/v1';
 

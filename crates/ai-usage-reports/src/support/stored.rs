@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 #[derive(Debug)]
-pub(super) struct StoredSupport {
+pub(crate) struct StoredSupport {
     members: Map<String, Value>,
     /// The member with the states of the providers that is valid. Older revisions hold them among the facets. Without one,
     /// the rest of the support is still of use.
@@ -26,7 +26,7 @@ pub(super) struct StoredSupport {
 }
 
 impl StoredSupport {
-    pub(super) fn of(stored: Value) -> Result<Self, StoreFailure> {
+    pub(crate) fn of(stored: Value) -> Result<Self, StoreFailure> {
         let Value::Object(members) = stored else {
             return Err(Self::invalid());
         };
@@ -44,7 +44,7 @@ impl StoredSupport {
     }
 
     /// A member that every support has.
-    pub(super) fn member(&self, name: &str) -> &Value {
+    pub(crate) fn member(&self, name: &str) -> &Value {
         self.members.get(name).unwrap_or(&Value::Null)
     }
 

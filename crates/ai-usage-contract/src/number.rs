@@ -71,6 +71,12 @@ impl ToSchema for Seconds {}
 #[serde(transparent)]
 pub struct Finite(f64);
 
+impl Finite {
+    pub fn new(value: f64) -> Option<Self> {
+        value.is_finite().then_some(Self(value))
+    }
+}
+
 impl PartialSchema for Finite {
     fn schema() -> RefOr<Schema> {
         ObjectBuilder::new().schema_type(Type::Number).into()

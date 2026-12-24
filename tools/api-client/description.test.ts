@@ -54,6 +54,17 @@ describe('a description', () => {
     ['a whole number past the exact ones', { maximum: 2 ** 53, minimum: 0, type: 'integer' }, SCHEMA],
     ['a bound beside values', { enum: ['one'], minLength: 1, type: 'string' }, `${SCHEMA}/minLength`],
     ['an open object', { properties: {}, type: 'object' }, SCHEMA],
+    ['an object with any members', { additionalProperties: true, type: 'object' }, SCHEMA],
+    [
+      'names of a table beside its values',
+      { additionalProperties: { type: 'null' }, properties: {}, type: 'object' },
+      `${SCHEMA}/properties`,
+    ],
+    [
+      'a rule for the names of a table',
+      { additionalProperties: { type: 'null' }, propertyNames: { maxLength: 3, type: 'string' }, type: 'object' },
+      `${SCHEMA}/propertyNames/maxLength`,
+    ],
     ['a member that is required only', { ...objectOf({}), required: ['one'] }, SCHEMA],
     [
       'a member name that is not one of ours',

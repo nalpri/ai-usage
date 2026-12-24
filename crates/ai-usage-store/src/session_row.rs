@@ -133,7 +133,7 @@ fn is_valid(row: &Map<String, Value>, order: &TextOrder) -> bool {
         && has_matching_price(row)
 }
 
-fn is_member(name: &str, value: &Value, order: &TextOrder) -> bool {
+pub(crate) fn is_member(name: &str, value: &Value, order: &TextOrder) -> bool {
     match name {
         "activeTime" => value.is_null() || value.is_number(),
         "campaignActualUnknownCount" | "campaignQuotaUnknownCount" => is_count(value) && number(Some(value)) >= 1.0,
