@@ -224,17 +224,19 @@ const CASES = [
     ),
     variables: { CLAUDE_CONFIG_DIR: '', CODEX_HOME: '' },
   },
+  { name: 'clients that are being installed', files: { claude: 'empty', codex: 'cut-off' } },
+  { name: 'files that are no programs', files: { claude: 'words', codex: 'lost-interpreter' } },
   { name: 'a path that is spelled oddly', variables: { PATH: '<root>/none:<root>//bin/' } },
 ];
 
-const client = path.resolve(import.meta.dir, '../clients/client');
+const files = path.resolve(import.meta.dir, '../clients');
 const tools = `PATH='${process.env.PATH}'\n`;
 
-const observed = async ({ behaviour, clients, variables }) => {
+const observed = async ({ behaviour, clients, files: broken = {}, variables }) => {
   const place = await realpath(await mkdtemp(path.join(tmpdir(), 'executors-')));
   try {
     await Promise.all(['bin', 'home'].map((directory) => mkdir(path.join(place, directory))));
-    await Promise.all(clients.map((name) => symlink(client, path.join(place, 'bin', name))));
+    await Promise.all(clients.map((name) => symlink(path.join(files, broken[name] ?? 'client'), path.join(place, 'bin', name))));
     await writeFile(path.join(place, 'home/behaviour'), behaviour);
     await writeFile(path.join(place, 'home/tools'), tools);
     const placed = Object.entries(variables).map(([name, value]) => [name, value.replaceAll('<root>', place)]);
@@ -252,7 +254,7 @@ const observed = async ({ behaviour, clients, variables }) => {
   }
 };
 
-const cases = CASES.map(({ clients = BOTH, does = {}, name, variables = {} }) => {
+const cases = CASES.map(({ clients = BOTH, does = {}, files: broken, name, variables = {} }) => {
   const arms = Object.entries({ ...GOOD, 'other-codex login status': 'exit 1', ...does });
   const behaviour = [
     'does="$(basename "$0") $*"',
@@ -262,7 +264,7 @@ const cases = CASES.map(({ clients = BOTH, does = {}, name, variables = {} }) =>
     'esac',
     '',
   ].join('\n');
-  return { behaviour, clients, name, variables };
+  return { behaviour, clients, files: broken, name, variables };
 });
 const results = await Promise.all(cases.map(observed));
 const lines = cases.map((given, index) => JSON.stringify({ ...given, ...results[index] }));

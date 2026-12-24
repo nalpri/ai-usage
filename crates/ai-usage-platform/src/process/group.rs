@@ -1,5 +1,6 @@
 //! A child and its descendants, ended together.
 
+use std::io;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -58,7 +59,7 @@ impl ProcessGroup {
         }
         // Before the child exists, so that its end cannot be missed.
         let child_ends = signal(SignalKind::child()).map_err(|_| ProcessError::Unavailable)?;
-        let child = process.spawn().map_err(|_| ProcessError::Unavailable)?;
+        let child = process.spawn().map_err(|error| why_not_started(&error))?;
         let leader = child.id().and_then(|id| i32::try_from(id).ok()).and_then(Pid::from_raw);
         Ok(Self {
             child,
@@ -146,6 +147,17 @@ impl ProcessGroup {
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         self.signal(Signal::KILL);
+    }
+}
+
+/// A program that is not there, that this user may not run, or that there is no room for now is unavailable. Every other
+/// error is about the file itself.
+fn why_not_started(error: &io::Error) -> ProcessError {
+    match Errno::from_io_error(error) {
+        None | Some(Errno::ACCESS | Errno::AGAIN | Errno::MFILE | Errno::NFILE | Errno::NOENT) => {
+            ProcessError::Unavailable
+        }
+        Some(_) => ProcessError::Refused,
     }
 }
 

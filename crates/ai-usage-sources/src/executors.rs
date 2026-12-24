@@ -273,7 +273,11 @@ impl Client<'_> {
             Err(ProcessError::TimedOut) => Unanswered::TimedOut,
             Err(ProcessError::OutputLimit) => Unanswered::OutputLimit,
             Err(
-                ProcessError::Signalled | ProcessError::OutputHeld | ProcessError::Undecodable | ProcessError::Closed,
+                ProcessError::Refused
+                | ProcessError::Signalled
+                | ProcessError::OutputHeld
+                | ProcessError::Undecodable
+                | ProcessError::Closed,
             ) => Unanswered::Failed,
         };
         Ok(Err(unanswered))

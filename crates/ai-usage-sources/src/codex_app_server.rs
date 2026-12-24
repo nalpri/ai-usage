@@ -174,7 +174,7 @@ impl CodexAppServer {
 }
 
 fn ended(error: ProcessError) -> CodexAppServerError {
-    if error == ProcessError::Unavailable {
+    if matches!(error, ProcessError::Unavailable | ProcessError::Refused) {
         CodexAppServerError::Unavailable
     } else {
         CodexAppServerError::Ended(error)

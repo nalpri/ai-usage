@@ -1,6 +1,9 @@
 //! Child processes that misbehave, and what is left of them.
 #![allow(clippy::unwrap_used, reason = "helpers of the tests below")]
 
+use std::fs::{File, Permissions};
+use std::io::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -126,6 +129,32 @@ async fn a_program_that_cannot_start_is_unavailable() {
     command.directory = Some("/nowhere".into());
     let homeless = run(&command, PLENTY, &CancellationToken::new(), |_| None::<()>).await;
     assert_eq!(homeless, Err(ProcessError::Unavailable));
+}
+
+/// What an update that is being installed looks like.
+#[tokio::test]
+async fn a_file_that_the_system_does_not_run_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("tool");
+    let mut command = shell("true");
+    command.program.clone_from(&path);
+    for (content, is_held) in [
+        ("", false),
+        ("true\n", false),
+        ("\x7fELF", false),
+        ("#!/bin/sh\n", true),
+    ] {
+        let mut file = File::create(&path).unwrap();
+        file.write_all(content.as_bytes()).unwrap();
+        file.set_permissions(Permissions::from_mode(0o755)).unwrap();
+        let held = is_held.then_some(file);
+        let refused = run(&command, PLENTY, &CancellationToken::new(), |_| None::<()>).await;
+        assert_eq!(refused, Err(ProcessError::Refused), "{content:?}");
+        drop(held);
+    }
+    std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+    let forbidden = run(&command, PLENTY, &CancellationToken::new(), |_| None::<()>).await;
+    assert_eq!(forbidden, Err(ProcessError::Unavailable));
 }
 
 #[tokio::test]

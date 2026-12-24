@@ -104,7 +104,7 @@ fn observation_of(output: &str, reading: Reading) -> Result<QuotaReading, QuotaE
 fn failure_of(error: ProcessError) -> QuotaError {
     match error {
         ProcessError::Cancelled => QuotaError::aborted(),
-        ProcessError::Unavailable => QuotaError::new(
+        ProcessError::Unavailable | ProcessError::Refused => QuotaError::new(
             QuotaErrorReason::Unsupported,
             "The OpenCode CLI is unavailable on the bounded PATH.",
         ),
