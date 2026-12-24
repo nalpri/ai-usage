@@ -9,7 +9,7 @@ export type CompanionProgram = 'opencode-writer.ts';
 
 /** A program that works on its own files while the application reads them, as a coding tool does. */
 export interface Companion {
-  /** Asks it to end, and waits until it has. */
+  /** Asks it to end, and waits until it has. Refused, as `kill` is, for one that something else ended before. */
   readonly close: () => Promise<void>;
   /** Ends it where it stands. */
   readonly kill: () => Promise<void>;
@@ -66,6 +66,18 @@ export const companionsIn = (sandbox: Inside): Companions => {
     }
   };
 
+  /** One that is gone was ended by an action, or with one that did not end in time. What it was still to do is missing. */
+  const endCompanion = async (pids: readonly number[], signal: 'SIGKILL' | 'SIGTERM'): Promise<void> => {
+    const running = sandbox.members();
+    if (!pids.every((pid) => running.includes(pid))) {
+      throw new VerificationRefusal(
+        'replay.program-ended',
+        'A program that the scenario started was ended by an action.',
+      );
+    }
+    await end(pids, signal);
+  };
+
   const othersAfter = async (patienceMs: number): Promise<number> => {
     await waitFor(() => others().length === 0, patienceMs);
     return others().length;
@@ -85,13 +97,14 @@ export const companionsIn = (sandbox: Inside): Companions => {
     othersAfter,
     running: () => companions.size,
     start: async (program, request) => {
+      const before = sandbox.members();
       // The program leaves a process of its own behind, which is what stays.
       const { ending, exitCode, stderr } = await sandbox.run({
         command: [INNER.bun, `${INNER.verifier}/${program}`],
         stdin: JSON.stringify(request),
         timeoutMs: START_TIMEOUT_MS,
       });
-      const started = others();
+      const started = sandbox.members().filter((pid) => !before.includes(pid));
       if (ending !== 'exited' || exitCode !== 0 || started.length === 0) {
         throw new VerificationRefusal('replay.program-not-started', `${program} did not do what it was asked.`, {
           detail: stderr,
@@ -100,7 +113,7 @@ export const companionsIn = (sandbox: Inside): Companions => {
       for (const pid of started) {
         companions.add(pid);
       }
-      return { close: () => end(started, 'SIGTERM'), kill: () => end(started, 'SIGKILL') };
+      return { close: () => endCompanion(started, 'SIGTERM'), kill: () => endCompanion(started, 'SIGKILL') };
     },
   };
 };

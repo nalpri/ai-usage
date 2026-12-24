@@ -132,7 +132,7 @@ const HISTORIES = 'home/.local/share/opencode/opencode.db';
 /** A database of OpenCode with its log and the index of that log. */
 const OPENCODE = {
   [HISTORIES]: { content: 'pages' },
-  [`${HISTORIES}-shm`]: { content: 'drawn once' },
+  [`${HISTORIES}-shm`]: { content: 'drawn: 1' },
   [`${HISTORIES}-wal`]: { content: 'later pages' },
 };
 
@@ -300,7 +300,8 @@ export const NORMALIZATIONS: readonly Normalization[] = [
     near: {
       'a changed database': { ...OPENCODE, [HISTORIES]: { content: 'other pages' } },
       'a log that lost its content': { ...OPENCODE, [`${HISTORIES}-wal`]: { content: '' } },
-      'an index that others can read': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: 'drawn once', mode: 0o644 } },
+      'an index that others can read': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: 'drawn: 1', mode: 0o644 } },
+      'an index that was emptied': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: '' } },
       'no index': {
         [HISTORIES]: OPENCODE[HISTORIES] ?? { content: '' },
         [`${HISTORIES}-wal`]: { content: 'later pages' },
@@ -308,7 +309,7 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       'one more index, of another program': { ...OPENCODE, 'home/.local/share/other/x.db-shm': { content: 'drawn' } },
     },
     normalize: (written) => compareWritten(scratch, written),
-    permitted: { 'another index of the same log': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: 'drawn again' } } },
+    permitted: { 'another index of the same log': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: 'drawn: 2' } } },
   })),
   normalization('telemetry', 'replay/telemetry.ts', () => ({
     from: 'Refused.\n',

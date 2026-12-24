@@ -7,6 +7,7 @@ import { type Check, type CheckContext, failed, judgeChallenges, passed, refusal
 import type { JsonValue } from '../digest';
 import {
   CANDIDATE_MUTATIONS,
+  OPENCODE_ENDED,
   SILENT_SERVER,
   STORE_DESTROYED,
   STORE_REPLACED_BY_DIRECTORY,
@@ -24,6 +25,7 @@ import { missedCases } from '../replay/judge';
 import { CANDIDATE_PROGRAMS, candidateAdapter } from '../replay/native-adapter';
 import type { Scenario } from '../replay/replay';
 import { withSandbox } from '../sandbox/sandbox';
+import { collectionOpencodeHistories } from '../scenarios/collection-opencode-histories';
 import { quotaProviderPoll } from '../scenarios/quota-provider-poll';
 import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
 import { quotaWindowCoverage } from '../scenarios/quota-window-coverage';
@@ -250,9 +252,14 @@ const judgesEachScenarioAlone: Check = {
         fault: 'command that puts a directory in the place of the store',
         observed: await rejectionsWith('replaced', [STORE_REPLACED_BY_DIRECTORY], [quotaTwoAccounts]),
       },
+      {
+        expected: [{ code: 'fail', identity: collectionOpencodeHistories.id }, { code: 'replay.program-ended' }],
+        fault: 'collection that ends the program whose database it reads',
+        observed: await rejectionsWith('ended', [OPENCODE_ENDED], [collectionOpencodeHistories]),
+      },
     ]);
   },
-  timeoutMs: timeoutFor(8 * RUNS_PER_JUDGEMENT),
+  timeoutMs: timeoutFor(9 * RUNS_PER_JUDGEMENT),
 };
 
 const loadsNativePrograms: Check = {

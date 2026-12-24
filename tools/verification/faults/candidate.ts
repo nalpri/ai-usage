@@ -64,6 +64,16 @@ export const UNREPEATABLE_LOG = commandThatFirst(`const { mkdirSync, writeFileSy
   mkdirSync(process.env.AI_USAGE_LOG_DIR, { recursive: true });
   writeFileSync(process.env.AI_USAGE_LOG_DIR + '/run-' + Math.random(), '');`);
 
+/** A collection that ends whoever has a database of OpenCode open before it reads one, as a port could to get past a lock. */
+export const OPENCODE_ENDED: Alteration = {
+  file: runFile('packages/local-machine/src/local-history.ts'),
+  from: "db.exec('PRAGMA cache_size = -65536');",
+  to: `db.exec('PRAGMA cache_size = -65536');
+      for (const pid of fs.readdirSync('/proc').filter((name) => Number(name) > 0)) {
+        try { if (fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').includes('opencode-writer')) { process.kill(Number(pid), 'SIGKILL'); } } catch {}
+      }`,
+};
+
 /** Faults that only a candidate can have: in how it is asked and built, and in what was decided for it. */
 export const CANDIDATE_MUTATIONS: readonly Mutation[] = [
   {

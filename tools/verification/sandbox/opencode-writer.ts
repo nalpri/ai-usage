@@ -11,6 +11,8 @@ import path from 'node:path';
 interface Work {
   /** Lets nobody else read the database until it is closed. */
   readonly alone?: true;
+  /** What it has begun to write and does not end. It keeps the lock for that, and nobody else sees any of it. */
+  readonly begun?: string;
   readonly file: string;
   /** The date that the database has once it is closed. */
   readonly modifiedAt: string;
@@ -20,14 +22,20 @@ interface Work {
 const STAYS = 'stays';
 
 const stay = async (): Promise<void> => {
-  const { alone, file, modifiedAt, statements } = JSON.parse(await Bun.stdin.text()) as Work;
+  const { alone, begun, file, modifiedAt, statements } = JSON.parse(await Bun.stdin.text()) as Work;
   mkdirSync(path.dirname(file), { mode: 0o700, recursive: true });
   // The database belongs to its owner alone, and SQLite gives what it makes beside it the same mode.
   process.umask(0o077);
   const database = new Database(file, { create: true, strict: true });
   database.exec(`${alone === undefined ? '' : 'PRAGMA locking_mode = EXCLUSIVE;'} PRAGMA journal_mode = WAL;`);
   database.exec(`BEGIN; ${statements}; COMMIT;`);
+  if (begun !== undefined) {
+    database.exec(`BEGIN IMMEDIATE; ${begun};`);
+  }
   process.on('SIGTERM', () => {
+    if (begun !== undefined) {
+      database.exec('ROLLBACK');
+    }
     database.close(true);
     utimesSync(file, new Date(modifiedAt), new Date(modifiedAt));
     process.exit(0);

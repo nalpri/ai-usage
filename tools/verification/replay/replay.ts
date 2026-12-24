@@ -7,7 +7,7 @@ import { decodeFixture, type Fixture } from '../sandbox/fixture';
 import type { HostTools } from '../sandbox/host-tools';
 import type { ProductTree } from '../sandbox/namespace';
 import { type Sandbox, withSandbox } from '../sandbox/sandbox';
-import { captureTree } from '../sandbox/world';
+import { captureTree, manifestChanges } from '../sandbox/world';
 import {
   type Action,
   type ActionRecord,
@@ -23,7 +23,15 @@ import { listenFor } from './confidential';
 import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { type FileIdentities, nameFileIdentities } from './file-identity';
-import { type ChangedFiles, type FileRecord, fileRecords, isStorePrivate, sortedByPlace } from './files';
+import {
+  type ChangedFiles,
+  type FileRecord,
+  fileRecords,
+  isIndexOfLog,
+  isStorePrivate,
+  placeOf,
+  sortedByPlace,
+} from './files';
 import { configurationFiles, INSTALLATION } from './installation';
 import { createLabeller, identifiersIn } from './opaque';
 import { atPlaces, fileBelowWork, labelPlaces } from './places';
@@ -394,7 +402,14 @@ const record = async (
       declare(request);
       inputs.push({ program, request });
       const { close, kill } = await companions.start(program, atPlaces(request, places));
-      before = await look();
+      const after = await look();
+      for (const { path: file } of manifestChanges(before.manifest, after.manifest)) {
+        // What it writes is a source as well. A reader may write to the index of a log.
+        if (after.manifest.get(file)?.startsWith('file ') && !isIndexOfLog(placeOf(file, places))) {
+          sources.add(file);
+        }
+      }
+      before = after;
       const ending = (name: string, end: () => Promise<void>) => async (): Promise<void> => {
         inputs.push({ [name]: program });
         await end();

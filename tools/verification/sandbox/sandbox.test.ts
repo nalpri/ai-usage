@@ -319,6 +319,16 @@ describe('the program that stands for OpenCode', () => {
     expect(sessions()).toEqual(['a']);
   });
 
+  test('keeps the lock for what it has begun to write, and takes that back', async () => {
+    const writer = await write(FIRST, { begun: "INSERT INTO session VALUES ('b')" });
+    expect(sessions()).toEqual(['a']);
+    const other = new Database(database());
+    expect(() => other.exec('BEGIN IMMEDIATE')).toThrow('locked');
+    other.close();
+    await end(writer, 'SIGTERM');
+    expect(sessions()).toEqual(['a']);
+  });
+
   test('tells what it cannot do', async () => {
     const refused = await write('INSERT INTO session VALUES (1)').catch((error: unknown) => String(error));
     expect(refused).toContain('no such table');

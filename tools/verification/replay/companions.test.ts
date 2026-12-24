@@ -67,6 +67,23 @@ test('a companion that does not end when it is asked to is reported, and can sti
   expect(sandbox.members()).toEqual([]);
 }, 10_000);
 
+test('what ran before a program was started is none of it, and one that was ended meanwhile is reported', async () => {
+  const { members, sandbox } = inside();
+  members.add(newProcess());
+  const companions = companionsIn(sandbox);
+  const companion = await companions.start('opencode-writer.ts', {});
+  expect(companions.running()).toBe(1);
+  expect(await companions.othersAfter(0)).toBe(1);
+  const [, own = 0] = sandbox.members();
+  killIfRunning(own);
+  while (isRunning(own)) {
+    await Bun.sleep(5);
+  }
+  for (const end of [companion.close, companion.kill]) {
+    expect(await end().catch((error: unknown) => error)).toMatchObject({ code: 'replay.program-ended' });
+  }
+});
+
 test('a program that fails, or that nothing is left of, is refused', async () => {
   const code = { code: 'replay.program-not-started' };
   const failing = companionsIn(inside({ exitCode: 1 }).sandbox).start('opencode-writer.ts', {});

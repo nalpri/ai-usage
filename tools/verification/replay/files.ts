@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { byCodeUnit, type JsonValue, sha256 } from '../digest';
 import { INNER } from '../sandbox/environment';
@@ -33,7 +33,8 @@ const WRITER_LOCK = '<home>/.config/ai-usage/usage-store.sqlite.engine.lock';
 const TOLD_WITHOUT_CONTENT: ReadonlySet<string> = new Set([RENDEZVOUS, WRITER_LOCK]);
 /**
  * The index of the log of a database of OpenCode. SQLite draws a number at random for it and counts its readers there, so
- * that its content says nothing. That it was made, or changed, is told. The database and its log are told in full.
+ * that its content says nothing. That it was made, or changed, is told, and how long it is. The database and its log are
+ * told in full.
  */
 const INDEX_OF_OPENCODE = /^<home>\/\.local\/share\/opencode\/opencode(?:-[a-z]+)?\.db-shm$/;
 
@@ -67,8 +68,8 @@ export const isPrivateFile = ({ mode, path: place }: Pick<FileRecord, 'mode' | '
   return place === CACHES || (PRIVATE_FILES.test(place) && place !== RENDEZVOUS);
 };
 
-const isToldWithoutContent = (place: string): boolean =>
-  TOLD_WITHOUT_CONTENT.has(place) || INDEX_OF_OPENCODE.test(place);
+/** Whether SQLite keeps a file for whoever has the database of another program open, a reader included. */
+export const isIndexOfLog = (place: string): boolean => INDEX_OF_OPENCODE.test(place);
 
 const contentOf = (text: string): JsonValue =>
   text.length > MAX_CONTENT_LENGTH
@@ -113,9 +114,13 @@ const describe = async (work: string, change: FileChange, placed: string, after:
     return { ...file, content: { unread: Number(unread) } };
   }
   // Only what the walk found to be a regular file is opened: a link could lead out of the sandbox.
-  return kind !== 'file' || isToldWithoutContent(placed) || isPrivateFile(file)
-    ? file
-    : { ...file, content: contentOf(await readFile(path.join(work, change.path), 'utf8')) };
+  if (kind !== 'file' || TOLD_WITHOUT_CONTENT.has(placed) || isPrivateFile(file)) {
+    return file;
+  }
+  const location = path.join(work, change.path);
+  return isIndexOfLog(placed)
+    ? { ...file, content: { length: (await stat(location)).size } }
+    : { ...file, content: contentOf(await readFile(location, 'utf8')) };
 };
 
 interface States {
