@@ -212,16 +212,16 @@ describe('Sync rendered SSR parity', () => {
     expect(body).toMatch(MANUAL_TRANSFER_NOTICE_PATTERN);
   });
 
-  it('says why nothing can be exported or imported where the server does neither', async () => {
-    const reason = 'This server does not export or import files yet.';
+  it('says why no file can be imported where the server takes none in, and exports one all the same', async () => {
+    const reason = 'This server does not import files yet.';
     const { body } = render(syncRoot, {
-      props: { data: { ...(await loadFleetPageData()), transferUnavailable: reason } },
+      props: { data: { ...(await loadFleetPageData()), importUnavailable: reason } },
     });
     expect(body).toContain(reason);
-    expect(body).toMatch(MANUAL_TRANSFER_EXPORT_DISABLED_PATTERN);
+    expect(body).toMatch(buttonWithTextPattern(MANUAL_TRANSFER_EXPORT_ACTION));
+    expect(body).not.toMatch(MANUAL_TRANSFER_EXPORT_DISABLED_PATTERN);
     const current = render(syncRoot, { props: { data: await loadFleetPageData() } }).body;
     expect(current).not.toContain(reason);
-    expect(current).not.toMatch(MANUAL_TRANSFER_EXPORT_DISABLED_PATTERN);
   });
 
   it('renders accessible byte progress and processing elapsed time', () => {
