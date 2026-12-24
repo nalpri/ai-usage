@@ -6,7 +6,7 @@ import { concurrently } from '../concurrently';
 import { canonicalJson, type JsonValue } from '../digest';
 import { type ActionRecord, type Observation, recordOf } from './action';
 import { alterOnce } from './alterations';
-import { compareObservations, rejectionsOf } from './comparison';
+import { compareObservations, placesOf, rejectionsOf } from './comparison';
 import { withCorrespondingIdentifiers } from './correspondence';
 import { describeDifferences } from './judge';
 import { NORMALIZATIONS, normalization } from './normalizations';
@@ -55,6 +55,14 @@ describe('a comparison', () => {
       { code: 'parity.result', identity: 'test/parity/write' },
       { code: 'parity.stored', identity: 'test/parity/write' },
     ]);
+  });
+
+  test('tells the first place of each rejection, and no value', () => {
+    const reference = observation(action('read', { result: 1 }), action('write', { result: { a: 1, b: 2 } }));
+    const candidate = observation(action('read', { result: 1 }), action('write', { result: { a: 2, b: 3 } }));
+    expect(placesOf(compareObservations(scenario, reference, candidate))).toEqual({
+      'parity.result test/parity/write': '/a',
+    });
   });
 
   test('holds the candidate to the facts of the scenario even where the reference shares its fault', () => {

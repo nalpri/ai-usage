@@ -97,6 +97,10 @@ export const rejectionsOf = (discrepancies: readonly Discrepancy[]): Rejection[]
   return [...named.values()].map(({ caseId, reason }) => ({ code: reason, identity: caseId }));
 };
 
+/** Where each rejection differs first. Its values stay out: a report is kept, and a place is enough to go on. */
+export const placesOf = (discrepancies: readonly Discrepancy[]): { readonly [rejection: string]: string } =>
+  Object.fromEntries(discrepancies.toReversed().map(({ caseId, path, reason }) => [`${reason} ${caseId}`, path]));
+
 /** Discrepancies shown as evidence. The first ones tell what went wrong. */
 const SHOWN = 5;
 
