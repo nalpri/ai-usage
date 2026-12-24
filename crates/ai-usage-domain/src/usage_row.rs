@@ -157,13 +157,13 @@ pub struct TokenCounts {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RtkSavings {
-    #[serde(rename = "rtkCommandCount")]
+    #[serde(rename = "rtkCommandCount", deserialize_with = "count")]
     pub command_count: u64,
-    #[serde(rename = "rtkInputTokens")]
+    #[serde(rename = "rtkInputTokens", deserialize_with = "count")]
     pub input_tokens: u64,
-    #[serde(rename = "rtkOutputTokens")]
+    #[serde(rename = "rtkOutputTokens", deserialize_with = "count")]
     pub output_tokens: u64,
-    #[serde(rename = "rtkSavedTokens")]
+    #[serde(rename = "rtkSavedTokens", deserialize_with = "count")]
     pub saved_tokens: u64,
 }
 
@@ -264,8 +264,12 @@ impl UsageRow {
         let mut row: Self = json_input::from_str(json)?;
         if row.name.contains('\u{fffd}') {
             let exact = ExactJson::read(json)?;
-            let name = exact.value().get("name");
-            row.cut_name = name.map(|name| exact.spelled(&stringify(name)).into_owned());
+            row.cut_name = exact.value().get("name").and_then(|name| {
+                let whole = stringify(name);
+                let spelled = exact.spelled(&whole);
+                // The mark that stands for a half may also be a character of the name itself.
+                (spelled != whole).then(|| spelled.into_owned())
+            });
         }
         Ok(row)
     }

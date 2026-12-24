@@ -564,6 +564,17 @@ fn check(golden: &str) {
 }
 
 #[test]
+fn a_row_that_is_read_back_is_the_one_that_was_written() {
+    let golden: Golden = json_input::from_str(include_str!("golden/session-facts.json")).unwrap();
+    let session = &golden.sessions[0];
+    let mut row = UsageRow::from_stored(&session.stored).unwrap();
+    // A character that a name may hold, and the one that stands for half of another.
+    row.name = "a \u{fffd} b".to_owned();
+    let stored = StoredRow::new(row.clone(), &session.machine(), status(&session.status)).unwrap();
+    assert_eq!(UsageRow::from_stored(&stored.to_json().unwrap()).unwrap(), row);
+}
+
+#[test]
 fn a_counter_is_read_however_it_is_written() {
     let golden: Golden = json_input::from_str(include_str!("golden/session-facts.json")).unwrap();
     let stored = &golden.sessions[0].stored;
@@ -586,6 +597,38 @@ fn a_counter_is_read_however_it_is_written() {
         assert!(written(no_counter, "0").is_err(), "{no_counter}");
         assert!(written("0", no_counter).is_err(), "{no_counter}");
     }
+}
+
+#[test]
+fn the_counters_of_rtk_are_read_like_the_other_ones() {
+    let names = ["rtkCommandCount", "rtkInputTokens", "rtkOutputTokens", "rtkSavedTokens"];
+    let read = |odd: &str, counter: &str| {
+        let members = names.map(|name| format!("\"{name}\":{}", if name == odd { counter } else { "7" }));
+        let savings: Result<RtkSavings, _> = serde_json::from_str(&format!("{{{}}}", members.join(",")));
+        savings.map(|savings| {
+            let all = [
+                savings.command_count,
+                savings.input_tokens,
+                savings.output_tokens,
+                savings.saved_tokens,
+            ];
+            names.into_iter().zip(all).find(|(name, _)| *name == odd).unwrap().1
+        })
+    };
+    for name in names {
+        for zero in ["0", "-0", "0.0", "0e0"] {
+            assert_eq!(read(name, zero).unwrap(), 0, "{name} {zero}");
+        }
+        for no_counter in ["-1", "0.5", "null"] {
+            assert!(read(name, no_counter).is_err(), "{name} {no_counter}");
+        }
+    }
+}
+
+#[test]
+fn an_alias_never_takes_a_project_without_a_name() {
+    assert!(AliasPattern::new("*").matches("a"));
+    assert!(!AliasPattern::new("*").matches(""));
 }
 
 #[test]
