@@ -8,7 +8,8 @@ import { engineRequest } from './synthetic';
 const asking = (sequence: number, command: JsonValue) =>
   ({ kind: 'engine-once', request: engineRequest(sequence, command) }) as const;
 
-export const collecting = (sequence: number, harness: string) =>
+/** `null` asks for the histories of every harness. */
+export const collecting = (sequence: number, harness: string | null) =>
   asking(sequence, { command: 'collect-fresh-report', harness, includeCursor: false });
 
 /** The operator lets a source be read, or no longer. */

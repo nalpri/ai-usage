@@ -1,6 +1,6 @@
 /**
- * Writes to a database as OpenCode does, and stays with it open: `bun opencode-writer.ts` with what to do as JSON on
- * standard input. It returns once that is done, and leaves the process that did it behind, whose number it tells.
+ * Writes to a database as OpenCode and RTK do, and stays with it open: `bun database-writer.ts` with what to do as JSON
+ * on standard input. It returns once that is done, and leaves the process that did it behind, whose number it tells.
  *
  * SIGTERM closes the database, which copies the log into it and takes the log away. SIGKILL leaves the two as they are.
  */

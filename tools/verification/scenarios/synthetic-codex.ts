@@ -27,6 +27,8 @@ export const codexCounters = ({ cached, input, output }: CodexUsage): JsonValue 
 export interface RolloutStart {
   /** The first second of the Session. */
   readonly at: string;
+  /** Where Codex was started. */
+  readonly directory?: string;
   readonly id: string;
   readonly prompt: string;
 }
@@ -40,8 +42,8 @@ export const secondOf = (at: string, second: number): string =>
 const turnOf = (id: string): string => `turn-${id.slice(-4)}`;
 
 /** The Session, its only turn, the model in use and what was asked, in the first four seconds. */
-export const rolloutStart = ({ at, id, prompt }: RolloutStart): string[] => [
-  rolloutLine(at, 'session_meta', { cwd: '/work/repository', id, source: 'cli', timestamp: at }),
+export const rolloutStart = ({ at, directory = '/work/repository', id, prompt }: RolloutStart): string[] => [
+  rolloutLine(at, 'session_meta', { cwd: directory, id, source: 'cli', timestamp: at }),
   rolloutLine(secondOf(at, 1), 'event_msg', { turn_id: turnOf(id), type: 'task_started' }),
   rolloutLine(secondOf(at, 2), 'turn_context', { effort: 'high', model: CODEX_MODEL, turn_id: turnOf(id) }),
   rolloutLine(secondOf(at, 3), 'event_msg', { message: prompt, type: 'user_message' }),

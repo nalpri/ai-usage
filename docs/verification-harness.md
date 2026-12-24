@@ -206,6 +206,7 @@ implementation has at the same place, because digests of its path are stored.
 | `collection.claude-histories` | Forked, resumed, damaged, growing and emptied transcripts, and sub-agents that only a file beside them names. Each call counts once, and what cannot be read is said, retires no Session and is read again later. The same histories collected again write nothing |
 | `collection.codex-histories` | Rollouts that are copied, compressed, damaged, taken up again and still written, with records as long as they can be and letters that a reader meets in two parts. Each answer counts once, and so does a summary. What changes while the source is disabled is read once it is enabled again |
 | `collection.opencode-histories` | The two databases of OpenCode, in both of its layouts, one of them migrated. One is there alone and whole. OpenCode is closed, writes its log again from the start, was killed or lets nobody read. A database is emptied beside its log, cut, of another program, gone and back. Each call counts once, and one that OpenCode handed to Claude Code is not counted here. What cannot be read is said and retires no Session. The databases stay as they are, and so does what OpenCode has begun to write. For what lies beside them, see [Readers](#readers) |
+| `collection.rtk-savings` | What RTK saved, in the one Session of its place and time that a command counts in. The database of RTK is absent, closed, open with a log, locked, damaged, of another program, gone, at the place of another platform, back, and disabled. Counts that are none are left out and said. What was counted once stays, whatever RTK forgets or cannot be read, and every collection serves its Sessions with their savings |
 
 Every scenario runs twice and the two observations must be equal. The checks of
 one verification share the first of these runs: it is also the one that other
@@ -232,10 +233,10 @@ It may take files away. And it may start a *companion*: a program of `sandbox/`
 that works on files of its own, as a coding tool does, and stays beside the
 actions until the scenario closes or kills it. A companion is none of what an
 action left running, a scenario that ends with one is refused, and one that is
-there when an action fails ends with the sandbox. `sandbox/opencode-writer.ts`
-stands for OpenCode: it writes to a database with a write-ahead log, which holds
-what was written last for as long as it runs. It may let nobody else read, or
-keep the lock of a writer. An implementation that ends a companion fails.
+there when an action fails ends with the sandbox. `sandbox/database-writer.ts`
+stands for OpenCode or RTK: it writes to a database with a write-ahead log, which
+holds what was written last for as long as it runs. It may let nobody else read,
+or keep the lock of a writer. An implementation that ends a companion fails.
 
 A scenario may also put a store in the place of the application's own. It is read
 at once, so what the next action does to it is told from that store. For stores
@@ -311,7 +312,7 @@ name:
 | `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
 | `file-identities` | Another device and inode for a file whose identity the store keeps | Which file it is. A pair of numbers that no file has stays as it is |
 | `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, whether `engine/rendezvous.json` or the writer's lock is left behind, an `engine/` that others can open, and whether only their owner can open the caches. Two runs of one implementation must also change the same private files |
-| `index-of-a-log` | Another content of the `-shm` file beside a database of OpenCode, in which SQLite draws a number at random and counts the readers | That it was made, changed or taken away, its mode and its size. The database and its log, with their content |
+| `index-of-a-log` | Another content of the `-shm` file beside a database of OpenCode or RTK, in which SQLite draws a number at random and counts the readers | That it was made, changed or taken away, its mode and its size. The database and its log, with their content |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server. Where the log says that one write took longer than its deadline of one second, which tells how busy the machine was: that line, and those after it as far as this one write explains their numbers: one failure, and the records dropped until the log writes again | Every other line: a log that lost records without naming a slow write, or more of them than it explains, a write that failed, and records lost on the console |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
 | `process-numbers` | Another process number for a tool the application started, under `pid` and after `pid` in a text | Which start of which tool it was, by its first argument and the identifiers it was given, and by its turn among starts that are alike. Two that are alike and start at once have to do so in the same order. A number that no tool had stays as it is |
@@ -366,7 +367,10 @@ directory of another program as it was. For that it fails, in
   no table that it knows.
 
 No claim of the register rests on these, and no rule sets them aside: which of the
-two a port shall do is [still to be decided](#decided-differences).
+two a port shall do is [still to be decided](#decided-differences). The reference
+opens the database of RTK in the same way. No collection of
+`collection.rtk-savings` meets one that was closed with a log, so that the
+scenario does not ask the question a second time.
 
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one
