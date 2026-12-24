@@ -78,6 +78,26 @@ pub struct QuotaImport {
 
 /// Stores a batch.
 pub fn import_batch(writer: &mut StoreWriter, batch: &QuotaBatch) -> Result<QuotaImport, StoreError> {
+    import(writer, batch, |_| Ok(()))
+}
+
+/// Stores a batch and that its source answered, or nothing at all.
+pub fn import_answer(
+    writer: &mut StoreWriter,
+    batch: &QuotaBatch,
+    source: &QuotaSourceKey,
+    cursor_key: &str,
+) -> Result<QuotaImport, StoreError> {
+    import(writer, batch, |connection| {
+        store_attempt(connection, source, cursor_key, true, batch.imported_at)
+    })
+}
+
+fn import(
+    writer: &mut StoreWriter,
+    batch: &QuotaBatch,
+    also: impl FnOnce(&Connection) -> Result<(), rusqlite::Error>,
+) -> Result<QuotaImport, StoreError> {
     let over_budget = "Provider quota batch exceeds its item, checkpoint, or window budget";
     if batch.items.len() > MAX_ITEMS || batch.cursors.len() > MAX_CURSORS {
         return Err(refused(writer, IMPORT, over_budget));
@@ -117,6 +137,7 @@ pub fn import_batch(writer: &mut StoreWriter, batch: &QuotaBatch) -> Result<Quot
         for update in &batch.cursors {
             store_cursor(transaction, update, batch.imported_at)?;
         }
+        also(transaction)?;
         if !batch.cursors.is_empty() {
             interruption_point(InterruptionPoint::QuotaImport, || !transaction.is_autocommit());
         }
@@ -172,11 +193,27 @@ pub fn record_attempt(
     has_succeeded: bool,
     attempted_at: Timestamp,
 ) -> Result<(), StoreError> {
-    let attempted_at = written(attempted_at);
     writer.transaction(RECORD, |transaction| {
-        transaction
-            .prepare_cached(
-                "INSERT INTO provider_quota_source_state (
+        Ok(store_attempt(
+            transaction,
+            source,
+            cursor_key,
+            has_succeeded,
+            attempted_at,
+        )?)
+    })
+}
+
+fn store_attempt(
+    connection: &Connection,
+    source: &QuotaSourceKey,
+    cursor_key: &str,
+    has_succeeded: bool,
+    attempted_at: Timestamp,
+) -> Result<(), rusqlite::Error> {
+    connection
+        .prepare_cached(
+            "INSERT INTO provider_quota_source_state (
                    provider_key, machine_id, source_key, cursor_key, cursor_json,
                    last_attempt_at, last_success_at, updated_at
                  ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, CASE WHEN ?6 THEN ?5 END, ?5)
@@ -184,17 +221,16 @@ pub fn record_attempt(
                    last_attempt_at = excluded.last_attempt_at,
                    last_success_at = COALESCE(excluded.last_success_at, provider_quota_source_state.last_success_at),
                    updated_at = excluded.updated_at",
-            )?
-            .execute(params![
-                source.provider_key,
-                source.machine_id,
-                source.source_key,
-                cursor_key,
-                attempted_at,
-                has_succeeded,
-            ])?;
-        Ok(())
-    })
+        )?
+        .execute(params![
+            source.provider_key,
+            source.machine_id,
+            source.source_key,
+            cursor_key,
+            written(attempted_at),
+            has_succeeded,
+        ])
+        .map(drop)
 }
 
 /// Thins the readings older than 30 days to the first of each hour, for each account and source, and keeps the latest of
