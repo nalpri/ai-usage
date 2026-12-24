@@ -23,6 +23,7 @@ pub enum Operation {
     ReadMachine,
     /// Any of the files, before anything in it was judged.
     ReadText,
+    WriteMachine,
 }
 
 impl std::fmt::Display for Operation {
@@ -32,6 +33,7 @@ impl std::fmt::Display for Operation {
             Self::ReadInstallation => "importAiUsageConfig",
             Self::ReadMachine => "readMachineConfig",
             Self::ReadText => "readText",
+            Self::WriteMachine => "writeMachineConfig",
         })
     }
 }
@@ -57,6 +59,16 @@ pub enum ConfigFault {
     HomeOnly(&'static str),
     #[error("ai-usage private authoritative file is unsafe: {}", .0.display())]
     UnsafeFile(PathBuf),
+    #[error("ai-usage private directory is unsafe: {}", .0.display())]
+    UnsafeDirectory(PathBuf),
+    #[error("ai-usage config lock must not be a symlink: {}", .0.display())]
+    LockIsLink(PathBuf),
+    /// Another writer kept the lock of the file for longer than any writer should.
+    #[error("timed out waiting for ai-usage config lock: {}", .0.display())]
+    LockTimeout(PathBuf),
+    /// This writer took so long that another one took the lock over. Nothing was written.
+    #[error("ai-usage config lock was lost before writing {}", .0.display())]
+    LockLost(PathBuf),
     #[error("ai-usage config is not a regular file: {}", .0.display())]
     NotRegular(PathBuf),
     /// Somebody replaced the file while it was `moment`. What it says now may be read.
