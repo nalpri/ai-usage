@@ -6,12 +6,18 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use ai_usage_platform::clock::Clock;
 use ai_usage_store::{StoreErrorReason, StoreFailure, StoreSnapshot};
 use ai_usage_store_writer::StoreWriter;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+
+/// The clock of this process. An old store is migrated with it.
+fn clock() -> Clock {
+    Clock::from_environment().unwrap()
+}
 
 fn store_in(directory: &TempDir) -> PathBuf {
     directory.path().join("made/for/this/usage-store.sqlite")
@@ -26,7 +32,7 @@ fn change(path: &Path, sql: &str) {
 }
 
 fn reason_of(path: &Path) -> StoreErrorReason {
-    StoreWriter::open(path).unwrap_err().reason()
+    StoreWriter::open(path, &clock()).unwrap_err().reason()
 }
 
 /// The objects of a store in the order they were made, its version and its metadata, as `golden/make.js` writes them.
@@ -69,7 +75,7 @@ fn contents_of(path: &Path) -> Value {
 fn a_new_store_is_the_one_the_typescript_application_makes() {
     let directory = TempDir::new().unwrap();
     let path = store_in(&directory);
-    drop(StoreWriter::open(&path).unwrap());
+    drop(StoreWriter::open(&path, &clock()).unwrap());
 
     let golden: Value = serde_json::from_str(include_str!("golden/fresh-store.json")).unwrap();
     let made = contents_of(&path);
@@ -85,7 +91,7 @@ fn a_new_store_is_the_one_the_typescript_application_makes() {
 fn a_new_store_is_private_to_its_owner() {
     let directory = TempDir::new().unwrap();
     let path = store_in(&directory);
-    let writer = StoreWriter::open(&path).unwrap();
+    let writer = StoreWriter::open(&path, &clock()).unwrap();
     for made in ["made", "made/for", "made/for/this"] {
         assert_eq!(mode_of(&directory.path().join(made)), 0o700, "{made}");
     }
@@ -99,7 +105,7 @@ fn a_new_store_is_private_to_its_owner() {
 fn a_writer_locks_at_once_and_syncs_its_checkpoints() {
     let directory = TempDir::new().unwrap();
     let path = store_in(&directory);
-    let mut writer = StoreWriter::open(&path).unwrap();
+    let mut writer = StoreWriter::open(&path, &clock()).unwrap();
     let other = Connection::open(&path).unwrap();
     other.busy_timeout(Duration::ZERO).unwrap();
     let synchronous: i64 = writer
@@ -118,10 +124,10 @@ fn a_writer_locks_at_once_and_syncs_its_checkpoints() {
 fn a_store_that_lost_its_privacy_gets_it_back() {
     let directory = TempDir::new().unwrap();
     let path = store_in(&directory);
-    drop(StoreWriter::open(&path).unwrap());
+    drop(StoreWriter::open(&path, &clock()).unwrap());
     fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
     fs::set_permissions(path.parent().unwrap(), Permissions::from_mode(0o755)).unwrap();
-    drop(StoreWriter::open(&path).unwrap());
+    drop(StoreWriter::open(&path, &clock()).unwrap());
     assert_eq!((mode_of(&path), mode_of(path.parent().unwrap())), (0o600, 0o700));
 }
 
@@ -129,7 +135,7 @@ fn a_store_that_lost_its_privacy_gets_it_back() {
 fn a_link_in_the_place_of_a_store_is_refused() {
     let directory = TempDir::new().unwrap();
     let path = store_in(&directory);
-    drop(StoreWriter::open(&path).unwrap());
+    drop(StoreWriter::open(&path, &clock()).unwrap());
 
     let link = path.with_file_name("link.sqlite");
     symlink(&path, &link).unwrap();
@@ -151,11 +157,11 @@ fn a_link_in_the_place_of_a_store_is_refused() {
 fn a_store_of_this_version_opens_while_another_writer_writes() {
     let directory = TempDir::new().unwrap();
     let path = store_in(&directory);
-    let mut first = StoreWriter::open(&path).unwrap();
+    let mut first = StoreWriter::open(&path, &clock()).unwrap();
     first
         .transaction("write", |_| {
             let started = Instant::now();
-            assert!(StoreWriter::open(&path).is_ok());
+            assert!(StoreWriter::open(&path, &clock()).is_ok());
             assert!(started.elapsed() < Duration::from_secs(2));
             Ok(())
         })
@@ -163,10 +169,10 @@ fn a_store_of_this_version_opens_while_another_writer_writes() {
 }
 
 #[test]
-fn a_newer_store_is_refused_and_an_older_one_left_as_it_was() {
+fn a_newer_store_is_refused_and_an_older_one_migrated() {
     let directory = TempDir::new().unwrap();
     let path = store_in(&directory);
-    drop(StoreWriter::open(&path).unwrap());
+    drop(StoreWriter::open(&path, &clock()).unwrap());
     change(&path, "PRAGMA user_version = 6");
     assert_eq!(reason_of(&path), StoreErrorReason::SchemaTooNew);
 
@@ -185,11 +191,13 @@ fn a_newer_store_is_refused_and_an_older_one_left_as_it_was() {
     ] {
         let directory = TempDir::new().unwrap();
         let path = store_in(&directory);
-        drop(StoreWriter::open(&path).unwrap());
+        drop(StoreWriter::open(&path, &clock()).unwrap());
         change(&path, older);
-        let before = contents_of(&path);
-        assert_eq!(reason_of(&path), StoreErrorReason::MigrationFailure, "{older}");
-        assert_eq!(contents_of(&path), before);
+        drop(StoreWriter::open(&path, &clock()).unwrap());
+        // The version, every object and every marker are there again, so another start has nothing to change.
+        let migrated = contents_of(&path);
+        drop(StoreWriter::open(&path, &clock()).unwrap());
+        assert_eq!(contents_of(&path), migrated, "{older}");
     }
 }
 
@@ -206,7 +214,7 @@ fn what_is_no_database_is_told() {
 fn a_failed_transaction_leaves_nothing_and_the_writer_usable() {
     let directory = TempDir::new().unwrap();
     let path = store_in(&directory);
-    let mut writer = StoreWriter::open(&path).unwrap();
+    let mut writer = StoreWriter::open(&path, &clock()).unwrap();
     let advance = "UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'";
     let error = writer
         .transaction("advance", |transaction| {
@@ -230,7 +238,7 @@ fn a_failed_transaction_leaves_nothing_and_the_writer_usable() {
 fn a_quiesced_store_is_one_file() {
     let directory = TempDir::new().unwrap();
     let path = store_in(&directory);
-    StoreWriter::open(&path).unwrap().quiesce().unwrap();
+    StoreWriter::open(&path, &clock()).unwrap().quiesce().unwrap();
     let files: Vec<_> = fs::read_dir(path.parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
