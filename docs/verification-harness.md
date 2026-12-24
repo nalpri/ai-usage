@@ -134,8 +134,10 @@ an argument or in a file it brings: an implementation may have it anywhere.
 
 A scenario may also configure the installation. It says what the settings are,
 and each adapter writes them where its implementation reads them: the reference
-runs `ai-usage.config.ts`, a port reads `ai-usage.config.json`. The
-installation then has a directory of its own, `<installation>`, that the
+runs `ai-usage.config.ts`, a port reads `ai-usage.config.json`. A scenario that
+configures nothing leaves the installation as its owner has it, see
+[Candidate](#candidate). A configured
+installation has a directory of its own, `<installation>`, that the
 application may write to, and the scenario may change its settings on the way.
 
 A step may repeat what an earlier one was answered,
@@ -143,7 +145,13 @@ A step may repeat what an earlier one was answered,
 `<from crashed/start: stdout/job/jobId>`. It may be asked again until it is
 answered what it waits for. It names the answers that it may have meanwhile, and
 any other one is final: a question that fails once is not asked until it
-succeeds. In a conversation with the tool server a greeting that fails, an
+succeeds. An engine that has taken commands at `POST /v1/commands` is told to end
+only once its event stream has told the end of each, because its status does not
+count them: an application that gives a command up on the way out would otherwise
+answer by chance. What it owes to a command that it is still at has a scenario of
+its own, `engine.told-to-end`. There the harness holds a file which the command
+needs until the engine was told, so that the order of the two is no matter of
+luck. In a conversation with the tool server a greeting that fails, an
 answer marked as an error and a line too many are final too. An action may also kill its engine at the end, in place of telling it
 to stop. What the engine had started is then ended before the next action,
 unless the scenario has the next action meet it.
@@ -163,6 +171,7 @@ implementation has at the same place, because digests of its path are stored.
 | `quota.provider-poll` | One poll asks the provider its four questions once. Credits the provider does not mention are unknown, not zero |
 | `report.pinned-revision` | A page answers from the revision it names after a newer one is served. A repeated call counts once. Tokens without a price stay counted |
 | `engine.command-refusal` | A refused command changes nothing, whichever way it is refused. The same command, allowed, is seen |
+| `engine.told-to-end` | An engine that is told to end finishes the command it is at, whose effect is stored, and starts none that waits. The next engine finds the one and not the other |
 | `store.interrupted-write` | An application killed while it imports quotas or publishes a report leaves nothing half written. Doing it again makes up for all of it, once |
 | `store.missing` | Readers that find no store answer that nothing is known, or say why. They make none and ask no provider, and the commands ask no engine either |
 | `cli.refused-lines` | Command lines that cannot be carried out, one for each rule that refuses one and those of retired commands included, each say why on standard error and exit with 1. No store is made |
@@ -277,7 +286,7 @@ name:
 | `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
 | `file-identities` | Another device and inode for a file whose identity the store keeps | Which file it is. A pair of numbers that no file has stays as it is |
 | `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, whether `engine/rendezvous.json` or the writer's lock is left behind, an `engine/` that others can open, and whether only their owner can open the caches. Two runs of one implementation must also change the same private files |
-| `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
+| `telemetry` | Lines of telemetry on standard error, and on the standard output of a server. Where the log says that one write took longer than its deadline of one second, which tells how busy the machine was: that line, and what the log says afterwards of the records it lost by it | Every other line: a log that lost records without naming a slow write, a write that failed, and records lost on the console |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
 | `process-numbers` | Another process number for a tool the application started, under `pid` and after `pid` in a text | Which start of which tool it was, by its first argument and the identifiers it was given, and by its turn among starts that are alike. Two that are alike and start at once have to do so in the same order. A number that no tool had stays as it is |
 | `selection-digests` | Another digest of the choice a job was started on, where the choice names another random identifier | That it is the digest of the choice stored beside it. Any other text, and none, stay as they are |
@@ -389,10 +398,23 @@ It holds plain files and directories alone, at most 1 GiB in 50,000 entries and
 The harness copies the candidate once into a private directory, and digests,
 reads and runs that copy. What becomes of the original meanwhile does not matter.
 
+The copy is also the installation of the candidate, so it gets the configuration
+that the reference has in its own. The two read it differently, which is an
+approved difference and not one that a normalization hides: the reference runs
+`ai-usage.config.ts`, a port reads the `ai-usage.config.json` that
+an owner makes of it. The harness runs the program for that,
+[`tools/export-config.ts`](../tools/export-config.ts), and puts the file into the
+copy after its digest was taken. The settings, and the fingerprint of them that
+every published revision has, are compared. A build that brings a configuration of
+its own is refused.
+
 `bun run verification candidate <directory>` replays every scenario, or those
 named, once on the reference and twice on the candidate. It prints one verdict per
-scenario, the first differences and every case they belong to. A candidate whose
-two runs differ fails: there is nothing to compare in what it does once.
+scenario, the first differences and every case they belong to. A case that the two
+runs of a candidate answer differently is rejected as `replay.runs-disagree`, by
+its own name: there is nothing to compare in what it does once. All the others are
+still compared with the reference. Runs that did not take the same steps have no
+case left.
 
 - An answer that a scenario cannot read fails that scenario. So does a server that
   never listens, a store that cannot be read afterwards, and a run without an end: the
@@ -440,8 +462,8 @@ replay still ends.
 
 The engine is asked all the same, and its answers are compared. Only a document
 without a token that a client could send leaves nothing to ask it with. The
-action then has no answers, and says why. The engine is stopped while it may
-still be at work, so two such runs may differ in what it stored.
+action then has no answers, and says why. Such an engine is stopped while it may
+still be at work, so two of these runs may differ in what it stored.
 
 A candidate answers a procedure at `POST /api/v1/<namespace>/<procedure>`, with
 plain JSON in both directions and one shape of refusal:
@@ -487,13 +509,11 @@ No port is needed to show that this works. The *stand-in* is a candidate made of
 the reference: small programs start its entry points, and a server written apart
 from the adapter puts the transport of a candidate in front of its pages. Its
 packages are files, where an installation of the reference has links. Every
-scenario must pass on it. Seven faults that only a candidate can have, a missing
-program, answers that no scenario can read, a command that never does the same
-twice, a page server that never listens, a store that is destroyed and invalid
-requests must each be rejected as expected.
-
-The performance workloads do not run on a candidate yet. Two of them ask the
-reference in its own words, and the baseline rests on the text of all of them.
+scenario must pass on it, with the configuration that the harness exports: it
+reads no other. Faults that only a candidate can have must each be rejected as
+expected: a missing program, answers that no scenario can read, a command that
+never does the same twice, alone and beside a wrong answer, a page server that
+never listens, a store that is destroyed or replaced, and invalid requests.
 
 ## Measurement
 
@@ -548,6 +568,15 @@ taken on one machine, which the file describes. Another machine can check the
 file but adds no numbers to it. The caches of the host are neither cleared nor
 warmed: every workload starts from new files, and an engine that is opened again
 finds them in the cache.
+
+`bun run verification measure --candidate <directory> [<workload>...]` runs the
+same workloads on a candidate and records nothing. It holds the numbers to the
+budgets, and each run to the one of the baseline: a source that is not collected,
+a run that failed or memory in another process is rejected, because it makes the
+rest look cheap. `quota-only`, `responsiveness` and `surfaces` are refused. They ask
+a page or the command line in the words of the reference, and the baseline rests
+on the text of the workloads. As long as the budgets are provisional, one that is
+exceeded is reported and fails nothing.
 
 What the numbers do not show:
 
