@@ -143,18 +143,15 @@ pub fn collect(
     now: Instant,
     cancellation: &CancellationToken,
 ) -> Result<CodexCollection, HistoryError> {
-    let go_on = || input::go_on(cancellation).map_err(|fault| fault.at(&places.sessions));
-    go_on()?;
     if !places.exists() {
         return Ok(CodexCollection::default());
     }
     let files = files::list(places, budget, cancellation)?;
     let mut pass = read_all(places, budget, &files, cancellation)?;
     let thread_failure = threads::complete(&mut pass.readings, &places.databases, cancellation);
-    go_on()?;
-    let collection = collected(pass, places, &files, thread_failure.as_ref(), now);
-    go_on()?;
-    Ok(collection)
+    // What is left reads nothing more, and is soon done.
+    input::go_on(cancellation).map_err(|fault| fault.at(&places.sessions))?;
+    Ok(collected(pass, places, &files, thread_failure.as_ref(), now))
 }
 
 fn read_all(

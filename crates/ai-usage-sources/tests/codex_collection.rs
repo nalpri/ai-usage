@@ -299,11 +299,26 @@ fn a_collection_that_is_cancelled_before_it_starts_says_so() {
 fn a_name_that_is_too_long_is_none() {
     let home = Home::new();
     home.write("a", &"x".repeat(1024));
-    home.write("b", &"x".repeat(1025));
+    let long = "x".repeat(1025);
+    home.write("b", &long);
+    let effort = format!(r#""model":"gpt-5.5","effort":"{long}""#);
+    let text = history("c", "gpt-5.5").replace(r#""model":"gpt-5.5""#, &effort);
+    fs::write(home.path("c"), text).unwrap();
+    // This one has its model from the database of Codex.
+    home.write("d", "codex");
+    let codex = Connection::open(&home.places.databases[0]).unwrap();
+    let schema =
+        "CREATE TABLE threads (id, cwd, first_user_message, source, thread_source, model, created_at, updated_at);
+        CREATE TABLE thread_spawn_edges (parent_thread_id, child_thread_id);";
+    codex.execute_batch(schema).unwrap();
+    codex
+        .execute("INSERT INTO threads (id, model) VALUES ('d', ?)", [&long])
+        .unwrap();
     let collection = home.collect();
-    assert_eq!(operations(&collection), ["malformedHistoryLine"]);
-    let lengths: Vec<usize> = collection.flatten().map(|row| row.model.len()).collect();
-    assert_eq!(lengths, [1024, "codex".len()]);
+    assert_eq!(collection.warnings.len(), 1);
+    assert_eq!(collection.warnings[0].rejected_records, Some(2));
+    let models: Vec<String> = models(collection);
+    assert_eq!(models, ["x".repeat(1024).as_str(), "codex", "codex", "codex"]);
 }
 
 /// As many as the TypeScript application follows. The histories that are kept would be too long with them.

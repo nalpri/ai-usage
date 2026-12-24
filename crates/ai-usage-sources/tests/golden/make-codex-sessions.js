@@ -801,6 +801,9 @@ const familyHome = () => {
       ],
       threads: [
         ['guardian', null, 'Look at this', spawned, null, null, null, null],
+        // The last one of the two counts, with what it does not say.
+        ['root', '/work/first', 'The first one', null, 'user', null, null, null],
+        ['root', null, 'The last one', null, null, null, null, null],
         ...files.slice(1, 11).map(({ id }) => [id, null, null, null, null, null, null, null]),
       ],
     },
@@ -855,7 +858,7 @@ const rulesHome = () => {
     fixedFile('subscribed', fixedTask(counter(100, 100, limits))),
     fixedFile('worker', fixedTask(counter(100, 100)), workerOf('subscribed')),
     fixedFile('no-limits', fixedTask(['event_msg', { type: 'token_count', info: null, rate_limits: 'OUT OF RANGE' }])),
-    fixedFile('ordinal', startedAt(20), { ...workerOf('went-on'), subagent_history_start_ordinal: 'OUT OF RANGE' }),
+    fixedFile('ordinal', fixedTask(counter(100, 100)), { ...workerOf('went-on'), subagent_history_start_ordinal: 'OUT OF RANGE' }),
     // Two files that are as complete as each other: the name decides, wherever they are.
     fixedFile('twice', fixedTask(request('The later one'), counter(100, 100)), {}, 'a/rollout-2-twice'),
     fixedFile('twice', fixedTask(request('The earlier one'), counter(100, 100)), {}, 'b/rollout-1-twice'),

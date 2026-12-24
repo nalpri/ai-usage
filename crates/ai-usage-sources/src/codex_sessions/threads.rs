@@ -45,7 +45,7 @@ pub(super) fn complete(
 ) -> Option<HistoryError> {
     let threads = match databases.iter().find(|path| path.exists()) {
         Some(path) => threads_of(readings, path, cancellation).map_err(|fault| fault.at(path)),
-        None => Ok(Vec::new()),
+        None => Ok(HashMap::new()),
     };
     let failure = match threads {
         Ok(threads) => {
@@ -66,12 +66,12 @@ pub(super) fn complete(
     failure
 }
 
-/// The threads, with the place of the Session that each belongs to.
+/// The threads by the place of the Session that each belongs to. Of two with one id, the last one.
 fn threads_of(
     readings: &[Reading],
     path: &Path,
     cancellation: &CancellationToken,
-) -> Result<Vec<(usize, Thread)>, HistoryFault> {
+) -> Result<HashMap<usize, Thread>, HistoryFault> {
     let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
     for (index, reading) in readings.iter().enumerate() {
         if let Some(id) = &reading.session.id {
@@ -83,7 +83,7 @@ fn threads_of(
     let parents = parents_of(&transaction, cancellation)?;
     let mut statement = transaction.prepare(THREADS)?;
     let mut rows = statement.query(())?;
-    let mut threads = Vec::new();
+    let mut threads = HashMap::new();
     while let Some(row) = rows.next()? {
         go_on(cancellation)?;
         let Some(id) = text_of(row, 0)? else {
@@ -92,7 +92,7 @@ fn threads_of(
         for index in places.get(id.as_str()).into_iter().flatten() {
             if let Some(reading) = readings.get(*index) {
                 let thread = Thread::read(row, parents.get(&id), &reading.session)?;
-                threads.push((*index, thread));
+                threads.insert(*index, thread);
             }
         }
     }

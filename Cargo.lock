@@ -265,7 +265,6 @@ dependencies = [
  "ai-usage-platform",
  "ai-usage-store-writer",
  "base64",
- "icu_collator",
  "jiff",
  "rusqlite",
  "rustix",
