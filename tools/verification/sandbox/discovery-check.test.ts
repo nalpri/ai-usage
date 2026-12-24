@@ -4,6 +4,7 @@ import { chmod, link, mkdir, mkdtemp, realpath, rename, rm, symlink, unlink, wri
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { hostToolEnvironment, runCommand } from '../run-command';
+import { type Look, lookAt, settledRefusal } from './discovery';
 
 const PORT = 4180;
 const INSTALLATION = '/product';
@@ -34,10 +35,10 @@ afterEach(() => rm(root, { force: true, recursive: true }));
 const publish = (content: unknown, mode = 0o600) =>
   writeFile(document, typeof content === 'string' ? content : JSON.stringify(content), { mode });
 
-const check = async (timeoutMs = 5000) => {
+const check = async (timeoutMs = 5000, publishMs = timeoutMs) => {
   const script = path.join(import.meta.dir, 'discovery-check.ts');
   const { exitCode, stdout } = await runCommand(
-    [process.execPath, script, document, INSTALLATION, String(PORT), database, String(timeoutMs)],
+    [process.execPath, script, document, INSTALLATION, String(PORT), database, String(timeoutMs), String(publishMs)],
     { cwd: root, env: hostToolEnvironment() },
   );
   return exitCode === 0 ? (JSON.parse(stdout) as string | null) : `exited ${exitCode}`;
@@ -61,36 +62,117 @@ test('a document that is still being published is waited for, however slow the e
   expect(await checked).toBeNull();
 });
 
-test('a document that is replaced while it is read is read again', async () => {
-  const text = JSON.stringify(right);
-  const checked = check();
-  const next = path.join(root, 'next');
-  // Never the same for long, and wrong in another way each time: cut short, that of another engine, and gone.
-  for (let round = 0; round < 60; round += 1) {
-    const { [round % 3]: content = '' } = [
-      text.slice(0, round),
-      JSON.stringify({ ...right, port: PORT + round + 1 }),
-      '',
-    ];
-    await writeFile(next, content, { mode: 0o600 });
-    await rename(next, document);
-    await Bun.sleep(20);
-    if (round % 3 === 2) {
-      await unlink(document);
-    }
-  }
-  await publish(right);
-  expect(await checked).toBeNull();
+/** What comes of these readings, the last one for ever, and when. The clock moves with each pause, and as a look says. */
+const waitedFor = async (
+  looks: readonly (Look & { readonly takes?: number })[],
+  { appearMs = 20_000, publishMs = 20_000 } = {},
+) => {
+  let at = 0;
+  let turn = 0;
+  const refusal = await settledRefusal(
+    () => {
+      const reading = looks[Math.min(turn, looks.length - 1)] as (typeof looks)[number];
+      turn += 1;
+      at += reading.takes ?? 0;
+      return Promise.resolve(reading);
+    },
+    {
+      appearMs,
+      now: () => at,
+      pause: (ms) => {
+        at += ms;
+        return Promise.resolve();
+      },
+      publishMs,
+    },
+  );
+  return { at, refusal };
+};
+const again = (look: Look, times: number): Look[] => Array.from({ length: times }, () => look);
+const RIGHT = { refusal: null, state: 'right' };
+
+test('a document that changed while it was read is read again, right or wrong', async () => {
+  expect(
+    await waitedFor([
+      { refusal: null, state: null },
+      { refusal: 'wrong-port', state: 'then' },
+    ]),
+  ).toEqual({
+    at: 270,
+    refusal: 'wrong-port',
+  });
+  expect(await waitedFor([...again({ refusal: 'wrong-port', state: null }, 100), RIGHT])).toEqual({
+    at: 1000,
+    refusal: null,
+  });
 });
 
-test('a document that is written slowly is waited for', async () => {
-  await publish('');
-  const checked = check();
-  await Bun.sleep(600);
-  await publish(JSON.stringify(right).slice(0, 40));
-  await Bun.sleep(600);
+test('a document is wrong once it stayed so, and not because one look took long', async () => {
+  const wrong = (state: string) => again({ refusal: 'wrong-port', state }, 20);
+  expect((await waitedFor([...wrong('one'), ...wrong('two'), ...wrong('three'), RIGHT])).refusal).toBeNull();
+  expect((await waitedFor([{ refusal: 'wrong-port', state: 'one', takes: 5000 }, RIGHT])).refusal).toBeNull();
+  const replacedForEver = Array.from({ length: 3000 }, (_, turn) => ({ refusal: 'wrong-port', state: String(turn) }));
+  expect(await waitedFor(replacedForEver)).toEqual({ at: 20_010, refusal: 'wrong-port' });
+});
+
+test('a document on its way is waited for as long as there is time for it, and one that is absent separately', async () => {
+  for (const refusal of ['never-published', 'not-json']) {
+    const onTheWay = { refusal, state: 'one' };
+    expect((await waitedFor([...again(onTheWay, 1900), RIGHT])).refusal).toBeNull();
+    expect(await waitedFor([onTheWay])).toEqual({ at: 20_010, refusal });
+    // Without any time left it still has what any document has to settle.
+    expect((await waitedFor([...again(onTheWay, 20), RIGHT], { publishMs: 0 })).refusal).toBeNull();
+    expect(await waitedFor([onTheWay], { publishMs: 0 })).toEqual({ at: 260, refusal });
+  }
+  const absent = { refusal: 'missing', state: 'none' };
+  expect((await waitedFor([...again(absent, 1900), RIGHT], { publishMs: 0 })).refusal).toBeNull();
+  expect(await waitedFor([absent])).toEqual({ at: 20_010, refusal: 'missing' });
+  expect(await waitedFor([{ refusal: null, state: null }])).toEqual({ at: 20_010, refusal: 'never-published' });
+});
+
+const lookOnce = (readText?: Parameters<typeof lookAt>[1]) =>
+  lookAt({ databasePath: database, document, installation: INSTALLATION, port: PORT }, readText);
+
+test('a document that is replaced while it is read is no reading', async () => {
   await publish(right);
-  expect(await checked).toBeNull();
+  expect(await lookOnce()).toEqual({ refusal: null, state: expect.any(String) });
+  const replaced = await lookOnce(async (file) => {
+    const next = path.join(root, 'next');
+    await writeFile(next, 'no json', { mode: 0o644 });
+    await rename(next, document);
+    return file.readFile('utf8');
+  });
+  expect(replaced).toEqual({ refusal: null, state: null });
+});
+
+test('what is written beside a document does not change it', async () => {
+  await publish(right);
+  const { state } = await lookOnce(async (file) => {
+    await writeFile(path.join(path.dirname(document), 'engine.log'), 'x');
+    return file.readFile('utf8');
+  });
+  expect(state).not.toBeNull();
+  expect((await lookOnce()).state).toBe(state);
+});
+
+test('a directory is judged once there is a document in it', async () => {
+  await chmod(path.dirname(document), 0o755);
+  expect((await lookOnce()).refusal).toBe('missing');
+  await publish(right);
+  expect((await lookOnce()).refusal).toBe('directory-open-to-others');
+});
+
+test('a document with a second name beside it is on its way, and with a third one or one elsewhere it is not', async () => {
+  const beside = (name: string) => path.join(path.dirname(document), name);
+  await publish(right);
+  await link(document, beside('one.tmp'));
+  expect((await lookOnce()).refusal).toBe('never-published');
+  // Nobody can tell where the second name is.
+  await chmod(path.dirname(document), 0o300);
+  expect((await lookOnce()).refusal).toBe('never-published');
+  await chmod(path.dirname(document), 0o700);
+  await link(document, beside('two.tmp'));
+  expect((await lookOnce()).refusal).toBe('not-a-file');
 });
 
 test('a document that stays a directory or a link is no file', async () => {
@@ -127,6 +209,8 @@ test(
       [JSON.stringify({ ...right, protocolVersion: 4 })]: 'wrong-protocolVersion',
       [JSON.stringify({ ...right, targetId: 'a'.repeat(64) })]: 'wrong-targetId',
       [JSON.stringify({ ...right, token: 'short' })]: 'wrong-token',
+      [JSON.stringify({ ...right, token: { toString: null } })]: 'wrong-token',
+      [JSON.stringify({ ...right, instanceId: { toString: null } })]: 'wrong-instanceId',
     };
     for (const [content, reason] of Object.entries(refused)) {
       await publish(content);
