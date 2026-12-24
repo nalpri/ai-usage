@@ -358,6 +358,23 @@ fn a_row_that_is_not_what_its_columns_say_keeps_its_name_and_its_status() {
     }
 }
 
+#[test]
+fn a_row_that_a_merge_brought_becomes_ours_when_this_machine_reads_the_same() {
+    let mut store = Store::new();
+    store.import(&[session("one", 1)], MORNING);
+    Connection::open(&store.path)
+        .unwrap()
+        .execute_batch("UPDATE usage_rows SET source_authority = 'portable-opaque'")
+        .unwrap();
+    let generation = store.generation();
+    assert_eq!(store.import(&[session("one", 1)], SAME_HOUR).updated, 1);
+    assert_eq!(
+        store.read::<String>("SELECT source_authority FROM usage_rows"),
+        ["local-observed"]
+    );
+    assert_eq!(store.generation(), generation + 1);
+}
+
 /// What stands beside a row for the list of machines is written again when it is not what the row says.
 #[test]
 fn a_row_that_did_not_change_is_seen_again_when_its_columns_differ() {
