@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { quietMachineTest, test } from './machine-test';
+import { answersReader } from './quiet-page';
 import { NAMED_CAMPAIGNS, ROUTINE_CAMPAIGNS, staticSessions } from './report-fixture';
 
 const NO_STORE = 'No usage store exists yet. The report appears after the usage engine has collected once.';
@@ -29,6 +30,7 @@ for (const [name, message] of [
       await machine.createStore();
     }
     await page.goto('/campaigns');
+    await answersReader(page);
     await expect(page.getByText(message)).toBeVisible();
     await expect(page.locator('[data-report-revision]')).toHaveCount(0);
 
@@ -42,6 +44,7 @@ for (const [name, message] of [
 quietMachineTest('a report without a Session is told as one that has none', async ({ machine, page }) => {
   await machine.publish('revision-one', () => []);
   await page.goto('/campaigns');
+  await answersReader(page);
   await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-one');
   await expect(campaigns(page)).toContainText('0 of 0 campaigns · most recent first');
   await expect(main(page)).toContainText(NOTHING);
@@ -51,6 +54,7 @@ quietMachineTest('a newer report waits until the reader takes it', async ({ mach
   await machine.publish('revision-one', withoutLogs);
   await page.clock.install();
   await page.goto('/campaigns');
+  await answersReader(page);
   await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-one');
   await expect(campaigns(page)).toContainText('2 of 2 campaigns');
 
@@ -72,6 +76,7 @@ quietMachineTest(
     const expiresAt = new Date(Date.now() + 5000);
     await machine.publish('revision-one', staticSessions, expiresAt);
     await page.goto('/campaigns?range=all');
+    await answersReader(page);
     await expect(campaigns(page)).toContainText(`40 of ${COUNT} campaigns`);
     await machine.publish('revision-two', staticSessions);
     await expect.poll(() => Date.now()).toBeGreaterThan(expiresAt.getTime());
@@ -80,6 +85,8 @@ quietMachineTest(
     await page.mouse.wheel(0, 1_000_000);
     await expect(campaigns(page)).toContainText('More campaigns are unavailable.');
     await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-one');
+    // The step leads to the newest report that the page knows, and it asks for that when it is told of the end.
+    await expect(main(page)).toContainText(NEWER);
     await main(page).getByRole('button', { name: 'Return to latest results' }).click();
     await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-two');
     await expect(campaigns(page)).toContainText(`of ${COUNT} campaigns`);
@@ -91,11 +98,15 @@ quietMachineTest('the report of the engine is shown, and stays when the engine s
   await machine.collect(staticSessions);
   await machine.startEngine('Rust');
   await page.goto('/campaigns');
+  await answersReader(page);
   await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
+  // Both engines end with an error when they are stopped while somebody reads the store.
+  await page.waitForLoadState('networkidle');
   await machine.stopEngine();
   await page.locator('[data-campaign-card]', { hasText: 'Plan the release' }).click();
   await expect(page.getByRole('region', { name: 'Agent Map' })).toContainText('End of campaign · 2 sessions');
   await page.reload();
+  await answersReader(page);
   await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
 });
 
@@ -103,6 +114,7 @@ quietMachineTest('the report of the engine is shown, and stays when the engine s
 test('without its server the page keeps what it shows, and goes on when it is back', async ({ machine, page }) => {
   await machine.publish('revision-one', staticSessions);
   await page.goto('/campaigns');
+  await answersReader(page);
   await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
   await machine.stopWeb();
   await page.locator('.period summary').click();

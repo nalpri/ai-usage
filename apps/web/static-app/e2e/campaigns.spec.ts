@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import { IS_CURRENT_APPLICATION, test } from './quiet-page';
+import { answersReader, IS_CURRENT_APPLICATION, test } from './quiet-page';
 import { NAMED_CAMPAIGNS, ROUTINE_CAMPAIGNS, STEPS } from './report-fixture';
 
 const PARSER = 'machine-one:codex:parser';
@@ -23,6 +23,7 @@ const showsTitles = (page: Page, titles: readonly string[]) =>
 
 const open = async (page: Page, address = '/campaigns'): Promise<void> => {
   const response = await page.goto(address);
+  await answersReader(page);
   expect(response?.status()).toBe(200);
   await expect(page.locator('main[data-route-shell="campaigns"]')).toHaveAttribute(
     'data-report-revision',
@@ -40,7 +41,9 @@ const wheelUntilLoaded = async (page: Page, list: Locator, count: number): Promi
   await list.hover();
   await expect(async () => {
     await page.mouse.wheel(0, 1_000_000);
-    await expect(list).toHaveAttribute('data-loaded-rows', String(count), { timeout: 100 });
+    await expect
+      .poll(async () => Number(await list.getAttribute('data-loaded-rows')), { timeout: 100 })
+      .toBeGreaterThanOrEqual(count);
   }).toPass({ intervals: [0], timeout: 150_000 });
 };
 
@@ -82,6 +85,7 @@ test('the period chooses the campaigns, and stays in the address', async ({ page
   await showsTitles(page, ['Rebuild the parser', 'The spring release', 'Read the logs', 'Move the store']);
 
   await page.reload();
+  await answersReader(page);
   await expect(campaigns(page)).toContainText('4 of 4 campaigns · most recent first');
   await page.goBack();
   await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
@@ -170,6 +174,7 @@ test('a campaign is chosen by hand or by its address, and back returns to the on
   await expect(card(page, RELEASE)).toHaveAttribute('aria-pressed', 'true');
 
   await page.reload();
+  await answersReader(page);
   await expect(agents(page).getByRole('heading', { name: 'The spring release' })).toBeVisible();
   await page.goBack();
   await expect(agents(page).getByRole('heading', { name: 'Rebuild the parser' })).toBeVisible();
@@ -209,6 +214,7 @@ test('a Session opens from the map with the keyboard, and gives the focus back',
   await expect(grammar).toBeFocused();
 
   await page.goto(address);
+  await answersReader(page);
   await expect(drawer(page)).toContainText('Write the grammar');
 });
 
@@ -226,6 +232,7 @@ test('a Session far in a campaign opens from its address, before the ones around
   const address = page.url();
   await page.goto('/quotas');
   await page.goto(address);
+  await answersReader(page);
   await expect(drawer(page).getByText(`Step ${STEPS}`, { exact: true }).first()).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(drawer(page)).toHaveCount(0);
@@ -261,6 +268,7 @@ test('the timeline has the same campaigns by project, and the address keeps the 
   await timeline.getByRole('button', { name: 'Select campaign timing The spring release' }).click();
   await expect(page).toHaveURL(OF_RELEASE);
   await page.reload();
+  await answersReader(page);
   await expect(page.getByRole('button', { name: 'Project timeline' })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Agent Map' }).click();
   await expect(agents(page).getByRole('heading', { name: 'The spring release' })).toBeVisible();
@@ -304,10 +312,14 @@ test('back returns to the place in the list that was left', async ({ page }) => 
   await expect(page).toHaveURL(OF_A_CAMPAIGN);
   const there = card(page, new URL(page.url()).searchParams.get('selectedCampaign') ?? '');
   await expect(there).toHaveAttribute('aria-pressed', 'true');
+  // The last gesture can have asked for more than the 200.
+  await page.waitForLoadState('networkidle');
+  const loaded = Number(await list.getAttribute('data-loaded-rows'));
+  expect(loaded).toBeGreaterThanOrEqual(200);
   await page.getByRole('link', { name: 'Sources', exact: true }).first().click();
   await expect(page.getByRole('heading', { name: 'Sources', exact: true })).toBeVisible();
   await page.goBack();
-  await expect(list).toHaveAttribute('data-loaded-rows', '200');
+  await expect(list).toHaveAttribute('data-loaded-rows', String(loaded));
   await expect(there).toBeInViewport();
   await expect(there).toHaveAttribute('aria-pressed', 'true');
 });
