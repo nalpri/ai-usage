@@ -252,9 +252,9 @@ bun crates/ai-usage-store-writer/tests/typescript/branches.js golden
 cargo test --package ai-usage-store-writer --test branches -- --include-ignored
 ```
 
-The one of `ai-usage-web` publishes synthetic stores, starts both web servers and asks each the
-same questions about reports and Sessions. `SEED` makes other stores and questions,
-`COUNT` more of them. The expected values that `test:rust` checks come from
+The one of `ai-usage-web` publishes synthetic stores, starts both web servers and asks
+each the same questions about reports and Sessions. `SEED` makes other stores and
+questions, `COUNT` more of them. The expected values that `test:rust` checks come from
 `crates/ai-usage-web/tests/golden/sessions.js` and `report.js` there.
 
 Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in

@@ -203,8 +203,8 @@ const ONLY_THERE: [&str; 10] = [
 ///
 /// It leaves out what only the TypeScript engine does: a source that this engine does not have, and the publications that
 /// follow a quota reading, each with its retention and its look at the branches of Work. Such a publication may also be
-/// the one that a command waits for, and is not left out then. A publication and a run that a command asks for go on together, so
-/// their order is not compared.
+/// the one that a command waits for, and is not left out then. A publication and a run that a command asks for go on
+/// together, so their order is not compared.
 fn told_by(mut events: Vec<Value>) -> Vec<String> {
     events.retain(|event| event["annotations"]["sourceId"] != "executors.capabilities");
     let mut told = Vec::new();

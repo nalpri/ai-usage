@@ -289,6 +289,7 @@ impl DesktopTitles {
         Ok(found)
     }
 
+    /// The title of a Session, without the blanks around it.
     pub(crate) fn of(&self, machine_id: &str, session_id: &str) -> Option<&str> {
         let title = self.titles.get(&(machine_id.to_owned(), session_id.to_owned()))?;
         Some(trimmed(title))

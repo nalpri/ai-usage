@@ -1,6 +1,6 @@
 //! What the engine says of itself in the log of events: one event for the store it opens, for what it deletes, for each
-//! run of a source, each publication, each look at the branches of Work and each command. The names and the words are those of the TypeScript engine, so
-//! that whoever reads the log needs not know which engine wrote it.
+//! run of a source, each publication, each look at the branches of Work and each command. The names and the words are
+//! those of the TypeScript engine, so that whoever reads the log needs not know which engine wrote it.
 
 use ai_usage_control::identity::Instant;
 use ai_usage_control::source_control::{LastOutcome, ReasonCode, Warning};
