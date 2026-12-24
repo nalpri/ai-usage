@@ -27,7 +27,10 @@
 {"name":"no support","statement":"DELETE FROM served_report_support"},
 {"name":"no publication","statement":"DELETE FROM served_report_current"},
 {"name":"a newer version","statement":"PRAGMA user_version = 6"},
-{"name":"an older version","statement":"PRAGMA user_version = 4"}
+{"name":"an older version","statement":"PRAGMA user_version = 4"},
+{"name":"a time that is a text","statement":"UPDATE served_report_rows SET active_time = 'bad' WHERE ordinal = 3"},
+{"name":"times that are texts","statement":"UPDATE served_report_rows SET active_time = active_time || ' or so' WHERE active_time IS NOT NULL"},
+{"name":"a time without an end","statement":"UPDATE served_report_rows SET active_time = 9e999 WHERE ordinal = 3"}
 ],
 "exchanges": [
 {"store":"varied","change":null,"operation":"revisionManifest","question":"{}","status":200,"answer":{"manifest":{"captureFingerprint":"cebfcb906db187a394364df57520f56ce612bf30a7e3fa0ecfd264e8124ba585","expiresAt":1784117040000,"generatedAt":"2026-07-15T11:59:00.000Z","publishedAt":1784116740000,"revision":"revision-current","rowsBytes":49528,"supportBytes":508},"ok":true,"requestFingerprint":"report-manifest:v1:{}"}},
@@ -64,6 +67,9 @@
 {"store":"empty","change":"no support","operation":"revisionBootstrap","question":"{}","status":200,"answer":{"error":{"message":"Report data is unavailable.","reason":"store-corrupt","tag":"RevisionUnavailable"},"ok":false,"requestFingerprint":"report-manifest:v1:{}"}},
 {"store":"empty","change":"no publication","operation":"revisionBootstrap","question":"{}","status":200,"answer":{"error":{"message":"Report data is unavailable.","reason":"no-publication","tag":"RevisionUnavailable"},"ok":false,"requestFingerprint":"report-manifest:v1:{}"}},
 {"store":"empty","change":"a newer version","operation":"revisionBootstrap","question":"{}","status":200,"answer":{"error":{"message":"Report data is unavailable.","reason":"store-newer","tag":"RevisionUnavailable"},"ok":false,"requestFingerprint":"report-manifest:v1:{}"}},
-{"store":"empty","change":"an older version","operation":"revisionBootstrap","question":"{}","status":200,"answer":{"error":{"message":"Report data is unavailable.","reason":"store-older","tag":"RevisionUnavailable"},"ok":false,"requestFingerprint":"report-manifest:v1:{}"}}
+{"store":"empty","change":"an older version","operation":"revisionBootstrap","question":"{}","status":200,"answer":{"error":{"message":"Report data is unavailable.","reason":"store-older","tag":"RevisionUnavailable"},"ok":false,"requestFingerprint":"report-manifest:v1:{}"}},
+{"store":"varied","change":"a time that is a text","operation":"revisionBootstrap","question":"{}","status":200,"bytes":17240,"digest":"07626cae331fb76344360598647850d8d2049fd29fd7b644aac3368789646219","truncation":{"filterProjectOmitted":0,"filterSinceOmitted":0,"harnessOptionsOmitted":0,"machineOptionsOmitted":0,"providerRowsOmitted":0,"providerStatusesOmitted":0,"warningsOmitted":0}},
+{"store":"varied","change":"times that are texts","operation":"revisionBootstrap","question":"{}","status":200,"bytes":17174,"digest":"392d5fd336ccdaa70294a4b6ff7b84225644b2795d08c1d94f34cf3de6d7659f","truncation":{"filterProjectOmitted":0,"filterSinceOmitted":0,"harnessOptionsOmitted":0,"machineOptionsOmitted":0,"providerRowsOmitted":0,"providerStatusesOmitted":0,"warningsOmitted":0}},
+{"store":"varied","change":"a time without an end","operation":"revisionBootstrap","question":"{}","status":200,"bytes":17240,"digest":"07626cae331fb76344360598647850d8d2049fd29fd7b644aac3368789646219","truncation":{"filterProjectOmitted":0,"filterSinceOmitted":0,"harnessOptionsOmitted":0,"machineOptionsOmitted":0,"providerRowsOmitted":0,"providerStatusesOmitted":0,"warningsOmitted":0}}
 ]
 }
