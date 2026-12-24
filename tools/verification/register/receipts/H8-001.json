@@ -1,0 +1,306 @@
+{
+  "attempt": 1,
+  "decision": {
+    "approvedDifferences": [],
+    "nextAction": "Stop for the handoff. No port packet starts without its own mandate.",
+    "reason": "all-checks-passed",
+    "verdict": "pass"
+  },
+  "execution": {
+    "checks": [
+      {
+        "evidence": {
+          "scenarios": [
+            "quota.window-coverage",
+            "quota.two-accounts",
+            "quota.provider-poll",
+            "report.pinned-revision",
+            "engine.command-refusal",
+            "store.interrupted-write",
+            "store.missing"
+          ]
+        },
+        "reason": "candidate.passes",
+        "verdict": "pass",
+        "durationMs": 19789,
+        "id": "H8.stand-in-passes",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": [
+                {
+                  "code": "candidate.decided",
+                  "identity": "quota.provider-poll/reading-publishes-no-report"
+                }
+              ],
+              "fault": "the reference, which nothing was decided for"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 1624,
+        "id": "H8.holds-to-decisions",
+        "kind": "challenge"
+      },
+      {
+        "reason": "candidate.loads",
+        "verdict": "pass",
+        "durationMs": 206,
+        "id": "H8.loads-native-programs",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": [
+                {
+                  "code": "fail",
+                  "identity": "store.missing"
+                },
+                {
+                  "code": "pass",
+                  "identity": "quota.provider-poll"
+                }
+              ],
+              "fault": "no page server"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 8712,
+        "id": "H8.rejects-absent-program",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "candidate.not-found"
+              },
+              "fault": "no directory"
+            },
+            {
+              "detectedAs": {
+                "code": "candidate.without-seams"
+              },
+              "fault": "built without the seams"
+            },
+            {
+              "detectedAs": {
+                "code": "candidate.invalid-record"
+              },
+              "fault": "record of another version"
+            },
+            {
+              "detectedAs": {
+                "code": "candidate.unknown-scenario"
+              },
+              "fault": "scenario that does not exist"
+            },
+            {
+              "detectedAs": {
+                "code": "candidate.keeps-in-repository"
+              },
+              "fault": "observations kept in the repository"
+            },
+            {
+              "detectedAs": {
+                "code": "candidate.invalid-options"
+              },
+              "fault": "option nobody knows"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 2,
+        "id": "H8.refuses-invalid-requests",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": [
+                {
+                  "code": "parity.result",
+                  "identity": "store.missing/parity/pages"
+                }
+              ],
+              "fault": "answers-without-a-security-header"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "parity.result",
+                  "identity": "engine.command-refusal/parity/refused-by-web"
+                }
+              ],
+              "fault": "refuses-under-another-name"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.two-accounts/history"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.two-accounts/parity/history"
+                }
+              ],
+              "fault": "keeps-the-envelope-of-the-reference"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.provider-poll/reading-publishes-no-report"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.provider-poll/parity/first"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.provider-poll/parity/second"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.provider-poll/parity/first"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.provider-poll/parity/second"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "quota.provider-poll/parity/store"
+                }
+              ],
+              "fault": "publishes-a-report-for-each-quota-reading"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/endings"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/public-files"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/killed-while-writing"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/nothing-half-imported"
+                },
+                {
+                  "code": "invariant",
+                  "identity": "store.interrupted-write/nothing-pretended-after-restart"
+                },
+                {
+                  "code": "parity.files",
+                  "identity": "store.interrupted-write/parity/import-interrupted"
+                },
+                {
+                  "code": "parity.files",
+                  "identity": "store.interrupted-write/parity/restart"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "store.interrupted-write/parity/import-interrupted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/import-interrupted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/restart"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/import"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/import-again"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/settle"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/publish-interrupted"
+                },
+                {
+                  "code": "parity.stored",
+                  "identity": "store.interrupted-write/parity/publish-again"
+                }
+              ],
+              "fault": "is-built-without-an-interruption-point"
+            },
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/graph"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/plot"
+                }
+              ],
+              "fault": "draws-one-reading-less"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 15748,
+        "id": "H8.detects-candidate-mutations",
+        "kind": "challenge"
+      }
+    ],
+    "command": "bun run verification verify --record",
+    "endedAt": "2026-12-23T21:43:54.555Z",
+    "resumedChecks": [],
+    "startedAt": "2026-12-23T21:43:07.738Z"
+  },
+  "identity": {
+    "candidateCommit": null,
+    "clock": "fixture clocks are declared per scenario; durations are real",
+    "locks": {
+      "bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d",
+      "flake.lock": "a52bdf3a3b9a069175d3af298234c3cf7adeba54540833eed6ad902e9ccc0a64",
+      "verifier bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d"
+    },
+    "packetSha256": "fe94f633deb34c946dfcd7d11df5d57db048f5a8cd920cd83dd0e87d1116abc8",
+    "platform": "linux-x64",
+    "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
+    "referenceSourceSha256": "9884a42dc4d77bddddee6fa2af13eb31b7b2148b646978f569a85ce38eb33124",
+    "seed": 163,
+    "toolchain": {
+      "bun": "1.4.4"
+    },
+    "verifierSha256": "1ec76073745d848ed1746fb87d42880a6f060548f815f2719cbb36632ec4a216"
+  },
+  "packet": "H8",
+  "prerequisites": {
+    "H4": "ffa27f851046fdfb64078edb3ae4f6940ebf657999d81a25ee922c75591358d2"
+  },
+  "version": 1,
+  "sha256": "2dcb0cb7fe0988e82a7eb769e2c015374b4de545beaebc753065b3ca75607584"
+}
