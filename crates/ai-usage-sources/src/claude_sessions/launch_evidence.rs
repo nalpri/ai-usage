@@ -91,3 +91,26 @@ impl LaunchEvidence {
 fn is_id(text: &str) -> bool {
     !text.chars().all(is_blank) && !is_longer(text, MAX_ID_UNITS) && !text.contains(char::is_control)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that stops says where")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_launches_of_two_copies_are_no_more_than_those_of_one_may_be() {
+        let copy = |name: &str, count| {
+            let mut evidence = LaunchEvidence::new("session", true);
+            for index in 0..count {
+                let at = Instant::from_ms(0).unwrap();
+                evidence.add(&format!("{name}{index}"), LaunchKind::Spawn, at, None);
+            }
+            evidence
+        };
+        let mut full = copy("a", MAX_LAUNCHES - 1);
+        full.add_copies([Some(&copy("b", 1))]);
+        assert_eq!((full.launches.len(), full.is_complete), (MAX_LAUNCHES, true));
+        full.add_copies([Some(&copy("c", 1))]);
+        assert_eq!((full.launches.len(), full.is_complete), (MAX_LAUNCHES, false));
+    }
+}

@@ -402,6 +402,7 @@ impl Collected {
 #[allow(clippy::unwrap_used, reason = "a test that stops says where")]
 mod tests {
     use std::fs;
+    use std::time::Duration;
 
     use ai_usage_domain::json_output::sha256_hex;
     use tempfile::TempDir;
@@ -535,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn a_collection_that_is_cancelled_gives_nothing_and_keeps_what_it_read() {
+    fn every_step_hears_that_it_is_cancelled() {
         let home = Home::with_sessions(3);
         let cancellation = CancellationToken::new();
         cancellation.cancel();
@@ -559,5 +560,40 @@ mod tests {
             |_| false,
         );
         assert!(requests.err().unwrap().is_cancelled());
+        let reading = Reading {
+            path: home.places.projects.clone(),
+            id: "one".to_owned(),
+            transcript: None,
+        };
+        let sessions = Collected::of(vec![reading], &files, &[], &cancellation);
+        assert!(sessions.err().unwrap().is_cancelled());
+    }
+
+    #[test]
+    fn what_was_read_until_it_was_cancelled_is_kept() {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let mut wait = Duration::from_millis(1);
+        // It has to be cancelled after the first transcript and before the last one, whenever that is on this machine.
+        while std::time::Instant::now() < deadline {
+            let home = Home::with_sessions(200);
+            let cancellation = CancellationToken::new();
+            let cancelled = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(wait);
+                    cancellation.cancel();
+                });
+                home.collect(&cancellation).is_err()
+            });
+            let mut cache = home.cache();
+            let paths = (0..200).map(|index| home.places.projects.join(format!("one/s{index:04}.jsonl")));
+            let kept = paths
+                .filter(|path| cache.get(path, Stamp::of(path).unwrap()).is_some())
+                .count();
+            if cancelled && (1..200).contains(&kept) {
+                return;
+            }
+            wait = if kept == 0 { wait * 3 / 2 } else { wait / 2 };
+        }
+        panic!("it was never cancelled between two transcripts, or kept nothing");
     }
 }
