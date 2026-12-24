@@ -1,7 +1,7 @@
 //! Which Session of the served report worked on which branch of which repository. Readers join the Sessions of a task by
 //! it. It is derived, so another report makes it anew.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input;
@@ -17,7 +17,6 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 use serde_json::{Value, json};
 
-use super::branches::Aliases;
 use super::threads::MAX_TITLE;
 use crate::projection::DesktopTitles;
 
@@ -35,11 +34,12 @@ pub(super) enum Indexed {
     },
 }
 
-/// Makes the index of a report, unless it is there for the same names of hosts.
+/// Makes the index of a report, unless it is there for the same `aliases`: each name of a host once, in small letters,
+/// with the host that it stands for.
 pub(super) fn index(
     store: &Connection,
     revision: &str,
-    aliases: &Aliases,
+    aliases: &[(String, String)],
     now: Instant,
 ) -> Result<Indexed, StoreFailure> {
     let aliases_json = json_of(aliases)?;
@@ -58,6 +58,7 @@ pub(super) fn index(
     let titles = DesktopTitles::read(store)?;
     let delegated = delegated_sessions(store, revision)?;
     let zone = time_zone::of_host();
+    let host_of: HashMap<&str, &str> = aliases.iter().map(|(name, host)| (&**name, &**host)).collect();
     let mut insert = store.prepare(
         "INSERT OR IGNORE INTO work_session_branches (
            revision, link_key, machine_id, harness, session_id, role, repository_label, started_at, title, source_path
@@ -93,7 +94,7 @@ pub(super) fn index(
             .or_else(|| titles.of(&session.machine_id, &session.id))
             .map(|title| cut(title, MAX_TITLE));
         let host = session.host.to_lowercase();
-        let host = aliases.get(&host).unwrap_or(&host);
+        let host = host_of.get(&*host).copied().unwrap_or(&host);
         let repository = session.owner_path.to_lowercase();
         for branch in &session.branches {
             let key = BranchKey {
@@ -128,8 +129,9 @@ pub(super) fn index(
     })
 }
 
-/// The aliases in the order of a reader, so that the same ones are the same text.
-fn json_of(aliases: &Aliases) -> Result<String, StoreFailure> {
+/// The aliases in the order of a reader, so that the same ones are the same text. Names that a reader takes for one keep
+/// the order that they came in.
+fn json_of(aliases: &[(String, String)]) -> Result<String, StoreFailure> {
     let order =
         TextOrder::new().map_err(|error| StoreFailure::stated(StoreErrorReason::StorageFailure, error.to_string()))?;
     let mut entries: Vec<_> = aliases.iter().collect();

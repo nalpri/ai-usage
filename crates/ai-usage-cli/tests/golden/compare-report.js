@@ -12,7 +12,7 @@ import path from 'node:path';
 import {
   DATABASE,
   differenceOf,
-  publish,
+  isPublished,
   REFERENCE,
   randomOf,
   randomStore,
@@ -33,19 +33,6 @@ if (program === undefined) {
 const linesOf = (random) => {
   const line = ['--stored', ...randomView(random)];
   return random.chance(0.5) ? ['report', ...line] : line;
-};
-
-/** Whether the reference publishes this store. It refuses a review whose Session is nowhere, which chance can make. */
-const isPublished = async (file, store) => {
-  try {
-    await publish(file, store);
-    return true;
-  } catch (error) {
-    if (String(error).includes('has no resolvable parent session')) {
-      return false;
-    }
-    throw error;
-  }
 };
 
 const directory = await mkdtemp(path.join(tmpdir(), 'compare-report-'));

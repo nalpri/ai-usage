@@ -85,6 +85,11 @@ pub(crate) const fn name_refused() -> Cause {
     Cause::new("LocalHistoryError").with_operation("writeMachineConfig")
 }
 
+/// What a client answered cannot be stored.
+pub(crate) const fn observation_refused() -> Cause {
+    Cause::new(ERROR)
+}
+
 /// The histories of a harness cannot be listed.
 pub(crate) fn of_history(error: &HistoryError) -> Cause {
     Cause::new("LocalHistoryError").with_operation(error.listing_step())

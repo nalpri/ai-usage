@@ -4,10 +4,13 @@ use std::future::Future as _;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use axum::serve::Listener;
+use axum::extract::connect_info::Connected;
+use axum::serve::{IncomingStream, Listener};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, Sleep, sleep};
@@ -16,7 +19,8 @@ use tokio::time::{Instant, Sleep, sleep};
 pub(crate) const IDLE: Duration = Duration::from_secs(45);
 
 /// Closes each connection on which no byte came or went for `limit`: between two requests, within one, and while its
-/// answer is awaited. A stream of events has to send something more often than that.
+/// answer is awaited, unless that one [holds](ClientConnection::hold) it. A stream of events has to send something more
+/// often than that.
 ///
 /// Nobody looks at a connection whose next request came before the answer to this one. So this ends no work: whatever may
 /// last has an end of its own.
@@ -32,6 +36,7 @@ impl Listener for IdleListener {
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         let (stream, address) = Listener::accept(&mut self.listener).await;
         let watched = Watched {
+            connection: ClientConnection::default(),
             end: Box::pin(sleep(self.limit)),
             limit: self.limit,
             stream,
@@ -44,7 +49,42 @@ impl Listener for IdleListener {
     }
 }
 
+/// The connection that a request came on.
+#[derive(Clone, Default)]
+pub(crate) struct ClientConnection {
+    holds: Arc<AtomicUsize>,
+}
+
+/// Keeps a connection open for as long as it is there.
+pub(crate) struct Held(ClientConnection);
+
+impl ClientConnection {
+    /// For an answer that waits for the engine. That one does a thing after the other and may be at a long one, so the wait
+    /// has an end of its own, which can come later than the one of an idle connection.
+    pub(crate) fn hold(&self) -> Held {
+        self.holds.fetch_add(1, Ordering::Relaxed);
+        Held(self.clone())
+    }
+
+    fn is_held(&self) -> bool {
+        self.holds.load(Ordering::Relaxed) > 0
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.holds.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Connected<IncomingStream<'_, IdleListener>> for ClientConnection {
+    fn connect_info(stream: IncomingStream<'_, IdleListener>) -> Self {
+        stream.io().connection.clone()
+    }
+}
+
 pub(crate) struct Watched {
+    connection: ClientConnection,
     /// When the connection ends if nothing moves before.
     end: Pin<Box<Sleep>>,
     limit: Duration,
@@ -57,8 +97,13 @@ impl Watched {
             self.end.as_mut().reset(Instant::now() + self.limit);
             return moved;
         }
-        ready!(self.end.as_mut().poll(context));
-        Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
+        loop {
+            ready!(self.end.as_mut().poll(context));
+            if !self.connection.is_held() {
+                return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+            }
+            self.end.as_mut().reset(Instant::now() + self.limit);
+        }
     }
 }
 
@@ -104,7 +149,8 @@ impl AsyncWrite for Watched {
 #[cfg(test)]
 mod tests {
     use axum::Router;
-    use axum::routing::post;
+    use axum::extract::ConnectInfo;
+    use axum::routing::{get, post};
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::time::timeout;
 
@@ -115,7 +161,21 @@ mod tests {
     async fn connect() -> TcpStream {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let application = Router::new().route("/", post(async |body: String| body));
+        let late = async || {
+            sleep(LIMIT * 3).await;
+            "late"
+        };
+        let application = Router::new()
+            .route("/", post(async |body: String| body))
+            .route("/late", get(late))
+            .route(
+                "/held",
+                get(async move |ConnectInfo(connection): ConnectInfo<ClientConnection>| {
+                    let _held = connection.hold();
+                    late().await
+                }),
+            )
+            .into_make_service_with_connect_info::<ClientConnection>();
         let listener = IdleListener { limit: LIMIT, listener };
         tokio::spawn(axum::serve(listener, application).into_future());
         TcpStream::connect(address).await.unwrap()
@@ -137,11 +197,24 @@ mod tests {
             "",
             "POST / HTTP/1.1\r\nhost: loc",
             "POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: 9\r\n\r\nhalf",
+            "GET /late HTTP/1.1\r\nhost: localhost\r\n\r\n",
         ] {
             let mut connection = connect().await;
             connection.write_all(sent.as_bytes()).await.unwrap();
             assert!(!until_closed(&mut connection).await.contains("200 OK"), "{sent}");
         }
+    }
+
+    /// It is as idle as any other afterwards.
+    #[tokio::test]
+    async fn a_connection_that_is_held_is_closed_after_its_answer() {
+        let mut connection = connect().await;
+        connection
+            .write_all(b"GET /held HTTP/1.1\r\nhost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let said = until_closed(&mut connection).await;
+        assert!(said.starts_with("HTTP/1.1 200 OK") && said.ends_with("late"), "{said}");
     }
 
     #[tokio::test]

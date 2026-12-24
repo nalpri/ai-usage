@@ -116,7 +116,7 @@ impl Store {
                 "suppressed": done.suppressed,
                 "truncated": done.is_truncated,
             }),
-            Err(error) => json!({ "failure": error.reason().as_str() }),
+            Err(error) => json!({ "failure": error.reason().as_str(), "operation": error.operation() }),
         }
     }
 

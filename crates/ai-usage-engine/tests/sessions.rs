@@ -1,6 +1,7 @@
 //! The Sessions of a harness, from the histories on the machine to the report that is served.
 #![allow(clippy::unwrap_used, reason = "helpers of the tests below")]
 
+mod story;
 mod support;
 
 use std::fs;
@@ -58,6 +59,18 @@ fn history(id: &str, cwd: &str, input: u64) -> String {
         format!("{record}\n")
     };
     records.map(line).concat()
+}
+
+/// One of the last hour, which the operator began on a branch of `garden/allotment`.
+fn history_on(id: &str, cwd: &str, host: &str, branch: &str) -> String {
+    let began = Clock::from_environment().unwrap().now() - SignedDuration::from_hours(1);
+    let place = json!({ "branch": branch, "repository_url": format!("git@{host}:garden/allotment.git") });
+    history(id, cwd, 100)
+        .replace("2026-05-01T10:00:00.000Z", &format!("{began:.3}"))
+        .replace(
+            "\"originator\"",
+            &format!("\"git\":{place},\"thread_source\":\"user\",\"originator\""),
+        )
 }
 
 /// A Session of one answer, as Claude Code writes it.
@@ -244,6 +257,36 @@ async fn sessions_are_collected_and_published() {
     assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
 
+/// The store has the new name already. Whoever wants a report of now is not given the one with the old name.
+#[tokio::test]
+async fn a_report_with_the_name_from_before_is_not_a_fresh_one() {
+    let machine = Machine::new(&answering());
+    machine.codex_wrote("one", &history("one", "/work/parser", 100));
+    let engine = machine.serve().await;
+    let fresh = Command::CollectFreshReport {
+        harness: None,
+        include_cursor: false,
+    };
+    machine.ask(fresh.clone()).await;
+    let run = |script| {
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        store.execute_batch(script).unwrap();
+    };
+    run("CREATE TRIGGER kept BEFORE INSERT ON served_report_revisions BEGIN SELECT RAISE(ABORT, 'kept'); END");
+    for command in [rename("Desk"), fresh.clone(), fresh.clone()] {
+        let request = Execution::new(command, 5);
+        let ended = machine.client().complete(&request, &CancellationToken::new()).await;
+        assert_eq!(ended.unwrap_err().code(), ErrorCode::CommandFailed);
+    }
+    let publication = machine.status().await.source_control.publication;
+    assert!(publication.pending_demand);
+    assert_eq!(machine.served(), [served("one", "Machine one", 100)]);
+    run("DROP TRIGGER kept");
+    machine.ask(fresh).await;
+    assert_eq!(machine.served(), [served("one", "Desk", 100)]);
+    assert_eq!(engine.stop().await.0, Some(0));
+}
+
 /// Claude Code has a file for each Session, and one for each agent that a Session started.
 #[tokio::test]
 async fn the_sessions_of_claude_code_outlive_its_transcripts() {
@@ -356,7 +399,6 @@ async fn the_sessions_of_opencode_are_read_while_it_runs() {
     assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
 
-/// The engines of these tests run in Paris. What one of another zone kept of the same file does not hold there.
 /// The names of hosts, the shared branches and the default branch are those that the machine says at that moment.
 #[tokio::test]
 async fn the_tasks_of_work_follow_a_report_that_says_something_new() {
@@ -374,15 +416,7 @@ async fn the_tasks_of_work_follow_a_report_that_says_something_new() {
     let settings = json!({ "github": { "hostAliases": { "lab": "gitlab.example" }, "sharedBranches": ["release"] } });
     fs::write(machine.path("home/.config/ai-usage/config.json"), settings.to_string()).unwrap();
     let wrote = |id: &str, host: &str, branch: &str| {
-        let began = Clock::from_environment().unwrap().now() - SignedDuration::from_hours(1);
-        let place = json!({ "branch": branch, "repository_url": format!("git@{host}:garden/allotment.git") });
-        let text = history(id, clone.to_str().unwrap(), 100)
-            .replace("2026-05-01T10:00:00.000Z", &format!("{began:.3}"))
-            .replace(
-                "\"originator\"",
-                &format!("\"git\":{place},\"thread_source\":\"user\",\"originator\""),
-            );
-        machine.codex_wrote(id, &text);
+        machine.codex_wrote(id, &history_on(id, clone.to_str().unwrap(), host, branch));
     };
     let tasks = || -> Vec<(String, String)> {
         let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
@@ -419,6 +453,75 @@ async fn the_tasks_of_work_follow_a_report_that_says_something_new() {
     assert_eq!(engine.stop().await.0, Some(0));
 }
 
+/// The task that nobody can read keeps the branches from all of them, and nothing else. They follow as soon as it is put
+/// right, though the report has nothing new to say then, and by the same configuration.
+#[tokio::test]
+async fn a_look_at_the_branches_that_fails_is_told_and_made_up_for() {
+    let machine = Machine::new(&answering());
+    let settings = json!({ "github": { "hostAliases": { "lab": "github.com" }, "sharedBranches": ["release"] } });
+    fs::write(machine.path("home/.config/ai-usage/config.json"), settings.to_string()).unwrap();
+    let wrote = |id: &str, host: &str, branch: &str| {
+        machine.codex_wrote(id, &history_on(id, "/work/allotment", host, branch));
+    };
+    let run = |script: &str| {
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        store.execute_batch(script).unwrap();
+    };
+    let held = || -> Vec<(String, String)> {
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let mut held = store
+            .prepare(
+                "SELECT title, replace(link_key, 'branch:github.com/garden/allotment@', '')
+                 FROM work_threads JOIN work_thread_links USING (thread_id) WHERE kind = 'branch' ORDER BY 1, 2",
+            )
+            .unwrap();
+        let held = held.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        held.collect::<Result<_, _>>().unwrap()
+    };
+    let of = |title: &str, branch: &str| (title.to_owned(), branch.to_owned());
+    wrote("a", "github.com", "fix/KEY-12/plan");
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    machine.ask(Command::Publish).await;
+    run("UPDATE work_threads SET title = 'Beans', note = ''");
+    for (id, host, branch) in [
+        ("b", "github.com", "fix/KEY-12/build"),
+        ("c", "lab", "feature/c"),
+        ("d", "lab", "release"),
+    ] {
+        wrote(id, host, branch);
+    }
+    machine.ask(Command::RunSource { source_id: CODEX }).await;
+    machine.ask(Command::Publish).await;
+    assert_eq!(machine.served().len(), 4);
+    assert_eq!(held(), [of("Beans", "fix/KEY-12/plan")]);
+
+    run("UPDATE work_threads SET note = NULL");
+    machine.ask(Command::Publish).await;
+    let all = [
+        of("Beans", "fix/KEY-12/build"),
+        of("Beans", "fix/KEY-12/plan"),
+        of("feature/c", "feature/c"),
+    ];
+    assert_eq!(held(), all);
+    machine.ask(Command::Publish).await;
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+
+    let looks = story::events(&machine).into_iter();
+    let looks = looks.filter(|event| event["boundary"] == "work.branches");
+    let failures: Vec<Option<String>> = looks
+        .map(|event| (event["outcome"] != "success").then(|| event["error"].to_string()))
+        .collect();
+    let unreadable = r#"{"tag":"UsageStoreError","code":"corrupt","operation":"work-thread"}"#;
+    assert!(
+        failures.iter().flatten().all(|error| error == unreadable),
+        "{failures:?}"
+    );
+    let made_up_for = failures.rsplit(Option::is_some).next().unwrap();
+    assert!(made_up_for.len() == 1 && failures.len() > 2, "{failures:?}");
+}
+
+/// The engines of these tests run in Paris. What one of another zone kept of the same file does not hold there.
 #[tokio::test]
 async fn a_date_without_an_offset_is_one_of_the_machine() {
     let machine = Machine::new(&answering());

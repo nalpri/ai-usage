@@ -206,6 +206,52 @@ const desktop = (database, id, title, change = {}) =>
     ...change,
   });
 
+const LEGIBLE = {
+  created_at: '2026-06-01',
+  done_at: null,
+  done_reason: null,
+  follow_revision: 1,
+  follow_state: 'following',
+  note: null,
+  objective: null,
+  origin: 'user',
+  origin_key: null,
+  project_label: null,
+  title: 'Fine',
+  updated_at: '2026-06-01',
+  waiting_for: null,
+  waiting_on_json: null,
+};
+const waiting = (since) => ({
+  follow_state: 'waiting',
+  waiting_on_json: JSON.stringify({ kind: 'jira-update', linkKey: 'k', since }),
+});
+/** Each breaks one rule of a task, in all of its columns. */
+const UNREADABLE = [
+  { follow_state: 'waiting', waiting_on_json: 'null' },
+  { follow_state: 'waiting', waiting_on_json: '{"kind":"jira-update","linkKey":"k","since":"2026-06-01","more":1}' },
+  waiting('some day'),
+  { follow_state: 'waiting', waiting_for: ' ' },
+  { title: 'a'.repeat(201) },
+  { title: ' ' },
+  { follow_revision: 1.5 },
+  { created_at: 'some day' },
+  { updated_at: '' },
+  { done_at: 'some day', follow_state: 'done' },
+  { done_at: '2026-06-01', done_reason: ' ', follow_state: 'done' },
+  { note: Buffer.from([0]) },
+  { note: 'a'.repeat(2001) },
+  { objective: ' ' },
+  { objective: 'a'.repeat(513) },
+  { origin: 'session', origin_key: '' },
+  { project_label: '\u{a0}' },
+];
+const alter = (database, change) => {
+  const columns = { ...LEGIBLE, ...change };
+  const set = Object.keys(columns).map((name) => `${name} = ?`);
+  database.query(`UPDATE work_threads SET ${set.join(', ')}`).run(...Object.values(columns));
+};
+
 const PULL_REQUEST = 'github.com/garden/allotment#1';
 const ISSUE = 'jira:default/KEY-12';
 const BRANCH = 'branch:github.com/garden/allotment@';
@@ -227,10 +273,58 @@ const RULES = {
     (db) => {
       serve(db, 'one', [session('a', 'feature/a', { vcs: { repository: { host: 'GH-Work', ownerPath: 'G/A' } } })]);
       return {
-        hostAliases: { 'gh-work': 'github.com', 'GH-WORK': 'GitHub.com', 'a-host': 'b', 'a.host': 'c', B: 'c' },
+        hostAliases: [
+          ['gh-work', 'github.com'],
+          ['GH-WORK', 'GitHub.com'],
+          ['a-host', 'b'],
+          ['a.host', 'c'],
+          ['B', 'c'],
+        ],
       };
     },
-    () => ({ hostAliases: {} }),
+    () => ({ hostAliases: [] }),
+  ],
+  // The name of the first list keeps its place before the other spelling, though it has its host from the second one.
+  'a name of a host in two spellings': [
+    (db) => {
+      serve(db, 'one', [session('a', 'feature/a', { vcs: { repository: { host: 'gh', ownerPath: 'g/a' } } })]);
+      return {
+        hostAliases: [
+          ['gh', 'ssh.example'],
+          ['GH', 'github.com'],
+          ['gh', 'gitlab.example'],
+        ],
+      };
+    },
+  ],
+  // An accent of its own and one with its letter are one name to a reader.
+  'names of hosts that a reader takes for one': [
+    (db) => {
+      serve(db, 'one', [session('a', 'feature/a')]);
+      return {
+        hostAliases: [
+          ['\u{e9}', 'a.example'],
+          ['e\u{301}', 'b.example'],
+        ],
+      };
+    },
+    () => ({
+      hostAliases: [
+        ['e\u{301}', 'b.example'],
+        ['\u{e9}', 'a.example'],
+      ],
+    }),
+  ],
+  // Git takes a space that does not break for the name of a branch, and no task can have such a title.
+  'a task that nobody could read is not made': [
+    (db) =>
+      serve(db, 'one', [
+        session('a', 'feature/a'),
+        session('b', '\u{a0}', { date: iso(START - 1000), titleSource: 'id' }),
+      ]),
+  ],
+  'a branch without a name has the title of its Session': [
+    (db) => serve(db, 'one', [session('a', '\u{a0}'), session('b', '\u{3000}', { sessionLabel: '\u{a0}b' })]),
   ],
   'a Session with several branches is on each once': [
     (db) => serve(db, 'one', [session('a', ['feature/a', 'feature/b', 'feature/a', 'HEAD', '', 'a..b', 'x.lock'])]),
@@ -515,31 +609,49 @@ const RULES = {
       link(db, 'broken', 'jira-issue', ISSUE);
       serve(db, 'one', [session('a', 'fix/KEY-12/a'), session('b', 'feature/b')]);
     },
+    ...UNREADABLE.map((change) => (db) => alter(db, change)),
+    (db) => alter(db, { note: 'Fine', objective: 'Fine' }),
+  ],
+  // The Session with the smaller id, and of two spellings of a host the observation that was stored last.
+  'what is of the same moment has an order': [
     (db) => {
-      db.run("UPDATE work_threads SET waiting_on_json = 'null'");
+      const opencode = { source: { harnessKey: 'opencode' } };
+      serve(db, 'one', [session('b', 'feature/a'), session('a', 'feature/a', opencode), session('c', 'feature/a')]);
+      observe(db, 1, { head_ref: 'older' });
+      observe(db, 1, { head_ref: 'newer', host: 'GitHub.com' });
+      observe(db, 2, { base_ref: 'next', head_ref: 'pull/2' });
+      observe(db, 2, { base_ref: 'main', head_ref: 'pull/2', host: 'GitHub.com' });
+      task(db, 'a');
+      link(db, 'a', 'pull-request', PULL_REQUEST);
     },
+    (db) => serve(db, 'two', [session('d', 'next')]),
+  ],
+  'a Session says whom it handed work to, up to a limit': [
     (db) => {
-      db.run('UPDATE work_threads SET waiting_on_json = ?', [
-        '{"kind":"jira-update","linkKey":"k","since":"2026-06-01","more":1}',
+      const other = { harness: 'claude', sourceSessionId: 'x' };
+      const handed = (id) => ({ harness: 'codex', sourceSessionId: id });
+      const codex = { harnessKey: 'codex', launchMode: 'interactive' };
+      const long = (id, length) => {
+        const without = JSON.stringify([{ ...handed(id), note: '' }]).length;
+        return [{ ...handed(id), note: 'é'.repeat(length - without) }];
+      };
+      const lists = [
+        [...many(31, () => other), handed('32nd'), handed('33rd')],
+        long('as-long', 20_000),
+        long('too-long', 20_001),
+      ];
+      serve(db, 'one', [
+        ...lists.map((delegatedSessions, at) => session(`s${at}`, 'main', { source: { delegatedSessions } })),
+        ...['32nd', '33rd', 'as-long', 'too-long'].map((id) => session(id, `feature/${id}`, { source: codex })),
       ]);
     },
+  ],
+  'the pull request of a task of another machine is not looked at': [
     (db) => {
-      db.run(`UPDATE work_threads SET waiting_on_json = NULL, title = '${'a'.repeat(201)}'`);
-    },
-    (db) => {
-      db.run("UPDATE work_threads SET title = ' '");
-    },
-    (db) => {
-      db.run("UPDATE work_threads SET title = 'Fine', follow_revision = 1.5");
-    },
-    (db) => {
-      db.run("UPDATE work_threads SET follow_revision = 1, created_at = 'some day'");
-    },
-    (db) => {
-      db.run("UPDATE work_threads SET created_at = '2026-06-01', note = X'00'");
-    },
-    (db) => {
-      db.run('UPDATE work_threads SET note = NULL');
+      observe(db, 1);
+      task(db, 'a', { machine_id: 'laptop' });
+      link(db, 'a', 'pull-request', PULL_REQUEST);
+      serve(db, 'one', []);
     },
   ],
 };
@@ -551,17 +663,18 @@ const LARGE = {
       const late = session('z', 'fix/KEY-12/z', { date: iso(START) });
       task(db, 'a');
       link(db, 'a', 'jira-issue', ISSUE);
-      serve(db, 'one', [...many(500, (at) => session(`s${at}`, `feature/${at}`)), late]);
+      const shared = (at) => ({ vcs: { repository: { host: 'github.com', ownerPath: `garden/${at}` } } });
+      serve(db, 'one', [...many(500, (at) => session(`s${at}`, 'main', shared(at))), late]);
     },
   ],
   'one look takes 500 pull requests': [
     (db) => {
-      for (const at of many(9, (number) => number)) {
+      for (const at of many(60, (number) => number)) {
         task(db, `t${at}`);
       }
       for (const at of many(501, (number) => number)) {
         observe(db, at + 1);
-        link(db, `t${at % 9}`, 'pull-request', `github.com/garden/allotment#${at + 1}`);
+        link(db, `t${at % 60}`, 'pull-request', `github.com/garden/allotment#${at + 1}`);
       }
       serve(db, 'one', []);
     },
@@ -592,8 +705,31 @@ const REPOSITORIES = [
 ];
 const BRANCHES = [
   ...['main', 'develop', 'release', 'usual', 'next', 'HEAD', '.invalid', 'a..b', '', 'été/plot', 'feature/a'],
-  ...['feature/b', 'feature/B', 'fix/KEY-12/a', 'fix/KEY-12/b', 'KEY-12', 'fix/KEY-12/KEY-13', 'fix/KEY-13/x', 'KEY-0'],
+  ...[
+    'feature/b',
+    'feature/B',
+    'fix/KEY-12/a',
+    'fix/KEY-12/b',
+    'KEY-12',
+    'fix/KEY-12/KEY-13',
+    'fix/KEY-13/x',
+    'KEY-0',
+    '\u{a0}',
+  ],
   ...['fix/key-12/x', 'pull/1', 'pull/2', 'KEY-13/pull', 'a@b', 'x'.repeat(255), 'x'.repeat(256)],
+];
+const ALIASES = [
+  [],
+  [['gh-work', 'github.com']],
+  [
+    ['GH-home', 'GitHub.com'],
+    ['gh-work', 'github.com'],
+  ],
+  [
+    ['gh-home', 'gitlab.example'],
+    ['GH-HOME', 'github.com'],
+    ['gh-home', 'git.example'],
+  ],
 ];
 const ISSUES = ['jira:default/KEY-12', 'jira:default/KEY-12', 'jira:default/KEY-13', 'jira:site/KEY-12'];
 const FOLDERS = ['/work/allotment', '/work/shed', '/work/other', null];
@@ -761,9 +897,7 @@ const randomRound = (round) => (database) => {
   return {
     defaultBranches: { '/work/allotment': 'usual', '/work/shed': pick(['main', 'feature/a']) },
     now,
-    ...(round === 0 || chance(0.3)
-      ? { hostAliases: pick([{}, { 'gh-work': 'github.com' }, { 'GH-home': 'GitHub.com', 'gh-work': 'github.com' }]) }
-      : {}),
+    ...(round === 0 || chance(0.3) ? { hostAliases: pick(ALIASES) } : {}),
     sharedBranches: ['release'],
   };
 };
@@ -774,14 +908,14 @@ const answerOf = async (dbPath, { defaultBranches, hostAliases, now, sharedBranc
       reconcileWorkBranches({
         dbPath,
         defaultBranchOf: (folder) => defaultBranches[folder] ?? null,
-        hostAliases,
+        hostAliases: Object.fromEntries(hostAliases),
         machineId: DESK,
         now: iso(now),
         sharedBranches,
       }),
     );
   } catch (error) {
-    return { failure: error.reason };
+    return { failure: error.reason, operation: error.operation };
   }
 };
 
@@ -795,7 +929,7 @@ const run = async (dbPath, name, rounds) => {
   for (const table of TABLES.toReversed()) {
     database.run(`DELETE FROM ${table}`);
   }
-  let facts = { defaultBranches: {}, hostAliases: {}, now: START, sharedBranches: [] };
+  let facts = { defaultBranches: {}, hostAliases: [], now: START, sharedBranches: [] };
   const steps = [];
   for (const round of rounds) {
     database.run('BEGIN');
@@ -804,12 +938,11 @@ const run = async (dbPath, name, rounds) => {
     const before = held();
     const answer = await answerOf(dbPath, facts);
     const changed = Object.entries(held()).filter(([table, rows]) => rows.join('\n') !== before[table].join('\n'));
-    // The order of the names of hosts says which one counts, so they are a list.
     steps.push({
       answer,
       before: Object.fromEntries(Object.entries(before).filter(([, rows]) => rows.length > 0)),
       changed: Object.fromEntries(changed),
-      facts: { ...facts, hostAliases: Object.entries(facts.hostAliases), now: iso(facts.now) },
+      facts: { ...facts, now: iso(facts.now) },
     });
   }
   database.close();

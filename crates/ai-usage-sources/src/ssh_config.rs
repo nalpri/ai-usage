@@ -1,7 +1,7 @@
 //! The names that the person gives to hosts in `~/.ssh/config`, which the addresses of their clones are written with. The
 //! Rust counterpart of `readSshHostAliases` in `packages/local-machine/src/local-git.ts`.
 
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -13,18 +13,18 @@ use crate::small_files::text_of;
 
 const MAX_CONFIG_BYTES: u64 = 256 * 1024;
 
-/// Each name with the host it stands for, both in small letters. A file that cannot be read gives none, and those that it
-/// includes are not looked at.
-pub fn host_aliases(home: &Path) -> BTreeMap<String, String> {
+/// Each name with the host it stands for, both in small letters and in the order of the file. A file that cannot be read
+/// gives none, and those that it includes are not looked at.
+pub fn host_aliases(home: &Path) -> Vec<(String, String)> {
     text_of(&home.join(".ssh/config"), MAX_CONFIG_BYTES)
         .map(|config| aliases_in(&config))
         .unwrap_or_default()
 }
 
 /// The first `HostName` of a name counts, as for `ssh`. A pattern and a `Match` name no single host.
-fn aliases_in(config: &str) -> BTreeMap<String, String> {
+fn aliases_in(config: &str) -> Vec<(String, String)> {
     static ENTRY: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*([^\s]+)\s*=?\s*([^\n\r\u{2028}\u{2029}]*?)\s*$"));
-    let mut aliases = BTreeMap::new();
+    let (mut aliases, mut known) = (Vec::new(), HashSet::new());
     let mut names = Vec::new();
     for line in config.split('\n') {
         if trimmed(line).starts_with('#') {
@@ -45,7 +45,9 @@ fn aliases_in(config: &str) -> BTreeMap<String, String> {
             "hostname" if !value.is_empty() => {
                 let host = value.to_lowercase();
                 for name in names.iter().filter(|name| **name != host) {
-                    aliases.entry(name.clone()).or_insert_with(|| host.clone());
+                    if known.insert(name.clone()) {
+                        aliases.push((name.clone(), host.clone()));
+                    }
                 }
             }
             _ => {}
@@ -64,10 +66,6 @@ mod tests {
 
     use super::*;
 
-    fn aliases_of(config: &str) -> Vec<(String, String)> {
-        aliases_in(config).into_iter().collect()
-    }
-
     fn named(names: &[(&str, &str)]) -> Vec<(String, String)> {
         let owned = |(name, host): &(&str, &str)| ((*name).to_owned(), (*host).to_owned());
         names.iter().map(owned).collect()
@@ -78,18 +76,18 @@ mod tests {
         let config = "Host GH-Work gh-home\r\n  HostName = GitHub.com\r\n  User git\n\
                       host\tlab\n\tHOSTNAME gitlab.example \n# Host none\n  HostName other.example\n";
         let expected = [
-            ("gh-home", "github.com"),
             ("gh-work", "github.com"),
+            ("gh-home", "github.com"),
             ("lab", "gitlab.example"),
         ];
-        assert_eq!(aliases_of(config), named(&expected));
+        assert_eq!(aliases_in(config), named(&expected));
     }
 
     #[test]
     fn what_names_no_single_host_is_passed_over() {
         let config = "HostName before.example\nHost * a? !b github.com c\nHostName github.com\n\
                       Match host d\nHostName d.example\nHost e\nHostName=e.example\nHostName\nHost\nHostName f.example";
-        assert_eq!(aliases_of(config), named(&[("c", "github.com")]));
+        assert_eq!(aliases_in(config), named(&[("c", "github.com")]));
     }
 
     #[test]

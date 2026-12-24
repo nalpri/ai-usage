@@ -127,11 +127,6 @@ pub(super) fn rtk(host: &Host) -> Detection {
     found(host.has_any([|paths| paths.rtk_history]))
 }
 
-pub(super) fn executors(host: &Host) -> Detection {
-    let mut clients = ["claude", "codex"].into_iter();
-    found(clients.any(|client| host.quota.environment.find(client).is_some()))
-}
-
 pub(super) fn checkouts(host: &Host) -> Detection {
     let missing = "git was not found on PATH, so checkouts cannot be observed.";
     program(host, "git", missing)
@@ -190,8 +185,6 @@ mod tests {
             (SourceId::CursorSessions, "exports/usage.csv"),
             (SourceId::CursorSessions, "one.csv"),
             (SourceId::RtkSavings, ".local/share/rtk/history.db"),
-            (SourceId::ExecutorsCapabilities, "programs/claude"),
-            (SourceId::ExecutorsCapabilities, "programs/codex"),
             (SourceId::CheckoutsStatus, "programs/git"),
             (SourceId::GithubPullRequests, "programs/gh"),
             (SourceId::JiraIssues, "programs/acli"),

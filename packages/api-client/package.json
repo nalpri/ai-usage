@@ -8,7 +8,8 @@
     "./quota": "./generated/quota.ts",
     "./report": "./generated/report.ts",
     "./session": "./generated/session.ts",
-    "./schemas": "./generated/schemas.ts"
+    "./schemas": "./generated/schemas.ts",
+    "./sync": "./generated/sync.ts"
   },
   "scripts": {
     "build": "bun run generate",

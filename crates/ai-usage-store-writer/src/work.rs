@@ -5,4 +5,4 @@ mod branches;
 mod session_branches;
 mod threads;
 
-pub use branches::{BranchFacts, WorkBranches, reconcile_branches};
+pub use branches::{BranchFacts, WorkBranches, has_reconciled_branches, reconcile_branches};

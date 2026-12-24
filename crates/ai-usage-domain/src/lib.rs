@@ -8,6 +8,7 @@
 
 pub mod campaigns;
 pub mod desktop_session;
+pub mod executor;
 pub mod instant;
 pub mod json_input;
 pub mod json_output;
