@@ -244,9 +244,9 @@ pub struct TimelineEntry {
 pub struct TimelineRangeTotals {
     pub by_key: BTreeMap<String, TimelineEntry>,
     /// On the clocks of the machine.
-    #[schema(format = Date)]
+    #[schema(pattern = r"^\d{4}-\d{2}-\d{2}$")]
     pub first_day: String,
-    #[schema(format = Date)]
+    #[schema(pattern = r"^\d{4}-\d{2}-\d{2}$")]
     pub last_day: String,
     pub price_measurement: PriceMeasurement,
     pub sessions: Count,
