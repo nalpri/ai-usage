@@ -48,6 +48,18 @@ const session = () => ({
     child_session_id: usually(CHILDREN, 5),
   })),
 });
+/** One launch, of which nothing else changes than the Session that it started: unknown, then known, another one, unknown. */
+const NAMED = [null, 'agent-one', 'agent-two', null].map((child_session_id) => ({
+  machine_id: 'machine-one',
+  harness_key: 'claude',
+  evidence: [
+    {
+      parent_session_id: 'names',
+      is_complete: true,
+      launches: [{ key: 'toolu-1', kind: 'spawn', at: DATES[0], child_session_id }],
+    },
+  ],
+}));
 const evidenceOf = ({ parent_session_id, is_complete, launches }) => ({
   complete: is_complete,
   edges: launches.map(({ key, kind, at, child_session_id }) => ({
@@ -70,13 +82,13 @@ const steps = [];
 try {
   const dbPath = path.join(home, 'store', 'usage-store.sqlite');
   await runPromise(initializeUsageStore({ dbPath }));
-  for (let pass = 0; pass < Number(passes); pass += 1) {
-    const input = {
-      machine_id: pick(['machine-one', 'machine-one', 'machine-two']),
-      harness_key: pick(['claude', 'claude', 'codex']),
-      observed_at: new Date(Date.UTC(2026, 6, 15, 10, pass)).toISOString(),
-      evidence: several(4, session),
-    };
+  const inputs = Array.from({ length: Number(passes) }, () => ({
+    machine_id: pick(['machine-one', 'machine-one', 'machine-two']),
+    harness_key: pick(['claude', 'claude', 'codex']),
+    evidence: several(4, session),
+  }));
+  for (const [pass, passed] of [...inputs, ...NAMED].entries()) {
+    const input = { ...passed, observed_at: new Date(Date.UTC(2026, 6, 15, 10, pass)).toISOString() };
     const { rejected } = await runPromise(
       importSessionLaunchEvidence({
         dbPath,
