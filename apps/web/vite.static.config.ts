@@ -30,12 +30,35 @@ const FRAGMENT_GUARD = `<script>
     </script>
     `;
 
+/**
+ * What a reader sees until the first page is there, which waits for its answers. The root layout takes it away. A page that
+ * comes soon is not announced by a word that only flashes.
+ */
+const OPENING = `<style>
+      #opening {
+        animation: opening 400ms step-end;
+        display: grid;
+        min-height: 100vh;
+        place-items: center;
+      }
+      @keyframes opening {
+        from {
+          visibility: hidden;
+        }
+      }
+    </style>
+    <p id="opening">Loading ai-usage…</p>
+    `;
+
 /** The document of the current application without the nonce, which SvelteKit refuses in a page that it writes once. */
 const documentTemplate = (): string => {
   const template = path.join(INTERMEDIATE_DIRECTORY, 'app.html');
   const current = readFileSync('src/app.html', 'utf8').replaceAll(' nonce="%sveltekit.nonce%"', '');
   mkdirSync(INTERMEDIATE_DIRECTORY, { recursive: true });
-  writeFileSync(template, current.replace('%sveltekit.head%', `${FRAGMENT_GUARD}%sveltekit.head%`));
+  const document = current
+    .replace('%sveltekit.head%', `<title>ai-usage</title>\n    ${FRAGMENT_GUARD}%sveltekit.head%`)
+    .replace('<div style="display: contents">', `${OPENING}<div style="display: contents">`);
+  writeFileSync(template, document);
   return template;
 };
 
