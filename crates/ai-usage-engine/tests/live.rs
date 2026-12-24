@@ -227,24 +227,31 @@ fn frame(event: &Value) -> (Vec<&String>, Value) {
     (event.as_object().unwrap().keys().collect(), same)
 }
 
+/// A machine with a store of the last release, in which something was changed.
+fn with_store(statement: &str) -> Machine {
+    let stores = OlderStores::load();
+    let machine = Machine::new(&answering());
+    let store = machine.path("store/usage.sqlite");
+    stores.build(stores.released_ones().last().unwrap(), &store);
+    rusqlite::Connection::open(store)
+        .unwrap()
+        .execute_batch(statement)
+        .unwrap();
+    machine
+}
+
 #[tokio::test]
 #[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
 async fn both_engines_tell_the_same_events() {
-    let stores = OlderStores::load();
-    let machine = || {
-        let machine = Machine::new(&answering());
-        let store = machine.path("store/usage.sqlite");
-        stores.build(stores.released_ones().last().unwrap(), &store);
-        // Half a character takes more bytes in a report of the TypeScript engine.
-        let statement = r"UPDATE usage_rows SET row_json = replace(row_json, '\ud83d', '')";
-        let changed = rusqlite::Connection::open(store).unwrap().execute(statement, []);
-        assert_ne!(changed.unwrap(), 0);
-        machine
-    };
+    // Half a character takes more bytes in a report of the TypeScript engine.
+    let machine = || with_store(r"UPDATE usage_rows SET row_json = replace(row_json, '\ud83d', '')");
     let reference = machine();
     let engine = typescript(&reference, "apps/usage-engine/src/main.ts", &["serve", "--port", "0"]);
     let engine = reference.ready(reference.start_program(engine)).await;
     story::tell(&reference, engine).await;
+    // When one write takes too long, it drops its events for half a minute.
+    let said = std::fs::read_to_string(reference.path("errors")).unwrap();
+    assert!(!said.contains("Wide-event file"), "the machine is too busy: {said}");
     let found = machine();
     let engine = found.serve().await;
     story::tell(&found, engine).await;
@@ -274,4 +281,26 @@ async fn both_engines_tell_the_same_of_a_single_command() {
         assert_eq!(told, told_by(story::events(&reference)));
         assert!(told.concat().contains("source.run"), "{told:?}");
     }
+}
+
+/// The TypeScript engine ends when its first report fails, so nothing more is compared.
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_tell_the_same_of_a_first_report_that_fails() {
+    let ask = r#"{"command":{"command":"publish"},"commandId":"one","protocolVersion":5}"#;
+    let machine = || {
+        with_store(
+            "CREATE TRIGGER refusal BEFORE INSERT ON served_report_rows
+             BEGIN SELECT RAISE(ABORT, 'no report'); END",
+        )
+    };
+    let reference = machine();
+    run(&reference, "apps/usage-engine/src/main.ts", &["once", ask]).await;
+    let found = machine();
+    found.run(&["once", ask]).await;
+    let summaries = |machine| story::events(machine).iter().map(story::summary).collect::<Vec<_>>();
+    let first = |events: Vec<String>| events.into_iter().find(|event| event.starts_with("publication"));
+    let told = first(summaries(&found));
+    assert_eq!(told, first(summaries(&reference)));
+    assert!(told.unwrap().contains("storage-failure"));
 }
