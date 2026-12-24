@@ -416,8 +416,7 @@ answer that can be used. Readings that were due while the machine slept, or whil
 One reading follows soon after.
 
 `crates/parity.json` lists the scenarios of the harness the candidate claims to
-pass. CI will compare the candidate with the reference on each of them once the
-harness has its `candidate` operation; until then a claim fails the job. CI also
+pass. CI compares the candidate with the reference on each of them. It also
 refuses a change that withdraws a claim, judged by the checker of the reviewed
 revision. A change limited to the Rust workspace runs only the Rust jobs.
 
