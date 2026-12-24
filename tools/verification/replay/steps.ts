@@ -6,7 +6,7 @@ import { mapStrings } from './opaque';
 /** Processes of one sandbox at once. More would only wait for each other. */
 const AT_ONCE = 8;
 
-export type Ask = (requests: readonly HttpRequest[]) => Promise<JsonValue>;
+export type Ask = (requests: readonly HttpRequest[]) => Promise<Readonly<Record<string, JsonValue>>>;
 type Results = Readonly<Record<string, JsonValue>>;
 
 export interface StepPerformer {
@@ -103,7 +103,7 @@ export const performSteps = async (
     await settle();
     const results = await performAll(async (step) => {
       if (step.kind === 'engine-http') {
-        return { responses: await ask(step.requests) };
+        return await ask(step.requests);
       }
       const answer = await perform(step);
       if (atOnce === undefined) {

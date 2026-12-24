@@ -8,7 +8,7 @@ use ai_usage_domain::json_input::ExactJson;
 use serde_json::{Map, Value, json};
 
 use super::number::count;
-use super::{Report, ReportError, usage_of};
+use super::{Origin, Report, ReportError, usage_of};
 
 #[derive(Default)]
 struct Sums {
@@ -31,15 +31,18 @@ struct SourceSums {
     tokens: f64,
 }
 
-/// `None` when the report was published without groups.
+/// `None` when the report was published without groups. The ones of files are of all the Sessions, whatever is asked for.
 pub(super) fn project_groups(report: &mut Report<'_>) -> Result<Option<Vec<Value>>, ReportError> {
-    let exact = &report.exact;
+    let exact = &report.support;
     let Some(published) = exact.value().get("projectGroups").and_then(Value::as_array) else {
         return Ok(None);
     };
+    let Origin::Published { rows, grouped } = &mut report.origin else {
+        return Ok(Some(published.clone()));
+    };
     let mut sums: HashMap<String, Sums> = HashMap::new();
-    for membership in &report.grouped {
-        let usage = usage_of(&report.source.read(membership.ordinal)?)?;
+    for membership in grouped {
+        let usage = usage_of(&rows.read(membership.ordinal)?)?;
         let group = sums.entry(membership.group.clone()).or_default();
         group.cache += count(usage.tok_cr);
         group.cost += usage.api_price()?.known_cost;

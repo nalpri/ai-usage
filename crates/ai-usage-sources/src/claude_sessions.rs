@@ -11,7 +11,7 @@ mod copies;
 mod fields;
 mod files;
 mod graph;
-pub mod launch_evidence;
+mod launch_evidence;
 mod launches;
 mod lineage;
 mod names;
@@ -30,6 +30,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use ai_usage_domain::instant::Instant;
+use ai_usage_domain::launch_evidence::LaunchEvidence;
 use ai_usage_domain::text_order::TextOrder;
 use ai_usage_domain::usage_row::UsageRow;
 use jiff::tz::TimeZone;
@@ -39,7 +40,6 @@ use tokio_util::sync::CancellationToken;
 use self::checkouts::Checkouts;
 use self::copies::{Reading, Sessions};
 use self::files::session_id_of;
-use self::launch_evidence::LaunchEvidence;
 use self::lineage::{Kin, Lineage};
 use self::prompt_history::OldSession;
 use self::rows::{Entry, Provider, Work};
@@ -54,7 +54,7 @@ use crate::warning::CollectionWarning;
 /// Of what [`CachedTranscript`] holds and of how it is read. Another number makes the next collection read every file.
 ///
 /// What is kept has its price, so another price needs another number too.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 /// Little enough for one transaction of the store.
 const ROWS_IN_A_BATCH: usize = 500;
 
@@ -509,7 +509,7 @@ mod tests {
         assert_eq!(
             known,
             (
-                1,
+                2,
                 "24654db296d9c1ef060b1c5697f52dd6fe0f2f61c076cdd160b34df4bd7d0b25".to_owned()
             ),
             "raise CACHE_VERSION, then write it here with the digest of the prices"

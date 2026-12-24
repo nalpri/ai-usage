@@ -9,11 +9,20 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DATABASE, publish, REFERENCE, randomOf, randomStore, run, withoutSource } from './report-stores.js';
+import {
+  DATABASE,
+  differenceOf,
+  publish,
+  REFERENCE,
+  randomOf,
+  randomStore,
+  randomView,
+  run,
+  withoutSource,
+} from './report-stores.js';
 
 const LINES_OF_A_STORE = 12;
 const MAX_SHOWN = 5;
-const EXCERPT = 160;
 const ZONES = ['Europe/Paris', 'America/St_Johns', 'UTC', 'Asia/Kathmandu'];
 
 const [program, pairs = '1000', firstSeed = '1'] = process.argv.slice(2);
@@ -22,22 +31,7 @@ if (program === undefined) {
 }
 
 const linesOf = (random) => {
-  const line = ['--stored'];
-  const maybe = (share, ...options) => {
-    if (random.chance(share)) {
-      line.push(...options);
-    }
-  };
-  maybe(0.6, random.pick(['--json', '--csv', '--payload-json']));
-  maybe(0.3, '--sort', random.pick(['date', 'tokens', 'cost']));
-  maybe(0.25, '--limit', String(1 + random.below(40)));
-  maybe(0.2, '--min-tokens', String(random.pick([1, 500, 100_000, 5_000_000])));
-  maybe(0.2, '--since', random.pick(['5h', '30d', '3w', '1d', '0h', '900w']));
-  maybe(0.2, '--project', random.pick(['atlas', 'ATLAS', 'étude', '=', '🦀', 'nothing']));
-  maybe(0.2, '--harness', random.pick(['claude', 'codex', 'opencode', 'CURSOR']));
-  maybe(0.15, '--no-cursor');
-  maybe(0.4, random.pick(['--color', '--no-color']));
-  maybe(0.3, '--wide');
+  const line = ['--stored', ...randomView(random)];
   return random.chance(0.5) ? ['report', ...line] : line;
 };
 
@@ -51,20 +45,6 @@ const isPublished = async (file, store) => {
       return false;
     }
     throw error;
-  }
-};
-
-const differenceOf = (expected, actual) => {
-  for (const name of ['code', 'stderr', 'stdout']) {
-    const [left, right] = [String(expected[name]), String(actual[name])];
-    if (left !== right) {
-      let at = 0;
-      while (left[at] === right[at]) {
-        at += 1;
-      }
-      const excerpt = (text) => JSON.stringify(text.slice(Math.max(0, at - EXCERPT / 2), at + EXCERPT));
-      return `${name} at ${at}\n  expected ${excerpt(left)}\n  actual   ${excerpt(right)}`;
-    }
   }
 };
 

@@ -9,6 +9,7 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::provenance::InvalidPrice;
 use ai_usage_domain::text::utf16_order;
 use ai_usage_domain::usage_row::{ModelContribution, UsageRow};
+use ai_usage_store::projects::sum;
 use serde::Serialize;
 
 /// A Session that was active so long before the report, or later, is recent.
@@ -323,11 +324,6 @@ impl Draft {
             unpriced_fresh_tokens: self.unpriced_fresh_tokens,
         }
     }
-}
-
-/// The sum of doubles from left to right, from a positive zero.
-pub(super) fn sum(values: impl Iterator<Item = f64>) -> f64 {
-    values.fold(0.0, |total, value| total + value)
 }
 
 fn median(values: &mut [f64]) -> f64 {

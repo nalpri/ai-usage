@@ -21,7 +21,9 @@ use ai_usage_sources::quota::QuotaHost;
 use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
 use ai_usage_store_writer::quota::retain_observations;
 use ai_usage_store_writer::{LeaseError, LeaseRequest, WriterLease};
+use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
@@ -41,10 +43,12 @@ use crate::{events, log_settings, private_directory, publication, recovery, sour
 
 /// Empty, for the clients that are asked for a quota. They must find no project where they start.
 const QUOTA_HELPERS: &str = "quota-helpers";
-/// How long what blocks on the disk may go on once the engine was told to stop. SQLite undoes what is not done then.
-const GIVING_UP: Duration = Duration::from_secs(20);
-/// How long the commands may take to end when the engine stops: longer than the source they wait for.
-const SETTLING: Duration = Duration::from_secs(15);
+/// How long each step may take once the engine was told to stop, which is longer than a source takes to end. SQLite undoes
+/// what is not done then.
+///
+/// Once it serves, there are five at most: the rendezvous file, the commands with the sources, what runs without them, the
+/// store and the lease. With the open requests they take less than the 90 seconds after which systemd kills a service.
+const GIVING_UP: Duration = Duration::from_secs(15);
 
 /// What an engine is started with.
 pub(crate) struct Settings {
@@ -220,8 +224,9 @@ async fn hold_store<Done>(
     let (done, left) = match Runtime::start(settings, collecting, &store, stopping).await {
         Ok(runtime) => {
             let (done, left) = work(&runtime).await;
+            let over_by = runtime.settle().await;
             // What still runs then can still write.
-            let is_over = tokio::time::timeout(GIVING_UP, runtime.stop()).await.is_ok();
+            let is_over = tokio::time::timeout_at(over_by, runtime.stop()).await.is_ok();
             (done, if is_over { left } else { Left::Work })
         }
         Err(Unstarted { failure, left }) => (Err(failure), left),
@@ -301,8 +306,11 @@ struct Runtime {
     board: Arc<Board>,
     commands: Arc<Commands>,
     executing: [JoinHandle<()>; 2],
+    /// Ends the schedule.
     halting: CancellationToken,
     scheduling: JoinHandle<()>,
+    /// When whatever runs has to be over. Set once the commands have ended, or were given up.
+    settled: OnceCell<Instant>,
 }
 
 impl Runtime {
@@ -395,6 +403,7 @@ impl Runtime {
         let told = Arc::clone(&board);
         let starting = Schedule::start(Setup {
             clock: *clock,
+            closing: commands.closing(),
             collecting,
             log: log.clone(),
             publish: Box::new(move |event| {
@@ -436,20 +445,30 @@ impl Runtime {
             executing,
             halting,
             scheduling,
+            settled: OnceCell::new(),
         })
     }
 
-    /// Stops the sources and takes no more commands. Returns once those that ran were told to have ended, unless one of
-    /// them does not end.
-    async fn settle(&self) {
-        self.commands.close();
-        self.halting.cancel();
-        drop(tokio::time::timeout(SETTLING, self.commands.settled()).await);
+    /// Takes no more commands, starts nothing by itself any more, and stops the sources. Returns once the commands that ran
+    /// were told to have ended, or were given up, and says when whatever still runs has to be over. Who comes second waits
+    /// for nothing again.
+    ///
+    /// A command that has changed something may still wait for a source, or for the report that shows the change. So the
+    /// sources are stopped after it.
+    async fn settle(&self) -> Instant {
+        let settling = async || {
+            self.commands.close();
+            drop(tokio::time::timeout(GIVING_UP, self.commands.settled()).await);
+            self.halting.cancel();
+            let over_by = Instant::now() + GIVING_UP;
+            drop(tokio::time::timeout_at(over_by, self.commands.settled()).await);
+            over_by
+        };
+        *self.settled.get_or_init(settling).await
     }
 
     /// Waits for the programs the sources started, and for the commands that cannot be stopped.
     async fn stop(self) {
-        self.settle().await;
         let [ordinary, overtaking] = self.executing;
         // None of them fails: what a command or a source does wrong ends with it.
         drop(tokio::join!(self.scheduling, ordinary, overtaking));
@@ -506,7 +525,11 @@ fn of_store(phase: Phase, error: &WriteError) -> StartupFailure {
 
 #[cfg(test)]
 mod tests {
+    use ai_usage_control::command::Command;
+    use ai_usage_control::identity::CommandId;
+
     use super::*;
+    use crate::commands::tests::{board, clock};
 
     #[tokio::test]
     async fn an_engine_that_is_told_to_stop_while_it_starts_has_not_failed() {
@@ -568,6 +591,37 @@ mod tests {
         assert!(heard.await.is_err());
         answer.send("written").unwrap();
         assert_eq!(working.await, Some(Ok("written")));
+    }
+
+    /// Both the server and whoever holds the store wait for the commands.
+    #[tokio::test(start_paused = true)]
+    async fn commands_that_do_not_end_are_waited_for_once() {
+        let board = board();
+        let commands = Arc::new(Commands::new(Arc::clone(&board), clock()));
+        let request = CommandRequest {
+            command: Command::Publish,
+            command_id: CommandId::random(),
+        };
+        assert!(commands.admit(request).is_ok());
+        let _running = commands.next(Queue::Ordinary).await;
+        let endless = || tokio::spawn(std::future::pending());
+        let runtime = Runtime {
+            board,
+            commands,
+            executing: [endless(), endless()],
+            halting: CancellationToken::new(),
+            scheduling: endless(),
+            settled: OnceCell::new(),
+        };
+        let told = Instant::now();
+        let mut settling = std::pin::pin!(runtime.settle());
+        assert!(tokio::time::timeout(GIVING_UP / 2, &mut settling).await.is_err());
+        // The sources go on, for the command may need them.
+        assert!(!runtime.halting.is_cancelled());
+        let over_by = settling.await;
+        assert!(runtime.halting.is_cancelled());
+        assert_eq!(told.elapsed(), 2 * GIVING_UP);
+        assert_eq!((runtime.settle().await, over_by), (over_by, Instant::now()));
     }
 
     #[test]

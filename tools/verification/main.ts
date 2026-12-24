@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { judgeCandidate, outcomeOf } from './candidate/judge';
 import { makeKept, requestedOf } from './candidate/request';
-import { openCandidate } from './candidate/tree';
+import { openLikeReference } from './candidate/tree';
 import { withheldIfPrivate } from './checks';
 import { rejectionsExpectedOf } from './faults/mutation';
 import { MUTATIONS } from './faults/mutations';
-import { BASELINE_PATH, emptyBaseline, loadBaseline } from './measure/baseline';
+import { BASELINE_PATH, emptyBaseline, loadBaseline, rejectBaseline } from './measure/baseline';
 import { measureWorkload, withWorkload, writeBaseline } from './measure/campaign';
+import { judgeMeasured, type MeasuredWorkload, measureCandidate, workloadsForCandidate } from './measure/candidate';
 import { judgeBaseline, loadBudgets } from './measure/judge';
 import { endure } from './measure/small-machine';
 import { WORKLOADS } from './measure/workloads';
@@ -54,15 +55,19 @@ const USAGE = `Usage: bun run verification <operation>
   guard <commit>        from a checkout of the reviewed revision, refuse a commit that changes the product and what
                         the product is held to
   measure [<workload>]  run the performance workloads on the reference, one by one, and record its numbers
+  measure --candidate <directory> [<workload>...]
+                        run those that ask only the engine on a candidate and hold its numbers to the budgets;
+                        nothing is recorded
   status                state of every packet, derived from its receipts and the current inputs
   verify [H<n>...]      run packets in dependency order, every one by default, and go on where a run was interrupted;
-                        --record files the receipts, --fast leaves out what takes long or depends on real time
+                        --record files the receipts, --fast leaves out what takes long or depends on real time,
+                        --part runs the packets named and not what they rest on, which another run has to do
 `;
 
 /** Zero means every requirement of the invoked scope passed. A refusal is not a product failure. */
 const EXIT_CODES: Readonly<Record<Outcome, number>> = { fail: 1, invalid: 2, pass: 0 };
 
-const VERIFY_OPTIONS: ReadonlySet<string> = new Set(['--fast', '--record']);
+const VERIFY_OPTIONS: ReadonlySet<string> = new Set(['--fast', '--part', '--record']);
 
 const print = (value: unknown): void => {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
@@ -132,6 +137,7 @@ const runVerify = async (options: readonly string[]): Promise<Outcome> => {
   const record = options.includes('--record');
   const { outcome, ...summary } = await verifyPackets(LOCATION, pin, {
     isFast: options.includes('--fast'),
+    isPart: options.includes('--part'),
     onCheck: reportCheck,
     onDiagnostic: report,
     onRejected: ({ code, identity }) => report(`not resumed (${[code, identity].filter(Boolean).join(', ')})`),
@@ -162,6 +168,53 @@ const runMeasure = async (requested: readonly string[]): Promise<Outcome> => {
   const judgements = judgeBaseline(await loadBudgets(), await loadBaseline());
   print({ judgements, reference: pin.commit, verdict: 'recorded' });
   return 'pass';
+};
+
+/** The same work on a candidate. Its numbers are held to the budgets and stand beside those of the reference. */
+const runCandidateMeasure = async ([directory, ...requested]: readonly string[]): Promise<Outcome> => {
+  if (directory === undefined || directory.startsWith('--')) {
+    throw new VerificationRefusal(
+      'candidate.invalid-options',
+      'Give the directory of the candidate after --candidate.',
+    );
+  }
+  const workloads = workloadsForCandidate(requested);
+  const pin = await loadReferencePin();
+  const baseline = await loadBaseline();
+  const [stale] = await rejectBaseline(baseline, pin);
+  if (stale !== undefined) {
+    throw new VerificationRefusal(stale.code, `The numbers of the reference cannot be used: ${stale.identity}.`);
+  }
+  const tree = await materializeWebReference(pin, { repository: REPOSITORY });
+  return await withTemporaryDirectory(async (temporaryDirectory) => {
+    const { commit, implementation, sha256 } = await openLikeReference(directory, tree, temporaryDirectory);
+    const reference = { adapter: referenceAdapter, tree };
+    const measured: Record<string, MeasuredWorkload> = {};
+    for (const workload of workloads) {
+      measured[workload.id] = await measureCandidate(
+        workload,
+        { candidate: implementation, reference },
+        temporaryDirectory,
+      );
+      report(`${workload.id}: measured`);
+    }
+    const budgets = await loadBudgets();
+    const { besideReference, judgements } = judgeMeasured(budgets, baseline, measured);
+    const isOver = budgets.status === 'frozen' && judgements.some(({ verdict }) => verdict === 'exceeded');
+    const isUndecided = judgements.some(({ verdict }) => verdict === 'incomplete');
+    const whole = isUndecided ? 'invalid' : 'pass';
+    const outcome = isOver || besideReference.length > 0 ? 'fail' : whole;
+    print({
+      besideReference,
+      budgets: budgets.status,
+      candidate: { commit, sha256 },
+      judgements,
+      measured,
+      reference: pin.commit,
+      verdict: outcome,
+    });
+    return outcome;
+  });
 };
 
 /** A fault put into the reference and judged like a port, so that anybody can see what a rejection looks like. */
@@ -196,7 +249,7 @@ const runCandidate = async (options: readonly string[]): Promise<Outcome> => {
   const tree = await materializeWebReference(pin, { repository: REPOSITORY });
   const approvals = await loadApprovals();
   return await withTemporaryDirectory(async (temporaryDirectory) => {
-    const candidate = await openCandidate(directory, tree.bun, path.join(temporaryDirectory, 'candidate'));
+    const candidate = await openLikeReference(directory, tree, temporaryDirectory);
     if (keep !== undefined) {
       await makeKept(keep, verificationCacheRoot());
     }
@@ -280,7 +333,8 @@ const OPERATIONS: Readonly<Record<string, Operation>> = {
   guard: withOption(runGuard),
   inventory: (options) =>
     options.every((option) => option === '--write') ? runInventory(options.length > 0) : undefined,
-  measure: runMeasure,
+  measure: ([first, ...others]) =>
+    first === '--candidate' ? runCandidateMeasure(others) : runMeasure(first === undefined ? [] : [first, ...others]),
   reference: withoutOptions(runReference),
   status: withoutOptions(runStatus),
   verify: runVerify,

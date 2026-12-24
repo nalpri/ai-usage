@@ -4,7 +4,7 @@ use ai_usage_domain::usage_row::UsageRow;
 use ai_usage_reports::report::fixed;
 
 /// `950`, `12.4K`, `3.10M` or `2.00B`.
-pub(super) fn short(number: f64) -> String {
+pub(crate) fn short(number: f64) -> String {
     if !number.is_finite() {
         String::new()
     } else if number >= 1e9 {
@@ -55,7 +55,7 @@ pub(super) fn is_unavailable(row: &UsageRow) -> bool {
 }
 
 #[expect(clippy::cast_precision_loss, reason = "a counter is within the exact doubles")]
-pub(super) const fn exact(counter: u64) -> f64 {
+pub(crate) const fn exact(counter: u64) -> f64 {
     counter as f64
 }
 
