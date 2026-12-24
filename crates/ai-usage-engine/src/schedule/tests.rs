@@ -96,10 +96,15 @@ struct Scheduled {
     serving: JoinHandle<()>,
     stopping: CancellationToken,
     told: Arc<Mutex<Vec<Snapshot>>>,
+    slept: Arc<Mutex<Duration>>,
 }
 
 impl Scheduled {
     async fn new(sources: Vec<Arc<Fake>>) -> Self {
+        Self::collecting(Collecting::AtItsCadence, sources).await
+    }
+
+    async fn collecting(collecting: Collecting, sources: Vec<Arc<Fake>>) -> Self {
         let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
         let ported: Vec<SourceId> = sources.iter().map(|source| source.id).collect();
         let state = State::new(
@@ -110,9 +115,15 @@ impl Scheduled {
             clock.now(),
         );
         let told = Arc::new(Mutex::new(Vec::new()));
+        let slept = Arc::new(Mutex::new(Duration::from_secs(60)));
         let stopping = CancellationToken::new();
         let (schedule, serving) = Schedule::start(Setup {
             clock,
+            collecting,
+            slept: Box::new({
+                let slept = Arc::clone(&slept);
+                move || *slept.lock().unwrap()
+            }),
             sources: sources.into_iter().map(|source| source as Arc<dyn Source>).collect(),
             state,
             stopping: stopping.clone(),
@@ -127,6 +138,7 @@ impl Scheduled {
             serving,
             stopping,
             told,
+            slept,
         }
     }
 
@@ -380,4 +392,68 @@ async fn every_state_is_told_once_and_in_order() {
         let entry = entry_in(snapshot, SourceId::ClaudeUsageLimits);
         entry.progress.is_some() && entry.lifecycle == Lifecycle::Running
     }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_that_was_due_while_the_machine_slept_is_read_once_soon_after() {
+    let source = answering(|| Ok(RunReport::default()));
+    let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+    pass(MOMENT).await;
+    *scheduled.slept.lock().unwrap() += 20 * CADENCE;
+    pass(LOOK).await;
+    assert_eq!(source.started(), 2);
+    pass(CADENCE - LOOK).await;
+    assert_eq!(source.started(), 2);
+
+    // A sleep that ends before the source is due brings it nearer by as much as the clock on the wall went on.
+    let source = answering(|| Ok(RunReport::default()));
+    let scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+    pass(MOMENT).await;
+    *scheduled.slept.lock().unwrap() += CADENCE / 2;
+    pass(CADENCE / 2 - LOOK).await;
+    assert_eq!(source.started(), 1);
+    pass(LOOK + MOMENT).await;
+    assert_eq!(source.started(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reading_that_was_due_for_a_cadence_was_missed_for_a_reason() {
+    let mut due = Due {
+        at: Instant::now(),
+        has_slept: false,
+    };
+    pass(CADENCE - MOMENT).await;
+    assert_eq!(due.miss(CADENCE, Duration::ZERO), None);
+    pass(MOMENT).await;
+    assert_eq!(due.miss(CADENCE, Duration::ZERO), Some((Miss::EngineHeldUp, 1)));
+    assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::LaneBusy, 1)));
+    due.advance(10 * CADENCE);
+    assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::MachineAsleep, 11)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_engine_for_one_command_reads_what_it_is_asked_for_and_nothing_else() {
+    let quota = answering(|| Ok(RunReport::default()));
+    let permits = Arc::new(Semaphore::new(9));
+    let sessions = held(SourceId::ClaudeSessions, Lane::Heavy, &permits);
+    let scheduled = Scheduled::collecting(Collecting::OnDemand, vec![Arc::clone(&quota), Arc::clone(&sessions)]).await;
+    pass(2 * CADENCE).await;
+    assert_eq!((quota.started(), sessions.started()), (0, 0));
+
+    let ended = scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap();
+    assert_eq!((ended.has_run, ended.entry.next_due_at), (true, None));
+    pass(2 * CADENCE).await;
+    assert_eq!((quota.started(), sessions.started()), (1, 0));
+
+    // Each demand looks for the input again.
+    quota.is_there.store(false, Ordering::SeqCst);
+    assert!(!scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap().has_run);
+    assert_eq!(scheduled.ask(Demand::RunAllEnabled).await.len(), 1);
+    assert_eq!((quota.started(), sessions.started()), (1, 1));
+
+    scheduled.ask(Demand::SetEnabled(quota.id, false)).await;
+    quota.is_there.store(true, Ordering::SeqCst);
+    assert_eq!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.len(), 1);
+    assert!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.is_empty());
+    assert_eq!(quota.started(), 2);
 }

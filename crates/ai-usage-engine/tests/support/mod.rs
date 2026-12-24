@@ -24,6 +24,10 @@ use tempfile::TempDir;
 /// Longer than an engine should ever need, so that one that hangs fails its test.
 pub const LONGEST: Duration = Duration::from_secs(60);
 
+/// What an engine says at each start when nothing was left behind.
+pub const NOTHING_LEFT: &str = "usage-engine recovery deletedRoots=0 deletedEntries=0 deletedBytes=0 \
+     deletedInboxFiles=0 deletedInboxBytes=0 skippedSuspicious=0 skippedSuspiciousInboxEntries=0\n";
+
 const ACCOUNT: &str = r#"{"account":{"type":"chatgpt","email":"person@example.test","planType":"pro"}}"#;
 const LIMITS: &str = r#"{"accountId":"account-one","rateLimits":{"limitId":"codex","planType":"pro","primary":{"resetsAt":1784120400,"usedPercent":20,"windowDurationMins":300}}}"#;
 
@@ -223,7 +227,7 @@ impl Engine {
         kill_process(pid, signal).unwrap();
     }
 
-    /// The code it ends with, and what it said.
+    /// The code it ends with, and what it said after its start.
     pub async fn ended(mut self) -> (Option<i32>, String) {
         let deadline = Instant::now() + LONGEST;
         loop {
@@ -241,7 +245,8 @@ impl Engine {
     }
 
     fn errors(&self) -> String {
-        std::fs::read_to_string(&self.errors).unwrap()
+        let errors = std::fs::read_to_string(&self.errors).unwrap();
+        errors.strip_prefix(NOTHING_LEFT).unwrap_or(&errors).to_owned()
     }
 }
 

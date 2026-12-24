@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_config::paths::RuntimePaths;
+use ai_usage_control::document::Document as _;
+use ai_usage_control::envelope::{CommandRequest, ForegroundOutcome};
 use ai_usage_control::identity::{InstanceId, TargetId};
 use ai_usage_control::rendezvous::Rendezvous;
 use ai_usage_control::status::Readiness;
@@ -28,9 +30,9 @@ use crate::executor::Executor;
 use crate::rendezvous_file::PublishedRendezvous;
 use crate::report::{self, Cleanup, Phase, StartupFailure};
 use crate::schedule::state::State;
-use crate::schedule::{Schedule, Setup};
+use crate::schedule::{Collecting, Schedule, Setup};
 use crate::store::{Store, WriteError};
-use crate::{private_directory, publication, sources};
+use crate::{private_directory, publication, recovery, sources, suspension};
 
 /// Empty, for the clients that are asked for a quota. They must find no project where they start.
 const QUOTA_HELPERS: &str = "quota-helpers";
@@ -41,31 +43,89 @@ pub(crate) struct Settings {
     pub(crate) environment: Environment,
     pub(crate) instance_id: InstanceId,
     pub(crate) paths: RuntimePaths,
-    /// On 127.0.0.1. The host picks one for 0.
-    pub(crate) port: u16,
 }
 
-/// Serves until `stopping`. An engine that failed to start has given everything back when this returns, and one that was
-/// told to stop has not failed, however far it came.
-pub(crate) async fn serve(settings: Settings, stopping: CancellationToken) -> Result<(), StartupFailure> {
+/// Serves on `port` of 127.0.0.1 until `stopping`. The host picks a port for 0.
+///
+/// An engine that failed to start has given everything back when this returns, and one that was told to stop has not
+/// failed, however far it came.
+pub(crate) async fn serve(settings: Settings, port: u16, stopping: CancellationToken) -> Result<(), StartupFailure> {
+    let serving = async |runtime: &Runtime| serve_clients(&settings, port, runtime, &stopping).await;
+    hold_lease(&settings, Collecting::AtItsCadence, &stopping, serving).await?;
+    Ok(())
+}
+
+/// Starts an engine for one command, which no client can reach, and gives everything back. The outcome is written as
+/// soon as it is known: what is left to do cannot change it.
+///
+/// Says whether the command did what was asked, and `None` when the engine was told to stop first.
+pub(crate) async fn once(
+    settings: Settings,
+    request: CommandRequest,
+    stopping: CancellationToken,
+) -> Result<Option<bool>, StartupFailure> {
+    let mut has_started = false;
+    let running = async |runtime: &Runtime| {
+        has_started = true;
+        let command_id = request.command_id.clone();
+        let ended = tokio::select! {
+            ended = runtime.commands.run(request) => ended,
+            () = stopping.cancelled() => return (Err(StartupFailure::Unnamed), Left::Nothing),
+        };
+        let has_succeeded = ended.as_ref().is_ok_and(|completion| completion.outcome.is_ok());
+        let outcome = match ended {
+            Ok(completion) => ForegroundOutcome::CommandCompleted {
+                completion: Box::new(completion),
+                status: Box::new(runtime.board.status()),
+            },
+            Err(error) => ForegroundOutcome::AdmissionRejected {
+                command_id,
+                error,
+                instance_id: settings.instance_id.clone(),
+            },
+        };
+        let is_told = outcome.to_json().is_ok_and(|outcome| report::answer(outcome).is_ok());
+        let told = if is_told {
+            Ok(has_succeeded)
+        } else {
+            Err(StartupFailure::Unnamed)
+        };
+        (told, Left::Nothing)
+    };
+    let ended = hold_lease(&settings, Collecting::OnDemand, &stopping, running).await;
+    // An engine that has started and fails did not fail to start.
+    ended.map_err(|failure| if has_started { StartupFailure::Command } else { failure })
+}
+
+/// Runs an engine for as long as `work` takes. `None` when it was told to stop before the work was done.
+async fn hold_lease<Done>(
+    settings: &Settings,
+    collecting: Collecting,
+    stopping: &CancellationToken,
+    work: impl AsyncFnOnce(&Runtime) -> (Result<Done, StartupFailure>, Left),
+) -> Result<Option<Done>, StartupFailure> {
     // A lease that is dropped is given back. This one is not: when the engine is forced to end, or leaves something
     // behind, its lock stays. The next start sees from it that this process is gone, and recovers what it left.
-    let lease = match acquire_lease(&settings).await {
+    let lease = match acquire_lease(settings).await {
         Ok(lease) => ManuallyDrop::new(lease),
-        Err(_) if stopping.is_cancelled() => return Ok(()),
+        Err(_) if stopping.is_cancelled() => return Ok(None),
         Err(failure) => return Err(failure),
     };
-    let (served, left) = hold_store(&settings, lease.database().to_owned(), &stopping).await;
+    let (done, left) = hold_store(settings, collecting, lease.database().to_owned(), stopping, work).await;
     let is_given_back = match left {
         Left::Nothing => ManuallyDrop::into_inner(lease).release().is_ok(),
-        Left::RendezvousFile => return served.and(Err(StartupFailure::Unnamed)),
+        Left::RendezvousFile => return done.and(Err(StartupFailure::Unnamed)),
         Left::OpenStore => false,
     };
     if !is_given_back {
         report::cleanup_failed(Cleanup::Runtime);
-        return served.and(Err(StartupFailure::Unnamed));
+        return done.and(Err(StartupFailure::Unnamed));
     }
-    if stopping.is_cancelled() { Ok(()) } else { served }
+    match done {
+        Ok(done) => Ok(Some(done)),
+        Err(_) if stopping.is_cancelled() => Ok(None),
+        Err(failure) => Err(failure),
+    }
 }
 
 /// What an engine that ended could not take away.
@@ -76,38 +136,41 @@ enum Left {
     OpenStore,
 }
 
-async fn hold_store(
+async fn hold_store<Done>(
     settings: &Settings,
+    collecting: Collecting,
     database: PathBuf,
     stopping: &CancellationToken,
-) -> (Result<(), StartupFailure>, Left) {
-    let store = match Store::open(database).await {
+    work: impl AsyncFnOnce(&Runtime) -> (Result<Done, StartupFailure>, Left),
+) -> (Result<Done, StartupFailure>, Left) {
+    let store = match Store::open(database, settings.clock).await {
         Ok(store) => store,
         Err(error) => return (Err(of_store(Phase::StoreInitialization, &error)), Left::Nothing),
     };
-    let (served, left) = match Runtime::start(settings, &store, stopping).await {
+    let (done, left) = match Runtime::start(settings, collecting, &store, stopping).await {
         Ok(runtime) => {
-            let served = serve_clients(settings, &runtime, stopping).await;
+            let done = work(&runtime).await;
             runtime.stop().await;
-            served
+            done
         }
         Err(failure) => (Err(failure), Left::Nothing),
     };
     match store.close().await {
-        Ok(()) => (served, left),
-        Err(_) => (served, Left::OpenStore),
+        Ok(()) => (done, left),
+        Err(_) => (done, Left::OpenStore),
     }
 }
 
 /// Answers clients until `stopping`. The rendezvous file is there only while the server answers.
 async fn serve_clients(
     settings: &Settings,
+    port: u16,
     runtime: &Runtime,
     stopping: &CancellationToken,
 ) -> (Result<(), StartupFailure>, Left) {
     let token = Token::random();
     let server = ControlServer::start(
-        settings.port,
+        port,
         token.clone(),
         settings.instance_id.clone(),
         Arc::clone(&runtime.board),
@@ -155,7 +218,12 @@ struct Runtime {
 }
 
 impl Runtime {
-    async fn start(settings: &Settings, store: &Store, stopping: &CancellationToken) -> Result<Self, StartupFailure> {
+    async fn start(
+        settings: &Settings,
+        collecting: Collecting,
+        store: &Store,
+        stopping: &CancellationToken,
+    ) -> Result<Self, StartupFailure> {
         let Settings {
             clock,
             environment,
@@ -183,6 +251,12 @@ impl Runtime {
             publication::stored(writer)
         });
         let published = recovered.await.map_err(|error| of_store(Phase::Recovery, &error))?;
+        let places = paths.clone();
+        let removed = tokio::task::spawn_blocking(move || recovery::remove_leftovers(&places, now)).await;
+        let Ok(Ok(removed)) = removed else {
+            return Err(failed_in(Phase::Recovery));
+        };
+        report::line(removed);
 
         go_on()?;
         let empty_directory = quota_directory(paths).map_err(|_| failed_in(Phase::SourceControlStart))?;
@@ -211,6 +285,8 @@ impl Runtime {
         let told = Arc::clone(&board);
         let (schedule, scheduling) = Schedule::start(Setup {
             clock: *clock,
+            collecting,
+            slept: Box::new(suspension::slept),
             sources,
             state,
             stopping: halting.clone(),
@@ -321,7 +397,6 @@ mod tests {
             environment: Environment::default(),
             instance_id: InstanceId::random(),
             paths: paths.clone(),
-            port: 0,
         };
         let stopping = CancellationToken::new();
         // This home has no identity, which fails the start of an engine that goes on.
@@ -329,9 +404,9 @@ mod tests {
             phase: Phase::ConfigValidation,
             reason: None,
         };
-        assert_eq!(serve(settings(), stopping.clone()).await, Err(failure));
+        assert_eq!(serve(settings(), 0, stopping.clone()).await, Err(failure));
         stopping.cancel();
-        assert_eq!(serve(settings(), stopping).await, Ok(()));
+        assert_eq!(serve(settings(), 0, stopping).await, Ok(()));
         let left = std::fs::read_dir(place.join("store")).unwrap();
         let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(left, ["usage.sqlite"]);

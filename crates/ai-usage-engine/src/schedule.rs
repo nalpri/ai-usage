@@ -3,28 +3,31 @@
 //! One task holds the [state](state) and all that follows from it, so nothing about it needs a lock. The cadence is kept
 //! on the monotonic clock: a wall clock that is set back or forward moves no run, only the date that is told.
 //!
+//! That clock stands still while the machine sleeps. So what is due is looked at again after a sleep: a source whose time
+//! came meanwhile is read once, soon after the machine woke, and what it would have been told in between stays unknown.
+//!
 //! A demand for a source that has a job joins it. Whoever asked can stop waiting, and the run goes on for the others.
 
 pub(crate) mod state;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
-use ai_usage_control::source_control::{LONGEST_SOURCE_RUN, LastOutcome, Progress, Snapshot, SourceEntry};
+use ai_usage_control::source_control::{LONGEST_SOURCE_RUN, LastOutcome, Policy, Progress, Snapshot, SourceEntry};
 use ai_usage_platform::clock::Clock;
 use futures_util::FutureExt as _;
-use jiff::SignedDuration;
+use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::report;
+use crate::report::{self, Miss};
 use crate::sources::{Detection, Lane, ProgressReport, Run, RunFailure, RunResult, Source};
 use state::{Job, Start, State};
 
@@ -35,6 +38,21 @@ const PROGRESS: usize = 32;
 /// A provider that keeps failing is asked at every second cadence. That is as slow as it gets: one that answers again is
 /// then never without a reading for three cadences.
 const LONGEST_BACK_OFF: u32 = 2;
+
+/// How often it is looked whether the machine slept. A provider is best not asked right when it wakes: the network needs
+/// longer.
+const LOOK: Duration = Duration::from_secs(30);
+/// A shorter sleep moves nothing.
+const SHORTEST_SLEEP: Duration = Duration::from_secs(1);
+
+/// When sources run without being asked.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Collecting {
+    /// Once they are detected, and then at their cadence.
+    AtItsCadence,
+    /// Never. A source is detected when somebody asks for it.
+    OnDemand,
+}
 
 /// What a client may ask of the sources.
 #[derive(Clone, Copy, Debug)]
@@ -75,6 +93,9 @@ struct Request {
 /// What a schedule starts with.
 pub(crate) struct Setup {
     pub(crate) clock: Clock,
+    pub(crate) collecting: Collecting,
+    /// How long the machine slept until now, since any moment before.
+    pub(crate) slept: Box<dyn Fn() -> Duration + Send>,
     pub(crate) sources: Vec<Arc<dyn Source>>,
     pub(crate) state: State,
     /// Ends the schedule, and every run with it.
@@ -87,16 +108,20 @@ pub(crate) struct Setup {
 pub(crate) struct Schedule(mpsc::Sender<Request>);
 
 impl Schedule {
-    /// Looks for the input of every source, and queues those that have one. The task ends after `stopping`, once nothing
-    /// runs any more.
+    /// Looks for the input of every source and queues those that have one, unless they wait for a demand. The task ends
+    /// after `stopping`, once nothing runs any more.
     pub(crate) async fn start(setup: Setup) -> (Self, JoinHandle<()>) {
         let (progress, progress_told) = mpsc::channel(PROGRESS);
         let mut scheduler = Scheduler {
             clock: setup.clock,
+            collecting: setup.collecting,
             failures: BTreeMap::new(),
+            first: BTreeSet::new(),
             lanes: Lane::ALL.map(|_| LaneState::default()),
             progress,
             runs: JoinSet::new(),
+            slept_before: (setup.slept)(),
+            slept: setup.slept,
             sources: setup.sources,
             state: setup.state,
             stopping: setup.stopping,
@@ -105,7 +130,10 @@ impl Schedule {
             told_generation: None,
             waiting: BTreeMap::new(),
         };
-        scheduler.detect_all().await;
+        if setup.collecting == Collecting::AtItsCadence {
+            scheduler.detect_all().await;
+            scheduler.first = scheduler.ids().filter(|id| scheduler.state.is_busy(*id)).collect();
+        }
         scheduler.tell();
         let (requests, received) = mpsc::channel(DEMANDS);
         (Self(requests), tokio::spawn(scheduler.serve(received, progress_told)))
@@ -126,7 +154,43 @@ impl Schedule {
 #[derive(Default)]
 struct LaneState {
     is_running: bool,
-    queue: VecDeque<(Job, Instant)>,
+    queue: VecDeque<Queued>,
+}
+
+struct Queued {
+    job: Job,
+    at: Instant,
+    /// Only of a job whose cadence came.
+    due: Option<Due>,
+}
+
+/// When a source is to be read again.
+#[derive(Clone, Copy)]
+struct Due {
+    at: Instant,
+    /// Whether the machine slept while the source waited.
+    has_slept: bool,
+}
+
+impl Due {
+    /// The clock stood still for so long.
+    fn advance(&mut self, slept: Duration) {
+        self.at = self.at.checked_sub(slept).unwrap_or_else(Instant::now);
+        self.has_slept = true;
+    }
+
+    /// Why nothing was read for a cadence or longer after it was due, and for how many. What was not read is unknown.
+    fn miss(self, cadence: Duration, queued_for: Duration) -> Option<(Miss, u64)> {
+        let missed = self.at.elapsed().as_secs() / cadence.as_secs().max(1);
+        let miss = if self.has_slept {
+            Miss::MachineAsleep
+        } else if queued_for >= cadence {
+            Miss::LaneBusy
+        } else {
+            Miss::EngineHeldUp
+        };
+        (missed > 0).then_some((miss, missed))
+    }
 }
 
 struct EndedRun {
@@ -138,17 +202,23 @@ struct EndedRun {
 
 struct Scheduler {
     clock: Clock,
+    collecting: Collecting,
     /// How many times in a row each source got no answer.
     failures: BTreeMap<SourceId, u32>,
+    /// Those that were queued by the start and did not run yet.
+    first: BTreeSet<SourceId>,
     lanes: [LaneState; Lane::ALL.len()],
     progress: mpsc::Sender<(SourceId, Progress)>,
     runs: JoinSet<EndedRun>,
+    slept: Box<dyn Fn() -> Duration + Send>,
+    /// What `slept` said last.
+    slept_before: Duration,
     sources: Vec<Arc<dyn Source>>,
     state: State,
     stopping: CancellationToken,
     tell: Box<dyn Fn(Snapshot) + Send>,
     /// When each source that waits for its cadence is due.
-    timers: BTreeMap<SourceId, Instant>,
+    timers: BTreeMap<SourceId, Due>,
     told_generation: Option<u64>,
     waiting: BTreeMap<SourceId, Vec<oneshot::Sender<Ended>>>,
 }
@@ -160,13 +230,15 @@ impl Scheduler {
         mut progress: mpsc::Receiver<(SourceId, Progress)>,
     ) {
         loop {
+            self.note_sleep();
             self.start_runs();
             self.tell();
-            let next_due = self.timers.values().min().copied();
+            let next_due = self.timers.values().map(|due| due.at).min();
+            let next_look = next_due.map(|due| due.min(Instant::now() + LOOK));
             tokio::select! {
                 biased;
                 () = self.stopping.cancelled() => break,
-                () = tokio::time::sleep_until(next_due.unwrap_or_else(Instant::now)), if next_due.is_some() => {
+                () = tokio::time::sleep_until(next_look.unwrap_or_else(Instant::now)), if next_look.is_some() => {
                     self.admit_due();
                 }
                 // Before the end of the run, or the next run would show it.
@@ -179,17 +251,28 @@ impl Scheduler {
     }
 
     async fn answer(&mut self, Request { demand, answer }: Request) {
+        let is_on_demand = self.collecting == Collecting::OnDemand;
+        let has_to_look = |source| match demand {
+            Demand::Run(_) => is_on_demand,
+            Demand::SetEnabled(_, true) => is_on_demand && self.state.entry(source).policy == Policy::Disabled,
+            Demand::SetEnabled(_, false) | Demand::RunAllEnabled | Demand::DetectAll => false,
+        };
+        if let Demand::Run(source) | Demand::SetEnabled(source, _) = demand
+            && has_to_look(source)
+        {
+            self.detect(source).await;
+        }
         let waiting = match demand {
             Demand::Run(source) if self.state.is_eligible(source) => vec![self.demand(source)],
             Demand::Run(source) => vec![self.refuse(source)],
-            Demand::RunAllEnabled => {
+            Demand::RunAllEnabled if !is_on_demand => {
                 let eligible = self
                     .ids()
                     .filter(|id| self.state.is_eligible(*id) || self.state.is_busy(*id));
                 let eligible: Vec<SourceId> = eligible.collect();
                 eligible.into_iter().map(|source| self.demand(source)).collect()
             }
-            Demand::DetectAll => {
+            Demand::RunAllEnabled | Demand::DetectAll => {
                 self.detect_all().await;
                 let busy: Vec<SourceId> = self.ids().filter(|id| self.state.is_busy(*id)).collect();
                 busy.into_iter().map(|source| self.demand(source)).collect()
@@ -213,7 +296,7 @@ impl Scheduler {
 
     /// Joins the job of the source, or queues one.
     fn demand(&mut self, source: SourceId) -> Waiting {
-        if !self.state.is_busy(source) && !self.admit(source) {
+        if !self.state.is_busy(source) && !self.admit(source, None) {
             return self.refuse(source);
         }
         let (waiter, waiting) = oneshot::channel();
@@ -229,28 +312,44 @@ impl Scheduler {
         waiting
     }
 
-    fn admit(&mut self, source: SourceId) -> bool {
+    fn admit(&mut self, source: SourceId, due: Option<Due>) -> bool {
         let Some(job) = self.state.admit(source, self.clock.now()) else {
             return false;
         };
         self.timers.remove(&source);
-        self.queue(job);
+        self.queue(job, due);
         true
     }
 
-    fn queue(&mut self, job: Job) {
+    fn queue(&mut self, job: Job, due: Option<Due>) {
         if let Some(lane) = self.source(job.source).map(|source| source.lane()) {
-            self.lane(lane).queue.push_back((job, Instant::now()));
+            let at = Instant::now();
+            self.lane(lane).queue.push_back(Queued { job, at, due });
+        }
+    }
+
+    /// Moves what is due by the time the machine slept since the last look.
+    fn note_sleep(&mut self) {
+        let slept = (self.slept)();
+        let slept_now = slept.saturating_sub(self.slept_before);
+        if slept_now < SHORTEST_SLEEP {
+            return;
+        }
+        self.slept_before = slept;
+        let queued = self.lanes.iter_mut().flat_map(|lane| &mut lane.queue);
+        let queued = queued.filter_map(|queued| queued.due.as_mut());
+        for due in self.timers.values_mut().chain(queued) {
+            due.advance(slept_now);
         }
     }
 
     fn admit_due(&mut self) {
         let now = Instant::now();
-        let is_due = |(source, due): (&SourceId, &Instant)| (*due <= now).then_some(*source);
-        let due: Vec<SourceId> = self.timers.iter().filter_map(is_due).collect();
-        for source in due {
+        let is_due = |(source, due): (&SourceId, &Due)| (due.at <= now).then_some((*source, *due));
+        let due: Vec<(SourceId, Due)> = self.timers.iter().filter_map(is_due).collect();
+        for (source, due) in due {
             self.timers.remove(&source);
-            self.admit(source);
+            self.admit(source, Some(due));
         }
     }
 
@@ -258,11 +357,20 @@ impl Scheduler {
     fn start_runs(&mut self) {
         for lane in Lane::ALL {
             while !self.lane(lane).is_running
-                && let Some((job, queued_at)) = self.lane(lane).queue.pop_front()
+                && let Some(Queued { job, at, due }) = self.lane(lane).queue.pop_front()
             {
-                match self.state.start(job, queued_at.elapsed(), self.clock.now()) {
-                    Start::Run => self.run(job.source, lane),
-                    Start::Skip { again: Some(job) } => self.queue(job),
+                match self.state.start(job, at.elapsed(), self.clock.now()) {
+                    Start::Run => {
+                        // A history can still be read later. What a provider would have said is gone.
+                        let cadence = job.source.definition().cadence;
+                        if lane == Lane::Provider
+                            && let Some((miss, missed)) = due.and_then(|due| due.miss(cadence, at.elapsed()))
+                        {
+                            report::source_missed(job.source, miss, missed);
+                        }
+                        self.run(job.source, lane);
+                    }
+                    Start::Skip { again: Some(job) } => self.queue(job, None),
                     Start::Skip { again: None } => self.release(job.source, false),
                 }
             }
@@ -277,6 +385,7 @@ impl Scheduler {
         let cancellation = self.stopping.child_token();
         let run = Run {
             cancellation: cancellation.clone(),
+            follows_a_stop: self.first.remove(&id),
             progress: ProgressReport {
                 source: id,
                 told: self.progress.clone(),
@@ -326,12 +435,23 @@ impl Scheduler {
         self.lane(lane).is_running = false;
         let now = self.clock.now();
         self.state.finish(source, &result, ran_for, now);
-        let due_in = self.next_delay(source, lane, &result);
+        self.schedule_next(source, lane, &result, now);
+        self.release(source, true);
+    }
+
+    fn schedule_next(&mut self, source: SourceId, lane: Lane, result: &RunResult, now: Timestamp) {
+        if self.collecting == Collecting::OnDemand {
+            return;
+        }
+        let due_in = self.next_delay(source, lane, result);
         let due_at = now.checked_add(SignedDuration::try_from(due_in).unwrap_or(SignedDuration::MAX));
         if !self.stopping.is_cancelled() && self.state.schedule(source, due_at.unwrap_or(now), now) {
-            self.timers.insert(source, Instant::now() + due_in);
+            let due = Due {
+                at: Instant::now() + due_in,
+                has_slept: false,
+            };
+            self.timers.insert(source, due);
         }
-        self.release(source, true);
     }
 
     /// The cadence of the source, or more for a provider that keeps failing.
@@ -362,22 +482,31 @@ impl Scheduler {
     }
 
     async fn detect_all(&mut self) {
-        for source in self.sources.clone() {
-            let id = source.id();
-            let detecting = tokio::task::spawn_blocking(move || source.detect());
-            let detection = tokio::select! {
-                detected = detecting => detected.unwrap_or_else(|_| {
-                    report::source_failed(id, "detection-panicked");
-                    Detection::of(false)
-                }),
-                () = self.stopping.cancelled() => return,
-            };
-            self.state.detect(id, &detection, self.clock.now());
-            if detection.is_detected() {
-                self.admit(id);
-            } else {
-                self.timers.remove(&id);
-            }
+        let ids: Vec<SourceId> = self.ids().collect();
+        for id in ids {
+            self.detect(id).await;
+        }
+    }
+
+    /// Looks for the input of a source, and queues the source when it has one. It does nothing once the engine stops.
+    async fn detect(&mut self, id: SourceId) {
+        let Some(source) = self.source(id).cloned() else {
+            return;
+        };
+        let detecting = tokio::task::spawn_blocking(move || source.detect());
+        let detection = tokio::select! {
+            biased;
+            () = self.stopping.cancelled() => return,
+            detected = detecting => detected.unwrap_or_else(|_| {
+                report::source_failed(id, "detection-panicked");
+                Detection::of(false)
+            }),
+        };
+        self.state.detect(id, &detection, self.clock.now());
+        if detection.is_detected() {
+            self.admit(id, None);
+        } else {
+            self.timers.remove(&id);
         }
     }
 
@@ -385,7 +514,7 @@ impl Scheduler {
     async fn stop(&mut self) {
         let now = self.clock.now();
         for lane in Lane::ALL {
-            while let Some((job, _)) = self.lane(lane).queue.pop_front() {
+            while let Some(Queued { job, .. }) = self.lane(lane).queue.pop_front() {
                 self.state.withdraw(job, now);
             }
         }

@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::harness_paths::HarnessPaths;
@@ -21,7 +22,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source};
-use crate::report;
+use crate::report::{self, Miss};
 use crate::store::WriteError;
 
 /// The name the attempts of a live reading are kept under.
@@ -94,7 +95,7 @@ impl UsageLimits {
         if failure == Some(QuotaErrorReason::Aborted) {
             return Err(RunFailure::Stopped);
         }
-        self.finish(failure, now).await
+        self.finish(failure, now, run.follows_a_stop).await
     }
 
     /// Stores what was read. An observation that the store refuses is a failure of the provider, as far as its operator
@@ -126,7 +127,7 @@ impl UsageLimits {
     }
 
     /// Keeps that the provider was asked and whether it answered, and says what there is to show now.
-    async fn finish(&self, failure: Option<QuotaErrorReason>, now: Timestamp) -> RunResult {
+    async fn finish(&self, failure: Option<QuotaErrorReason>, now: Timestamp, follows_a_stop: bool) -> RunResult {
         let provider = self.quota.provider();
         if let Some(reason) = failure {
             report::source_failed(self.source(), reason.as_str());
@@ -138,16 +139,23 @@ impl UsageLimits {
         };
         let has_succeeded = failure.is_none();
         let finish = move |writer: &mut StoreWriter| {
+            let last = last_attempt(writer, &key)?;
             record_attempt(writer, &key, LIVE_READING, has_succeeded, now)?;
-            latest_observations(writer, &key)
+            Ok((last, latest_observations(writer, &key)?))
         };
-        let latest = self.host.store.write(finish).await.map_err(|error| match error {
+        let (last, latest) = self.host.store.write(finish).await.map_err(|error| match error {
             WriteError::Closed => RunFailure::Stopped,
             WriteError::Store(_) => {
                 report::source_failed(self.source(), error.reason());
                 RunFailure::Failed
             }
         })?;
+        if let Some(last) = last.filter(|_| follows_a_stop) {
+            let missed = missed_since(last, now, self.source().definition().cadence);
+            if missed > 0 {
+                report::source_missed(self.source(), Miss::EngineStopped, missed);
+            }
+        }
         let warning = |reason: QuotaErrorReason| Warning {
             code: "provider-warning".to_owned(),
             message: Some(reason.warning(&provider)),
@@ -177,6 +185,29 @@ impl Source for UsageLimits {
     fn run(self: Arc<Self>, run: Run) -> BoxFuture<'static, RunResult> {
         Box::pin(self.collect(run))
     }
+}
+
+/// How many readings were due since the last attempt, before the one that is made now.
+fn missed_since(last: Timestamp, now: Timestamp, cadence: Duration) -> u64 {
+    let since = u64::try_from(now.duration_since(last).as_secs()).unwrap_or(0);
+    (since / cadence.as_secs().max(1)).saturating_sub(1)
+}
+
+/// When the provider was asked last, by this engine or by one before it.
+fn last_attempt(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result<Option<Timestamp>, StoreError> {
+    writer.transaction("readLastQuotaAttempt", |transaction| {
+        let mut statement = transaction.prepare_cached(
+            "SELECT last_attempt_at FROM provider_quota_source_state
+             WHERE provider_key = ? AND machine_id = ? AND source_key = ? AND cursor_key = ?",
+        )?;
+        let mut rows = statement.query([&key.provider_key, &key.machine_id, &key.source_key, LIVE_READING])?;
+        let last: Option<String> = match rows.next()? {
+            Some(row) => row.get(0)?,
+            None => None,
+        };
+        // A date nobody can read is no reason to stop reading the provider.
+        Ok(last.and_then(|last| last.parse().ok()))
+    })
 }
 
 /// An observation that may be the latest one of its account.
@@ -213,4 +244,19 @@ fn latest_observations(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result
         provider_key: &head.provider_key,
     });
     Ok(u64::try_from(latest.len()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reading_was_missed_when_another_one_was_due_after_it() {
+        let cadence = Duration::from_secs(300);
+        let last: Timestamp = "2026-07-15T10:00:00Z".parse().unwrap();
+        for (seconds, missed) in [(-60, 0), (0, 0), (599, 0), (600, 1), (899, 1), (900, 2), (86_400, 287)] {
+            let now = last + jiff::SignedDuration::from_secs(seconds);
+            assert_eq!(missed_since(last, now, cadence), missed, "{seconds}");
+        }
+    }
 }
