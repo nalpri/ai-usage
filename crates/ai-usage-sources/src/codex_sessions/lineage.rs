@@ -73,7 +73,7 @@ impl<'reading> Sessions<'reading> {
             Root::Missing(id) if is_unread(id) => return Owner::Unknown,
             Root::Missing(_) | Root::None => return Owner::Itself,
         };
-        if root.has_usage && root.largest_total >= session.largest_total {
+        if root.largest_total >= session.largest_total {
             Owner::Root
         } else {
             Owner::Itself

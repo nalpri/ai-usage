@@ -256,6 +256,17 @@ bun crates/ai-usage-domain/tests/golden/make-session-facts.js
 cargo test -p ai-usage-domain --test session_facts -- --include-ignored
 ```
 
+So do the rules that read the histories of Codex. After a change to them in
+`packages/local-machine` or `packages/local-collectors`, collect generated
+histories with both applications. `SEED` and `HOMES` choose which ones and how
+many. A change to what `CodexSession` holds, or to how it is read, also needs
+another `CACHE_VERSION` in `crates/ai-usage-sources/src/codex_sessions.rs`:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-codex-sessions.js
+cargo test -p ai-usage-sources --test codex_sessions -- --include-ignored
+```
+
 Build the candidate into a directory of its own, always in release mode:
 
 ```sh

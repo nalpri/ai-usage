@@ -289,14 +289,14 @@ class Rollout {
     }
   }
 
-  ask(written) {
+  ask(request) {
     const passthrough = maybe(0.1, () => ({ internal_chat_message_metadata_passthrough: { turn_id: this.turn } }));
     if (chance(0.8)) {
-      const content = chance(0.9) ? [{ type: 'input_text', text: written }] : written;
+      const content = chance(0.9) ? [{ type: 'input_text', text: request }] : request;
       this.write('response_item', { type: 'message', role: 'user', content, ...passthrough });
     }
     if (chance(0.7)) {
-      this.write('event_msg', { type: 'user_message', [chance(0.95) ? 'message' : 'text']: written, ...passthrough });
+      this.write('event_msg', { type: 'user_message', [chance(0.95) ? 'message' : 'text']: request, ...passthrough });
     }
   }
 
@@ -512,12 +512,9 @@ const sourceOf = ({ kind, parent }) => {
     }[kind] ?? pick(['cli', 'exec', 'vscode', 'cli'])
   );
 };
-const rolloutOf = (home, thread) => {
-  const { id, kind, parent, above, at } = thread;
-  const rollout = new Rollout(at, home);
-  rollout.id = id;
-  const model = pick(MODELS);
-  const meta = {
+const metaOf = (thread) => {
+  const { id, kind, parent, at } = thread;
+  return {
     id,
     ...maybe(0.8, () => ({ timestamp: written(at) })),
     cwd: pick(DIRECTORIES),
@@ -531,8 +528,28 @@ const rolloutOf = (home, thread) => {
     ...maybe(0.05, () => ({ subagent_history_start_ordinal: 4 })),
     ...maybe(0.4, () => ({ git: git() })),
   };
+};
+/** What came before, under the dates of the copy. The counters go on from there. */
+const copyInto = (rollout, above) => {
+  rollout.total = { ...above.total };
+  if (chance(0.5)) {
+    rollout.write('session_meta', { id: above.id, cwd: '/work/alpha', source: 'cli' });
+  }
+  for (let turn = 0; turn <= below(3); turn += 1) {
+    rollout.task(pick(MODELS), {
+      startedAt: above.at + turn * 1000,
+      turn: chance(0.3) ? `rollout-${turn}` : undefined,
+      start: 0.8,
+    });
+  }
+};
+const rolloutOf = (home, thread) => {
+  const { id, kind, parent, above, at } = thread;
+  const rollout = new Rollout(at, home);
+  rollout.id = id;
+  const model = pick(MODELS);
   if (chance(0.98)) {
-    rollout.write('session_meta', meta);
+    rollout.write('session_meta', metaOf(thread));
   }
   if (kind === 'import') {
     for (let turn = 0; turn <= below(3); turn += 1) {
@@ -541,18 +558,7 @@ const rolloutOf = (home, thread) => {
     return rollout;
   }
   if (above && ['worker', 'fork'].includes(kind) && chance(0.6)) {
-    // What came before, under the dates of the copy, and the counters go on from there.
-    rollout.total = { ...above.total };
-    if (chance(0.5)) {
-      rollout.write('session_meta', { id: above.id, cwd: '/work/alpha', source: 'cli' });
-    }
-    for (let turn = 0; turn <= below(3); turn += 1) {
-      rollout.task(pick(MODELS), {
-        startedAt: above.at + turn * 1000,
-        turn: chance(0.3) ? `rollout-${turn}` : undefined,
-        start: 0.8,
-      });
-    }
+    copyInto(rollout, above);
   }
   if (above && chance(0.1)) {
     rollout.total = { ...above.total };
@@ -658,6 +664,122 @@ const homeOf = () => {
   };
 };
 
+/** One record each ten seconds. */
+const fixedFile = (id, steps, meta = {}) => {
+  let at = Date.parse('2026-08-20T23:59:00Z');
+  const all = [['session_meta', { id, cwd: '/work/family', source: 'cli', ...meta }], ...steps];
+  const lines = all.map(([type, payload]) => {
+    at += 10_000;
+    return JSON.stringify({ timestamp: new Date(at).toISOString(), type, payload });
+  });
+  return { id, path: `sessions/rollout-${id}.jsonl`, text: `${lines.join('\n')}\n` };
+};
+const fixedTask = (...steps) => [
+  ['event_msg', { type: 'task_started', turn_id: 'turn' }],
+  ['turn_context', { turn_id: 'turn', model: 'gpt-5.6-sol' }],
+  ...steps,
+  ['event_msg', { type: 'task_complete', turn_id: 'turn' }],
+];
+
+const REQUESTS = [
+  'Fix it. Then run the tests',
+  `${'a'.repeat(199)}😀`,
+  `${'a'.repeat(198)}😀 more`,
+  '```\nERROR one\nTypeError: two\nthree\n```\nWhy is that?',
+  '```\nERROR one\ntwo\nthree\n```\nWhy is that?',
+  '```console\nanything\n```\nWhy is that?',
+  '``` my logs \r\nanything\r\n```\r\nWhy is that?',
+  '````log\n```\nanything\n````\nWhy is that?',
+  '~~~log\nanything\n```\nWhy is that?',
+  '2026-01-01T10:00:00Z started\n    at one (x.js:1)\n\nWhy is that?',
+  '```\n# not this one\n```\n# Task\n\nThe line below. And more',
+  '# Task\n## Another heading\nThe line below',
+  '# Task',
+  '<context a="b">\nlong\n</context>\nDo it',
+  '<image name=[Image #1] path="/x.png">\nLook at this',
+  '<system-reminder>one</system-reminder><attachment />Do it',
+  '<log>one</logs> <output>two</output> [log]three[/terminal] Do it',
+  'Read [@src/a.ts](file:///work/src/a.ts) please',
+  '# AGENTS.md instructions\nDo it',
+  'ok',
+];
+const requestsHome = () => ({
+  files: REQUESTS.map((message, index) => ({
+    ...fixedFile(`request-${index}`, fixedTask(['event_msg', { type: 'user_message', message }])),
+    modified: 1_790_000_000 + index,
+  })),
+  database: null,
+  budget: { files: null, record_bytes: null },
+});
+
+/** Sessions whose work, parent or price depends on another one or on the moment, which chance seldom makes. */
+const familyHome = () => {
+  const usage = (total) => ({
+    input_tokens: total - 10,
+    cached_input_tokens: 0,
+    output_tokens: 10,
+    total_tokens: total,
+  });
+  const counter = (total, last) => [
+    'event_msg',
+    { type: 'token_count', info: { total_token_usage: usage(total), last_token_usage: usage(last) } },
+  ];
+  const task = fixedTask;
+  const compaction = (id) => [
+    ['token_usage_record', { response_id: 'response', thread_id: id, turn_id: 'turn', usage: usage(70) }],
+    ['compacted', { message: '', compaction_response_id: 'response' }],
+  ];
+  // Of these, no task tells the work that their counters do.
+  const goesOn = [counter(500, 100), ...task()];
+  const files = [
+    fixedFile('root', task(counter(400, 400), counter(500, 100))),
+    fixedFile('equal', goesOn),
+    fixedFile('larger', [counter(501, 100), ...task()]),
+    // The same compaction twice.
+    fixedFile('compacted', [counter(500, 100), ...task(...compaction('compacted'), ...compaction('compacted'))]),
+    fixedFile('orphan', goesOn),
+    fixedFile('of-damaged', goesOn),
+    fixedFile('of-two', goesOn),
+    fixedFile('of-itself', goesOn),
+    fixedFile('circle-1', goesOn),
+    fixedFile('circle-2', goesOn),
+    fixedFile('grandchild', goesOn),
+    fixedFile('without-row', goesOn),
+    fixedFile('guardian', task(counter(100, 100)), { source: { subagent: { other: 'guardian' } } }),
+    // From one price to the next one.
+    fixedFile('long', task(...Array.from({ length: 6 }, (_, index) => counter(100 * (index + 1), 100)))),
+    fixedFile('copied', task(counter(100, 100))),
+    { path: 'sessions/rollout-later-copied.jsonl.zst', damaged: true, text: 'no archive' },
+    { path: 'sessions/rollout-damaged.jsonl.zst', damaged: true, text: 'no archive' },
+  ];
+  const spawned = JSON.stringify({ subagent: { thread_spawn: { parent_thread_id: 'root', agent_nickname: 'Euler' } } });
+  return {
+    files: files.map((entry, index) => ({ ...entry, modified: 1_790_000_000 + index })),
+    database: {
+      path: 'state_5.sqlite',
+      edges: [
+        ['root', 'without-row'],
+        ['root', 'equal'],
+        ['root', 'larger'],
+        ['root', 'compacted'],
+        ['gone', 'orphan'],
+        ['damaged', 'of-damaged'],
+        ['root', 'of-two'],
+        ['equal', 'of-two'],
+        ['of-itself', 'of-itself'],
+        ['circle-2', 'circle-1'],
+        ['circle-1', 'circle-2'],
+        ['equal', 'grandchild'],
+      ],
+      threads: [
+        ['guardian', null, 'Look at this', spawned, null, null, null, null],
+        ...files.slice(1, 11).map(({ id }) => [id, null, null, null, null, null, null, null]),
+      ],
+    },
+    budget: { files: null, record_bytes: null },
+  };
+};
+
 const writeHome = (home, { files, database }) => {
   const codex = path.join(home, '.codex');
   mkdirSync(path.join(codex, 'sessions'), { recursive: true });
@@ -704,13 +826,14 @@ const collect = async (home, budget) => {
   return await Effect.runPromise(collected.pipe(Effect.provideService(LocalHistoryStorage, storage)));
 };
 
+const FIXED = [familyHome, requestsHome];
 const MACHINE = { id: 'machine-1', label: 'Machine one' };
-const parent = mkdtempSync(path.join(tmpdir(), 'codex-golden-'));
+const temporary = mkdtempSync(path.join(tmpdir(), 'codex-golden-'));
 const homes = [];
 try {
   while (homes.length < Number(count)) {
-    const home = homeOf();
-    const directory = path.join(parent, String(homes.length));
+    const home = (FIXED[homes.length] ?? homeOf)();
+    const directory = path.join(temporary, String(homes.length));
     writeHome(directory, home);
     const result = await collect(directory, home.budget);
     rmSync(directory, { recursive: true });
@@ -735,7 +858,7 @@ try {
     });
   }
 } finally {
-  rmSync(parent, { recursive: true });
+  rmSync(temporary, { recursive: true });
 }
 const lines = homes.map((home) => JSON.stringify(home));
 await Bun.write(file, `{"now":${JSON.stringify(NOW)},"homes":[\n${lines.join(',\n')}\n]}\n`);
