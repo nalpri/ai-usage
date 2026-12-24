@@ -1406,8 +1406,9 @@
             "description": "When it begins."
           },
           "level": {
-            "$ref": "#/components/schemas/Count",
-            "description": "From 0, which is a day without a Session, to 4."
+            "type": "integer",
+            "maximum": 4,
+            "minimum": 0
           },
           "priceMeasurement": {
             "$ref": "#/components/schemas/PriceMeasurement"
@@ -2719,12 +2720,9 @@
           "cells": {
             "type": "array",
             "items": {
-              "type": "array",
-              "items": {
-                "$ref": "#/components/schemas/PunchcardCell"
-              }
+              "$ref": "#/components/schemas/PunchcardDay"
             },
-            "description": "The days from Monday, each with its hours from midnight.",
+            "description": "The days from Monday.",
             "maxItems": 7,
             "minItems": 7
           },
@@ -2751,6 +2749,15 @@
           }
         },
         "additionalProperties": false
+      },
+      "PunchcardDay": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/PunchcardCell"
+        },
+        "description": "The 24 hours of a day from midnight.",
+        "maxItems": 24,
+        "minItems": 24
       },
       "QuotaConfidence": {
         "type": "string",

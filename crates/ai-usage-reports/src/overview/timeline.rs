@@ -16,7 +16,7 @@ use jiff::civil::Date;
 
 use super::executive::unused_key;
 use super::{Granularity, nothing, together};
-use crate::calendar::{Calendar, key_of};
+use crate::calendar::{Calendar, date_numbered, key_of};
 
 const MAX_SERIES: usize = 12;
 /// How many of the values that the last series stands for are named with their sums.
@@ -275,11 +275,13 @@ fn is_member_of_every_object(key: &str) -> bool {
 }
 
 /// `None` without a Session that has a date. `from` and `to` are the first and the last moment of the period.
+/// It fails when it would have more than `max_buckets` parts.
 pub(super) fn timeline<'a>(
     calendar: &Calendar,
     aggregates: impl Iterator<Item = Aggregate<'a>> + Clone,
     granularity: Granularity,
     [from, to]: [Option<Instant>; 2],
+    max_buckets: usize,
 ) -> Result<Option<Timeline>, StoreFailure> {
     let times = || aggregates.clone().map(|aggregate| aggregate.time);
     let (Some(first), Some(last)) = (times().min(), times().max()) else {
@@ -290,14 +292,24 @@ pub(super) fn timeline<'a>(
     let mut buckets = Vec::new();
     let mut bucket_of = HashMap::new();
     let last_bucket = calendar.bucket_of(last, granularity)?;
-    let mut bucket = calendar.bucket_of(first, granularity)?;
-    while bucket.start() <= last_bucket.start() {
+    let mut next = Some(calendar.bucket_of(first, granularity)?);
+    while let Some(bucket) = next {
+        if buckets.len() == max_buckets {
+            return Err(StoreFailure::corrupt(format!(
+                "The timeline has more than {max_buckets} parts"
+            )));
+        }
         bucket_of.insert(bucket.date(), buckets.len());
         buckets.push(TimelineBucket {
             start: bucket.instant()?,
             sums: Sums::empty()?,
         });
-        bucket = calendar.next_bucket(bucket, granularity)?;
+        // None is after the last one, whose calendar may end with it.
+        next = if bucket.start() < last_bucket.start() {
+            Some(calendar.next_bucket(bucket, granularity)?)
+        } else {
+            None
+        };
     }
 
     let mut values = Values::default();
@@ -362,13 +374,19 @@ fn period_of(
     [from, to]: [Option<Instant>; 2],
     [first, last]: [i64; 2],
 ) -> Result<Option<[Date; 2]>, StoreFailure> {
-    let from = from.map(|from| calendar.date_beginning_at(from.ms())).transpose()?;
-    let to = to.map(|to| calendar.date_ending_at(to.ms())).transpose()?;
+    let from = from.map(|from| calendar.number_beginning_at(from.ms()));
+    let to = to.map(|to| calendar.number_ending_at(to.ms()));
     let [first, last] = match (from, to) {
         (None, None) | (Some(None), _) | (_, Some(None)) => return Ok(None),
-        (Some(Some(from)), Some(Some(to))) => [from, to],
-        (Some(Some(from)), None) => [from, calendar.date_of(last)?.max(from)],
-        (None, Some(Some(to))) => [calendar.date_of(first)?.min(to), to],
+        (Some(Some(from)), Some(Some(to))) => [date_numbered(from)?, date_numbered(to)?],
+        (Some(Some(from)), None) => {
+            let from = date_numbered(from)?;
+            [from, calendar.date_of(last)?.max(from)]
+        }
+        (None, Some(Some(to))) => {
+            let to = date_numbered(to)?;
+            [calendar.date_of(first)?.min(to), to]
+        }
     };
     if first > last || first.year() < 1000 {
         return Err(StoreFailure::corrupt("The timeline has no days in order"));
@@ -483,7 +501,7 @@ mod tests {
     fn read(aggregates: &[Aggregate<'_>], bounds: [Option<&str>; 2]) -> Result<Option<Timeline>, StoreFailure> {
         let bounds = bounds.map(|bound| bound.map(|bound| Instant::parse(bound).unwrap()));
         let calendar = Calendar::new(TimeZone::UTC);
-        timeline(&calendar, aggregates.iter().copied(), Granularity::Day, bounds)
+        timeline(&calendar, aggregates.iter().copied(), Granularity::Day, bounds, 1000)
     }
 
     #[test]
@@ -547,5 +565,19 @@ mod tests {
     #[test]
     fn a_name_that_every_object_has_is_no_value() {
         read(&[of(0, "constructor", "constructor", 1.0)], [None, None]).unwrap_err();
+    }
+
+    #[test]
+    fn a_timeline_that_is_too_long_is_not_built() {
+        let calendar = Calendar::new(TimeZone::UTC);
+        // The years 1000 and 9998.
+        let ends = [of(-354_285, "a", "a", 1.0), of(2_932_531, "a", "a", 1.0)];
+        for granularity in [Granularity::Day, Granularity::Week, Granularity::Month] {
+            timeline(&calendar, ends.into_iter(), granularity, [None, None], 10_000).unwrap_err();
+        }
+        let week = [of(0, "a", "a", 1.0), of(6, "a", "a", 1.0)];
+        let of_days = |max_buckets| timeline(&calendar, week.into_iter(), Granularity::Day, [None, None], max_buckets);
+        assert_eq!(of_days(7).unwrap().unwrap().buckets.len(), 7);
+        of_days(6).unwrap_err();
     }
 }

@@ -28,6 +28,13 @@ use crate::session::row_of;
 
 type Id = contract::FocusedOverview;
 
+/// A part of a timeline that no Session is in. No other is shorter, so an answer has room for no more than so many of these.
+const LEAST_BUCKET: &str = concat!(
+    r#"{"byKey":{},"date":"1970-01-01T00:00:00.000Z","#,
+    r#""priceMeasurement":{"knownCost":0.0,"state":"zero","unpricedFreshTokens":0},"#,
+    r#""sessions":0,"tokens":0,"total":0.0,"unclassified":null},"#,
+);
+
 impl Answer<Id> for Services {
     async fn answer(&self, request: contract::OverviewRequest) -> Result<Encoded<Id>, Failure> {
         let contract::OverviewRequest {
@@ -46,6 +53,7 @@ impl Answer<Id> for Services {
             has_counter_coverage: include_counter_coverage.is_some(),
             dimension: dimension_of(timeline.dimension),
             granularity: granularity_of(timeline.granularity),
+            max_buckets: Id::MAXIMUM_ANSWER_BYTES / LEAST_BUCKET.len(),
         };
         let question = Question::new(query.fingerprint(), query.scope.revision());
         let zone = self.zone.clone();
@@ -86,7 +94,7 @@ fn described(
 
 /// Why what was read makes no answer.
 enum Unanswerable {
-    /// A number that the API does not allow, which rows that are valid one by one can still add up to.
+    /// Numbers that the API does not allow, alone or together, which rows that are valid one by one can still add up to.
     OutOfBounds,
     /// A defect of this program.
     Undescribed(Failure),
@@ -126,6 +134,18 @@ fn amount(value: f64) -> Described<Amount> {
 
 fn count(value: u64) -> Described<Count> {
     Count::new(value).ok_or(Unanswerable::OutOfBounds)
+}
+
+/// A count of some of these Sessions. The two are counted apart, and those of a damaged store do not fit together.
+fn part_of(some: u64, all: u64) -> Described<Count> {
+    if some > all {
+        return Err(Unanswerable::OutOfBounds);
+    }
+    count(some)
+}
+
+fn some_of(some: Option<u64>, all: u64) -> Described<Option<Count>> {
+    some.map(|some| part_of(some, all)).transpose()
 }
 
 /// A count of tokens, which is summed as a double.
@@ -223,7 +243,10 @@ fn summary_of(summary: &SessionSummary) -> Described<contract::OverviewSummary> 
         fresh: amount(summary.fresh)?,
         mean_cost: amount(summary.mean_cost)?,
         price_measurement: price(summary.price)?,
-        priced_measured_sessions: summary.priced_measured_sessions.map(count).transpose()?,
+        priced_measured_sessions: some_of(
+            summary.priced_measured_sessions,
+            summary.sessions.saturating_sub(summary.unmeasured_sessions),
+        )?,
         priced_sessions: count(summary.priced_sessions)?,
         rtk_input: amount(summary.rtk_input)?,
         rtk_output: amount(summary.rtk_output)?,
@@ -236,7 +259,7 @@ fn summary_of(summary: &SessionSummary) -> Described<contract::OverviewSummary> 
         total_cost: amount(summary.price.known_cost)?,
         turns: amount(summary.turns)?,
         unknown_actual: count(summary.unknown_actual)?,
-        unmeasured_sessions: count(summary.unmeasured_sessions)?,
+        unmeasured_sessions: part_of(summary.unmeasured_sessions, summary.sessions)?,
     })
 }
 
@@ -263,7 +286,7 @@ fn group_of(group: ExecutiveGroup) -> Described<contract::ExecutiveGroup> {
         processed_tokens: amount(group.tokens)?,
         sessions: count(group.sessions)?,
         total: amount(group.price.known_cost)?,
-        unmeasured_sessions: count(group.unmeasured_sessions)?,
+        unmeasured_sessions: part_of(group.unmeasured_sessions, group.sessions)?,
     })
 }
 
@@ -390,10 +413,10 @@ fn heatmap_of(heatmap: CalendarHeatmap) -> Described<contract::CalendarHeatmap> 
         Ok(contract::CalendarDay {
             cost: amount(day.price.known_cost)?,
             date: instant(day.start)?,
-            level: count(u64::from(day.level))?,
+            level: day.level,
             price_measurement: price(day.price)?,
             sessions: count(day.sessions)?,
-            unmeasured_sessions: day.unmeasured_sessions.map(count).transpose()?,
+            unmeasured_sessions: some_of(day.unmeasured_sessions, day.sessions)?,
         })
     };
     Ok(contract::CalendarHeatmap {
@@ -410,13 +433,14 @@ fn heatmap_of(heatmap: CalendarHeatmap) -> Described<contract::CalendarHeatmap> 
 fn punchcard_of(punchcard: Punchcard) -> Described<contract::Punchcard> {
     Ok(contract::Punchcard {
         cells: all(punchcard.cells, |hours| {
-            all(hours, |cell| {
+            let hours = all(hours, |cell| {
                 Ok(contract::PunchcardCell {
                     cost: amount(cell.cost)?,
                     sessions: count(cell.sessions)?,
-                    unmeasured_sessions: cell.unmeasured_sessions.map(count).transpose()?,
+                    unmeasured_sessions: some_of(cell.unmeasured_sessions, cell.sessions)?,
                 })
-            })
+            })?;
+            Ok(contract::PunchcardDay(hours))
         })?,
         max_sessions: count(punchcard.max_sessions)?,
     })
@@ -429,7 +453,7 @@ fn records_of(records: OverviewRecords) -> Described<contract::OverviewRecords> 
                 cost: amount(day.cost)?,
                 date: instant(day.start)?,
                 sessions: count(day.sessions)?,
-                unmeasured_sessions: day.unmeasured_sessions.map(count).transpose()?,
+                unmeasured_sessions: some_of(day.unmeasured_sessions, day.sessions)?,
             }),
             None => None,
         },
@@ -454,7 +478,7 @@ fn item_of(item: OverviewItem) -> Described<contract::OverviewItem> {
         label: item.label,
         row: Box::new(row_of(item.row)?),
         session_count: count(item.sessions)?,
-        unmeasured_sessions: count(item.unmeasured_sessions)?,
+        unmeasured_sessions: part_of(item.unmeasured_sessions, item.sessions)?,
     })
 }
 
@@ -528,4 +552,23 @@ fn axis_of(axis: Axis) -> Described<(contract::AxisDomain, Vec<contract::AxisTic
         })
     })?;
     Ok((domain, ticks))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_part_of_a_timeline_is_shorter_than_the_least_one() {
+        let bucket = contract::TimelineBucket {
+            by_key: BTreeMap::new(),
+            date: Instant::parse("1970-01-01T00:00:00.000Z").unwrap(),
+            price_measurement: price(ApiPrice::combine([]).unwrap()).ok().unwrap(),
+            sessions: Count::new(0).unwrap(),
+            tokens: Count::new(0).unwrap(),
+            total: Amount::new(0.0).unwrap(),
+            unclassified: None,
+        };
+        assert_eq!(serde_json::to_string(&bucket).unwrap().len() + 1, LEAST_BUCKET.len());
+    }
 }

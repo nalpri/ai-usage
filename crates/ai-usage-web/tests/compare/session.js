@@ -85,9 +85,9 @@ export const CELLS = [
   { hour: 23, weekday: 6 },
   { hour: 20, weekday: 2 },
   { hour: 9, weekday: 4 },
-  // The hour that a change of the clocks takes away or gives twice.
-  { hour: 1, weekday: 0 },
-  { hour: 2, weekday: 0 },
+  // On a Sunday a change of the clocks gives one of these twice, and takes the other away.
+  { hour: 1, weekday: 6 },
+  { hour: 2, weekday: 6 },
 ];
 const CURSORS = [
   'nope',

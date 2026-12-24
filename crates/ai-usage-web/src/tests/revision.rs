@@ -2,6 +2,7 @@
 //! application answered.
 
 use ai_usage_domain::json_output::{canonical, sha256_hex};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::{Server, Store, answer_of};
@@ -55,4 +56,68 @@ async fn answers_are_those_of(operation: &str, golden: &str) {
             None => assert_eq!(sha256_hex(&canonical(&body)), exchange["digest"], "{context}: {body}"),
         }
     }
+}
+
+/// A request reads as many rows as the largest report has, and a few more.
+#[tokio::test]
+async fn a_campaign_with_half_of_a_large_report_is_read_once() {
+    const COPIES: u32 = 26_000;
+    let store = Store::new(&sessions(), "varied");
+    let connection = Connection::open(store.path()).unwrap();
+    // The longest campaign is one of those that cost the most. Its automated review has as many copies as it takes.
+    let root = "SELECT ordinal FROM served_report_rows WHERE campaign_total_count > 1 AND campaign_root = 1 LIMIT 1";
+    connection
+        .execute_batch(&format!(
+            "UPDATE served_report_rows
+            SET cost_approx = 1e6, duration_ms = 1e12,
+              row_json = json_set(json_remove(row_json, '$.modelSegments'), '$.costApprox', 1e6, '$.durationMs', 1e12)
+            WHERE ordinal = ({root});
+            UPDATE served_session_model_segments SET cost_approx = 1e6 WHERE ordinal = ({root})"
+        ))
+        .unwrap();
+    let mut names = connection
+        .prepare("SELECT name FROM pragma_table_info('served_report_rows')")
+        .unwrap();
+    let columns: Vec<String> = names
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let copied = columns.iter().map(|column| match column.as_str() {
+        "ordinal" => "number".to_owned(),
+        "row_id" => "row_id || number".to_owned(),
+        column => column.to_owned(),
+    });
+    let copied = copied.collect::<Vec<_>>().join(", ");
+    connection
+        .execute_batch(&format!(
+            "WITH RECURSIVE numbers(number) AS (
+              SELECT 1000 UNION ALL SELECT number + 1 FROM numbers WHERE number < 999 + {COPIES}
+            )
+            INSERT INTO served_report_rows
+            SELECT {copied} FROM numbers, (
+              SELECT * FROM served_report_rows
+              WHERE campaign_root = 0
+                AND campaign_key = (SELECT campaign_key FROM served_report_rows WHERE ordinal = ({root}))
+              LIMIT 1
+            );
+            UPDATE served_report_revisions SET row_count = (SELECT COUNT(*) FROM served_report_rows)"
+        ))
+        .unwrap();
+    drop(names);
+    drop(connection);
+    let server = Server::of(store).await;
+    let question = json!({
+        "includeAdvanced": false,
+        "query": {
+            "filters": { "fields": {}, "harness": [], "machine": [], "query": "" },
+            "range": { "from": null, "to": null },
+            "revision": "revision-current",
+        },
+        "timeline": { "dimension": "harness", "granularity": "week" },
+    });
+    let (_, _, body) = answer_of(server.post("/api/v1/report/focusedOverview", question.to_string())).await;
+    let longest = &body["data"]["view"]["records"]["longest"];
+    assert!(longest["sessionCount"].as_u64() > Some(u64::from(COPIES)), "{body}");
+    assert_eq!(*longest, body["data"]["view"]["topSessions"][0]);
 }

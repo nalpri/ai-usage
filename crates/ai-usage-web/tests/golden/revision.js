@@ -25,6 +25,8 @@ const ROW = 3;
 
 export const row = (change) => `UPDATE served_report_rows SET row_json = ${change} WHERE ordinal = ${ROW}`;
 export const member = (name, value) => row(`json_set(row_json, '$.${name}', ${value})`);
+export const everyTime = (time) =>
+  `UPDATE served_report_rows SET active_time = ${time}, row_json = json_set(row_json, '$.activeTime', ${time}) WHERE active_time IS NOT NULL`;
 export const DAMAGES_OF_ROW = Object.fromEntries(
   Object.entries(DAMAGES).map(([name, statement]) => [name, statement.replaceAll(':row', String(ROW))]),
 );
@@ -65,9 +67,9 @@ const answered = async (operation, dbPath, asked) => {
 
 /**
  * Writes `file`, one item per line. `changes` are statements of SQLite, each for a store of its own, which `ofChanged`
- * is asked about. The others are the questions about the store as it was published, and about one without a Session.
+ * is asked about, and `ofSome` has more for some of these by their names. The others are the questions about the store as it was published, and about one without a Session.
  */
-export const answersOf = async ({ changes, file, ofChanged, ofEmpty, ofVaried, operation }) => {
+export const answersOf = async ({ changes, file, ofChanged, ofEmpty, ofSome = {}, ofVaried, operation }) => {
   const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-'));
   process.env.HOME = directory;
   try {
@@ -85,8 +87,11 @@ export const answersOf = async ({ changes, file, ofChanged, ofEmpty, ofVaried, o
     await ask('empty', null, empty, ofEmpty);
     for (const [index, [change, statement]] of Object.entries(changes).entries()) {
       const to = path.join(directory, `change-${index}`, 'usage-store.sqlite');
-      await damaged({ from: varied, row: ROW, statement, to });
-      await ask('varied', change, to, ofChanged);
+      // The application keeps the lists that it read last, by the name and the digest of their revision.
+      const digest = createHash('sha256').update(change).digest('hex');
+      const ofItsOwn = `UPDATE served_report_revisions SET capture_fingerprint = '${digest}'`;
+      await damaged({ from: varied, row: ROW, statement: `${ofItsOwn}; ${statement}`, to });
+      await ask('varied', change, to, [...ofChanged, ...(ofSome[change] ?? [])]);
     }
     const written = lines(Object.entries(changes).map(([name, statement]) => ({ name, statement })));
     await Bun.write(

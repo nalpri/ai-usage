@@ -2,7 +2,7 @@
  * Writes `overview.json`, one item per line, from the TypeScript application:
  * `TZ=America/New_York bun crates/ai-usage-web/tests/golden/overview.js`.
  */
-import { answersOf, DAMAGES_OF_ROW, member, row } from './revision.js';
+import { answersOf, DAMAGES_OF_ROW, everyTime, member, row } from './revision.js';
 
 const FULL = { includeAdvanced: true, includeCounterCoverage: true };
 const BRIEF = { includeAdvanced: false };
@@ -17,6 +17,10 @@ const RANGES = [
   { from: '2026-06-20T13:30:00.500Z', to: null },
   { from: '2026-08-01T04:00:00.000Z', to: null },
   { from: '0001-01-01T00:00:00.000Z', to: '9999-12-31T23:59:59.999Z' },
+  // A year that no calendar of the server has: not of whole days, and of whole days.
+  { from: '+030000-01-01T05:00:00.000Z', to: '+030000-02-01T00:01:00.000Z' },
+  { from: '+030000-01-01T05:00:00.000Z', to: '+030000-02-01T04:59:59.999Z' },
+  { from: '+030000-01-01T05:00:00.000Z', to: null },
 ];
 const FILTERS = [
   { harness: ['Codex'] },
@@ -45,7 +49,9 @@ const QUESTIONS = [
   ...DIMENSIONS.flatMap((dimension, index) =>
     everywhere({ dimension, granularity: GRANULARITIES[index % GRANULARITIES.length] }),
   ),
-  ...RANGES.flatMap((range, index) => everywhere({ dimension: DIMENSIONS[index], granularity: 'day', range })),
+  ...RANGES.flatMap((range, index) =>
+    everywhere({ dimension: DIMENSIONS[index % DIMENSIONS.length], granularity: 'day', range }),
+  ),
   ...FILTERS.flatMap((filters) => both({ dimension: 'model', filters, range: RANGES[0] })),
 ];
 const valid = question(FULL);
@@ -86,12 +92,45 @@ const CHANGES = {
     "UPDATE served_report_support SET support_json = json_set(support_json, '$.timeZone', 'Pacific/Apia')",
   'a report of another time':
     "UPDATE served_report_support SET support_json = json_set(support_json, '$.generatedAt', '2026-06-25T00:00:00.000Z')",
+  'Sessions on the Sundays when the clocks change': everyTime(
+    "CASE ordinal % 2 WHEN 0 THEN unixepoch('2025-11-02T03:00:00Z') ELSE unixepoch('2026-03-08T04:00:00Z') END * 1000 + ordinal * 1800000",
+  ),
+  'more days than an answer can hold': everyTime(
+    "unixepoch('1900-01-01T12:00:00Z') * 1000 + ordinal * 2 * 365 * 86400000",
+  ),
+  'the last days of the calendar': everyTime("unixepoch('9999-12-27T12:00:00Z') * 1000 - ordinal * 86400000"),
+  'members of a campaign without a date':
+    "UPDATE served_report_rows SET row_json = json_remove(row_json, '$.activeDate', '$.date', '$.endDate') WHERE campaign_root = 0",
+  'automated reviews that cost too much together':
+    "UPDATE served_report_rows SET cost_actual = 1e308, row_json = json_set(row_json, '$.costActual', 1e308) WHERE campaign_key IN (SELECT campaign_key FROM served_report_rows WHERE origin = 'classifier') AND (origin = 'classifier' OR ordinal = (SELECT min(ordinal) FROM served_report_rows WHERE campaign_root = 1 AND campaign_key IN (SELECT campaign_key FROM served_report_rows WHERE origin = 'classifier')))",
+  'automated reviews that cost too much of a subscription together':
+    "UPDATE served_report_rows SET cost_quota = 1e308, row_json = json_set(row_json, '$.costQuota', 1e308) WHERE campaign_key IN (SELECT campaign_key FROM served_report_rows WHERE origin = 'classifier') AND (origin = 'classifier' OR ordinal = (SELECT min(ordinal) FROM served_report_rows WHERE campaign_root = 1 AND campaign_key IN (SELECT campaign_key FROM served_report_rows WHERE origin = 'classifier')))",
+  'more Sessions without counters than Sessions':
+    "UPDATE served_report_rows SET usage_unavailable = 1, active_time = unixepoch('2026-06-20T12:00:00Z') * 1000, row_json = json_set(row_json, '$.usageUnavailable', json('true'), '$.activeTime', unixepoch('2026-06-20T12:00:00Z') * 1000); UPDATE served_session_model_segments SET model_key = model_key || ordinal, ordinal = 1 WHERE ordinal > 20",
+};
+
+/** The other questions about some of these stores. */
+const OF_SOME = {
+  'more Sessions without counters than Sessions': [question(FORMS[3])],
+  'Sessions on the Sundays when the clocks change': [
+    ...GRANULARITIES.flatMap((granularity) => both({ dimension: 'project', granularity })),
+    ...both({ granularity: 'day', range: { from: '2025-11-02T04:00:00.000Z', to: '2025-11-03T04:59:59.999Z' } }),
+    ...both({ granularity: 'day', range: { from: '2026-03-08T05:00:00.000Z', to: '2026-03-09T03:59:59.999Z' } }),
+    ...[0, 1, 2, 3].flatMap((hour) => both({ filters: { localTimeCell: { hour, weekday: 6 } } })),
+  ],
+  'automated reviews that cost too much together': both({ filters: { origin: ['human', 'subagent'] } }),
+  'automated reviews that cost too much of a subscription together': both({
+    filters: { origin: ['human', 'subagent'] },
+  }),
+  'more days than an answer can hold': GRANULARITIES.flatMap((granularity) => both({ granularity })),
+  'the last days of the calendar': GRANULARITIES.flatMap((granularity) => both({ granularity })),
 };
 
 await answersOf({
   changes: CHANGES,
   file: 'overview.json',
   ofChanged: [...both({ dimension: 'harness' }), ...both({ dimension: 'origin', range: RANGES[1] })],
+  ofSome: OF_SOME,
   ofEmpty: both({ range: RANGES[0] }),
   ofVaried: [...QUESTIONS, ...INVALID, ...both({ revision: 'revision-gone' })],
   operation: '/report/focusedOverview',

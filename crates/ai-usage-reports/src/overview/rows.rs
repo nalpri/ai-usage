@@ -52,6 +52,7 @@ pub(super) fn overview(revision: &ServedRevision<'_>, question: &Question<'_>) -
             aggregates(&all, &sessions, question.query.dimension)?.iter().copied(),
             question.query.granularity,
             [filter.from, filter.to],
+            question.query.max_buckets,
         )?,
         executive: executive(&visible)?,
         heatmap: heatmap(&question.calendar, &all_days, question.now)?,
@@ -238,57 +239,62 @@ impl<'a> CampaignSums<'a> {
             },
         );
         let latest = latest.ok_or_else(no_item)?;
-        let sum = |value: fn(&Counters) -> f64| self.counted.iter().fold(0.0, |sum, row| sum + value(&row.counters));
+        let active_date = latest.active_date.as_ref().ok_or_else(|| {
+            StoreFailure::corrupt("Report revision contains a Session without the member of its date")
+        })?;
+        let sum =
+            |value: fn(&Counters) -> f64| finite(self.counted.iter().fold(0.0, |sum, row| sum + value(&row.counters)));
         let known = |value: fn(&OverviewRow) -> Option<f64>| {
             let values = self.counted.iter().filter_map(|row| value(row));
-            values.fold(None, |sum: Option<f64>, value| Some(sum.unwrap_or_default() + value))
+            let sum = values.fold(None, |sum: Option<f64>, value| Some(sum.unwrap_or_default() + value));
+            sum.map(finite).transpose()
         };
         let unknown =
             |value: fn(&OverviewRow) -> Option<f64>| self.counted.iter().filter(|row| value(row).is_none()).count();
         let actual = |row: &OverviewRow| row.cost_actual;
         let quota = |row: &OverviewRow| row.cost_quota.flatten();
         let mut members = json!({
-            "activeDate": latest.active_date,
+            "activeDate": active_date,
             "activeTime": latest.active_time,
             "ambiguous": self.counted.iter().any(|row| row.is_ambiguous),
-            "calls": sum(|row| row.calls),
+            "calls": sum(|row| row.calls)?,
             "campaignClassifierCount": self.reviews.len(),
-            "campaignClassifierFreshTokens": self.reviews.iter().fold(0.0, |sum, row| sum + row.counters.fresh_tokens),
+            "campaignClassifierFreshTokens": finite(self.reviews.iter().fold(0.0, |sum, row| sum + row.counters.fresh_tokens))?,
             "campaignKey": self.campaign.key,
             "campaignTotalCount": self.campaign.members.len(),
             "campaignVisibleCount": self.matched.len(),
-            "costActual": known(actual),
+            "costActual": known(actual)?,
             "costApprox": self.price.known_cost,
             "costKnown": self.is_cost_known(),
             "durationMs": self.root.duration_ms,
-            "freshTokens": sum(|row| row.fresh_tokens),
-            "lineDelta": known(|row| row.lines.delta),
-            "linesAdded": known(|row| row.lines.added),
-            "linesDeleted": known(|row| row.lines.deleted),
+            "freshTokens": sum(|row| row.fresh_tokens)?,
+            "lineDelta": known(|row| row.lines.delta)?,
+            "linesAdded": known(|row| row.lines.added)?,
+            "linesDeleted": known(|row| row.lines.deleted)?,
             "partial": self.counted.iter().any(|row| row.is_partial),
             "priceMeasurement": self.price,
-            "rtkCommandCount": sum(|row| row.rtk_command_count),
-            "rtkInputTokens": sum(|row| row.rtk_input_tokens),
-            "rtkOutputTokens": sum(|row| row.rtk_output_tokens),
-            "rtkSavedTokens": sum(|row| row.rtk_saved_tokens),
+            "rtkCommandCount": sum(|row| row.rtk_command_count)?,
+            "rtkInputTokens": sum(|row| row.rtk_input_tokens)?,
+            "rtkOutputTokens": sum(|row| row.rtk_output_tokens)?,
+            "rtkSavedTokens": sum(|row| row.rtk_saved_tokens)?,
             "sortDate": latest.sort_date,
-            "tokCr": sum(|row| row.tok_cr),
-            "tokCw": sum(|row| row.tok_cw),
-            "tokenTotal": sum(|row| row.token_total),
-            "tokIn": sum(|row| row.tok_in),
-            "tokOut": sum(|row| row.tok_out),
-            "tools": sum(|row| row.tools),
-            "turns": sum(|row| row.turns),
+            "tokCr": sum(|row| row.tok_cr)?,
+            "tokCw": sum(|row| row.tok_cw)?,
+            "tokenTotal": sum(|row| row.token_total)?,
+            "tokIn": sum(|row| row.tok_in)?,
+            "tokOut": sum(|row| row.tok_out)?,
+            "tools": sum(|row| row.tools)?,
+            "turns": sum(|row| row.turns)?,
             "usageUnavailable": self.counted.iter().all(|row| row.is_usage_unavailable),
         });
         // A sum of some amounts says how many it does not have, and no sum at all says so already.
-        if known(actual).is_some() && unknown(actual) > 0 {
+        if known(actual)?.is_some() && unknown(actual) > 0 {
             members["campaignActualUnknownCount"] = json!(unknown(actual));
         }
         if self.counted.iter().any(|row| row.cost_quota.is_some()) {
-            members["costQuota"] = json!(known(quota));
+            members["costQuota"] = json!(known(quota)?);
         }
-        if known(quota).is_some() && unknown(quota) > 0 {
+        if known(quota)?.is_some() && unknown(quota) > 0 {
             members["campaignQuotaUnknownCount"] = json!(unknown(quota));
         }
         let Value::Object(members) = members else {
@@ -300,6 +306,14 @@ impl<'a> CampaignSums<'a> {
     fn is_cost_known(&self) -> bool {
         self.price.state != ApiPriceState::PartiallyMeasured
     }
+}
+
+/// Numbers that are valid one by one can add up to none.
+fn finite(sum: f64) -> Result<f64, StoreFailure> {
+    if sum.is_finite() {
+        return Ok(sum);
+    }
+    Err(StoreFailure::corrupt("A sum of a campaign is no finite number"))
 }
 
 /// The campaigns that the overview shows, by their positions.

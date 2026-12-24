@@ -2,7 +2,7 @@
  * Writes `activity.json`, one item per line, from the TypeScript application:
  * `TZ=America/New_York bun crates/ai-usage-web/tests/golden/activity.js`.
  */
-import { answersOf, DAMAGES_OF_ROW } from './revision.js';
+import { answersOf, DAMAGES_OF_ROW, everyTime } from './revision.js';
 
 const selection = (change) => ({ harness: [], machine: [], origin: [], range: 'all', ...change });
 
@@ -49,9 +49,6 @@ const INVALID = [
   { revision: '' },
   { fields: { campaign: '' }, localTimeCell: { hour: 24 }, more: 1, query: null },
 ].map(selection);
-
-const everyTime = (time) =>
-  `UPDATE served_report_rows SET active_time = ${time}, row_json = json_set(row_json, '$.activeTime', ${time}) WHERE active_time IS NOT NULL`;
 
 await answersOf({
   changes: {

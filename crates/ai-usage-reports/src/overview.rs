@@ -57,6 +57,8 @@ pub struct OverviewQuery {
     pub has_counter_coverage: bool,
     pub dimension: TimelineDimension,
     pub granularity: Granularity,
+    /// How many parts of a timeline an answer can hold.
+    pub max_buckets: usize,
 }
 
 impl OverviewQuery {
