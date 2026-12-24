@@ -1,7 +1,7 @@
 //! The time zone of a report, which its days and hours are counted in.
 
 use jiff::Timestamp;
-use jiff::tz::{Offset, TimeZone};
+use jiff::tz::{Offset, TimeZone, TimeZoneDatabase};
 
 use crate::instant::Instant;
 use crate::text::trimmed;
@@ -31,8 +31,6 @@ pub struct WeekdayAndHour {
 impl ReportTimeZone {
     /// Reads the name of a zone, or an offset such as `+02:00`.
     pub fn parse(name: &str) -> Result<Self, UnknownTimeZone> {
-        // Files beside the zones that are none of them.
-        const NO_ZONES: [&str; 4] = ["etc/unknown", "factory", "localtime", "posixrules"];
         if name.is_empty() || trimmed(name) != name {
             return Err(UnknownTimeZone::NotCanonical);
         }
@@ -43,10 +41,12 @@ impl ReportTimeZone {
                 zone: TimeZone::fixed(offset),
             });
         }
-        if NO_ZONES.contains(&name.to_ascii_lowercase().as_str()) {
+        // The zones come with the application: those of a machine may lack the older names. `Factory` stands for a machine
+        // without a zone.
+        if name.eq_ignore_ascii_case("factory") {
             return Err(unknown());
         }
-        let zone = TimeZone::get(name).map_err(|_| unknown())?;
+        let zone = TimeZoneDatabase::bundled().get(name).map_err(|_| unknown())?;
         let name = zone.iana_name().ok_or_else(unknown)?.to_owned();
         Ok(Self { name, zone })
     }

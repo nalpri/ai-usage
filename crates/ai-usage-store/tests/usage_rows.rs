@@ -7,7 +7,7 @@
     reason = "the helpers of these tests fail with the test"
 )]
 
-use ai_usage_store::json::{canonical, sha256_hex};
+use ai_usage_domain::json_output::{canonical, sha256_hex};
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::usage_row::{MigratedRow, RtkSavings, UsageRow};
 use serde_json::{Value, json};

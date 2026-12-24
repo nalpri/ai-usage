@@ -13,7 +13,6 @@ mod claims;
 mod directories;
 mod error;
 mod files;
-mod owner;
 mod recovery;
 #[cfg(test)]
 mod tests;
@@ -25,6 +24,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::process::owner::Owner;
 use uuid::Uuid;
 
 use self::claims::{Claim, list_claims, roll_back_claim};
@@ -34,7 +34,6 @@ use self::files::{
     host_name, is_instance_id, is_private_file, lock_path_of, lock_temporary_path, remove_if_unchanged,
     remove_private_if_unchanged, resolved, stat_unless_absent,
 };
-use self::owner::Owner;
 use self::recovery::{inspect_lock, recover_dead_lock, remove_abandoned_temporaries};
 
 const ATTEMPTS: usize = 8;

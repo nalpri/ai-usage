@@ -27,6 +27,8 @@ use regex::Regex;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
+const NEW_LABEL: &str = "Machine “two”";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Golden {
@@ -200,9 +202,14 @@ struct SelectorMembers {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Cut {
     stored: String,
+    row_id: String,
+    row_key: String,
+    source_fingerprint: String,
     relabeled: Relabeled,
+    relabeled_as_mark: Relabeled,
 }
 
 fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<T>>, D::Error> {
@@ -272,10 +279,10 @@ fn status(name: &str) -> RowStatus {
 }
 
 /// What the store does to a row when its machine has another name, and then when its Session is gone.
-fn relabel(stored: &str) -> Relabeled {
+fn relabel(stored: &str, label: &str) -> Relabeled {
     let mut row = StoredJson::read(stored).unwrap();
     let active_before = row.active_content_hash();
-    row.set_machine_label("Machine “two”");
+    row.set_machine_label(label);
     let relabeled = row.to_json();
     let active_after = row.active_content_hash();
     let mut deleted = StoredJson::read(&relabeled).unwrap();
@@ -309,12 +316,18 @@ fn check_sessions(golden: &Golden) {
         assert_eq!(&read, stored.row());
         let again = StoredJson::read(&session.stored).unwrap();
         assert_eq!(again.content_hash(), stored.content_hash());
-        assert_eq!(relabel(&session.stored), session.relabeled, "{}", session.stored);
+        assert_eq!(again.row_key(), stored.row_key());
+        assert_eq!(again.source_fingerprint(), stored.source_fingerprint());
+        assert_eq!(
+            relabel(&session.stored, NEW_LABEL),
+            session.relabeled,
+            "{}",
+            session.stored
+        );
 
         let mut row = read;
         row.rtk = session.rtk;
-        let has_id = row.source.source_session_id.is_some();
-        if let Some(title) = session.desktop_title.as_deref().filter(|_| has_id) {
+        if let Some(title) = &session.desktop_title {
             row.set_desktop_title(title);
         }
         served.push(ServedRow {
@@ -333,7 +346,7 @@ fn check_sessions(golden: &Golden) {
         .map(|served| LineageFact::from(&served.row.source))
         .collect();
     for (row, root) in served.iter_mut().zip(root_session_ids(&lineage)) {
-        row.root_source_session_id = root;
+        row.root_source_session_id = root.map(str::to_owned);
     }
 
     let fields: Vec<&str> = SortField::ALL.into_iter().map(SortField::as_str).collect();
@@ -397,7 +410,8 @@ fn campaigns_of(rows: &[(CampaignFact, Option<Instant>, Option<Instant>)]) -> Va
 fn check_campaigns(golden: &Golden) {
     for (sources, roots) in &golden.lineages {
         let facts: Vec<LineageFact> = sources.iter().map(LineageFact::from).collect();
-        assert_eq!(root_session_ids(&facts), *roots, "{sources:?}");
+        let roots: Vec<Option<&str>> = roots.iter().map(Option::as_deref).collect();
+        assert_eq!(root_session_ids(&facts), roots, "{sources:?}");
     }
     for family in &golden.families {
         let facts = family.rows.iter().map(|row| {
@@ -523,7 +537,55 @@ fn check(golden: &str) {
     check_projects(&golden);
     check_time_zones(&golden);
     check_providers(&golden);
-    assert_eq!(relabel(&golden.cut.stored), golden.cut.relabeled);
+    let Cut {
+        stored,
+        row_id,
+        row_key,
+        source_fingerprint,
+        relabeled,
+        relabeled_as_mark,
+    } = &golden.cut;
+    assert_eq!(relabel(stored, NEW_LABEL), *relabeled);
+    assert_eq!(relabel(stored, "a\u{fdd0}b"), *relabeled_as_mark);
+    let read = StoredJson::read(stored).unwrap();
+    assert_eq!(read.row_key(), *row_key);
+    assert_eq!(read.source_fingerprint(), *source_fingerprint);
+    let served = ServedRow {
+        row: UsageRow::from_stored(stored).unwrap(),
+        root_source_session_id: None,
+        project: ProjectAssignment {
+            name: "p".into(),
+            group_id: "g".into(),
+            source_id: "s".into(),
+            raw: "r".into(),
+        },
+    };
+    assert_eq!(served.present().row_id(), row_id);
+}
+
+#[test]
+fn a_counter_is_read_however_it_is_written() {
+    let golden: Golden = json_input::from_str(include_str!("golden/session-facts.json")).unwrap();
+    let stored = &golden.sessions[0].stored;
+    let written = |calls: &str, lines: &str| {
+        let mut row: Value = serde_json::from_str(stored).unwrap();
+        row["calls"] = json!("CALLS");
+        row["linesAdded"] = json!("LINES");
+        let text = row.to_string().replace("\"CALLS\"", calls).replace("\"LINES\"", lines);
+        UsageRow::from_stored(&text).map(|row| (row.calls, row.lines_added))
+    };
+    for zero in ["0", "-0", "0.0", "0e0", "-0.0"] {
+        assert_eq!(written(zero, zero).unwrap(), (0, Some(0)), "{zero}");
+    }
+    assert_eq!(written("12.0", "null").unwrap(), (12, None));
+    assert_eq!(
+        written("1e3", "9007199254740991").unwrap(),
+        (1000, Some(9_007_199_254_740_991))
+    );
+    for no_counter in ["-1", "0.5", "1e16", "\"1\""] {
+        assert!(written(no_counter, "0").is_err(), "{no_counter}");
+        assert!(written("0", no_counter).is_err(), "{no_counter}");
+    }
 }
 
 #[test]

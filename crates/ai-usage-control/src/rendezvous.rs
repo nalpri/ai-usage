@@ -68,11 +68,16 @@ impl Rendezvous {
     /// What the running engine left in `path`, for a client that connects to it. It waits up to 250 ms for an engine that
     /// is just writing the file.
     pub fn load(path: &Path, target: &TargetId) -> Result<Self, RendezvousError> {
-        let rendezvous = Self::read(&read_document(path)?)?;
+        let rendezvous = Self::load_any(path)?;
         if rendezvous.target != *target {
             return Err(RendezvousError::AnotherTarget);
         }
         Ok(rendezvous)
+    }
+
+    /// As [`load`](Self::load), whatever store the engine serves: for whoever only wants to know what is there.
+    pub fn load_any(path: &Path) -> Result<Self, RendezvousError> {
+        Ok(Self::read(&read_document(path)?)?)
     }
 
     pub fn read(value: &Value) -> Result<Self, ContractError> {

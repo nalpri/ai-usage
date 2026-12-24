@@ -6,12 +6,13 @@ use std::io::{self, Read as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Component, Path, PathBuf};
 
+use ai_usage_platform::process::owner::{MAX_SAFE_INTEGER, Owner, is_start};
+
 use rustix::fs::{Mode, OFlags};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::LeaseError;
-use super::owner::{MAX_SAFE_INTEGER, Owner, is_start};
 
 const LOCK_SUFFIX: &str = ".engine.lock";
 pub(super) const RENDEZVOUS_FILE: &str = "rendezvous.json";
@@ -295,7 +296,7 @@ impl Target {
 
     /// The part of a file name that tells the lock it is about.
     fn scope(&self) -> String {
-        let mut scope = ai_usage_store::json::sha256_hex(&self.lock.to_string_lossy());
+        let mut scope = ai_usage_domain::json_output::sha256_hex(&self.lock.to_string_lossy());
         scope.truncate(16);
         scope
     }
@@ -342,7 +343,7 @@ impl LockRecord {
             "stateDirectory": self.state_directory,
             "version": LOCK_VERSION,
         });
-        format!("{}\n", ai_usage_store::json::stringify(&record))
+        format!("{}\n", ai_usage_domain::json_output::stringify(&record))
     }
 
     /// Reads the record, or nothing when it is incomplete, holds anything more, or is of another version.

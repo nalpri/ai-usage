@@ -16,7 +16,7 @@ use ai_usage_control::output::Output;
 use ai_usage_control::source_control::LARGEST_QUEUE;
 use ai_usage_platform::clock::Clock;
 use sha2::{Digest as _, Sha256};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
@@ -72,6 +72,8 @@ struct Known {
     /// Tells the same command from another one under its identifier. A command can be large, so it is not kept.
     digest: [u8; 32],
     has_ended: bool,
+    /// Is given how the command ended.
+    waiting: Option<oneshot::Sender<Completion>>,
 }
 
 /// A command whose turn has come.
@@ -125,6 +127,21 @@ impl Commands {
 
     /// Takes a command, or says why not. How it ends comes with an event.
     pub(crate) fn admit(&self, request: CommandRequest) -> Result<Admission, ErrorPayload> {
+        self.take(request, None)
+    }
+
+    /// Takes a command and waits for its end, for whoever started the engine for nothing else.
+    pub(crate) async fn run(&self, request: CommandRequest) -> Result<Completion, ErrorPayload> {
+        let (waiting, ended) = oneshot::channel();
+        self.take(request, Some(waiting))?;
+        ended.await.map_err(|_| aborted(NOT_COMPLETED))
+    }
+
+    fn take(
+        &self,
+        request: CommandRequest,
+        waiting: Option<oneshot::Sender<Completion>>,
+    ) -> Result<Admission, ErrorPayload> {
         let refused = |code, message: &str| {
             Err(ErrorPayload {
                 code,
@@ -155,6 +172,7 @@ impl Commands {
         let known = Known {
             digest,
             has_ended: false,
+            waiting,
         };
         table.known.insert(command_id.clone(), known);
         let queue = table.queue_of(command);
@@ -290,15 +308,20 @@ impl Commands {
         command_id: CommandId,
         outcome: Result<Output, ErrorPayload>,
     ) {
-        if let Some(known) = table.known.get_mut(&command_id) {
+        let waiting = table.known.get_mut(&command_id).and_then(|known| {
             known.has_ended = true;
-        }
-        self.board.completed(Completion {
+            known.waiting.take()
+        });
+        let told = self.board.completed(Completion {
             command,
             command_id,
             completed_at: Instant::now(&self.clock),
             outcome,
         });
+        if let Some(waiting) = waiting {
+            // Whoever waited may be gone.
+            drop(waiting.send(told));
+        }
     }
 
     fn is_queued(&self, queue: Queue) -> &Notify {

@@ -1,6 +1,8 @@
 //! The row of a Session as the store keeps it: with the machine it comes from, the key that names it for ever and a digest
 //! that says whether something in it changed. The Rust counterpart of `packages/report-core/src/merge-bundle.ts`.
 
+use std::borrow::Cow;
+
 use serde::Serialize;
 use serde::ser::{Error as _, SerializeMap as _, Serializer};
 use serde_json::{Map, Value, json};
@@ -48,7 +50,11 @@ pub struct StoredRow {
 }
 
 impl StoredRow {
-    /// The row of this machine. Its RTK savings are left out: the store keeps them in a table of their own.
+    /// What a collector read, as a row of this machine. Its RTK savings are left out: the store keeps them in a table of
+    /// their own.
+    ///
+    /// A row that is stored already has its key and its digests, which [`StoredJson`] gives. Made again from an
+    /// [`UsageRow`], they are others when a text was cut inside a character.
     pub fn new(mut row: UsageRow, machine: &RowMachine, status: RowStatus) -> Result<Self, serde_json::Error> {
         row.source.machine_id = Some(machine.id.clone());
         row.source.machine_label = Some(machine.label.clone());
@@ -122,10 +128,11 @@ impl Serialize for Members<'_> {
         write_derived(&mut to, row)?;
         to.serialize_entry("sourceFingerprint", source_fingerprint)?;
         to.serialize_entry("rowKey", row_key)?;
+        to.serialize_entry(STATUS, status)?;
+        // Whoever changes a row takes its digest off, and puts another one at the end.
         if self.has_content_hash {
             to.serialize_entry(CONTENT_HASH, content_hash)?;
         }
-        to.serialize_entry(STATUS, status)?;
         to.end()
     }
 }
@@ -200,6 +207,20 @@ impl StoredJson {
         if let Some(Value::Object(source)) = self.members.get_mut("source") {
             source.insert("machineLabel".to_owned(), label);
         }
+    }
+
+    /// What names the Session, as it was stored.
+    pub fn row_key(&self) -> Cow<'_, str> {
+        self.text_of("rowKey")
+    }
+
+    pub fn source_fingerprint(&self) -> Cow<'_, str> {
+        self.text_of("sourceFingerprint")
+    }
+
+    fn text_of(&self, name: &str) -> Cow<'_, str> {
+        let text = self.members.get(name).and_then(Value::as_str);
+        self.exact.stored(text.unwrap_or_default())
     }
 
     pub fn content_hash(&self) -> String {

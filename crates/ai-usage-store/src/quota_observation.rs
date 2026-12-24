@@ -6,16 +6,16 @@
 
 use std::collections::HashSet;
 
+use ai_usage_domain::instant::Instant;
+use ai_usage_domain::json_output::{canonical, sha256_hex, stringify};
 use ai_usage_domain::quota::observation::{
     MAX_RESET_CREDIT_DETAILS, QuotaConfidence, QuotaObservation, QuotaSource, QuotaSourceMode, QuotaState, ResetCredit,
     ResetCreditStatus, ResetCredits,
 };
 use ai_usage_domain::quota::window::{QuotaWindow, QuotaWindowScope};
-use jiff::civil::DateTime;
 use serde_json::{Map, Value, json};
 
 use crate::StoreFailure;
-use crate::json::{canonical, sha256_hex, stringify};
 use crate::text_order::TextOrder;
 
 const RESET_CREDITS: &str = "resetCreditSummary";
@@ -132,17 +132,10 @@ fn fingerprint_input(observation: &QuotaObservation) -> Result<String, StoreFail
     Ok(canonical(&content))
 }
 
-/// Milliseconds since 1970 of an instant written as JavaScript writes one: `2026-07-15T10:00:00.000Z`, or
-/// `-000001-07-15T10:00:00.000Z` before the year 0. `None` for any other spelling, and for a year after 9999.
+/// Milliseconds since 1970 of an instant as JavaScript writes it: `2026-07-15T10:00:00.000Z`, or with six digits and a sign
+/// for a year before 0 or after 9999. `None` for any other spelling.
 pub fn instant_ms(text: &str) -> Option<i64> {
-    let written = text.strip_suffix('Z')?;
-    let instant: DateTime = written.parse().ok()?;
-    // Reading is laxer than writing.
-    if format!("{instant:.3}") != written {
-        return None;
-    }
-    let since_1970 = instant.duration_since(DateTime::constant(1970, 1, 1, 0, 0, 0, 0));
-    i64::try_from(since_1970.as_millis()).ok()
+    Instant::parse(text).map(Instant::ms)
 }
 
 /// The members of an object that has no other than the known ones.

@@ -13,12 +13,13 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use ai_usage_domain::json_output::{sha256_hex, stringify};
 use ai_usage_platform::clock::Clock;
 use ai_usage_store::private_files::{
     PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE, PrivateFileError, StoreIdentity, absolute, metadata_of, require_held,
 };
 use ai_usage_store::schema::{USAGE_STORE_SCHEMA_VERSION, has_table, version_of};
-use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, connect_read_only, json, require_present};
+use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, connect_read_only, require_present};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Row};
@@ -200,7 +201,7 @@ fn migration_digest(source: &Connection, database: &Path, changed_by: &[&str]) -
     } else {
         Vec::new()
     };
-    Ok(json::sha256_hex(&json::stringify(&json!({
+    Ok(sha256_hex(&stringify(&json!({
         "markers": markers,
         "schema": schema,
         "sourceSchemaVersion": source_version_of(source)?,
@@ -560,7 +561,7 @@ fn write_manifest(output: &mut File, manifest: &BackupManifest) -> io::Result<()
 
 /// Tells the partial copies of one store from those of another in the same directory, without writing a path.
 fn store_key_of(database: &Path) -> String {
-    let mut key = json::sha256_hex(&name_of(database));
+    let mut key = sha256_hex(&name_of(database));
     key.truncate(STORE_KEY_LENGTH);
     key
 }
