@@ -11,28 +11,30 @@ import { createBrowserWebRpcClient } from '#lib/rpc/client.ts';
 import { load as currentLoad } from '../../../src/routes/campaigns/+page.ts';
 import type { PageLoad } from '../../../src/routes/campaigns/$types';
 
-/** Asks once more for what failed while something else was answered. An answer that came is not asked for again. */
+/** Asks once more after a failure, for what is not there yet. A failure that nobody expects is told, also when it heals. */
 const prefetchOpenedPage = async (runtime: WebQueryRuntime, url: URL): Promise<void> => {
-  try {
-    await prefetchCampaignsRoute(runtime, url, 'live');
-  } catch (cause) {
-    const queries = runtime.queryClient.getQueryCache().getAll();
-    if (!queries.some((query) => query.state.status === 'success')) {
-      throw cause;
-    }
-    await prefetchCampaignsRoute(runtime, url, 'live');
+  const isWhole = (): Promise<boolean> =>
+    prefetchCampaignsRoute(runtime, url, 'live').then(
+      () => true,
+      (cause: unknown) => {
+        reportUnexpectedPrefetchFailure(cause);
+        return false;
+      },
+    );
+  if (!(await isWhole())) {
+    await isWhole();
   }
 };
 
 /**
  * What the server of the application in use writes into the document: the first page of the list and of the campaign
  * that is open. The page restores a list that was read far with a limit for what comes after those, which leaves no
- * room for one of them. A failure is left to the page, which asks again and says why it has no answer.
+ * room for one of them. What failed twice is left to the page, which asks again and says why it has no answer.
  */
 const openedPageData = async (url: URL): Promise<CampaignsPageData> => ({
   mode: 'live',
   queryState: await createAwaitedRouteQueryState({ rpc: createBrowserWebRpcClient() }, (runtime) =>
-    prefetchOpenedPage(runtime, url).catch(reportUnexpectedPrefetchFailure),
+    prefetchOpenedPage(runtime, url),
   ),
   tellsUnanswered: true,
 });

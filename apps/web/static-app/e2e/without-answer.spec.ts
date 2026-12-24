@@ -31,9 +31,9 @@ const hold = async (page: Page, operation: RegExp): Promise<() => void> => {
   return resolve;
 };
 
-/** Cuts the first request of an operation. The next ones are answered. */
-const cutOnce = (page: Page, operation: RegExp): Promise<unknown> =>
-  page.route(operation, (route) => route.abort(), { times: 1 });
+/** Cuts the first requests of an operation. The next ones are answered. */
+const cutFirst = (page: Page, operation: RegExp, times: number): Promise<unknown> =>
+  page.route(operation, (route) => route.abort(), { times });
 
 const enter = async (page: Page): Promise<void> => {
   await page.goto('/skills');
@@ -122,33 +122,55 @@ base.describe('campaigns that could not be read', () => {
     await expect(retry).toHaveCount(0);
   });
 
-  base('one request that fails at the opening leaves the others, so that a long list comes back', async ({ page }) => {
-    // A Session of no campaign: the page has to look it up.
-    await page.goto(`/campaigns?range=all&selectedCampaign=${encodeURIComponent(RELEASE)}&selectedSession=nobody`);
-    await answersReader(page);
-    const list = page.locator('[data-campaign-scroll="list"]');
-    await readFar(page, list);
-    for (const operation of [LIST, MEMBERS, LOOKUP]) {
-      const starts: string[] = [];
-      const note = (request: { url: () => string }): void => {
-        if (START.test(request.url())) {
-          starts.push(request.url());
-        }
-      };
-      await cutOnce(page, operation);
-      page.on('request', note);
-      const failed = page.waitForEvent('requestfailed', (request) => operation.test(request.url()));
-      await page.reload();
-      await failed;
+  base(
+    'an opening keeps what came and asks again for what failed, so that a long list comes back',
+    async ({ page }) => {
+      // A Session of no campaign: the page has to look it up.
+      await page.goto(`/campaigns?range=all&selectedCampaign=${encodeURIComponent(RELEASE)}&selectedSession=nobody`);
       await answersReader(page);
-      await expect(list).toHaveAttribute('data-loaded-rows', String(FAR));
-      await expect(page.getByRole('region', { name: 'Agent Map' })).toContainText('End of campaign · 2 sessions');
-      await expect(main(page)).toContainText(
-        'This session is not part of the selected campaign in this report revision.',
-      );
-      await expect(main(page)).not.toContainText('unavailable');
-      expect(starts).toHaveLength(1);
-      page.off('request', note);
-    }
+      const list = page.locator('[data-campaign-scroll="list"]');
+      await readFar(page, list);
+      for (const [operation, times, startsExpected] of [
+        [START, 1, 2],
+        [LIST, 1, 1],
+        [MEMBERS, 1, 1],
+        [LOOKUP, 1, 1],
+        // The page itself asks for the third time then.
+        [LOOKUP, 2, 1],
+      ] as const) {
+        const starts: string[] = [];
+        const note = (request: { url: () => string }): void => {
+          if (START.test(request.url())) {
+            starts.push(request.url());
+          }
+        };
+        await cutFirst(page, operation, times);
+        page.on('request', note);
+        const failed = page.waitForEvent('requestfailed', (request) => operation.test(request.url()));
+        await page.reload();
+        await failed;
+        await answersReader(page);
+        await expect(list).toHaveAttribute('data-loaded-rows', String(FAR));
+        await expect(page.getByRole('region', { name: 'Agent Map' })).toContainText('End of campaign · 2 sessions');
+        await expect(main(page)).toContainText(
+          'This session is not part of the selected campaign in this report revision.',
+        );
+        await expect(main(page)).not.toContainText('unavailable');
+        expect(starts).toHaveLength(startsExpected);
+        page.off('request', note);
+      }
+    },
+  );
+
+  base('a fault of the server at the opening is told, also when the next answer heals it', async ({ page }) => {
+    const told: string[] = [];
+    page.on('pageerror', (error) => told.push(error.message));
+    const fault = { code: 'INTERNAL_SERVER_ERROR', data: null, message: 'The members could not be read.' };
+    await page.route(MEMBERS, (route) => route.fulfill({ json: { error: fault }, status: 500 }), { times: 1 });
+    await page.goto('/campaigns');
+    await answersReader(page);
+    await expect(page.getByRole('region', { name: 'Agent Map' })).toContainText('End of campaign · 4 sessions');
+    await expect(main(page)).not.toContainText('unavailable');
+    expect(told).toEqual([fault.message]);
   });
 });
