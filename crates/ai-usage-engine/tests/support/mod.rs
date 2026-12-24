@@ -149,7 +149,8 @@ impl Machine {
 
     /// Starts an engine, whatever program it is.
     pub fn start_program(&self, engine: Program) -> Engine {
-        let errors = std::fs::File::create(self.path("errors")).unwrap();
+        std::fs::write(self.path("errors"), "").unwrap();
+        let errors = std::fs::File::options().append(true).open(self.path("errors")).unwrap();
         self.start_program_with(engine, errors)
     }
 

@@ -9,12 +9,14 @@
 //! What a page shows comes from a published revision: `served` says which one can be read, and the reads of the Sessions
 //! and of the support are made through it.
 
+mod coverage;
 mod error;
 mod local_time;
 pub mod private_files;
 pub mod quota_observation;
 pub mod quota_read;
 pub mod report_activity;
+pub mod report_breakdown;
 pub mod report_overview;
 pub mod report_support;
 pub mod schema;

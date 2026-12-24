@@ -16,7 +16,7 @@ use super::graph::Graph;
 use super::launch_evidence::LaunchEvidence;
 use super::launches::Launches;
 use super::names::{Name, Names};
-use super::record::{Content, Event, RecordReader, total};
+use super::record::{Content, Event, RecordReader};
 use super::rounds::{self, Counted};
 use super::sidecars::{Sidecars, is_agent};
 use super::workplace::Workplace;
@@ -137,29 +137,19 @@ pub struct Tokens {
 impl Session {
     /// The model that did most of the work. Of those that did the same, it is the one that answered first.
     pub fn main_model(&self) -> &str {
-        let work = |segment: &ModelSegment| {
-            let ModelSegment {
-                tok_in,
-                tok_out,
-                tok_cr,
-                tok_cw,
-                ..
-            } = segment;
-            tok_in
-                .saturating_add(*tok_out)
-                .saturating_add(*tok_cr)
-                .saturating_add(*tok_cw)
-        };
-        let most = self.segments.iter().rev().max_by_key(|segment| work(segment));
+        let work = |segment: &&ModelSegment| segment.tokens().total();
+        let most = self.segments.iter().rev().max_by_key(work);
         most.map_or("unknown", |segment| &segment.model)
+    }
+
+    /// The tokens of its row, which are the ones of its models. Unlike `tokens` they leave out no answer, however large.
+    pub(super) fn tokens_of_row(&self) -> u64 {
+        let tokens = self.segments.iter().map(|segment| segment.tokens().total());
+        tokens.fold(0, u64::saturating_add)
     }
 }
 
 impl Tokens {
-    pub(super) const fn total(self) -> u64 {
-        total(&self.counts())
-    }
-
     pub const fn counts(self) -> TokenCounts {
         TokenCounts {
             input: self.input,

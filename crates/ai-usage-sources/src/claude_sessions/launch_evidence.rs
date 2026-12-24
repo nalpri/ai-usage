@@ -8,6 +8,9 @@ use std::collections::HashMap;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::text::{is_blank, is_longer};
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use crate::input::{HistoryFault, go_on};
 
 /// Of one Session, in one transcript or in all the copies of it.
 pub(super) const MAX_LAUNCHES: usize = 2048;
@@ -66,25 +69,32 @@ impl LaunchEvidence {
         });
     }
 
-    /// Adds what the other copies of the same Session know. `None` is a copy that could not be understood.
-    pub(super) fn add_copies<'a>(&mut self, copies: impl IntoIterator<Item = Option<&'a Self>>) {
+    /// Adds what the other copies of the same Session know. `None` is a copy that could not be understood. There may be many
+    /// copies, so what is too much is left out at once.
+    pub(super) fn add_copies<'a>(
+        &mut self,
+        copies: impl IntoIterator<Item = Option<&'a Self>>,
+        cancellation: &CancellationToken,
+    ) -> Result<(), HistoryFault> {
         let places = self.launches.iter().enumerate();
         let mut places: HashMap<String, usize> = places.map(|(place, launch)| (launch.key.clone(), place)).collect();
         for copy in copies {
+            go_on(cancellation)?;
             self.is_complete &= copy.is_some_and(|copy| copy.is_complete);
             for launch in copy.into_iter().flat_map(|copy| &copy.launches) {
                 let known = places.get(&launch.key).and_then(|place| self.launches.get_mut(*place));
                 if let Some(known) = known {
                     let child = known.child_session_id.take();
                     known.child_session_id = child.or_else(|| launch.child_session_id.clone());
-                } else {
+                } else if self.launches.len() < MAX_LAUNCHES {
                     places.insert(launch.key.clone(), self.launches.len());
                     self.launches.push(launch.clone());
+                } else {
+                    self.is_complete = false;
                 }
             }
         }
-        self.is_complete &= self.launches.len() <= MAX_LAUNCHES;
-        self.launches.truncate(MAX_LAUNCHES);
+        Ok(())
     }
 }
 
@@ -99,18 +109,24 @@ mod tests {
 
     #[test]
     fn the_launches_of_two_copies_are_no_more_than_those_of_one_may_be() {
-        let copy = |name: &str, count| {
+        let copy = |name: &str, count, child| {
             let mut evidence = LaunchEvidence::new("session", true);
             for index in 0..count {
                 let at = Instant::from_ms(0).unwrap();
-                evidence.add(&format!("{name}{index}"), LaunchKind::Spawn, at, None);
+                evidence.add(&format!("{name}{index}"), LaunchKind::Spawn, at, child);
             }
             evidence
         };
-        let mut full = copy("a", MAX_LAUNCHES - 1);
-        full.add_copies([Some(&copy("b", 1))]);
+        let go_on = CancellationToken::new();
+        let mut full = copy("a", MAX_LAUNCHES - 1, None);
+        full.add_copies([Some(&copy("b", 1, None))], &go_on).unwrap();
         assert_eq!((full.launches.len(), full.is_complete), (MAX_LAUNCHES, true));
-        full.add_copies([Some(&copy("c", 1))]);
+        // What comes after the one that is too many still says whom a launch started.
+        let more = [copy("c", 1, None), copy("a", 1, Some("agent-one"))];
+        full.add_copies(more.iter().map(Some), &go_on).unwrap();
         assert_eq!((full.launches.len(), full.is_complete), (MAX_LAUNCHES, false));
+        assert_eq!(full.launches[0].child_session_id.as_deref(), Some("agent-one"));
+        go_on.cancel();
+        assert!(full.add_copies([None], &go_on).is_err());
     }
 }

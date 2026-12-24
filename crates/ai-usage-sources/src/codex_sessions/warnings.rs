@@ -151,7 +151,8 @@ impl Told<'_> {
             }),
             self.cache_trouble.map(|trouble| CollectionWarning {
                 operation: match trouble {
-                    CacheTrouble::Unreadable => "collectionCache.unreadable",
+                    // The reference makes this one when it looks for what it holds, and the one of Claude Code when it saves it.
+                    CacheTrouble::Unmade | CacheTrouble::Unreadable => "collectionCache.unreadable",
                     CacheTrouble::Unwritable => "collectionCache.unwritable",
                 },
                 detail: "every file may be read again".to_owned(),

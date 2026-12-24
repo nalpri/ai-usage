@@ -5,6 +5,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use tokio_util::sync::CancellationToken;
+
+use crate::input::{HistoryFault, go_on};
+
 /// What one Session says.
 pub(super) struct Kin<'a> {
     pub(super) id: &'a str,
@@ -31,7 +35,7 @@ pub(super) struct Lineage {
 }
 
 impl Lineage {
-    pub(super) fn of(sessions: &[Kin<'_>]) -> Self {
+    pub(super) fn of(sessions: &[Kin<'_>], cancellation: &CancellationToken) -> Result<Self, HistoryFault> {
         let known: HashSet<&str> = sessions.iter().map(|session| session.id).collect();
         let mut unresolved = HashSet::new();
         let mut conflicting = HashSet::new();
@@ -44,6 +48,7 @@ impl Lineage {
             ..
         } in sessions
         {
+            go_on(cancellation)?;
             for child in *children {
                 if !known.contains(child.as_str()) {
                     unresolved.insert(child.as_str());
@@ -102,12 +107,12 @@ impl Lineage {
                 found_parents.insert(id.to_owned(), parent.to_owned());
             }
         }
-        Self {
+        Ok(Self {
             found_parents,
             incomplete: sessions.iter().filter(|session| session.is_incomplete).count(),
             unresolved: unresolved.len(),
             conflicting: conflicting.len(),
-        }
+        })
     }
 }
 
@@ -182,7 +187,8 @@ mod tests {
             .enumerate()
             .map(|(index, id)| session(id, ids.get(index + 1).map(String::as_str), &[]))
             .collect();
-        assert_eq!(Lineage::of(&sessions), Lineage::default());
+        let found = Lineage::of(&sessions, &CancellationToken::new()).unwrap();
+        assert_eq!(found, Lineage::default());
     }
 
     #[test]
@@ -192,7 +198,7 @@ mod tests {
         let mut sessions: Vec<Kin<'_>> = ids.iter().map(|id| session(id, None, &child)).collect();
         sessions.push(session("child", ids.last().map(String::as_str), &[]));
         let start = std::time::Instant::now();
-        let found = Lineage::of(&sessions);
+        let found = Lineage::of(&sessions, &CancellationToken::new()).unwrap();
         assert!(
             start.elapsed() < std::time::Duration::from_secs(5),
             "{:?}",

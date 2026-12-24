@@ -42,12 +42,14 @@ pub struct BreakdownRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub include_observatory: Option<Is<true>>,
-    /// Asks how many Sessions each value has instead of the groups: the values of one dimension, or of the second one
-    /// under each of the first. An empty list asks for those of every dimension.
+    /// Asks how many Sessions each value has: the values of one dimension, or those of the first of two and then those of
+    /// the second under each of them. The two are not the same. An empty list asks for the values of every dimension. The
+    /// groups are empty then, unless `includeObservatory` asks for them too.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, max_items = 2)]
     pub partition: Option<Vec<ReportDimension>>,
-    /// Only the values that contain it, in any case.
+    /// Leaves out the values that do not contain it, in any case, in their key or their label. It leaves out no origin, and
+    /// no value of a dimension whose name contains it. Without a partition it does nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, max_length = 512)]
     pub partition_text: Option<String>,
@@ -62,23 +64,23 @@ impl Request for BreakdownRequest {
         reader.known(&members, &["partitionText", "partition", "includeObservatory", "query"]);
         let partition_text = reader.optional_member(&mut members, "partitionText", |reader, value| {
             let text = reader.text(value)?;
-            if text.encode_utf16().count() > MAX_TEXT_UNITS {
-                return reader.refuse(&format!("a value with a length of at most {MAX_TEXT_UNITS}"));
-            }
-            Some(text)
+            let length = text.encode_utf16().count();
+            reader.is_at_most(MAX_TEXT_UNITS, length).then_some(text)
         });
         let partition = reader.optional_member(&mut members, "partition", |reader, value| {
-            let levels = reader.list(value, MAX_LEVELS, |reader, value| dimension(reader, &value))?;
-            if matches!(levels.as_slice(), [first, second] if first == second) {
+            let levels = reader.entries(value, |reader, value| dimension(reader, &value))?;
+            // A list can be wrong in both ways, and is told of both.
+            let is_short = reader.is_at_most(MAX_LEVELS, levels.len());
+            if (1..levels.len()).any(|place| levels[..place].contains(&levels[place])) {
                 return reader.refuse("distinct grouping dimensions");
             }
-            Some(levels)
+            is_short.then_some(levels)
         });
         let include_observatory = reader.optional_member(&mut members, "includeObservatory", |reader, value| {
             if value == Value::Bool(true) {
                 return Some(Is);
             }
-            reader.refuse("true")
+            reader.refuse("true | undefined")
         });
         let query = reader.member(&mut members, "query", scope);
         let request = || {
@@ -108,7 +110,7 @@ pub struct ReadBreakdown {
     pub revision: String,
 }
 
-/// With a partition alone, the groups are empty and the context has nothing.
+/// With a partition and without `includeObservatory`, the groups are empty and the context has nothing.
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Breakdown {

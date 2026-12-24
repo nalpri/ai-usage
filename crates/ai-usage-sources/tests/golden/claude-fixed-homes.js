@@ -67,6 +67,11 @@ const copies = () => {
     ...twice('launches-unknown', launching('x', 'one'), [{ type: 'user' }]),
     ...twice('launches-none', launching('x', 'one'), idle()),
     // What the copies lost is only counted for the one that counts.
+    // The last answer makes more tokens than a counter holds. The row has them all the same, and the longer copy counts.
+    ...twice('too-many-tokens', worked('x', { tokens: 1 }), [
+      ...worked('x', { tokens: 1 }),
+      answer('x-b', 'x-a', 10, { usage: { output_tokens: Number.MAX_SAFE_INTEGER } }),
+    ]),
     transcript('lost', [...worked('x'), { type: 'one' }], { project: '.claude/projects/a' }),
     file('.claude/projects/b/lost.jsonl', `${lines([...worked('x', { tokens: 1 }), { type: 'two' }])}{\n`),
   ]);
@@ -206,6 +211,19 @@ const failing = () => [
   home([transcript('a', worked('a')), { path: '.claude/history.jsonl', isDirectory: true }]),
 ];
 
+/** Some keep all that is theirs in one place, and lead there from where it is looked for. */
+const linked = () =>
+  home([
+    transcript('linked', launching('linked', 'one'), { project: 'dotfiles/claude/projects/-work' }),
+    transcript('agent-one', worked('linked', { isSidechain: true, sessionId: 'linked' }), {
+      project: 'dotfiles/claude/projects/-work/linked/subagents',
+    }),
+    file('dotfiles/claude/projects/-work/linked/subagents/agent-one.meta.json', '{"toolUseId":"t-one"}'),
+    file('dotfiles/claude/history.jsonl', lines([{ sessionId: 'old', timestamp: 1, display: 'Fix it' }])),
+    file('dotfiles/claude/settings.json', '{"cleanupPeriodDays":99}'),
+    { path: '.claude', link: '{home}/dotfiles/claude' },
+  ]);
+
 const settings = () => {
   const days = [undefined, 30, 30.5, 31, 0, -1, '99', null, true, 1e300];
   const said = days.map((cleanupPeriodDays) => JSON.stringify({ cleanupPeriodDays }));
@@ -330,6 +348,19 @@ const lineage = () => [
     transcript('broken', worked('broken')),
     file(`${PROJECT}/broken/subagents/agent-x.meta.json`, '{'),
   ]),
+  // A link to nothing, in the place of the directory beside a transcript, is there and cannot be listed.
+  home(
+    [transcript('parent', worked('parent'))],
+    [{ path: `${PROJECT}/parent/subagents`, link: '{home}/nowhere' }],
+    [{ path: `${PROJECT}/parent/subagents`, isGone: true }],
+  ),
+  // The directory beside these transcripts would be the one that they are in, or the one above it.
+  home([
+    transcript('..', worked('..')),
+    transcript('.', worked('.')),
+    file('.claude/projects/subagents/agent-one.meta.json', '{}'),
+    file(`${PROJECT}/subagents/agent-two.meta.json`, '{}'),
+  ]),
   // A file beside the transcript changes without it.
   home(
     [transcript('parent', worked('parent')), transcript('agent-late', worked('agent-late'))],
@@ -393,6 +424,9 @@ const checkouts = () => {
     '',
     `gitdir: {home}/clones/alpha/.git/worktrees/tree\n${' '.repeat(5000)}`,
   ];
+  // The longest pointer that is read, and one that is longer.
+  const relative = 'gitdir: ../../clones/alpha/.git/worktrees/tree\n';
+  pointers.push(relative.padEnd(4096), relative.padEnd(4097));
   const deep = many(34, (index) => `/${index}`).join('');
   return [
     home(
@@ -451,6 +485,12 @@ const checkouts = () => {
       ]),
       { path: 'config/none/.git', isDirectory: true },
       of('config-none', '/config/none'),
+      // Nothing is known of these two either, so the checkout around them is the one.
+      cloned('around', ALPHA),
+      { path: 'around/none/.git', isDirectory: true },
+      of('around-none', '/around/none'),
+      file('around/closed/.git/config', config('https://github.com/example/closed'), { mode: 0 }),
+      of('around-closed', '/around/closed'),
     ]),
     home([
       cloned('one', ALPHA),
@@ -458,6 +498,8 @@ const checkouts = () => {
       cloned('other', 'https://github.com/example/other'),
       cloned('team', 'git@code.example.com:Team/Gamma.git'),
       cloned('team-small', 'git@code.example.com:team/gamma.git'),
+      cloned('elsewhere', 'https://gitlab.com/example/alpha'),
+      moving('two-hosts', '/one', '/elsewhere'),
       moving('same-clone', '/one', '/one/src'),
       moving('two-clones', '/one', '/same'),
       moving('two-repositories', '/one', '/other'),
@@ -511,6 +553,7 @@ export const fixedHomes = () => [
   oldSessions(),
   ...noProjects(),
   ...failing(),
+  linked(),
   ...settings(),
   order(),
   unknownTypes(),

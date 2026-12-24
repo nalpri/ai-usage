@@ -3,7 +3,7 @@
 
 use ai_usage_contract::answer::Unwritten;
 use ai_usage_contract::choice::Is;
-use ai_usage_contract::operation::Operation;
+use ai_usage_contract::operation::{MAXIMUM_BODY_BYTES, Operation};
 use ai_usage_contract::read::{FailedRead, ReadError as ToldError, ReadErrorTag};
 use ai_usage_contract::refusal::Refusal;
 use ai_usage_contract::session::{self as contract, ExactValues};
@@ -34,7 +34,8 @@ impl Question {
     }
 
     /// Writes the answer, unless it is too large. When its data alone passes the limit, the page is told that the question
-    /// failed and can ask for less. When only the whole does, the operation refuses.
+    /// failed and can ask for less. When only the whole does, the operation refuses. An operation may allow more than what is
+    /// ever sent.
     fn encoded<O: Operation>(
         &self,
         answer: &O::Answer,
@@ -49,6 +50,10 @@ impl Question {
             Ok(encoded) if encoded.len() > O::MAXIMUM_ANSWER_BYTES => {
                 let cause = format!("its answer has {} bytes", encoded.len());
                 Err(Failure::new(unavailable, cause))
+            }
+            Ok(encoded) if encoded.len() > MAXIMUM_BODY_BYTES => {
+                let cause = format!("its answer has {} bytes", encoded.len());
+                Err(Failure::too_large_to_send(cause))
             }
             Ok(encoded) => Ok(encoded),
             Err(Unwritten::TooLarge(_)) => {
