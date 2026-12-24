@@ -198,10 +198,24 @@ const codexOutput = (named) => {
   return chance(0.2) ? lines.toReversed().join('\n') : lines.join('\r\n');
 };
 
+/** What the call of a Skill has with it. Of the last ones, nobody can say which Skill they mean. */
+const SKILLS = [
+  { skill: 'deploy', args: 'to staging' },
+  { skill: 'deploy' },
+  { skill: ' été 🖥️ ', args: ' ' },
+  { name: 'review', args: 7 },
+  { skill: ' ', name: 'review' },
+  {},
+  undefined,
+];
+
 const toolCall = (session) => {
   const id = chance(0.96) ? `toolu_${agentId()}` : undefined;
   const call = (name, input) => ({ type: 'tool_use', id, name, input });
-  const kind = below(10);
+  const kind = below(11);
+  if (kind === 10) {
+    return Object.assign(call('Skill', pick(SKILLS)), { isSkill: true });
+  }
   if (kind < 4) {
     return call(pick(['Read', 'Edit', 'Bash', 'Grep']), { command: 'ls' });
   }
@@ -223,6 +237,21 @@ const toolCall = (session) => {
   return Object.assign(call('Bash', { command: codexCommand(named) }), { codex: { named } });
 };
 
+/** Claude Code gives the text of a Skill to the model as one more request, which names its directory. */
+const skillTextOf = ({ id }) => ({
+  message: {
+    role: 'user',
+    content: pick([
+      [{ type: 'text', text: 'Base directory for this skill: /skills/deploy\n\n# Deploy' }],
+      [{ type: 'text', text: '# Deploy\r\nBase directory for this skill:\t/skills/a b \r\n' }],
+      [{ type: 'text', text: 'Base directory for this skill:' }],
+      'Base directory for this skill: /skills/deploy',
+    ]),
+  },
+  isMeta: true,
+  sourceToolUseID: pick([id, id, undefined, 'toolu_lost']),
+});
+
 const resultOf = (call) => {
   let content = pick(['done', [{ type: 'text', text: 'done' }], [], undefined]);
   if (call.codex) {
@@ -236,7 +265,9 @@ const resultOf = (call) => {
       content,
       is_error: maybe(0.3, () => chance(0.5)),
     },
-    outcome: maybe(0.8, () => ({ agentId: call.agent, runId: call.run })),
+    outcome: call.isSkill
+      ? pick([{ success: true }, { success: false }, { success: 'yes' }, undefined])
+      : maybe(0.8, () => ({ agentId: call.agent, runId: call.run })),
   };
 };
 
@@ -284,7 +315,7 @@ const step = (session) => {
     const message = { id: `msg_${agentId()}`, role: 'assistant', model: pick(session.models) };
     const requestId = maybe(0.9, () => `req_${agentId()}`);
     const said = maybe(0.98, usage);
-    const plain = ({ agent: _agent, run: _run, codex: _codex, ...block }) => block;
+    const plain = ({ agent: _agent, run: _run, codex: _codex, isSkill: _isSkill, ...block }) => block;
     const answers = (blocks.length === 0 ? [[]] : blocks.map((block) => [block])).map((content, index) =>
       record('assistant', {
         message: { ...message, content: content.map(plain), usage: said && { ...said, output_tokens: 10 * index } },
@@ -301,6 +332,7 @@ const step = (session) => {
           toolUseResult: outcome,
         }),
       ),
+      ...calls.filter(({ isSkill }) => isSkill).map((call) => record('user', skillTextOf(call))),
     ];
   }
   if (kind === 13) {
@@ -417,3 +449,16 @@ export const sidecarsOf = (launched) => {
     ) ?? []),
   ];
 };
+
+/** An observation as the Rust application writes it. The harness is not in it, for all of them are of Claude Code. */
+export const observationOf = ({ observationKey, observedAt, sessionId, skillName, tier, ...rest }) => ({
+  session_id: sessionId,
+  tier,
+  key: observationKey,
+  skill: skillName,
+  at: observedAt,
+  project_path: rest.projectPath,
+  resolved_path: rest.resolvedPath,
+  has_arguments: rest.argsPresent,
+  has_succeeded: rest.success,
+});

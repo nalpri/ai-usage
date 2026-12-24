@@ -10,11 +10,13 @@
     "H9.collection-claude-histories",
     "H9.collection-codex-histories",
     "H9.collection-opencode-histories",
+    "H9.collection-desktop-registry",
     "H9.report-sessions-at-scale-small",
     "H9.store-refused-versions",
     "H9.detects-collection-mutations",
     "H9.detects-codex-mutations",
     "H9.detects-opencode-mutations",
+    "H9.detects-desktop-mutations",
     "H9.detects-session-mutations",
     "H9.detects-refused-store-mutations"
   ],

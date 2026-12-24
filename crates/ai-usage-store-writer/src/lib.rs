@@ -16,6 +16,7 @@ mod projection;
 pub mod quota;
 pub mod rows;
 pub mod served;
+pub mod skills;
 pub mod work;
 mod writer;
 
