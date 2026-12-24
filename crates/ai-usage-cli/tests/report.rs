@@ -8,9 +8,8 @@
 
 mod support;
 
-use std::fs::{OpenOptions, create_dir_all, hard_link, remove_file, write};
+use std::fs::{OpenOptions, create_dir_all, remove_file, write};
 use std::io::Read as _;
-use std::path::Path;
 use std::process::Stdio;
 use std::thread::sleep;
 use std::time::Duration;
@@ -162,11 +161,7 @@ fn a_source_that_the_engine_does_not_have_refuses_the_report() {
 #[test]
 fn the_engine_beside_this_program_refuses_a_report_so_that_it_is_understood() {
     let machine = Machine::new();
-    let engine = Path::new(env!("CARGO_BIN_EXE_ai-usage")).with_file_name("ai-usage-engine");
-    assert!(engine.is_file(), "make it first: cargo build --package ai-usage-engine");
-    let installed = machine.at("installation/bin/ai-usage-engine");
-    remove_file(&installed).unwrap();
-    hard_link(engine, installed).unwrap();
+    machine.install_engine();
     assert_eq!(machine.run("report --json").code, Some(0));
 
     let history = machine.at("home/.local/share/opencode/opencode.db");

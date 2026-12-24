@@ -89,6 +89,12 @@ const storeOf = ({ aliases = [{ match: ['*/tool'], name: 'Renamed' }], rows = BO
 const OLD_LABEL = `UPDATE served_report_rows
   SET source_row_json = json_set(source_row_json, '$.sessionLabel', json_extract(source_row_json, '$.name') || ' ~')
   WHERE json_extract(source_row_json, '$.partial') = 1; ${MEASURED}`;
+/** Stands for the directory of a machine, where `linked` is a worktree of `repository`. */
+const HOME = '<home>';
+const LINKED = [
+  session('linked', 10, at(`${HOME}/linked`, { project: 'linked' })),
+  session('repository', 20, at(`${HOME}/repository`, { project: 'repository' })),
+];
 const STORES = {
   published: {
     ...storeOf({
@@ -100,6 +106,7 @@ const STORES = {
   'no Sessions': storeOf({ rows: [] }),
   'Sessions of others': storeOf({ rows: OTHERS, warnings: [] }),
   'a provider that is none': storeOf({ datasets: { kept: 1, providerStatus: providerStatus('unheard of') } }),
+  'a linked worktree': storeOf({ rows: LINKED, warnings: [] }),
   'a row without a source': { ...storeOf(), damage: withoutSource('ordinal = 0') },
   'a row that is wrong': { ...storeOf(), damage: WRONG_TOTAL },
   // The Sessions that are added are none, so the message tells whether they were counted or read first.
@@ -128,6 +135,10 @@ const FILES = {
   'older.json': snapshotOf([session('atlas', 500), session('gone', 600)], { hoursAgo: 9, warnings: WARNINGS }),
   'newer.json': snapshotOf([session('atlas', 7, { name: 'To come' })], { hoursAgo: -9 }),
   'nothing.json': '',
+  // From before the last look of this machine at its histories.
+  'past.json': snapshotOf([...LINKED, session('gone', 700, at(`${HOME}/linked`, { project: 'linked' }))], {
+    hoursAgo: 9,
+  }),
 };
 
 /** Sources that were not read, or not all of them. */
@@ -158,12 +169,22 @@ const cases = [
   ...[
     'new/directory/out.json',
     './/new/../out.json',
-    // The link is replaced, and what it leads to is read again further on.
+    'fresh/./out.json',
+    'fresh/deep/.//./out.json',
+    'missing/./../out.json',
+    // The link is replaced, and what it leads to stays as it is.
     'link.json',
     'laptop.json/out.json',
     'laptop.json/new/directory/out.json',
+    'laptop.json/./out.json',
+    'dangling/./out.json',
     'dangling/out.json',
     'dangling/new/out.json',
+    'dangling/new/deep/out.json',
+    'locked/out.json',
+    'locked/one/out.json',
+    'locked/one/two/three/out.json',
+    'locked/./one/./two/out.json',
     'directory',
     'other/',
     '.',
@@ -176,14 +197,24 @@ const cases = [
     `/../${'long'.repeat(70)}.json`,
   ].map((out) => ({ line: ['snapshot', '--out', out] })),
   ...[['merge', '--local', '--json'], LIST, SNAPSHOT].map((line) => ({ changes: CHANGES, line })),
+  // Whatever names a directory of the machine is left out: it is another one each time.
   ...Object.keys(STORES)
-    .slice(1)
+    .filter((store) => !['published', 'a linked worktree'].includes(store))
     .flatMap((store) =>
       [['merge', '--local', '--payload-json'], ['merge', '--local', 'laptop.json'], LIST, SNAPSHOT].map((line) => ({
         line,
         store,
       })),
     ),
+  ...[
+    ['merge', '--local'],
+    ['merge', '--local', 'past.json'],
+    ['merge', 'past.json'],
+    ['merge', '--local', 'past.json', '--project', 'repository'],
+  ].map((line) => ({
+    line,
+    store: 'a linked worktree',
+  })),
   ...[
     ['snapshot'],
     ['snapshot', '--out'],
@@ -207,13 +238,23 @@ try {
     homes[store] = home;
     await mkdir(home, { mode: 0o700 });
     for (const [name, file] of Object.entries(FILES)) {
-      await Bun.write(path.join(home, name), file === '' ? '' : JSON.stringify(file));
+      await Bun.write(path.join(home, name), file === '' ? '' : JSON.stringify(file).replaceAll(HOME, home));
     }
     await mkdir(path.join(home, 'directory'));
+    await mkdir(path.join(home, 'locked'), { mode: 0o500 });
+    const own = path.join(home, 'repository/.git/worktrees/linked');
+    await Bun.write(path.join(own, 'commondir'), '../..\n');
+    await Bun.write(path.join(home, 'linked/.git'), `gitdir: ${own}\n`);
     await symlink('nowhere', path.join(home, 'dangling'));
     await symlink('laptop.json', path.join(home, 'link.json'));
     await publish(path.join(home, DATABASE), content);
     stores[store] = contentOf(path.join(home, DATABASE));
+    if (content.rows === LINKED) {
+      const database = new Database(path.join(home, DATABASE));
+      database.run(`UPDATE served_report_rows SET source_row_json = replace(source_row_json, '${HOME}', '${home}');
+        ${MEASURED}`);
+      database.close();
+    }
     if (content.sessions !== undefined) {
       const statement = growing(path.join(home, DATABASE), content.sessions);
       stores[store].statements.push(statement);

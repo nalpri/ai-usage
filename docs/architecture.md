@@ -317,9 +317,14 @@ whole before it is written, because its widest price decides on the width of a
 column. Of JSON and CSV, 2 MB wait for whoever reads the output. A reader that is
 slower than that holds the read of the store back for five seconds in all. Then the
 rest of the document is kept in memory, so that the engine can clean its journal up.
-The engine that is asked to read the histories refuses before it reads any while
-it lacks one of the sources. The command then exits with status 64 as well,
-because a report or a file without a source looks like a whole one.
+The engine that is asked to read the histories refuses before it reads any when
+it found one that it has no source for. The command then exits with status 64 as
+well, because a report or a file without a source looks like a whole one. An
+engine that keeps running goes by its last look: a history that came since then
+is missed until it looks again, as by the TypeScript engine. When the report
+cannot be published, also for Sessions that were stored before, the engine keeps
+serving the last one, and a command that asks for a fresh one fails with the
+reason.
 
 The harness states the time and stops the candidate in the middle of a write.
 That code is behind the `verification` feature of `ai-usage-platform`. The build

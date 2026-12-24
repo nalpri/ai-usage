@@ -15,23 +15,18 @@ mod support;
 
 use std::fmt::Write as _;
 use std::fs::{read_to_string, remove_file, write};
-use std::net::TcpStream;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::thread::sleep;
-use std::time::{Duration, Instant};
 
-use ai_usage_control::identity::TargetId;
-use ai_usage_control::rendezvous::Rendezvous;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
 use ai_usage_domain::quota::instant::instant_text;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
 use serde_json::json;
-use support::{Answer, Machine, installed, reading};
+use support::{Answer, LONGEST, Machine, Serving, installed, reading};
 
-/// Longer than either side should ever need, so that an engine that does not start fails the test.
-const LONGEST: Duration = Duration::from_secs(90);
 const MINUTE_MS: i64 = 60_000;
 
 fn repository() -> PathBuf {
@@ -393,16 +388,6 @@ fn both_name_the_machine_through_the_same_engine() {
     drop(serving);
 }
 
-/// An engine that does not outlive its test.
-struct Serving(Child);
-
-impl Drop for Serving {
-    fn drop(&mut self) {
-        drop(self.0.kill());
-        drop(self.0.wait());
-    }
-}
-
 fn typescript_engine() -> String {
     let engine = repository().join("apps/usage-engine/src/main.ts");
     format!(
@@ -413,27 +398,7 @@ fn typescript_engine() -> String {
 }
 
 fn serve(machine: &Machine) -> Serving {
-    let engine = Command::new("/bin/sh")
-        .args(["-c", &format!("{} serve --port 0", typescript_engine())])
-        .env_clear()
-        .envs(machine.environment())
-        .env("AI_USAGE_ROOT_DIR", machine.at("installation"))
-        .current_dir(machine.at("work"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let serving = Serving(engine);
-    let (paths, begun) = (machine.paths(), Instant::now());
-    let is_listening = || {
-        Rendezvous::load(&paths.rendezvous, &TargetId::of(&paths))
-            .is_ok_and(|engine| TcpStream::connect(("127.0.0.1", engine.port)).is_ok())
-    };
-    while !is_listening() {
-        assert!(begun.elapsed() < LONGEST, "the engine did not start");
-        sleep(Duration::from_millis(50));
-    }
-    serving
+    machine.serve("/bin/sh", &["-c", &format!("{} serve --port 0", typescript_engine())])
 }
 
 /// Nothing is installed on that machine, so no provider is asked. Each source says so, and the stored readings are shown.

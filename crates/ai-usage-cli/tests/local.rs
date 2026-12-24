@@ -5,12 +5,13 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::fs::{
-    Permissions, create_dir, create_dir_all, metadata, read_dir, read_to_string, remove_file, set_permissions, write,
+    Permissions, create_dir, create_dir_all, metadata, read_dir, read_to_string, remove_file, set_permissions,
+    symlink_metadata, write,
 };
 use std::io::pipe;
 use std::ops::RangeInclusive;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use ai_usage_platform::clock::Clock;
@@ -55,15 +56,20 @@ printf '%s\n' "${outcome%%<command>*}${id%%'"'*}${outcome#*<command>}"
 #[test]
 fn the_sessions_of_this_machine_are_exported_and_merged_as_the_reference_does_it() {
     let golden: Golden = serde_json::from_str(include_str!("golden/local.json")).unwrap();
+    let of_machine = |text: &str, machine: &Machine| text.replace("<home>", machine.at("work").to_str().unwrap());
     let machine_with = |(name, content): (&String, &Content)| {
         let machine = Machine::new();
         make(&machine.paths().database, content, &Clock::frozen(golden.now));
+        move_sessions(&machine, "<home>", &machine.at("work"));
         machine.engine(ENGINE);
         create_dir(machine.at("work/directory")).unwrap();
+        create_dir(machine.at("work/locked")).unwrap();
+        set_permissions(machine.at("work/locked"), Permissions::from_mode(0o500)).unwrap();
         symlink("nowhere", machine.at("work/dangling")).unwrap();
         symlink("laptop.json", machine.at("work/link.json")).unwrap();
+        link_worktree(&machine);
         for (name, text) in &golden.files {
-            write(machine.at("work").join(name), text).unwrap();
+            write(machine.at("work").join(name), of_machine(text, &machine)).unwrap();
         }
         (name.clone(), machine)
     };
@@ -91,6 +97,10 @@ fn the_sessions_of_this_machine_are_exported_and_merged_as_the_reference_does_it
         assert_eq!(asked(machine), expected.command, "{what}");
         assert_eq!(written(machine, &expected.arguments), expected.written, "{what}");
         assert_eq!(temporary_files(&machine.at("work")), [""; 0], "{what}");
+        for (name, text) in &golden.files {
+            let kept = read_to_string(machine.at("work").join(name)).unwrap();
+            assert!(kept == of_machine(text, machine), "{what} changed {name}");
+        }
     }
 }
 
@@ -156,22 +166,92 @@ fn nothing_is_exported_or_merged_that_the_engine_did_not_read() {
     }
 }
 
+/// The report from before is there and complete, and nobody could tell that Sessions are missing.
 #[test]
-fn the_work_in_a_linked_worktree_counts_for_its_repository() {
-    let machine = with_sessions();
+fn an_old_report_is_not_given_for_one_that_could_not_be_published() {
+    let machine = Machine::new();
+    machine.install_engine();
+    let history = r#"{"display":"Begin","project":"/work","sessionId":"one","timestamp":1777629600000}"#;
+    create_dir_all(machine.at("home/.claude")).unwrap();
+    write(machine.at("home/.claude/history.jsonl"), history).unwrap();
+    let out = machine.at("work/out.json");
+    assert_eq!(machine.run("snapshot --out out.json").code, Some(0));
+    write(&out, "before").unwrap();
+    let store = Connection::open(machine.paths().database).unwrap();
+    let growing = "WITH RECURSIVE numbers (number) AS (
+                     SELECT 1 UNION ALL SELECT number + 1 FROM numbers WHERE number < 50001
+                   )
+                   INSERT INTO usage_rows (
+                     origin_machine_id, harness_key, source_session_id, source_fingerprint, source_authority, row_key,
+                     content_hash, row_json, machine_label, status, active_date, project, model, token_total,
+                     first_seen_at, last_seen_at, updated_at
+                   )
+                   SELECT origin_machine_id, 'codex', source_session_id, source_fingerprint, source_authority,
+                          'copy-' || number, content_hash, row_json, machine_label, status, active_date, project, model,
+                          token_total, first_seen_at, last_seen_at, updated_at
+                   FROM numbers, usage_rows";
+    assert_eq!(store.execute(growing, []).unwrap(), 50_001);
+    // As the engine leaves them, or it would write their names first.
+    let named = "UPDATE usage_rows SET fleet_metadata_valid = 1,
+                   machine_label = (SELECT machine_label FROM usage_rows WHERE harness_key = 'claude')";
+    assert_eq!(store.execute(named, []).unwrap(), 50_002);
+    let changed = "UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'";
+    assert_eq!(store.execute(changed, []).unwrap(), 1);
+    drop(store);
+    let too_large = "The stored Sessions are more than a usage report can have, which is 50,000 Sessions and 128 MiB. \
+                     No new report is published until there are fewer.";
+    // An engine that is started for this command.
+    assert_eq!(machine.run("snapshot --out out.json"), Answer::failed(too_large));
+    // The clients of an engine that goes on have one text for every command that failed.
+    let engine = machine.at("installation/bin/ai-usage-engine");
+    let _serving = machine.serve(engine, &["serve", "--port", "0"]);
+
+    for line in [
+        "snapshot --out out.json",
+        "snapshot --out out.json --harness claude",
+        "merge --local",
+        "merge --payload-json --local",
+        "projects list --local --paths",
+        "report --json",
+    ] {
+        assert_eq!(
+            machine.run(line),
+            Answer::failed("Usage engine command failed."),
+            "{line}"
+        );
+    }
+    assert_eq!(read_to_string(out).unwrap(), "before");
+    // What is asked for as it is stored says no more than that.
+    assert_eq!(machine.run("report --stored --json").code, Some(0));
+}
+
+/// Makes `linked` a worktree of `repository`. Returns where it is, and what the repository has of it.
+fn link_worktree(machine: &Machine) -> [PathBuf; 2] {
     let own = machine.at("work/repository/.git/worktrees/linked");
     create_dir_all(&own).unwrap();
     write(own.join("commondir"), "../..\n").unwrap();
     let linked = machine.at("work/linked");
     create_dir(&linked).unwrap();
     write(linked.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+    [linked, own]
+}
+
+/// The Sessions that ran in one directory ran in another one.
+fn move_sessions(machine: &Machine, from: &str, to: &Path) {
     let store = Connection::open(machine.paths().database).unwrap();
     let moved = store.execute(
-        "UPDATE served_report_rows SET source_row_json = replace(source_row_json, '/synthetic/tool', ?1)",
-        [linked.to_str()],
+        "UPDATE served_report_rows SET source_row_json = replace(source_row_json, ?1, ?2)
+         WHERE instr(source_row_json, ?1) > 0",
+        [from, to.to_str().unwrap()],
     );
     assert!(moved.is_ok());
-    drop(store);
+}
+
+#[test]
+fn the_work_in_a_linked_worktree_counts_for_its_repository() {
+    let machine = with_sessions();
+    let [linked, own] = link_worktree(&machine);
+    move_sessions(&machine, "/synthetic/tool", &linked);
 
     let repository = machine.at("work/repository");
     let answer = machine.run("merge --local --payload-json");
@@ -269,6 +349,62 @@ fn with_sessions() -> Machine {
     machine
 }
 
+/// Of an exported file, what the goldens cannot hold.
+#[derive(Deserialize)]
+struct Exported {
+    #[serde(rename = "snapshotId")]
+    id: Uuid,
+    source: ExportedFrom,
+}
+
+#[derive(Deserialize)]
+struct ExportedFrom {
+    hostname: String,
+}
+
+#[test]
+fn an_export_names_its_machine_and_has_an_id_of_its_own() {
+    let machine = with_sessions();
+    let exports: [Exported; 2] = std::array::from_fn(|_| {
+        assert_eq!(machine.run("snapshot --out out.json").code, Some(0));
+        serde_json::from_str(&read_to_string(machine.at("work/out.json")).unwrap()).unwrap()
+    });
+    let host = rustix::system::uname().nodename().to_string_lossy().into_owned();
+    for export in &exports {
+        assert_eq!(export.source.hostname, host);
+        assert_eq!(export.id.get_version_num(), 4);
+    }
+    assert_ne!(exports[0].id, exports[1].id);
+}
+
+/// The system would end the program there and then, without a word and with a piece of the file beside its place.
+#[test]
+fn an_export_beyond_the_largest_file_of_the_person_fails_like_any_other() {
+    let machine = with_sessions();
+    write(machine.at("work/out.json"), "before").unwrap();
+    // Whoever reads the store next makes no file for it that is larger than that.
+    let store = Connection::open(machine.paths().database).unwrap();
+    let revisions: u32 = store
+        .query_row("SELECT count(*) FROM served_report_revisions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(revisions, 1);
+    let line = format!(
+        "ulimit -f 8; exec '{}' snapshot --out out.json",
+        machine.program().display()
+    );
+    let output = Command::new("/bin/sh")
+        .args(["-c", &line])
+        .env_clear()
+        .envs(machine.environment())
+        .current_dir(machine.at("work"))
+        .output()
+        .unwrap();
+    let refused = Answer::failed("writeFile out.json: EFBIG: file too large, write");
+    assert_eq!(Answer::of(output), refused);
+    assert_eq!(read_to_string(machine.at("work/out.json")).unwrap(), "before");
+    assert_eq!(temporary_files(&machine.at("work")), [""; 0]);
+}
+
 /// It holds the names of projects and Sessions, whatever the person allows for other files.
 #[test]
 fn an_export_is_for_one_person_only() {
@@ -354,11 +490,15 @@ fn written(machine: &Machine, arguments: &[String]) -> Option<String> {
     let out = arguments.iter().position(|word| word == "--out")? + 1;
     let path = machine.at("work").join(arguments.get(out)?);
     let text = read_to_string(&path).ok()?;
+    assert!(symlink_metadata(&path).unwrap().is_file(), "{path:?} is still a link");
     let mode = permissions_of(&path);
     remove_file(path).unwrap();
     let mut lines: Vec<&str> = text.split('\n').collect();
     for line in &mut lines {
-        if line.starts_with("  \"snapshotId\": ") {
+        // The answers were made on Linux.
+        if cfg!(target_os = "macos") && *line == "    \"platform\": \"macos\"," {
+            *line = "    \"platform\": \"linux\",";
+        } else if line.starts_with("  \"snapshotId\": ") {
             *line = "  \"snapshotId\": \"<id>\",";
         } else if line.starts_with("    \"hostname\": ") {
             *line = "    \"hostname\": \"<host>\"";

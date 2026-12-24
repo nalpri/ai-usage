@@ -40,7 +40,7 @@ pub(super) fn write_private(path: &str, text: &str) -> Result<(), ExportFileErro
 
 fn publish(path: &str, text: &str) -> Result<(), Fault> {
     let directory = directory_of(path);
-    make_directories(Path::new(directory)).map_err(Fault::of(|| format!("mkdir '{directory}'")))?;
+    make_directories(directory)?;
     let name = format!(".{}.{}.{}.tmp", name_of(path), std::process::id(), Uuid::new_v4());
     let temporary = joined(directory, &name);
     let published = write_and_rename(&temporary, path, text);
@@ -65,25 +65,30 @@ fn write_and_rename(temporary: &str, path: &str, text: &str) -> Result<(), Fault
     set_permissions(path, Permissions::from_mode(PRIVATE)).map_err(Fault::of(|| format!("chmod '{path}'")))
 }
 
-/// Unlike [`std::fs::create_dir_all`], it tells the failure of the last directory and not of one above it.
-fn make_directories(directory: &Path) -> io::Result<()> {
+/// Makes the directory and those above it. When there is something else above it, or a link that leads nowhere, the
+/// failure of the directory itself is told.
+///
+/// [`std::fs::create_dir_all`] tells no path, and does not make `new` for `new/.`.
+fn make_directories(directory: &str) -> Result<(), Fault> {
+    match make_directory(directory) {
+        Err(fault) if fault.error.kind() == ErrorKind::NotFound => {}
+        made => return made,
+    }
+    let parent = directory_of(directory);
+    if parent != directory
+        && let Err(fault) = make_directories(parent)
+        && !matches!(fault.error.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound)
+    {
+        return Err(fault);
+    }
+    make_directory(directory)
+}
+
+/// One that is there, or that somebody else makes at the same moment, is as good.
+fn make_directory(directory: &str) -> Result<(), Fault> {
     match create_dir(directory) {
-        Err(error) if error.kind() == ErrorKind::AlreadyExists && directory.is_dir() => Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            let Some(parent) = directory.parent().filter(|parent| !parent.as_os_str().is_empty()) else {
-                return Err(error);
-            };
-            match make_directories(parent) {
-                Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error),
-                _ => {}
-            }
-            match create_dir(directory) {
-                // Somebody else made it at the same moment.
-                Err(error) if error.kind() == ErrorKind::AlreadyExists && directory.is_dir() => Ok(()),
-                made => made,
-            }
-        }
-        made => made,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists && Path::new(directory).is_dir() => Ok(()),
+        made => made.map_err(Fault::of(|| format!("mkdir '{directory}'"))),
     }
 }
 
