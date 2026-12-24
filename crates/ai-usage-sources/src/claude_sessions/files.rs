@@ -21,7 +21,7 @@ pub(super) fn list(
     let limits = WalkLimits {
         depth: budget.depth,
         files: budget.files,
-        entries: budget.visited_entries,
+        visited_files: budget.visited_files,
     };
     let mut files = newest_files(projects, limits, cancellation, |name| name.ends_with(SUFFIX))?;
     files.paths.sort_by(|left, right| walked(left, right, order));

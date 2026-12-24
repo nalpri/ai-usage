@@ -40,7 +40,7 @@ pub(super) fn list(
     let limits = WalkLimits {
         depth: budget.depth,
         files: budget.files,
-        entries: budget.visited_entries,
+        visited_files: budget.visited_files,
     };
     let newest = |root: &Path| newest_files(root, limits, cancellation, |name| stem_of(name).is_some());
     let active = newest(&places.sessions)?;

@@ -7,9 +7,11 @@ use std::path::PathBuf;
 
 use ai_usage_domain::text::utf16_order;
 use ai_usage_domain::text_order::TextOrder;
+use tokio_util::sync::CancellationToken;
 
 use super::launch_evidence::LaunchEvidence;
 use super::transcript::{Outcome, Session, Transcript};
+use crate::input::{HistoryError, HistoryFault};
 
 pub(super) struct Reading {
     pub(super) path: PathBuf,
@@ -27,7 +29,11 @@ pub(super) struct Sessions {
 }
 
 impl Sessions {
-    pub(super) fn of(readings: Vec<Reading>, order: &TextOrder) -> Self {
+    pub(super) fn of(
+        readings: Vec<Reading>,
+        order: &TextOrder,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, HistoryError> {
         let mut places: HashMap<String, usize> = HashMap::new();
         let mut copies: Vec<Vec<Reading>> = Vec::new();
         for reading in readings {
@@ -50,12 +56,13 @@ impl Sessions {
             }
             let mut copies = copies.into_iter();
             if let Some(mut best) = copies.next() {
-                best.add_launches(copies.as_slice());
+                best.add_launches(copies.as_slice(), cancellation)
+                    .map_err(|fault| fault.at(&best.path))?;
                 sessions.readings.push(best);
             }
         }
         sessions.without_usage.sort_by(|left, right| utf16_order(left, right));
-        sessions
+        Ok(sessions)
     }
 }
 
@@ -76,7 +83,7 @@ impl Reading {
     fn completeness(&self, other: &Self, order: &TextOrder) -> Ordering {
         let known = |reading: &Self| {
             let session = reading.session();
-            Reverse(session.map(|session| (session.tokens.total(), session.end)))
+            Reverse(session.map(|session| (session.tokens_of_row(), session.end)))
         };
         known(self)
             .cmp(&known(other))
@@ -84,21 +91,19 @@ impl Reading {
     }
 
     /// A copy that knows less may still hold a launch that this one lacks.
-    fn add_launches(&mut self, others: &[Self]) {
+    fn add_launches(&mut self, others: &[Self], cancellation: &CancellationToken) -> Result<(), HistoryFault> {
         let Some(Transcript {
             outcome: Outcome::Session(session),
             ..
         }) = &mut self.transcript
         else {
-            return;
+            return Ok(());
         };
         // One in which nothing was asked started nothing.
         let others = others.iter().filter(|other| !other.is_without_usage());
         let evidence: Vec<Option<&LaunchEvidence>> = others
             .map(|other| other.session().map(|session| &session.launches))
             .collect();
-        if !evidence.is_empty() {
-            session.launches.add_copies(evidence);
-        }
+        session.launches.add_copies(evidence, cancellation)
     }
 }

@@ -42,6 +42,7 @@ use self::copies::{Reading, Sessions};
 use self::files::session_id_of;
 use self::launch_evidence::LaunchEvidence;
 use self::lineage::{Kin, Lineage};
+use self::prompt_history::OldSession;
 use self::rows::{Entry, Provider, Work};
 use self::sidecars::{SidecarFiles, is_agent};
 use self::transcript::{Outcome, Transcript, TranscriptReader};
@@ -93,8 +94,8 @@ impl ClaudePlaces {
 pub struct Budget {
     /// The files that changed last are read.
     pub files: usize,
-    /// The files and directories that it goes over before it gives up.
-    pub visited_entries: usize,
+    /// The transcripts that it goes over before it gives up.
+    pub visited_files: usize,
     pub depth: usize,
     pub file_bytes: u64,
     pub record_bytes: usize,
@@ -104,7 +105,7 @@ impl Default for Budget {
     fn default() -> Self {
         Self {
             files: 50_000,
-            visited_entries: 1_000_000,
+            visited_files: 1_000_000,
             depth: 64,
             file_bytes: 1024 * 1024 * 1024,
             record_bytes: 32 * 1024 * 1024,
@@ -178,73 +179,116 @@ pub fn collect(
     now: Instant,
     cancellation: &CancellationToken,
 ) -> Result<ClaudeCollection, HistoryError> {
-    input::go_on(cancellation).map_err(|fault| fault.at(&places.projects))?;
-    let order = TextOrder::new().map_err(|error| HistoryFault::from(error).at(&places.projects))?;
-    let files = files::list(&places.projects, budget, &order, cancellation)?;
-    let pass = read_all(places, budget, &files, &order, cancellation)?;
-    // A transcript that was left out is not gone.
-    let old_sessions = if files.omitted.is_empty() {
-        let ids: HashSet<&str> = pass.readings.iter().map(|reading| reading.id.as_str()).collect();
-        prompt_history::old_sessions(&places.prompt_history, budget.limits(), cancellation, |id| {
-            ids.contains(id)
-        })?
-    } else {
-        Vec::new()
-    };
-    let sessions = Sessions::of(pass.readings, &order);
-    let mut collected = Collected::of(sessions.readings, &files, &pass.failures, cancellation)?;
-    collected
-        .entries
-        .extend(old_sessions.into_iter().map(|(id, session)| Entry {
-            id,
-            parent: None,
-            work: Work::Forgotten(session),
-        }));
-    let lineage = Lineage::of(&collected.entries.iter().map(Entry::kin).collect::<Vec<Kin<'_>>>());
-    let told = Told {
-        files: &files,
-        failures: &pass.failures,
-        withheld: collected.withheld,
-        lost: &collected.lost,
-        lineage: &lineage,
-        cache_trouble: pass.cache_trouble,
-        retention: settings::retention_warning(&places.settings),
-    };
-    let warnings = told.warnings();
-    let mut found_parents = lineage.found_parents;
-    for entry in &mut collected.entries {
-        if let Some(parent) = found_parents.remove(&entry.id) {
-            entry.parent = Some(parent);
-        }
-    }
-    Ok(ClaudeCollection {
-        retired_session_ids: if files.omitted.is_empty() {
-            sessions.without_usage
+    Found::in_home(places, budget, &TimeZone::system(), cancellation)?.collection(places, now, cancellation)
+}
+
+/// All that was read of a home, before anything is made of it.
+struct Found {
+    order: TextOrder,
+    files: NewestFiles,
+    pass: Pass,
+    old_sessions: Vec<(String, OldSession)>,
+}
+
+impl Found {
+    fn in_home(
+        places: &ClaudePlaces,
+        budget: &Budget,
+        zone: &TimeZone,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, HistoryError> {
+        input::go_on(cancellation).map_err(|fault| fault.at(&places.projects))?;
+        let order = TextOrder::new().map_err(|error| HistoryFault::from(error).at(&places.projects))?;
+        let files = files::list(&places.projects, budget, &order, cancellation)?;
+        let pass = read_all(places, budget, zone, &files, &order, cancellation)?;
+        // A transcript that was left out is not gone.
+        let old_sessions = if files.omitted.is_empty() {
+            let ids: HashSet<&str> = pass.readings.iter().map(|reading| reading.id.as_str()).collect();
+            prompt_history::old_sessions(&places.prompt_history, budget.limits(), cancellation, |id| {
+                ids.contains(id)
+            })?
         } else {
-            // A file that was left out may hold the usage.
             Vec::new()
-        },
-        launch_evidence: collected.launch_evidence,
-        warnings,
-        entries: collected.entries.into_iter(),
-        provider: if settings::has_api_key(&places.configuration) {
+        };
+        Ok(Self {
+            order,
+            files,
+            pass,
+            old_sessions,
+        })
+    }
+
+    /// Whoever cancels it gets nothing, however far it came: the Sessions to retire are not to be retired then.
+    fn collection(
+        self,
+        places: &ClaudePlaces,
+        now: Instant,
+        cancellation: &CancellationToken,
+    ) -> Result<ClaudeCollection, HistoryError> {
+        let Self {
+            order,
+            files,
+            pass,
+            old_sessions,
+        } = self;
+        let sessions = Sessions::of(pass.readings, &order, cancellation)?;
+        let mut collected = Collected::of(sessions.readings, &files, &pass.failures, cancellation)?;
+        collected
+            .entries
+            .extend(old_sessions.into_iter().map(|(id, session)| Entry {
+                id,
+                parent: None,
+                work: Work::Forgotten(session),
+            }));
+        let kin: Vec<Kin<'_>> = collected.entries.iter().map(Entry::kin).collect();
+        let lineage = Lineage::of(&kin, cancellation).map_err(|fault| fault.at(&places.projects))?;
+        let told = Told {
+            files: &files,
+            failures: &pass.failures,
+            withheld: collected.withheld,
+            lost: &collected.lost,
+            lineage: &lineage,
+            cache_trouble: pass.cache_trouble,
+            retention: settings::retention_warning(&places.settings),
+        };
+        let warnings = told.warnings();
+        let mut found_parents = lineage.found_parents;
+        for entry in &mut collected.entries {
+            if let Some(parent) = found_parents.remove(&entry.id) {
+                entry.parent = Some(parent);
+            }
+        }
+        let provider = if settings::has_api_key(&places.configuration) {
             Provider::Api
         } else {
             Provider::Subscription
-        },
-        now,
-    })
+        };
+        input::go_on(cancellation).map_err(|fault| fault.at(&places.projects))?;
+        Ok(ClaudeCollection {
+            retired_session_ids: if files.omitted.is_empty() {
+                sessions.without_usage
+            } else {
+                // A file that was left out may hold the usage.
+                Vec::new()
+            },
+            launch_evidence: collected.launch_evidence,
+            warnings,
+            entries: collected.entries.into_iter(),
+            provider,
+            now,
+        })
+    }
 }
 
 fn read_all(
     places: &ClaudePlaces,
     budget: &Budget,
+    zone: &TimeZone,
     files: &NewestFiles,
     order: &TextOrder,
     cancellation: &CancellationToken,
 ) -> Result<Pass, HistoryError> {
-    let zone = TimeZone::system();
-    let method = Method::new(CACHE_VERSION, budget.limits(), &zone);
+    let method = Method::new(CACHE_VERSION, budget.limits(), zone);
     let mut cache = if files.paths.is_empty() {
         FileCache::unused(method)
     } else {
@@ -256,7 +300,7 @@ fn read_all(
             .map_err(|fault| fault.at(path))
             .and_then(|()| {
                 transcript_of(path, &mut cache, order, |beside| {
-                    read_with(path, beside, budget, &zone, order, cancellation)
+                    read_with(path, beside, budget, zone, order, cancellation)
                 })
             });
         let transcript = match transcript {
@@ -292,7 +336,11 @@ fn transcript_of(
 ) -> Result<Transcript, HistoryError> {
     let stamp = Stamp::of(path);
     // Listed before anything is read. A file that comes later gives another digest the next time.
-    let files = files_beside(path, order);
+    let files = match id_of(path).as_str() {
+        // It would be the directory of the transcripts, or the one above it.
+        "." | ".." => SidecarFiles::default(),
+        _ => files_beside(path, order),
+    };
     let beside = files.digest();
     let cached = stamp.and_then(|stamp| cache.get(path, stamp));
     if let Some(cached) = cached.filter(|cached| cached.beside == beside) {
@@ -435,6 +483,15 @@ mod tests {
             collect(&self.places, &Budget::default(), now, cancellation)
         }
 
+        /// What a collection says of its cache. It gives every Session, whatever that is.
+        fn cache_warnings(&self) -> Vec<&'static str> {
+            let found = self.collect(&CancellationToken::new()).unwrap();
+            let count = fs::read_dir(self.places.projects.join("one")).unwrap().count();
+            assert_eq!(found.row_count(), count);
+            let told = found.warnings.into_iter().map(|warning| warning.operation);
+            told.filter(|operation| operation.contains("Cache")).collect()
+        }
+
         fn cache(&self) -> FileCache<CachedTranscript> {
             let method = Method::new(CACHE_VERSION, Budget::default().limits(), &TimeZone::system());
             FileCache::open(&self.places.cache, method)
@@ -550,7 +607,8 @@ mod tests {
             &CancellationToken::new(),
         )
         .unwrap();
-        let read = read_all(&home.places, &Budget::default(), &files, &order, &cancellation);
+        let (all, utc) = (Budget::default(), TimeZone::UTC);
+        let read = read_all(&home.places, &all, &utc, &files, &order, &cancellation);
         assert!(read.err().unwrap().is_cancelled());
         fs::write(&home.places.prompt_history, "{}\n").unwrap();
         let requests = prompt_history::old_sessions(
@@ -567,6 +625,111 @@ mod tests {
         };
         let sessions = Collected::of(vec![reading], &files, &[], &cancellation);
         assert!(sessions.err().unwrap().is_cancelled());
+        let at = Instant::from_ms(0).unwrap();
+        let session = OldSession {
+            start: at,
+            end: at,
+            folder: None,
+            requests: 1,
+        };
+        let entry = Entry {
+            id: "one".to_owned(),
+            parent: None,
+            work: Work::Forgotten(session),
+        };
+        assert!(Lineage::of(&[entry.kin()], &cancellation).is_err());
+    }
+
+    /// Also one with nothing to go over, where only the last look is left. One Session of the others is to be retired.
+    #[test]
+    fn what_was_read_gives_nothing_once_it_is_cancelled() {
+        let idle = r#"{"type":"mode","timestamp":"2026-08-20T10:00:00Z"}"#;
+        for transcripts in [&[][..], &[idle], &[idle, ANSWER]] {
+            let home = Home::with_sessions(0);
+            for (index, text) in transcripts.iter().enumerate() {
+                fs::write(home.places.projects.join(format!("one/{index}.jsonl")), text).unwrap();
+            }
+            let (now, all) = (Instant::from_ms(0).unwrap(), Budget::default());
+            let cancellation = CancellationToken::new();
+            let found = || Found::in_home(&home.places, &all, &TimeZone::UTC, &cancellation).unwrap();
+            let (first, second) = (found(), found());
+            let collection = first.collection(&home.places, now, &cancellation).unwrap();
+            assert_eq!(collection.retired_session_ids.len(), transcripts.len().min(1));
+            cancellation.cancel();
+            let failure = second.collection(&home.places, now, &cancellation).err().unwrap();
+            assert!(failure.is_cancelled(), "{transcripts:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_kept_holds_for_the_zone_and_the_limits_it_was_read_with() {
+        let home = Home::with_sessions(0);
+        let local = ANSWER.replace("10:00:00Z", "10:00:00");
+        fs::write(home.places.projects.join("one/local.jsonl"), &local).unwrap();
+        let all = Budget::default();
+        let short = Budget {
+            record_bytes: local.len() - 1,
+            ..all
+        };
+        let hour = |hour| Some(format!("2026-08-20T{hour}:00:00.000Z"));
+        for (zone, budget, start) in [
+            ("Asia/Tokyo", all, hour("01")),
+            ("Asia/Tokyo", all, hour("01")),
+            ("America/New_York", all, hour("14")),
+            ("America/New_York", short, None),
+            ("America/New_York", all, hour("14")),
+        ] {
+            let (now, cancellation) = (Instant::from_ms(0).unwrap(), CancellationToken::new());
+            let zone = TimeZone::get(zone).unwrap();
+            let found = Found::in_home(&home.places, &budget, &zone, &cancellation).unwrap();
+            let rows = found.collection(&home.places, now, &cancellation).unwrap().flatten();
+            let dates: Vec<Option<String>> = rows.map(|row| row.date.map(|date| date.to_string())).collect();
+            assert_eq!(dates.first().cloned().flatten(), start);
+        }
+    }
+
+    /// The numbers are the ones of `packages/local-machine/src/history-budgets.ts`.
+    #[test]
+    fn a_large_home_is_read_as_far_as_the_reference_does() {
+        let Budget {
+            files,
+            visited_files,
+            depth,
+            file_bytes,
+            record_bytes,
+        } = Budget::default();
+        assert_eq!((files, visited_files, depth), (50_000, 1_000_000, 64));
+        assert_eq!((file_bytes, record_bytes), (1 << 30, 32 << 20));
+    }
+
+    #[test]
+    fn a_cache_that_is_no_help_is_told_once_there_is_something_to_read() {
+        for (sessions, unreadable, unwritable) in [
+            (0, &[][..], &[][..]),
+            (1, &["collectionCache.unreadable"], &["collectionCache.unwritable"]),
+        ] {
+            let home = Home::with_sessions(sessions);
+            fs::create_dir_all(&home.places.cache).unwrap();
+            assert_eq!(home.cache_warnings(), unreadable);
+            // There is none, and there can be none.
+            let home = Home::with_sessions(sessions);
+            fs::write(home.places.projects.join("../../.config"), "").unwrap();
+            assert_eq!(home.cache_warnings(), unwritable);
+        }
+    }
+
+    #[test]
+    fn a_damaged_cache_is_told_once_and_then_helps_again() {
+        let home = Home::with_sessions(3);
+        assert!(home.cache_warnings().is_empty());
+        let mut bytes = fs::read(&home.places.cache).unwrap();
+        bytes[100..].fill(b'x');
+        fs::write(&home.places.cache, bytes).unwrap();
+        assert_eq!(home.cache_warnings(), ["collectionCache.unreadable"]);
+        assert!(home.cache_warnings().is_empty());
+        let mut cache = home.cache();
+        let path = home.places.projects.join("one/s0000.jsonl");
+        assert!(cache.get(&path, Stamp::of(&path).unwrap()).is_some());
     }
 
     #[test]
