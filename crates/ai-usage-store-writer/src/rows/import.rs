@@ -29,7 +29,8 @@ pub struct RowImport {
     pub is_fleet_changed: bool,
 }
 
-/// Stores a batch in one transaction: all of it, or nothing. A batch that is imported again changes nothing.
+/// Stores a batch in one transaction: all of it, or nothing. A batch that is imported again changes nothing but when its
+/// rows and savings were last seen.
 ///
 /// Of two rows of one Session the later one stays. A row without counters never replaces one that has some.
 pub fn import_batch(

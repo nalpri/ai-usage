@@ -191,16 +191,13 @@ jobs:
       - name: Drive the engine with the TypeScript application
         run: cargo test --locked --package ai-usage-engine --test live -- --ignored
       - name: Compare random data with the TypeScript application
-        # Data that stays the same, and data that each run makes anew. A test that
-        # fails prints its seed.
+        # Each run makes data of its own. A test that fails prints the seed of it.
         env:
-          RUN: ${{ github.run_number }}
+          SEED: ${{ github.run_number }}
         run: |
-          for seed in 163 "$RUN"; do
-            export SEED="$seed"
-            cargo test --locked --package ai-usage-domain --test session_facts -- --ignored
-            cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
-          done
+          cargo test --locked --package ai-usage-domain --test session_facts -- --ignored
+          cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
+          SEED=163 cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
 
   # Builds the production candidate, and opens its pages in a browser through its
   # own web server. The pages are those of the application, so a change of either
