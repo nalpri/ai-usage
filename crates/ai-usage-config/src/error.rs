@@ -48,7 +48,7 @@ pub enum ConfigFault {
     #[error("Invalid machine config: {}{}", path.display(), place(field))]
     InvalidMachine { path: PathBuf, field: String },
     /// The installation is configured by a module, which this program never runs.
-    #[error("{} is not read. Write it as ai-usage.config.json with: bun tools/export-config.ts", .0.display())]
+    #[error("{} is not read. Write it as ai-usage.config.json with: bun --no-env-file tools/export-config.ts", .0.display())]
     NotExported(PathBuf),
     /// Only the installation refuses it. The home file may hold settings of a later version.
     #[error("unknown field: {0}")]

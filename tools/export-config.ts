@@ -1,185 +1,319 @@
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, copyFile, lstat, open, readFile, rename, rm } from 'node:fs/promises';
+import { access, chmod, copyFile, link, lstat, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { formatLocalHistoryError } from '@ai-usage/local-machine/errors';
-import { readRepoAiUsageConfig } from '@ai-usage/local-machine/machine-config';
-import { Effect, Result } from 'effect';
+import { pathToFileURL } from 'node:url';
 import schema from '../crates/ai-usage-config/ai-usage.config.schema.json';
+import { createProductionEnvironment } from './start-production';
 
 /**
- * Writes the `ai-usage.config.ts` of an installation as `ai-usage.config.json`: `bun tools/export-config.ts`, with
- * `AI_USAGE_ROOT_DIR` for another installation than this checkout.
+ * Writes the `ai-usage.config.ts` of an installation as `ai-usage.config.json`:
+ * `bun --no-env-file tools/export-config.ts`, with `AI_USAGE_ROOT_DIR` for another installation than this checkout.
  *
- * The Rust candidate reads the second file and never runs the first. This runs it once, as the application does, and
- * refuses what the JSON file would not say or the candidate would not accept. The module itself is left alone.
+ * The Rust candidate reads the second file and never runs the first. This runs it once, in a process of its own with the
+ * environment the application gives it, and refuses what the JSON file would not say or the candidate would not accept.
+ * The module itself is left alone.
  */
 
 const MODULE = 'ai-usage.config.ts';
 const EXPORTED = 'ai-usage.config.json';
 const SCHEMA = 'crates/ai-usage-config/ai-usage.config.schema.json';
+const EVALUATE = '--evaluate';
+const ROOT = path.resolve(import.meta.dir, '..');
+const LONGEST_EVALUATION_MS = 30_000;
+const PLAIN_NAME = /^[A-Za-z\-_.$]{1,40}$/;
+const PLACE_IN_MODULE = /ai-usage\.config\.ts:(\d+):\d+/;
+/** What the Rust reader takes at most. */
+const MAXIMUM_BYTES = 128 * 1024 * 1024;
 
-/** The settings the schema describes at one place. */
-interface Known {
-  readonly additionalProperties?: boolean | Known;
-  readonly items?: Known;
-  readonly properties?: Readonly<Record<string, Known>>;
+/** What the process that ran the module answers. */
+type Evaluated = { readonly config: unknown; readonly problems: readonly string[] } | { readonly failure: string };
+
+/**
+ * The place of a member, as the Rust reader tells it: a name may hold something private or a line break, so one that is
+ * no short plain word is told by its position.
+ */
+const placeOf = (place: string, name: string | symbol, position: number): string => {
+  if (typeof name === 'symbol' || !PLAIN_NAME.test(name)) {
+    return `${place}[${position}]`;
+  }
+  return place === '' ? name : `${place}.${name}`;
+};
+
+/** A copy that JSON says whole. What it cannot say goes to `problems` with its place. Nothing in `value` is run. */
+const plainCopy = (value: unknown, place: string, above: readonly object[], problems: string[]): unknown => {
+  const refuse = (problem: string): null => {
+    problems.push(`${place || 'The configuration'} ${problem}`);
+    return null;
+  };
+  if (value === null || typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    return value.isWellFormed() ? value : refuse('has half of a character');
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : refuse('is not a finite number');
+  }
+  if (typeof value !== 'object') {
+    return refuse(value === undefined ? 'is undefined' : `is a ${typeof value}`);
+  }
+  if (above.includes(value)) {
+    return refuse('contains itself');
+  }
+  const names = Reflect.ownKeys(value);
+  const isList = Array.isArray(value);
+  const prototype: unknown = Object.getPrototypeOf(value);
+  const isPlain = isList
+    ? prototype === Array.prototype && names.length <= value.length + 1
+    : prototype === Object.prototype || prototype === null;
+  if (!isPlain) {
+    return refuse('is not a plain object or list');
+  }
+  const copyOf = (name: string | symbol, at: string): unknown => {
+    const member = Object.getOwnPropertyDescriptor(value, name);
+    if (member !== undefined && (typeof name === 'symbol' || !member.enumerable || !('value' in member))) {
+      problems.push(`${at} is computed or hidden`);
+      return null;
+    }
+    return plainCopy(member?.value, at, [...above, value], problems);
+  };
+  if (isList) {
+    return Array.from({ length: value.length }, (_, index) => copyOf(String(index), `${place}[${index}]`));
+  }
+  return Object.fromEntries(
+    names.map((name, position) => [String(name), copyOf(name, placeOf(place, name, position))]),
+  );
+};
+
+const lineOf = (error: unknown): string => {
+  const position: unknown = error instanceof Error && 'position' in error ? error.position : undefined;
+  if (typeof position === 'object' && position !== null && 'line' in position) {
+    return ` at line ${position.line}`;
+  }
+  const [, line] = (error instanceof Error && error.stack?.match(PLACE_IN_MODULE)) || [];
+  return line === undefined ? '' : ` at line ${line}`;
+};
+
+/** Runs in a process of its own. The answer goes to a file, since the module may write to the output. */
+const evaluate = async (module: string, answer: string): Promise<never> => {
+  let evaluated: Evaluated;
+  try {
+    // The path is only known now, and the module may fail.
+    const loaded: { readonly config?: unknown; readonly default?: unknown } = await import(pathToFileURL(module).href);
+    const problems: string[] = [];
+    evaluated = { config: plainCopy(loaded.default ?? loaded.config, '', [], problems), problems };
+  } catch (error) {
+    // The message may quote something private.
+    const kind = error instanceof Error && PLAIN_NAME.test(error.name) ? error.name : 'a value was thrown';
+    evaluated = { failure: `${kind}${lineOf(error)}` };
+  }
+  await writeFile(answer, JSON.stringify(evaluated), { flag: 'wx', mode: 0o600 });
+  // The module may have left something that runs.
+  process.exit(0);
+};
+
+const evaluated = async (
+  module: string,
+  directory: string,
+  environment: Readonly<Record<string, string>>,
+  longestMs: number,
+): Promise<Evaluated> => {
+  const answer = path.join(directory, 'answer.json');
+  const child = Bun.spawn(
+    [process.execPath, '--no-orphans', '--no-env-file', import.meta.path, EVALUATE, module, answer],
+    { cwd: ROOT, env: environment, killSignal: 'SIGKILL', stdio: ['ignore', 'ignore', 'ignore'], timeout: longestMs },
+  );
+  await child.exited;
+  const text = await readFile(answer, 'utf8').catch(() => undefined);
+  if (text === undefined) {
+    return {
+      failure: child.signalCode === 'SIGKILL' ? `it did not end within ${longestMs / 1000} s` : 'it ended the process',
+    };
+  }
+  return JSON.parse(text);
+};
+
+/** The part of a JSON schema that this one uses. */
+interface Rule {
+  readonly additionalProperties?: boolean | Rule;
+  readonly enum?: readonly unknown[];
+  readonly exclusiveMinimum?: number;
+  readonly items?: Rule;
+  readonly minItems?: number;
+  readonly minLength?: number;
+  readonly minProperties?: number;
+  readonly pattern?: string;
+  readonly properties?: Readonly<Record<string, Rule>>;
+  readonly propertyNames?: Rule;
+  readonly required?: readonly string[];
+  readonly type?: string;
   readonly [keyword: string]: unknown;
 }
 
-const { $schema: _namesTheSchema, ...settings } = schema.properties;
-const installation: Known = { additionalProperties: false, properties: settings };
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const knownMember = ({ additionalProperties, properties }: Known, name: string): Known | undefined => {
-  if (properties !== undefined && Object.hasOwn(properties, name)) {
-    return properties[name];
-  }
-  if (typeof additionalProperties === 'object') {
-    return additionalProperties;
-  }
-  return additionalProperties === false ? undefined : {};
+const isOfType: Readonly<Record<string, (value: unknown) => boolean>> = {
+  array: Array.isArray,
+  boolean: (value) => typeof value === 'boolean',
+  integer: Number.isInteger,
+  number: (value) => typeof value === 'number',
+  object: isRecord,
+  string: (value) => typeof value === 'string',
 };
 
-const memberProblems = (
-  value: object,
-  key: string | symbol,
-  known: Known,
-  place: string,
-  above: readonly object[],
-): readonly string[] => {
-  const at = `${place}${place === '' ? '' : '.'}${String(key)}`;
-  const member = typeof key === 'string' ? knownMember(known, key) : undefined;
-  if (member === undefined) {
-    return [`${at} is not a setting of an installation`];
-  }
-  const descriptor = Object.getOwnPropertyDescriptor(value, key);
-  if (!(descriptor?.enumerable && 'value' in descriptor)) {
-    return [`${at} is computed each time it is read`];
-  }
-  return problemsIn(descriptor.value, member, at, above);
-};
+const isAccepted = (value: unknown, rule: Rule): boolean =>
+  (rule.type === undefined || isOfType[rule.type]?.(value) === true) &&
+  (rule.enum === undefined || rule.enum.includes(value)) &&
+  (typeof value !== 'number' || value > (rule.exclusiveMinimum ?? Number.NEGATIVE_INFINITY)) &&
+  (typeof value !== 'string' ||
+    (value.length >= (rule.minLength ?? 0) && new RegExp(rule.pattern ?? '').test(value))) &&
+  (!Array.isArray(value) || value.length >= (rule.minItems ?? 0)) &&
+  (!isRecord(value) || Object.keys(value).length >= (rule.minProperties ?? 0));
 
-const objectProblems = (value: object, known: Known, place: string, above: readonly object[]): readonly string[] => {
-  if (above.includes(value)) {
-    return [`${place} contains itself`];
+/** What the schema refuses in plain data, with the place of each. */
+const refusals = (value: unknown, rule: Rule, place: string): readonly string[] => {
+  if (!isAccepted(value, rule)) {
+    return [`${place || 'The configuration'} has a value that is not accepted`];
   }
-  const inside = [...above, value];
   if (Array.isArray(value)) {
-    // `Array.from` also visits the holes.
-    return Array.from(value, (item: unknown, index) =>
-      problemsIn(item, known.items ?? {}, `${place}[${index}]`, inside),
-    ).flat();
+    return value.flatMap((item, index) => refusals(item, rule.items ?? {}, `${place}[${index}]`));
   }
-  const prototype: unknown = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) {
-    return [`${place || 'The configuration'} is not a plain object`];
+  if (!isRecord(value)) {
+    return [];
   }
-  return Reflect.ownKeys(value).flatMap((key) => memberProblems(value, key, known, place, inside));
+  const missing = (rule.required ?? []).filter((name) => !Object.hasOwn(value, name));
+  const { additionalProperties: others = true, properties = {}, propertyNames = {} } = rule;
+  const members = Object.entries(value).flatMap(([name, member], position) => {
+    const at = placeOf(place, name, position);
+    const known = Object.hasOwn(properties, name) ? properties[name] : others;
+    if (known === undefined || known === false || !isAccepted(name, propertyNames)) {
+      return [`${at} is not a setting of an installation`];
+    }
+    return refusals(member, known === true ? {} : known, at);
+  });
+  return [...missing.map((name) => `${placeOf(place, name, 0)} is missing`), ...members];
 };
 
-/** What the JSON file would leave out, change or get refused for, with the place of each. */
-const problemsIn = (value: unknown, known: Known, place: string, above: readonly object[]): readonly string[] => {
-  switch (typeof value) {
-    case 'boolean':
-      return [];
-    case 'number':
-      return Number.isFinite(value) ? [] : [`${place} is not a finite number`];
-    case 'string':
-      return value.isWellFormed() ? [] : [`${place} has half of a character`];
-    case 'object':
-      return value === null ? [] : objectProblems(value, known, place, above);
-    default:
-      return [`${place} is ${typeof value === 'undefined' ? 'undefined' : `a ${typeof value}`}`];
+const { $schema: _namesTheSchema, ...settings } = schema.properties;
+const installation: Rule = { ...schema, properties: settings };
+
+const refusal = (module: string, problems: readonly string[]): Error =>
+  new Error([`${module} cannot be written as JSON:`, ...problems.map((problem) => `  ${problem}`)].join('\n'));
+
+/** The settings of the module as plain data that the candidate accepts. */
+const readModule = async (
+  module: string,
+  environment: Readonly<Record<string, string>>,
+  longestMs: number,
+): Promise<Readonly<Record<string, unknown>>> => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-export-config-'));
+  try {
+    const answer = await evaluated(module, directory, environment, longestMs);
+    if ('failure' in answer) {
+      throw new Error(`${module} cannot be loaded: ${answer.failure}.`);
+    }
+    const { config } = answer;
+    const problems = answer.problems.length > 0 ? answer.problems : refusals(config, installation, '');
+    if (problems.length > 0 || !isRecord(config)) {
+      throw refusal(module, problems);
+    }
+    return config;
+  } finally {
+    await rm(directory, { force: true, recursive: true });
   }
 };
 
-const exists = async (file: string): Promise<boolean> =>
-  await access(file).then(
-    () => true,
-    () => false,
-  );
-
-/** Copies what is there, unless it says the same already. Answers where the copy is. */
-const keepPrevious = async (file: string, text: string): Promise<'absent' | 'same' | { readonly copy: string }> => {
-  const previous = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+/** What `find` answers, or `undefined` when there is no such file. Any other failure is one. */
+const ifThere = async <Found>(find: Promise<Found>): Promise<Found | undefined> =>
+  await find.catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') {
       return;
     }
     throw error;
   });
-  if (previous === undefined) {
-    return 'absent';
-  }
-  if (!previous.isFile()) {
-    throw new Error(`${file} is not a regular file.`);
-  }
-  if ((await readFile(file, 'utf8')) === text) {
-    return 'same';
-  }
-  const copy = `${file}.${new Date().toISOString().replaceAll(':', '-')}.bak`;
-  await copyFile(file, copy, constants.COPYFILE_EXCL);
-  return { copy };
-};
 
-const replaceFile = async (file: string, text: string, mode: number): Promise<void> => {
-  const temporary = `${file}.${process.pid}.tmp`;
+const publish = async (file: string, bytes: Uint8Array, mode: number, previous: Buffer | undefined): Promise<void> => {
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  await writeFile(temporary, bytes, { flag: 'wx', flush: true, mode });
   try {
-    const handle = await open(temporary, 'wx', mode);
-    try {
-      await handle.writeFile(text);
-      await handle.sync();
-    } finally {
-      await handle.close();
+    if (previous === undefined) {
+      // Unlike a rename, this fails when somebody else's file came meanwhile.
+      await link(temporary, file);
+    } else if (previous.equals(await readFile(file))) {
+      await rename(temporary, file);
+    } else {
+      throw new Error(`${file} was changed meanwhile. Nothing was replaced.`);
     }
-    await rename(temporary, file);
-  } catch (error) {
+  } finally {
     await rm(temporary, { force: true });
-    throw error;
+  }
+  if (!(await readFile(file)).equals(bytes)) {
+    throw new Error(`${file} does not hold what was written.`);
   }
 };
 
-/** Exports the configuration of the installation in `directory`, and answers what to tell whoever asked for it. */
-export const exportConfig = async (directory: string): Promise<string> => {
+/** Exports the configuration of the installation the environment names, and answers what to tell whoever asked for it. */
+export const exportConfig = async (
+  environment: Readonly<Record<string, string>>,
+  longestMs = LONGEST_EVALUATION_MS,
+): Promise<string> => {
+  const directory = environment.AI_USAGE_ROOT_DIR ?? ROOT;
   const module = path.join(directory, MODULE);
-  if (!(await exists(module))) {
+  if ((await ifThere(lstat(module))) === undefined) {
     throw new Error(`There is no ${MODULE} in ${directory}, so there is nothing to export.`);
   }
-  const read = await Effect.runPromise(Effect.result(readRepoAiUsageConfig(directory)));
-  if (Result.isFailure(read)) {
-    throw new Error(formatLocalHistoryError(read.failure));
+  const moduleFile = await ifThere(stat(module));
+  if (moduleFile === undefined) {
+    throw new Error(`${module} is a link that leads nowhere.`);
   }
-  const problems = problemsIn(read.success, installation, '', []);
-  if (problems.length > 0) {
-    throw new Error([`${module} cannot be written as JSON:`, ...problems.map((problem) => `  ${problem}`)].join('\n'));
+  const config = await readModule(module, environment, longestMs);
+  const editor = (await ifThere(access(path.join(directory, SCHEMA)).then(() => true)))
+    ? { $schema: `./${SCHEMA}` }
+    : {};
+  const bytes = Buffer.from(`${JSON.stringify({ ...editor, ...config }, null, 2)}\n`);
+  if (bytes.length > MAXIMUM_BYTES) {
+    throw new Error(`${module} says more than the ${MAXIMUM_BYTES} bytes the candidate reads.`);
   }
-  const editor = (await exists(path.join(directory, SCHEMA))) ? { $schema: `./${SCHEMA}` } : {};
-  const text = `${JSON.stringify({ ...editor, ...read.success }, null, 2)}\n`;
   const exported = path.join(directory, EXPORTED);
-  const previous = await keepPrevious(exported, text);
-  if (previous === 'same') {
+  const previousFile = await ifThere(lstat(exported));
+  if (previousFile !== undefined && !previousFile.isFile()) {
+    throw new Error(`${exported} is not a regular file.`);
+  }
+  // As closed to other people as both files that say the same.
+  // biome-ignore lint/suspicious/noBitwiseOperators: the bits of a mode
+  const mode = 0o644 & moduleFile.mode & (previousFile?.mode ?? 0o644);
+  const written = `Wrote ${exported}. ${MODULE} stays as it is.`;
+  if (previousFile === undefined) {
+    await publish(exported, bytes, mode, undefined);
+    return written;
+  }
+  const previous = await readFile(exported);
+  if (previous.equals(bytes)) {
+    await chmod(exported, mode);
     return `${exported} already says what ${MODULE} says.`;
   }
-  // Whoever closed the module to other people wants this file closed too.
-  await replaceFile(exported, text, (await lstat(module)).mode % 0o1000);
-  const written = `Wrote ${exported}. ${MODULE} stays as it is.`;
-  return previous === 'absent' ? written : `${written}\nThe previous file is now ${previous.copy}.`;
-};
-
-const installationDirectory = (configured: string | undefined): string => {
-  if (configured === undefined) {
-    return path.resolve(import.meta.dir, '..');
-  }
-  if (!path.isAbsolute(configured)) {
-    throw new Error('AI_USAGE_ROOT_DIR must be an absolute path.');
-  }
-  return path.resolve(configured);
+  const copy = `${exported}.${new Date().toISOString().replaceAll(':', '-')}.bak`;
+  await copyFile(exported, copy, constants.COPYFILE_EXCL);
+  await publish(exported, bytes, mode, previous);
+  return `${written}\nThe previous file is now ${copy}.`;
 };
 
 if (import.meta.main) {
+  const [first, module, answer] = Bun.argv.slice(2);
+  if (first === EVALUATE && module !== undefined && answer !== undefined) {
+    await evaluate(module, answer);
+  }
   try {
-    if (Bun.argv.length > 2) {
-      throw new Error('Usage: bun tools/export-config.ts, with AI_USAGE_ROOT_DIR for another installation.');
+    // The application reads no `.env`, whose variables could change what the module says or which one is read.
+    if (first !== undefined || !process.execArgv.includes('--no-env-file')) {
+      throw new Error(
+        'Usage: bun --no-env-file tools/export-config.ts, with AI_USAGE_ROOT_DIR for another installation.',
+      );
     }
-    console.log(await exportConfig(installationDirectory(process.env.AI_USAGE_ROOT_DIR)));
+    console.log(await exportConfig(createProductionEnvironment(ROOT)));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

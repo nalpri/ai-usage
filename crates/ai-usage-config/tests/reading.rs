@@ -120,7 +120,7 @@ fn an_installation_that_was_not_exported_is_refused() {
     fs::write(&module, "export default { cursor: { user: 'u' } };").unwrap();
     let told = files.read_effective().unwrap_err().to_string();
     assert!(told.contains(module.to_str().unwrap()), "{told}");
-    assert!(told.contains("tools/export-config.ts"), "{told}");
+    assert!(told.contains("bun --no-env-file tools/export-config.ts"), "{told}");
 
     fs::write(files.installation_config(), "{}").unwrap();
     assert_eq!(files.read_effective().unwrap(), Config::default());
