@@ -5,6 +5,7 @@ use jiff::tz::TimeZone;
 use serde_json::{Map, Value};
 
 use super::instant::{instant_ms_in, instant_text};
+use crate::json_input::is_out_of_range;
 
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
@@ -28,6 +29,11 @@ pub(super) fn is_blank(text: &str) -> bool {
 /// What `String.trim` removes: the spaces of Unicode, less the "next line" control and with the byte order mark.
 fn is_space(character: char) -> bool {
     character == '\u{feff}' || (character.is_whitespace() && character != '\u{85}')
+}
+
+/// The members of an object. What stands for a number out of range is none.
+pub(super) fn members(value: Option<&Value>) -> Option<&Map<String, Value>> {
+    value.filter(|value| !is_out_of_range(value))?.as_object()
 }
 
 /// Whether the member is there with a value.

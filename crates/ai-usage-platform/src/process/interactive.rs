@@ -23,6 +23,8 @@ pub struct InteractiveProcess {
     /// How many bytes it may still write.
     output_left: usize,
     to_send: Vec<u8>,
+    /// How many bytes the system took for it.
+    sent: usize,
     chunk: Vec<u8>,
     received: Received,
 }
@@ -39,6 +41,7 @@ impl InteractiveProcess {
             output,
             output_left: maximum_output_bytes,
             to_send: Vec::new(),
+            sent: 0,
             chunk: vec![0; CHUNK],
             received: Received::default(),
         })
@@ -46,10 +49,28 @@ impl InteractiveProcess {
 
     /// Sends a text that holds no line break, and ends the line. A program that closed its input or its output does not
     /// get it.
-    pub fn send(&mut self, line: &str) {
+    ///
+    /// Gives what [`InteractiveProcess::sent`] reaches once the line is written whole. Nothing answers it before.
+    pub fn send(&mut self, line: &str) -> usize {
+        let end = self.sent + self.to_send.len() + line.len() + 1;
         if self.input.is_some() {
             self.to_send.extend_from_slice(line.as_bytes());
             self.to_send.push(b'\n');
+        }
+        end
+    }
+
+    /// How many bytes were written to the program.
+    pub fn sent(&self) -> usize {
+        self.sent
+    }
+
+    /// Writes all that waits to be sent, as far as the program takes it. What it writes meanwhile is kept.
+    pub async fn flush(&mut self) {
+        while !self.to_send.is_empty() {
+            if !matches!(self.exchange().await, Ok(true)) {
+                return;
+            }
         }
     }
 
@@ -58,8 +79,10 @@ impl InteractiveProcess {
         self.received.next_line()
     }
 
-    /// The next line, without its end. `None` when the program closed its output: what it wrote after the last line break
-    /// is no line. A wait that is dropped loses nothing.
+    /// The next line, without its end. `None` when the program closed its output, which ends the conversation. A wait
+    /// that is dropped loses nothing.
+    ///
+    /// The limit counts what was received, and a line is only given out when all that came with it is within the limit.
     ///
     /// It fails with [`ProcessError::Closed`] once, when the program does not take what was sent. What it wrote can still
     /// be read then.
@@ -68,30 +91,46 @@ impl InteractiveProcess {
             if let Some(line) = self.received.next_line() {
                 return Ok(Some(line));
             }
-            tokio::select! {
-                written = write_some(&mut self.input, &self.to_send), if !self.to_send.is_empty() => {
-                    let Ok(written) = written else {
-                        self.hang_up();
-                        return Err(ProcessError::Closed);
-                    };
-                    self.to_send.drain(..written);
-                }
-                read = self.output.read(&mut self.chunk) => {
-                    // An output that cannot be read has nothing more to give either.
-                    let chunk = self.chunk.get(..read.unwrap_or(0)).unwrap_or_default();
-                    if chunk.is_empty() {
-                        self.hang_up();
-                        return Ok(None);
-                    }
-                    // Before any line of it is looked at, so that the limit does not depend on what is in there.
-                    self.output_left = self
-                        .output_left
-                        .checked_sub(chunk.len())
-                        .ok_or(ProcessError::OutputLimit)?;
-                    self.received.push(chunk);
-                }
+            if !self.exchange().await? {
+                return Ok(None);
             }
         }
+    }
+
+    /// What the program wrote after its last line break. Once its output is closed, that is a line that it did not end.
+    pub fn unfinished_line(&mut self) -> Option<Vec<u8>> {
+        self.received.rest()
+    }
+
+    /// Writes a part of what is to be sent or reads a part of what there is, whichever can be done first. `false` when the
+    /// output is closed.
+    async fn exchange(&mut self) -> Result<bool, ProcessError> {
+        tokio::select! {
+            written = write_some(&mut self.input, &self.to_send), if !self.to_send.is_empty() => {
+                let Ok(written) = written else {
+                    self.hang_up();
+                    return Err(ProcessError::Closed);
+                };
+                self.to_send.drain(..written);
+                self.sent += written;
+            }
+            read = self.output.read(&mut self.chunk) => {
+                // An output that cannot be read has nothing more to give either.
+                let chunk = self.chunk.get(..read.unwrap_or(0)).unwrap_or_default();
+                if chunk.is_empty() {
+                    self.hang_up();
+                    return Ok(false);
+                }
+                let Some(output_left) = self.output_left.checked_sub(chunk.len()) else {
+                    // Whatever comes next is too much as well.
+                    self.output_left = 0;
+                    return Err(ProcessError::OutputLimit);
+                };
+                self.output_left = output_left;
+                self.received.push(chunk);
+            }
+        }
+        Ok(true)
     }
 
     /// Closes the input of the program, and forgets what it did not take.
@@ -137,6 +176,12 @@ impl Received {
         self.searched -= self.start;
         self.start = 0;
         self.bytes.extend_from_slice(chunk);
+    }
+
+    fn rest(&mut self) -> Option<Vec<u8>> {
+        let rest = self.bytes.get(self.start..)?.to_vec();
+        *self = Self::default();
+        (!rest.is_empty()).then_some(rest)
     }
 
     fn next_line(&mut self) -> Option<Vec<u8>> {

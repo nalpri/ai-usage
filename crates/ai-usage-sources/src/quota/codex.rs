@@ -1,5 +1,6 @@
 //! The limits of a ChatGPT subscription, from the app server of Codex.
 
+use ai_usage_domain::json_input::is_out_of_range;
 use ai_usage_domain::quota::codex::{account_identity, observe};
 use ai_usage_domain::quota::reading::Reading;
 use serde_json::json;
@@ -28,7 +29,7 @@ async fn ask(server: &mut CodexAppServer, reading: Reading) -> Result<QuotaReadi
     let answer = server.request("account/read", json!({ "refreshToken": false })).await?;
     let account = answer
         .get("account")
-        .filter(|account| account.is_object() || account.is_null())
+        .filter(|account| (account.is_object() && !is_out_of_range(account)) || account.is_null())
         .ok_or(CodexAppServerError::Protocol)?;
     if account.get("type").is_none_or(|kind| kind != "chatgpt") {
         // Nobody is signed in, or a key is, which is billed by use and has no quota.

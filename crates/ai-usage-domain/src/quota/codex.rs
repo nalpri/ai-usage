@@ -8,11 +8,12 @@ use super::observation::{
     MAX_RESET_CREDIT_DETAILS, QuotaObservation, QuotaState, ResetCredit, ResetCreditStatus, ResetCredits,
 };
 use super::payload::{
-    identifier, instant_of_ms, instant_of_seconds, is_given, number, percent, remaining_percent, safe_integer, text,
-    values_in_order,
+    identifier, instant_of_ms, instant_of_seconds, is_given, members, number, percent, remaining_percent, safe_integer,
+    text, values_in_order,
 };
 use super::reading::{Provider, Reading};
 use super::window::{QuotaWindow, QuotaWindowScope, WindowDuration};
+use crate::json_input::is_out_of_range;
 
 pub const PROVIDER: Provider = Provider {
     key: "codex",
@@ -30,7 +31,7 @@ type Snapshot = Map<String, Value>;
 /// The provider sends one general snapshot, and one for each limit it knows. A window of the same name in two of them is
 /// the first one, unless a later one is blocked.
 pub fn observe(reading: Reading, result: &Value) -> Option<QuotaObservation> {
-    let root = result.get("rateLimits")?.as_object()?;
+    let root = members(result.get("rateLimits"))?;
     let mut windows = IndexMap::new();
     append_windows(&mut windows, root, &reading);
     if let Some(by_limit) = result.get("rateLimitsByLimitId").and_then(Value::as_object) {
@@ -207,9 +208,9 @@ fn denial_of(snapshot: &Snapshot, now_ms: i64) -> Option<bool> {
     }
     let windows = [snapshot.get("primary"), snapshot.get("secondary")];
     let is_used_up = windows.iter().any(|window| {
-        window
-            .and_then(|window| window.get("usedPercent")?.as_f64())
-            .is_some_and(|used| used >= 100.0)
+        let used = window.and_then(|window| window.get("usedPercent"));
+        // A number out of range counts as a large one. Its sign is not known here.
+        used.is_some_and(|used| is_out_of_range(used) || used.as_f64().is_some_and(|used| used >= 100.0))
     });
     if is_used_up {
         return Some(true);

@@ -3,9 +3,9 @@
 //! `jiff::Timestamp` ends in 9999, and what a provider sends or the store holds may be later. An instant is a number of
 //! milliseconds since 1970 here, and its text the one of `Date.toISOString`: `2026-07-15T10:00:00.000Z`.
 
+use jiff::SignedDuration;
 use jiff::civil::DateTime;
-use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
+use jiff::tz::{AmbiguousOffset, TimeZone};
 
 /// The furthest a JavaScript date goes from 1970, both ways.
 const MAX_EPOCH_MS: i64 = 8_640_000_000_000_000;
@@ -50,7 +50,12 @@ pub fn instant_ms_in(text: &str, zone: &TimeZone) -> Option<i64> {
         Written::Local(civil_ms) => {
             let since_1970 = SignedDuration::from_millis(civil_ms);
             let civil = DateTime::constant(1970, 1, 1, 0, 0, 0, 0).checked_add(since_1970);
-            zone.to_timestamp(civil.ok()?).ok().map(Timestamp::as_millisecond)
+            // Only the offset is asked for: a `Timestamp` ends a day before the year does.
+            let offset = match zone.to_ambiguous_timestamp(civil.ok()?).offset() {
+                AmbiguousOffset::Unambiguous { offset } => offset,
+                AmbiguousOffset::Gap { before, .. } | AmbiguousOffset::Fold { before, .. } => before,
+            };
+            Some(civil_ms - i64::from(offset.seconds()) * 1000)
         }
     }
 }
@@ -95,6 +100,7 @@ fn time_ms(text: &mut Reader<'_>) -> Option<i64> {
     let minute = text.number(2).filter(|minute| *minute < 60)?;
     let mut second = 0;
     let mut ms = 0;
+    let mut has_smaller_part = false;
     if text.next_if(|byte| byte == b':').is_some() {
         second = text.number(2).filter(|second| *second < 60)?;
         if text.next_if(|byte| byte == b'.').is_some() {
@@ -103,11 +109,13 @@ fn time_ms(text: &mut Reader<'_>) -> Option<i64> {
             while let Some(digit) = text.digit() {
                 unit /= 10;
                 ms += digit * unit;
+                has_smaller_part |= unit == 0 && digit != 0;
             }
         }
     }
     let time = ((hour * 60 + minute) * 60 + second) * 1000 + ms;
-    (time <= MS_PER_DAY).then_some(time)
+    // The midnight that ends the day is written `24:00`, and nothing comes after it.
+    (time < MS_PER_DAY || (time == MS_PER_DAY && !has_smaller_part)).then_some(time)
 }
 
 fn offset_ms(text: &mut Reader<'_>) -> Option<i64> {
@@ -208,7 +216,10 @@ mod tests {
             ("-000000-07-15T13:00:00Z", None),
             ("2026-07-15T13Z", None),
             ("2026-07-15T13:00:00+02", None),
+            ("2026-07-15T24:00:00.0000Z", Some("2026-07-16T00:00:00.000Z")),
             ("2026-07-15T24:00:01Z", None),
+            ("2026-07-15T24:00:00.001Z", None),
+            ("2026-07-15T24:00:00.0001Z", None),
             ("2026-07-15T13:60:00Z", None),
             ("2026-07-15T13:00:60Z", None),
             ("2026-07-15T13:00:00+24:00", None),
@@ -240,6 +251,8 @@ mod tests {
             ("2026-10-25T02:30:00", Some("2026-10-25T00:30:00.000Z")),
             ("2026-02-30T10:00:00", Some("2026-03-02T09:00:00.000Z")),
             ("0001-01-01T00:00:00", Some("0000-12-31T23:50:39.000Z")),
+            ("9999-12-31T23:59:59", Some("9999-12-31T22:59:59.000Z")),
+            ("2026-07-15T24:00:00.0001", None),
             ("2026-07-15T13:00:00Z", Some("2026-07-15T13:00:00.000Z")),
             ("2026-07-15", Some("2026-07-15T00:00:00.000Z")),
             ("2026-07-15T13", None),

@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use super::observation::{QuotaObservation, QuotaState};
-use super::payload::{identifier, instant_of_ms, percent, remaining_percent, text};
+use super::payload::{identifier, instant_of_ms, members, percent, remaining_percent, text};
 use super::reading::{Provider, Reading};
 use super::window::{QuotaWindow, QuotaWindowScope};
 
@@ -26,7 +26,7 @@ const METERS: [(&str, &str, &str); 3] = [
 /// The budgets beside it are caps on spending, which is something else than a quota, and are left out. A workspace
 /// without a subscription is a normal reading without a window.
 pub fn observe(reading: Reading, data: &Value) -> Option<QuotaObservation> {
-    let go = data.as_object()?.get("go").and_then(Value::as_object);
+    let go = members(members(Some(data))?.get("go"));
     let windows: Vec<QuotaWindow> = METERS
         .into_iter()
         .filter_map(|(member, group, label)| window_of(go?.get(member)?, member, group, label))

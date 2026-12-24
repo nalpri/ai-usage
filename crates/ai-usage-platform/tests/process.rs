@@ -56,6 +56,17 @@ async fn is_written(file: &Path, lines: usize) {
     }
 }
 
+/// Starts a script and waits until it wrote all it has to say, so that the first read gets it at once. A script alone
+/// cannot promise that: many tools write each line for itself, and a slow machine shows it.
+async fn have_said(says: &str, maximum: usize) -> InteractiveProcess {
+    let directory = tempfile::tempdir().unwrap();
+    let mut command = shell(&format!("{says}; echo > said; exec sleep 60"));
+    command.directory = Some(directory.path().to_owned());
+    let process = InteractiveProcess::start(&command, maximum).unwrap();
+    is_written(&directory.path().join("said"), 1).await;
+    process
+}
+
 #[tokio::test]
 async fn a_program_that_ends_gives_its_output_and_its_code() {
     let completed = run_shell("printf 'one\\ntwo'; exit 3", PLENTY).await;
@@ -129,26 +140,37 @@ async fn an_end_that_gives_no_text_is_a_failure() {
 const WITH_DESCENDANT: &str = "(trap '' TERM; while :; do sleep 1; done) & echo $! $$ > pids;";
 
 #[tokio::test]
-async fn nothing_is_left_of_a_program_that_passes_a_limit() {
-    for (script, time, expected) in [
-        ("sleep 60", 300, ProcessError::TimedOut),
-        ("trap '' TERM; while :; do sleep 1; done", 300, ProcessError::TimedOut),
-        (
-            "while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done",
-            20_000,
-            ProcessError::OutputLimit,
-        ),
-    ] {
+async fn nothing_is_left_of_a_program_that_writes_too_much() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut command = shell(&format!(
+        "{WITH_DESCENDANT} while :; do echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; done"
+    ));
+    command.directory = Some(directory.path().to_owned());
+    let limits = ProcessLimits {
+        output_bytes: 64 * 1024,
+        ..PLENTY
+    };
+    let ended = run(&command, limits, &CancellationToken::new(), |_| None::<()>).await;
+    assert_eq!(ended, Err(ProcessError::OutputLimit));
+    assert!(are_gone(&directory.path().join("pids"), 2).await);
+}
+
+/// Once the processes are there, the clock leaps to the next deadline whenever nothing else happens.
+#[tokio::test]
+async fn nothing_is_left_of_a_program_that_takes_too_long() {
+    for script in ["sleep 60", "trap '' TERM; while :; do sleep 1; done"] {
         let directory = tempfile::tempdir().unwrap();
+        let pids = directory.path().join("pids");
         let mut command = shell(&format!("{WITH_DESCENDANT} {script}"));
         command.directory = Some(directory.path().to_owned());
-        let limits = ProcessLimits {
-            output_bytes: 64 * 1024,
-            time: Duration::from_millis(time),
-        };
-        let ended = run(&command, limits, &CancellationToken::new(), |_| None::<()>).await;
-        assert_eq!(ended, Err(expected), "{script}");
-        assert!(are_gone(&directory.path().join("pids"), 2).await, "{script}");
+        let cancellation = CancellationToken::new();
+        let (ended, ()) = tokio::join!(run(&command, PLENTY, &cancellation, |_| None::<()>), async {
+            is_written(&pids, 1).await;
+            tokio::time::pause();
+        });
+        tokio::time::resume();
+        assert_eq!(ended, Err(ProcessError::TimedOut), "{script}");
+        assert!(are_gone(&pids, 2).await, "{script}");
     }
 }
 
@@ -227,33 +249,41 @@ async fn a_wait_that_is_given_up_loses_no_part_of_a_line() {
 
 #[tokio::test]
 async fn a_program_that_ends_ends_the_conversation() {
-    let mut process = InteractiveProcess::start(&shell("printf 'a\\nb'"), 1024).unwrap();
+    let mut process = InteractiveProcess::start(&shell("printf 'a\nb'"), 1024).unwrap();
     assert_eq!(process.next_line().await, Ok(Some(b"a".to_vec())));
-    // It was cut before its end, so nobody knows whether this is all of it.
+    // It was cut before its end, so nobody knows whether this is all of it. Whoever wants it can have it.
     assert_eq!(process.next_line().await, Ok(None));
-    // Nothing takes a question any more. Whether that or the end of the output is noticed first is up to the system.
-    process.send("anybody");
-    let noticed = process.next_line().await;
-    assert!(matches!(noticed, Ok(None) | Err(ProcessError::Closed)), "{noticed:?}");
+    assert_eq!(process.unfinished_line(), Some(b"b".to_vec()));
+    assert_eq!(process.unfinished_line(), None);
     assert_eq!(process.next_line().await, Ok(None));
 }
 
+/// It still reads. Many questions, because each one could reach it or not by chance.
+#[tokio::test]
+async fn a_program_that_closed_its_output_is_told_nothing_more() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut command = shell("echo last; exec >&-; while read -r line; do echo \"$line\"; done > heard");
+    command.directory = Some(directory.path().to_owned());
+    let mut process = InteractiveProcess::start(&command, 1024).unwrap();
+    assert_eq!(process.next_line().await, Ok(Some(b"last".to_vec())));
+    assert_eq!(process.next_line().await, Ok(None));
+    for _ in 0..50 {
+        process.send("anybody");
+        assert_eq!(process.next_line().await, Ok(None));
+    }
+    process.stop(Duration::from_secs(10), Duration::ZERO).await;
+    assert_eq!(std::fs::read_to_string(directory.path().join("heard")).unwrap(), "");
+}
+
+/// The question is longer than a pipe holds. A short one could still be written after the program closed its input: a
+/// child that another test starts at that moment has a copy of every pipe until it runs its own program.
 #[tokio::test]
 async fn what_a_program_said_can_be_read_after_it_stopped_listening() {
-    let mut process = InteractiveProcess::start(&shell("exec <&-; echo why; sleep 60"), 1024).unwrap();
-    let mut lines = Vec::new();
-    let mut refusals = 0;
-    while lines.is_empty() || refusals == 0 {
-        process.send("anybody");
-        match process.next_line().await {
-            Ok(line) => lines.push(line.unwrap()),
-            Err(error) => {
-                assert_eq!(error, ProcessError::Closed);
-                refusals += 1;
-            }
-        }
-    }
-    assert_eq!((lines, refusals), (vec![b"why".to_vec()], 1));
+    let mut process = InteractiveProcess::start(&shell("exec <&-; echo why; exec sleep 60"), 1024).unwrap();
+    process.send(&"y".repeat(300_000));
+    let both = [process.next_line().await, process.next_line().await];
+    assert!(both.contains(&Err(ProcessError::Closed)), "{both:?}");
+    assert!(both.contains(&Ok(Some(b"why".to_vec()))), "{both:?}");
 }
 
 /// Both pipes are full: the program does not read before all it wrote is read, and nothing is written meanwhile.
@@ -275,21 +305,36 @@ async fn a_question_that_is_not_taken_ends_with_the_wait_for_its_answer() {
     process.stop(Duration::ZERO, Duration::from_secs(5)).await;
 }
 
-/// `tr` writes all of it at once, where the `printf` of a shell may write each line for itself.
 #[tokio::test]
 async fn a_line_that_was_received_with_another_one_needs_no_wait() {
-    let mut process = InteractiveProcess::start(&shell("printf 'a,b,c' | tr , '\n'; sleep 60"), 1024).unwrap();
+    let mut process = have_said("printf 'a\\nb\\nc'", 1024).await;
     assert_eq!(process.received_line(), None);
     assert_eq!(process.next_line().await, Ok(Some(b"a".to_vec())));
     assert_eq!(process.received_line(), Some(b"b".to_vec()));
     assert_eq!(process.received_line(), None);
 }
 
-/// The limit is on what arrived, not on what was read of it.
+/// The limit is on what was received at once, not on what was read of it.
 #[tokio::test]
 async fn a_line_that_comes_with_too_much_is_not_read() {
-    let mut process = InteractiveProcess::start(&shell("printf 'fine,0123456789' | tr , '\n'; sleep 60"), 10).unwrap();
+    let mut process = have_said("printf 'fine\\n0123456789'", 10).await;
     assert_eq!(process.next_line().await, Err(ProcessError::OutputLimit));
+}
+
+/// What is asked for in between is not lost, and the program is told before anybody waits for it.
+#[tokio::test]
+async fn a_long_text_is_written_whole_on_request() {
+    let script =
+        "head -c 300000 /dev/zero | tr '\\0' x; echo; read -r line; echo \"${#line}\"; read -r line; echo $line";
+    let mut process = InteractiveProcess::start(&shell(script), 1024 * 1024).unwrap();
+    let end = process.send(&"y".repeat(300_000));
+    assert!(process.sent() < end);
+    process.flush().await;
+    assert_eq!(process.sent(), end);
+    assert_eq!(process.next_line().await.unwrap().unwrap().len(), 300_000);
+    assert_eq!(process.next_line().await, Ok(Some(b"300000".to_vec())));
+    assert_eq!(process.send("more"), end + 5);
+    assert_eq!(process.next_line().await, Ok(Some(b"more".to_vec())));
 }
 
 /// The whole conversation counts, in short lines or in one that never ends.

@@ -229,6 +229,10 @@ const claude = {
       model_scoped: [{ display_name: 'Opus', resets_at: '2026-03-29T02:30:00' }],
     }),
   ],
+  'the last second of four digits': [usage({ limits: [limit({ percent: null, resets_at: '9999-12-31T23:59:59' })] })],
+  'a moment after the end of a day': [
+    usage({ limits: [limit({ percent: null, resets_at: '2026-07-15T24:00:00.0001Z' })] }),
+  ],
   'the named members beside an unreadable list': [
     usage({ five_hour: { utilization: 1 }, limits: [{}], seven_day: 'none' }),
   ],
@@ -314,6 +318,47 @@ const observations = [
   }),
 ];
 
+/** Numbers past the range of a double, which JavaScript reads as infinities and cannot write. */
+const readers = {
+  codex: (result) => normalizeCodexAppServerQuotaObservation({ ...reader, accountScope: 'account', result }),
+  claude: (result) => normalizeClaudeAgentSdkQuotaObservation({ ...reader, result }),
+  opencode: (result) => normalizeOpenCodeUsageLimitsObservation({ ...reader, result }),
+};
+const available = JSON.stringify({ rateLimits: current({ planType: null }) });
+const allowance = JSON.stringify({ go: { rolling: meter() } });
+const limited = JSON.stringify({ rate_limits: { limits: [limit({ scope: null })] } });
+const outOfRange = [
+  ['codex', '1e400'],
+  ['codex', '{"rateLimits":1e400}'],
+  ['codex', available.replace('"rateLimitReachedType":null', '"rateLimitReachedType":1e400')],
+  ['codex', available.replace('"spendControlReached":false', '"spendControlReached":1e400')],
+  ['codex', available.replace('"individualLimit":null', '"individualLimit":1e400')],
+  ['codex', available.replace('"normalModelSlug":null', '"normalModelSlug":1e400')],
+  ['codex', available.replace('"primary":{', '"primary":1e400,"other":{')],
+  ['codex', available.replace('"secondary":null', '"secondary":1e400')],
+  ['codex', available.replace('"usedPercent":20', '"usedPercent":1e400')],
+  ['codex', available.replace('"windowDurationMins":300', '"windowDurationMins":1e400')],
+  ['codex', available.replace(String(RESETS_AT), '1e400')],
+  ['codex', available.replace('{', '{"rateLimitsByLimitId":1e400,"rateLimitResetCredits":1e400,')],
+  ['codex', available.replace('{', '{"rateLimitResetCredits":{"availableCount":1e400},')],
+  ['codex', available.replace('{', '{"rateLimitResetCredits":{"availableCount":1,"credits":[1e400]},')],
+  ['claude', '1e400'],
+  ['claude', '{"rate_limits":1e400}'],
+  ['claude', limited.replace('"percent":12', '"percent":1e400')],
+  ['claude', limited.replace('"scope":null', '"scope":1e400')],
+  ['claude', limited.replace('[{', '[1e400,{')],
+  ['opencode', '1e400'],
+  ['opencode', '{"go":1e400}'],
+  ['opencode', '{"go":{"rolling":1e400}}'],
+  ['opencode', allowance.replace(/"percent":[\d.]+/, '"percent":1e400')],
+  ['opencode', allowance.replace(/"resetsAt":\d+/, '"resetsAt":1e400')],
+].map(([provider, text]) => {
+  if (!text.includes('1e400')) {
+    throw new Error(`${provider}: ${text}`);
+  }
+  return { provider, text, expected: readers[provider](JSON.parse(text)) };
+});
+
 /** The status of some of the observations above, confirmed at another instant. */
 const CONFIRMATIONS = ['2026-07-15T10:20:00.000Z', '2026-07-15T09:00:00.000Z', 'never'];
 const SHOWN = [
@@ -370,6 +415,7 @@ const golden = {
   observedAt: OBSERVED_AT,
   timeZone: process.env.TZ,
   observations,
+  outOfRange,
   statuses,
   windowIds: windowIds.map((id) => ({
     id,

@@ -5,12 +5,12 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ai_usage_domain::json_input::from_str;
+use ai_usage_domain::json_input::{from_str, is_out_of_range};
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_platform::process::interactive::InteractiveProcess;
 use ai_usage_platform::process::{ProcessCommand, ProcessError};
 use serde_json::{Map, Value, json};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 
 const EXECUTABLE_VARIABLE: &str = "AI_USAGE_CODEX_EXECUTABLE";
 const HOME_VARIABLE: &str = "CODEX_HOME";
@@ -76,10 +76,14 @@ impl CodexAppServer {
         self.last_id += 1;
         let id = self.last_id;
         let question = json!({ "id": id, "method": method, "params": parameters });
-        self.process.send(&question.to_string());
-        timeout(ANSWERS_WITHIN, self.answer_to(id))
+        let asked_at = self.process.send(&question.to_string());
+        let deadline = Instant::now() + ANSWERS_WITHIN;
+        let answer = timeout_at(deadline, self.answer_to(id, asked_at))
             .await
-            .map_err(|_| CodexAppServerError::TimedOut)?
+            .map_err(|_| CodexAppServerError::TimedOut)?;
+        // A refusal may have been called for just before the answer. The answer holds whether or not the client takes it.
+        let _is_told = timeout_at(deadline, self.process.flush()).await.is_ok();
+        answer
     }
 
     /// Ends the client and waits until it is gone.
@@ -87,14 +91,16 @@ impl CodexAppServer {
         self.process.stop(Duration::ZERO, TERMINATES_WITHIN).await;
     }
 
-    async fn answer_to(&mut self, id: u32) -> Result<Value, CodexAppServerError> {
+    /// Waits for the answer to a question that ends there in what is sent. Before that point it is no answer.
+    async fn answer_to(&mut self, id: u32, asked_at: usize) -> Result<Value, CodexAppServerError> {
         loop {
             let line = self.process.next_line().await.map_err(ended)?;
             let line = line.ok_or(CodexAppServerError::Ended(ProcessError::Closed))?;
             let Some(mut answer) = self.answer_in(&line)? else {
                 continue;
             };
-            if answer.get("id").and_then(Value::as_f64) != Some(f64::from(id)) {
+            let is_asked = self.process.sent() >= asked_at;
+            if !is_asked || answer.get("id").and_then(Value::as_f64) != Some(f64::from(id)) {
                 continue;
             }
             if answer.contains_key("error") {
@@ -108,12 +114,17 @@ impl CodexAppServer {
     fn answer_in(&mut self, line: &[u8]) -> Result<Option<Map<String, Value>>, CodexAppServerError> {
         let line = std::str::from_utf8(line).map_err(|_| CodexAppServerError::Protocol)?;
         let line = line.strip_prefix('\u{feff}').unwrap_or(line);
-        let message: Map<String, Value> = from_str(line).map_err(|_| CodexAppServerError::Protocol)?;
+        let message = match from_str(line) {
+            Ok(Value::Object(message)) => message,
+            _ => return Err(CodexAppServerError::Protocol),
+        };
         if !message.get("method").is_some_and(Value::is_string) {
             return Ok(Some(message));
         }
         // A notification has no id. A request would have this program approve something, sign in or run a tool.
         if let Some(id) = message.get("id") {
+            // As JavaScript writes a number out of range.
+            let id = if is_out_of_range(id) { &Value::Null } else { id };
             let refusal = json!({ "code": -32_000, "message": "AI Usage does not authorize runtime requests" });
             self.process.send(&json!({ "id": id, "error": refusal }).to_string());
         }

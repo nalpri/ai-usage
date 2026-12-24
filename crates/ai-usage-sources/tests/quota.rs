@@ -211,16 +211,38 @@ async fn codex_cannot_make_this_program_do_anything() {
         &format!(
             "say '{{\"method\":\"notice\"}}'; say '{{\"id\":9,\"result\":\"of nobody\"}}'; say '{{}}'
             say '{{\"id\":\"a\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{}}}}'
-            ask; ask; say '{{\"id\":1,\"result\":{{}}}}'; ask
+            say '{{\"id\":1e400,\"method\":\"item/fileChange/requestApproval\"}}'
+            ask; ask; ask; say '{{\"id\":1,\"result\":{{}}}}'; ask
             ask; say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}'
             ask; say '{{\"id\":3,\"result\":{CODEX_LIMITS}}}'"
         ),
     );
     assert_eq!(client.read().await.unwrap().observation.state, QuotaState::Ok);
     assert_eq!(
-        client.noted("requests")[1],
-        r#"{"id":"a","error":{"code":-32000,"message":"AI Usage does not authorize runtime requests"}}"#
+        client.noted("requests")[1..3],
+        [
+            r#"{"id":"a","error":{"code":-32000,"message":"AI Usage does not authorize runtime requests"}}"#,
+            r#"{"id":null,"error":{"code":-32000,"message":"AI Usage does not authorize runtime requests"}}"#,
+        ]
     );
+}
+
+/// The request comes right before the last answer, which is all that this program waits for.
+#[tokio::test]
+async fn codex_is_refused_even_at_the_end() {
+    let client = Client::new(
+        LiveQuota::Codex,
+        &format!(
+            "trap '' TERM; ask; say '{{\"id\":1}}'; ask; ask; say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}'; ask
+            say '{{\"id\":\"late\",\"method\":\"item/commandExecution/requestApproval\"}}' > \"$HOME/both\"
+            say '{{\"id\":3,\"result\":{CODEX_LIMITS}}}' >> \"$HOME/both\"
+            cat \"$HOME/both\"; ask"
+        ),
+    );
+    assert_eq!(client.read().await.unwrap().observation.state, QuotaState::Ok);
+    let requests = client.noted("requests");
+    assert_eq!(requests.len(), 5, "{requests:?}");
+    assert!(requests[4].starts_with(r#"{"id":"late","error":"#), "{requests:?}");
 }
 
 #[tokio::test]
@@ -260,6 +282,17 @@ async fn codex_fails_with_the_reasons_of_the_reference() {
             Protocol,
         ),
         ("no object", Client::new(LiveQuota::Codex, "say '[1]'; ask"), Protocol),
+        ("a number", Client::new(LiveQuota::Codex, "say 1e400; ask"), Protocol),
+        (
+            "a number for an account",
+            codex(r#""result":{"account":1e400}"#, ""),
+            Protocol,
+        ),
+        (
+            "a number for the limits",
+            codex_answering(r#"{"accountId":"account-one","rateLimits":1e400}"#),
+            MalformedResult,
+        ),
         (
             "a line that does not end",
             Client::new(
@@ -271,15 +304,30 @@ async fn codex_fails_with_the_reasons_of_the_reference() {
             ),
             Protocol,
         ),
-        // `tr` writes both lines at once.
+        // `cat` writes a small file at once, so both arrive together.
         (
             "an answer before the question",
             Client::new(
                 LiveQuota::Codex,
                 &format!(
                     "ask; say '{{\"id\":1}}'; ask; ask
-                    printf '%s~%s~' '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}' '{{\"id\":3,\"result\":{CODEX_LIMITS}}}' | tr '~' '\\n'
-                    ask"
+                    say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}' > \"$HOME/both\"
+                    say '{{\"id\":3,\"result\":{CODEX_LIMITS}}}' >> \"$HOME/both\"
+                    cat \"$HOME/both\"; ask"
+                ),
+            ),
+            Protocol,
+        ),
+        // The refusal fills the pipe, so the question after it cannot have been written.
+        (
+            "an answer before the question left",
+            Client::new(
+                LiveQuota::Codex,
+                &format!(
+                    "ask; say '{{\"id\":1}}'; ask; ask; long=$(head -c 200000 /dev/zero | tr '\\0' x)
+                    say \"{{\\\"id\\\":\\\"$long\\\",\\\"method\\\":\\\"approve\\\"}}\"
+                    say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}'; sleep 0.3
+                    say '{{\"id\":3,\"result\":{CODEX_LIMITS}}}'; sleep 0.3"
                 ),
             ),
             Protocol,
@@ -590,6 +638,12 @@ async fn claude_may_answer_without_limits() {
         (signed_out, none, QuotaState::AuthRequired),
         ("{}", none, QuotaState::Unsupported),
         ("null", "\"another shape\"", QuotaState::Unsupported),
+        ("1e400", "1e400", QuotaState::Unsupported),
+        (
+            r#"{"account":1e400}"#,
+            r#"{"rate_limits":1e400}"#,
+            QuotaState::Unsupported,
+        ),
         (
             "{}",
             r#"{"rate_limits":{"limits":[{"renamed":1}]}}"#,
@@ -618,11 +672,12 @@ async fn claude_writes_its_diagnostics_when_it_is_asked_to() {
 #[tokio::test]
 async fn claude_can_be_slow_and_talkative_and_gets_nothing_else() {
     let behaviour = format!(
-        "say 'a diagnostic'; say ''; say '[1]'; say '5'; say '{{}}'; say '{{\"type\":\"system\"}}'
+        "say 'a diagnostic'; say ''; say '[1]'; say '5'; say 1e400; say '{{}}'; say '{{\"type\":\"system\"}}'
         say '{{\"type\":\"result\"}}'; say '{{\"type\":\"control_response\",\"response\":{{}}}}'; printf '\\377\\n'
         say '{{\"type\":\"control_request\",\"request_id\":\"theirs\",\"request\":{{\"subtype\":\"can_use_tool\"}}}}'
-        answer 1 success null; answer 2 success null
-        ask; handshake=$id; ask; usage=$id; ask; sleep 0.2; answer nobody success '{{}}'
+        say '{{\"type\":\"control_request\",\"request_id\":1e400}}'
+        answer 1 success null; answer 2 success null; say '{{\"type\":\"result\",\"is_error\":true,\"errors\":[\"one\"]}}'
+        ask; handshake=$id; ask; usage=$id; ask; ask; sleep 0.2; answer nobody success '{{}}'
         printf '{{\"type\":\"control_response\",\"response\":'; sleep 0.2
         say '{{\"subtype\":\"success\",\"request_id\":\"'\"$usage\"'\",\"response\":{CLAUDE_LIMITS}}}}}'
         say '{{\"type\":\"result\",\"startup_failure_reason\":\"proxy_invalid\"}}'; answer \"$usage\" error null
@@ -632,16 +687,41 @@ async fn claude_can_be_slow_and_talkative_and_gets_nothing_else() {
     assert_eq!(client.read().await.unwrap().observation.state, QuotaState::Ok);
     client.is_gone(2).await;
     assert_eq!(
-        client.noted("requests")[2],
-        r#"{"type":"control_response","response":{"subtype":"error","request_id":"theirs","error":"AI Usage answers no request."}}"#
+        client.noted("requests")[2..4],
+        [
+            r#"{"type":"control_response","response":{"subtype":"error","request_id":"theirs","error":"AI Usage answers no request."}}"#,
+            r#"{"type":"control_response","response":{"subtype":"error","request_id":null,"error":"AI Usage answers no request."}}"#,
+        ]
     );
+}
+
+/// The library of the vendor reads a last line without its end, and the one of Codex is not read.
+#[tokio::test]
+async fn claude_may_leave_out_the_last_line_break() {
+    // The shell drops the line break at the end of `$(…)`.
+    let behaviour = format!(
+        "ask; handshake=$id; ask; answer \"$handshake\" success '{{}}'
+        printf '%s' \"$(answer \"$id\" success '{CLAUDE_LIMITS}')\"; exit 0"
+    );
+    let read = Client::new(LiveQuota::Claude, &behaviour).read().await.unwrap();
+    assert_eq!(read.observation.state, QuotaState::Ok);
+
+    let refusal = r#"{"type":"result","is_error":true,"errors":[],"startup_failure_reason":"org_pin_mismatch"}"#;
+    let client = Client::new(LiveQuota::Claude, &format!("printf '%s' '{refusal}'; exit 1"));
+    assert_eq!(reason_of(client.read().await), Some(AuthRequired));
 }
 
 /// What the collector of the reference makes of the same lines, with the library of the vendor.
 #[tokio::test]
 async fn claude_fails_with_the_reasons_of_the_reference() {
     let refusal = |reason: &str| {
-        format!("say '{{\"type\":\"result\",\"is_error\":true,\"startup_failure_reason\":{reason}}}'; exit 1")
+        let result = format!(r#"{{"type":"result","is_error":true,"errors":[],"startup_failure_reason":{reason}}}"#);
+        format!("say '{result}'; exit 1")
+    };
+    // The library fails on it before anybody can read the reason.
+    let unreadable = |errors: &str| {
+        let result = r#"{"type":"result","is_error":true,"startup_failure_reason":"org_pin_mismatch""#;
+        format!("say '{result}{errors}}}'; ask; ask; ask")
     };
     let both = "ask; handshake=$id; ask; usage=$id;";
     let handshake = format!("{both} answer \"$handshake\" success '{{}}';");
@@ -663,6 +743,9 @@ async fn claude_fails_with_the_reasons_of_the_reference() {
             StartupFailure,
             Some("proxy_invalid"),
         ),
+        (unreadable(""), Protocol, None),
+        (unreadable(r#","errors":"one""#), Protocol, None),
+        (unreadable(r#","errors":[1]"#), Protocol, None),
         ("echo personal >&2; exit 1".to_owned(), Protocol, None),
         ("exit 0".to_owned(), Protocol, None),
         (format!("{handshake} exit 0"), Protocol, None),
@@ -753,6 +836,8 @@ async fn opencode_fails_with_the_reasons_of_the_reference() {
         ("say '{}'", MalformedResult),
         ("say '[]'", MalformedResult),
         ("say '{\"data\":[]}'", MalformedResult),
+        ("say '{\"data\":1e400}'", MalformedResult),
+        ("say 1e400", MalformedResult),
         ("say '{\"data\":null}'", AuthRequired),
     ] {
         let error = Client::new(LiveQuota::OpenCode, behaviour).read().await.unwrap_err();

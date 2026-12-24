@@ -17,7 +17,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ai_usage_domain::json_input::from_str;
+use ai_usage_domain::json_input::{from_str, is_out_of_range};
 use ai_usage_domain::quota::claude::observe;
 use ai_usage_domain::quota::reading::Reading;
 use ai_usage_platform::process::environment::Environment;
@@ -170,12 +170,13 @@ impl Session {
         loop {
             let line = match self.process.next_line().await {
                 Ok(Some(line)) => line,
-                Ok(None) => {
-                    return Err(QuotaError::new(
+                // The library reads a last line that has no end, and so does this.
+                Ok(None) => self.process.unfinished_line().ok_or_else(|| {
+                    QuotaError::new(
                         QuotaErrorReason::Protocol,
                         "The Claude process ended before it answered the quota read.",
-                    ));
-                }
+                    )
+                })?,
                 // It does not listen any more, and may have said why.
                 Err(ProcessError::Closed) => continue,
                 Err(error) => return Err(conversation_failure(error)),
@@ -198,6 +199,9 @@ impl Session {
                 }
                 Some("control_request") => self.refuse(&message),
                 Some("result") => {
+                    if is_unreadable_failure(&message) {
+                        return Err(malformed());
+                    }
                     if let Some(refusal) = startup_refusal(&message) {
                         return Ok(Message::StartupRefusal(refusal));
                     }
@@ -210,11 +214,13 @@ impl Session {
 
     /// The client can ask as well, to use a tool for instance. Nothing here may allow it.
     fn refuse(&mut self, message: &Value) {
+        // As JavaScript writes a number out of range.
+        let id = message.get("request_id").filter(|id| !is_out_of_range(id));
         let refusal = json!({
             "type": "control_response",
             "response": {
                 "subtype": "error",
-                "request_id": message.get("request_id"),
+                "request_id": id,
                 "error": "AI Usage answers no request.",
             },
         });
@@ -283,6 +289,18 @@ const STARTUP_REFUSALS: [(&str, QuotaErrorReason); 19] = [
     ("worktree_resume_refused", QuotaErrorReason::StartupFailure),
     ("worktree_unverified", QuotaErrorReason::StartupFailure),
 ];
+
+/// Whether a result says that it failed and not how, in a list of texts. The library of the vendor fails on such a line,
+/// even when it names a reason not to start.
+fn is_unreadable_failure(message: &Value) -> bool {
+    let is_listed = message
+        .get("errors")
+        .and_then(Value::as_array)
+        .is_some_and(|errors| errors.iter().all(Value::is_string));
+    message.get("is_error") == Some(&Value::Bool(true))
+        && message.get("subtype").is_none_or(|subtype| subtype != "success")
+        && !is_listed
+}
 
 /// The result that the client writes instead of an answer when it refuses to start.
 fn startup_refusal(message: &Value) -> Option<QuotaError> {

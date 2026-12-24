@@ -1,6 +1,7 @@
 //! The quota observations, held to what the TypeScript application reads in the same answers.
 //! `tests/golden/make-quota.js` writes the expected values.
 
+use ai_usage_domain::json_input::from_str;
 use ai_usage_domain::quota::codex::{is_availability_window, window_model};
 use ai_usage_domain::quota::observation::QuotaObservation;
 use ai_usage_domain::quota::reading::Reading;
@@ -16,6 +17,7 @@ struct Golden {
     observed_at: jiff::Timestamp,
     time_zone: String,
     observations: Vec<Observed>,
+    out_of_range: Vec<Extreme>,
     statuses: Vec<Confirmed>,
     window_ids: Vec<WindowId>,
     heads: Vec<Heads>,
@@ -27,6 +29,13 @@ struct Observed {
     name: String,
     answer: Value,
     account: Option<Value>,
+    expected: Value,
+}
+
+#[derive(Deserialize)]
+struct Extreme {
+    provider: String,
+    text: String,
     expected: Value,
 }
 
@@ -68,7 +77,7 @@ fn golden() -> Golden {
 }
 
 #[expect(clippy::unwrap_used, reason = "a zone that every host knows")]
-fn observe(golden: &Golden, observed: &Observed) -> Option<QuotaObservation> {
+fn observe(golden: &Golden, provider: &str, answer: &Value, account: Option<&Value>) -> Option<QuotaObservation> {
     let reading = |account: Option<&str>| Reading {
         account_scope: account.map(str::to_owned),
         machine_id: "machine-one".to_owned(),
@@ -76,10 +85,10 @@ fn observe(golden: &Golden, observed: &Observed) -> Option<QuotaObservation> {
         observed_at: golden.observed_at,
         time_zone: TimeZone::get(&golden.time_zone).unwrap(),
     };
-    match observed.provider.as_str() {
-        "codex" => codex::observe(reading(Some("account")), &observed.answer),
-        "claude" => claude::observe(reading(None), &observed.answer, observed.account.as_ref()),
-        _ => opencode::observe(reading(None), &observed.answer),
+    match provider {
+        "codex" => codex::observe(reading(Some("account")), answer),
+        "claude" => claude::observe(reading(None), answer, account),
+        _ => opencode::observe(reading(None), answer),
     }
 }
 
@@ -94,12 +103,27 @@ fn every_answer_reads_as_the_reference_reads_it() {
     let golden = golden();
     for observed in &golden.observations {
         assert_eq!(
-            text(&observe(&golden, observed)),
+            text(&observe(
+                &golden,
+                &observed.provider,
+                &observed.answer,
+                observed.account.as_ref()
+            )),
             text(&observed.expected),
             "{}: {}",
             observed.provider,
             observed.name
         );
+    }
+}
+
+#[test]
+fn a_number_out_of_range_reads_as_the_reference_reads_it() {
+    let golden = golden();
+    for extreme in &golden.out_of_range {
+        let answer: Value = from_str(&extreme.text).unwrap();
+        let observation = observe(&golden, &extreme.provider, &answer, None);
+        assert_eq!(text(&observation), text(&extreme.expected), "{}", extreme.text);
     }
 }
 
@@ -136,7 +160,7 @@ fn the_latest_observation_is_dated_by_its_last_confirmation() {
         let is_shown =
             |observed: &&Observed| observed.provider == confirmed.provider && observed.name == confirmed.name;
         let observed = golden.observations.iter().find(is_shown).unwrap();
-        let observation = observe(&golden, observed).unwrap();
+        let observation = observe(&golden, &observed.provider, &observed.answer, observed.account.as_ref()).unwrap();
         let status = ProviderStatus::of_latest(observation, &confirmed.last_observed_at);
         assert_eq!(text(&status), text(&confirmed.expected), "{}", confirmed.name);
     }
