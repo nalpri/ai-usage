@@ -29,7 +29,8 @@ bun run verification candidate <directory> [<scenario>...] [--keep <directory>] 
 
 A complete run takes a few minutes. `verify --fast` leaves out the checks that
 repeat at length what others sample, and those that depend on real time. It
-names what it left out and files no receipt.
+names what it left out and files no receipt. `verify --part H2 H9` runs these two
+packets and not what they rest on. It says what that is, and files no receipt.
 
 The reference lives in `~/.cache/ai-usage-verification`, or in the absolute
 path `AI_USAGE_VERIFICATION_CACHE` names. It comes from the Git objects of the
@@ -754,12 +755,26 @@ attention.
 
 ### CI
 
-| Change | What the `Verification Harness` job runs |
+| Change | What runs |
 | --- | --- |
 | The harness itself | The guard, then the complete run |
 | A push to `main` | The complete run |
 | The toolchain only: `package.json`, `bun.lock`, `bunfig.toml` or the workflow | The guard, then the fast run |
 | Anything else | Nothing yet. The first port packet connects its own run |
+
+Either run is cut in three parts of about the same length, which run side by side
+with `verify --part`. The matrix of the job `verification-parts` says which
+packets are in which part. Every packet has to be in exactly one, and
+`tools/pr-checks-verification-parts.test.ts` fails when a new one is forgotten.
+
+Packets rest on each other, and a part does not wait for the others. Within a
+part the order holds, and nothing runs that rests on a packet of the same part
+which failed. What a part takes for granted from another one is printed as
+`restsOn`. So a part alone proves nothing. The job `Verification Harness` needs
+all of them, runs whatever became of them, and passes only if each one passed. It
+is the one to require. No packet reads what another one found. They only share
+clean runs of the reference, which a part makes again where it needs them: H3, H4
+and H7 stay together because they use the same ones.
 
 Receipts are recorded by hand after a complete run on the machine that measured
 the baseline. CI repeats the checks and does not read them.
