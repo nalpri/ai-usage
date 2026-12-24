@@ -7,7 +7,8 @@
 
 mod support;
 
-use std::time::Instant;
+use std::fs::File;
+use std::time::{Instant, SystemTime};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
@@ -20,7 +21,7 @@ use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle, Pol
 use ai_usage_store::StoreSnapshot;
 use rustix::process::Signal;
 use serde_json::{Value, json};
-use support::{LONGEST, Machine, answering};
+use support::{ACCOUNT, LONGEST, Machine, answering};
 use tokio_util::sync::CancellationToken;
 
 const CODEX: SourceId = SourceId::CodexUsageLimits;
@@ -294,12 +295,20 @@ async fn an_engine_that_was_killed_is_replaced() {
     let machine = Machine::new(&answering());
     let killed = machine.serve().await;
     let before = machine.status().await;
+    let id = killed.id();
     killed.signal(Signal::KILL);
     killed.ended().await;
     assert!(machine.path("state/rendezvous.json").exists());
+    // It may have been writing an event, and then it leaves the lock of the log. That one counts for half a minute, during
+    // which another engine says that it writes none. This one comes later.
+    let lock = machine.path("logs/wide-events.lock");
+    std::fs::write(&lock, format!("{id}\n0\n")).unwrap();
+    let left = File::options().write(true).open(&lock).unwrap();
+    left.set_modified(SystemTime::UNIX_EPOCH).unwrap();
     let next = machine.serve().await;
     assert_ne!(machine.status().await.instance_id(), before.instance_id());
     assert_eq!(next.stop().await, (Some(0), String::new()));
+    assert!(!lock.exists());
 }
 
 #[tokio::test]
@@ -368,7 +377,11 @@ async fn a_command_that_a_stop_ends_is_told_so() {
 /// The engine waits for a command that changed something, and that one for a source. Neither waits for ever.
 #[tokio::test]
 async fn a_source_that_does_not_end_keeps_no_engine() {
-    let machine = Machine::new(STUBBORN);
+    // Each answer comes in time, so the client is given up long after the engine is told to end, also on a slow machine.
+    let answers = format!(
+        "sleep 10; say '{{\"id\":1,\"result\":{{}}}}'; ask; ask; sleep 10; say '{{\"id\":2,\"result\":{ACCOUNT}}}'"
+    );
+    let machine = Machine::new(&format!("trap '' TERM; leave_behind; arrive; ask; {answers}; stay"));
     let engine = machine.serve().await;
     machine.has("home/arrived").await;
     let enabling = Command::SetSourceEnabled {
