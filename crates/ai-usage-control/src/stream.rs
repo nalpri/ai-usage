@@ -51,10 +51,14 @@ impl EventStream {
                 .map_err(|_| ControlError::known(ErrorCode::TransportFailed, OPERATION))?;
             match chunk {
                 Some(bytes) => self.frames.push(&bytes),
-                None => return Ok(None),
+                None => return self.frames.end().map(|()| None),
             }
         }
     }
+}
+
+fn not_text() -> ControlError {
+    ControlError::invalid(OPERATION, "Usage engine event stream is not valid UTF-8.")
 }
 
 fn read(frame: &Frame) -> Result<Event, ControlError> {
@@ -113,8 +117,7 @@ impl Frames {
             };
             let line = unread.get(..length).unwrap_or_default().to_vec();
             read += length + 1;
-            let line = String::from_utf8(line)
-                .map_err(|_| ControlError::invalid(OPERATION, "Usage engine event stream is not valid UTF-8."))?;
+            let line = String::from_utf8(line).map_err(|_| not_text())?;
             frame = self.take(line.strip_suffix('\r').unwrap_or(&line))?;
         }
         self.rest.drain(..read);
@@ -126,6 +129,14 @@ impl Frames {
             ));
         }
         Ok(frame)
+    }
+
+    /// What is left when the stream ends is no event. It still has to be the beginning of one.
+    fn end(&self) -> Result<(), ControlError> {
+        match std::str::from_utf8(&self.rest) {
+            Ok(_) => Ok(()),
+            Err(_) => Err(not_text()),
+        }
     }
 
     /// Takes one line, and gives the frame that an empty one ends.

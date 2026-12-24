@@ -2,10 +2,9 @@
 
 use std::borrow::Cow;
 use std::fmt;
-use std::io;
 
 use ai_usage_domain::json_input::is_out_of_range;
-use serde::Serialize;
+use ai_usage_domain::json_output;
 use serde_json::{Map, Value};
 
 use crate::error::ContractError;
@@ -291,33 +290,10 @@ pub(crate) fn each<'a, T>(
 
 /// Refuses a document that JSON would write in more than `maximum` bytes.
 pub(crate) fn within_size(value: &Value, maximum: usize, subject: &str) -> Result<(), ContractError> {
-    if size_of(value) <= maximum {
+    if json_output::stringify(value).len() <= maximum {
         Ok(())
     } else {
         Err(ContractError::invalid(format!("{subject} exceeds its byte limit.")))
-    }
-}
-
-/// How many bytes the JSON of a value takes, without writing it anywhere.
-pub(crate) fn size_of(value: &impl Serialize) -> usize {
-    struct Counter(usize);
-
-    impl io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0 = self.0.saturating_add(bytes.len());
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut counter = Counter(0);
-    match serde_json::to_writer(&mut counter, value) {
-        Ok(()) => counter.0,
-        // A value that has no JSON has no size that fits.
-        Err(_) => usize::MAX,
     }
 }
 

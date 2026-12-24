@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_domain::json_output;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -11,7 +12,7 @@ use crate::command::CommandName;
 use crate::error::ContractError;
 use crate::identity::{ConfirmationToken, DocumentDigest, Instant, PublicationRevision};
 use crate::javascript::{cut_bytes, units};
-use crate::reading::{Field, Members, Read, count, each, flag, hold, object, read, shaped, size_of, text, word};
+use crate::reading::{Field, Members, Read, count, each, flag, hold, object, read, shaped, text, word};
 use crate::routing::RoutingQualification;
 use crate::source_control::{SourceEntry, as_count};
 use crate::vocabulary::{Word, vocabulary};
@@ -274,7 +275,7 @@ impl DelegationQualification {
         members.required("outcome", word::<QualificationOutcome>)?;
         members.required("qualificationId", identifier())?;
         members.required("schemaVersion", count(1, 1))?;
-        if size_of(field.value()) > bounds::QUALIFICATION {
+        if json_output::stringify(field.value()).len() > bounds::QUALIFICATION {
             return field.refused(format!("Expected at most {} bytes", bounds::QUALIFICATION));
         }
         object(field).map(Self)
@@ -425,7 +426,7 @@ fn identifier() -> impl Fn(&Field<'_>) -> Read<String> {
 fn collection(field: &Field<'_>) -> Read<Output> {
     let members = answer(field, "collection", &["publication", "sources"])?;
     let source = |field: &Field<'_>| {
-        if size_of(field.value()) > bounds::SOURCE_ENTRY {
+        if json_output::stringify(field.value()).len() > bounds::SOURCE_ENTRY {
             return field.refused(format!("Expected at most {} bytes", bounds::SOURCE_ENTRY));
         }
         SourceEntry::read_field(field)
@@ -667,8 +668,10 @@ pub fn bound_issues(issues: &[ConfigurationIssue]) -> Vec<ConfigurationIssue> {
              them."
         ),
     };
+    // An issue holds two texts, so it always has a JSON.
+    let size_of = |issue: &ConfigurationIssue| json_output::to_vec(issue).map_or(usize::MAX, |json| json.len());
     // Room for the closing entry with the largest count it can have.
-    let reserved = size_of(&closing(issues.len())) + 1;
+    let reserved = size_of(&closing(issues.len())).saturating_add(1);
     let mut listed: Vec<ConfigurationIssue> = Vec::new();
     let mut size = 2;
     for issue in issues {
@@ -676,7 +679,7 @@ pub fn bound_issues(issues: &[ConfigurationIssue]) -> Vec<ConfigurationIssue> {
             path: bound_message(&issue.path),
             reason: bound_message(&issue.reason),
         };
-        let added = size_of(&issue) + usize::from(!listed.is_empty());
+        let added = size_of(&issue).saturating_add(usize::from(!listed.is_empty()));
         // The last one needs no room for a closing entry, since nothing is left out after it.
         let is_last = listed.len() + 1 == issues.len();
         let (largest_size, largest_count) = if is_last {
@@ -727,7 +730,7 @@ mod tests {
 
         let long = bound_issues(&issues(64, &"\"".repeat(2000)));
         let listed = long.len() - 1;
-        assert!(size_of(&long) <= 32 * 1024);
+        assert!(json_output::to_vec(&long).unwrap().len() <= 32 * 1024);
         assert!(long[listed].reason.starts_with(&format!("{} more", 64 - listed)));
         assert!(listed > 10, "{listed}");
     }

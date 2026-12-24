@@ -8,7 +8,7 @@
 //!   and which it writes back as `null`. A [`Value`] cannot hold one, so it holds an object in its place that
 //!   [`is_out_of_range`] knows. Whoever expects a number, a null, a text or a list refuses it, and whoever does not look
 //!   at that member never meets it. Whoever takes an object without a required member has to ask.
-//!   `ai_usage_store::json` writes it as `null`; `serde_json` would write the object.
+//!   [`json_output::stringify`](crate::json_output::stringify) writes it as `null`; `serde_json` would write the object.
 //!
 //! What still differs from the TypeScript application:
 //!
