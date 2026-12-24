@@ -31,8 +31,8 @@ type Id = contract::FocusedOverview;
 /// A part of a timeline that no Session is in. No other is shorter, so an answer has room for no more than so many of these.
 const LEAST_BUCKET: &str = concat!(
     r#"{"byKey":{},"date":"1970-01-01T00:00:00.000Z","#,
-    r#""priceMeasurement":{"knownCost":0.0,"state":"zero","unpricedFreshTokens":0},"#,
-    r#""sessions":0,"tokens":0,"total":0.0,"unclassified":null},"#,
+    r#""priceMeasurement":{"knownCost":0,"state":"zero","unpricedFreshTokens":0},"#,
+    r#""sessions":0,"tokens":0,"total":0,"unclassified":null},"#,
 );
 
 impl Answer<Id> for Services {
@@ -556,6 +556,8 @@ fn axis_of(axis: Axis) -> Described<(contract::AxisDomain, Vec<contract::AxisTic
 
 #[cfg(test)]
 mod tests {
+    use ai_usage_contract::answer::to_json;
+
     use super::*;
 
     #[test]
@@ -569,6 +571,8 @@ mod tests {
             total: Amount::new(0.0).unwrap(),
             unclassified: None,
         };
-        assert_eq!(serde_json::to_string(&bucket).unwrap().len() + 1, LEAST_BUCKET.len());
+        let written = to_json(&bucket, LEAST_BUCKET.len()).unwrap();
+        // A comma follows it.
+        assert_eq!(written.len() + 1, LEAST_BUCKET.len());
     }
 }

@@ -170,6 +170,7 @@ name = "ai-usage-platform"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "regex",
  "rustix",
  "serde",
  "serde_json",
