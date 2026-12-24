@@ -16,6 +16,12 @@ export interface Mutation {
   readonly scenario: Scenario;
 }
 
+/**
+ * Source text for the directory, with its last slash, in which a fault that comes once remembers that it came. No
+ * comparison looks into it, so that the fault is never noticed by what it remembers. A running engine has made it.
+ */
+export const PRIVATE_PLACE = "(process.env.HOME + '/.config/ai-usage/engine/')";
+
 export const rejectionsExpectedOf = ({ invariants, parity, scenario }: Mutation): Rejection[] => [
   ...invariants.map((name) => ({ code: 'invariant', identity: `${scenario.id}/${name}` })),
   ...Object.entries(parity).flatMap(([code, actions]) =>

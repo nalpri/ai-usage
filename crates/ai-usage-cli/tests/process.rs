@@ -22,7 +22,7 @@ use ai_usage_control::token::Token;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::{Value, json};
-use support::{Answer, INSTANCE, Machine, installed, source, status};
+use support::{Answer, INSTANCE, Machine, answering, installed, source, status};
 
 /// Longer than anything here should ever need.
 const LONGEST: Duration = Duration::from_secs(30);
@@ -62,15 +62,6 @@ fn collected_with(pointer: &str, value: Value) -> Value {
     let mut outcome = collected();
     *outcome.pointer_mut(pointer).unwrap() = value;
     outcome
-}
-
-/// A script that answers with this outcome, for the command that it is asked for.
-fn answering(outcome: &Value) -> String {
-    let outcome = outcome.to_string();
-    assert!(!outcome.contains('\''));
-    format!(
-        "id=${{1#*'\"commandId\":\"'}}\noutcome='{outcome}'\nprintf '%s\\n' \"${{outcome%%<command>*}}${{id%%'\"'*}}${{outcome#*<command>}}\"\n"
-    )
 }
 
 /// Leaves a sign that an engine was started, which most tests do not want.
@@ -115,12 +106,7 @@ fn an_empty_machine_stays_empty() {
             Some(""),
             "The Rust command line does not have the command `delegation` yet. Use the TypeScript application.\n",
         ),
-        (
-            "--since 24h",
-            64,
-            Some(""),
-            "The Rust command line does not have the command `report` yet. Use the TypeScript application.\n",
-        ),
+        ("--since 24", 1, Some(""), "Error: --since expects e.g. 24h, 30d, 12w\n"),
     ] {
         let answer = machine.run(line);
         assert_eq!((answer.code, answer.stderr.as_str()), (Some(code), stderr), "{line}");
@@ -286,13 +272,14 @@ fn nothing_is_lost_in_a_pipe_that_is_full_for_a_while() {
 fn a_program_that_waits_for_its_reader_still_listens() {
     let machine = Machine::new();
     let (hang_up, interrupt, terminate) = ((Signal::HUP, 129), (Signal::INT, 130), (Signal::TERM, 143));
-    // It waits for its reader until one of them comes again, whatever came in between.
-    for (told, comes_again) in [
-        (vec![hang_up], false),
+    // It waits for its reader until one of them comes again, whatever came in between. Nobody may ever read when the
+    // terminal was closed.
+    for (told, does_end) in [
         (vec![interrupt], false),
         (vec![terminate], false),
-        (vec![hang_up, interrupt, terminate], false),
-        (vec![hang_up, hang_up], true),
+        (vec![interrupt, terminate], false),
+        (vec![hang_up], true),
+        (vec![interrupt, hang_up], true),
         (vec![interrupt, interrupt], true),
         (vec![terminate, terminate], true),
         (vec![interrupt, terminate, interrupt], true),
@@ -312,7 +299,7 @@ fn a_program_that_waits_for_its_reader_still_listens() {
             sleep(Duration::from_millis(100));
             code = Some(*its_code);
         }
-        if comes_again {
+        if does_end {
             assert_eq!(finish(child).code, code, "{told:?}");
             assert_eq!(read_after(reader, length), "");
         } else {
@@ -601,22 +588,129 @@ fn an_engine_that_cannot_be_used_is_never_replaced() {
     assert!(machine.at("temporary/started").exists());
 }
 
+/// It lacks a source of the report, but it never got the command.
+#[test]
+fn a_request_that_failed_is_no_source_that_is_missing() {
+    let machine = Machine::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    leave(&machine, &file_of(&machine, &listener));
+    let mut found = status();
+    for source in found["sourceControl"]["sources"].as_array_mut().unwrap() {
+        source["availability"] = json!("unsupported");
+    }
+    let serving = std::thread::spawn(move || {
+        let failure = json!({
+            "error": { "code": "command-failed", "message": "It broke." },
+            "ok": false,
+            "protocolVersion": 5,
+        });
+        serve_once(&listener, 200, &found);
+        serve_once(&listener, 500, &failure);
+    });
+    assert_eq!(machine.run("report"), Answer::failed("Usage engine command failed."));
+    serving.join().unwrap();
+}
+
+/// The command failed because of the source only if the engine lacks one, and says nothing but that it failed.
+#[test]
+fn a_running_engine_without_every_source_fails_as_a_report_that_is_not_ported() {
+    let machine = Machine::new();
+    let not_ported = "The Rust command line does not have the command `report` yet. Use the TypeScript application.\n";
+    let not_ported = Answer {
+        code: Some(64),
+        stdout: String::new(),
+        stderr: not_ported.to_owned(),
+    };
+    for (availability, code, expected) in [
+        ("unsupported", "command-failed", not_ported),
+        (
+            "detected",
+            "command-failed",
+            Answer::failed("Usage engine command failed."),
+        ),
+        (
+            "unsupported",
+            "aborted",
+            Answer::failed("Usage engine request was aborted."),
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        leave(&machine, &file_of(&machine, &listener));
+        let mut found = status();
+        for source in found["sourceControl"]["sources"].as_array_mut().unwrap() {
+            if source["id"] == "cursor.sessions" {
+                source["availability"] = json!(availability);
+            }
+        }
+        let serving = std::thread::spawn(move || fail_a_report(&listener, &found, code));
+        assert_eq!(machine.run("report"), expected, "{availability}, {code}");
+        serving.join().unwrap();
+    }
+}
+
+/// Takes the command of a report as an engine with this status, and tells later that it failed.
+fn fail_a_report(listener: &TcpListener, status: &Value, code: &str) {
+    let mut events = loop {
+        let mut asked = accepted(listener);
+        if request_of(&mut asked).starts_with("GET /v1/events ") {
+            break asked;
+        }
+        respond(&mut asked, 200, status);
+    };
+    events
+        .write_all(b"HTTP/1.1 200 X\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n")
+        .unwrap();
+    let mut tell = |event: Value| {
+        let event_id = event["eventId"].as_str().unwrap();
+        let frame = format!("id: {event_id}\nevent: usage-engine\ndata: {event}\n\n");
+        events.write_all(frame.as_bytes()).unwrap();
+    };
+    tell(json!({
+        "event": "status",
+        "eventId": "status-1",
+        "instanceId": INSTANCE,
+        "sequence": 1,
+        "status": status,
+    }));
+
+    let mut asked = accepted(listener);
+    let request = request_of(&mut asked);
+    assert!(request.starts_with("POST /v1/commands "), "{request}");
+    let length = request.lines().find_map(|line| line.strip_prefix("content-length: "));
+    let mut body = vec![0; length.unwrap().parse().unwrap()];
+    asked.read_exact(&mut body).unwrap();
+    let request: Value = serde_json::from_slice(&body).unwrap();
+    let command_id = &request["commandId"];
+    let taken = json!({
+        "admission": "accepted",
+        "commandId": command_id,
+        "instanceId": INSTANCE,
+        "ok": true,
+        "protocolVersion": 5,
+    });
+    respond(&mut asked, 200, &taken);
+    tell(json!({
+        "completion": {
+            "command": "collect-fresh-report",
+            "commandId": command_id,
+            "completedAt": support::GENERATED_AT,
+            "error": { "code": code, "message": "It broke." },
+            "state": "failed",
+        },
+        "event": "command-completed",
+        "eventId": "completion:2",
+        "instanceId": INSTANCE,
+        "sequence": 2,
+    }));
+}
+
 /// The one that takes its place was not asked whether it is ready, nor for which store it is.
 #[test]
 fn a_command_stays_with_the_engine_that_was_found() {
     let machine = Machine::new();
     machine.engine(STARTED);
     let [found, next] = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
-    let file_of = |listener: &TcpListener| {
-        let rendezvous = Rendezvous {
-            instance_id: InstanceId::parse(INSTANCE).unwrap(),
-            port: listener.local_addr().unwrap().port(),
-            target: TargetId::of(&machine.paths()),
-            token: Token::random(),
-        };
-        rendezvous.document()
-    };
-    leave(&machine, &file_of(&found));
+    leave(&machine, &file_of(&machine, &found));
     let child = machine
         .command("quota")
         .stdout(Stdio::piped())
@@ -625,7 +719,7 @@ fn a_command_stays_with_the_engine_that_was_found() {
         .unwrap();
     let mut asked = accepted(&found);
     assert!(request_of(&mut asked).starts_with("GET /v1/status "));
-    leave(&machine, &file_of(&next));
+    leave(&machine, &file_of(&machine, &next));
     respond(&mut asked, 200, &status());
     let mut asked = accepted(&found);
     request_of(&mut asked);
@@ -640,6 +734,54 @@ fn a_command_stays_with_the_engine_that_was_found() {
     next.set_nonblocking(true).unwrap();
     assert!(next.accept().is_err(), "the next engine was asked");
     assert!(!machine.at("temporary/started").exists());
+}
+
+/// Cargo gives every program of a build the features that one of them asks of a library. Built with the web server, as in a
+/// release and in a test of the workspace, this program has TLS in it, and TLS looks for certificates.
+#[test]
+fn an_engine_is_reached_on_a_machine_without_certificates() {
+    for line in ["quota", "report"] {
+        let machine = Machine::new();
+        machine.engine(STARTED);
+        let engine = TcpListener::bind("127.0.0.1:0").unwrap();
+        leave(&machine, &file_of(&machine, &engine));
+        let child = machine
+            .command(line)
+            .env("SSL_CERT_FILE", "/dev/null")
+            .env("SSL_CERT_DIR", machine.at("none"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut asked = accepted(&engine);
+        assert!(request_of(&mut asked).starts_with("GET /v1/status "), "{line}");
+        respond(&mut asked, 200, &status());
+        let mut asked = accepted(&engine);
+        request_of(&mut asked);
+        let refusal = json!({
+            "error": { "code": "authentication-failed", "message": "Not you." },
+            "ok": false,
+            "protocolVersion": 5,
+        });
+        respond(&mut asked, 401, &refusal);
+        assert_eq!(
+            finish(child),
+            Answer::failed("Usage engine authentication failed."),
+            "{line}"
+        );
+        assert!(!machine.at("temporary/started").exists(), "{line}");
+    }
+}
+
+/// What the engine that listens there leaves for its clients.
+fn file_of(machine: &Machine, listener: &TcpListener) -> String {
+    let rendezvous = Rendezvous {
+        instance_id: InstanceId::parse(INSTANCE).unwrap(),
+        port: listener.local_addr().unwrap().port(),
+        target: TargetId::of(&machine.paths()),
+        token: Token::random(),
+    };
+    rendezvous.document()
 }
 
 fn accepted(listener: &TcpListener) -> TcpStream {
@@ -727,7 +869,13 @@ fn refreshing_by(mut command: std::process::Command, machine: &Machine, script: 
 
 #[test]
 fn an_interrupted_refresh_stops_its_engine() {
-    for (signal, code) in [(Signal::HUP, 129), (Signal::INT, 130), (Signal::TERM, 143)] {
+    let cancelled = "Error: Usage engine command was cancelled.\n";
+    // Nobody can be told when the terminal was closed.
+    for (signal, code, told) in [
+        (Signal::HUP, 129, ""),
+        (Signal::INT, 130, cancelled),
+        (Signal::TERM, 143, cancelled),
+    ] {
         let machine = Machine::new();
         // It has more last words than a pipe holds, leaves the store in order before it goes, and says which signal it got.
         let traps = "line=$(printf '%0200d' 0)\n\
@@ -737,7 +885,7 @@ fn an_interrupted_refresh_stops_its_engine() {
         kill_process(pid_of(&child), signal).unwrap();
         let answer = finish(child);
         assert_eq!(answer.code, Some(code));
-        assert_eq!(answer.stderr, "Error: Usage engine command was cancelled.\n");
+        assert_eq!(answer.stderr, told);
         assert_eq!(read_to_string(machine.at("temporary/told")).unwrap(), "interrupted\n");
         assert!(test_kill_process(engine).is_err());
     }
@@ -839,8 +987,14 @@ fn a_client_finds_no_terminal() {
         ": < /dev/tty && exec '{}' quota --no-color",
         machine.program().display()
     );
+    assert_eq!(in_a_terminal(&machine, &line), (Some(0), TABLE.to_owned()));
+    assert!(machine.at("temporary/refused").exists(), "it found a terminal");
+}
+
+/// Both outputs of a line of the shell are a terminal of its own, which has everything in the order it was written.
+fn in_a_terminal(machine: &Machine, line: &str) -> (Option<i32>, String) {
     let child = std::process::Command::new(installed("script"))
-        .args(["--quiet", "--return", "--command", &line, "/dev/null"])
+        .args(["--quiet", "--return", "--command", line, "/dev/null"])
         .env_clear()
         .envs(machine.environment())
         .envs([("SHELL", "/bin/sh"), ("TZ", "Europe/Paris")])
@@ -852,11 +1006,46 @@ fn a_client_finds_no_terminal() {
         .unwrap();
     let answer = finish(child);
     // A terminal writes a line end as two characters.
-    assert_eq!(
-        (answer.code, answer.stdout.replace("\r\n", "\n").as_str()),
-        (Some(0), TABLE)
-    );
-    assert!(machine.at("temporary/refused").exists(), "it found a terminal");
+    (answer.code, answer.stdout.replace("\r\n", "\n"))
+}
+
+/// As `console.error` of Bun writes it. The options of the command are about its output, and not about errors.
+#[test]
+fn an_error_is_red_in_a_terminal() {
+    let machine = Machine::new();
+    let program = machine.program().display().to_string();
+    let message = "Error: --limit expects a positive integer";
+    let red = format!("\u{1b}[0m\u{1b}[31m{message}\u{1b}[0m\n");
+    let plain = format!("{message}\n");
+    for (before, after, expected) in [("", "", &red), ("", "> /dev/null", &red), ("NO_COLOR=1 ", "", &plain)] {
+        let line = format!("{before}'{program}' report --stored --no-color --limit 0 {after}");
+        let (_, shown) = in_a_terminal(&machine, &line);
+        assert_eq!(&shown, expected, "{line}");
+    }
+    let mut command = machine.command("report --stored --limit 0");
+    assert_eq!(Answer::of(command.output().unwrap()).stderr, plain);
+    let forced = command.env("FORCE_COLOR", "1").output().unwrap();
+    assert_eq!(Answer::of(forced).stderr, red);
+}
+
+/// As the reference, which a closed terminal ends before it hears anything else.
+#[test]
+fn the_last_signal_gives_the_code_unless_the_terminal_was_closed() {
+    use Signal as S;
+    for (signals, code) in [
+        ([S::INT, S::TERM], 143),
+        ([S::INT, S::HUP], 129),
+        ([S::HUP, S::TERM], 129),
+    ] {
+        let machine = Machine::new();
+        let (child, engine) = refreshing(&machine, &format!("trap '' INT TERM\n{ENDLESS}"));
+        for signal in signals {
+            kill_process(pid_of(&child), signal).unwrap();
+            sleep(Duration::from_millis(100));
+        }
+        assert_eq!(finish(child).code, Some(code), "{signals:?}");
+        assert!(test_kill_process(engine).is_err());
+    }
 }
 
 #[test]

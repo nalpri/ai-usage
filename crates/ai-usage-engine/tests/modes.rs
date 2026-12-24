@@ -17,7 +17,7 @@ use support::{LONGEST, Machine, answering};
 
 const FAILED: &str = "Usage engine failed to start or complete its command.\nusage-engine startupFailureKind=";
 /// A client that asks for nothing and does not end.
-const WAITING: &str = "leave_behind; arrive; while :; do sleep 1; done";
+const WAITING: &str = "leave_behind; arrive; stay";
 
 fn request(command: &Value) -> String {
     json!({ "command": command, "commandId": "command-1", "protocolVersion": 5 }).to_string()
@@ -99,13 +99,35 @@ async fn a_report_is_refused_when_a_history_would_be_left_out() {
     let ids = ["claude.sessions", "codex.sessions", "opencode.sessions", "rtk.savings"].map(|id| json!(id));
     assert_eq!(found, ids.iter().map(|id| (id, &absent)).collect::<Vec<_>>());
 
-    let histories = machine.path("home/.local/share/opencode");
-    std::fs::create_dir_all(&histories).unwrap();
-    std::fs::write(histories.join("opencode.db"), "").unwrap();
+    let request_of_one =
+        json!({ "display": "Begin", "project": "/work", "sessionId": "one", "timestamp": 1_777_629_600_000_u64 });
+    for (input, text) in [
+        ("home/.claude/history.jsonl", request_of_one.to_string()),
+        ("home/.local/share/rtk/history.db", String::new()),
+    ] {
+        let input = machine.path(input);
+        std::fs::create_dir_all(input.parent().unwrap()).unwrap();
+        std::fs::write(input, text).unwrap();
+    }
+    let sessions = || {
+        let store = rusqlite::Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let count = store.query_row("SELECT count(*) FROM usage_rows", (), |row| row.get::<_, u64>(0));
+        count.unwrap()
+    };
     let refused = machine.run(&["once", &report]).await;
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     let expected = "usage-engine commandFailure=collect-fresh-report reason=not-ported\n";
     assert!(errors(&refused).contains(expected), "{refused:?}");
+    // Not even what it could read is in the report.
+    assert_eq!(sessions(), 0);
+
+    // Whoever disables a source does not expect it in a report.
+    let disabling = json!({ "command": "set-source-enabled", "enabled": false, "sourceId": "rtk.savings" });
+    for command in [request(&disabling), report] {
+        let ran = machine.run(&["once", &command]).await;
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    }
+    assert_eq!(sessions(), 1);
 }
 
 #[tokio::test]

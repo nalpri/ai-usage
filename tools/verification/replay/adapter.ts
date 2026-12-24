@@ -7,10 +7,12 @@ import type { RunningStep, Sandbox, StepResult } from '../sandbox/sandbox';
 import type { HttpRequest, InterruptionPoint, ProductAction } from './action';
 import type { Alteration, Interruption } from './alterations';
 import { comparedHeaders } from './headers';
+import { asModule, type ConfigurationFile } from './installation';
 import { framed, unframed } from './procedures';
 import type { Response } from './rest';
 import { performSteps } from './steps';
 import { withoutTelemetry } from './telemetry';
+import { assertEnvironment, converse } from './tool-server';
 import { readWire } from './wire';
 
 const ACTION_TIMEOUT_MS = 60_000;
@@ -53,6 +55,8 @@ export interface Moment {
   /** The scenario's name for the action. An implementation is not told it. */
   readonly action: string;
   readonly clock: Clock;
+  /** The directory of its installation when the scenario configures one. Otherwise it is the product's own. */
+  readonly installation?: string;
   readonly timeZone: string;
 }
 
@@ -65,6 +69,8 @@ export interface Places extends Layout {
 
 /** How one implementation is invoked. The runner owns the sandbox, the inputs and every observation. */
 export interface Adapter {
+  /** The file it reads the configuration of its installation from. */
+  readonly configuration: (configuration: JsonValue) => ConfigurationFile;
   readonly id: string;
   /** What lets it be killed at each point. Applied to the scenarios that ask for it, and to no other. */
   readonly interruptions: Readonly<Record<InterruptionPoint, Interruption>>;
@@ -113,12 +119,15 @@ export interface Transport {
 /** What sets one implementation apart from another: the programs it is made of and how its pages are asked. */
 export interface Programs {
   readonly commandLine: readonly string[];
+  readonly configuration: Adapter['configuration'];
   readonly engine: readonly string[];
   readonly importQuota: readonly string[];
   readonly interruptions: Adapter['interruptions'];
   /** Whose fault it is when one of the two seams gives no answer. */
   readonly ownerOfSeams: 'harness' | 'implementation';
   readonly plot: readonly string[];
+  /** The server of tools that an assistant starts and talks to. */
+  readonly tools: readonly string[];
   readonly transport: Transport;
   readonly web: readonly string[];
 }
@@ -129,7 +138,19 @@ export const BUN = [INNER.bun, '--no-env-file'];
  * What the production launcher sets: where the log goes, as the checkout is read-only here, and the installation both
  * servers belong to. A web server finds only the engine of its own.
  */
-const environmentOf = ({ logs, product }: Places) => ({ AI_USAGE_LOG_DIR: logs, AI_USAGE_ROOT_DIR: product });
+const environmentOf = ({ logs, product }: Places, installation = product) => ({
+  AI_USAGE_LOG_DIR: logs,
+  AI_USAGE_ROOT_DIR: installation,
+});
+
+/** What starts a command with the variables a scenario gives it. The sandbox itself knows none but its own. */
+const givenVariables = (env: Readonly<Record<string, string>> | undefined): string[] => {
+  if (env === undefined) {
+    return [];
+  }
+  assertEnvironment(env);
+  return [...BUN, `${INNER.verifier}/with-environment.ts`, JSON.stringify(env)];
+};
 
 const databaseIn = ({ home }: Places): string => path.posix.join(home, '.config', 'ai-usage', 'usage-store.sqlite');
 
@@ -151,6 +172,18 @@ const serversOf = (places: Places, { engine, web }: Pick<Programs, 'engine' | 'w
 });
 
 const INTERRUPTION_VARIABLE = 'VERIFICATION_INTERRUPTION';
+
+interface ServerEnding {
+  readonly env: Readonly<Record<string, string>>;
+  readonly signal: 'SIGKILL' | 'SIGTERM';
+}
+
+const TOLD_TO_END: ServerEnding = { env: {}, signal: 'SIGTERM' };
+/** The lock it leaves on its log is waited for by the wall clock, which a frozen clock never moves. */
+const KILLED: ServerEnding = {
+  env: { AI_USAGE_LOG_DIR: path.posix.join(INNER.work, INTERRUPTED_LOG) },
+  signal: 'SIGKILL',
+};
 
 interface Point {
   readonly before: string;
@@ -220,12 +253,14 @@ const endOf = async (probe: RunningStep, server: Promise<unknown>): Promise<Step
 
 /** One implementation at the places it is given. Whatever it is made of, it is started, asked and described alike. */
 export const adapterOf = (id: string, places: Places, programs: Programs): Adapter => ({
+  configuration: programs.configuration,
   id,
   interruptions: programs.interruptions,
-  perform: async (sandbox, action, { action: name, clock, timeZone }) => {
-    const { enginePort, product } = places;
+  perform: async (sandbox, action, moment) => {
+    const { clock, installation, timeZone } = moment;
+    const { enginePort } = places;
     const { ownerOfSeams, transport } = programs;
-    const environment = { ...environmentOf(places), TZ: timeZone };
+    const environment = { ...environmentOf(places, installation), TZ: timeZone };
     const run = (
       command: readonly string[],
       {
@@ -235,7 +270,7 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         timeoutMs = ACTION_TIMEOUT_MS,
       }: {
         readonly env?: Readonly<Record<string, string>>;
-        readonly input?: JsonValue;
+        readonly input?: JsonValue | undefined;
         readonly outputLimitBytes?: number;
         readonly timeoutMs?: number;
       } = {},
@@ -254,12 +289,13 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
     const serve = async <Result>(
       { command, cwd, env, ...reached }: ServerPlan,
       during: (ask: (requests: readonly HttpRequest[]) => Promise<JsonValue>) => Promise<Result>,
+      ending = TOLD_TO_END,
     ): Promise<{ readonly result: Result | null; readonly server: JsonValue }> => {
       const running = sandbox.start({
         clock,
         command,
         ...(cwd === undefined ? {} : { cwd }),
-        env: { ...environment, ...env },
+        env: { ...env, ...environment, ...ending.env },
         timeoutMs: SERVER_TIMEOUT_MS,
       });
       let hasEnded = false;
@@ -297,7 +333,8 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
           return { canBeAsked: true, refusal: null, thereMs: 0 };
         }
         const publishMs = publishingTime.get(sandbox) ?? READY_TIMEOUT_MS;
-        const place = [rendezvous, product, port, databaseIn(places), READY_TIMEOUT_MS, publishMs].map(String);
+        const root = environment.AI_USAGE_ROOT_DIR;
+        const place = [rendezvous, root, port, databaseIn(places), READY_TIMEOUT_MS, publishMs].map(String);
         const probe = sandbox.start({
           clock,
           command: [...BUN, `${INNER.verifier}/discovery-check.ts`, ...place],
@@ -330,7 +367,7 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
           throw error;
         }
       } finally {
-        await running.signal('SIGTERM').catch(() => undefined);
+        await running.signal(ending.signal).catch(() => undefined);
         await finished;
       }
       const server = describeServer(await finished);
@@ -349,14 +386,22 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
 
     switch (action.kind) {
       case 'cli': {
-        const command = [...programs.commandLine, ...action.arguments];
+        const command = [...givenVariables(action.env), ...programs.commandLine, ...action.arguments];
         if (action.besideEngine === undefined) {
-          return describeProcess(await run(command));
+          return describeProcess(await run(command, { input: action.input }));
         }
-        const decoy = [`${INNER.verifier}/engine-decoy.ts`, product, String(enginePort), database];
+        const decoy = [
+          `${INNER.verifier}/engine-decoy.ts`,
+          environment.AI_USAGE_ROOT_DIR,
+          String(enginePort),
+          database,
+        ];
         // It ends the command itself, so that one which hangs is the application's failure and not its own.
-        const limits = { outputLimitBytes: DECOY_LIMIT_BYTES, timeoutMs: ACTION_TIMEOUT_MS + PROBE_MARGIN_MS };
-        const probe = await run([...BUN, ...decoy, String(ACTION_TIMEOUT_MS), ...command], limits);
+        const probe = await run([...BUN, ...decoy, String(ACTION_TIMEOUT_MS), ...command], {
+          input: action.input,
+          outputLimitBytes: DECOY_LIMIT_BYTES,
+          timeoutMs: ACTION_TIMEOUT_MS + PROBE_MARGIN_MS,
+        });
         if (!isDone(probe)) {
           throw probeFailed('The stand-in for the engine', probe);
         }
@@ -370,7 +415,7 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         const { interruptedAt, request } = action;
         const env = {
           [INTERRUPTION_VARIABLE]: interruptedAt ?? '',
-          AI_USAGE_LOG_DIR: path.posix.join(INNER.work, INTERRUPTED_LOG),
+          ...KILLED.env,
         };
         const command = [...programs.engine, 'once', request];
         return interruptedAt === undefined
@@ -402,9 +447,11 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
       }
       case 'steps':
         return performSteps(action, {
-          beside: (during) => serve(engineServer, during),
-          perform: (step) => adapterOf(id, places, programs).perform(sandbox, step, { action: name, clock, timeZone }),
+          beside: (during) => serve(engineServer, during, action.engineIsKilled === true ? KILLED : TOLD_TO_END),
+          perform: (step) => adapterOf(id, places, programs).perform(sandbox, step, moment),
         });
+      case 'mcp':
+        return converse(programs.tools, action, run);
       case 'import-quota':
         return seam(programs.importQuota, {
           dbPath: database,
@@ -433,11 +480,13 @@ export const typeScriptAdapter = (id: string, places: Places, transport = AS_IT_
   const { product } = places;
   return adapterOf(id, places, {
     commandLine: [...BUN, `${product}/apps/cli/src/main.ts`],
+    configuration: asModule,
     engine: [...BUN, `${product}/apps/usage-engine/src/main.ts`],
     importQuota: referenceSeam(product, 'import-quota'),
     interruptions: INTERRUPTIONS,
     ownerOfSeams: 'harness',
     plot: referenceSeam(product, 'plot'),
+    tools: [...BUN, `${product}/apps/mcp/src/main.ts`],
     transport,
     web: [...BUN, `${product}/apps/web/start.mjs`],
   });

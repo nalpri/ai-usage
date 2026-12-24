@@ -12,7 +12,7 @@ use std::ops::ControlFlow;
 use ai_usage_domain::quota::instant::instant_ms;
 use jiff::tz::TimeZone;
 use rusqlite::types::{Value as Binding, ValueRef};
-use rusqlite::{Connection, ErrorCode, OptionalExtension as _, Row, RowIndex, params_from_iter};
+use rusqlite::{Connection, ErrorCode, OptionalExtension as _, Row, RowIndex, Statement, params_from_iter};
 
 use crate::local_time::tell_time_in;
 use crate::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
@@ -78,6 +78,17 @@ impl ServedRevision<'_> {
         now: i64,
         read: impl FnOnce(&ServedRevision<'_>) -> Result<T, StoreFailure>,
     ) -> Result<T, StoreError> {
+        Self::read_when(snapshot, wanted, || now, read)
+    }
+
+    /// The same for whoever may have waited long for the store. The clock is only read once the revision was found, so that
+    /// one that expired meanwhile is not taken for one that is there.
+    pub fn read_when<T>(
+        snapshot: &StoreSnapshot,
+        wanted: Option<&str>,
+        now: impl FnOnce() -> i64,
+        read: impl FnOnce(&ServedRevision<'_>) -> Result<T, StoreFailure>,
+    ) -> Result<T, StoreError> {
         snapshot.read(READ, |connection| {
             ServedRevision::open(connection, wanted, now)
                 .and_then(|revision| read(&revision))
@@ -118,7 +129,7 @@ impl ServedRevision<'_> {
         bindings: Vec<Binding>,
         mut read: impl FnMut(&Row<'_>) -> Result<ControlFlow<()>, StoreFailure>,
     ) -> Result<(), StoreFailure> {
-        let mut statement = self.connection.prepare(&with_tables(sql))?;
+        let mut statement = self.prepare(sql)?;
         let revision = Binding::Text(self.manifest.revision.clone());
         let mut rows = statement.query(params_from_iter(std::iter::once(revision).chain(bindings)))?;
         while let Some(row) = rows.next()? {
@@ -128,6 +139,12 @@ impl ServedRevision<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The statement that [`query`](Self::query) runs, for a read of the whole report. It answers with as many rows as were
+    /// published, so whoever runs it counts them and keeps little of each. The revision is its first parameter.
+    pub(crate) fn prepare(&self, sql: &str) -> Result<Statement<'_>, StoreFailure> {
+        Ok(self.connection.prepare(&with_tables(sql))?)
     }
 
     /// Counts rows for the budget, also those that only the TypeScript application reads for the same answer. So a request
@@ -145,7 +162,7 @@ impl ServedRevision<'_> {
 }
 
 impl<'a> ServedRevision<'a> {
-    fn open(connection: &'a Connection, wanted: Option<&str>, now: i64) -> Result<Self, StoreFailure> {
+    fn open(connection: &'a Connection, wanted: Option<&str>, now: impl FnOnce() -> i64) -> Result<Self, StoreFailure> {
         let unavailable = || {
             StoreFailure::stated(
                 StoreErrorReason::RevisionUnavailable,
@@ -159,7 +176,7 @@ impl<'a> ServedRevision<'a> {
             return Err(unavailable());
         }
         let record = Record::find(connection, wanted)?.ok_or_else(unavailable)?;
-        if !record.is_current && record.expires_at <= now {
+        if !record.is_current && record.expires_at <= now() {
             return Err(StoreFailure::stated(
                 StoreErrorReason::RevisionExpired,
                 format!("Revision {} expired at {}", record.revision, record.expires_at),

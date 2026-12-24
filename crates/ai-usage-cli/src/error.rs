@@ -4,11 +4,14 @@ use std::io;
 
 use ai_usage_config::paths::PathsError;
 use ai_usage_platform::clock::ClockError;
+use ai_usage_reports::report::ReportError;
 use ai_usage_store::{StoreError, StoreFailure};
 
 use crate::arguments::ArgumentError;
 use crate::engine::EngineError;
 use crate::quota::refresh::RefreshError;
+use crate::report::arguments::NoSuchDay;
+use crate::report::collection::CollectionError;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
@@ -16,6 +19,10 @@ pub(crate) enum CliError {
     Argument(#[from] ArgumentError),
     #[error(transparent)]
     Clock(#[from] ClockError),
+    #[error(transparent)]
+    Collection(#[from] CollectionError),
+    #[error(transparent)]
+    Day(#[from] NoSuchDay),
     #[error(transparent)]
     Engine(#[from] EngineError),
     /// The person stopped the program, and knows it.
@@ -29,6 +36,8 @@ pub(crate) enum CliError {
     Paths(#[from] PathsError),
     #[error(transparent)]
     Refresh(#[from] RefreshError),
+    #[error(transparent)]
+    Report(#[from] ReportError),
     #[error("The program cannot start: {0}")]
     Runtime(#[source] io::Error),
     #[error(transparent)]
