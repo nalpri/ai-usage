@@ -11,12 +11,16 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_control::command::Command;
+use ai_usage_control::execution::Execution;
+use ai_usage_platform::clock::Clock;
 use older_stores::OlderStores;
 use rustix::process::Signal;
 use support::{Engine, Machine, answering};
+use tokio_util::sync::CancellationToken;
 
 fn machine() -> Machine {
     let stores = OlderStores::load();
@@ -115,6 +119,106 @@ async fn an_engine_that_cannot_write_its_log_does_everything_else() {
     }
 }
 
+/// Another program holds the log for longer than an engine for one command takes.
+#[tokio::test]
+async fn an_engine_waits_for_its_last_events() {
+    let machine = machine();
+    std::fs::create_dir(machine.path("logs")).unwrap();
+    let lock = machine.path("logs/wide-events.lock");
+    std::fs::write(&lock, format!("{}\n0\n", std::process::id())).unwrap();
+    let publish = r#"{"command":{"command":"publish"},"commandId":"one","protocolVersion":5}"#;
+    let once = ["once", publish];
+    let giving_back = async {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        std::fs::remove_file(&lock).unwrap();
+    };
+    let (output, ()) = tokio::join!(machine.run(&once), giving_back);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let events = story::events(&machine);
+    assert_eq!(events.last().unwrap()["boundary"], "engine.command");
+}
+
+/// The log is stuck, and whoever stops the engine will not wait for it.
+#[tokio::test]
+async fn a_second_signal_ends_an_engine_that_waits_for_its_log() {
+    let machine = machine();
+    let engine = machine.serve().await;
+    machine.ran(SourceId::CodexUsageLimits).await;
+    std::fs::write(
+        machine.path("logs/wide-events.lock"),
+        format!("{}\n0\n", std::process::id()),
+    )
+    .unwrap();
+    let publish = machine.client();
+    let publish = publish
+        .complete(&Execution::new(Command::Publish, 5), &CancellationToken::new())
+        .await;
+    assert!(publish.is_ok());
+    let rendezvous = machine.paths().rendezvous;
+    engine.signal(Signal::TERM);
+    // What the engine takes away at its very end.
+    while rendezvous.exists() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let since = Instant::now();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    engine.signal(Signal::TERM);
+    assert_eq!(engine.ended().await.0, Some(143));
+    assert!(since.elapsed() < Duration::from_secs(1), "{:?}", since.elapsed());
+}
+
+/// The largest file that a process may have is often set by whoever starts it. A write past it raises a signal that ends
+/// a process which does not expect it.
+#[tokio::test]
+async fn a_file_of_the_log_that_may_not_grow_ends_nothing() {
+    let machine = machine();
+    std::fs::create_dir(machine.path("logs")).unwrap();
+    let day = Clock::from_environment()
+        .unwrap()
+        .now()
+        .strftime("%Y-%m-%d")
+        .to_string();
+    let file = machine.path("logs").join(format!("wide-events-{day}.ndjson"));
+    // Shorter than an event.
+    let size = 8192 * 512 - 100;
+    let mut whole = vec![b' '; size - 1];
+    whole.push(b'\n');
+    std::fs::write(&file, &whole).unwrap();
+    let mut engine = machine.program("/bin/sh");
+    let publish = r#"{"command":{"command":"publish"},"commandId":"one","protocolVersion":5}"#;
+    engine.args([
+        "-c",
+        "ulimit -f 8192; exec \"$0\" once \"$1\"",
+        env!("CARGO_BIN_EXE_ai-usage-engine"),
+        publish,
+    ]);
+    let output = tokio::task::spawn_blocking(move || engine.output())
+        .await
+        .unwrap()
+        .unwrap();
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(said.contains("[wide-event:file] append-failure "), "{said}");
+    // What was written of a line is taken back.
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), size as u64);
+    assert_eq!(machine.names_in("logs"), [file.file_name().unwrap().to_str().unwrap()]);
+}
+
+#[tokio::test]
+async fn a_report_that_cannot_be_stored_says_what_failed() {
+    let machine = machine();
+    let store = rusqlite::Connection::open(machine.path("store/usage.sqlite")).unwrap();
+    let refusal = "CREATE TRIGGER refusal BEFORE INSERT ON served_report_rows
+                   BEGIN SELECT RAISE(ABORT, 'no report'); END";
+    store.execute_batch(refusal).unwrap();
+    let publish = r#"{"command":{"command":"publish"},"commandId":"one","protocolVersion":5}"#;
+    machine.run(&["once", publish]).await;
+    let events = story::events(&machine);
+    let failed = events.iter().find(|event| event["boundary"] == "publication").unwrap();
+    let expected = r#"{"tag":"UsageStoreError","code":"storage-failure","operation":"publishServedReportRevision"}"#;
+    assert_eq!(failed["error"].to_string(), expected);
+}
+
 /// The lines on standard error that are copies.
 fn copies(machine: &Machine) -> Vec<String> {
     let said = std::fs::read_to_string(machine.path("errors")).unwrap();
@@ -169,6 +273,32 @@ async fn nobody_has_to_read_standard_error() {
         assert_eq!(of_codex.count(), runs, "the log has them all the same");
         drop(reader);
         full.join().unwrap();
+    }
+}
+
+/// A provider that does not answer is less of a failure when there is an earlier reading to show.
+#[tokio::test]
+async fn a_stored_reading_that_nobody_can_read_counts_for_nothing() {
+    for (is_damaged, observations, outcome) in [(false, 1, "degraded"), (true, 0, "failure")] {
+        let machine = Machine::new(&answering());
+        let read = Command::RunSource {
+            source_id: SourceId::CodexUsageLimits,
+        };
+        let read = serde_json::to_value(read).unwrap();
+        let ask = serde_json::json!({"command": read, "commandId": "one", "protocolVersion": 5}).to_string();
+        assert_eq!(machine.run(&["once", &ask]).await.status.code(), Some(0));
+        if is_damaged {
+            let store = rusqlite::Connection::open(machine.path("store/usage.sqlite")).unwrap();
+            let damage = "UPDATE provider_quota_observations SET reset_credits_json = '{'";
+            assert_eq!(store.execute(damage, []).unwrap(), 1);
+        }
+        machine.behaves("exit 3");
+        machine.run(&["once", &ask]).await;
+        let events = story::events(&machine);
+        let run = events.iter().rfind(|event| event["boundary"] == "source.run").unwrap();
+        assert_eq!(run["annotations"]["inputCount"], observations);
+        assert_eq!(run["annotations"]["outputCount"], observations);
+        assert_eq!(run["services"][0]["children"][0]["outcome"], outcome);
     }
 }
 

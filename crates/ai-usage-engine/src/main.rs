@@ -77,12 +77,11 @@ fn run() -> Result<ExitCode, StartupFailure> {
 fn serve(port: u16, copying: Copying) -> Result<ExitCode, StartupFailure> {
     let settings = settings(copying)?;
     let log = settings.log.clone();
-    let ended = until_stopped(None, async |stopping, _| {
-        engine::serve(settings, port, stopping).await?;
-        Ok(ExitCode::SUCCESS)
-    });
-    log.finish();
-    ended
+    until_stopped(None, async |stopping, _| {
+        let ended = engine::serve(settings, port, stopping).await;
+        written(log).await;
+        ended.map(|()| ExitCode::SUCCESS)
+    })
 }
 
 fn once(request: CommandRequest, copying: Copying) -> Result<ExitCode, StartupFailure> {
@@ -91,17 +90,31 @@ fn once(request: CommandRequest, copying: Copying) -> Result<ExitCode, StartupFa
         .ok_or(StartupFailure::Unnamed)?;
     let settings = settings(copying)?;
     let log = settings.log.clone();
-    let ended = until_stopped(Some(parent), async |stopping, stopped_by| {
-        let has_succeeded = engine::once(settings, request, stopping).await?;
-        Ok(match has_succeeded {
+    until_stopped(Some(parent), async |stopping, stopped_by| {
+        let ended = engine::once(settings, request, stopping).await;
+        written(log).await;
+        Ok(match ended? {
             Some(true) => ExitCode::SUCCESS,
             Some(false) => ExitCode::FAILURE,
             // Whoever started it is told that a signal ended it.
             None => stopped_by.get().map_or(ExitCode::FAILURE, ExitCode::from),
         })
+    })
+}
+
+/// Waits a moment for the last events. The thread is none of the runtime, which would wait for it as well when a second
+/// signal ends the program.
+async fn written(log: EventLog) {
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let finishing = std::thread::Builder::new().spawn(move || {
+        log.finish();
+        // Nobody listens after a second signal.
+        let _is_told = tell.send(());
     });
-    log.finish();
-    ended
+    if finishing.is_ok() {
+        // It only ends without a word when the thread did.
+        let _is_written = told.await;
+    }
 }
 
 /// Runs what a signal stops, and the end of `parent` too. The second signal ends the process, whatever is still being done.
