@@ -1,20 +1,22 @@
 //! The limits of a ChatGPT subscription, from the app server of Codex.
 
-use ai_usage_domain::json_input::is_out_of_range;
+use std::time::Duration;
+
 use ai_usage_domain::quota::codex::{account_identity, observe};
 use ai_usage_domain::quota::reading::Reading;
-use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::{QuotaError, QuotaErrorReason, QuotaHost, QuotaReading, account_scope};
-use crate::codex_app_server::{CodexAppServer, CodexAppServerError};
+use crate::codex_app_server::{CodexAccount, CodexAppServer, CodexAppServerError};
+
+const ANSWERS_WITHIN: Duration = Duration::from_secs(15);
 
 pub(super) async fn read(
     host: &QuotaHost,
     reading: Reading,
     cancellation: &CancellationToken,
 ) -> Result<QuotaReading, QuotaError> {
-    let mut server = CodexAppServer::start(&host.environment)?;
+    let mut server = CodexAppServer::start(&host.environment, ANSWERS_WITHIN)?;
     let read = cancellation
         .run_until_cancelled(ask(&mut server, reading))
         .await
@@ -24,19 +26,11 @@ pub(super) async fn read(
 }
 
 async fn ask(server: &mut CodexAppServer, reading: Reading) -> Result<QuotaReading, QuotaError> {
-    server.initialize().await?;
-    // Asking for a fresh token would sign the person's own client in again behind their back.
-    let answer = server.request("account/read", json!({ "refreshToken": false })).await?;
-    let account = answer
-        .get("account")
-        .filter(|account| (account.is_object() && !is_out_of_range(account)) || account.is_null())
-        .ok_or(CodexAppServerError::Protocol)?;
-    if account.get("type").is_none_or(|kind| kind != "chatgpt") {
+    let CodexAccount::Subscription { account, limits } = server.read_account().await? else {
         // Nobody is signed in, or a key is, which is billed by use and has no quota.
         return Err(no_identity());
-    }
-    let limits = server.request("account/rateLimits/read", json!({})).await?;
-    let scope = account_identity(account, &limits)
+    };
+    let scope = account_identity(&account, &limits)
         .map(|identity| account_scope(&identity))
         .ok_or_else(no_identity)?;
     if reading

@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use super::{QuotaError, QuotaErrorReason, QuotaHost, QuotaReading};
 
-const EXECUTABLE_VARIABLE: &str = "AI_USAGE_CLAUDE_EXECUTABLE";
+pub(crate) const EXECUTABLE_VARIABLE: &str = "AI_USAGE_CLAUDE_EXECUTABLE";
 const ARGUMENTS: [&str; 12] = [
     "--output-format",
     "stream-json",
