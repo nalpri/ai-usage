@@ -1,6 +1,6 @@
 import { concurrently } from '../concurrently';
-import type { JsonValue } from '../digest';
-import { type HttpRequest, type Step, type StepsAction, valueAt } from './action';
+import { canonicalJson, type JsonValue } from '../digest';
+import { type Action, type HttpRequest, type Step, type StepsAction, valueAt } from './action';
 import { mapStrings } from './opaque';
 
 /** Processes of one sandbox at once. More would only wait for each other. */
@@ -20,25 +20,60 @@ export interface StepPerformer {
 const ASK_AGAIN_EVERY_MS = 50;
 const ASK_AGAIN_FOR_MS = 10_000;
 
-const ANSWERED = /<from ([^:<>]+): ([^<>]+)>/g;
+/** The name of a step, after that of its action when it is one of an earlier action. */
+const ANSWERED = /<from (?:([^:/<>]+)\/)?([^:/<>]+): ([^<>]+)>/g;
 
-/** What it repeats of the answers before it. One that is not there is said, and the application is asked all the same. */
-export const withAnswers = (step: Step, results: Results): Step =>
+/** What is not repeated yet, or was before. */
+const ELSEWHERE = Symbol('elsewhere');
+
+/** One that is not there is said, and the application is asked all the same. */
+const answerAt = (result: JsonValue, location: string): string => {
+  const value = valueAt(result, location.split('/'));
+  return typeof value === 'string' ? value : 'nothing-was-answered';
+};
+
+const repeating = (step: Step, resultOf: (name: string, action?: string) => JsonValue | typeof ELSEWHERE): Step =>
   mapStrings(step as unknown as JsonValue, (text) =>
-    text.replaceAll(ANSWERED, (_, name: string, location: string) => {
-      const value = valueAt(results[name] ?? null, location.split('/'));
-      return typeof value === 'string' ? value : 'nothing-was-answered';
+    text.replaceAll(ANSWERED, (whole, action: string | undefined, name: string, location: string) => {
+      const result = resultOf(name, action);
+      return result === ELSEWHERE ? whole : answerAt(result, location);
     }),
   ) as unknown as Step;
 
-/** The answer that was waited for, or the last one before time was up. */
+/** What it repeats of the answers before it in the same action. */
+export const withAnswers = (step: Step, results: Results): Step =>
+  repeating(step, (name, action) => (action === undefined ? (results[name] ?? null) : ELSEWHERE));
+
+/** An action with what its steps repeat of the actions before it, by the results of those. The order of its steps stays. */
+export const withEarlierAnswers = <Asked extends Action>(asked: Asked, earlier: Results): Asked => {
+  if (asked.kind !== 'steps') {
+    return asked;
+  }
+  const repeat = (step: Step): Step =>
+    repeating(step, (name, action) =>
+      action === undefined ? ELSEWHERE : (valueAt(earlier[action] ?? null, ['steps', name]) ?? null),
+    );
+  return {
+    ...asked,
+    steps: Object.fromEntries(Object.entries(asked.steps).map(([name, step]) => [name, repeat(step)])),
+  };
+};
+
+/** Whether an answer has one of the values given for each place. */
+const hasOneOf = (answer: JsonValue, places: Readonly<Record<string, readonly JsonValue[]>>): boolean =>
+  Object.entries(places).every(([location, values]) => {
+    const found = valueAt(answer, location.split('/'));
+    return found !== undefined && values.some((value) => canonicalJson(value) === canonicalJson(found));
+  });
+
+/** The answer that was waited for, the first one that does not lead there, or the last one before time was up. */
 const performUntil = async (step: Step, performStep: StepPerformer['perform']): Promise<JsonValue> => {
-  const awaited = Object.entries(step.until ?? {});
+  const { holds = {}, meanwhile = {} } = step.until ?? {};
+  const awaited = Object.fromEntries(Object.entries(holds).map(([location, value]) => [location, [value]]));
   const deadline = performance.now() + ASK_AGAIN_FOR_MS;
   for (;;) {
     const answer = await performStep(step);
-    const isThere = awaited.every(([location, value]) => valueAt(answer, location.split('/')) === value);
-    if (isThere || performance.now() > deadline) {
+    if (hasOneOf(answer, awaited) || !hasOneOf(answer, meanwhile) || performance.now() > deadline) {
       return answer;
     }
     await Bun.sleep(ASK_AGAIN_EVERY_MS);

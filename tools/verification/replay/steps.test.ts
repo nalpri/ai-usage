@@ -4,7 +4,7 @@ import type { StepsAction } from './action';
 import { operationsAskedFor } from './exercised';
 import { atPlaces } from './places';
 import { assertInterruptible, inputOf } from './replay';
-import { type Ask, performSteps, type StepPerformer, withAnswers } from './steps';
+import { type Ask, performSteps, type StepPerformer, withAnswers, withEarlierAnswers } from './steps';
 
 const cli = (word: string) => ({ arguments: [word], kind: 'cli' }) as const;
 const status = { kind: 'engine-http', requests: [{ method: 'GET', path: '/v1/status' }] } as const;
@@ -69,27 +69,57 @@ describe('the steps of one action', () => {
     expect(repeating('<from stop: stdout/job>')).toEqual(cli('nothing-was-answered'));
   });
 
-  test('are asked again until they are answered what was waited for', async () => {
-    const answers = [
-      { isReserved: true, state: 'starting' },
-      { isReserved: false, state: 'running' },
-      { isReserved: true, state: 'running' },
-      { isReserved: true, state: 'finished' },
-    ];
-    let asked = 0;
-    const { performer } = recording();
-    const result = await performSteps(
-      { kind: 'steps', steps: { status: { ...cli('status'), until: { isReserved: true, state: 'running' } } } },
-      {
-        ...performer,
-        perform: () => {
-          asked += 1;
-          return Promise.resolve(answers[asked - 1] ?? null);
-        },
-      },
+  test('repeat what a step of an earlier action was answered, by the names of both', () => {
+    const earlier = { asked: { steps: { start: { stdout: { jobId: 'one' } } } } };
+    const repeating = (word: string) => ({ kind: 'steps', steps: { b: cli(word), a: cli('last') } }) as const;
+    const told = withEarlierAnswers(repeating('<from asked/start: stdout/jobId>'), earlier);
+    expect(told).toEqual(repeating('one'));
+    expect(Object.keys(told.steps)).toEqual(['b', 'a']);
+    expect(withEarlierAnswers(repeating('<from asked/stop: stdout/jobId>'), earlier)).toEqual(
+      repeating('nothing-was-answered'),
     );
-    expect(result).toEqual({ steps: { status: { isReserved: true, state: 'running' } } });
-    expect(asked).toBe(3);
+    // A step of the same action has its own turn.
+    const own = repeating('<from start: stdout/jobId>');
+    expect(withEarlierAnswers(own, earlier)).toEqual(own);
+    expect(withAnswers(cli('<from asked/start: stdout/jobId>'), {})).toEqual(cli('<from asked/start: stdout/jobId>'));
+  });
+
+  describe('asked again', () => {
+    const until = {
+      holds: { isReserved: true, state: 'running' },
+      meanwhile: { exitCode: [0], isReserved: [true, false], state: ['starting', 'running'] },
+    };
+    /** The answer the step ends with, and how often it was asked. */
+    const answering = async (...answers: readonly JsonValue[]) => {
+      let asked = 0;
+      const { performer } = recording();
+      const { steps } = (await performSteps(
+        { kind: 'steps', steps: { status: { ...cli('status'), until } } },
+        {
+          ...performer,
+          perform: () => {
+            asked += 1;
+            return Promise.resolve(answers[asked - 1] ?? null);
+          },
+        },
+      )) as { steps: { status: JsonValue } };
+      return { asked, status: steps.status };
+    };
+    const starting = { exitCode: 0, isReserved: true, state: 'starting' };
+    const running = { exitCode: 0, isReserved: true, state: 'running' };
+
+    test('until they are answered what was waited for', async () => {
+      const answered = await answering(starting, { ...running, isReserved: false }, running, { state: 'finished' });
+      expect(answered).toEqual({ asked: 3, status: running });
+    });
+
+    test.each([
+      ['that failed', { ...starting, exitCode: 1 }],
+      ['of a state that never leads there', { ...starting, state: 'refused' }],
+      ['that says nothing', null],
+    ])('but not after an answer %s', async (_, answer) => {
+      expect(await answering(starting, answer, running)).toEqual({ asked: 2, status: answer });
+    });
   });
 
   test('count each for what it asks, and the engine beside them too', () => {

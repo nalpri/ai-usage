@@ -1,24 +1,43 @@
 import type { JsonValue } from '../digest';
 import type { ToolCall } from '../sandbox/call-log';
+import { identifiersIn } from './opaque';
 
-/** Which start of a fake tool each process number was, by the tool and the first of its arguments. */
+/** Which start of a fake tool each process number was. No two starts have one name. */
 export type StartedTools = ReadonlyMap<number, string>;
 
-const IN_TEXT = /\bpid=(\d+)\b/g;
+/** As `pid=7`, and as `pid 7, 8` in a sentence. */
+const IN_TEXT = /\bpid(?:=\d+| \d+(?:, \d+)*)\b/g;
+const NUMBER = /\d+/g;
 
-export const startedTools = (calls: readonly ToolCall[]): StartedTools =>
-  new Map(calls.map(({ arguments: [asked = ''], process, tool }) => [process, `<process of ${tool} ${asked}>`]));
+/**
+ * By the tool, what it was asked for, and the identifiers it was given, which are named like any other afterwards. All
+ * of its arguments stand for a start without one, and starts that not even those tell apart are counted.
+ */
+export const startedTools = (calls: readonly Pick<ToolCall, 'arguments' | 'process' | 'tool'>[]): StartedTools => {
+  const names = new Map<number, string>();
+  const starts = new Map<string, number>();
+  for (const { arguments: given, process, tool } of calls) {
+    if (!names.has(process)) {
+      const identifiers = [...identifiersIn(given)];
+      const asked = identifiers.length === 0 ? given.join(' ') : `${given[0]} with ${identifiers.join(' and ')}`;
+      const name = `${tool} ${asked}`.trim();
+      const start = (starts.get(name) ?? 0) + 1;
+      starts.set(name, start);
+      names.set(process, `<process of ${name}${start === 1 ? '' : `, start ${start}`}>`);
+    }
+  }
+  return names;
+};
 
 /**
  * `value` with the tool an application started instead of the number the system gave its process: under `pid`, and
- * after `pid=` in a text. A number that no tool had stays as it is.
+ * after that word in a text. A number that no tool had stays as it is.
  */
 export const nameStartedTools = (value: JsonValue, tools: StartedTools): JsonValue => {
   if (typeof value === 'string') {
-    return value.replaceAll(IN_TEXT, (text, number: string) => {
-      const tool = tools.get(Number(number));
-      return tool === undefined ? text : `pid=${tool}`;
-    });
+    return value.replaceAll(IN_TEXT, (found) =>
+      found.replaceAll(NUMBER, (number) => tools.get(Number(number)) ?? number),
+    );
   }
   if (Array.isArray(value)) {
     return value.map((entry) => nameStartedTools(entry, tools));

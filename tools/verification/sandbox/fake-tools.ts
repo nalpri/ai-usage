@@ -7,10 +7,12 @@ const ScriptedAnswer = Schema.Struct({
   /** How long it takes to answer, for a caller that goes on meanwhile. */
   afterMs: Schema.optionalKey(Schema.Int),
   code: Schema.optionalKey(Schema.Int),
-  /** It reads its standard input to the end first, and reports what it was. */
+  /** It reads its standard input to the end first, and reports what it was, by a digest where that is long. */
   reads: Schema.optionalKey(Schema.Boolean),
   /** It converses before anything else: line-delimited JSON-RPC, as the kind of that name does. */
   results: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  /** The argument that a file with a JSON schema comes after. It reports the file, and fails without a usable one. */
+  schema: Schema.optionalKey(Schema.String),
   /** Once it has spoken it stays, until it is told to end. */
   stays: Schema.optionalKey(Schema.Boolean),
   stderr: Schema.optionalKey(Schema.String),

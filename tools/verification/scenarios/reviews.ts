@@ -93,12 +93,13 @@ const REVIEW_FLAGS = [
   '--skip-git-repo-check',
 ];
 
-/** Long enough for the application to have answered whoever asked for the review. */
-const THINKS_MS = 250;
+/** Long enough for the application to have answered whoever asked for the review, and for them to look at it once. */
+const THINKS_MS = 1000;
 
 const reviewing: Omit<ScriptedAnswer, 'asked'> = {
   afterMs: THINKS_MS,
   reads: true,
+  schema: '--output-schema',
   variables: ['AI_USAGE_DELEGATION_DEPTH'],
 };
 

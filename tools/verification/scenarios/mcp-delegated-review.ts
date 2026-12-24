@@ -1,8 +1,18 @@
 import type { JsonValue } from '../digest';
-import { type Observation, type Step, valueAt } from '../replay/action';
+import { type Awaited, type Observation, type Step, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import { answerTo, talk, toldBy, usesTool } from './conversations';
-import { besideEngine, delegationFixture, factsOf, leftToChance, NEW_JOB, PENDING, startOf } from './delegations';
+import {
+  besideEngine,
+  delegationFixture,
+  factsOf,
+  leftToChance,
+  NEW_JOB,
+  PENDING,
+  startOf,
+  untilItEnds,
+  untilItRuns,
+} from './delegations';
 import { reviewRequest, SLOW_CHECKOUT } from './reviews';
 import { sharedCases } from './shared-cases';
 import { stepsOf } from './step-results';
@@ -14,9 +24,16 @@ const told = (step: string, location: string): string => `<from ${step}: message
 
 const JOB = told('started', 'job/jobId');
 
-const statusOnce = (at: string, is: JsonValue): Step => ({
+/** Where a conversation has the job it asked about. */
+const TOLD_JOB = 'messages/1/result/content/0/text/job';
+
+/** Only a conversation in which everything was answered may be repeated. */
+const statusOnce = ({ holds, meanwhile }: Awaited): Step => ({
   ...talk(usesTool('delegation.status', { jobId: JOB })),
-  until: { [`messages/1/result/content/0/text/job/${at}`]: is },
+  until: {
+    holds,
+    meanwhile: { ...meanwhile, ending: ['exited'], exitCode: [0], stderr: [''], unanswered: [[]], unasked: [[]] },
+  },
 });
 
 const toldIn = (observation: Observation, step: string, question = 1): JsonValue =>
@@ -95,9 +112,9 @@ export const mcpDelegatedReview: Scenario = {
             },
           }),
         ),
-        running: statusOnce('state', 'running'),
+        running: statusOnce(untilItRuns(TOLD_JOB)),
         cancelled: talk(usesTool('delegation.cancel', { jobId: JOB })),
-        ended: statusOnce('evaluations/automatedChecks/0/author', 'automated-check'),
+        ended: statusOnce(untilItEnds(TOLD_JOB, 'cancelled')),
         evaluated: talk(
           usesTool('delegation.evaluate', {
             evaluation: { checks: ['read the change'], kind: 'verification', verdict: 'refuted' },

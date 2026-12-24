@@ -4,16 +4,14 @@
  *
  * It has a program of its own beside `fake-tool.ts`, which is part of what the measurements of the reference rest on.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import path from 'node:path';
+import { evidenceOfArguments, evidenceOfStream, evidenceOfText, evidenceOfValue } from './evidence-of';
 import { CALL_SOCKET_NAME } from './fake-tool-protocol';
 import type { ScriptedAnswer } from './fake-tools';
 
 const CALL_SOCKET = `/effects/${CALL_SOCKET_NAME}`;
-const MAX_ARGUMENTS = 64;
-const MAX_ARGUMENT_LENGTH = 512;
-const MAX_TEXT_LENGTH = 8 * 1024;
 const RECORDED = /^recorded \d+$/m;
 const ARGUMENT_AFTER = /<argument after ([^<>]+)>/g;
 
@@ -21,8 +19,15 @@ const executable = process.argv[1] ?? '';
 const given = process.argv.slice(2);
 
 /** Reports one call and waits until the runner holds it. A tool that cannot report must not act. */
-const record = (method: string | null, parameters: unknown = null): Promise<void> =>
-  new Promise((resolve, reject) => {
+const record = async (method: string | null, parameters: unknown = null): Promise<void> => {
+  const call = {
+    arguments: evidenceOfArguments(given),
+    method,
+    parameters: await evidenceOfValue(parameters),
+    process: process.pid,
+    tool: path.basename(executable),
+  };
+  await new Promise<void>((resolve, reject) => {
     const socket = connect(CALL_SOCKET);
     let reply = '';
     socket.on('data', (chunk) => {
@@ -30,24 +35,46 @@ const record = (method: string | null, parameters: unknown = null): Promise<void
     });
     socket.on('error', reject);
     socket.on('close', () => (RECORDED.test(reply) ? resolve() : reject(new Error('The call was not recorded.'))));
-    const call = {
-      arguments: given.slice(0, MAX_ARGUMENTS).map((argument) => argument.slice(0, MAX_ARGUMENT_LENGTH)),
-      method,
-      parameters,
-      process: process.pid,
-      tool: path.basename(executable),
-    };
     socket.write(`${JSON.stringify(call)}\n`);
   });
+};
 
 /** Whether the arguments hold these words side by side. */
 const isAskedFor = (words: readonly string[]): boolean =>
   given.some((_, start) => words.every((word, index) => given[start + index] === word)) || words.length === 0;
 
+const argumentAfter = (name: string): string =>
+  (given.includes(name) ? given[given.indexOf(name) + 1] : undefined) ?? '';
+
 const said = (text: string): string =>
   text
-    .replaceAll(ARGUMENT_AFTER, (_, name: string) => given[given.indexOf(name) + 1] ?? '')
+    .replaceAll(ARGUMENT_AFTER, (_, name: string) => argumentAfter(name))
     .replaceAll('<directory>', () => process.cwd());
+
+/** What a file it was given holds and who may open it, or nothing when it cannot be read. */
+const openGiven = (location: string): { readonly content: string; readonly mode: string } | undefined => {
+  try {
+    return { content: readFileSync(location, 'utf8'), mode: (statSync(location).mode % 0o1000).toString(8) };
+  } catch {
+    // Nobody wrote it, or somebody took it away.
+  }
+};
+
+const isSchema = (text: string): boolean => {
+  try {
+    const schema: unknown = JSON.parse(text);
+    return typeof schema === 'object' && schema !== null && Object.hasOwn(schema, 'type');
+  } catch {
+    return false;
+  }
+};
+
+/** Tells what it was given to answer by, and whether that can be used. */
+const hasSchema = async (option: string): Promise<boolean> => {
+  const file = openGiven(argumentAfter(option));
+  await record('schema', file === undefined ? null : { ...(await evidenceOfText(file.content)), mode: file.mode });
+  return file !== undefined && isSchema(file.content);
+};
 
 const { answers } = JSON.parse(readFileSync(`${executable}.behaviour.json`, 'utf8')) as {
   readonly answers: readonly ScriptedAnswer[];
@@ -59,9 +86,13 @@ if (answer === undefined) {
   process.exit(64);
 }
 
-const { afterMs = 0, code = 0, reads, results, stays, stderr = '', stdout = '', variables = [] } = answer;
+const { afterMs = 0, code = 0, reads, results, schema, stays, stderr = '', stdout = '', variables = [] } = answer;
 const told = Object.fromEntries(variables.map((name) => [name, process.env[name] ?? null]));
 await record('started', { directory: process.cwd(), ...told });
+if (schema !== undefined && !(await hasSchema(schema))) {
+  process.stderr.write(`${schema} names no schema\n`);
+  process.exit(1);
+}
 if (results !== undefined) {
   for await (const line of console) {
     const message = JSON.parse(line === '' ? '{}' : line) as {
@@ -82,7 +113,7 @@ if (results !== undefined) {
   }
 }
 if (reads === true) {
-  await record('read', (await Bun.stdin.text()).slice(0, MAX_TEXT_LENGTH));
+  await record('read', await evidenceOfStream(Bun.stdin.stream()));
 }
 await Bun.sleep(afterMs);
 process.stdout.write(said(stdout));

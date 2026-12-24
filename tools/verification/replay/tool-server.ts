@@ -22,8 +22,8 @@ const CLIENT_TIMEOUT_MS = 60_000;
 const WORKER_DEPTH = 'AI_USAGE_DELEGATION_DEPTH';
 const DEPTH = /^\d$/;
 
-/** The same rules as for every process of a sandbox. This environment travels inside the input of the client. */
-const assertEnvironment = ({ [WORKER_DEPTH]: depth, ...others }: Readonly<Record<string, string>>): void => {
+/** The same rules as for every process of a sandbox, for variables that a program of the harness hands on. */
+export const assertEnvironment = ({ [WORKER_DEPTH]: depth, ...others }: Readonly<Record<string, string>>): void => {
   sandboxEnvironment(others, undefined);
   if (depth !== undefined && !DEPTH.test(depth)) {
     throw new VerificationRefusal('environment.not-allowlisted', `${WORKER_DEPTH} is one digit.`);

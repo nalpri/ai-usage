@@ -45,6 +45,8 @@ export type SingleAction =
   | {
       readonly arguments: readonly string[];
       readonly besideEngine?: true;
+      /** Added to its environment, as the one that starts it would. */
+      readonly env?: Readonly<Record<string, string>>;
       /** What it finds on its standard input, as JSON. */
       readonly input?: JsonValue;
       readonly kind: 'cli';
@@ -62,20 +64,29 @@ export type SingleAction =
   /** The drawing the Quotas page computes from a history answer, which may be a sampled or an incomplete one. */
   | { readonly kind: 'plot'; readonly partial: boolean; readonly points: JsonValue; readonly window: JsonValue };
 
+/** What an answer is waited for, by the places in it that are looked at. */
+export interface Awaited {
+  /** The one waited for has these values. */
+  readonly holds: Readonly<Record<string, JsonValue>>;
+  /**
+   * One that has any of these at each of these places is on the way there, and the same is asked again. Any other is the
+   * last one: an attempt that failed is what came of the step, and not something to try again.
+   */
+  readonly meanwhile: Readonly<Record<string, readonly JsonValue[]>>;
+}
+
 /**
- * One of several things done as one action. Whether an engine is there is said once, for all of them. `until` asks the
- * same again until the answer holds these values at these places, or time is up: for work that goes on behind an answer.
+ * One of several things done as one action. Whether an engine is there is said once, for all of them. With `until` it is
+ * asked again until its answer is there, or time is up: for work that goes on behind an answer.
  */
-export type Step = SingleAction & {
-  readonly besideEngine?: never;
-  readonly until?: Readonly<Record<string, JsonValue>>;
-};
+export type Step = SingleAction & { readonly besideEngine?: never; readonly until?: Awaited };
 
 /**
  * Several things done as one action, by name: one after the other, or all at once. `besideEngine` gives them one real
  * engine to find, which has nothing left to do before each of them. Their effects are those of the whole action.
  *
- * A step after another may repeat what that one was answered: `<from name: path/to/value>` stands for it.
+ * A step after another may repeat what that one was answered: `<from name: path/to/value>` stands for it. A step of an
+ * earlier action is named after that one: `<from action/name: path/to/value>`.
  */
 export interface StepsAction {
   readonly atOnce?: true;
@@ -83,6 +94,8 @@ export interface StepsAction {
   /** The engine is killed after the last step, instead of being told to end. */
   readonly engineIsKilled?: true;
   readonly kind: 'steps';
+  /** What it leaves running goes on beside the next action, as it does on a machine, and is only counted after this one. */
+  readonly leavesRunning?: true;
   readonly steps: Readonly<Record<string, Step>>;
 }
 
@@ -123,7 +136,7 @@ export interface ActionRecord {
   readonly clock: Clock;
   /** Files below the working directory that it left different. The store has a description of its own. */
   readonly files: readonly FileRecord[];
-  /** Processes it left running behind it. They are ended before the next one. */
+  /** Processes that still run once it is over. They are ended before the next one, unless it says otherwise. */
   readonly leftRunning: number;
   readonly name: string;
   readonly result: JsonValue;

@@ -27,6 +27,8 @@ import { configurationFiles, INSTALLATION } from './installation';
 import { createLabeller, identifiersIn } from './opaque';
 import { atPlaces, fileBelowWork, labelPlaces } from './places';
 import { nameStartedTools, type StartedTools, startedTools } from './process-numbers';
+import { nameSelectionDigests } from './selection-digests';
+import { withEarlierAnswers } from './steps';
 import { decidedOf, labelContent, readContent, type StoreDump } from './store-content';
 
 export interface Player {
@@ -138,8 +140,8 @@ const readStore = async (sandbox: Sandbox, places: Places, identities: FileIdent
       detail: stderr,
     });
   }
-  const content = readContent(JSON.parse(stdout) as StoreDump) as unknown as JsonValue;
-  return nameFileIdentities(content, identities, places) as unknown as StoreDump;
+  const content = nameSelectionDigests(readContent(JSON.parse(stdout) as StoreDump));
+  return nameFileIdentities(content as unknown as JsonValue, identities, places) as unknown as StoreDump;
 };
 
 /** An action as it was seen. The content of the store stays apart until its identifiers are named. */
@@ -229,6 +231,25 @@ const mayWrite = (action: Action): boolean => {
   }
 };
 
+/** What a process that is ending is given before it counts as one that goes on. */
+const GOES_ON_AFTER_MS = 1000;
+const LOOK_EVERY_MS = 20;
+
+/**
+ * How many processes an action leaves running. They are ended, unless the next action is to meet them: its scenario then
+ * knows that they change nothing more.
+ */
+const leftRunningAfter = async (sandbox: Sandbox, action: Action): Promise<number> => {
+  if (action.kind !== 'steps' || action.leavesRunning === undefined) {
+    return await sandbox.endLeftovers();
+  }
+  const until = performance.now() + GOES_ON_AFTER_MS;
+  while (sandbox.members().length > 0 && performance.now() < until) {
+    await Bun.sleep(LOOK_EVERY_MS);
+  }
+  return sandbox.members().length;
+};
+
 /** The files of the store count where nobody may have written them, or where they are left without a database. */
 export const filesToTell = (
   action: Action,
@@ -257,6 +278,7 @@ const record = async (
   const sources = new Set(Object.keys(scenario.fixture.files).map((file) => fileBelowWork(file, places)));
   const look = () => captureTree(work, isHarnessFile);
   const actions: Seen[] = [];
+  const results: Record<string, JsonValue> = {};
   const inputs: JsonValue[] = [{ timeZone }];
   const declared = new Set(identifiersIn(scenario.fixture as unknown as JsonValue));
   const observed = new Set<string>();
@@ -307,9 +329,12 @@ const record = async (
       const installation = configuration === undefined ? {} : { installation: INSTALLATION };
       const moment = { action: name, clock, ...installation, timeZone };
       const listening = listenFor(sandbox, scenario.confidential);
-      const outcome = isStore ? null : await adapter.perform(listening.sandbox, atPlaces(action, places), moment);
+      const outcome = isStore
+        ? null
+        : await adapter.perform(listening.sandbox, atPlaces(withEarlierAnswers(action, results), places), moment);
+      results[name] = outcome;
       // Before anything is read from the host: nothing may move the files meanwhile.
-      const leftRunning = await sandbox.endLeftovers();
+      const leftRunning = await leftRunningAfter(sandbox, action);
       const after = await look();
       const touched = [...sources].filter((file) => before.modified.get(file) !== after.modified.get(file));
       const states = { after: after.manifest, before: before.manifest, touched };

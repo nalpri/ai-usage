@@ -12,7 +12,7 @@ import { framed, unframed } from './procedures';
 import type { Response } from './rest';
 import { performSteps } from './steps';
 import { withoutTelemetry } from './telemetry';
-import { converse } from './tool-server';
+import { assertEnvironment, converse } from './tool-server';
 import { readWire } from './wire';
 
 const ACTION_TIMEOUT_MS = 60_000;
@@ -142,6 +142,15 @@ const environmentOf = ({ logs, product }: Places, installation = product) => ({
   AI_USAGE_LOG_DIR: logs,
   AI_USAGE_ROOT_DIR: installation,
 });
+
+/** What starts a command with the variables a scenario gives it. The sandbox itself knows none but its own. */
+const givenVariables = (env: Readonly<Record<string, string>> | undefined): string[] => {
+  if (env === undefined) {
+    return [];
+  }
+  assertEnvironment(env);
+  return [...BUN, `${INNER.verifier}/with-environment.ts`, JSON.stringify(env)];
+};
 
 const databaseIn = ({ home }: Places): string => path.posix.join(home, '.config', 'ai-usage', 'usage-store.sqlite');
 
@@ -377,7 +386,7 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
 
     switch (action.kind) {
       case 'cli': {
-        const command = [...programs.commandLine, ...action.arguments];
+        const command = [...givenVariables(action.env), ...programs.commandLine, ...action.arguments];
         if (action.besideEngine === undefined) {
           return describeProcess(await run(command, { input: action.input }));
         }

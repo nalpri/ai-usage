@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { canonicalJson, type JsonValue } from '../digest';
+import { canonicalJson, digestJson, type JsonValue } from '../digest';
 import { hostToolEnvironment, requireCommand } from '../run-command';
 import type { ToolCall } from '../sandbox/call-log';
 import { captureManifest } from '../sandbox/world';
@@ -18,7 +18,8 @@ import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { nameStartedTools, startedTools } from './process-numbers';
 import { restRequest, rpcResponse, withoutDeclaration } from './rest';
-import { readContent, STORE_VERSION, type StoreDump } from './store-content';
+import { nameSelectionDigests } from './selection-digests';
+import { type Row, readContent, STORE_VERSION, type StoreDump } from './store-content';
 import { withoutTelemetry } from './telemetry';
 import { readWire } from './wire';
 
@@ -338,22 +339,50 @@ export const NORMALIZATIONS: readonly Normalization[] = [
     };
   }),
   normalization('process-numbers', 'replay/process-numbers.ts', () => {
-    const recorded = (number: number, others: Readonly<Record<string, JsonValue>> = {}): JsonValue => ({
-      line: `started pid=${number}`,
-      pid: number,
+    /** Four starts, numbered from `first`, and what is said of one of them. */
+    const recorded = (first: number, start: number, others: Readonly<Record<string, JsonValue>> = {}) => ({
+      first,
+      said: { line: `started pid=${first + start}`, pid: first + start, why: `runs (pid ${first + start})`, ...others },
+    });
+    const starts = [['--version'], ['exec', `-o=${A}`], ['exec', `-o=${B}`], ['--version']];
+    return {
+      from: recorded(7, 1),
+      near: {
+        'a number of something else': recorded(7, 1, { count: 8 }),
+        'a number that no tool had': recorded(7, 4),
+        'the number as a text': recorded(7, 1, { pid: '8' }),
+        'the number of another start for the same': recorded(7, 2),
+        'the number of what was asked before': recorded(7, 0),
+      },
+      normalize: ({ first, said }) => {
+        const calls = starts.map((given, index) => ({ arguments: given, process: first + index, tool: 'codex' }));
+        return nameStartedTools(said, startedTools(calls));
+      },
+      permitted: { 'the same start under another number': recorded(20, 1) },
+    };
+  }),
+  normalization('selection-digests', 'replay/selection-digests.ts', () => {
+    const choosing = (qualificationId: string) => ({ kind: 'choice', qualificationId, routeId: 'one' });
+    const job = (selection: JsonValue, digested: JsonValue, others: Readonly<Record<string, JsonValue>> = {}) => ({
+      // Of what starts work alone: who made the choice is no part of it.
+      selection_digest: typeof digested === 'string' || digested === null ? digested : digestJson(digested),
+      selection_json: { json: { ...(selection as object), selectorVersion: 'synthetic/1' } },
       ...others,
     });
-    const calls = [toolCall(7, null), { ...toolCall(8, null), arguments: ['exec'] }, toolCall(9, null)];
     return {
-      from: recorded(7),
+      from: job(choosing(A), choosing(A)),
       near: {
-        'a number of something else': recorded(7, { count: 7 }),
-        'a number that no tool had': recorded(10),
-        'the number of another start': recorded(8),
-        'the number as a text': recorded(7, { pid: '7' }),
+        'another choice under the same identifier': job(choosing(A), { ...choosing(A), routeId: 'two' }),
+        'no digest': job(choosing(A), null),
+        'one digest for all': job(choosing(A), 'a'.repeat(64)),
+        'the digest of another choice': job(choosing(A), choosing(B)),
+        'the digest of everything': job(choosing(A), { ...choosing(A), selectorVersion: 'synthetic/1' }),
       },
-      normalize: (value: JsonValue) => nameStartedTools(value, startedTools(calls)),
-      permitted: { 'the same start under another number': recorded(9) },
+      normalize: (row: JsonValue) => {
+        const content = nameSelectionDigests({ exists: true, tables: { delegation_jobs: [row as Row] } });
+        return createLabeller(new Set()).label(content as unknown as JsonValue);
+      },
+      permitted: { 'another qualification, and the digest that goes with it': job(choosing(B), choosing(B)) },
     };
   }),
   normalization('json-spelling', 'replay/wire.ts', () => ({
