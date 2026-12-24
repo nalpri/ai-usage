@@ -130,6 +130,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "reqwest",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -265,7 +266,6 @@ dependencies = [
  "ai-usage-platform",
  "ai-usage-store-writer",
  "base64",
- "icu_collator",
  "jiff",
  "rusqlite",
  "rustix",
@@ -280,6 +280,7 @@ dependencies = [
 name = "ai-usage-store-writer"
 version = "0.1.0"
 dependencies = [
+ "ai-usage-config",
  "ai-usage-domain",
  "ai-usage-platform",
  "ai-usage-store",

@@ -139,7 +139,7 @@ export const summarizeSourceControlStatus = (state: SourceControlClientState): S
       label: 'Update failed',
       tone: 'danger',
       phase: 'failed',
-      detail: 'Report preparation failed. Your previous report is still available.',
+      detail: snapshot.publication.lastFailure ?? 'Report preparation failed. Your previous report is still available.',
     };
   }
   if (snapshot.publication.queued || snapshot.publication.pendingDemand || snapshot.queueDepth > 0) {

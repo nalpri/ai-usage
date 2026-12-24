@@ -12,13 +12,13 @@ use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_control::source_control::{Progress, ProgressPhase, Warning};
 use ai_usage_domain::quota::reading::Reading;
 use ai_usage_domain::quota::status::{QuotaHead, without_superseded_heads};
+use ai_usage_platform::time_zone;
 use ai_usage_sources::quota::{LiveQuota, QuotaErrorReason};
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, QuotaSourceKey, import_answer, record_attempt};
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source};
@@ -94,7 +94,7 @@ impl UsageLimits {
             machine_id: host.machine.id.clone(),
             machine_label: Some(host.machine.label.clone()),
             observed_at: now,
-            time_zone: TimeZone::system(),
+            time_zone: time_zone::of_host(),
         };
         let answer = match self.quota.read(&host.quota, reading, &run.cancellation).await {
             Ok(reading) => serde_json::to_value(reading.observation).map_err(|_| QuotaErrorReason::MalformedResult),
@@ -190,6 +190,7 @@ impl UsageLimits {
             output_count: latest,
             warnings: failure.map(warning).into_iter().collect(),
             has_to_back_off: failure.is_some(),
+            has_changed: false,
         })
     }
 }
@@ -305,7 +306,7 @@ fn latest_observations(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     })?;
-    let latest = without_superseded_heads(heads, &TimeZone::system(), |head| QuotaHead {
+    let latest = without_superseded_heads(heads, &time_zone::of_host(), |head| QuotaHead {
         account_scope: head.account_scope.as_deref(),
         last_observed_at: &head.last_observed_at,
         machine_id: &head.machine_id,

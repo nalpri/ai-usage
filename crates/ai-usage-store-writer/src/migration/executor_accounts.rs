@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use ai_usage_domain::quota::instant::{instant_ms_in, instant_text};
+use ai_usage_platform::time_zone;
 use ai_usage_store::StoreFailure;
 use ai_usage_store::quota_observation::is_javascript_space;
 use ai_usage_store::schema::has_table;
@@ -39,7 +40,7 @@ pub(super) fn create(store: &Connection) -> Result<bool, StoreFailure> {
          FROM executor_observations
          ORDER BY machine_id, harness, observed_at ASC, id ASC",
     )?;
-    let zone = TimeZone::system();
+    let zone = time_zone::of_host();
     let mut rows = select.query([])?;
     while let Some(row) = rows.next()? {
         let Some((machine, harness, fingerprint, observed_at)) = signed_in(row, &zone) else {

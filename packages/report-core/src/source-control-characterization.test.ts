@@ -878,6 +878,18 @@ const publicationCases = (): Case[] => [
   ...(['not-run', 'success', 'failed'] as const).map((lastOutcome) =>
     valid(withPublication({ lastOutcome }), `publication lastOutcome ${lastOutcome}`),
   ),
+  ...stringFieldCases(
+    'publication lastFailure',
+    [
+      ['of 240 bytes', 'a'.repeat(240), true],
+      ['of 241 bytes', 'a'.repeat(241), false],
+      ['the empty string', '', false],
+      ['a number', 1, false],
+    ],
+    (lastFailure) => withPublication({ lastFailure, lastOutcome: 'failed' }),
+    refused(SNAPSHOT_INVALID),
+  ),
+  invalidSnapshot(withPublication({ lastFailure: 'too large' }), 'publication lastFailure beside a success'),
   invalidSnapshot(withPublication({ lastOutcome: 'warning' }), 'publication lastOutcome warning'),
   invalidSnapshot(withPublication({ lastOutcome: 1 }), 'publication lastOutcome a number'),
   valid(

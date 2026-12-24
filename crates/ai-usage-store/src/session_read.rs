@@ -12,7 +12,7 @@ use ai_usage_domain::json_input::from_str;
 use ai_usage_domain::provenance::{ApiPrice, ApiPriceState};
 use ai_usage_domain::served_row::SortField;
 use ai_usage_domain::usage_row::ModelSegment;
-use rusqlite::types::Value as Binding;
+use rusqlite::types::{Value as Binding, ValueRef};
 use rusqlite::{Row, RowIndex};
 use serde_json::{Map, Value};
 
@@ -326,8 +326,11 @@ impl Summary {
 
     fn add(&mut self, row: &Row<'_>) -> Result<(), StoreFailure> {
         let date = |column: &str| {
-            let date = optional_text(row, column)?;
-            Ok::<_, StoreFailure>(date.map(|date| Instant::parse(&date)))
+            Ok::<_, StoreFailure>(match row.get_ref(column)? {
+                ValueRef::Null => None,
+                ValueRef::Text(date) => Some(str::from_utf8(date).ok().and_then(Instant::parse)),
+                ValueRef::Integer(_) | ValueRef::Real(_) | ValueRef::Blob(_) => Some(None),
+            })
         };
         match (date("member_date")?, date("member_end_date")?) {
             // With one date that is no instant, the other says nothing either. The Session still counts.
