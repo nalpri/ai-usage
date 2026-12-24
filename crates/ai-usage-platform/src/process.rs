@@ -4,6 +4,7 @@
 //! else. It leads a process group of its own, and the whole group ends with it: whoever waits for a child here gets it
 //! back stopped and reaped, and a caller that goes away without waiting leaves a killed group. A descendant that opens a
 //! session of its own leaves the group and is out of reach.
+//! ([`session`] is for a child that gets one from here, and leads the group in it.)
 //!
 //! The other side of a group of its own is that Ctrl-C in a terminal does not reach it. A program that is ended by a
 //! signal runs none of this either, so it has to take `SIGINT` and `SIGTERM`, cancel what it waits for and then end.
@@ -17,6 +18,7 @@ pub mod environment;
 pub mod group;
 pub mod interactive;
 pub mod owner;
+pub mod session;
 
 use std::path::PathBuf;
 

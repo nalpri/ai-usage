@@ -27,7 +27,7 @@ use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
 use serde_json::json;
-use support::{Answer, Machine, reading};
+use support::{Answer, Machine, installed, reading};
 
 /// Longer than either side should ever need, so that an engine that does not start fails the test.
 const LONGEST: Duration = Duration::from_secs(90);
@@ -38,14 +38,6 @@ fn repository() -> PathBuf {
         .join("../..")
         .canonicalize()
         .unwrap()
-}
-
-fn installed(program: &str) -> PathBuf {
-    let path = std::env::var_os("PATH").unwrap();
-    std::env::split_paths(&path)
-        .map(|directory| directory.join(program))
-        .find(|program| program.is_file())
-        .unwrap_or_else(|| panic!("{program} is not on the PATH"))
 }
 
 /// Readings of two accounts of one provider and of another machine, up to a minute ago, with a gap between them.

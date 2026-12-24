@@ -2,6 +2,7 @@
 #![allow(
     dead_code,
     unreachable_pub,
+    clippy::panic,
     clippy::unwrap_used,
     reason = "each test binary uses a part of it, and a fixture that cannot be made fails its test"
 )]
@@ -52,6 +53,15 @@ const VARIABLES: [(&str, &str); 13] = [
 
 pub struct Machine {
     root: TempDir,
+}
+
+/// A program of the machine that runs the tests.
+pub fn installed(program: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").unwrap();
+    std::env::split_paths(&path)
+        .map(|directory| directory.join(program))
+        .find(|program| program.is_file())
+        .unwrap_or_else(|| panic!("{program} is not on the PATH"))
 }
 
 impl Machine {

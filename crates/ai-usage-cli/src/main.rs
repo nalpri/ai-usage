@@ -20,6 +20,7 @@ use std::process::ExitCode;
 
 use ai_usage_config::paths::RuntimePaths;
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::process::session;
 use jiff::tz::TimeZone;
 use tokio::runtime::Builder;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -36,6 +37,10 @@ const INTERRUPTED: u8 = 130;
 const TERMINATED: u8 = 143;
 
 fn main() -> ExitCode {
+    // An engine that this program starts begins as this program.
+    if let Some(code) = session::enter() {
+        return code;
+    }
     let code = Builder::new_current_thread().enable_all().build().and_then(|runtime| {
         let code = runtime.block_on(run());
         // A read of the store that nobody waits for any more is only told to stop. It writes nothing. What another
@@ -69,17 +74,18 @@ async fn run() -> io::Result<ExitCode> {
         }
     };
     let mut ending = std::pin::pin!(ending);
-    let mut stopped_by = None;
+    let mut heard = Vec::new();
     loop {
         tokio::select! {
             biased;
-            code = &mut ending => return Ok(ExitCode::from(stopped_by.unwrap_or(code))),
+            code = &mut ending => return Ok(ExitCode::from(heard.last().copied().unwrap_or(code))),
             code = signals.next() => {
-                // Who asks twice does not wait for the end. An engine that was started for the command goes with it.
-                if stopped_by == Some(code) {
+                // Who asks twice in the same way does not wait for the end, whatever came in between. An engine that was
+                // started for the command goes with it.
+                if heard.contains(&code) {
                     return Ok(ExitCode::from(code));
                 }
-                stopped_by = Some(code);
+                heard.push(code);
                 cancelled.cancel();
             }
         }

@@ -16,6 +16,7 @@ use ai_usage_domain::json_input;
 use ai_usage_platform::process::ProcessCommand;
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_platform::process::group::ProcessGroup;
+use ai_usage_platform::process::session;
 use rustix::process::Signal;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -64,6 +65,9 @@ pub(super) async fn run(
         return Err(EngineError::Cancelled);
     }
     ended?;
+    if status.is_some_and(session::is_not_started) {
+        return Err(EngineError::Unavailable);
+    }
     let ended = Ended {
         is_success: status.is_some_and(|status| status.success()),
         answer: process.answer,
@@ -115,8 +119,9 @@ fn answer_of(ended: Ended, request: &CommandRequest) -> Result<Output, EngineErr
     }
 }
 
-/// The engine as a child that leads a process group of its own. Ctrl-C in a terminal reaches this program alone, which
-/// passes it on once: an engine that is told twice leaves at once, and its lock stays behind.
+/// The engine as a child that leads a session of its own. Ctrl-C in a terminal reaches this program alone, which passes it
+/// on once: an engine that is told twice leaves at once, and its lock stays behind. A client of the engine that asks for
+/// the terminal finds none.
 struct Foreground {
     group: ProcessGroup,
     output: Option<ChildStdout>,
@@ -141,8 +146,8 @@ impl Foreground {
                 .with("AI_USAGE_TEMP_ROOT", &paths.temporary_root)
                 .with("HOME", &paths.home),
         };
-        let mut group =
-            ProcessGroup::start(&command, Stdio::null(), Stdio::piped()).map_err(|_| EngineError::Unavailable)?;
+        let mut group = ProcessGroup::start_session(&command, Stdio::null(), Stdio::piped())
+            .map_err(|_| EngineError::Unavailable)?;
         Ok(Self {
             output: group.take_output(),
             errors: group.take_errors(),

@@ -22,7 +22,7 @@ use ai_usage_control::token::Token;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::{Value, json};
-use support::{Answer, INSTANCE, Machine, source, status};
+use support::{Answer, INSTANCE, Machine, installed, source, status};
 
 /// Longer than anything here should ever need.
 const LONGEST: Duration = Duration::from_secs(30);
@@ -285,27 +285,40 @@ fn nothing_is_lost_in_a_pipe_that_is_full_for_a_while() {
 #[test]
 fn a_program_that_waits_for_its_reader_still_listens() {
     let machine = Machine::new();
-    for (signal, code) in [(Signal::HUP, 129), (Signal::INT, 130), (Signal::TERM, 143)] {
-        for is_told_twice in [false, true] {
-            let (reader, writer, length) = full_pipe();
-            let mut child = machine
-                .command("--help")
-                .stdout(writer)
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            wait_for_ears(&child, signal);
-            kill_process(pid_of(&child), signal).unwrap();
+    let (hang_up, interrupt, terminate) = ((Signal::HUP, 129), (Signal::INT, 130), (Signal::TERM, 143));
+    // It waits for its reader until one of them comes again, whatever came in between.
+    for (told, comes_again) in [
+        (vec![hang_up], false),
+        (vec![interrupt], false),
+        (vec![terminate], false),
+        (vec![hang_up, interrupt, terminate], false),
+        (vec![hang_up, hang_up], true),
+        (vec![interrupt, interrupt], true),
+        (vec![terminate, terminate], true),
+        (vec![interrupt, terminate, interrupt], true),
+    ] {
+        let (reader, writer, length) = full_pipe();
+        let mut child = machine
+            .command("--help")
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut code = None;
+        for (signal, its_code) in &told {
+            assert!(child.try_wait().unwrap().is_none(), "it ended before {signal:?}");
+            wait_for_ears(&child, *signal);
+            kill_process(pid_of(&child), *signal).unwrap();
             sleep(Duration::from_millis(100));
+            code = Some(*its_code);
+        }
+        if comes_again {
+            assert_eq!(finish(child).code, code, "{told:?}");
+            assert_eq!(read_after(reader, length), "");
+        } else {
             assert!(child.try_wait().unwrap().is_none(), "it did not wait for its reader");
-            if is_told_twice {
-                kill_process(pid_of(&child), signal).unwrap();
-                assert_eq!(finish(child).code, Some(code));
-                assert_eq!(read_after(reader, length), "");
-            } else {
-                assert_eq!(read_after(reader, length), machine.run("--help").stdout);
-                assert_eq!(finish(child).code, Some(code));
-            }
+            assert_eq!(read_after(reader, length), machine.run("--help").stdout);
+            assert_eq!(finish(child).code, code, "{told:?}");
         }
     }
 }
@@ -811,6 +824,39 @@ fn an_engine_that_does_not_stop_is_killed_with_all_that_it_started() {
     wait_for("the end of what the engine started", || {
         test_kill_process(helper).is_err()
     });
+}
+
+/// The host stops a process that asks for a terminal in which others are in front, and the command would wait for it.
+#[test]
+fn a_client_finds_no_terminal() {
+    let machine = Machine::new();
+    machine.fill();
+    // It asks as one does that wants a password.
+    let client = "/bin/sh -c 'read -r _ < /dev/tty' 2> /dev/null || : > \"$AI_USAGE_TEMP_ROOT/refused\"\n";
+    machine.engine(&format!("{client}{}", answering(&collected())));
+    // The program is only started when there is a terminal to ask for.
+    let line = format!(
+        ": < /dev/tty && exec '{}' quota --no-color",
+        machine.program().display()
+    );
+    let child = std::process::Command::new(installed("script"))
+        .args(["--quiet", "--return", "--command", &line, "/dev/null"])
+        .env_clear()
+        .envs(machine.environment())
+        .envs([("SHELL", "/bin/sh"), ("TZ", "Europe/Paris")])
+        .current_dir(machine.at("work"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let answer = finish(child);
+    // A terminal writes a line end as two characters.
+    assert_eq!(
+        (answer.code, answer.stdout.replace("\r\n", "\n").as_str()),
+        (Some(0), TABLE)
+    );
+    assert!(machine.at("temporary/refused").exists(), "it found a terminal");
 }
 
 #[test]
