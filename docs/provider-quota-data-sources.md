@@ -170,6 +170,38 @@ event carries only `{ status, resetsAt, rateLimitType }`. The request to expose 
 there ([claude-code#50518](https://github.com/anthropics/claude-code/issues/50518)) was closed as not
 planned.
 
+### The control request behind the method
+
+> **Addition (2026-12-24).** The Rust collection sources (`crates/ai-usage-sources`) do not embed the JavaScript SDK. They
+> start the installed `claude` and write the lines that the SDK writes. **This interface is not documented and not
+> supported by the vendor**: neither the control requests nor their answers appear in its documentation, and any release
+> of Claude Code may change them.
+
+The lines below were recorded on 2026-12-23 from SDK `0.3.308`, started with the options of this repository against a
+program that stands for the client:
+
+```text
+claude --output-format stream-json --verbose --input-format stream-json --tools= --setting-sources=
+       --strict-mcp-config --permission-mode=dontAsk --no-session-persistence --settings {"disableAllHooks":true}
+
+-> {"request_id":"…","type":"control_request","request":{"subtype":"initialize","hooks":{},"systemPrompt":[""],"agents":{},"skills":[]}}
+-> {"request_id":"…","type":"control_request","request":{"subtype":"get_usage","skip_behaviors":true}}
+<- {"type":"control_response","response":{"subtype":"success","request_id":"…","response":{"account":{…},"claude_code_version":"…"}}}
+<- {"type":"control_response","response":{"subtype":"success","request_id":"…","response":{"rate_limits":{…},…}}}
+-> {"request_id":"…","type":"control_request","request":{"subtype":"interrupt"}}
+```
+
+- The second request does not wait for the answer to the first, and the two answers may come in any order.
+- No user message is ever written, so no model is asked and nothing is spent.
+- No credential is read. The client signs in as it does for the person who installed it.
+- The executable is `claude` on the `PATH`, or the one that `AI_USAGE_CLAUDE_EXECUTABLE` names. The SDK runs the client
+  that it brings along, so the version that answers can differ between the two implementations.
+- The SDK also sets variables that say it is the caller (`CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_AGENT_SDK_VERSION`). The Rust
+  source is not that library and does not set them. It leaves out `CLAUDE_CODE_SDK_READS_SESSION_STATE` too: with it the
+  client reports when a session is busy or idle, which no answer depends on and nobody reads here.
+- An answer that cannot be understood is a reading without windows. A refused request, a client that ends and one that
+  does not answer within eight seconds are failures of this source alone.
+
 ### Documented fallback source
 
 Claude Code passes structured JSON to a configured status-line command. For Claude.ai Pro and Max subscribers, after the first API response in a session, it can contain:
