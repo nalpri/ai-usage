@@ -5,15 +5,14 @@
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
-use ai_usage_control::source_control::{Progress, ProgressPhase};
 use ai_usage_domain::instant::Instant;
-use ai_usage_sources::codex_sessions::{Budget, CodexCollection, CodexPlaces, collect};
+use ai_usage_sources::codex_sessions::{self, Budget, CodexCollection, CodexPlaces};
 use ai_usage_sources::input::HistoryError;
 use futures_util::future::BoxFuture;
+use tokio_util::sync::CancellationToken;
 
-use super::session_rows::{Collected, Unpublished};
-use super::{Detection, Host, Lane, Run, RunFailure, RunResult, Source};
-use crate::{events, report};
+use super::session_rows::{Collected, Unpublished, collect};
+use super::{Detection, Host, Lane, Run, RunResult, Source};
 
 const SOURCE: SourceId = SourceId::CodexSessions;
 
@@ -33,46 +32,30 @@ impl CodexSessions {
     }
 
     /// `None` when there is no history any more.
-    fn read(&self, run: &Run) -> Result<Option<CodexCollection>, HistoryError> {
+    fn read(
+        &self,
+        now: Instant,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Collected<CodexCollection>>, HistoryError> {
         if !self.host.has_used_codex() {
             return Ok(None);
         }
-        let now = Instant::from(self.host.clock.now());
-        collect(&self.places, &Budget::default(), now, &run.cancellation).map(Some)
-    }
-
-    async fn collect(self: Arc<Self>, run: Run) -> RunResult {
-        run.progress.tell(Progress {
-            completed: None,
-            message: None,
-            phase: ProgressPhase::Reading,
-            total: None,
-        });
-        let source = Arc::clone(&self);
-        let reading = tokio::task::spawn_blocking(move || (source.read(&run), run));
-        let (read, run) = reading.await.map_err(|error| {
-            if error.is_panic() {
-                report::source_failed(SOURCE, "collector-panicked");
-                return RunFailure::Failed(events::panicked());
-            }
-            RunFailure::Stopped
-        })?;
-        run.go_on()?;
-        let collection = read.map_err(|error| {
-            report::source_failed(SOURCE, error.reason());
-            RunFailure::Failed(events::of_history(&error))
-        })?;
-        let mut collection = collection.ok_or(RunFailure::InputGone)?;
+        let mut collection = codex_sessions::collect(&self.places, &Budget::default(), now, cancellation)?;
         // They have no place in the store yet, and would stay in memory for as long as the rows are stored.
         drop(std::mem::take(&mut collection.work_observations));
-        let collected = Collected {
+        Ok(Some(Collected {
             row_count: collection.row_count(),
             harness_key: "codex",
             retired_session_ids: std::mem::take(&mut collection.retired_session_ids),
             warnings: std::mem::take(&mut collection.warnings),
             batches: collection,
-        };
-        collected.store(SOURCE, &self.host, &run, &self.unpublished).await
+        }))
+    }
+
+    async fn collect(self: Arc<Self>, run: Run) -> RunResult {
+        let source = Arc::clone(&self);
+        let read = move |now, cancellation: &CancellationToken| source.read(now, cancellation);
+        collect(SOURCE, &self.host, run, &self.unpublished, read).await
     }
 }
 
@@ -102,6 +85,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::sources::RunFailure;
     use crate::sources::fixture::{Fixture, run_of};
 
     #[tokio::test]
