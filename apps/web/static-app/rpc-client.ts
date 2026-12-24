@@ -9,6 +9,7 @@ import {
   revisionManifest,
 } from '@ai-usage/api-client/report';
 import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
+import { fleet, setMachineLabel } from '@ai-usage/api-client/sync';
 import type { ReportActivityCell } from '@ai-usage/report-core/report-activity-range';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { SessionOrigin } from '@ai-usage/report-core/session-query';
@@ -70,6 +71,7 @@ const served = {
   quota: { announcements, history },
   report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
   session: { campaignChildren, lookup, neighbors, page },
+  sync: { fleet, setMachineLabel },
 } satisfies Served<WebContractClient>;
 
 const decodePublicErrorData = decodeOwned(PublicErrorData);

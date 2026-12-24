@@ -11,6 +11,8 @@ export interface SyncPageData {
   readonly compatibleGeneration: string;
   readonly queryState: WebQueryHydrationState;
   readonly renderedAt: number;
+  /** Why no file can be exported or imported, for a server that does neither. */
+  readonly transferUnavailable?: string;
 }
 
 export interface SyncPageLoadDependencies {

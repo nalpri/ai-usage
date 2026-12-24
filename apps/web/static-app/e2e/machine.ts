@@ -133,7 +133,17 @@ export class Machine {
 
   /** From now on the Codex client tells this much of its weekly allowance. */
   async codexUses(usedPercent: number): Promise<void> {
-    await writeFile(path.join(this.#root, 'home/behaviour'), answering(usedPercent));
+    await this.#codexDoes(answering(usedPercent));
+  }
+
+  /** From now on the Codex client ends before it tells anything. */
+  async codexFails(): Promise<void> {
+    await this.#codexDoes('exit 3');
+  }
+
+  /** From now on the Codex client tells nothing, and does not end by itself. */
+  async codexHangs(): Promise<void> {
+    await this.#codexDoes('stay');
   }
 
   /** How often the Codex client was started. */
@@ -206,6 +216,10 @@ export class Machine {
     if (failed !== undefined) {
       throw failed.reason;
     }
+  }
+
+  async #codexDoes(behaviour: string): Promise<void> {
+    await writeFile(path.join(this.#root, 'home/behaviour'), behaviour);
   }
 
   #start(name: 'engine' | 'web', [program, ...args]: readonly string[]): void {

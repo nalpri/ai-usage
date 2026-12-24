@@ -13,6 +13,7 @@ const ACTIVITY = /\/report\/activityRange\b/;
 const QUOTAS = /\/quota\/history\b/;
 const NAMES = /\/campaign\/labelOverrides\b/;
 const LIST = /\/session\/page\b/;
+const MACHINES = /\/sync\/fleet\b/;
 const PROVIDER_OF_THE_RAIL = /Codex.*71/;
 const OF_THE_API = /\/api\/v1\/([a-zA-Z/]+)/;
 const LOADING = 'Loading ai-usage…';
@@ -45,12 +46,13 @@ const hold = async (page: Page, operation: RegExp): Promise<() => void> => {
 };
 
 test('a document says that it loads until its page has the first answers', async ({ page }) => {
-  for (const [address, name] of [
-    ['/', 'Usage overview'],
-    ['/observatory', 'Observatory'],
-    ['/campaigns', 'Campaigns'],
+  for (const [address, name, operation] of [
+    ['/', 'Usage overview', START],
+    ['/observatory', 'Observatory', START],
+    ['/campaigns', 'Campaigns', START],
+    ['/sync', 'Sync', MACHINES],
   ] as const) {
-    const answer = await hold(page, START);
+    const answer = await hold(page, operation);
     await page.goto(address);
     await expect(page.getByText(LOADING)).toBeVisible();
     await expect(page).toHaveTitle('ai-usage');
@@ -59,7 +61,7 @@ test('a document says that it loads until its page has the first answers', async
     await expect(heading(page, name)).toBeVisible();
     await expect(navigation(page)).toBeVisible();
     await expect(page.getByText(LOADING)).toHaveCount(0);
-    await page.unroute(START);
+    await page.unroute(operation);
   }
 });
 
@@ -211,6 +213,7 @@ for (const [address, name] of [
   ['/campaigns', 'Campaigns'],
   ['/observatory', 'Observatory'],
   ['/sources', 'Sources'],
+  ['/sync', 'Sync'],
 ] as const) {
   test(`${address} does not wait for long for what it is whole without`, async ({ page }) => {
     const answers = await Promise.all([ACTIVITY, NAMES, QUOTAS].map((operation) => hold(page, operation)));
@@ -235,6 +238,7 @@ for (const [address, unanswered, operation, figures] of [
   ['/campaigns', 'the list', LIST, '3 of 3 campaigns'],
   ['/observatory', 'the report', START, '173k observed tokens across 7 sessions.'],
   ['/observatory', 'the breakdown', BREAKDOWN, '173k observed tokens across 7 sessions.'],
+  ['/sync', 'the list of machines', MACHINES, 'Current machine'],
 ] as const) {
   test(`${address} says that ${unanswered} does not come, and Retry reads it`, async ({ page }) => {
     const answer = await hold(page, operation);

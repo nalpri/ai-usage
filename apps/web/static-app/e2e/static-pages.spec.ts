@@ -2,6 +2,7 @@ import { expect, type Page, test } from '@playwright/test';
 
 const SCRIPTS_BY_HASH = /^script-src 'self'(?: 'sha256-[A-Za-z0-9+/]{43}=')+$/;
 const PROVIDER_OF_THE_RAIL = /Codex.*71/;
+const IMPORT_OF_A_FILE = /^Import Drop a merge file here/;
 const OF_CLAUDE = /[?&]provider=claude\b/;
 
 /** What the browser refused because of the policy, and what the application did not handle. */
@@ -96,7 +97,6 @@ const NOT_ANSWERED = [
   ['/skills/global/one', 'Skills is unavailable.'],
   ['/skills/projects/one', 'Skills is unavailable.'],
   ['/skills/projects/one/two', 'Skills is unavailable.'],
-  ['/sync', 'Machine fleet is unavailable.'],
 ] as const;
 
 for (const [address, message] of NOT_ANSWERED) {
@@ -109,6 +109,17 @@ for (const [address, message] of NOT_ANSWERED) {
     expect(seen).toEqual([]);
   });
 }
+
+test('Sync says that this server moves no files yet', async ({ page }) => {
+  const seen = troubles(page);
+  await page.goto('/sync');
+  await expect(page.getByRole('region', { name: 'Machine fleet' })).toBeVisible();
+  await expect(page.getByText('This server does not export or import files yet.')).toBeVisible();
+  for (const name of ['Export current machine', IMPORT_OF_A_FILE, 'Import a Cursor usage CSV']) {
+    await expect(page.getByRole('button', { name })).toBeDisabled();
+  }
+  expect(seen).toEqual([]);
+});
 
 test('the panel of a campaign says in its place what the server does not answer', async ({ page }) => {
   const seen = troubles(page);

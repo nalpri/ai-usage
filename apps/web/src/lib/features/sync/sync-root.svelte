@@ -93,6 +93,7 @@
         <ManualTransfer
           mutationAvailable={mutation.available}
           onCompleted={async () => await invalidateSyncFleet(queryClient, data.compatibleGeneration)}
+          unavailable={data.transferUnavailable ?? null}
         />
       {/key}
     </div>
