@@ -10,6 +10,7 @@ pub mod campaigns;
 pub mod instant;
 pub mod json_input;
 pub mod json_output;
+pub mod json_parts;
 pub mod launch_evidence;
 pub mod lineage;
 pub mod model_identity;

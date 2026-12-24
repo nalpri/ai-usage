@@ -14,6 +14,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::json_input::is_out_of_range;
 use crate::text::utf16_order;
+use crate::text_order::TextOrder;
 
 /// The text of a value that came from outside: what `JSON.stringify` makes of what `JSON.parse` read. Integer keys come
 /// first and ascending, a whole number that no double holds becomes the nearest one, and a number out of range is
@@ -57,13 +58,35 @@ pub fn canonical(value: &Value) -> String {
     text
 }
 
+/// The text that the proof of a preview is made of: as [`stringify`], with the names as a reader sorts them. This is
+/// `canonicalBundleJson`.
+pub fn in_reading_order(value: &Value, order: &TextOrder) -> String {
+    let mut text = String::new();
+    push_value(&mut text, value, Layout::ReadingOrder(order));
+    text
+}
+
+/// The digest of a text that comes in parts, as [`sha256_hex`] gives it for the whole one.
+#[derive(Clone, Debug, Default)]
+pub struct TextDigest(Sha256);
+
+impl TextDigest {
+    pub fn add(&mut self, part: &str) {
+        self.0.update(part);
+    }
+
+    pub fn finish(self) -> String {
+        hex::encode(self.0.finalize())
+    }
+}
+
 /// The SHA-256 digest of a text, in lower-case hexadecimal.
 pub fn sha256_hex(text: &str) -> String {
     hex::encode(Sha256::digest(text))
 }
 
 #[derive(Clone, Copy)]
-enum Layout {
+enum Layout<'a> {
     /// Without a blank, and with sorted names.
     Canonical,
     Dense,
@@ -71,12 +94,14 @@ enum Layout {
     Lines {
         depth: usize,
     },
+    /// Without a blank, and with the names as a reader sorts them.
+    ReadingOrder(&'a TextOrder),
 }
 
-impl Layout {
+impl Layout<'_> {
     fn inside(self) -> Self {
         match self {
-            Self::Canonical | Self::Dense => self,
+            Self::Canonical | Self::Dense | Self::ReadingOrder(_) => self,
             Self::Lines { depth } => Self::Lines { depth: depth + 1 },
         }
     }
@@ -89,7 +114,7 @@ impl Layout {
     }
 }
 
-fn push_value(text: &mut String, value: &Value, layout: Layout) {
+fn push_value(text: &mut String, value: &Value, layout: Layout<'_>) {
     match value {
         Value::Null => text.push_str("null"),
         Value::Bool(true) => text.push_str("true"),
@@ -115,7 +140,7 @@ fn push_value(text: &mut String, value: &Value, layout: Layout) {
     }
 }
 
-fn push_members(text: &mut String, members: &Map<String, Value>, layout: Layout) {
+fn push_members(text: &mut String, members: &Map<String, Value>, layout: Layout<'_>) {
     if members.is_empty() {
         text.push_str("{}");
         return;
@@ -126,9 +151,12 @@ fn push_members(text: &mut String, members: &Map<String, Value>, layout: Layout)
         let indexes = [left, right].map(|name| index_of(name).unwrap_or(u32::MAX));
         indexes[0].cmp(&indexes[1]).then_with(|| match layout {
             Layout::Canonical => utf16_order(left, right),
-            Layout::Dense | Layout::Lines { .. } => Ordering::Equal,
+            Layout::Dense | Layout::Lines { .. } | Layout::ReadingOrder(_) => Ordering::Equal,
         })
     });
+    if let Layout::ReadingOrder(order) = layout {
+        members.sort_by(|(left, _), (right, _)| order.compare(left, right));
+    }
     let inside = layout.inside();
     text.push('{');
     for (index, (name, member)) in members.into_iter().enumerate() {
@@ -138,7 +166,7 @@ fn push_members(text: &mut String, members: &Map<String, Value>, layout: Layout)
         inside.start_item(text);
         push_string(text, name);
         text.push_str(match layout {
-            Layout::Canonical | Layout::Dense => ":",
+            Layout::Canonical | Layout::Dense | Layout::ReadingOrder(_) => ":",
             Layout::Lines { .. } => ": ",
         });
         push_value(text, member, inside);
