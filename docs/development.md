@@ -246,6 +246,16 @@ cargo test -p ai-usage-control --test live -- --ignored
 cargo test -p ai-usage-config --test writing --test updating -- --ignored
 ```
 
+The rules that turn a Session into a stored row and a report row exist in both
+applications: prices, model names, projects, campaigns, digests. After a change
+to one of them in `packages/report-core`, write the expected values again and
+compare thousands of generated Sessions. A failure prints the seed to set again:
+
+```sh
+bun crates/ai-usage-domain/tests/golden/make-session-facts.js
+cargo test -p ai-usage-domain --test session_facts -- --include-ignored
+```
+
 Build the candidate into a directory of its own, always in release mode:
 
 ```sh

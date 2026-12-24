@@ -23,6 +23,7 @@ use ai_usage_domain::usage_row::{
     Cost, Duration, ModelSegment, OriginProvenance, RowSource, RtkSavings, SessionOrigin, TitleSource, TokenCounts,
     UsageRow, UsageRowInput,
 };
+use regex::Regex;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
@@ -434,8 +435,13 @@ fn check_projects(golden: &Golden) {
         let source_id = project::source_id(&label.machine, &label.source_path, &label.project);
         assert_eq!(source_id, label.source_id);
     }
+    let unassigned = Regex::new(r"\p{Cn}").unwrap();
     let characters = (0..=u32::from(char::MAX)).filter_map(char::from_u32);
     for (character, expected) in characters.zip(&golden.characters) {
+        // The tables of the libraries are of several versions of Unicode. This leaves out what the oldest does not know.
+        if unassigned.is_match(character.encode_utf8(&mut [0; 4])) {
+            continue;
+        }
         let identity = project::normalize_identity(&format!("a{character}b"));
         assert_eq!(identity, *expected, "U+{:04X}", u32::from(character));
     }

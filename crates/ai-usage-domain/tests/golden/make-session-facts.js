@@ -23,6 +23,7 @@ const isWide = size > 1000;
 const {
   normalizeUsageRow,
   usageRowApiPriceMeasurement,
+  usageRowModelApiPriceMeasurements,
   usageRowModelContributions,
   withClaudeDesktopTitles,
   claudeDesktopTitleKey,
@@ -31,7 +32,6 @@ const { deserializeMergeRow, isSerializedMergeRow, stableUsageJson, toSerialized
   await reference('report-core/src/merge-bundle.ts');
 const { modelGroupKey, parseModelIdentity } = await reference('report-core/src/model-identity.ts');
 const { priceFor } = await reference('report-core/src/pricing.ts');
-const { apiPriceMeasurement } = await reference('report-core/src/provenance.ts');
 const {
   matchesProjectSourceSelector,
   normalizeProjectIdentity,
@@ -284,9 +284,28 @@ const storedCase = (made) => {
   const stored = toSerializedMergeRow(row, made.machine, made.status);
   return isSerializedMergeRow(stored) ? { ...made, stored } : null;
 };
+/** Two variants of one model of which one has no price, so that only a part of its tokens is unpriced. */
+const variants = () => {
+  const { input, ...made } = caseOf();
+  const variant = (model, costKnown, tokIn) => ({
+    costApprox: 1.5,
+    costKnown,
+    model,
+    tokCr: 1,
+    tokCw: 2,
+    tokIn,
+    tokOut: 4,
+  });
+  const modelSegments = [
+    variant('gpt-5.5-high', false, 10),
+    variant('openai/gpt-5.5', true, 1000),
+    variant('o3', true, 7),
+  ];
+  return { ...made, input: { ...input, modelSegments } };
+};
 const cases = [];
 while (cases.length < size) {
-  const made = storedCase(caseOf());
+  const made = storedCase(cases.length === 0 ? variants() : caseOf());
   if (made) {
     cases.push(made);
   }
@@ -344,7 +363,7 @@ const sessions = cases.map(({ stored, ...made }, index) => {
     contributions: usageRowModelContributions(served[index]).map(
       ({ key, model, costApprox, costKnown, tokIn, tokOut, tokCr, tokCw }) => [
         key,
-        price(apiPriceMeasurement({ costKnown, freshTokens: tokIn + tokOut + tokCw, knownCost: costApprox })),
+        price(usageRowModelApiPriceMeasurements(served[index]).get(key)),
         { costApprox, costKnown, model, tokCr, tokCw, tokIn, tokOut },
       ],
     ),
