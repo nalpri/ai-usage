@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { judgeCandidate, outcomeOf } from './candidate/judge';
 import { makeKept, requestedOf } from './candidate/request';
-import { openCandidate } from './candidate/tree';
+import { openLikeReference } from './candidate/tree';
 import { withheldIfPrivate } from './checks';
 import { rejectionsExpectedOf } from './faults/mutation';
 import { MUTATIONS } from './faults/mutations';
@@ -185,11 +185,7 @@ const runCandidateMeasure = async ([directory, ...requested]: readonly string[])
   }
   const tree = await materializeWebReference(pin, { repository: REPOSITORY });
   return await withTemporaryDirectory(async (temporaryDirectory) => {
-    const { commit, implementation, sha256 } = await openCandidate(
-      directory,
-      tree,
-      path.join(temporaryDirectory, 'candidate'),
-    );
+    const { commit, implementation, sha256 } = await openLikeReference(directory, tree, temporaryDirectory);
     const measured: Record<string, readonly Repetition[]> = {};
     for (const workload of workloads) {
       measured[workload.id] = await measureCandidate(workload, implementation, temporaryDirectory);
@@ -246,7 +242,7 @@ const runCandidate = async (options: readonly string[]): Promise<Outcome> => {
   const tree = await materializeWebReference(pin, { repository: REPOSITORY });
   const approvals = await loadApprovals();
   return await withTemporaryDirectory(async (temporaryDirectory) => {
-    const candidate = await openCandidate(directory, tree, path.join(temporaryDirectory, 'candidate'));
+    const candidate = await openLikeReference(directory, tree, temporaryDirectory);
     if (keep !== undefined) {
       await makeKept(keep, verificationCacheRoot());
     }

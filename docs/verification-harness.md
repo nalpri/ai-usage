@@ -401,12 +401,13 @@ reads and runs that copy. What becomes of the original meanwhile does not matter
 The copy is also the installation of the candidate, so it gets the configuration
 that the reference has in its own. The two read it differently, which is an
 approved difference and not one that a normalization hides: the reference runs
-`ai-usage.config.ts`, a port reads the `ai-usage.config.json` that
-an owner makes of it. The harness runs the program for that,
-[`tools/export-config.ts`](../tools/export-config.ts), and puts the file into the
-copy after its digest was taken. The settings, and the fingerprint of them that
-every published revision has, are compared. A build that brings a configuration of
-its own is refused.
+`ai-usage.config.ts`, a port reads the `ai-usage.config.json` that an owner makes
+of it with [`tools/export-config.ts`](../tools/export-config.ts). The harness may
+not run that program, because it belongs to the tree that is judged. It reads the
+module of the reference in a sandbox and writes the same file, which a test holds
+to what the program writes. The file comes into the copy after its digest was
+taken. The settings, and the fingerprint of them that every published revision
+has, are compared. A build that brings a configuration of its own is refused.
 
 `bun run verification candidate <directory>` replays every scenario, or those
 named, once on the reference and twice on the candidate. It prints one verdict per

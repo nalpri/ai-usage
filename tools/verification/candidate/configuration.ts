@@ -1,40 +1,47 @@
 import { existsSync } from 'node:fs';
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { exportConfig } from '../../export-config';
-import { errorMessage, VerificationRefusal } from '../refusal';
+import type { JsonValue } from '../digest';
+import { VerificationRefusal } from '../refusal';
+import { BUN } from '../replay/adapter';
 import { asData, asModule } from '../replay/installation';
+import { DEFAULT_LAYOUT, INNER } from '../sandbox/environment';
 import type { ProductTree } from '../sandbox/namespace';
+import { withSandbox } from '../sandbox/sandbox';
 
-/** The names of the file that configures an installation: as the reference runs it, and as a port reads it. */
-const [MODULE, EXPORTED] = [asModule({}).file, asData({}).file];
+const READ_TIMEOUT_MS = 20_000;
+
+/** The name of the file that configures an installation of the reference. It is a module, which only a sandbox runs. */
+const { file: MODULE } = asModule({});
+
+/** What the reference is configured to do where a scenario configures nothing. `root` must not exist yet. */
+export const configurationOf = (reference: ProductTree, root: string): Promise<JsonValue> =>
+  withSandbox({ root, tree: reference }, async (sandbox) => {
+    const { ending, exitCode, stderr, stdout } = await sandbox.run({
+      command: [...BUN, `${INNER.verifier}/read-configuration.ts`, path.posix.join(DEFAULT_LAYOUT.product, MODULE)],
+      timeoutMs: READ_TIMEOUT_MS,
+    });
+    if (ending !== 'exited' || exitCode !== 0) {
+      const message = 'The configuration of the reference could not be read.';
+      throw new VerificationRefusal('candidate.not-configured', message, {
+        detail: `${ending} ${exitCode}\n${stderr}`,
+      });
+    }
+    return JSON.parse(stdout);
+  });
 
 /**
- * Configures the installation of a candidate as that of the reference is, with the program an owner runs to go from one
- * to the other. An installation belongs to its owner, so a build that brings a configuration is refused.
+ * Configures the installation of a candidate, in the file that a port reads. An installation belongs to its owner, so a
+ * build that brings a configuration is refused.
  */
-export const configureLike = async (reference: ProductTree, candidate: string): Promise<void> => {
-  const brought = [MODULE, EXPORTED].find((file) => existsSync(path.join(candidate, file)));
+export const configure = async (candidate: string, configuration: JsonValue): Promise<void> => {
+  const { content, file } = asData(configuration);
+  const brought = [MODULE, file].find((name) => existsSync(path.join(candidate, name)));
   if (brought !== undefined) {
     throw new VerificationRefusal(
       'candidate.brings-configuration',
       `The candidate brings ${brought}, which says what the owner of an installation wants and not what a build is.`,
     );
   }
-  // The exporter writes beside the module it reads, and the reference is not written to.
-  const installation = await mkdtemp(path.join(tmpdir(), 'verification-configuration-'));
-  try {
-    await copyFile(path.join(reference.directory, MODULE), path.join(installation, MODULE));
-    await exportConfig({ AI_USAGE_ROOT_DIR: installation, HOME: installation });
-    await copyFile(path.join(installation, EXPORTED), path.join(candidate, EXPORTED));
-  } catch (error) {
-    throw new VerificationRefusal(
-      'candidate.not-configured',
-      'The configuration of the reference could not be exported for the candidate.',
-      { detail: errorMessage(error) },
-    );
-  } finally {
-    await rm(installation, { force: true, recursive: true });
-  }
+  await writeFile(path.join(candidate, file), content, { flag: 'wx' });
 };

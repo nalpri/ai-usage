@@ -2,7 +2,7 @@ import { copyFile, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promi
 import path from 'node:path';
 import { comparedReference, judgeCandidate, outcomeOf } from '../candidate/judge';
 import { makeKept, requestedOf } from '../candidate/request';
-import { type Candidate, openCandidate } from '../candidate/tree';
+import { type Candidate, openCandidate, openLikeReference } from '../candidate/tree';
 import { type Check, type CheckContext, failed, judgeChallenges, passed, refusalOf } from '../checks';
 import type { JsonValue } from '../digest';
 import {
@@ -50,7 +50,7 @@ const openStandIn = async (
   const built = path.join(temporaryDirectory, 'built');
   await buildStandIn(tree, built);
   await alter(built);
-  return openCandidate(built, tree, path.join(temporaryDirectory, 'candidate'));
+  return openLikeReference(built, tree, temporaryDirectory);
 };
 
 const standInPasses: Check = {
@@ -282,7 +282,11 @@ const loadsNativePrograms: Check = {
       path.join(directory, 'candidate.json'),
       JSON.stringify({ binaries: ['ai-usage'], commit: null, profile: 'release', verification: true, version: 1 }),
     );
-    const { implementation } = await openCandidate(directory, tree, path.join(context.temporaryDirectory, 'copy'));
+    const { implementation } = await openCandidate(
+      directory,
+      { bun: tree.bun, configuration: {} },
+      path.join(context.temporaryDirectory, 'copy'),
+    );
     const { exitCode, stdout } = await withSandbox(
       {
         ...implementation,
@@ -313,10 +317,10 @@ const refusesInvalidRequests: Check = {
     };
     const record = { binaries: [], commit: null, profile: 'release', verification: false, version: 1 };
     let opened = 0;
-    const reference = { bun: '/nowhere/bun', directory: '/nowhere' };
+    const given = { bun: '/nowhere/bun', configuration: {} };
     const opening = (directory: string) => {
       opened += 1;
-      return refusalOf(() => openCandidate(directory, reference, path.join(temporaryDirectory, `copy-${opened}`)));
+      return refusalOf(() => openCandidate(directory, given, path.join(temporaryDirectory, `copy-${opened}`)));
     };
     const withLink = async (): Promise<string> => {
       const directory = await candidateWith('linked', JSON.stringify({ ...record, verification: true }));
