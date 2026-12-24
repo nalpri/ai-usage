@@ -241,7 +241,9 @@ async fn the_sessions_of_claude_code_outlive_its_transcripts() {
     assert_eq!(machine.served(), sessions);
     fs::rename(machine.path("home/.claude"), machine.path("elsewhere")).unwrap();
     machine.ask(run(CLAUDE)).await;
-    let entry = machine.ran(CLAUDE).await;
+    let status = machine.status().await;
+    let mut entries = status.source_control.sources.iter();
+    let entry = entries.find(|entry| entry.id == CLAUDE).unwrap();
     assert_eq!(
         (entry.availability, entry.last_outcome),
         (Availability::NotDetected, LastOutcome::Skipped)

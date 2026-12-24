@@ -175,10 +175,8 @@ impl Scheduled {
             reports,
         } = start;
         let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
-        let ported: Vec<SourceId> = sources.iter().map(|source| source.id).collect();
         let state = State::new(
             InstanceId::parse("engine-one").unwrap(),
-            &ported,
             &SourcePolicies::default(),
             publications,
             clock.now(),

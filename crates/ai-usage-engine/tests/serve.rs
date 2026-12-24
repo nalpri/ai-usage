@@ -7,7 +7,7 @@
 
 mod support;
 
-use ai_usage_config::catalogue::{SourceGroup, SourceId};
+use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
 use ai_usage_control::error::ErrorCode;
 use ai_usage_control::event::Payload;
@@ -44,12 +44,11 @@ async fn a_quota_is_read_and_stored_and_leads_to_no_report() {
     for entry in &status.source_control.sources {
         let expected = if entry.id == CODEX {
             Availability::Detected
-        } else if matches!(entry.id, SourceId::ClaudeSessions | SourceId::CodexSessions)
-            || entry.id.definition().group == SourceGroup::ProviderUsage
-        {
-            Availability::NotDetected
-        } else {
+        } else if entry.id == SourceId::ExecutorsCapabilities {
+            // The client of Codex is there, and what it can do is not collected yet.
             Availability::Unsupported
+        } else {
+            Availability::NotDetected
         };
         assert_eq!(entry.availability, expected, "{}", entry.id);
     }
@@ -77,24 +76,22 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     assert!(opened.is_ok_and(|event| matches!(event.payload, Payload::Status(_))));
 
     let asked = machine.noted("processes").len();
-    let sessions = SourceId::ClaudeSessions;
+    let savings = SourceId::RtkSavings;
+    let report = Command::CollectFreshReport {
+        harness: None,
+        include_cursor: false,
+    };
     // How many sources the answer tells, with the report that is served.
     for (command, expected) in [
         (Command::RunSource { source_id: CODEX }, Ok(None)),
-        // Not collected yet.
-        (
-            Command::RunSource { source_id: sessions },
-            Err(ErrorCode::CommandFailed),
-        ),
+        // There is nothing to collect.
+        (Command::RunSource { source_id: savings }, Err(ErrorCode::CommandFailed)),
         (Command::Publish, Ok(Some(0))),
-        // Three harnesses and the savings, none of which this engine has yet.
-        (
-            Command::CollectFreshReport {
-                harness: None,
-                include_cursor: false,
-            },
-            Err(ErrorCode::CommandFailed),
-        ),
+        // Three harnesses and the savings.
+        (report.clone(), Ok(Some(4))),
+        // From here on there are Sessions that this engine does not collect yet.
+        (Command::DetectAll, Ok(None)),
+        (report, Err(ErrorCode::CommandFailed)),
         (Command::CollectFreshQuota, Ok(Some(3))),
     ] {
         let client = &client;
@@ -111,6 +108,11 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             assert_eq!(output, Output::None);
             None
         };
+        if command == Command::DetectAll {
+            let histories = machine.path("home/.local/share/opencode");
+            std::fs::create_dir_all(&histories).unwrap();
+            std::fs::write(histories.join("opencode.db"), "").unwrap();
+        }
         let run = Execution::new(command.clone(), 5);
         let ended = client.complete(&run, &CancellationToken::new()).await;
         let ended = match ended {
@@ -132,7 +134,7 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         };
         assert_eq!(outcome, expected, "{command:?}");
     }
-    assert_eq!(machine.noted("processes").len(), asked + 2);
+    assert_eq!(machine.noted("processes").len(), asked + 3);
     let failure = |command: &str, reason: &str| format!("usage-engine commandFailure={command} reason={reason}\n");
     let said = [
         failure("run-source", "source-not-collected"),
