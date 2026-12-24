@@ -1,0 +1,184 @@
+//! The installed clients, observed as the TypeScript application observes them: `golden/make-executors.js` says what each
+//! stand-in does, and what came of it there. No real client can be started: the `PATH` leads to the stand-ins alone, and
+//! the home is a directory of the test.
+#![allow(clippy::unwrap_used, reason = "helpers of the tests below")]
+
+use std::collections::BTreeMap;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use ai_usage_domain::executor::ExecutorObservation;
+use ai_usage_platform::clock::Clock;
+use ai_usage_platform::process::environment::Environment;
+use ai_usage_sources::executors::{ExecutorError, is_any_installed, observe};
+use futures_util::future::join_all;
+use rustix::process::{Pid, test_kill_process};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
+
+const NOW: &str = "2026-07-15T10:00:00.000Z";
+/// What the stand-ins say of a person, their organization or a failure.
+const PRIVATE: [&str; 5] = ["example", "org-", "secret", "account-", "SEEN"];
+
+#[derive(Deserialize)]
+struct Case {
+    behaviour: String,
+    calls: Vec<String>,
+    clients: Vec<String>,
+    name: String,
+    /// `None` when the observations are not to be stored.
+    observations: Option<Vec<Value>>,
+    variables: BTreeMap<String, String>,
+}
+
+struct Machine {
+    root: TempDir,
+}
+
+impl Machine {
+    fn new(clients: &[String], behaviour: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let machine = Self { root };
+        for directory in ["bin", "home"] {
+            std::fs::create_dir(machine.path(directory)).unwrap();
+        }
+        let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clients/client");
+        for name in clients {
+            symlink(&client, machine.path("bin").join(name)).unwrap();
+        }
+        std::fs::write(machine.path("home/behaviour"), behaviour).unwrap();
+        let tools = std::env::var("PATH").unwrap();
+        std::fs::write(machine.path("home/tools"), format!("PATH='{tools}'\n")).unwrap();
+        machine
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    fn environment(&self, variables: &BTreeMap<String, String>) -> Environment {
+        let root = self.root.path().to_str().unwrap();
+        let environment = Environment::default()
+            .with("HOME", self.path("home"))
+            .with("PATH", self.path("bin"));
+        variables.iter().fold(environment, |environment, (name, value)| {
+            environment.with(name, value.replace("<root>", root))
+        })
+    }
+
+    fn noted(&self, name: &str) -> Vec<String> {
+        let root = self.root.path().to_str().unwrap();
+        let text = std::fs::read_to_string(self.path("home").join(name)).unwrap_or_default();
+        text.replace(root, "<root>").lines().map(str::to_owned).collect()
+    }
+
+    fn assert_nothing_is_left(&self, name: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for process in self.noted("processes") {
+            let pid = Pid::from_raw(process.parse().unwrap()).unwrap();
+            while test_kill_process(pid).is_ok() {
+                assert!(Instant::now() < deadline, "a client is left: {name}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+/// The observation in the words of the golden file, without the date.
+fn written(seen: &ExecutorObservation, root: &Path) -> Value {
+    assert_eq!(seen.observed_at.to_string(), NOW);
+    let mut written = json!({
+        "authEvidence": seen.auth_evidence,
+        "authMethod": seen.auth_method,
+        "authState": seen.auth_state.as_str(),
+        "binaryPath": seen.binary_path,
+        "harness": seen.harness.as_str(),
+        "machineId": seen.machine_id,
+        "outcome": seen.outcome.as_str(),
+        "version": seen.version,
+    });
+    if let Some(fingerprint) = &seen.account_fingerprint {
+        written["accountFingerprint"] = fingerprint.as_str().into();
+    }
+    let text = written.to_string().replace(root.to_str().unwrap(), "<root>");
+    serde_json::from_str(&text).unwrap()
+}
+
+async fn compare(case: Case) {
+    let machine = Machine::new(&case.clients, &case.behaviour);
+    let environment = machine.environment(&case.variables);
+    let has_client = case
+        .clients
+        .iter()
+        .any(|client| client == "claude" || client == "codex");
+    assert_eq!(is_any_installed(&environment), has_client, "{}", case.name);
+    let clock = Clock::frozen(NOW.parse().unwrap());
+    let seen = observe(&environment, "machine-one", &clock, &CancellationToken::new()).await;
+    let seen = match seen {
+        Err(error) => {
+            assert_eq!(error, ExecutorError::Unsound, "{}", case.name);
+            None
+        }
+        Ok(seen) => Some(
+            seen.iter()
+                .map(|seen| written(seen, machine.root.path()))
+                .collect::<Vec<_>>(),
+        ),
+    };
+    assert_eq!(seen, case.observations, "{}", case.name);
+    let told = format!("{seen:?}");
+    for private in PRIVATE {
+        assert!(!told.contains(private), "{}: {told}", case.name);
+    }
+    assert_eq!(machine.noted("calls"), case.calls, "{}", case.name);
+    machine.assert_nothing_is_left(&case.name);
+}
+
+#[tokio::test]
+async fn clients_are_observed_as_the_typescript_application_observes_them() {
+    let cases: Vec<Case> = serde_json::from_str(include_str!("golden/executors.json")).unwrap();
+    assert!(cases.iter().any(|case| case.observations.is_none()));
+    join_all(cases.into_iter().map(compare)).await;
+}
+
+#[tokio::test]
+async fn a_cancelled_observation_ends_its_client() {
+    let hangs = |call: &str| {
+        let rest = "*' --version') say 1.2 ;; *) exit 0 ;;";
+        format!("case \"$(basename \"$0\") $*\" in '{call}') arrive; stay ;; {rest} esac")
+    };
+    for call in [
+        "claude --version",
+        "claude auth status",
+        "codex login status",
+        "codex app-server --stdio",
+    ] {
+        let machine = Machine::new(&["claude", "codex"].map(str::to_owned), &hangs(call));
+        let environment = machine.environment(&BTreeMap::new());
+        let cancellation = CancellationToken::new();
+        let clock = Clock::frozen(NOW.parse().unwrap());
+        let cancel = async {
+            while !machine.path("home/arrived").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            cancellation.cancel();
+            Instant::now()
+        };
+        let (seen, cancelled_at) = tokio::join!(observe(&environment, "machine-one", &clock, &cancellation), cancel);
+        assert_eq!(seen, Err(ExecutorError::Cancelled), "{call}");
+        assert!(cancelled_at.elapsed() < Duration::from_secs(3), "{call}");
+        machine.assert_nothing_is_left(call);
+    }
+}
+
+#[tokio::test]
+async fn a_machine_without_a_name_has_no_observation() {
+    let machine = Machine::new(&[], "");
+    let environment = machine.environment(&BTreeMap::new());
+    let clock = Clock::frozen(NOW.parse().unwrap());
+    let seen = observe(&environment, " ", &clock, &CancellationToken::new()).await;
+    assert_eq!(seen, Err(ExecutorError::Unsound));
+}

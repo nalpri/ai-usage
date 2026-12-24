@@ -12,10 +12,9 @@ use ai_usage_platform::process::{ProcessCommand, ProcessError};
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, timeout_at};
 
-const EXECUTABLE_VARIABLE: &str = "AI_USAGE_CODEX_EXECUTABLE";
-const HOME_VARIABLE: &str = "CODEX_HOME";
+pub(crate) const EXECUTABLE_VARIABLE: &str = "AI_USAGE_CODEX_EXECUTABLE";
+pub(crate) const HOME_VARIABLE: &str = "CODEX_HOME";
 const MAXIMUM_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
-const ANSWERS_WITHIN: Duration = Duration::from_secs(15);
 const TERMINATES_WITHIN: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -30,9 +29,24 @@ pub(crate) enum CodexAppServerError {
     Ended(ProcessError),
 }
 
+/// Who is signed in to Codex.
+pub(crate) enum CodexAccount {
+    Nobody,
+    /// Somebody who pays for each use, or whose sign-in this program does not know.
+    WithoutSubscription {
+        has_key: bool,
+    },
+    /// What Codex says of the account, and of its limits.
+    Subscription {
+        account: Value,
+        limits: Value,
+    },
+}
+
 /// A running app server. It is killed when this is dropped, and [`CodexAppServer::stop`] ends it in order.
 pub(crate) struct CodexAppServer {
     process: InteractiveProcess,
+    answers_within: Duration,
     last_id: u32,
 }
 
@@ -42,8 +56,9 @@ pub(crate) fn find_executable(environment: &Environment) -> Option<PathBuf> {
 }
 
 impl CodexAppServer {
-    /// Starts the client. It gets the home it signs in from, and no other secret of this process.
-    pub(crate) fn start(environment: &Environment) -> Result<Self, CodexAppServerError> {
+    /// Starts the client, which has `answers_within` for each question. It gets the home it signs in from, and no other
+    /// secret of this process.
+    pub(crate) fn start(environment: &Environment, answers_within: Duration) -> Result<Self, CodexAppServerError> {
         let program = find_executable(environment).ok_or(CodexAppServerError::Unavailable)?;
         let mut bounded = environment.bounded();
         if let Some(home) = environment.get(HOME_VARIABLE).filter(|home| !home.is_empty()) {
@@ -56,11 +71,37 @@ impl CodexAppServer {
             environment: bounded,
         };
         let process = InteractiveProcess::start(&command, MAXIMUM_OUTPUT_BYTES).map_err(ended)?;
-        Ok(Self { process, last_id: 0 })
+        Ok(Self {
+            process,
+            answers_within,
+            last_id: 0,
+        })
     }
 
-    /// The handshake, which comes first.
-    pub(crate) async fn initialize(&mut self) -> Result<(), CodexAppServerError> {
+    /// Asks who is signed in, and for the limits of a subscription. It is what a conversation is for, so it begins here.
+    pub(crate) async fn read_account(&mut self) -> Result<CodexAccount, CodexAppServerError> {
+        self.initialize().await?;
+        // Asking for a fresh token would sign the person's own client in again behind their back.
+        let mut answer = self.request("account/read", json!({ "refreshToken": false })).await?;
+        let account = answer
+            .get_mut("account")
+            .map(Value::take)
+            .filter(|account| (account.is_object() && !is_out_of_range(account)) || account.is_null())
+            .ok_or(CodexAppServerError::Protocol)?;
+        if account.is_null() {
+            return Ok(CodexAccount::Nobody);
+        }
+        let kind = account.get("type").and_then(Value::as_str);
+        if kind != Some("chatgpt") {
+            let has_key = kind == Some("apiKey");
+            return Ok(CodexAccount::WithoutSubscription { has_key });
+        }
+        let limits = self.request("account/rateLimits/read", json!({})).await?;
+        Ok(CodexAccount::Subscription { account, limits })
+    }
+
+    /// The handshake.
+    async fn initialize(&mut self) -> Result<(), CodexAppServerError> {
         let client = json!({ "clientInfo": { "name": "ai-usage", "version": "0.1.0" }, "capabilities": null });
         self.request("initialize", client).await?;
         self.process.send(&json!({ "method": "initialized" }).to_string());
@@ -68,7 +109,7 @@ impl CodexAppServer {
     }
 
     /// Asks one thing and waits for its answer. After an error, the only thing left to do is to stop.
-    pub(crate) async fn request(&mut self, method: &str, parameters: Value) -> Result<Value, CodexAppServerError> {
+    async fn request(&mut self, method: &str, parameters: Value) -> Result<Value, CodexAppServerError> {
         // Whatever was received before the question is no answer to it.
         while let Some(line) = self.process.received_line() {
             self.answer_in(&line)?;
@@ -77,7 +118,7 @@ impl CodexAppServer {
         let id = self.last_id;
         let question = json!({ "id": id, "method": method, "params": parameters });
         let asked_at = self.process.send(&question.to_string());
-        let deadline = Instant::now() + ANSWERS_WITHIN;
+        let deadline = Instant::now() + self.answers_within;
         let answer = timeout_at(deadline, self.answer_to(id, asked_at))
             .await
             .map_err(|_| CodexAppServerError::TimedOut)?;
