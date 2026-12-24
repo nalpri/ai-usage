@@ -203,7 +203,6 @@ impl Due {
 
 struct EndedRun {
     lane: Lane,
-    ran_for: Duration,
     result: RunResult,
     source: SourceId,
 }
@@ -298,7 +297,8 @@ impl Scheduler {
                 }
             }
         };
-        // Whoever asked may have given up.
+        // Whoever is answered finds this in the status. It may also have given up.
+        self.tell();
         drop(answer.send(waiting));
     }
 
@@ -365,7 +365,7 @@ impl Scheduler {
             while !self.lane(lane).is_running
                 && let Some(Queued { job, at, due }) = self.lane(lane).queue.pop_front()
             {
-                match self.state.start(job, at.elapsed(), self.clock.now()) {
+                match self.state.start(job, self.clock.now()) {
                     Start::Run => {
                         // A history can still be read later. What a provider would have said is gone.
                         let cadence = job.source.definition().cadence;
@@ -398,7 +398,6 @@ impl Scheduler {
             },
         };
         self.runs.spawn(async move {
-            let started = Instant::now();
             let mut run = Box::pin(AssertUnwindSafe(async { source.run(run).await }).catch_unwind());
             let ended = tokio::select! {
                 biased;
@@ -420,7 +419,6 @@ impl Scheduler {
             };
             EndedRun {
                 lane,
-                ran_for: started.elapsed(),
                 result,
                 source: id,
             }
@@ -429,18 +427,12 @@ impl Scheduler {
 
     fn note_end(&mut self, ended: Result<EndedRun, tokio::task::JoinError>) {
         // A run neither panics nor is aborted: its panic was caught above.
-        let Ok(EndedRun {
-            lane,
-            ran_for,
-            result,
-            source,
-        }) = ended
-        else {
+        let Ok(EndedRun { lane, result, source }) = ended else {
             return;
         };
         self.lane(lane).is_running = false;
         let now = self.clock.now();
-        self.state.finish(source, &result, ran_for, now);
+        self.state.finish(source, &result, now);
         self.schedule_next(source, lane, &result, now);
         self.release(source, true);
     }
