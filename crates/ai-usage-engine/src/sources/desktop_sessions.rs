@@ -69,7 +69,7 @@ impl DesktopSessions {
             }
             let has_other_titles = import_sweep(writer, &machine_id, (&sessions, &coverage), collected_at)?;
             noting.note(Changes {
-                has_other_sessions: has_other_titles,
+                has_other_facts: has_other_titles,
                 has_other_machine: false,
             });
             Ok(Some(()))
@@ -77,7 +77,7 @@ impl DesktopSessions {
         self.host.write(import).await?.ok_or(RunFailure::Stopped)?;
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
         run.go_on()?;
-        let has_other_titles = self.unpublished.take().has_other_sessions;
+        let has_other_titles = self.unpublished.take().has_other_facts;
         Ok(RunReport {
             input_count: coverage.files_seen,
             output_count: session_count,

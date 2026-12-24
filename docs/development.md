@@ -339,6 +339,15 @@ bun crates/ai-usage-engine/tests/golden/make-desktop-registries.js golden
 cargo test -p ai-usage-engine --test desktop_registries -- --include-ignored
 ```
 
+The Skills that the Sessions used are read with the transcripts, and `claude-fixed-skills.js` has the rules about them.
+What the store keeps of them (`packages/usage-store/src/skill-observation-store.ts`) is compared after each of many
+passes. `SEED` chooses other passes:
+
+```sh
+bun crates/ai-usage-store-writer/tests/golden/make-skills.js
+cargo test -p ai-usage-store-writer --lib skills -- --include-ignored
+```
+
 What the installed clients say of themselves (`packages/local-collectors/src/executor-observations.ts`) is
 asked of stand-ins, and stored by both applications (`packages/usage-store/src/executor-observation-store.ts`).
 `SEED` chooses other observations to store:

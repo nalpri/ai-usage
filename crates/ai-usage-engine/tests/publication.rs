@@ -166,7 +166,9 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
                          project, model, token_total, first_seen_at, last_seen_at, updated_at
                   FROM usage_rows, numbers WHERE source_session_id = 'session-plain'";
     assert_eq!(store.execute(copies, []).unwrap(), 50_001);
-    // Whoever writes rows says so here.
+    // Whoever writes rows says that they are whole, which a trigger takes back from each new one, and that there are some.
+    let whole = "UPDATE usage_rows SET fleet_metadata_valid = 1 WHERE row_key LIKE 'copy-%'";
+    assert_eq!(store.execute(whole, []).unwrap(), 50_001);
     let changed = "UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'";
     assert_eq!(store.execute(changed, []).unwrap(), 1);
 
@@ -188,8 +190,12 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
     let fewer = "DELETE FROM usage_rows WHERE row_key IN (
                    SELECT row_key FROM usage_rows WHERE row_key LIKE 'copy-%' LIMIT ?)";
     store.execute(fewer, [too_many]).unwrap();
-    let unchanged = "UPDATE usage_store_metadata SET value = value - 1 WHERE key = 'generation'";
-    store.execute(unchanged, []).unwrap();
+    // Else the start would make a report of the 50,000 that are left.
+    let unchanged = "UPDATE usage_store_metadata SET value = (
+                       SELECT usage_store_generation
+                       FROM served_report_current JOIN served_report_revisions USING (revision)
+                     ) WHERE key = 'generation'";
+    assert_eq!(store.execute(unchanged, []).unwrap(), 1);
     let history = machine.path("home/.claude/history.jsonl");
     std::fs::create_dir_all(history.parent().unwrap()).unwrap();
     let request = r#"{"display":"Begin","project":"/work","sessionId":"one","timestamp":1777629600000}"#;

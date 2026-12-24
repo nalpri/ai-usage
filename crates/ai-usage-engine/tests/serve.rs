@@ -326,6 +326,28 @@ async fn an_engine_that_was_killed_is_replaced() {
     assert!(!lock.exists());
 }
 
+/// The store has to be its own alone when it takes the write-ahead log away at its end.
+#[tokio::test]
+async fn an_engine_whose_store_is_open_elsewhere_ends_with_an_error_and_is_replaced() {
+    let machine = Machine::new(&answering());
+    let engine = machine.serve().await;
+    let before = machine.status().await;
+    // It read once, and does nothing any more.
+    let store = rusqlite::Connection::open_with_flags(
+        machine.path("store/usage.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let count = "SELECT count(*) FROM usage_rows";
+    assert_eq!(store.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    let unfinished = format!("usage-engine cleanupFailure=runtime\n{FAILED}startup-failure\n");
+    assert_eq!(engine.stop().await, (Some(1), unfinished));
+    drop(store);
+    let next = machine.serve().await;
+    assert_ne!(machine.status().await.instance_id(), before.instance_id());
+    assert_eq!(next.stop().await, (Some(0), String::new()));
+}
+
 #[tokio::test]
 async fn there_is_one_engine_for_a_store() {
     let machine = Machine::new(&answering());

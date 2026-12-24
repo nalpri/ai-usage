@@ -35,6 +35,7 @@ const UNCOUNTED = [
   'codex.threadMetadata',
   'collectionCache.unreadable',
   'collectionCache.unwritable',
+  'skillObservationTruncated',
   'unlistedHistoryDirectory',
 ];
 const metrics = (rejectedRecords, affectedSessions, lastObservedAt) => ({

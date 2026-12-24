@@ -25,10 +25,10 @@ use tokio_util::sync::CancellationToken;
 fn machine() -> Machine {
     let stores = OlderStores::load();
     let machine = Machine::new(&answering());
-    stores.build(
-        stores.released_ones().last().unwrap(),
-        &machine.path("store/usage.sqlite"),
-    );
+    let store = machine.path("store/usage.sqlite");
+    stores.build(stores.released_ones().last().unwrap(), &store);
+    let store = rusqlite::Connection::open(store).unwrap();
+    store.execute_batch(story::OLD_SKILLS).unwrap();
     story::spoil_registry(&machine);
     machine
 }
