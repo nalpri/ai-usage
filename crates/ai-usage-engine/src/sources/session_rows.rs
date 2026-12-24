@@ -121,7 +121,6 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             };
             stored += count(batch);
         }
-        run.go_on()?;
         let to_retire: Vec<String> = rest.to_retire.into_iter().collect();
         let (sharing, noting) = (Arc::clone(host), unpublished.clone());
         let retire = move |writer: &mut StoreWriter| {
@@ -171,47 +170,24 @@ fn count(length: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use ai_usage_config::files::ConfigFiles;
-    use ai_usage_platform::clock::Clock;
-    use ai_usage_platform::process::environment::Environment;
-    use ai_usage_sources::quota::QuotaHost;
     use serde_json::json;
-    use tempfile::TempDir;
-    use tokio::sync::mpsc;
-    use tokio_util::sync::CancellationToken;
 
     use super::*;
-    use crate::own_machine::OwnMachine;
-    use crate::sources::{ProgressReport, RunFailure};
-    use crate::store::Store;
+    use crate::sources::RunFailure;
+    use crate::sources::fixture::{Fixture, run_of};
 
     const SOURCE: SourceId = SourceId::CodexSessions;
 
-    struct Fixture {
-        host: Arc<Host>,
-        place: TempDir,
+    /// What a source keeps between its runs.
+    struct Collector {
+        machine: Fixture,
         unpublished: Unpublished,
     }
 
-    impl Fixture {
+    impl Collector {
         async fn new() -> Self {
-            let place = tempfile::tempdir().unwrap();
-            let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
-            let store = Store::open(place.path().join("store/usage.sqlite"), clock);
-            let files = ConfigFiles::new(&place.path().join("home"), place.path());
-            let host = Host {
-                clock,
-                home: place.path().join("home"),
-                machine: OwnMachine::new(files.ensure_machine(&clock).unwrap()),
-                quota: QuotaHost {
-                    environment: Environment::default(),
-                    empty_directory: place.path().to_owned(),
-                },
-                store: store.await.unwrap(),
-            };
             Self {
-                host: Arc::new(host),
-                place,
+                machine: Fixture::new().await,
                 unpublished: Unpublished::default(),
             }
         }
@@ -220,19 +196,30 @@ mod tests {
         where
             Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static,
         {
+            let unreadable = CollectionWarning {
+                operation: "malformedHistoryLine",
+                rejected_records: Some(1),
+                ..CollectionWarning::default()
+            };
             let collected = Collected {
                 batches,
                 row_count: 2,
                 harness_key: "codex",
                 retired_session_ids: retired.iter().copied().map(str::to_owned).collect(),
-                warnings: Vec::new(),
+                warnings: vec![unreadable],
             };
-            collected.store(SOURCE, &self.host, run, &self.unpublished).await
+            collected
+                .store(SOURCE, &self.machine.host, run, &self.unpublished)
+                .await
+        }
+
+        fn connect(&self) -> rusqlite::Connection {
+            rusqlite::Connection::open(self.machine.path("store/usage.sqlite")).unwrap()
         }
 
         /// The Sessions that count.
         fn active(&self) -> Vec<String> {
-            let store = rusqlite::Connection::open(self.place.path().join("store/usage.sqlite")).unwrap();
+            let store = self.connect();
             let query = "SELECT source_session_id FROM usage_rows WHERE status = 'active' ORDER BY 1";
             let mut statement = store.prepare(query).unwrap();
             let rows = statement.query_map([], |row| row.get(0)).unwrap();
@@ -240,14 +227,8 @@ mod tests {
         }
     }
 
-    fn run() -> (Run, mpsc::Receiver<(SourceId, Progress)>) {
-        let (told, progress) = mpsc::channel(16);
-        let run = Run {
-            cancellation: CancellationToken::new(),
-            follows_a_stop: false,
-            progress: ProgressReport { source: SOURCE, told },
-        };
-        (run, progress)
+    fn codes(report: &RunReport) -> Vec<&str> {
+        report.warnings.iter().map(|warning| warning.code.as_str()).collect()
     }
 
     fn row(id: &str) -> UsageRow {
@@ -267,23 +248,26 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_is_retired_unless_it_was_collected_too() {
-        let fixture = Fixture::new().await;
-        let (first, _progress) = run();
-        let report = fixture
+        let collector = Collector::new().await;
+        let (first, _progress) = run_of(SOURCE);
+        let report = collector
             .store(batches(["one", "two"]), &["two", "unknown"], &first)
             .await
             .unwrap();
-        assert_eq!(fixture.active(), ["one", "two"]);
+        assert_eq!(collector.active(), ["one", "two"]);
         assert_eq!((report.input_count, report.output_count), (2, 2));
-        let [warning] = report.warnings.as_slice() else {
-            panic!("{report:?}");
-        };
-        assert_eq!(warning.code, EMITTED_AND_RETIRED);
+        assert_eq!(codes(&report), [EMITTED_AND_RETIRED, "malformedHistoryLine"]);
 
-        let (second, mut progress) = run();
-        let report = fixture.store(batches(["one", "one"]), &["two"], &second).await.unwrap();
-        assert_eq!(fixture.active(), ["one"]);
-        assert_eq!((report.has_changed, report.warnings), (true, Vec::new()));
+        let (second, mut progress) = run_of(SOURCE);
+        let report = collector
+            .store(batches(["one", "one"]), &["two"], &second)
+            .await
+            .unwrap();
+        assert_eq!(collector.active(), ["one"]);
+        assert_eq!(
+            (report.has_changed, codes(&report)),
+            (true, vec!["malformedHistoryLine"])
+        );
         let mut told = Vec::new();
         while let Ok((_, progress)) = progress.try_recv() {
             assert_eq!((progress.phase, progress.total), (ProgressPhase::Importing, Some(2)));
@@ -295,32 +279,41 @@ mod tests {
 
     #[tokio::test]
     async fn what_a_stopped_run_stored_is_published_by_the_next_one() {
-        let fixture = Fixture::new().await;
-        let (stopped, _progress) = run();
-        let cancellation = stopped.cancellation.clone();
-        // The engine is told to stop while the first batch is stored.
-        let stopping = batches(["one", "two"]).inspect(move |_| cancellation.cancel());
-        let result = fixture.store(stopping, &["three"], &stopped).await;
-        assert_eq!(result, Err(RunFailure::Stopped));
-        assert_eq!(fixture.active(), ["one"]);
+        // The engine is told to stop while a batch is stored, or after the last one.
+        for (stopped_at, stored) in [(1, vec!["one"]), (3, vec!["one", "two"])] {
+            let collector = Collector::new().await;
+            let (stopped, _progress) = run_of(SOURCE);
+            let cancellation = stopped.cancellation.clone();
+            let mut rows = batches(["one", "two"]);
+            let mut asked = 0;
+            let stopping = std::iter::from_fn(move || {
+                asked += 1;
+                if asked == stopped_at {
+                    cancellation.cancel();
+                }
+                rows.next()
+            });
+            let result = collector.store(stopping, &["three"], &stopped).await;
+            assert_eq!(result, Err(RunFailure::Stopped));
+            assert_eq!(collector.active(), stored);
 
-        for has_changed in [true, false] {
-            let (next, _progress) = run();
-            let report = fixture.store(batches(["one", "one"]), &[], &next).await.unwrap();
-            assert_eq!(report.has_changed, has_changed);
+            for has_changed in [true, false] {
+                let (next, _progress) = run_of(SOURCE);
+                let report = collector.store(batches(["one", "one"]), &[], &next).await.unwrap();
+                assert_eq!(report.has_changed, has_changed);
+            }
         }
     }
 
     #[tokio::test]
     async fn a_store_that_refuses_a_batch_fails_the_run() {
-        let fixture = Fixture::new().await;
-        let store = rusqlite::Connection::open(fixture.place.path().join("store/usage.sqlite")).unwrap();
+        let collector = Collector::new().await;
         let refuse = "CREATE TRIGGER refused BEFORE INSERT ON usage_rows WHEN NEW.source_session_id = 'two'
                       BEGIN SELECT RAISE(ABORT, 'refused'); END";
-        store.execute_batch(refuse).unwrap();
-        let (failing, _progress) = run();
-        let result = fixture.store(batches(["one", "two"]), &["one"], &failing).await;
+        collector.connect().execute_batch(refuse).unwrap();
+        let (failing, _progress) = run_of(SOURCE);
+        let result = collector.store(batches(["one", "two"]), &["one"], &failing).await;
         assert_eq!(result, Err(RunFailure::Failed));
-        assert_eq!(fixture.active(), ["one"]);
+        assert_eq!(collector.active(), ["one"]);
     }
 }

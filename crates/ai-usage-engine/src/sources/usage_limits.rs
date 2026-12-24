@@ -299,75 +299,29 @@ fn latest_observations(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result
 
 #[cfg(test)]
 mod tests {
-    use ai_usage_config::files::ConfigFiles;
-    use ai_usage_config::paths::RuntimePaths;
-    use ai_usage_platform::clock::Clock;
-    use ai_usage_platform::process::environment::Environment;
-    use ai_usage_sources::quota::QuotaHost;
-    use tokio::sync::mpsc;
-    use tokio_util::sync::CancellationToken;
-
     use super::*;
-    use crate::own_machine::OwnMachine;
-    use crate::sources::ProgressReport;
-    use crate::store::Store;
+    use crate::sources::fixture::{Fixture, run_of};
 
     #[tokio::test]
     async fn a_provider_is_not_asked_before_its_last_answer() {
-        let place = tempfile::tempdir().unwrap();
-        let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
+        let machine = Fixture::new().await;
         // Codex was used here, and is gone: whoever asks it fails.
-        std::fs::create_dir_all(place.path().join(".codex/sessions")).unwrap();
-        let store = Store::open(place.path().join("store/usage.sqlite"), clock)
-            .await
-            .unwrap();
-        let home = place.path().as_os_str().to_owned();
-        let environment = ai_usage_config::paths::Environment {
-            variable: &|name| (name == "AI_USAGE_HOME").then(|| home.clone()),
-            system_home: None,
-            working_directory: Some(place.path().to_owned()),
-        };
-        let paths = RuntimePaths::resolve(&environment, None).unwrap();
-        let machine = OwnMachine::new(ConfigFiles::of(&paths).ensure_machine(&clock).unwrap());
-        let source = |now: &str| {
-            let host = sources_host(place.path(), &store, now, &machine);
-            Arc::new(UsageLimits::new(LiveQuota::Codex, host))
-        };
+        std::fs::create_dir_all(machine.path(".codex/sessions")).unwrap();
+        let source = |now: &str| Arc::new(UsageLimits::new(LiveQuota::Codex, machine.at(now)));
         let noon: Timestamp = "2026-07-15T12:00:00Z".parse().unwrap();
         let key = source("2026-07-15T12:00:00Z").key();
         let succeed = move |writer: &mut StoreWriter| record_attempt(writer, &key, LIVE_READING, true, noon);
-        store.write(succeed).await.unwrap();
+        machine.host.store.write(succeed).await.unwrap();
 
         for (now, is_asked) in [
             ("2026-07-15T11:05:00Z", false),
             ("2026-07-15T12:00:00Z", true),
             ("2026-07-15T12:00:01Z", true),
         ] {
-            let (told, _progress) = mpsc::channel(1);
-            let run = Run {
-                cancellation: CancellationToken::new(),
-                follows_a_stop: false,
-                progress: ProgressReport {
-                    source: SourceId::CodexUsageLimits,
-                    told,
-                },
-            };
+            let (run, _progress) = run_of(SourceId::CodexUsageLimits);
             let report = source(now).run(run).await.unwrap();
             assert_eq!(report.has_to_back_off, is_asked, "{now}");
         }
-    }
-
-    fn sources_host(home: &std::path::Path, store: &Store, now: &str, machine: &OwnMachine) -> Arc<Host> {
-        Arc::new(Host {
-            clock: Clock::frozen(now.parse().unwrap()),
-            home: home.to_owned(),
-            machine: machine.clone(),
-            quota: QuotaHost {
-                environment: Environment::default(),
-                empty_directory: home.to_owned(),
-            },
-            store: store.clone(),
-        })
     }
 
     #[test]

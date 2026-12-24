@@ -4,6 +4,8 @@
 //! To add one: write its module, then add its line to [`ported`].
 
 mod codex_sessions;
+#[cfg(test)]
+mod fixture;
 mod session_rows;
 mod usage_limits;
 mod warnings;

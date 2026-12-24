@@ -91,3 +91,37 @@ impl Source for CodexSessions {
         Box::pin(self.collect(run))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::sources::fixture::{Fixture, run_of};
+    use crate::sources::ported;
+
+    #[tokio::test]
+    async fn a_machine_without_a_history_has_nothing_to_collect() {
+        let machine = Fixture::new().await;
+        let source = Arc::new(CodexSessions::new(Arc::clone(&machine.host)));
+        assert!(!source.detect().is_detected());
+        // The histories went away since the source was detected.
+        let (run, _progress) = run_of(SOURCE);
+        assert_eq!(Arc::clone(&source).run(run).await, Err(RunFailure::InputGone));
+        // Codex was used here, though no history is left.
+        fs::create_dir(machine.path(".codex")).unwrap();
+        fs::write(machine.path(".codex/session_index.jsonl"), "").unwrap();
+        assert!(source.detect().is_detected());
+        let (run, _progress) = run_of(SOURCE);
+        assert_eq!(source.run(run).await.unwrap().output_count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_long_scan_does_not_keep_a_provider_from_being_asked() {
+        let machine = Fixture::new().await;
+        for source in ported(&machine.host) {
+            let is_provider = source.lane() == Lane::Provider;
+            assert_eq!(is_provider, source.id() != SOURCE);
+        }
+    }
+}
