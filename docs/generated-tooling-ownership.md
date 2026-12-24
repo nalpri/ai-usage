@@ -33,8 +33,8 @@ adapter, Turborepo, and its own API client generator. The ownership rules are:
   package do so first, and need no Rust. The same description gives the same
   bytes, and a construct the generator does not know stops it.
 - `apps/web/.svelte-kit/` contains phase-isolated SvelteKit intermediates.
-- `apps/web/.output-build/` contains the Bun production adapter output and the
-  short-lived production-build lock.
+- `apps/web/.output-build/` contains the Bun production adapter output, the
+  static pages and the short-lived production-build lock.
 - `.turbo/` is Turborepo cache state.
 - `<package-dir>/.stryker-tmp/` holds the Stryker mutation sandbox (or, with
   `--inPlace`, the backup of the original sources) while
@@ -60,9 +60,13 @@ adapter, Turborepo, and its own API client generator. The ownership rules are:
 - The production Bun adapter writes only `apps/web/.output-build/sveltekit/`.
   Its generated hand-off module is kept as `adapter-bun.generated.js` behind the
   `adapter-bun.js` module that binds the runtime origin.
-- `apps/web/.output-build/build.lock` serializes production builders. The build
-  wrapper validates the private container before deleting only the canonical
-  production adapter and production intermediate children.
+- `bun run --cwd apps/web build:static` writes the pages of the Rust web server to
+  `apps/web/.output-build/static/`, and its intermediates to
+  `apps/web/.svelte-kit/static/`: the document without its nonce (`app.html`), and
+  a module-graph manifest for the same scanner.
+- `apps/web/.output-build/build.lock` serializes production builders, the static
+  one included. The build wrapper validates the private container before deleting
+  only the canonical production adapter and production intermediate children.
 - Generated trees are disposable, untracked, excluded from recursive scanners,
   and must never be hand-edited or committed.
 

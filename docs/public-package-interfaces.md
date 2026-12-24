@@ -372,6 +372,9 @@ storage API.
 - `./rpc-get-paths`: the generated, import-free table of GET procedure paths
   the browser client reads; `bun run generate` rewrites it and a test checks it
   against the contract.
+- `./rpc-error-families`: the generated, import-free table of the errors each
+  procedure declares, which the static pages read; it is rewritten and checked
+  with the other one.
 
 The page, campaign children, neighbors, focused Overview and focused
 Breakdown procedures validate the same raw inputs as their domain parsers.
