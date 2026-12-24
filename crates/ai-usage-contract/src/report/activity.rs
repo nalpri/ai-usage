@@ -237,6 +237,7 @@ pub struct UnavailableActivity {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportActivityRange {
     /// Only the hours with Sessions, in their order.
+    #[schema(max_items = 43_920)]
     pub cells: Vec<ReportActivityCell>,
     /// The first day. The last one is at most five years later.
     pub from: Day,
@@ -294,7 +295,7 @@ impl PartialSchema for ReportActivityCell {
             .min_items(Some(3))
             .max_items(Some(3))
             .description(Some(
-                "One hour with Sessions: its day, counted from the first one which is 0, the hour, and how many Sessions it has.",
+                "One hour with Sessions: its day, counted from the first one which is 0, the hour from 0 to 23, and how many Sessions it has, at least one.",
             ))
             .into()
     }

@@ -156,11 +156,20 @@ impl Server {
     }
 
     async fn start_with(database: PathBuf, announcements: AnnouncementReader, longest_read: Duration) -> Self {
+        // The golden answers are made in this zone, which is not the one of the machine that runs the tests.
+        Self::start_in("America/New_York", database, announcements, longest_read).await
+    }
+
+    async fn start_in(
+        zone: &str,
+        database: PathBuf,
+        announcements: AnnouncementReader,
+        longest_read: Duration,
+    ) -> Self {
         let clock = Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        // The golden answers are made in this zone, which is not the one of the machine that runs the tests.
-        let zone = TimeZone::get("America/New_York").unwrap();
+        let zone = TimeZone::get(zone).unwrap();
         let services = Services::new(
             database,
             no_engine(),
@@ -247,6 +256,14 @@ impl Server {
     /// A server whose announcements fail: no test of it asks for them.
     async fn of(store: Store) -> Self {
         let started = Self::start(store.path(), reader("http://127.0.0.1:1/", || 0)).await;
+        Self {
+            store: Some(store),
+            ..started
+        }
+    }
+
+    async fn of_zone(zone: &str, store: Store) -> Self {
+        let started = Self::start_in(zone, store.path(), reader("http://127.0.0.1:1/", || 0), IDLE).await;
         Self {
             store: Some(store),
             ..started

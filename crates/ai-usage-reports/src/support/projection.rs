@@ -4,6 +4,7 @@
 //! it may still be admitted. The counts of what is left out are a part of the answer too, so each decision takes the size
 //! that the answer would have if every list ended there.
 
+use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::usage_row::MAX_EXACT_INTEGER;
 use ai_usage_store::StoreFailure;
@@ -20,19 +21,11 @@ const MAX_PROJECT_BYTES: usize = 4096;
 /// The members of the answer, each list as long as [`MAX_BYTES`] allows.
 pub(super) fn project(revision: &str, support: ReportSupport) -> Result<Value, StoreFailure> {
     let stored = StoredSupport::of(support.stored)?;
-    let mut draft = Draft::new(revision, &stored);
-    draft.dates = json!(
-        support
-            .dates
-            .map(|[first, last]| json!({ "first": first, "last": last }))
-    );
+    let mut draft = Draft::beside(revision, &stored, support.dates)?;
     draft.harnesses.omitted = support.harnesses.omitted;
     draft.machines.omitted = support.machines.omitted;
     draft.provider_rows.omitted = support.provider_rows.omitted;
 
-    if let Some(machines) = stored.seen_machines() {
-        draft.admit_seen_machines(machines);
-    }
     let harnesses = support.harnesses.items.into_iter();
     draft.admit(|draft| &mut draft.harnesses, harnesses.map(Value::from));
     let machines = support.machines.items.into_iter();
@@ -50,11 +43,7 @@ pub(super) fn project(revision: &str, support: ReportSupport) -> Result<Value, S
     let warnings = stored.warnings().into_iter().flatten();
     draft.admit(|draft| &mut draft.warnings, warnings.cloned());
 
-    if !draft.fits() {
-        return Err(StoreFailure::corrupt(
-            "The fixed focused bootstrap fields exceed the served bootstrap byte budget",
-        ));
-    }
+    draft.require_fit()?;
     if !is_answer(&stored, draft.seen_machines.omitted) {
         return Err(StoreFailure::corrupt("Report revision support cannot be answered with"));
     }
@@ -152,6 +141,27 @@ impl<'a> Draft<'a> {
             providers: List::counted_ahead(count(stored.providers())),
             warnings: List::counted_ahead(count(stored.warnings())),
         }
+    }
+
+    /// What the answer has beside the lists to choose from. It fails before these are tried one by one when it is too
+    /// large itself: each attempt writes the whole of it.
+    fn beside(revision: &'a str, stored: &'a StoredSupport, dates: Option<[Instant; 2]>) -> Result<Self, StoreFailure> {
+        let mut draft = Self::new(revision, stored);
+        draft.dates = json!(dates.map(|[first, last]| json!({ "first": first, "last": last })));
+        if let Some(machines) = stored.seen_machines() {
+            draft.admit_seen_machines(machines);
+        }
+        draft.require_fit()?;
+        Ok(draft)
+    }
+
+    fn require_fit(&self) -> Result<(), StoreFailure> {
+        if self.fits() {
+            return Ok(());
+        }
+        Err(StoreFailure::corrupt(
+            "The fixed focused bootstrap fields exceed the served bootstrap byte budget",
+        ))
     }
 
     fn admit_seen_machines(&mut self, machines: &[Value]) {
@@ -396,18 +406,28 @@ mod tests {
         assert_eq!(empty["machineFreshness"]["kind"], "available");
     }
 
+    fn too_large() -> Value {
+        let generated_at = format!("2026-07-01T00:00:00.{}Z", "1".repeat(MAX_BYTES));
+        let status = json!({ "generatedAt": generated_at, "providers": [], "schemaVersion": 1 });
+        support_with(&json!({ "datasets": { "providerStatus": status } }))
+    }
+
+    #[test]
+    fn a_support_that_is_too_large_without_its_lists_fails_before_they_are_tried() {
+        let stored = StoredSupport::of(too_large()).unwrap();
+        assert!(Draft::beside("revision", &stored, None).is_err());
+        // It fits once it does not name the machines.
+        let stored = StoredSupport::of(support_with(&freshness(&[MAX_BYTES]))).unwrap();
+        assert!(Draft::beside("revision", &stored, None).is_ok());
+    }
+
     #[test]
     fn a_support_that_cannot_be_answered_with_fails_the_read() {
         let mut other_time = freshness(&[1]);
         other_time["machineFreshness"]["observedAt"] = json!("2026-07-01T00:00:00.000Z");
         let mut below_zero = support_with(&json!({}));
         below_zero["analytics"]["meanCost"] = json!(-1);
-        let status = json!({ "generatedAt": format!("2026-07-01T00:00:00.{}Z", "1".repeat(MAX_BYTES)), "providers": [], "schemaVersion": 1 });
-        for stored in [
-            support_with(&other_time),
-            below_zero,
-            support_with(&json!({ "datasets": { "providerStatus": status } })),
-        ] {
+        for stored in [support_with(&other_time), below_zero, too_large()] {
             let support = ReportSupport {
                 dates: None,
                 harnesses: none(),
