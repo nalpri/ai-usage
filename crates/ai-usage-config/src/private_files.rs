@@ -51,7 +51,7 @@ pub(crate) fn read_shared_text(path: &Path) -> Result<Option<String>, ConfigFaul
 
 /// Creates a directory that is missing, with what is missing above it, and closes it to other people. A link in its place
 /// is refused, and what it points at stays as it is.
-pub(crate) fn ensure_private_directory(directory: &Path) -> Result<(), ConfigFault> {
+pub fn ensure_private_directory(directory: &Path) -> Result<(), ConfigFault> {
     if metadata_of(directory)?.is_some_and(|metadata| !metadata.is_dir()) {
         return Err(ConfigFault::UnsafeDirectory(directory.to_path_buf()));
     }
