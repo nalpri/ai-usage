@@ -234,6 +234,15 @@ Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in
 Format with `cargo fmt --all`. The pre-commit hook leaves Rust alone, because
 `rustfmt` also rewrites the unstaged modules of a staged file.
 
+Neither command starts the TypeScript application, since its packages may not be
+installed. The tests of the engine protocol against the TypeScript engine and
+client run on request, in throwaway directories. They need `bun` and the
+installed packages:
+
+```sh
+cargo test -p ai-usage-control --test live -- --ignored
+```
+
 Build the candidate into a directory of its own, always in release mode:
 
 ```sh
