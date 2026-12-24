@@ -70,14 +70,30 @@ const INVALID = [
   { ...valid, partition: ['harness', 'harness'] },
   { ...valid, partition: ['harness', 'year'] },
   { ...valid, partition: ['harness', 'model', 'origin'] },
+  { ...valid, partition: ['harness', 'model', 'harness'] },
   { ...valid, partitionText: 'x'.repeat(513) },
   { ...valid, partitionText: 7 },
   { ...valid, query: { ...valid.query, range: { from: '2026-06-20T04:00:00.000Z', to: '2026-06-01T04:00:00.000Z' } } },
   { extra: 1 },
 ];
 
-const NUMBERS =
-  'WITH RECURSIVE numbers(number) AS (SELECT 1 UNION ALL SELECT number + 1 FROM numbers WHERE number < 300)';
+const numbers = (last) =>
+  `WITH RECURSIVE numbers(number) AS (SELECT 1 UNION ALL SELECT number + 1 FROM numbers WHERE number < ${last})`;
+/** Gives one Session so many models more. */
+const manyModels = (count, name) => `${numbers(count)}
+    INSERT INTO served_session_model_filter_keys SELECT revision, 3, ${name} FROM numbers, served_report_revisions;
+    UPDATE served_report_revisions SET filter_key_count = (SELECT COUNT(*) FROM served_session_model_filter_keys)`;
+/** One of them has a letter that SQLite does not know the capital of, so all of them are read to look for it. */
+const LOOKED_FOR = "'model ' || number || CASE number WHEN 7 THEN ' É' ELSE '' END";
+/** With the models that the store has, as many as a request may read. */
+const MODELS_TO_READ = 51_015;
+/** Makes every Session that is not a root one that has no counters. */
+const forks = (harness, change) => `UPDATE served_report_rows SET usage_unavailable = 0 WHERE campaign_root = 1;
+    UPDATE served_report_rows SET project_key = CASE ordinal % 3 WHEN 0 THEN 'p' ELSE COALESCE(campaign_key, 'q') END;
+    UPDATE served_report_rows SET usage_unavailable = 1, cost_known = 1, unpriced_fresh_tokens = 0,
+      source_row_json = json_set(${change}, '$.source.harnessKey', '${harness}', '$.source.parentSourceSessionId', 'root')
+      WHERE campaign_root = 0`;
+const WITHOUT_SEGMENTS = "json_remove(source_row_json, '$.modelSegments')";
 const support = (change) => `UPDATE served_report_support SET support_json = ${change}`;
 const configured = (group) =>
   support(`json_set(support_json, '$.projectGroupConfigs', json('[${JSON.stringify(group)}]'))`);
@@ -97,11 +113,9 @@ const CHANGES = {
   'groups of the same cost': `UPDATE served_report_rows SET cost_approx = 0, cost_known = 1, unpriced_fresh_tokens = 0,
       provider_display = CASE ordinal % 4 WHEN 0 THEN '\u{1f680}' WHEN 1 THEN '\uff5e' WHEN 2 THEN 'z' ELSE 'É' END,
       project_key = CASE ordinal % 4 WHEN 0 THEN '\u{1f680}' WHEN 1 THEN '\uff5e' WHEN 2 THEN 'z' ELSE 'É' END`,
-  'forks that count as a part of their root': `UPDATE served_report_rows SET usage_unavailable = 0 WHERE campaign_root = 1;
-    UPDATE served_report_rows SET project_key = CASE ordinal % 3 WHEN 0 THEN 'p' ELSE COALESCE(campaign_key, 'q') END;
-    UPDATE served_report_rows SET usage_unavailable = 1, cost_known = 1, unpriced_fresh_tokens = 0,
-      source_row_json = json_set(json_remove(source_row_json, '$.modelSegments'), '$.source.harnessKey', 'codex', '$.source.parentSourceSessionId', 'root')
-      WHERE campaign_root = 0`,
+  'forks that count as a part of their root': forks('codex', WITHOUT_SEGMENTS),
+  'forks of a harness that copies nothing': forks('opencode', WITHOUT_SEGMENTS),
+  'forks that tell their models apart': forks('codex', "json_set(source_row_json, '$.modelSegments', json('[]'))"),
   'projects with several labels':
     "UPDATE served_report_rows SET project_label = 'label ' || (ordinal * 7 % 11), project_key = 'p' || (ordinal % 2)",
   'more projects and models than are shown': `UPDATE served_report_rows SET project_key = 'p' || ordinal, project_label = 'P' || ordinal;
@@ -109,10 +123,12 @@ const CHANGES = {
   'as many tokens for every project and model': `UPDATE served_report_rows SET project_key = CASE ordinal % 5 WHEN 0 THEN 'é' ELSE 'e' END || ordinal;
     UPDATE served_session_model_segments SET tok_in = 1, tok_out = 0, tok_cr = 0, tok_cw = 0,
       model_key = CASE ordinal % 5 WHEN 0 THEN 'é' ELSE 'e' END || ordinal || model_key`,
-  'more models than a list has': `${NUMBERS}
-    INSERT INTO served_session_model_filter_keys SELECT revision, 3, 'model ' || number || CASE number % 100 WHEN 0 THEN ' É' ELSE '' END
-      FROM numbers, served_report_revisions;
-    UPDATE served_report_revisions SET filter_key_count = (SELECT COUNT(*) FROM served_session_model_filter_keys)`,
+  'more models than a list has': manyModels(
+    300,
+    "'model ' || number || CASE number % 100 WHEN 0 THEN ' É' ELSE '' END",
+  ),
+  'as many models as a request may read': manyModels(MODELS_TO_READ, LOOKED_FOR),
+  'one model more than a request may read': manyModels(MODELS_TO_READ + 1, LOOKED_FOR),
   'costs that are too much together': 'UPDATE served_report_rows SET cost_approx = 1e308',
   'models that cost too much together': 'UPDATE served_session_model_segments SET cost_approx = 1e308',
   'more tokens than a number holds': 'UPDATE served_session_model_segments SET tok_in = 9007199254740991',
@@ -121,9 +137,20 @@ const CHANGES = {
     'UPDATE served_report_rows SET cost_known = 1, unpriced_fresh_tokens = 5 WHERE ordinal = 3',
   'tokens without a price where every Session has one':
     'UPDATE served_report_rows SET cost_known = 1, unpriced_fresh_tokens = 5',
+  'fewer tokens without a price than none where every Session has one':
+    'UPDATE served_report_rows SET cost_known = 1, unpriced_fresh_tokens = -1',
+  'fewer tokens without a price than none in a project with a price': ofColumns(
+    "project_key = 'own', cost_known = 1, unpriced_fresh_tokens = -1",
+  ),
+  'fewer tokens without a price than none in a project without one': ofColumns(
+    "project_key = 'own', cost_known = 0, tok_in = 1, unpriced_fresh_tokens = -1",
+  ),
   'lines without a number':
     'UPDATE served_report_rows SET lines_measured = 1, lines_added = NULL, lines_deleted = NULL',
-  'a name that is too long': "UPDATE served_report_rows SET project_label = replace(hex(zeroblob(1025)), '00', 'ab')",
+  'a name that is as long as it may be':
+    "UPDATE served_report_rows SET project_label = replace(hex(zeroblob(1024)), '00', 'ab')",
+  'a name that is too long':
+    "UPDATE served_report_rows SET project_label = replace(hex(zeroblob(1024)), '00', 'ab') || 'c'",
   'a cost that is a text': ofColumns("cost_approx = 'bad'"),
   'a cost that is a text with a number': ofColumns("cost_approx = cost_approx || ' or so'"),
   'tokens that are a text': ofColumns("tok_in = 'bad', fresh_tokens = 'bad', tok_cr = '7 or so'"),
@@ -142,11 +169,14 @@ const CHANGES = {
 
 /** The other questions about some of these stores. */
 const OF_SOME = {
+  // The harnesses are read before the models of each, so there are too many of both together.
+  'as many models as a request may read': [searched('é', ['model']), searched('é', ['harness', 'model'])],
   'more models than a list has': [
     valuesOf(['model']),
     valuesOf(['harness', 'model']),
     ...['model 2', 'é', 'É', '\u212a'].map((text) => searched(text, ['model'])),
   ],
+  'one model more than a request may read': [searched('é', ['model'])],
   'projects with several labels': [searched('label 1', ['project']), searched('p1', ['project'])],
   'values without a name': [...PAIRS.map((pair) => valuesOf(pair)), searched('recorded'), searched('unknown')],
 };

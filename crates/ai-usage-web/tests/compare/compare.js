@@ -26,7 +26,11 @@ const CONVERSATIONS = [
   breakdownConversations,
 ];
 
-const SESSION_FINGERPRINT = /^session-query-v1:[\da-f]{16}$/u;
+/** The operations that look for a text. */
+const FINGERPRINTS = {
+  'report.focusedBreakdown': /^focused-breakdown-v1:[\da-f]{16}$/u,
+  'session.page': /^session-query-v1:[\da-f]{16}$/u,
+};
 const OMITTED_MACHINES = {
   'report.focusedSupport': '$.data.machineFreshness.omittedMachines',
   'report.revisionBootstrap': '$.bootstrap.machineFreshness.omittedMachines',
@@ -39,10 +43,10 @@ const OMITTED_MACHINES = {
 const KNOWN = [
   {
     isSeen: ({ body, operation }, { path, reference, candidate }) =>
-      operation === 'session.page' &&
+      operation in FINGERPRINTS &&
       body.includes('"\\ud800"') &&
       ['$.requestFingerprint', '$.data.requestFingerprint'].includes(path) &&
-      [reference, candidate].every((value) => typeof value === 'string' && SESSION_FINGERPRINT.test(value)),
+      [reference, candidate].every((value) => typeof value === 'string' && FINGERPRINTS[operation].test(value)),
     name: 'a fingerprint of half of a surrogate pair: serde_json cannot hold one and U+FFFD takes its place',
   },
   {

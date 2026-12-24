@@ -61,9 +61,14 @@ pub(crate) fn covered_forks(source: &str, keys: &[&str]) -> String {
 }
 
 /// The price of the columns `cost`, `partial_price_rows` and `unpriced_fresh_tokens`, whose names may begin with `prefix`.
+/// Whatever is stored of the tokens without a price says nothing beside a price that is known.
 pub(crate) fn price_of(row: &Row<'_>, prefix: &str) -> Result<ApiPrice, StoreFailure> {
     let is_known = number(row, format!("{prefix}partial_price_rows").as_str())? == 0.0;
-    let tokens = whole(row, format!("{prefix}unpriced_fresh_tokens").as_str())?;
+    let tokens = if is_known {
+        0
+    } else {
+        whole(row, format!("{prefix}unpriced_fresh_tokens").as_str())?
+    };
     let cost = number(row, format!("{prefix}cost").as_str())?;
     ApiPrice::new(is_known, tokens, cost).map_err(|error| StoreFailure::corrupt(error.to_string()))
 }

@@ -59,6 +59,10 @@ export const breakdownConversations = ({ store, count, random }) => {
     ...[...TEXTS, ...SEARCHES].map((partitionText) =>
       breakdown(`the values with ${partitionText}`, request({ form: { partition: [], partitionText } })),
     ),
+    breakdown(
+      'the values with half of a surrogate pair',
+      request({ form: { partition: [], partitionText: '\ud800' } }),
+    ),
     ...RANGES.map((range) => breakdown(`from ${range.from} to ${range.to}`, request({ form: FLOW, range }))),
     ...choices.flatMap((filter) => [
       breakdown(`of ${JSON.stringify(filter)}`, request({ filter, form: FLOW })),
