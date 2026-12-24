@@ -83,6 +83,9 @@ use crate::pages::{Pages, PagesError};
 use crate::services::Services;
 use crate::settings::{Settings, SettingsError};
 
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 /// How long the requests under way may take to end once the server has to stop.
 const DRAIN: Duration = Duration::from_secs(2);
 

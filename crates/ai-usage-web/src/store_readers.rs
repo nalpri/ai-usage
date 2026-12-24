@@ -1,8 +1,8 @@
 //! The threads that read the store.
 //!
-//! The C library gives each thread a heap of its own, and keeps there what the thread has freed. A pool that ends its
-//! threads and starts others, as the one of the runtime does, leaves the tens of megabytes of a read in one heap after
-//! another. Here are as many threads as there are reads at once, and they last as long as the server.
+//! An allocator keeps what a thread has freed for that thread. A pool that ends its threads and starts others, as the one of
+//! the runtime does, so leaves the tens of megabytes of a read behind one thread after another. Here are as many threads as
+//! there are reads at once, and they last as long as the server.
 
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
