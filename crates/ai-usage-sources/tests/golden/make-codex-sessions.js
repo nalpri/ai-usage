@@ -858,7 +858,10 @@ const rulesHome = () => {
     fixedFile('subscribed', fixedTask(counter(100, 100, limits))),
     fixedFile('worker', fixedTask(counter(100, 100)), workerOf('subscribed')),
     fixedFile('no-limits', fixedTask(['event_msg', { type: 'token_count', info: null, rate_limits: 'OUT OF RANGE' }])),
-    fixedFile('ordinal', fixedTask(counter(100, 100)), { ...workerOf('went-on'), subagent_history_start_ordinal: 'OUT OF RANGE' }),
+    fixedFile('ordinal', fixedTask(counter(100, 100)), {
+      ...workerOf('went-on'),
+      subagent_history_start_ordinal: 'OUT OF RANGE',
+    }),
     // Two files that are as complete as each other: the name decides, wherever they are.
     fixedFile('twice', fixedTask(request('The later one'), counter(100, 100)), {}, 'a/rollout-2-twice'),
     fixedFile('twice', fixedTask(request('The earlier one'), counter(100, 100)), {}, 'b/rollout-1-twice'),
