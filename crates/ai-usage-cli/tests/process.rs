@@ -768,8 +768,6 @@ fn what_an_engine_leaves_behind_ends_with_it() {
     wait_for("the end of what the engine started", || {
         test_kill_process(helper).is_err()
     });
-    let is_told = machine.at("temporary/helper-told").exists();
-    assert!(!is_told, "it is for the engine to stop what it started");
 
     // Nor does its answer wait for them.
     let begun = Instant::now();
@@ -797,7 +795,7 @@ fn what_an_engine_leaves_behind_ends_with_it() {
 #[test]
 fn an_engine_that_does_not_stop_is_killed_with_all_that_it_started() {
     let machine = Machine::new();
-    let deaf = format!("trap '' INT TERM\n{HELPER}{ENDLESS}");
+    let deaf = format!("{HELPER}trap '' INT TERM\n{ENDLESS}");
     let (child, engine) = refreshing(&machine, &deaf);
     let helper = helper_of(&machine);
     let begun = Instant::now();
@@ -807,6 +805,8 @@ fn an_engine_that_does_not_stop_is_killed_with_all_that_it_started() {
         begun.elapsed() >= Duration::from_secs(1),
         "the engine got no time to stop"
     );
+    let is_told = machine.at("temporary/helper-told").exists();
+    assert!(!is_told, "it is for the engine to stop what it started");
     assert!(test_kill_process(engine).is_err());
     wait_for("the end of what the engine started", || {
         test_kill_process(helper).is_err()
