@@ -86,6 +86,57 @@
    "sql": "CREATE TABLE claude_desktop_sessions (\n    id INTEGER PRIMARY KEY,\n    machine_id TEXT NOT NULL,\n    desktop_session_id TEXT NOT NULL,\n    account_directory TEXT NOT NULL,\n    organization_directory TEXT NOT NULL,\n    cli_session_id TEXT NOT NULL,\n    prior_cli_session_ids_json TEXT NOT NULL,\n    file_path TEXT NOT NULL,\n    file_modified_at TEXT NOT NULL,\n    observed_at TEXT NOT NULL,\n    format TEXT NOT NULL,\n    unsupported_reason TEXT,\n    content_hash TEXT NOT NULL,\n    title TEXT NOT NULL,\n    title_source TEXT NOT NULL,\n    created_at TEXT NOT NULL,\n    last_activity_at TEXT NOT NULL,\n    archived INTEGER NOT NULL CHECK (archived IN (0, 1)),\n    completed_turns INTEGER CHECK (completed_turns IS NULL OR completed_turns >= 0),\n    model TEXT,\n    effort TEXT,\n    cwd TEXT NOT NULL,\n    origin_cwd TEXT,\n    worktree_path TEXT,\n    branch TEXT,\n    source_branch TEXT,\n    written_branches_json TEXT NOT NULL,\n    status_category TEXT,\n    status_detail TEXT,\n    needs_action TEXT,\n    summarizes_uuid TEXT,\n    wrap_up_description TEXT,\n    last_turn_report TEXT,\n    spawned_from_session_id TEXT,\n    spawned_from_task_id TEXT,\n    spawned_from_title TEXT,\n    spawned_from_side_session INTEGER CHECK (spawned_from_side_session IS NULL OR spawned_from_side_session IN (0, 1)),\n    open_suggestions_json TEXT NOT NULL,\n    resolved_suggestions_json TEXT NOT NULL,\n    declared_pull_requests_json TEXT NOT NULL,\n    side_session_notes_json TEXT NOT NULL,\n    first_imported_at TEXT NOT NULL,\n    last_imported_at TEXT NOT NULL, latest_user_frame_at TEXT)"
   }
  ],
+ "withoutTable": {
+  "usage_rows": false,
+  "usage_store_metadata": true,
+  "usage_machine_fleet_order": false,
+  "usage_local_machine": false,
+  "usage_row_enrichments": false,
+  "collected_dataset_items": false,
+  "provider_quota_observations": false,
+  "provider_quota_windows": false,
+  "provider_quota_source_state": false,
+  "provider_quota_source_events": false,
+  "provider_quota_streams": true,
+  "provider_quota_latest_heads": true,
+  "skill_observation_collection_state": true,
+  "skill_observations": true,
+  "executor_observations": true,
+  "pull_request_observations": true,
+  "checkout_status_observations": true,
+  "jira_issue_observations": true,
+  "jira_sync_state": true,
+  "work_fact_run_state": true,
+  "work_threads": true,
+  "work_thread_links": true,
+  "work_thread_events": true,
+  "work_thread_commands": true,
+  "work_thread_combinations": true,
+  "work_jira_intake": true,
+  "work_session_branches": true,
+  "work_session_branch_builds": true,
+  "work_branch_reconciliation": true,
+  "executor_account_changes": true,
+  "review_attempts": true,
+  "delegation_qualifications": true,
+  "delegation_jobs": true,
+  "delegation_evaluations": true,
+  "claude_desktop_collection_state": true,
+  "claude_desktop_sessions": true,
+  "claude_desktop_turn_declarations": true,
+  "codex_work_observations": true,
+  "codex_work_collection_coverage": true,
+  "session_launch_edge_sessions": true,
+  "session_launch_edges": true,
+  "usage_row_source_turns": true,
+  "served_report_revisions": false,
+  "served_report_current": false,
+  "served_report_support": false,
+  "served_report_local_context": false,
+  "served_report_rows": false,
+  "served_session_model_segments": false,
+  "served_session_model_filter_keys": false
+ },
  "cases": [
   {
    "name": "version 0 of 7bb9304b",
@@ -4847,15 +4898,15 @@
    }
   },
   {
-   "name": "rows of 4e2cc48d that break a rule",
-   "store": 4,
-   "change": "\n      \n      UPDATE usage_rows SET row_json = '{' WHERE row_key LIKE '%session-plain';\n      UPDATE usage_rows SET row_json = replace(row_json, 'With savings', 'With changes') WHERE row_key LIKE '%session-saved';\n      UPDATE usage_rows SET status = 'deleted' WHERE row_key LIKE '%session-c';\n      UPDATE usage_rows SET last_seen_at = 'never' WHERE row_key LIKE '%session-a';\n      UPDATE usage_rows SET active_date = NULL WHERE row_key LIKE '%session-d'",
+   "name": "rows of c60a6dd8 that break a rule",
+   "store": 3,
+   "change": "\n      \n      UPDATE usage_rows SET row_json = '{' WHERE row_key LIKE '%session-plain';\n      UPDATE usage_rows SET row_json = replace(row_json, 'With savings', 'With changes') WHERE row_key LIKE '%session-saved';\n      UPDATE usage_rows SET content_hash = 'another' WHERE row_key LIKE 'v1:machine-b:cursor:%';\n      UPDATE usage_rows SET source_fingerprint = 'another' WHERE row_key LIKE '%session-cut';\n      UPDATE usage_rows SET status = 'deleted' WHERE row_key LIKE '%session-c';\n      UPDATE usage_rows SET last_seen_at = 'never' WHERE row_key LIKE '%session-a';\n      UPDATE usage_rows SET active_date = NULL WHERE row_key LIKE '%session-d'",
    "snapshot": {
     "file": "usage-store-20261205T100000000Z-schema0-pre-migration.json",
     "kind": "pre-migration",
     "createdAt": "2026-12-05T10:00:00.000Z",
     "sourceSchemaVersion": 0,
-    "migrationDigest": "a6e764a9c894a42aae0fd1540585c17a3b1a9fba9ca5c50ff137869793ece0d7",
+    "migrationDigest": "7d9b2117d2e3458db70dac6effb9cb2d40b58a985f8112d81a7870e65a540960",
     "targetSchemaVersion": 5
    },
    "schema": [
@@ -4983,21 +5034,21 @@
      "7, 'claude', 'Codex', 'account-a', 'machine-a', NULL, 'codex-app-server', 'poll', 'authoritative', NULL, 'ok', NULL, NULL, '2026-06-01T10:00:00.000Z', '2026-06-01T10:05:00.000Z', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', NULL"
     ],
     "usage_rows": [
-     "'machine-b', 'codex', 'session-plain', 'ef0b08afaa95cd638c97134fdee21b319477a2bde072dba75a01265965b0f309', 'local-observed', 'v1:machine-b:codex:session-plain', '2167c193ac99f7fab296d600ab704bcb6d0cc3a1a21317bf813c254e9b402027', '{', 'active', '2026-06-01T10:01:00.000Z', 'ai-usage', 'gpt-5', 42, '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', NULL, '', 0",
-     "'machine-b', 'cursor', NULL, 'b9f00e89cc26f21e4ff117b853ddab56dd93d61dc139c7d35956710fbf694112', 'local-observed', 'v1:machine-b:cursor:ab2b9390c265965d0937be9c794fd2716331bc6f1aadcf12dcea052ba054614e', '1322150405b0260fec4e9d203af9d4c1d4374351f7c04634aa60b8ee5b2e8601', '{\"date\":\"2026-06-01T10:00:00.000Z\",\"endDate\":\"2026-06-01T10:01:00.000Z\",\"harness\":\"Codex\",\"provider\":\"OpenAI\",\"name\":\"A day of a harness that knows no Session\",\"model\":\"gpt-5\",\"project\":\"ai-usage\",\"tokIn\":10,\"tokOut\":20,\"tokCr\":7,\"tokCw\":5,\"costActual\":null,\"costApprox\":0.000219625,\"costKnown\":true,\"calls\":1,\"durationMs\":1000,\"turns\":0,\"tools\":0,\"linesAdded\":null,\"linesDeleted\":null,\"source\":{\"harnessKey\":\"cursor\",\"sourceSessionId\":null,\"machineId\":\"machine-b\",\"machineLabel\":\"zulu\"},\"activeDate\":\"2026-06-01T10:01:00.000Z\",\"sessionLabel\":\"A day of a harness that knows no Session\",\"tokenTotal\":42,\"freshTokens\":35,\"lineDelta\":null,\"sourceFingerprint\":\"b9f00e89cc26f21e4ff117b853ddab56dd93d61dc139c7d35956710fbf694112\",\"rowKey\":\"v1:machine-b:cursor:ab2b9390c265965d0937be9c794fd2716331bc6f1aadcf12dcea052ba054614e\",\"status\":\"active\",\"contentHash\":\"1322150405b0260fec4e9d203af9d4c1d4374351f7c04634aa60b8ee5b2e8601\"}', 'active', '2026-06-01T10:01:00.000Z', 'ai-usage', 'gpt-5', 42, '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', NULL, 'zulu', 1",
-     "'machine-b', 'codex', 'session-cut', '523704e48c139c1dd9b2cbc2687174120d93a219b591efb9d780aab0d8eb7f16', 'local-observed', 'v1:machine-b:codex:session-cut', 'a272d1bda2d8e08405c5f2505c4e66ef9a2cf45641481509985c43698d988438', '{\"date\":\"2026-06-01T10:00:00.000Z\",\"endDate\":\"2026-06-01T10:01:00.000Z\",\"harness\":\"Codex\",\"provider\":\"OpenAI\",\"name\":\"Cut inside a character \\ud83d\",\"model\":\"gpt-5\",\"project\":\"ai-usage\",\"tokIn\":10,\"tokOut\":20,\"tokCr\":7,\"tokCw\":5,\"costActual\":null,\"costApprox\":0.000219625,\"costKnown\":true,\"calls\":1,\"durationMs\":1000,\"turns\":0,\"tools\":0,\"linesAdded\":null,\"linesDeleted\":null,\"source\":{\"harnessKey\":\"codex\",\"sourceSessionId\":\"session-cut\",\"machineId\":\"machine-b\",\"machineLabel\":\"zulu\"},\"activeDate\":\"2026-06-01T10:01:00.000Z\",\"sessionLabel\":\"Cut inside a character \\ud83d\",\"tokenTotal\":42,\"freshTokens\":35,\"lineDelta\":null,\"sourceFingerprint\":\"523704e48c139c1dd9b2cbc2687174120d93a219b591efb9d780aab0d8eb7f16\",\"rowKey\":\"v1:machine-b:codex:session-cut\",\"status\":\"active\",\"contentHash\":\"a272d1bda2d8e08405c5f2505c4e66ef9a2cf45641481509985c43698d988438\"}', 'active', '2026-06-01T10:01:00.000Z', 'ai-usage', 'gpt-5', 42, '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', NULL, 'zulu', 1",
-     "'machine-b', 'codex', 'session-saved', 'f42fd0796ef82bd62d0db94bdee194353887f6b24094f6be4898c90484c064b6', 'local-observed', 'v1:machine-b:codex:session-saved', '3f72f8fa1d66e08ffc7c0594facd698da0f57f1175b25e6c2f8b83d1dc837b8d', '{\"date\":\"2026-06-01T10:00:00.000Z\",\"endDate\":\"2026-06-01T10:01:00.000Z\",\"harness\":\"Codex\",\"provider\":\"OpenAI\",\"name\":\"With changes\",\"model\":\"gpt-5\",\"project\":\"ai-usage\",\"tokIn\":10,\"tokOut\":20,\"tokCr\":7,\"tokCw\":5,\"costActual\":null,\"costApprox\":0.000219625,\"costKnown\":true,\"calls\":1,\"durationMs\":1000,\"turns\":0,\"tools\":0,\"linesAdded\":null,\"linesDeleted\":null,\"source\":{\"harnessKey\":\"codex\",\"sourceSessionId\":\"session-saved\",\"machineId\":\"machine-b\",\"machineLabel\":\"zulu\"},\"activeDate\":\"2026-06-01T10:01:00.000Z\",\"sessionLabel\":\"With changes\",\"tokenTotal\":42,\"freshTokens\":35,\"lineDelta\":null,\"sourceFingerprint\":\"f42fd0796ef82bd62d0db94bdee194353887f6b24094f6be4898c90484c064b6\",\"rowKey\":\"v1:machine-b:codex:session-saved\",\"status\":\"active\",\"contentHash\":\"3f72f8fa1d66e08ffc7c0594facd698da0f57f1175b25e6c2f8b83d1dc837b8d\"}', 'active', '2026-06-01T10:01:00.000Z', 'ai-usage', 'gpt-5', 42, '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', NULL, '', 0",
-     "'machine-a', 'codex', 'session-a', '0783fdfeda97c0917724aa8f35f854dc9ce2220c879278708360492c3055ff6c', 'local-observed', 'v1:machine-a:codex:session-a', 'ef3d135730f7613e77f70ec7ee3cc63e90014f8c7d733e5eb45df83c2e254a72', '{\"date\":\"2026-06-01T10:00:00.000Z\",\"endDate\":\"2026-06-01T10:01:00.000Z\",\"harness\":\"Codex\",\"provider\":\"OpenAI\",\"name\":\"Names é, 😀 and \\\"quotes\\\"\",\"model\":\"gpt-5\",\"project\":\"ai-usage\",\"tokIn\":10,\"tokOut\":20,\"tokCr\":7,\"tokCw\":5,\"costActual\":null,\"costApprox\":0.000219625,\"costKnown\":true,\"calls\":1,\"durationMs\":1000,\"turns\":2,\"tools\":0,\"linesAdded\":4,\"linesDeleted\":1,\"source\":{\"harnessKey\":\"codex\",\"sourceSessionId\":\"session-a\",\"machineId\":\"machine-a\",\"machineLabel\":\"Élan\"},\"activeDate\":\"2026-06-01T10:01:00.000Z\",\"sessionLabel\":\"Names é, 😀 and \\\"quotes\\\"\",\"tokenTotal\":42,\"freshTokens\":35,\"lineDelta\":5,\"sourceFingerprint\":\"0783fdfeda97c0917724aa8f35f854dc9ce2220c879278708360492c3055ff6c\",\"rowKey\":\"v1:machine-a:codex:session-a\",\"status\":\"active\",\"contentHash\":\"ef3d135730f7613e77f70ec7ee3cc63e90014f8c7d733e5eb45df83c2e254a72\"}', 'active', '2026-06-01T10:01:00.000Z', 'ai-usage', 'gpt-5', 42, '2026-06-03T12:00:00.000Z', 'never', '2026-06-03T12:00:00.000Z', NULL, '', 0",
-     "'machine-c', 'codex', 'session-c', '081d2f5aa54c18077cf33615ffa52c699771f7e7fd99ae1814bb7706b3561606', 'local-observed', 'v1:machine-c:codex:session-c', '166838233bac11f465f423c31270ccdf50b01ce239fac23bcc63e5a440365ec3', '{\"date\":\"2026-06-01T10:00:00.000Z\",\"endDate\":\"2026-06-01T10:01:00.000Z\",\"harness\":\"Codex\",\"provider\":\"OpenAI\",\"name\":\"A third machine\",\"model\":\"gpt-5\",\"project\":\"ai-usage\",\"tokIn\":10,\"tokOut\":20,\"tokCr\":7,\"tokCw\":5,\"costActual\":null,\"costApprox\":0.000219625,\"costKnown\":true,\"calls\":1,\"durationMs\":1000,\"turns\":0,\"tools\":0,\"linesAdded\":null,\"linesDeleted\":null,\"source\":{\"harnessKey\":\"codex\",\"sourceSessionId\":\"session-c\",\"machineId\":\"machine-c\",\"machineLabel\":\"eclair\"},\"activeDate\":\"2026-06-01T10:01:00.000Z\",\"sessionLabel\":\"A third machine\",\"tokenTotal\":42,\"freshTokens\":35,\"lineDelta\":null,\"sourceFingerprint\":\"081d2f5aa54c18077cf33615ffa52c699771f7e7fd99ae1814bb7706b3561606\",\"rowKey\":\"v1:machine-c:codex:session-c\",\"status\":\"active\",\"contentHash\":\"166838233bac11f465f423c31270ccdf50b01ce239fac23bcc63e5a440365ec3\"}', 'deleted', '2026-06-01T10:01:00.000Z', 'ai-usage', 'gpt-5', 42, '2026-06-04T12:00:00.000Z', '2026-06-04T12:00:00.000Z', '2026-06-04T12:00:00.000Z', NULL, '', 0",
-     "'machine-c', 'codex', 'session-d', '50ec8dce28f624125bd9a57c5bcc1d0ddcbe33a8f452398c5d490d847d6c6e29', 'local-observed', 'v1:machine-c:codex:session-d', '21ac705491492ee12c4c572e216485c661ae162fd5dd2f8bff670f5b36d0b47a', '{\"date\":\"2026-06-01T10:00:00.000Z\",\"endDate\":null,\"harness\":\"Codex\",\"provider\":\"OpenAI\",\"name\":\"Seen last\",\"model\":\"gpt-5\",\"project\":\"ai-usage\",\"tokIn\":10,\"tokOut\":20,\"tokCr\":7,\"tokCw\":5,\"costActual\":null,\"costApprox\":0.000219625,\"costKnown\":true,\"calls\":1,\"durationMs\":1000,\"turns\":0,\"tools\":0,\"linesAdded\":null,\"linesDeleted\":null,\"source\":{\"harnessKey\":\"codex\",\"sourceSessionId\":\"session-d\",\"machineId\":\"machine-c\",\"machineLabel\":\"Eclair\"},\"activeDate\":\"2026-06-01T10:00:00.000Z\",\"sessionLabel\":\"Seen last\",\"tokenTotal\":42,\"freshTokens\":35,\"lineDelta\":null,\"sourceFingerprint\":\"50ec8dce28f624125bd9a57c5bcc1d0ddcbe33a8f452398c5d490d847d6c6e29\",\"rowKey\":\"v1:machine-c:codex:session-d\",\"status\":\"active\",\"contentHash\":\"21ac705491492ee12c4c572e216485c661ae162fd5dd2f8bff670f5b36d0b47a\"}', 'active', NULL, 'ai-usage', 'gpt-5', 42, '2026-06-05T12:00:00.000Z', '2026-06-05T12:00:00.000Z', '2026-06-05T12:00:00.000Z', NULL, '', 0"
+     "'machine-b', 'codex', 'session-plain', '44380845283306f8be6345e948d311618a1993a55f252362d5af1dd8ddbc2928', 'local-observed', 'v1:machine-b:codex:session-plain', '6998d8b010d0e5a4387fb3a1542d63e5214051d5f277778ba7c69687b9c5a592', '{', 'active', '2026-06-01T10:01:00.000Z', 'ai-usage', 'gpt-5', 42, '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', NULL, '', 0",
+     "'machine-b', 'cursor', NULL, 'e640cc1b60151ae94f4f47386c66fd38701aa91b3f0a10fb99e15a0c343786d4', 'local-observed', 'v1:machine-b:cursor:ab2b9390c265965d0937be9c794fd2716331bc6f1aadcf12dcea052ba054614e', 'another', '{\"date\":\"2026-06-01T10:00:00.000Z\",\"endDate\":\"2026-06-01T10:01:00.000Z\",\"harness\":\"Codex\",\"provider\":\"OpenAI\",\"name\":\"A day of a harness that knows no Session\",\"model\":\"gpt-5\",\"project\":\"ai-usage\",\"tokIn\":10,\"tokOut\":20,\"tokCr\":7,\"tokCw\":5,\"costActual\":null,\"costApprox\":0.000219625,\"costKnown\":true,\"calls\":1,\"durationMs\":1000,\"turns\":0,\"tools\":0,\"linesAdded\":null,\"linesDeleted\":null,\"source\":{\"harnessKey\":\"cursor\",\"sourceSessionId\":null,\"machineId\":\"machine-b\",\"machineLabel\":\"zulu\"},\"activeDate\":\"2026-06-01T10:01:00.000Z\",\"sessionLabel\":\"A day of a harness that knows no Session\",\"tokenTotal\":42,\"freshTokens\":35,\"lineDelta\":null,\"sourceFingerprint\":\"e640cc1b60151ae94f4f47386c66fd38701aa91b3f0a10fb99e15a0c343786d4\",\"rowKey\":\"v1:machine-b:cursor:ab2b9390c265965d0937be9c794fd2716331bc6f1aadcf12dcea052ba054614e\",\"status\":\"active\",\"contentHash\":\"e03f62eb0c29ca94bfe939e7f1a86e5fbde9d0d9e1571829efee97680065f8d1\"}', 'active', '2026-06-01T10:01:00.000Z', 'ai-usage', 'gpt-5', 42, '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', NULL, '', 0",
+     "'machine-b', 'codex', 'session-cut', 'another', 'local-observed', 'v1:machine-b:codex:session-cut', 'f0606eb6004dab9b9bd32c23111ac5770f768b31804d32ce67067ab82aceab7b', '{\"date\":\"2026-06-01T10:00:00.000Z\",\"endDate\":\"2026-06-01T10:01:00.000Z\",\"harness\":\"Codex\",\"provider\":\"OpenAI\",\"name\":\"Cut inside a character \\ud83d\",\"model\":\"gpt-5\",\"project\":\"ai-usage\",\"tokIn\":10,\"tokOut\":20,\"tokCr\":7,\"tokCw\":5,\"costActual\":null,\"costApprox\":0.000219625,\"costKnown\":true,\"calls\":1,\"durationMs\":1000,\"turns\":0,\"tools\":0,\"linesAdded\":null,\"linesDeleted\":null,\"source\":{\"harnessKey\":\"codex\",\"sourceSessionId\":\"session-cut\",\"machineId\":\"machine-b\",\"machineLabel\":\"zulu\"},\"activeDate\":\"2026-06-01T10:01:00.000Z\",\"sessionLabel\":\"Cut inside a character \\ud83d\",\"tokenTotal\":42,\"freshTokens\":35,\"lineDelta\":null,\"sourceFingerprint\":\"5c39eea26e9a4b8467187cab917314c5cd7b8296b800880d74a7988430ca1160\",\"rowKey\":\"v1:machine-b:codex:session-cut\",\"status\":\"active\",\"contentHash\":\"f0606eb6004dab9b9bd32c23111ac5770f768b31804d32ce67067ab82aceab7b\"}', 'active', '2026-06-01T10:01:00.000Z', 'ai-usage', 'gpt-5', 42, '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', NULL, '', 0",
+     "'machine-b', 'codex', 'session-saved', 'c625967cb07ad4a70da7c52e4a05c13371425bb3adeae16eccd7dacd8d129038', 'local-observed', 'v1:machine-b:codex:session-saved', 'd5d1f523d50b4f22ff1587db15e2bfa4560235fe12a53a22990dd7231347af16', '{\"date\":\"2026-06-01T10:00:00.000Z\",\"endDate\":\"2026-06-01T10:01:00.000Z\",\"harness\":\"Codex\",\"provider\":\"OpenAI\",\"name\":\"With changes\",\"model\":\"gpt-5\",\"project\":\"ai-usage\",\"tokIn\":10,\"tokOut\":20,\"tokCr\":7,\"tokCw\":5,\"costActual\":null,\"costApprox\":0.000219625,\"costKnown\":true,\"calls\":1,\"durationMs\":1000,\"turns\":0,\"tools\":0,\"linesAdded\":null,\"linesDeleted\":null,\"source\":{\"harnessKey\":\"codex\",\"sourceSessionId\":\"session-saved\",\"machineId\":\"machine-b\",\"machineLabel\":\"zulu\"},\"activeDate\":\"2026-06-01T10:01:00.000Z\",\"sessionLabel\":\"With changes\",\"tokenTotal\":42,\"freshTokens\":35,\"lineDelta\":null,\"sourceFingerprint\":\"c625967cb07ad4a70da7c52e4a05c13371425bb3adeae16eccd7dacd8d129038\",\"rowKey\":\"v1:machine-b:codex:session-saved\",\"status\":\"active\",\"contentHash\":\"d5d1f523d50b4f22ff1587db15e2bfa4560235fe12a53a22990dd7231347af16\"}', 'active', '2026-06-01T10:01:00.000Z', 'ai-usage', 'gpt-5', 42, '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', '2026-06-02T12:00:00.000Z', NULL, '', 0",
+     "'machine-a', 'codex', 'session-a', '0783fdfeda97c0917724aa8f35f854dc9ce2220c879278708360492c3055ff6c', 'local-observed', 'v1:machine-a:codex:session-a', 'ef3d135730f7613e77f70ec7ee3cc63e90014f8c7d733e5eb45df83c2e254a72', '{\"date\":\"2026-06-01T10:00:00.000Z\",\"endDate\":\"2026-06-01T10:01:00.000Z\",\"harness\":\"Codex\",\"provider\":\"OpenAI\",\"name\":\"Names é, 😀 and \\\"quotes\\\"\",\"model\":\"gpt-5\",\"project\":\"ai-usage\",\"tokIn\":10,\"tokOut\":20,\"tokCr\":7,\"tokCw\":5,\"costActual\":null,\"costApprox\":0.000219625,\"costKnown\":true,\"calls\":1,\"durationMs\":1000,\"turns\":2,\"tools\":0,\"linesAdded\":4,\"linesDeleted\":1,\"source\":{\"harnessKey\":\"codex\",\"sourceSessionId\":\"session-a\",\"machineId\":\"machine-a\",\"machineLabel\":\"Élan\"},\"activeDate\":\"2026-06-01T10:01:00.000Z\",\"sessionLabel\":\"Names é, 😀 and \\\"quotes\\\"\",\"tokenTotal\":42,\"freshTokens\":35,\"lineDelta\":5,\"rowKey\":\"v1:machine-a:codex:session-a\",\"status\":\"active\",\"sourceFingerprint\":\"0783fdfeda97c0917724aa8f35f854dc9ce2220c879278708360492c3055ff6c\",\"contentHash\":\"ef3d135730f7613e77f70ec7ee3cc63e90014f8c7d733e5eb45df83c2e254a72\"}', 'active', '2026-06-01T10:01:00.000Z', 'ai-usage', 'gpt-5', 42, '2026-06-03T12:00:00.000Z', 'never', '2026-12-05T10:00:00.000Z', NULL, '', 0",
+     "'machine-c', 'codex', 'session-c', '8f4bcb6fd91fe6226504b81aa900c1b6e2ba214fd63f55a3ac6813172e535718', 'local-observed', 'v1:machine-c:codex:session-c', '7898468da64c914efd62ffca9a427983f79e64f48fa0bbb9700ccdb2cad2c8ba', '{\"date\":\"2026-06-01T10:00:00.000Z\",\"endDate\":\"2026-06-01T10:01:00.000Z\",\"harness\":\"Codex\",\"provider\":\"OpenAI\",\"name\":\"A third machine\",\"model\":\"gpt-5\",\"project\":\"ai-usage\",\"tokIn\":10,\"tokOut\":20,\"tokCr\":7,\"tokCw\":5,\"costActual\":null,\"costApprox\":0.000219625,\"costKnown\":true,\"calls\":1,\"durationMs\":1000,\"turns\":0,\"tools\":0,\"linesAdded\":null,\"linesDeleted\":null,\"source\":{\"harnessKey\":\"codex\",\"sourceSessionId\":\"session-c\",\"machineId\":\"machine-c\",\"machineLabel\":\"eclair\"},\"activeDate\":\"2026-06-01T10:01:00.000Z\",\"sessionLabel\":\"A third machine\",\"tokenTotal\":42,\"freshTokens\":35,\"lineDelta\":null,\"sourceFingerprint\":\"8f4bcb6fd91fe6226504b81aa900c1b6e2ba214fd63f55a3ac6813172e535718\",\"rowKey\":\"v1:machine-c:codex:session-c\",\"status\":\"active\",\"contentHash\":\"7898468da64c914efd62ffca9a427983f79e64f48fa0bbb9700ccdb2cad2c8ba\"}', 'deleted', '2026-06-01T10:01:00.000Z', 'ai-usage', 'gpt-5', 42, '2026-06-04T12:00:00.000Z', '2026-06-04T12:00:00.000Z', '2026-06-04T12:00:00.000Z', NULL, '', 0",
+     "'machine-c', 'codex', 'session-d', '50ec8dce28f624125bd9a57c5bcc1d0ddcbe33a8f452398c5d490d847d6c6e29', 'local-observed', 'v1:machine-c:codex:session-d', '21ac705491492ee12c4c572e216485c661ae162fd5dd2f8bff670f5b36d0b47a', '{\"date\":\"2026-06-01T10:00:00.000Z\",\"endDate\":null,\"harness\":\"Codex\",\"provider\":\"OpenAI\",\"name\":\"Seen last\",\"model\":\"gpt-5\",\"project\":\"ai-usage\",\"tokIn\":10,\"tokOut\":20,\"tokCr\":7,\"tokCw\":5,\"costActual\":null,\"costApprox\":0.000219625,\"costKnown\":true,\"calls\":1,\"durationMs\":1000,\"turns\":0,\"tools\":0,\"linesAdded\":null,\"linesDeleted\":null,\"source\":{\"harnessKey\":\"codex\",\"sourceSessionId\":\"session-d\",\"machineId\":\"machine-c\",\"machineLabel\":\"Eclair\"},\"activeDate\":\"2026-06-01T10:00:00.000Z\",\"sessionLabel\":\"Seen last\",\"tokenTotal\":42,\"freshTokens\":35,\"lineDelta\":null,\"rowKey\":\"v1:machine-c:codex:session-d\",\"status\":\"active\",\"sourceFingerprint\":\"50ec8dce28f624125bd9a57c5bcc1d0ddcbe33a8f452398c5d490d847d6c6e29\",\"contentHash\":\"21ac705491492ee12c4c572e216485c661ae162fd5dd2f8bff670f5b36d0b47a\"}', 'active', NULL, 'ai-usage', 'gpt-5', 42, '2026-06-05T12:00:00.000Z', '2026-06-05T12:00:00.000Z', '2026-12-05T10:00:00.000Z', NULL, '', 0"
     ],
     "usage_store_metadata": [
-     "'generation', 5",
+     "'generation', 6",
      "'migration.rtk-contributions-v1', 1",
-     "'migration.merge-row-v3-vcs', 1",
      "'machine_fleet_generation', 0",
      "'migration.machine-fleet-metadata-v1', 1",
-     "'migration.machine-fleet-order-v1', 1"
+     "'migration.machine-fleet-order-v1', 1",
+     "'migration.merge-row-v3-vcs', 1"
     ],
     "provider_quota_latest_heads": [
      "'claude', 'machine-a', 'account-a', 7, 0, '2026-06-01T10:00:00.000Z'",
@@ -5013,16 +5064,13 @@
      "'machine-a', 'codex', 1, 0, 0, 0, '2026-12-05T10:00:00.000Z'",
      "'machine-b', 'codex', 1, 0, 0, 0, '2026-12-05T10:00:00.000Z'",
      "'machine-c', 'codex', 1, 0, 0, 0, '2026-12-05T10:00:00.000Z'"
-    ],
-    "usage_machine_fleet_order": [
-     "'machine-b', 'zulu', 0"
     ]
    }
   },
   {
    "name": "rows of 422c15c5 that break a rule",
    "store": 19,
-   "change": "\n      UPDATE usage_store_metadata SET value = 0 WHERE key LIKE 'migration.%';\n      UPDATE usage_rows SET row_json = '{' WHERE row_key LIKE '%session-plain';\n      UPDATE usage_rows SET row_json = replace(row_json, 'With savings', 'With changes') WHERE row_key LIKE '%session-saved';\n      UPDATE usage_rows SET status = 'deleted' WHERE row_key LIKE '%session-c';\n      UPDATE usage_rows SET last_seen_at = 'never' WHERE row_key LIKE '%session-a';\n      UPDATE usage_rows SET active_date = NULL WHERE row_key LIKE '%session-d'",
+   "change": "\n      UPDATE usage_store_metadata SET value = 0 WHERE key LIKE 'migration.%';\n      UPDATE usage_rows SET row_json = '{' WHERE row_key LIKE '%session-plain';\n      UPDATE usage_rows SET row_json = replace(row_json, 'With savings', 'With changes') WHERE row_key LIKE '%session-saved';\n      UPDATE usage_rows SET content_hash = 'another' WHERE row_key LIKE 'v1:machine-b:cursor:%';\n      UPDATE usage_rows SET source_fingerprint = 'another' WHERE row_key LIKE '%session-cut';\n      UPDATE usage_rows SET status = 'deleted' WHERE row_key LIKE '%session-c';\n      UPDATE usage_rows SET last_seen_at = 'never' WHERE row_key LIKE '%session-a';\n      UPDATE usage_rows SET active_date = NULL WHERE row_key LIKE '%session-d'",
    "snapshot": {
     "file": "usage-store-20261205T100000000Z-schema5-pre-migration.json",
     "kind": "pre-migration",

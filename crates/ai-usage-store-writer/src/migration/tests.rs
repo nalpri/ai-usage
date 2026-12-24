@@ -52,7 +52,7 @@ fn killed_migration() {
 #[test]
 fn a_migration_killed_at_any_step_left_the_store_as_it_was() {
     let stores = OlderStores::load();
-    for commit in ["4e2cc48d", "4088634a"] {
+    for commit in ["c60a6dd8", "4088634a"] {
         let case = stores.released(commit);
         let counts = (0..=STEPS.len()).map(|steps| steps.to_string());
         for steps in counts.chain(["all, and the copy".to_owned()]) {

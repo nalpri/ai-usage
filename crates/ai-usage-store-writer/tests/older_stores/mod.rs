@@ -67,12 +67,16 @@ pub struct Failure {
 struct Migrations {
     now: String,
     added_definitions: Vec<Definition>,
+    without_table: BTreeMap<String, serde_json::Value>,
     cases: Vec<Case>,
 }
 
 pub struct OlderStores {
     pub now: String,
     pub cases: Vec<Case>,
+    /// For each table of the current schema, what becomes of a store without it: whether a copy is kept from before, or
+    /// the message of the failure.
+    pub without_table: BTreeMap<String, serde_json::Value>,
     definitions: Vec<Definition>,
     stores: Vec<ReleasedStore>,
 }
@@ -94,6 +98,7 @@ impl OlderStores {
         Self {
             now: migrations.now,
             cases: migrations.cases,
+            without_table: migrations.without_table,
             definitions,
             stores: released.stores,
         }

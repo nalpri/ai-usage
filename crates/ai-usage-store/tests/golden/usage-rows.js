@@ -197,6 +197,23 @@ const segments = (...given) => [
   [['models'], given.map(({ model }) => model)],
 ];
 
+/** A context of this many bytes, with characters that are more than one byte and names of the longest size. */
+const contextOf = (bytes) => {
+  const context = structuredClone(VCS);
+  const name = 'é'.repeat(200);
+  const webUrl = `https://github.com/fixture/project/tree/${encodeURIComponent(name)}`;
+  context.branches = Array.from({ length: 32 }, () => branch(name, { webUrl }));
+  context.pullRequests = Array.from({ length: 8 }, (_, index) => request(index + 1));
+  const size = () => new TextEncoder().encode(JSON.stringify(context)).byteLength;
+  for (const one of context.pullRequests) {
+    one.url += 'a'.repeat(Math.min(1900, bytes - size()));
+  }
+  if (size() !== bytes) {
+    throw new Error(`The context has ${size()} bytes.`);
+  }
+  return [[['source', 'vcs'], context]];
+};
+
 /** What takes more than one member, or a value of its own. */
 const CHANGES = [
   [],
@@ -300,6 +317,8 @@ const CHANGES = [
     [['sessionLabel'], 'Names é, 😀 "q" \\ \u2028'],
   ],
   [[['source', 'vcs'], REMOVED]],
+  contextOf(64 * 1024),
+  contextOf(64 * 1024 + 1),
   vcs([['partial'], true], [['branches', '0', 'webUrl'], null]),
   vcs([['branches', '0', 'webUrl'], null]),
   vcs([['branches', '0', 'webUrl'], 'https://github.com/fixture/project/tree/other']),

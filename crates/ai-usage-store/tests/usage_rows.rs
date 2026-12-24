@@ -19,15 +19,24 @@ fn golden() -> Value {
 /// Changes one member of the row, or removes it.
 fn change(row: &mut Value, place: &[&str], value: &Value, removed: &Value) {
     let (last, parents) = place.split_last().unwrap();
-    let parent = parents.iter().fold(row, |object, name| match object {
-        Value::Array(items) => &mut items[name.parse::<usize>().unwrap()],
-        object => &mut object[*name],
+    let parent = parents.iter().fold(row, |object, name| {
+        if object.is_array() {
+            &mut object[name.parse::<usize>().unwrap()]
+        } else {
+            &mut object[*name]
+        }
     });
-    match parent {
-        Value::Array(items) if value == removed => drop(items.remove(last.parse().unwrap())),
-        Value::Array(items) => items[last.parse::<usize>().unwrap()] = value.clone(),
-        Value::Object(members) if value == removed => drop(members.shift_remove(*last)),
-        object => object[*last] = value.clone(),
+    if let Some(items) = parent.as_array_mut() {
+        let index: usize = last.parse().unwrap();
+        if value == removed {
+            items.remove(index);
+        } else {
+            items[index] = value.clone();
+        }
+    } else if value == removed {
+        parent.as_object_mut().unwrap().shift_remove(*last);
+    } else {
+        parent[*last] = value.clone();
     }
 }
 
@@ -47,10 +56,10 @@ fn sealed(mut row: Value) -> String {
                 identity[name] = member;
             }
         }
-        let session = match source.get("sourceSessionId") {
-            Some(Value::String(session)) => session.clone(),
-            _ => digest(&identity),
-        };
+        let session = source
+            .get("sourceSessionId")
+            .and_then(Value::as_str)
+            .map_or_else(|| digest(&identity), str::to_owned);
         let text = |name: &str| source.get(name).and_then(Value::as_str).unwrap_or_default();
         let key = format!("v1:{}:{}:{session}", text("machineId"), text("harnessKey"));
         for name in ["date", "endDate", "tokenTotal"] {

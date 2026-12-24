@@ -145,6 +145,27 @@ fn every_older_store_becomes_what_the_typescript_store_makes_of_it() {
 }
 
 #[test]
+fn a_store_that_lost_a_table_is_judged_as_the_typescript_store_judges_it() {
+    let stores = OlderStores::load();
+    let root = TempDir::new().unwrap();
+    let case = stores.released("422c15c5");
+    for (table, expected) in &stores.without_table {
+        let path = root.path().join(table).join("usage-store.sqlite");
+        stores.build(case, &path);
+        let store = Connection::open(&path).unwrap();
+        store
+            .execute_batch(&format!("PRAGMA foreign_keys = OFF; DROP TABLE {table}"))
+            .unwrap();
+        drop(store);
+        let outcome: Value = match open_at(&path, &stores.now) {
+            Ok(()) => (!names_in(&path.with_file_name("backups")).is_empty()).into(),
+            Err(error) => error.to_string().rsplit_once("usage-store.sqlite: ").unwrap().1.into(),
+        };
+        assert_eq!(outcome, *expected, "{table}");
+    }
+}
+
+#[test]
 fn a_store_that_cannot_be_migrated_is_refused_and_left_as_it_was() {
     let stores = OlderStores::load();
     let root = TempDir::new().unwrap();

@@ -104,13 +104,15 @@ const CASES = [
     store: latest,
     change: `${WAITING_MARKERS} UPDATE usage_rows SET machine_label = '', fleet_metadata_valid = 0;`,
   },
-  ...['4e2cc48d', '422c15c5'].map((commit) => ({
+  ...['c60a6dd8', '422c15c5'].map((commit) => ({
     name: `rows of ${commit} that break a rule`,
     store: storeOf(commit),
     change: `
       ${commit === '422c15c5' ? WAITING_MARKERS : ''}
       UPDATE usage_rows SET row_json = '{' WHERE row_key LIKE '%session-plain';
       UPDATE usage_rows SET row_json = replace(row_json, 'With savings', 'With changes') WHERE row_key LIKE '%session-saved';
+      UPDATE usage_rows SET content_hash = 'another' WHERE row_key LIKE 'v1:machine-b:cursor:%';
+      UPDATE usage_rows SET source_fingerprint = 'another' WHERE row_key LIKE '%session-cut';
       UPDATE usage_rows SET status = 'deleted' WHERE row_key LIKE '%session-c';
       UPDATE usage_rows SET last_seen_at = 'never' WHERE row_key LIKE '%session-a';
       UPDATE usage_rows SET active_date = NULL WHERE row_key LIKE '%session-d'`,
@@ -205,9 +207,22 @@ try {
   for (const one of CASES) {
     cases.push(await migrated(home, one));
   }
+  // What the store does when one table is gone: whether it keeps a copy, or why it fails.
+  const withoutTable = {};
+  const tables = released.stores[latest].schema
+    .map((place) => definitions[place])
+    .filter(({ type }) => type === 'table');
+  for (const { name } of tables) {
+    const { failure, snapshot } = await migrated(home, {
+      name: `without ${name}`,
+      store: latest,
+      change: `DROP TABLE ${name}`,
+    });
+    withoutTable[name] = failure ? failure.message : snapshot !== null;
+  }
   await Bun.write(
     path.join(import.meta.dir, 'migrations.json'),
-    `${JSON.stringify({ now: NOW, addedDefinitions: definitions.slice(known), cases }, null, 1)}\n`,
+    `${JSON.stringify({ now: NOW, addedDefinitions: definitions.slice(known), withoutTable, cases }, null, 1)}\n`,
   );
 } finally {
   await rm(home, { force: true, recursive: true });

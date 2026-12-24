@@ -43,6 +43,7 @@ export const build = (dbPath, { rows, schema, userVersion }, definitions, change
       database.exec(sql);
     }
   };
+  database.exec('BEGIN');
   make(true);
   for (const [table, literals] of Object.entries(rows)) {
     for (const values of literals) {
@@ -50,7 +51,7 @@ export const build = (dbPath, { rows, schema, userVersion }, definitions, change
     }
   }
   make(false);
-  database.exec(`PRAGMA user_version = ${userVersion}`);
+  database.exec(`PRAGMA user_version = ${userVersion}; COMMIT`);
   if (change) {
     database.exec(change);
   }
