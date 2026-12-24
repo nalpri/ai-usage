@@ -22,3 +22,4 @@ pub mod stored_row;
 pub mod text;
 pub mod time_zone;
 pub mod usage_row;
+pub mod work_observation;
