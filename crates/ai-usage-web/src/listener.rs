@@ -7,7 +7,7 @@ use ai_usage_contract::operation::{MAXIMUM_BODY_BYTES, ROOT, path_of};
 use ai_usage_contract::refusal::Refusal;
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::header::{
     ACCEPT_ENCODING, ALLOW, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, REFERRER_POLICY, VARY,
     X_CONTENT_TYPE_OPTIONS,
@@ -21,6 +21,7 @@ use tower_http::compression::predicate::Predicate;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::operation::serve;
+use crate::pages::{Pages, is_of_api};
 use crate::services::Services;
 use crate::trust;
 
@@ -32,8 +33,8 @@ pub(crate) struct Application {
 }
 
 /// Everything the server answers on `127.0.0.1:<port>`. A demo has no services: nothing of the user can be read there, and
-/// no page of somebody else.
-pub(crate) fn application(services: Option<Services>, port: u16) -> Router {
+/// no page of somebody else. Without pages every path is one of the API.
+pub(crate) fn application(services: Option<Services>, pages: Option<Pages>, port: u16) -> Router {
     let description = Bytes::from(openapi::document().to_pretty_json().unwrap_or_default());
     let description = get(async || answered(description))
         .fallback(async || wrong_method(&Refusal::description_is_read(), "GET, HEAD"));
@@ -44,11 +45,14 @@ pub(crate) fn application(services: Option<Services>, port: u16) -> Router {
         }),
         None => Router::new().fallback(refuse_in_demo),
     };
+    let pages = pages.map(Arc::new);
     routes
         .route(openapi::PATH, description)
         .layer(middleware::from_fn(require_trust))
         .layer(CompressionLayer::new().compress_when(IsText))
         .layer(middleware::from_fn(negotiate_encoding))
+        // Outside of what compresses: its files are compressed already.
+        .layer(middleware::from_fn_with_state(pages, give_page))
         .layer(SetResponseHeaderLayer::overriding(
             REFERRER_POLICY,
             HeaderValue::from_static("same-origin"),
@@ -102,6 +106,16 @@ async fn require_trust(request: Request, next: Next) -> Response {
     match trust::check(request.headers()) {
         Ok(()) => next.run(request).await,
         Err(refusal) => encoded(&refusal, "application/json;charset=utf-8"),
+    }
+}
+
+/// Whatever is no page goes on, and so does a request without trust, to be refused as every other.
+async fn give_page(State(pages): State<Option<Arc<Pages>>>, request: Request, next: Next) -> Response {
+    match pages {
+        Some(pages) if !is_of_api(request.uri().path()) && trust::check(request.headers()).is_ok() => {
+            pages.answer(request).await
+        }
+        _ => next.run(request).await,
     }
 }
 
