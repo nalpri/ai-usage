@@ -220,7 +220,7 @@ bun run check:rust    # crate boundaries, rustfmt, Clippy with warnings denied
 bun run test:rust
 ```
 
-Four tests share the engine lease and one store with the TypeScript application, so
+The tests below share the engine lease and one store with the TypeScript application, so
 they need its dependencies. `bun run test:rust` leaves them out and CI runs them:
 
 ```sh
