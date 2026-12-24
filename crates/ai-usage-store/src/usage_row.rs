@@ -9,6 +9,7 @@ mod vcs;
 
 use std::collections::HashSet;
 
+use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input::ExactJson;
 use ai_usage_domain::json_output::{canonical, sha256_hex, stringify};
 use ai_usage_domain::usage_row::MAX_MODEL_SEGMENTS;
@@ -119,6 +120,20 @@ impl UsageRow {
         self.members().get("activeDate").and_then(Value::as_str)
     }
 
+    /// When the work began.
+    pub fn date(&self) -> Option<Instant> {
+        self.instant("date")
+    }
+
+    pub fn end_date(&self) -> Option<Instant> {
+        self.instant("endDate")
+    }
+
+    /// The directory that the work was done in.
+    pub fn source_path(&self) -> Option<&str> {
+        self.source().get("sourcePath").and_then(Value::as_str)
+    }
+
     pub fn machine_id(&self) -> &str {
         text_in(self.source(), "machineId")
     }
@@ -152,6 +167,10 @@ impl UsageRow {
 
     fn source(&self) -> &Map<String, Value> {
         self.members().get("source").map(members_of).unwrap_or(&NO_MEMBERS)
+    }
+
+    fn instant(&self, name: &str) -> Option<Instant> {
+        Instant::from_ms(instant_ms(self.members().get(name)?.as_str()?)?)
     }
 
     fn text(&self, name: &str) -> &str {

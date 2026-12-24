@@ -20,6 +20,8 @@ pub struct SavingsImport {
     pub inserted: usize,
     pub unchanged: usize,
     pub updated: usize,
+    /// A report made now differs from the last one.
+    pub is_report_changed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,7 +60,6 @@ pub fn store_savings(
             }
         }
         let mut import = SavingsImport::default();
-        let mut is_report_changed = false;
         for (row_key, counts) in rows {
             let is_active: bool = transaction
                 .prepare_cached("SELECT EXISTS (SELECT 1 FROM usage_rows WHERE row_key = ? AND status = 'active')")?
@@ -69,9 +70,9 @@ pub fn store_savings(
                 Kept::Unchanged => &mut import.unchanged,
                 Kept::Updated => &mut import.updated,
             } += 1;
-            is_report_changed |= is_active && kept != Kept::Unchanged;
+            import.is_report_changed |= is_active && kept != Kept::Unchanged;
         }
-        if is_report_changed {
+        if import.is_report_changed {
             advance_generation(transaction)?;
         }
         Ok(import)
