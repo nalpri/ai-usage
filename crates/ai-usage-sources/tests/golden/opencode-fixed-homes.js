@@ -177,6 +177,11 @@ const models = () => {
       session('as-many'),
       call('as-many', { seconds: 5, model: 'gpt-5.3-codex' }),
       call('as-many', { seconds: 1, model: 'gpt-5.5' }),
+      // A row does not name them all.
+      session('many'),
+      Array.from({ length: 70 }, (_, index) =>
+        call('many', { model: `model-${index % 67}`, tokens: { input: index } }),
+      ),
       // One without a date is the last one.
       session('without-a-date'),
       call('without-a-date', { model: 'gpt-5.3-codex', time: null }),
