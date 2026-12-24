@@ -12,6 +12,7 @@ import {
   chance,
   continued,
   maybe,
+  observationOf,
   pick,
   seedWith,
   sessionOf,
@@ -199,7 +200,7 @@ const collect = async (home, budget) => {
   if (Exit.isFailure(exit)) {
     return { fails: true };
   }
-  const { launchEvidence, retiredSourceSessionIds, rows, warnings } = exit.value;
+  const { launchEvidence, observationCompleteness, observations, retiredSourceSessionIds, rows, warnings } = exit.value;
   // Before the digests of the row are made, for every home has another name.
   const plain = (row) => {
     const sourcePath = row.source.sourcePath?.replace(home, '{home}') ?? null;
@@ -218,6 +219,12 @@ const collect = async (home, budget) => {
       affectedSessions ?? null,
     ]),
     launches: launchEvidence.map(launchesOf),
+    skills: observations.map(({ projectPath, ...observation }) =>
+      observationOf({ ...observation, projectPath: projectPath?.replaceAll(home, '{home}') ?? null }),
+    ),
+    missed_skills: [observationCompleteness.invocation, observationCompleteness.exposure].map(
+      ({ rejected, truncated }) => [rejected, truncated],
+    ),
   };
 };
 

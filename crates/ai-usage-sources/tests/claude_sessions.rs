@@ -50,6 +50,11 @@ struct Pass {
     warnings: Vec<Value>,
     #[serde(default)]
     launches: Vec<Value>,
+    #[serde(default)]
+    skills: Vec<Value>,
+    /// Of the invocations, then of the exposures.
+    #[serde(default)]
+    missed_skills: Vec<(u64, bool)>,
 }
 
 /// `{home}` in a text or in a link is the home itself.
@@ -159,12 +164,20 @@ impl Pass {
             .iter()
             .map(|launches| json!(launches).to_string())
             .collect();
+        let evidence = &found.skill_evidence;
+        let skills = evidence.observations.iter();
+        let skills: Vec<String> = skills
+            .map(|observation| json!(observation).to_string().replace(home, "{home}"))
+            .collect();
+        let missed = [evidence.invocations, evidence.exposures].map(|missed| (missed.rejected, missed.is_cut));
         let retired = found.retired_session_ids.clone();
         let rows: Vec<String> = found.flatten().map(|row| stored(row, home)).collect();
         first_difference("row", &self.rows, &rows)
             .or_else(|| first_difference("retired", &self.retired, &retired))
             .or_else(|| first_difference("warning", &texts(&self.warnings), &warnings))
             .or_else(|| first_difference("launches", &texts(&self.launches), &launches))
+            .or_else(|| first_difference("skill", &texts(&self.skills), &skills))
+            .or_else(|| (self.missed_skills != missed).then(|| format!("{missed:?} skills were missed")))
             .or_else(|| (row_count != rows.len()).then(|| format!("{row_count} rows were announced")))
     }
 }
@@ -226,6 +239,32 @@ fn differences(golden: &str) -> Vec<String> {
 fn the_homes_that_are_kept_are_collected_as_the_typescript_application_does() {
     let differences = differences(include_str!("golden/claude-homes.json"));
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+/// Whichever transcript it is that calls more Skills than are read of one.
+#[test]
+fn a_transcript_with_too_many_skills_leaves_the_others_as_they_are() {
+    let directory = TempDir::new().unwrap();
+    let places = ClaudePlaces::below(directory.path());
+    let project = places.projects.join("-work-alpha");
+    fs::create_dir_all(&project).unwrap();
+    let call = |index: usize| {
+        let input =
+            json!({ "type": "tool_use", "id": format!("t{index}"), "name": "Skill", "input": { "skill": "deploy" } });
+        let message = json!({ "id": format!("m{index}"), "role": "assistant", "content": [input] });
+        json!({ "type": "assistant", "timestamp": "2026-07-01T10:00:00.000Z", "message": message }).to_string() + "\n"
+    };
+    for (name, count) in [("a", 1), ("b", 4097), ("c", 1)] {
+        let transcript: String = (0..count).map(call).collect();
+        fs::write(project.join(name).with_extension("jsonl"), transcript).unwrap();
+    }
+    let now = Instant::from_ms(NOW_MS).unwrap();
+    let found = collect(&places, &Budget::default(), now, &CancellationToken::new()).unwrap();
+    assert_eq!(found.skill_evidence.observations.len(), 4098);
+    let missed = found.skill_evidence.invocations;
+    assert_eq!((missed.rejected, missed.is_cut), (0, true));
+    let warnings: Vec<_> = found.warnings.iter().map(|warning| warning.operation).collect();
+    assert_eq!(warnings, ["skillObservationTruncated", "claude.settings"]);
 }
 
 #[test]

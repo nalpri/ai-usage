@@ -213,9 +213,14 @@ export class Machine {
   }
 
   async dispose(): Promise<void> {
-    const ends = await Promise.allSettled(
-      [...this.#programs].map(async ([name, program]) => await stop(name, program)),
-    );
+    const ends: PromiseSettledResult<void>[] = [];
+    // An engine that ends while the web server still reads the store does not end well.
+    for (const name of ['web', 'engine'] as const) {
+      const program = this.#programs.get(name);
+      if (program !== undefined) {
+        ends.push(...(await Promise.allSettled([stop(name, program)])));
+      }
+    }
     await rm(this.#root, { force: true, recursive: true });
     const failed = ends.find((end) => end.status === 'rejected');
     if (failed !== undefined) {
