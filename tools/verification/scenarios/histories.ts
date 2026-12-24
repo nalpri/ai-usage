@@ -58,7 +58,7 @@ export interface SnapshotSession {
   readonly outputTokens: number;
 }
 
-interface SnapshotMachine {
+export interface SnapshotMachine {
   readonly id: string;
   readonly label: string;
 }
