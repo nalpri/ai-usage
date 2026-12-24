@@ -7,6 +7,12 @@ export type Row = Readonly<Record<string, JsonValue>>;
 export const rowsOf = (observation: Observation, action: string, table: string): Row[] =>
   (valueAt(recordOf(observation, action).written ?? null, ['tables', table]) ?? []) as unknown as Row[];
 
+/** The list at a path, or an empty one when the path leads to none. */
+export const listIn = (value: JsonValue, keys: readonly string[]): Row[] => {
+  const found = valueAt(value, keys);
+  return (Array.isArray(found) ? found : []) as Row[];
+};
+
 /** Chosen fields only. An absent one reads as absent, never as null. */
 export const pick = (row: Row, keys: readonly string[]): Row =>
   Object.fromEntries(keys.map((key) => [key, row[key] === undefined ? '<absent>' : row[key]]));

@@ -524,6 +524,13 @@ describe('the input of an action', () => {
     expect(history({ cursor: 'a', range: 1 }, ['cursor'])).toEqual(history({ cursor: null, range: 1 }, ['cursor']));
     expect(plot(false, '2026-07-15T10:00:00.000Z')).toEqual(plot(true, '2026-07-15T10:00:00.000Z'));
   });
+
+  test('keeps what stands beside a nested field that it repeats', () => {
+    const asked = (cursor: string | null, size: number) => history({ query: { cursor, size } }, ['query.cursor']);
+    expect(asked('a', 1)).toEqual(asked(null, 1));
+    expect(asked('a', 1)).not.toEqual(asked('a', 2));
+    expect(history({ query: null }, ['query.cursor'])).not.toEqual(history({ query: {} }, ['query.cursor']));
+  });
 });
 
 test('a replay gives this process its own file mode mask back, even when it is refused', async () => {
@@ -564,10 +571,19 @@ const actionRecord = (change: Partial<Omit<ActionRecord, 'written'>>): ActionRec
   ...change,
 });
 
+test('the bytes of a store are compared when the application has to refuse it, and only then', () => {
+  const bytesOf = (dump: Partial<StoreDump>) => readContent({ bytes: 'digest', exists: true, ...dump }).bytes;
+  const tables = { objects: [], tables: {} };
+  expect(bytesOf({ integrity: 'ok', userVersion: 5, ...tables })).toBeUndefined();
+  expect(bytesOf({ integrity: 'ok', userVersion: 6, ...tables })).toBe('digest');
+  expect(bytesOf({ integrity: 'SQLITE_NOTADB' })).toBe('digest');
+});
+
 describe('effects', () => {
-  test('leave out the log of the application and nothing that resembles it', () => {
+  test('leave out the log and the caches of the application and nothing that resembles them', () => {
     const files = [
       { change: 'modified', path: '<logs>/today.ndjson' },
+      { change: 'added', path: '<home>/.cache/ai-usage/runtime' },
       { change: 'added', path: '<home>/.config/ai-usage/logs/data' },
     ] as const;
     expect(effectsOf(actionRecord({ files })).files).toEqual([
