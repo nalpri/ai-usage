@@ -318,16 +318,15 @@ async fn codex_fails_with_the_reasons_of_the_reference() {
             ),
             Protocol,
         ),
-        // The refusal fills the pipe, so the question after it cannot have been written.
+        // The requests come with the second answer. Their refusals fill the pipe, and the third question waits behind them.
         (
             "an answer before the question left",
             Client::new(
                 LiveQuota::Codex,
                 &format!(
-                    "ask; say '{{\"id\":1}}'; ask; ask; long=$(head -c 200000 /dev/zero | tr '\\0' x)
-                    say \"{{\\\"id\\\":\\\"$long\\\",\\\"method\\\":\\\"approve\\\"}}\"
-                    say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}'; sleep 0.3
-                    say '{{\"id\":3,\"result\":{CODEX_LIMITS}}}'; sleep 0.3"
+                    "ask; say '{{\"id\":1}}'; ask; ask; say '{{\"id\":2,\"result\":{CODEX_ACCOUNT}}}' > \"$HOME/both\"
+                    yes '{{\"id\":1,\"method\":\"approve\"}}' | head -n 1500 >> \"$HOME/both\"; cat \"$HOME/both\"
+                    sleep 0.3; say '{{\"id\":3,\"result\":{CODEX_LIMITS}}}'; sleep 0.3"
                 ),
             ),
             Protocol,
