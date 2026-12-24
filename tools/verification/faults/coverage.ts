@@ -92,6 +92,7 @@ export const COVERAGE_GAPS: readonly CoverageGap[] = [
     expected: [
       ...one('operation-missing', PAGE),
       ...one('case-unclaimed', 'report.pinned-revision/next-page'),
+      ...one('case-unclaimed', 'web.file-transfer/listed'),
       ...one('count-changed', 'web.rpc'),
     ],
     id: 'procedure omitted from the register',

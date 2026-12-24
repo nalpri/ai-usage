@@ -44,6 +44,7 @@ impl ClaudeSessions {
             harness_key: "claude",
             retired_session_ids: std::mem::take(&mut collection.retired_session_ids),
             launches: std::mem::take(&mut collection.launch_evidence),
+            skills: Some(std::mem::take(&mut collection.skill_evidence)),
             warnings: std::mem::take(&mut collection.warnings),
             batches: collection,
         }))
@@ -212,6 +213,33 @@ mod tests {
             launch,
             ["claude", "one", "spawn", "agent-two"].map(str::to_owned).into()
         );
+    }
+
+    /// It is news for a report, also when nothing else is.
+    #[tokio::test]
+    async fn a_skill_that_was_invoked_is_stored_and_published() {
+        let used = Used::new().await;
+        used.write("one", Some(100));
+        assert!(used.run().await.unwrap().has_stored);
+        let call = json!({ "type": "tool_use", "id": "call-1", "name": "Skill", "input": { "skill": "deploy" } });
+        let record = json!({ "timestamp": "2026-07-01T10:00:00.000Z", "type": "attachment", "sessionId": "one",
+                             "message": { "content": [call] } });
+        let path = used.transcript("one");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(path, format!("{text}{record}\n")).unwrap();
+        for is_news in [true, false] {
+            let report = used.run().await.unwrap();
+            assert_eq!((report.has_changed, report.has_stored), (is_news, is_news));
+        }
+        let store = Connection::open(used.machine.path("store/usage.sqlite")).unwrap();
+        let skill: (String, String, String, String) = store
+            .query_row(
+                "SELECT harness_key, session_id, tier, skill_name FROM skill_observations",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(skill, ["claude", "one", "declared", "deploy"].map(str::to_owned).into());
     }
 
     #[tokio::test]
