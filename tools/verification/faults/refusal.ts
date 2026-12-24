@@ -44,6 +44,12 @@ const tellingOtherwise = (
 const HEARD_BY_PAGES = { invariants: ['accepted-controls'], results: ['accepted', 'accepted-by-web'] };
 
 export const REFUSAL_MUTATIONS: readonly Mutation[] = [
+  // All that was seen before it, and all that comes after, is still compared. It is waited for, so it comes first here.
+  // Only the harness gives its commands such names: the page server would wait for the end of its own as long again.
+  tellingOtherwise(
+    'command-that-is-carried-out-never-ends',
+    `    if (!completion.commandId.startsWith('20000000-')) dependencies.onCompletion(completion);`,
+  ),
   tellingOtherwise(
     'command-that-is-carried-out-ends-as-failed',
     `    const { command, commandId, completedAt } = completion;
@@ -65,8 +71,6 @@ export const REFUSAL_MUTATIONS: readonly Mutation[] = [
     const again = { command, commandId, completedAt, error, state: 'failed' as const };
     setTimeout(() => dependencies.onCompletion(again), 250);`,
   ),
-  // All that was seen before it, and all that comes after, is still compared.
-  tellingOtherwise('command-that-is-carried-out-never-ends', '', HEARD_BY_PAGES),
   {
     fault: {
       file: CONTROL,
