@@ -56,24 +56,28 @@ pub fn local_merge_bundle(snapshot: &StoreSnapshot, generated_at: &str) -> Resul
     })
 }
 
-/// The numbers SQLite gives the rows, the last active one first.
+/// The numbers SQLite gives the rows, the last active one first. They are counted before they are sorted, so a store with
+/// too many takes no memory for them.
 fn local_rows(connection: &Connection, machine: &LocalMachine) -> Result<Vec<i64>, StoreFailure> {
-    let mut statement = connection.prepare(
-        "SELECT rowid
-         FROM usage_rows
+    const OF_THIS_MACHINE: &str = "FROM usage_rows
          WHERE origin_machine_id = ? AND source_authority = 'local-observed'
-           AND status IN ('active', 'superseded', 'deleted')
-         ORDER BY COALESCE(active_date, '') DESC, row_key ASC",
-    )?;
-    let rows: Vec<i64> = statement
-        .query_map([&machine.id], |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
-    if rows.len() > MAX_ROWS {
+           AND status IN ('active', 'superseded', 'deleted')";
+    let count: usize = connection.query_row(&format!("SELECT COUNT(*) {OF_THIS_MACHINE}"), [&machine.id], |row| {
+        row.get(0)
+    })?;
+    if count > MAX_ROWS {
         return Err(StoreFailure::stated(
             StoreErrorReason::InvalidInput,
-            format!("Usage merge bundle contains {} rows; maximum is {MAX_ROWS}", rows.len()),
+            format!("Usage merge bundle contains {count} rows; maximum is {MAX_ROWS}"),
         ));
     }
+    let mut statement = connection.prepare(&format!(
+        "SELECT rowid {OF_THIS_MACHINE}
+         ORDER BY COALESCE(active_date, '') DESC, row_key ASC"
+    ))?;
+    let rows = statement
+        .query_map([&machine.id], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
     Ok(rows)
 }
 
