@@ -457,7 +457,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 180,
+      "covered": 181,
       "pending": 0
     },
     "cli.command": {
@@ -976,6 +976,7 @@
             "collection.rtk-savings/log-of-a-running-rtk",
             "collection.rtk-savings/session-that-goes-on",
             "collection.rtk-savings/database-at-another-place",
+            "collection.rtk-savings/session-that-codex-alone-tells",
             "collection.rtk-savings/engine-that-serves"
           ],
           "resumed": ["collection.rtk-savings/new-while-disabled"]
