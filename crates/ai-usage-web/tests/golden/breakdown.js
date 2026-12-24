@@ -1,0 +1,162 @@
+/**
+ * Writes `breakdown.json`, one item per line, from the TypeScript application:
+ * `TZ=America/New_York bun crates/ai-usage-web/tests/golden/breakdown.js`.
+ */
+import { answersOf, DAMAGES_OF_ROW, member } from './revision.js';
+
+const DAMAGES = [
+  'a row that is no JSON',
+  'segments of no row',
+  'a count of rows that is wrong',
+  'a projection of an older version',
+  'no support',
+];
+
+const DIMENSIONS = ['campaign', 'harness', 'machine', 'model', 'origin', 'provider', 'project'];
+const FLOW = { includeObservatory: true };
+
+const question = ({ filters, range, revision, ...form } = {}) => ({
+  ...form,
+  query: {
+    filters: { fields: {}, harness: [], machine: [], query: '', ...filters },
+    range: range ?? { from: null, to: null },
+    revision: revision ?? 'revision-current',
+  },
+});
+const valuesOf = (partition, change) => question({ partition, ...change });
+const searched = (partitionText, partition = []) => valuesOf(partition, { partitionText });
+
+const RANGES = [
+  { from: '2026-06-20T04:00:00.000Z', to: '2026-07-01T03:59:59.999Z' },
+  { from: '2026-08-01T04:00:00.000Z', to: null },
+];
+const MODELS = { fields: { model: ['gpt-5.4-mini', 'kimi-k2'] } };
+const FILTERS = [
+  { harness: ['Codex'] },
+  { machine: ['machine-b', ' machine-c '] },
+  { origin: ['classifier'] },
+  { query: ' Refactor ' },
+  MODELS,
+  { fields: { project: 'zeta', provider: 'Anthropic' } },
+  { localTimeCell: { hour: 20, weekday: 2 } },
+];
+/** Each is the first of two, and each the second of two. */
+const PAIRS = DIMENSIONS.flatMap((first, place) =>
+  [1, 3].map((further) => [first, DIMENSIONS[(place + further) % DIMENSIONS.length]]),
+);
+const TEXTS = [
+  'code',
+  'CODE',
+  'machine',
+  // A part of the name of a dimension, which finds all its values.
+  'mod',
+  'zeta',
+  'nothing like this',
+  ' ',
+  '%',
+  // Texts that SQLite does not know the capitals of.
+  'É',
+  'é',
+  'Σ',
+  '\u212a',
+  '\t',
+];
+
+const valid = question({ ...FLOW, partition: ['harness', 'model'], partitionText: 'text' });
+const INVALID = [
+  { ...valid, includeObservatory: false },
+  { ...valid, includeObservatory: null },
+  { ...valid, partition: 'harness' },
+  { ...valid, partition: ['harness', 'harness'] },
+  { ...valid, partition: ['harness', 'year'] },
+  { ...valid, partition: ['harness', 'model', 'origin'] },
+  { ...valid, partitionText: 'x'.repeat(513) },
+  { ...valid, partitionText: 7 },
+  { ...valid, query: { ...valid.query, range: { from: '2026-06-20T04:00:00.000Z', to: '2026-06-01T04:00:00.000Z' } } },
+  { extra: 1 },
+];
+
+const NUMBERS =
+  'WITH RECURSIVE numbers(number) AS (SELECT 1 UNION ALL SELECT number + 1 FROM numbers WHERE number < 300)';
+const support = (change) => `UPDATE served_report_support SET support_json = ${change}`;
+const configured = (group) =>
+  support(`json_set(support_json, '$.projectGroupConfigs', json('[${JSON.stringify(group)}]'))`);
+const GROUP = { id: 'one', name: 'One', sources: [{ project: 'alpha' }] };
+
+/** What a store is changed into before it is asked, each a statement of SQLite. */
+const CHANGES = {
+  ...Object.fromEntries(DAMAGES.map((name) => [name, DAMAGES_OF_ROW[name]])),
+  'a Session that is a part': member('partial', "json('true')"),
+  'values without a name': `UPDATE served_report_rows SET machine_id = '', machine_label = '' WHERE ordinal % 3 = 0;
+    UPDATE served_report_rows SET project_key = '', project_label = '' WHERE ordinal % 4 = 0;
+    UPDATE served_report_rows SET provider_display = '' WHERE ordinal % 5 = 0;
+    UPDATE served_report_rows SET machine_label = '' WHERE ordinal % 7 = 0`,
+  'costs that add up in one order only':
+    'UPDATE served_report_rows SET cost_approx = 0.1 * ordinal; UPDATE served_session_model_segments SET cost_approx = 0.1 * ordinal',
+  'groups of the same cost': `UPDATE served_report_rows SET cost_approx = 1, cost_known = 1, unpriced_fresh_tokens = 0,
+      provider_display = CASE ordinal % 4 WHEN 0 THEN '\u{1f680}' WHEN 1 THEN '\uff5e' WHEN 2 THEN 'z' ELSE 'É' END,
+      project_key = CASE ordinal % 4 WHEN 0 THEN '\u{1f680}' WHEN 1 THEN '\uff5e' WHEN 2 THEN 'z' ELSE 'É' END`,
+  'projects with several labels':
+    "UPDATE served_report_rows SET project_label = 'label ' || (ordinal * 7 % 11), project_key = 'p' || (ordinal % 2)",
+  'more projects and models than are shown': `UPDATE served_report_rows SET project_key = 'p' || ordinal, project_label = 'P' || ordinal;
+    UPDATE served_session_model_segments SET model_key = CASE ordinal % 9 WHEN 0 THEN 'null' WHEN 1 THEN 'É' ELSE 'm' || ordinal END || substr('ab', segment_position, 1)`,
+  'as many tokens for every project and model': `UPDATE served_report_rows SET project_key = CASE ordinal % 5 WHEN 0 THEN 'é' ELSE 'e' END || ordinal;
+    UPDATE served_session_model_segments SET tok_in = 1, tok_out = 0, tok_cr = 0, tok_cw = 0,
+      model_key = CASE ordinal % 5 WHEN 0 THEN 'é' ELSE 'e' END || ordinal || model_key`,
+  'more models than a list has': `${NUMBERS}
+    INSERT INTO served_session_model_filter_keys SELECT revision, 3, 'model ' || number || CASE number % 100 WHEN 0 THEN ' É' ELSE '' END
+      FROM numbers, served_report_revisions;
+    UPDATE served_report_revisions SET filter_key_count = (SELECT COUNT(*) FROM served_session_model_filter_keys)`,
+  'costs that are too much together': 'UPDATE served_report_rows SET cost_approx = 1e308',
+  'models that cost too much together': 'UPDATE served_session_model_segments SET cost_approx = 1e308',
+  'more tokens than a number holds': 'UPDATE served_session_model_segments SET tok_in = 9007199254740991',
+  'tokens that are no whole number': 'UPDATE served_session_model_segments SET tok_in = 1.5 WHERE ordinal = 3',
+  'tokens without a price of one Session with a price':
+    'UPDATE served_report_rows SET cost_known = 1, unpriced_fresh_tokens = 5 WHERE ordinal = 3',
+  'tokens without a price where every Session has one':
+    'UPDATE served_report_rows SET cost_known = 1, unpriced_fresh_tokens = 5',
+  'lines without a number':
+    'UPDATE served_report_rows SET lines_measured = 1, lines_added = NULL, lines_deleted = NULL',
+  'a name that is too long': "UPDATE served_report_rows SET project_label = replace(hex(zeroblob(1025)), '00', 'ab')",
+  'a support that is no support': support(`'{}'`),
+  'a group that was configured': configured(GROUP),
+  'a group of another version': configured({ ...GROUP, more: 1 }),
+  'a source of another version': configured({ ...GROUP, sources: [{ more: 1, project: 'alpha' }] }),
+};
+
+/** The other questions about some of these stores. */
+const OF_SOME = {
+  'more models than a list has': [
+    valuesOf(['model']),
+    valuesOf(['harness', 'model']),
+    ...['model 2', 'é', 'É', '\u212a'].map((text) => searched(text, ['model'])),
+  ],
+  'projects with several labels': [searched('label 1', ['project']), searched('p1', ['project'])],
+  'values without a name': [...PAIRS.map((pair) => valuesOf(pair)), searched('recorded'), searched('unknown')],
+};
+
+await answersOf({
+  changes: CHANGES,
+  file: 'breakdown.json',
+  ofChanged: [question(), question({ ...FLOW, partition: [] }), valuesOf([])],
+  ofEmpty: [question(), question(FLOW), valuesOf([]), valuesOf(['harness', 'model'])],
+  ofSome: OF_SOME,
+  ofVaried: [
+    question(),
+    question(FLOW),
+    ...FILTERS.flatMap((filters) => [question({ filters }), question({ ...FLOW, filters }), valuesOf([], { filters })]),
+    ...RANGES.flatMap((range) => [question({ range }), question({ ...FLOW, partition: ['model'], range })]),
+    ...[[], ...DIMENSIONS.map((dimension) => [dimension]), ...PAIRS].map((partition) => valuesOf(partition)),
+    valuesOf(['harness', 'model'], { filters: MODELS }),
+    valuesOf(['model', 'harness'], { filters: MODELS }),
+    ...TEXTS.map((text) => searched(text)),
+    searched('CODE', ['model', 'project']),
+    // A text without values to look for only names the question.
+    question({ partitionText: 'zeta' }),
+    question({ partition: [], partitionText: '' }),
+    ...INVALID,
+    question({ revision: 'revision-gone' }),
+    valuesOf([], { revision: 'revision-gone' }),
+  ],
+  operation: '/report/focusedBreakdown',
+});

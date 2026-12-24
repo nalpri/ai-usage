@@ -78,7 +78,7 @@ impl Request for BreakdownRequest {
             if value == Value::Bool(true) {
                 return Some(Is);
             }
-            reader.refuse("true")
+            reader.refuse("true | undefined")
         });
         let query = reader.member(&mut members, "query", scope);
         let request = || {

@@ -21,6 +21,15 @@ async fn overviews_are_those_of_the_typescript_application() {
 }
 
 #[tokio::test]
+async fn breakdowns_are_those_of_the_typescript_application() {
+    answers_are_those_of(
+        "/api/v1/report/focusedBreakdown",
+        include_str!("../../tests/golden/breakdown.json"),
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn activity_is_counted_as_the_typescript_application_does() {
     answers_are_those_of(
         "/api/v1/report/activityRange",

@@ -10,6 +10,7 @@
 import { Database } from 'bun:sqlite';
 
 import { activityConversations } from './activity.js';
+import { breakdownConversations } from './breakdown.js';
 import { differences } from './differences.js';
 import { overviewConversations } from './overview.js';
 import { randomOf } from './random.js';
@@ -17,7 +18,13 @@ import { reportConversations } from './report.js';
 import { sessionConversations } from './session.js';
 
 /** The conversations about each kind of operation. */
-const CONVERSATIONS = [reportConversations, sessionConversations, overviewConversations, activityConversations];
+const CONVERSATIONS = [
+  reportConversations,
+  sessionConversations,
+  overviewConversations,
+  activityConversations,
+  breakdownConversations,
+];
 
 const SESSION_FINGERPRINT = /^session-query-v1:[\da-f]{16}$/u;
 const OMITTED_MACHINES = {

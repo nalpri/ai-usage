@@ -1,6 +1,8 @@
 //! `report.revisionManifest` and `report.revisionBootstrap`, and what the reads of the current revision have in common.
 
 mod activity;
+mod breakdown;
+mod figures;
 mod overview;
 mod support;
 
