@@ -235,12 +235,15 @@ Format with `cargo fmt --all`. The pre-commit hook leaves Rust alone, because
 `rustfmt` also rewrites the unstaged modules of a staged file.
 
 Neither command starts the TypeScript application, since its packages may not be
-installed. The tests of the engine protocol against the TypeScript engine and
-client run on request, in throwaway directories. They need `bun` and the
-installed packages:
+installed. The tests that run both applications together run on request, in
+throwaway directories: the engine protocol with either engine and client, and the
+configuration files that both write at once. They need `bun` and the installed
+packages. Run them when the protocol, the lock or the text of these files changes
+on either side:
 
 ```sh
 cargo test -p ai-usage-control --test live -- --ignored
+cargo test -p ai-usage-config --test writing --test updating -- --ignored
 ```
 
 Build the candidate into a directory of its own, always in release mode:
