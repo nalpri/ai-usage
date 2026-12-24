@@ -8,6 +8,7 @@ mod codex_sessions;
 #[cfg(test)]
 mod fixture;
 mod not_ported;
+mod opencode_sessions;
 mod rtk_savings;
 mod session_rows;
 mod usage_limits;
@@ -36,6 +37,7 @@ use crate::store::{Store, WriteError};
 use claude_sessions::ClaudeSessions;
 use codex_sessions::CodexSessions;
 use not_ported::NotPorted;
+use opencode_sessions::OpencodeSessions;
 use rtk_savings::RtkSource;
 use usage_limits::UsageLimits;
 
@@ -59,13 +61,12 @@ fn source(id: SourceId, host: Arc<Host>) -> Arc<dyn Source> {
     let look: fn(&Host) -> Detection = match id {
         SourceId::ClaudeSessions => return Arc::new(ClaudeSessions::new(host)),
         SourceId::CodexSessions => return Arc::new(CodexSessions::new(host)),
+        SourceId::OpencodeSessions => return Arc::new(OpencodeSessions::new(host)),
         SourceId::CodexUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Codex, host)),
         SourceId::ClaudeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Claude, host)),
         SourceId::OpencodeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::OpenCode, host)),
         SourceId::RtkSavings => return Arc::new(RtkSource::new(host)),
-        SourceId::OpencodeSessions => not_ported::opencode,
         SourceId::CursorSessions => not_ported::cursor,
-
         SourceId::ClaudeDesktopSessions => not_ported::claude_desktop,
         SourceId::ExecutorsCapabilities => not_ported::executors,
         SourceId::CheckoutsStatus => not_ported::checkouts,

@@ -82,26 +82,26 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     let savings = SourceId::RtkSavings;
     let report = Command::CollectFreshReport {
         harness: None,
-        include_cursor: false,
+        include_cursor: true,
     };
     // How many sources the answer tells, with the report that is served.
     let disabling = Command::SetSourceEnabled {
         enabled: false,
-        source_id: SourceId::OpencodeSessions,
+        source_id: SourceId::CursorSessions,
     };
     for (command, expected) in [
         (Command::RunSource { source_id: CODEX }, Ok(None)),
         // There is nothing to collect.
         (Command::RunSource { source_id: savings }, Err(ErrorCode::CommandFailed)),
         (Command::Publish, Ok(Some(0))),
-        // Three harnesses and the savings.
-        (report.clone(), Ok(Some(4))),
+        // Four harnesses and the savings.
+        (report.clone(), Ok(Some(5))),
         // From here on there are Sessions that this engine does not collect yet.
         (Command::DetectAll, Ok(None)),
         (report.clone(), Err(ErrorCode::CommandFailed)),
         // Nobody expects those of a source that is disabled.
         (disabling, Ok(None)),
-        (report, Ok(Some(4))),
+        (report, Ok(Some(5))),
         (Command::CollectFreshQuota, Ok(Some(3))),
     ] {
         let client = &client;
@@ -119,9 +119,9 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             None
         };
         if command == Command::DetectAll {
-            let histories = machine.path("home/.local/share/opencode");
+            let histories = machine.path("home/.config/Cursor/User/globalStorage");
             std::fs::create_dir_all(&histories).unwrap();
-            std::fs::write(histories.join("opencode.db"), "").unwrap();
+            std::fs::write(histories.join("state.vscdb"), "").unwrap();
         }
         let run = Execution::new(command.clone(), 5);
         let ended = client.complete(&run, &CancellationToken::new()).await;

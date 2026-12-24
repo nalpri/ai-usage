@@ -69,10 +69,6 @@ fn program(host: &Host, name: &str, missing: &str) -> Detection {
     }
 }
 
-pub(super) fn opencode(host: &Host) -> Detection {
-    found(host.has_used_opencode())
-}
-
 /// Its database is there, or an export of its usage: where the configuration says, or one that the application keeps.
 pub(super) fn cursor(host: &Host) -> Detection {
     let has_kept_one = has_export(&host.files.resolve(".ai-usage/cursor-exports"));
@@ -179,8 +175,6 @@ mod tests {
     #[tokio::test]
     async fn a_source_is_only_left_out_where_its_input_is() {
         for (id, input) in [
-            (SourceId::OpencodeSessions, ".local/share/opencode/opencode.db"),
-            (SourceId::OpencodeSessions, ".local/share/opencode/opencode-stable.db"),
             (
                 SourceId::CursorSessions,
                 ".config/Cursor/User/globalStorage/state.vscdb",
