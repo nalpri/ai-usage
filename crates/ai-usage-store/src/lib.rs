@@ -5,19 +5,28 @@
 //! `ai-usage-store-writer`. [`StoreSnapshot`] says which files SQLite may add beside it.
 //!
 //! A request opens one [`StoreSnapshot`] and passes it to every read it makes.
+//!
+//! What a page shows comes from a published revision: `served` says which one can be read, and the reads of the Sessions
+//! and of the support are made through it.
 
 mod error;
-pub mod json;
 pub mod private_files;
 pub mod quota_observation;
+pub mod quota_read;
+pub mod report_support;
 pub mod schema;
+pub mod served;
+pub mod session_filter;
+pub mod session_read;
+pub mod session_row;
 mod snapshot;
 pub mod text_order;
+pub mod usage_row;
 
 use std::path::{Path, PathBuf};
 
 pub use error::{StoreError, StoreErrorReason, StoreFailure};
-pub use snapshot::{StoreSnapshot, use_memory_for_sorts};
+pub use snapshot::{StoreSnapshot, connect_read_only, require_present, use_memory_for_sorts};
 
 /// Where the store of a user is, unless the configuration names another place.
 pub fn usage_store_path(home: &Path) -> PathBuf {

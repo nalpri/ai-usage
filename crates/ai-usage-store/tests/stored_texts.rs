@@ -4,8 +4,8 @@
 use std::cmp::Ordering;
 
 use ai_usage_domain::json_input;
-use ai_usage_store::json::{canonical, sha256_hex, stringify};
-use ai_usage_store::quota_observation::{QuotaObservation, ResetCredits, instant_ms};
+use ai_usage_domain::json_output::{canonical, sha256_hex, stringify};
+use ai_usage_store::quota_observation::{fingerprint, instant_ms, parse, reset_credits_text};
 use ai_usage_store::text_order::TextOrder;
 use serde_json::{Value, json};
 
@@ -64,14 +64,34 @@ fn a_quota_observation_is_accepted_and_hashed_as_before() {
         .unwrap()
     {
         let value = &case["value"];
-        let Some(observation) = QuotaObservation::parse(value) else {
+        let Some(observation) = parse(value) else {
             assert_eq!(case["fingerprint"], Value::Null, "refused: {value}");
             continue;
         };
-        assert_eq!(case["fingerprint"], observation.fingerprint().unwrap(), "{value}");
+        assert_eq!(case["fingerprint"], fingerprint(&observation).unwrap(), "{value}");
         assert_eq!(case["windows"], observation.windows.len(), "{value}");
-        let credits = observation.reset_credits.as_ref().map(ResetCredits::json);
-        assert_eq!(case["resetCredits"], json!(credits), "{value}");
+        assert_eq!(case["resetCredits"], json!(reset_credits_text(value)), "{value}");
+    }
+}
+
+/// What the sources hand over, as `make-quota.js` of `ai-usage-domain` writes it from the normalizers of the reference.
+#[test]
+fn a_normalized_observation_comes_back_as_it_was() {
+    let golden = golden(include_str!("../../ai-usage-domain/tests/golden/quota.json"));
+    for case in golden["observations"].as_array().unwrap() {
+        // Its reset is in the year 10000. The strict parser of the reference refuses it too.
+        let is_refused = case["name"] == "instants past every date";
+        let Some(observation) = parse(&case["expected"]) else {
+            assert!(is_refused || case["expected"].is_null(), "{case}");
+            continue;
+        };
+        assert!(!is_refused, "{case}");
+        assert_eq!(
+            serde_json::to_string(&observation).unwrap(),
+            case["expected"].to_string(),
+            "{}",
+            case["name"]
+        );
     }
 }
 
@@ -82,5 +102,6 @@ fn an_instant_counts_from_1970() {
     assert_eq!(instant_ms("2026-07-15T10:00:00.250Z"), Some(1_784_109_600_250));
     assert_eq!(instant_ms("-000001-12-31T23:59:59.999Z"), Some(-62_167_219_200_001));
     assert_eq!(instant_ms("9999-12-31T23:59:59.999Z"), Some(253_402_300_799_999));
-    assert_eq!(instant_ms("+010000-01-01T00:00:00.000Z"), None);
+    assert_eq!(instant_ms("+010000-01-01T00:00:00.000Z"), Some(253_402_300_800_000));
+    assert_eq!(instant_ms("+275760-09-13T00:00:00.001Z"), None);
 }

@@ -56,6 +56,7 @@ describe('publication status presentation', () => {
       [{ running: true, queued: true, lastOutcome: 'failed' }, 'The last publish failed; retrying now.'],
       [{ queued: true, lastOutcome: 'failed' }, 'The last publish failed; a retry is queued.'],
       [{ lastOutcome: 'failed' }, 'The last publish failed. Run all enabled to retry publishing the collected data.'],
+      [{ lastFailure: 'It is too large.', lastOutcome: 'failed' }, 'The last publish failed. It is too large.'],
       [
         { lastOutcome: 'failed', dirty: true, pendingDemand: true },
         'The last publish failed. Run all enabled to retry publishing the collected data.',

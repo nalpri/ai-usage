@@ -1,5 +1,5 @@
-//! What the product asks of its host: the wall clock, the environment and its paths, private files written atomically,
-//! child processes with bounds, and log lines.
+//! What the product asks of its host: the wall clock, the time zone, the environment and its paths, private files written
+//! atomically, child processes with bounds, and log lines.
 //!
 //! It knows nothing of reports, sources or the store, and any crate that reads or changes the host may depend on it.
 //! `ai-usage-domain` does not.
@@ -8,4 +8,7 @@
 //! the interruption points of [`interruption`]. A production build has neither.
 
 pub mod clock;
+pub mod event_log;
 pub mod interruption;
+pub mod process;
+pub mod time_zone;

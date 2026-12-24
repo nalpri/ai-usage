@@ -1,0 +1,122 @@
+[
+  {
+    "home": "{\"cursor\":{\"user\":\"home\",\"clusterGapMs\":1}}",
+    "installation": null,
+    "value": "{\"cursor\":{\"user\":\"home\",\"clusterGapMs\":1}}"
+  },
+  {
+    "home": "{\"cursor\":{\"user\":\"home\",\"clusterGapMs\":1}}",
+    "installation": "{}",
+    "value": "{\"cursor\":{\"user\":\"home\",\"clusterGapMs\":1}}"
+  },
+  {
+    "home": "{\"cursor\":{\"user\":\"home\",\"clusterGapMs\":1},\"zz\":1}",
+    "installation": "{\"cursor\":{\"user\":\"installation\",\"usageExportDir\":\"./exports\"}}",
+    "value": "{\"cursor\":{\"user\":\"installation\",\"clusterGapMs\":1,\"usageExportDir\":\"./exports\"},\"zz\":1}"
+  },
+  {
+    "home": null,
+    "installation": "{\"cursor\":{\"usageExportDir\":\"./exports\"}}",
+    "value": "{\"cursor\":{\"usageExportDir\":\"./exports\"}}"
+  },
+  {
+    "home": null,
+    "installation": null,
+    "value": "{}"
+  },
+  {
+    "home": "{\"projectAliases\":[{\"match\":[\"a\"],\"name\":\"home\"}],\"projectGroups\":[{\"id\":\"home\",\"name\":\"Group home\",\"sources\":[{\"project\":\"a\"}]}]}",
+    "installation": "{\"projectAliases\":[],\"projectGroups\":[{\"id\":\"installation\",\"name\":\"Group installation\",\"sources\":[{\"project\":\"a\"}]}]}",
+    "value": "{\"projectAliases\":[],\"projectGroups\":[{\"id\":\"installation\",\"name\":\"Group installation\",\"sources\":[{\"project\":\"a\"}]}]}"
+  },
+  {
+    "home": "{\"projectAliases\":[{\"match\":[\"a\"],\"name\":\"home\"}]}",
+    "installation": "{\"projectGroups\":[{\"id\":\"installation\",\"name\":\"Group installation\",\"sources\":[{\"project\":\"a\"}]}]}",
+    "value": "{\"projectAliases\":[{\"match\":[\"a\"],\"name\":\"home\"}],\"projectGroups\":[{\"id\":\"installation\",\"name\":\"Group installation\",\"sources\":[{\"project\":\"a\"}]}]}"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"machine-corpus:codex:root-a\",\"label\":\"Corpus campaign\"}],\"cursor\":{\"clusterGapMs\":1800000,\"maxSessionSpanMs\":14400000,\"reconcileWindowMs\":600000,\"usageExportDir\":\"/work/example/cursor-exports\",\"usageExportPaths\":[\"/work/example/cursor-usage.csv\"],\"user\":\"corpus-user@example.test\"},\"delegation\":{\"defaults\":{\"maxAttempts\":2,\"reservePercent\":25},\"models\":[{\"declaredAt\":\"2026-12-01T08:00:00Z\",\"id\":\"opus\",\"provider\":\"anthropic\"}],\"preferences\":{\"harnesses\":[\"claude-code\"],\"nearResetMinutes\":45},\"routes\":[{\"accountScope\":\"personal\",\"context\":\"personal\",\"harness\":\"claude-code\"}],\"rules\":[{\"effect\":\"forbid\",\"id\":\"no-work-on-personal\",\"match\":{\"githubOwner\":\"corpus-org\"}}]},\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"}],\"enabled\":true,\"hostAliases\":{\"github-alias.example.test\":\"github.com\"},\"sharedBranches\":[\"release\"]},\"jira\":{\"enabled\":true,\"handedOffStatuses\":[\"In Review\"],\"site\":\"corpus.example.test\"},\"projectAliases\":[{\"match\":[\"/work/example/project*\"],\"name\":\"project\"}],\"projectGroups\":[{\"id\":\"corpus\",\"name\":\"Group corpus\",\"sources\":[{\"machineId\":\"machine-corpus\",\"sourcePath\":\"/work/example/project\"}]}],\"routing\":{\"executors\":[{\"accountScope\":\"personal\",\"harness\":\"claude-code\"}],\"reviewTargets\":[{\"checkoutPath\":\"/work/example/project/\",\"label\":\"main\"}]},\"skills\":{\"ignoredTargetFindings\":[\"claude:duplicate-skill\"],\"projectPaths\":[\"/work/example/project\"],\"projectsRootPath\":\"/work/example\",\"sourceRepoPath\":\"/work/example/skills\"},\"sourcePolicies\":{\"codex.sessions\":{\"enabled\":false}}}",
+    "installation": "{\"cursor\":{\"clusterGapMs\":5},\"projectAliases\":[],\"projectGroups\":[],\"skills\":{}}",
+    "value": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"machine-corpus:codex:root-a\",\"label\":\"Corpus campaign\"}],\"cursor\":{\"clusterGapMs\":5,\"maxSessionSpanMs\":14400000,\"reconcileWindowMs\":600000,\"usageExportDir\":\"/work/example/cursor-exports\",\"usageExportPaths\":[\"/work/example/cursor-usage.csv\"],\"user\":\"corpus-user@example.test\"},\"delegation\":{\"defaults\":{\"maxAttempts\":2,\"reservePercent\":25},\"models\":[{\"declaredAt\":\"2026-12-01T08:00:00Z\",\"id\":\"opus\",\"provider\":\"anthropic\"}],\"preferences\":{\"harnesses\":[\"claude-code\"],\"nearResetMinutes\":45},\"routes\":[{\"accountScope\":\"personal\",\"context\":\"personal\",\"harness\":\"claude-code\"}],\"rules\":[{\"effect\":\"forbid\",\"id\":\"no-work-on-personal\",\"match\":{\"githubOwner\":\"corpus-org\"}}]},\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"}],\"enabled\":true,\"hostAliases\":{\"github-alias.example.test\":\"github.com\"},\"sharedBranches\":[\"release\"]},\"jira\":{\"enabled\":true,\"handedOffStatuses\":[\"In Review\"],\"site\":\"corpus.example.test\"},\"projectAliases\":[],\"projectGroups\":[],\"routing\":{\"executors\":[{\"accountScope\":\"personal\",\"harness\":\"claude-code\"}],\"reviewTargets\":[{\"checkoutPath\":\"/work/example/project/\",\"label\":\"main\"}]},\"skills\":{\"sourceRepoPath\":\"/work/example/skills\",\"projectsRootPath\":\"/work/example\",\"projectPaths\":[\"/work/example/project\"],\"ignoredTargetFindings\":[\"claude:duplicate-skill\"]},\"sourcePolicies\":{\"codex.sessions\":{\"enabled\":false}}}"
+  },
+  {
+    "home": "{\"skills\":{\"sourceRepoPath\":\"/home\",\"zz\":1}}",
+    "installation": null,
+    "value": "{\"skills\":{\"sourceRepoPath\":\"/home\"}}"
+  },
+  {
+    "home": "{\"skills\":{}}",
+    "installation": "{\"skills\":{}}",
+    "value": "{\"skills\":{}}"
+  },
+  {
+    "home": "{\"skills\":{\"connectors\":{\"one\":{\"consumesTargets\":[\"codex\"],\"enabled\":true}},\"ignoredTargetFindings\":[\"home\"],\"projectPaths\":[\"/home\"],\"sourceRepoPath\":\"/home\",\"targets\":{\"claude\":{\"enabled\":true,\"kind\":\"native\",\"path\":\"/work/skills\",\"scope\":\"system\"},\"codex\":{\"enabled\":true,\"kind\":\"native\",\"path\":\"/home\",\"scope\":\"system\"}},\"tokenThresholds\":{\"referenceFile\":{\"high\":2,\"warn\":1},\"skillMd\":{\"high\":2,\"warn\":1},\"totalSkill\":{\"high\":2.5,\"warn\":1}}}}",
+    "installation": "{\"skills\":{\"connectors\":{\"two\":{\"consumesTargets\":[],\"enabled\":false}},\"projectPaths\":[],\"projectsRootPath\":\"/installation\",\"targets\":{\"codex\":{\"enabled\":true,\"kind\":\"native\",\"path\":\"/installation\",\"scope\":\"system\"},\"cursor\":{\"enabled\":true,\"kind\":\"native\",\"path\":\"/work/skills\",\"scope\":\"system\"}}}}",
+    "value": "{\"skills\":{\"sourceRepoPath\":\"/home\",\"projectPaths\":[],\"targets\":{\"claude\":{\"enabled\":true,\"kind\":\"native\",\"path\":\"/work/skills\",\"scope\":\"system\"},\"codex\":{\"enabled\":true,\"kind\":\"native\",\"path\":\"/installation\",\"scope\":\"system\"},\"cursor\":{\"enabled\":true,\"kind\":\"native\",\"path\":\"/work/skills\",\"scope\":\"system\"}},\"connectors\":{\"one\":{\"consumesTargets\":[\"codex\"],\"enabled\":true},\"two\":{\"consumesTargets\":[],\"enabled\":false}},\"tokenThresholds\":{\"referenceFile\":{\"high\":2,\"warn\":1},\"skillMd\":{\"high\":2,\"warn\":1},\"totalSkill\":{\"high\":2.5,\"warn\":1}},\"ignoredTargetFindings\":[\"home\"],\"projectsRootPath\":\"/installation\"}}"
+  },
+  {
+    "home": "{}",
+    "installation": "[]",
+    "refusal": "importAiUsageConfig <installation>/ai-usage.config.json: Invalid ai-usage config: <installation>/ai-usage.config.json"
+  },
+  {
+    "home": "{}",
+    "installation": "7",
+    "refusal": "importAiUsageConfig <installation>/ai-usage.config.json: Invalid ai-usage config: <installation>/ai-usage.config.json"
+  },
+  {
+    "home": "{}",
+    "installation": "{\"cursor\":{\"clusterGapMs\":-1,\"user\":\"fixturetoken\"}}",
+    "refusal": "importAiUsageConfig <installation>/ai-usage.config.json: Invalid ai-usage config: <installation>/ai-usage.config.json"
+  },
+  {
+    "home": "{}",
+    "installation": "{\"projectGroups\":\"fixturetoken\"}",
+    "refusal": "importAiUsageConfig <installation>/ai-usage.config.json: Invalid ai-usage config: <installation>/ai-usage.config.json"
+  },
+  {
+    "home": "{}",
+    "installation": "{\"skills\":{\"targets\":{\"codex\":{}}}}",
+    "refusal": "importAiUsageConfig <installation>/ai-usage.config.json: Invalid ai-usage config: <installation>/ai-usage.config.json"
+  },
+  {
+    "home": "{\"cursor\":7}",
+    "installation": "{\"cursor\":7}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{}",
+    "installation": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"machine-corpus:codex:root-a\",\"label\":\"Corpus campaign\"}]}",
+    "refusal": "importAiUsageConfig <installation>/ai-usage.config.json: campaignLabelOverrides may only be configured in the user home config"
+  },
+  {
+    "home": "{}",
+    "installation": "{\"delegation\":{\"defaults\":{\"maxAttempts\":2,\"reservePercent\":25},\"models\":[{\"declaredAt\":\"2026-12-01T08:00:00Z\",\"id\":\"opus\",\"provider\":\"anthropic\"}],\"preferences\":{\"harnesses\":[\"claude-code\"],\"nearResetMinutes\":45},\"routes\":[{\"accountScope\":\"personal\",\"context\":\"personal\",\"harness\":\"claude-code\"}],\"rules\":[{\"effect\":\"forbid\",\"id\":\"no-work-on-personal\",\"match\":{\"githubOwner\":\"corpus-org\"}}]}}",
+    "refusal": "importAiUsageConfig <installation>/ai-usage.config.json: delegation may only be configured in the user home config"
+  },
+  {
+    "home": "{}",
+    "installation": "{\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"}],\"enabled\":true,\"hostAliases\":{\"github-alias.example.test\":\"github.com\"},\"sharedBranches\":[\"release\"]}}",
+    "refusal": "importAiUsageConfig <installation>/ai-usage.config.json: github may only be configured in the user home config"
+  },
+  {
+    "home": "{}",
+    "installation": "{\"jira\":{\"enabled\":true,\"handedOffStatuses\":[\"In Review\"],\"site\":\"corpus.example.test\"}}",
+    "refusal": "importAiUsageConfig <installation>/ai-usage.config.json: jira may only be configured in the user home config"
+  },
+  {
+    "home": "{}",
+    "installation": "{\"routing\":{\"executors\":[{\"accountScope\":\"personal\",\"harness\":\"claude-code\"}],\"reviewTargets\":[{\"checkoutPath\":\"/work/example/project/\",\"label\":\"main\"}]}}",
+    "refusal": "importAiUsageConfig <installation>/ai-usage.config.json: routing may only be configured in the user home config"
+  },
+  {
+    "home": "{}",
+    "installation": "{\"sourcePolicies\":{\"codex.sessions\":{\"enabled\":false}}}",
+    "refusal": "importAiUsageConfig <installation>/ai-usage.config.json: sourcePolicies may only be configured in the user home config"
+  },
+  {
+    "home": "{}",
+    "installation": "{\"cursor\":7,\"sourcePolicies\":7,\"delegation\":7}",
+    "refusal": "importAiUsageConfig <installation>/ai-usage.config.json: delegation may only be configured in the user home config"
+  }
+]

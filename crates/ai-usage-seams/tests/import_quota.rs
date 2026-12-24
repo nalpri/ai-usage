@@ -8,6 +8,7 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use ai_usage_platform::clock::Clock;
 use ai_usage_store::StoreSnapshot;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaCursorUpdate, QuotaItem, QuotaSourceKey, import_batch};
@@ -176,7 +177,11 @@ fn file_batch() -> QuotaBatch {
 #[test]
 fn interrupted_import() {
     if let Some(store) = std::env::var_os(INTERRUPTED_STORE) {
-        import_batch(&mut StoreWriter::open(Path::new(&store)).unwrap(), &file_batch()).unwrap();
+        import_batch(
+            &mut StoreWriter::open(Path::new(&store), &Clock::from_environment().unwrap()).unwrap(),
+            &file_batch(),
+        )
+        .unwrap();
     }
 }
 
@@ -212,7 +217,7 @@ fn an_import_killed_before_its_commit_left_nothing() {
             .unwrap()
     };
     assert_eq!(counts(), [0, 0, 0]);
-    let mut writer = StoreWriter::open(&store).unwrap();
+    let mut writer = StoreWriter::open(&store, &Clock::from_environment().unwrap()).unwrap();
     assert_eq!(import_batch(&mut writer, &file_batch()).unwrap().inserted, 1);
     assert_eq!(counts(), [1, 1, 1]);
     assert_eq!(import_batch(&mut writer, &file_batch()).unwrap().unchanged, 1);

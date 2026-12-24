@@ -1,9 +1,10 @@
 //! What the quota sources read, kept as intervals: an observation that says the same as the previous one of its source
 //! and account extends it, and one that differs begins another.
 
+use ai_usage_domain::json_output::stringify;
+use ai_usage_domain::quota::observation::{QuotaConfidence, QuotaObservation};
 use ai_usage_platform::interruption::{InterruptionPoint, interruption_point};
-use ai_usage_store::json::stringify;
-use ai_usage_store::quota_observation::{QuotaConfidence, QuotaObservation, ResetCredits, instant_ms};
+use ai_usage_store::quota_observation::{fingerprint, instant_ms, parse, reset_credits_text};
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::{Connection, OptionalExtension as _, params, params_from_iter};
@@ -44,7 +45,7 @@ pub struct QuotaBatch {
 
 #[derive(Debug)]
 pub struct QuotaItem {
-    /// The observation as its source normalised it, in the members of [`QuotaObservation::parse`], which it goes through.
+    /// A [`QuotaObservation`] as JSON. It goes through [`parse`], which is stricter than the type.
     pub observation: Value,
     /// What the source knows this reading by. A reading whose key is known is never counted twice.
     pub source_event_key: Option<String>,
@@ -77,6 +78,26 @@ pub struct QuotaImport {
 
 /// Stores a batch.
 pub fn import_batch(writer: &mut StoreWriter, batch: &QuotaBatch) -> Result<QuotaImport, StoreError> {
+    import(writer, batch, |_| Ok(()))
+}
+
+/// Stores a batch and that its source answered, or nothing at all.
+pub fn import_answer(
+    writer: &mut StoreWriter,
+    batch: &QuotaBatch,
+    source: &QuotaSourceKey,
+    cursor_key: &str,
+) -> Result<QuotaImport, StoreError> {
+    import(writer, batch, |connection| {
+        store_attempt(connection, source, cursor_key, true, batch.imported_at)
+    })
+}
+
+fn import(
+    writer: &mut StoreWriter,
+    batch: &QuotaBatch,
+    also: impl FnOnce(&Connection) -> Result<(), rusqlite::Error>,
+) -> Result<QuotaImport, StoreError> {
     let over_budget = "Provider quota batch exceeds its item, checkpoint, or window budget";
     if batch.items.len() > MAX_ITEMS || batch.cursors.len() > MAX_CURSORS {
         return Err(refused(writer, IMPORT, over_budget));
@@ -100,13 +121,13 @@ pub fn import_batch(writer: &mut StoreWriter, batch: &QuotaBatch) -> Result<Quot
     writer.transaction(IMPORT, |transaction| {
         let mut result = QuotaImport::default();
         for item in &batch.items {
-            let observation = QuotaObservation::parse(&item.observation).ok_or_else(|| {
+            let observation = parse(&item.observation).ok_or_else(|| {
                 StoreFailure::stated(
                     StoreErrorReason::StorageFailure,
                     "Provider quota observation failed strict validation",
                 )
             })?;
-            match import_observation(transaction, &observation, item.source_event_key.as_deref())? {
+            match import_observation(transaction, item, &observation)? {
                 Imported::Coalesced => result.coalesced += 1,
                 Imported::Inserted => result.inserted += 1,
                 Imported::Unchanged => result.unchanged += 1,
@@ -116,6 +137,7 @@ pub fn import_batch(writer: &mut StoreWriter, batch: &QuotaBatch) -> Result<Quot
         for update in &batch.cursors {
             store_cursor(transaction, update, batch.imported_at)?;
         }
+        also(transaction)?;
         if !batch.cursors.is_empty() {
             interruption_point(InterruptionPoint::QuotaImport, || !transaction.is_autocommit());
         }
@@ -171,11 +193,27 @@ pub fn record_attempt(
     has_succeeded: bool,
     attempted_at: Timestamp,
 ) -> Result<(), StoreError> {
-    let attempted_at = written(attempted_at);
     writer.transaction(RECORD, |transaction| {
-        transaction
-            .prepare_cached(
-                "INSERT INTO provider_quota_source_state (
+        Ok(store_attempt(
+            transaction,
+            source,
+            cursor_key,
+            has_succeeded,
+            attempted_at,
+        )?)
+    })
+}
+
+fn store_attempt(
+    connection: &Connection,
+    source: &QuotaSourceKey,
+    cursor_key: &str,
+    has_succeeded: bool,
+    attempted_at: Timestamp,
+) -> Result<(), rusqlite::Error> {
+    connection
+        .prepare_cached(
+            "INSERT INTO provider_quota_source_state (
                    provider_key, machine_id, source_key, cursor_key, cursor_json,
                    last_attempt_at, last_success_at, updated_at
                  ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, CASE WHEN ?6 THEN ?5 END, ?5)
@@ -183,17 +221,16 @@ pub fn record_attempt(
                    last_attempt_at = excluded.last_attempt_at,
                    last_success_at = COALESCE(excluded.last_success_at, provider_quota_source_state.last_success_at),
                    updated_at = excluded.updated_at",
-            )?
-            .execute(params![
-                source.provider_key,
-                source.machine_id,
-                source.source_key,
-                cursor_key,
-                attempted_at,
-                has_succeeded,
-            ])?;
-        Ok(())
-    })
+        )?
+        .execute(params![
+            source.provider_key,
+            source.machine_id,
+            source.source_key,
+            cursor_key,
+            written(attempted_at),
+            has_succeeded,
+        ])
+        .map(drop)
 }
 
 /// Thins the readings older than 30 days to the first of each hour, for each account and source, and keeps the latest of
@@ -269,17 +306,17 @@ enum Imported {
 
 fn import_observation(
     connection: &Connection,
+    item: &QuotaItem,
     observation: &QuotaObservation,
-    given_key: Option<&str>,
 ) -> Result<Imported, StoreFailure> {
     // An empty key recognises nothing, and is stored with the observation all the same.
-    let event_key = given_key.filter(|key| !key.is_empty());
+    let event_key = item.source_event_key.as_deref().filter(|key| !key.is_empty());
     if let Some(event_key) = event_key
         && is_event_known(connection, observation, event_key)?
     {
         return Ok(Imported::Unchanged);
     }
-    let fingerprint = observation.fingerprint()?;
+    let fingerprint = fingerprint(observation)?;
     let observed_at = read_instant(&observation.observed_at);
     let latest = latest_of(connection, observation)?.filter(|latest| {
         latest.fingerprint == fingerprint
@@ -300,7 +337,7 @@ fn import_observation(
         }
         (latest.id, Imported::Coalesced)
     } else {
-        let id = insert_observation(connection, observation, given_key, &fingerprint)?;
+        let id = insert_observation(connection, item, observation, &fingerprint)?;
         project_observation(connection, observation, id)?;
         (id, Imported::Inserted)
     };
@@ -376,8 +413,8 @@ fn latest_of(connection: &Connection, observation: &QuotaObservation) -> Result<
 
 fn insert_observation(
     connection: &Connection,
+    item: &QuotaItem,
     observation: &QuotaObservation,
-    given_key: Option<&str>,
     fingerprint: &str,
 ) -> Result<i64, rusqlite::Error> {
     let id = connection
@@ -399,14 +436,14 @@ fn insert_observation(
                 observation.source.key,
                 observation.source.mode.as_str(),
                 observation.source.confidence.as_str(),
-                given_key,
+                item.source_event_key,
                 observation.state.as_str(),
                 observation.plan,
                 observation.provider_generated_at,
                 observation.observed_at,
                 observation.observed_at,
                 fingerprint,
-                observation.reset_credits.as_ref().map(ResetCredits::json),
+                reset_credits_text(&item.observation),
             ],
             |row| row.get(0),
         )?;
@@ -531,7 +568,7 @@ fn store_cursor(
 }
 
 /// An instant in any spelling with a zone, in milliseconds. A row may hold one that no version of the store writes.
-fn read_instant(text: &str) -> Option<i64> {
+pub(crate) fn read_instant(text: &str) -> Option<i64> {
     // A timestamp ends a day before the last one that can be written.
     instant_ms(text).or_else(|| text.parse().ok().map(Timestamp::as_millisecond))
 }
@@ -551,6 +588,7 @@ fn refused(writer: &StoreWriter, operation: &'static str, message: impl Into<Str
 
 #[cfg(test)]
 mod tests {
+    use ai_usage_platform::clock::Clock;
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -559,7 +597,8 @@ mod tests {
     #[test]
     fn thinning_goes_on_until_nothing_is_left_to_delete() {
         let directory = TempDir::new().unwrap();
-        let mut writer = StoreWriter::open(&directory.path().join("usage-store.sqlite")).unwrap();
+        let clock = Clock::from_environment().unwrap();
+        let mut writer = StoreWriter::open(&directory.path().join("usage-store.sqlite"), &clock).unwrap();
         let items = (10..20)
             .map(|minute| QuotaItem {
                 observation: json!({

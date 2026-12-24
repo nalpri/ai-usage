@@ -57,6 +57,9 @@ value. A relative or empty `AI_USAGE_LOG_DIR`, a `LOG_LEVEL` other than `debug`,
 with `LogEnvironmentError`, which names the variable and never the value. The
 engine refuses to start, its last stderr line naming
 `startupReason=log-dir-invalid`, `log-level-invalid` or `log-format-invalid`.
+A log directory that is a symbolic link is refused: the program works and loses
+its events. The Rust engine also refuses the link when the value ends with `/`,
+where the TypeScript programs follow it.
 The CLI itself reads only `AI_USAGE_LOG_DIR`: a relative or empty value refuses
 every command, `--help` and the store-only reads included, with exit code 1
 and the one line `Error: AI_USAGE_LOG_DIR must be unset or an absolute path.`
@@ -106,6 +109,7 @@ Set by tooling; do not set by hand:
 | `AI_USAGE_WEB_ADAPTER_*` | Owned by `apps/web/start.mjs`; inherited values are deleted |
 | `AI_USAGE_PRODUCTION_SMOKE`, `AI_USAGE_CODEX_FIXTURE_LOG` | The production smoke and the runtime I/O measurement |
 | `AI_USAGE_PRODUCTION_E2E_*`, `AI_USAGE_*_E2E`, `AI_USAGE_*_RECORD`, `AI_USAGE_NATIVE_CODEX_*`, `AI_USAGE_CODEX_NATIVE_REFUSAL`, `AI_USAGE_PLAN073_SMOKE_DIR`, `AI_USAGE_WORK_CAPTURES_DIR`, `AI_USAGE_SESSION_BENCHMARK_OUTPUT` | The browser suites and their fixtures (`apps/web/playwright.*.config.ts`, `apps/web/e2e/`) |
+| `AI_USAGE_STATIC_E2E_CANDIDATE` | Whoever runs the browser suite of the static pages: the candidate it opens |
 
 ## Implementation choices
 
@@ -210,7 +214,7 @@ when upgrading either pinned version.
 ## Rust candidate
 
 The [Rust workspace](architecture.md#rust-candidate) needs Rust 1.99.0 and a C
-compiler for SQLite and zstd. `nix develop` provides both. Elsewhere rustup reads
+compiler for SQLite, zstd and TLS. `nix develop` provides both. Elsewhere rustup reads
 `rust-toolchain.toml`. `bun run verify` needs neither: a machine without cargo can
 still work on the application.
 
@@ -220,10 +224,68 @@ bun run check:rust    # crate boundaries, rustfmt, Clippy with warnings denied
 bun run test:rust
 ```
 
+The tests below run the TypeScript application or share a store with it, so they need its
+dependencies. `bun run test:rust` leaves them out and CI runs them:
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+cargo test --package ai-usage-store-writer --test typescript -- --include-ignored
+cargo test --package ai-usage-store-writer --test rows_typescript -- --include-ignored
+cargo test --package ai-usage-web --test compare -- --ignored
+```
+
+The second one does random operations on random stores in both languages, and
+compares every table after each. A failure prints the `SEED` to set again, and
+`STORES` asks for more than 20 stores. After a change to
+`packages/usage-store/src/local-rows.ts`, also write the expected values again:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/rows.js golden
+```
+
+The third one publishes synthetic stores, starts both web servers and asks each the
+same questions about reports and Sessions. `SEED` makes other stores and questions,
+`COUNT` more of them. The expected values that `test:rust` checks come from
+`crates/ai-usage-web/tests/golden/sessions.js` and `report.js` there.
+
 Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in
 `tests/` is not a test to Clippy, so such a file allows `unwrap_used` itself.
 Format with `cargo fmt --all`. The pre-commit hook leaves Rust alone, because
 `rustfmt` also rewrites the unstaged modules of a staged file.
+
+Neither command starts the TypeScript application, since its packages may not be
+installed. The tests that run both applications together run on request, in
+throwaway directories: the engine protocol with either engine and client, the Rust
+engine with the TypeScript command line, and the configuration files that both write
+at once. They need `bun` and the installed packages. Run them when the protocol, the
+lock or the text of these files changes on either side:
+
+```sh
+cargo test -p ai-usage-control --test live -- --ignored
+cargo test -p ai-usage-engine --test live -- --ignored
+cargo test -p ai-usage-config --test writing --test updating -- --ignored
+```
+
+The rules that turn a Session into a stored row and a report row exist in both
+applications: prices, model names, projects, campaigns, digests. After a change
+to one of them in `packages/report-core`, write the expected values again and
+compare thousands of generated Sessions. A failure prints the seed to set again:
+
+```sh
+bun crates/ai-usage-domain/tests/golden/make-session-facts.js
+cargo test -p ai-usage-domain --test session_facts -- --include-ignored
+```
+
+So do the rules that read the histories of Codex. After a change to them in
+`packages/local-machine` or `packages/local-collectors`, collect generated
+histories with both applications. `SEED` and `HOMES` choose which ones and how
+many. A change to what `CodexSession` holds, or to how it is read, also needs
+another `CACHE_VERSION` in `crates/ai-usage-sources/src/codex_sessions.rs`:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-codex-sessions.js
+cargo test -p ai-usage-sources --test codex_sessions -- --include-ignored
+```
 
 Build the candidate into a directory of its own, always in release mode:
 
@@ -232,12 +294,32 @@ bun run build:rust --out /absolute/directory
 bun run build:rust --out /absolute/directory --verification
 ```
 
+The candidate holds the programs in `bin` and the pages of the application in
+`web`, where `bin/ai-usage-web` looks for them. The build of the pages needs the
+dependencies of the repository (`bun install`).
+
 `candidate.json` says what was built. Its `commit` is null when the checkout had
 uncommitted changes. The output directory must be new or empty: an earlier
 candidate is not replaced. `--verification` adds the stated clock, the
 interruption points and the seams of the
 [verification harness](verification-harness.md). It compiles in
 `target/verification`, so neither build invalidates the other.
+
+`ai-usage-engine` has the modes of the TypeScript engine: `serve`, `once`, `check`
+and `backup`. A command of a part that is not ported fails, with
+`usage-engine commandFailure=<command> reason=not-ported` on standard error.
+
+When the quota of a provider is old, the journal of the engine says why:
+
+| Line on standard error | What happened |
+| --- | --- |
+| `usage-engine sourceFailure=<source> reason=<word>` | The provider was asked. It gave no answer that can be used, or the store refused it. |
+| `usage-engine sourceMissed=<source> reason=engine-stopped cadences=<n>` | No engine ran when `n` readings were due, or the source was disabled then. |
+| `… reason=machine-asleep …` | The machine was suspended for most of the delay. |
+| `… reason=lane-busy …` | Another provider was still being asked. |
+| `… reason=engine-held-up …` | The engine came late for another reason. |
+
+Missed readings are not repeated. One reading follows soon after.
 
 `crates/parity.json` lists the scenarios of the harness the candidate claims to
 pass. CI will compare the candidate with the reference on each of them once the
@@ -274,6 +356,19 @@ bun run test:web-production
 bun run test:web-dev-build-isolation
 bun run test:e2e-production
 bun run --cwd apps/web benchmark:session-scroll
+```
+
+The scripts of `apps/web` read the generated API client. The commands at the root
+make it first; before one of those scripts by hand in a new checkout, run
+`bun run --cwd packages/api-client build`.
+
+Open the static pages of a production candidate, served by its Rust web server
+over a synthetic store. A part of the suite starts an engine on a machine of its
+own, once the Rust one of the candidate and once the TypeScript one of the
+checkout, with a script in the place of the Codex client:
+
+```sh
+AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

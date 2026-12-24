@@ -148,9 +148,23 @@ interface Seen {
   readonly record: Omit<ActionRecord, 'written'>;
 }
 
+type Fields = ProcedureCall['input'];
+
+const isFields = (value: JsonValue | undefined): value is Fields =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** The fields without the one that a path leads to. */
+const withoutField = (fields: Fields, [name = '', ...deeper]: readonly string[]): Fields => {
+  const { [name]: value, ...rest } = fields;
+  if (deeper.length === 0) {
+    return rest;
+  }
+  return isFields(value) ? { ...fields, [name]: withoutField(value, deeper) } : fields;
+};
+
 const askedByScenario = ({ answered = [], input, procedure }: ProcedureCall): JsonValue => ({
   answered,
-  input: Object.fromEntries(Object.entries(input).filter(([field]) => !answered.includes(field))),
+  input: answered.reduce((fields, field) => withoutField(fields, field.split('.')), input),
   procedure,
 });
 
@@ -336,6 +350,10 @@ const record = async (
         sources.add(file);
       }
       before = await look();
+      // What the application then makes of a store that was put in its place is told from that store, and not from none.
+      if (Object.keys(files).some((file) => file.startsWith(`${APPLICATION_STATE}usage-store.sqlite`))) {
+        stored = await readStore(sandbox, places, before.identities);
+      }
     },
   });
   return { actions, declared, exercised, inputs, tools: startedTools(sandbox.calls()) };

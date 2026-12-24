@@ -1,0 +1,4287 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "AI Usage web API",
+    "description": "What the pages of the application ask its own server, on the loopback. It is not meant for other programs. A demo has no operation: each path answers 404 without a body.",
+    "version": "2.0.0"
+  },
+  "paths": {
+    "/api/v1/quota/announcements": {
+      "post": {
+        "summary": "The latest resets announced for Codex, as a public page lists them.",
+        "operationId": "quota.announcements",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetAnnouncements"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/quota/history": {
+      "post": {
+        "summary": "How full each allowance was over a period, and the latest state of each account.",
+        "operationId": "quota.history",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotaHistoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/report/revisionBootstrap": {
+      "post": {
+        "summary": "The current revision of the report and what a page first shows of it, or why there is none.",
+        "operationId": "report.revisionBootstrap",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportBootstrapResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/report/revisionManifest": {
+      "post": {
+        "summary": "The current revision of the report, or why there is none.",
+        "operationId": "report.revisionManifest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportManifestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/session/campaignChildren": {
+      "post": {
+        "summary": "One page of the Sessions of a campaign that a filter keeps, with its automated reviews.",
+        "operationId": "session.campaignChildren",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionCampaignChildrenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionCampaignChildrenResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/RevisionExpiredRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "RevisionExpired": "#/components/schemas/RevisionExpiredRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/session/lookup": {
+      "post": {
+        "summary": "One Session, by the identity of its row or by what its harness calls it.",
+        "operationId": "session.lookup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionLookupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionLookupResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/RevisionExpiredRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "RevisionExpired": "#/components/schemas/RevisionExpiredRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/session/neighbors": {
+      "post": {
+        "summary": "The Sessions before and after one in the order of a list.",
+        "operationId": "session.neighbors",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionNeighborRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNeighborResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/RevisionExpiredRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "RevisionExpired": "#/components/schemas/RevisionExpiredRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/session/page": {
+      "post": {
+        "summary": "One page of the campaigns that a filter keeps, in order.",
+        "operationId": "session.page",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionPageResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/RevisionExpiredRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "RevisionExpired": "#/components/schemas/RevisionExpiredRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Amount": {
+        "type": "number",
+        "minimum": 0
+      },
+      "AnalyticsGroup": {
+        "type": "object",
+        "description": "The same for the Sessions of one harness, model or provider. A cost that is null has nothing to be made from.",
+        "required": [
+          "ambiguous",
+          "cache",
+          "cacheHitPct",
+          "costPer100Lines",
+          "costPercent",
+          "costPerSession",
+          "costSum",
+          "fresh",
+          "harness",
+          "inp",
+          "key",
+          "lineCount",
+          "linesA",
+          "linesD",
+          "medianCost",
+          "priced",
+          "provider",
+          "sessions",
+          "tools",
+          "turns",
+          "unpriced",
+          "unpricedFreshTokens",
+          "usageUnavailable"
+        ],
+        "properties": {
+          "ambiguous": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "cache": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "cacheHitPct": {
+            "$ref": "#/components/schemas/Percent"
+          },
+          "costPer100Lines": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "costPercent": {
+            "$ref": "#/components/schemas/Percent",
+            "description": "Of all the costs."
+          },
+          "costPerSession": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "costSum": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "fresh": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "inp": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "key": {
+            "type": "string"
+          },
+          "lineCount": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "linesA": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "linesD": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "medianCost": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priced": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tools": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "turns": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "unpriced": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "unpricedFreshTokens": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Of the Sessions without a price."
+          },
+          "usageUnavailable": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnalyticsSummary": {
+        "type": "object",
+        "description": "The sums of a report. Costs are in US dollars. Its groups are left out: the breakdown of the report has them.",
+        "required": [
+          "averageDurationMs",
+          "byHarness",
+          "byModel",
+          "byProvider",
+          "costPer100Lines",
+          "durationMs",
+          "durationRows",
+          "lineCount",
+          "linesA",
+          "linesD",
+          "meanCost",
+          "medianCost",
+          "pricedCount",
+          "recentSessions",
+          "sessionCount",
+          "tools",
+          "totalCost",
+          "turns",
+          "unpricedCount"
+        ],
+        "properties": {
+          "averageDurationMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "byHarness": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsGroup"
+            },
+            "maxItems": 0
+          },
+          "byModel": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsGroup"
+            },
+            "maxItems": 0
+          },
+          "byProvider": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsGroup"
+            },
+            "maxItems": 0
+          },
+          "costPer100Lines": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "durationMs": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "durationRows": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "lineCount": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "linesA": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "linesD": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "meanCost": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "medianCost": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "pricedCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "recentSessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "sessionCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tools": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "totalCost": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "turns": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "unpricedCount": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AvailableBootstrap": {
+        "type": "object",
+        "required": ["bootstrap", "manifest", "ok", "requestFingerprint"],
+        "properties": {
+          "bootstrap": {
+            "$ref": "#/components/schemas/ReportSupport"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/ReportManifest"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "requestFingerprint": {
+            "type": "string",
+            "description": "The question for the current revision. It has no parts, so it is always the same.",
+            "enum": ["report-manifest:v1:{}"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "AvailableManifest": {
+        "type": "object",
+        "required": ["manifest", "ok", "requestFingerprint"],
+        "properties": {
+          "manifest": {
+            "$ref": "#/components/schemas/ReportManifest"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "requestFingerprint": {
+            "type": "string",
+            "description": "The question for the current revision. It has no parts, so it is always the same.",
+            "enum": ["report-manifest:v1:{}"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "BadRequestRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["BAD_REQUEST"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": ["object", "null"],
+            "required": ["issues"],
+            "properties": {
+              "issues": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "CampaignChronology": {
+        "type": "object",
+        "description": "When the Sessions of a campaign took place, whether they pass the filter or not.",
+        "required": [
+          "endedAt",
+          "observedFrom",
+          "observedTo",
+          "sessionCount",
+          "startedAt",
+          "timedSessionCount"
+        ],
+        "properties": {
+          "endedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "The last end."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observedFrom": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "The first moment that is known, an end too when its start is not."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observedTo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "The last one, a start too."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sessionCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "startedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "The first start."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timedSessionCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions with both a start and an end."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Count": {
+        "type": "integer",
+        "maximum": 9007199254740991,
+        "minimum": 0
+      },
+      "CrossOriginRequestRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["CrossOriginRequest"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CsrfRejectedRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["CsrfRejected"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DateDomain": {
+        "type": "object",
+        "description": "The first and the last time a Session was active.",
+        "required": ["first", "last"],
+        "properties": {
+          "first": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "last": {
+            "$ref": "#/components/schemas/Instant"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DelegatedHarness": {
+        "type": "string",
+        "enum": ["codex"]
+      },
+      "DelegatedSession": {
+        "type": "object",
+        "required": ["harness", "sourceSessionId"],
+        "properties": {
+          "harness": {
+            "$ref": "#/components/schemas/DelegatedHarness"
+          },
+          "sourceSessionId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EmptyRequest": {
+        "type": "object",
+        "description": "The request of an operation that asks for nothing: `{}`.",
+        "additionalProperties": false
+      },
+      "ExactValues": {
+        "oneOf": [
+          {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "maxItems": 100,
+            "minItems": 1
+          }
+        ]
+      },
+      "FailedSessionRead": {
+        "type": "object",
+        "description": "The store did not answer.",
+        "required": ["error", "ok", "requestFingerprint", "revision"],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/SessionReadError"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [false]
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "FilterOptions": {
+        "type": "object",
+        "description": "The values that a list can be filtered by.",
+        "required": ["harness", "machine", "truncated"],
+        "properties": {
+          "harness": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100
+          },
+          "machine": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MachineOption"
+            },
+            "maxItems": 100
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The revision has more options, or more providers, than there are here."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Finite": {
+        "type": "number"
+      },
+      "ForbiddenDemoRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["ForbiddenDemo"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "FoundSession": {
+        "type": "object",
+        "required": ["found", "requestFingerprint", "revision", "row"],
+        "properties": {
+          "found": {
+            "type": "boolean"
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "row": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionRow",
+                "description": "Null when there is none, or when a source names several."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "IncompatibleStoreRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["IncompatibleStore"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "Instant": {
+        "type": "string",
+        "format": "iso-instant",
+        "description": "An instant that exists, in UTC with milliseconds, as `Date.toISOString` writes it.",
+        "pattern": "^(\\d{4}|[+-]\\d{6})-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+      },
+      "InternalServerErrorRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["INTERNAL_SERVER_ERROR"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "InvalidInputRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["InvalidInput"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "InvalidOriginRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["InvalidOrigin"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Issue": {
+        "type": "object",
+        "description": "One thing that is wrong with a request.",
+        "required": ["path", "message"],
+        "properties": {
+          "path": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "maximum": 4294967295,
+                  "minimum": 0
+                }
+              ]
+            },
+            "description": "Where it is: the names of the members and the places in the lists that lead to it. Empty for the request as a whole."
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LaunchMode": {
+        "type": "string",
+        "enum": ["exec", "interactive"]
+      },
+      "LocalTimeCell": {
+        "type": "object",
+        "description": "One hour of the week, in the time zone of the report.",
+        "required": ["hour", "weekday"],
+        "properties": {
+          "hour": {
+            "type": "integer",
+            "maximum": 23,
+            "minimum": 0
+          },
+          "weekday": {
+            "type": "integer",
+            "maximum": 6,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "MachineFreshness": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SeenMachines"
+          },
+          {
+            "$ref": "#/components/schemas/UnseenMachines"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "available": "#/components/schemas/SeenMachines",
+            "unavailable": "#/components/schemas/UnseenMachines"
+          }
+        }
+      },
+      "MachineOption": {
+        "type": "object",
+        "required": ["label", "value"],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": {
+            "type": "string",
+            "description": "The identity of the machine.",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "MethodNotAllowedRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["MethodNotAllowed"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MissingHostRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["MissingHost"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ModelSegment": {
+        "type": "object",
+        "description": "What a Session used of one model.",
+        "required": [
+          "costApprox",
+          "costKnown",
+          "model",
+          "tokCr",
+          "tokCw",
+          "tokIn",
+          "tokOut"
+        ],
+        "properties": {
+          "costApprox": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "costKnown": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tokCr": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tokCw": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tokIn": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tokOut": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Name": {
+        "type": "string",
+        "description": "A text that is not blank.",
+        "pattern": "\\S"
+      },
+      "NotFoundRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["NotFound"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "OriginProvenance": {
+        "type": "string",
+        "enum": ["origin-unsupported", "origin-absent", "origin-degraded"]
+      },
+      "Percent": {
+        "type": "number",
+        "maximum": 100,
+        "minimum": 0
+      },
+      "PointBudget": {
+        "type": "integer",
+        "maximum": 5000,
+        "minimum": 2
+      },
+      "PriceMeasurement": {
+        "type": "object",
+        "description": "How much of the tokens has a price.",
+        "required": ["knownCost", "state", "unpricedFreshTokens"],
+        "properties": {
+          "knownCost": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PriceState"
+          },
+          "unpricedFreshTokens": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PriceState": {
+        "type": "string",
+        "enum": ["measured", "partially measured", "zero"]
+      },
+      "ProjectGroupingReason": {
+        "type": "string",
+        "description": "What is wrong with a configured group of projects.",
+        "enum": [
+          "broad-selector",
+          "legacy-alias",
+          "partial-group",
+          "unmatched-group"
+        ]
+      },
+      "ProjectSelector": {
+        "type": "object",
+        "description": "The sources that have every one of these members. It has at least one.",
+        "properties": {
+          "gitRemote": {
+            "type": "string",
+            "minLength": 1
+          },
+          "machineId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "project": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sourcePath": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProviderState": {
+        "type": "string",
+        "description": "What a reading is worth.",
+        "enum": [
+          "ok",
+          "partial",
+          "auth-required",
+          "unsupported",
+          "stale",
+          "error"
+        ]
+      },
+      "ProviderStatus": {
+        "type": "object",
+        "description": "The last known state of one account of a provider on one machine.",
+        "required": [
+          "generatedAt",
+          "key",
+          "label",
+          "machineId",
+          "plan",
+          "source",
+          "state",
+          "windows"
+        ],
+        "properties": {
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "When it was last confirmed."
+          },
+          "key": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The provider, followed by `:` and the account when it is known."
+          },
+          "label": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "machineId": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "machineLabel": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "plan": {
+            "type": ["string", "null"]
+          },
+          "resetCreditsAvailable": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Left out when the source says nothing of them."
+          },
+          "resetCredits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResetCredit"
+            },
+            "description": "Left out when the source gives no list."
+          },
+          "source": {
+            "$ref": "#/components/schemas/ProviderStatusSource"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ProviderState"
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaWindow"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProviderStatusDataset": {
+        "type": "object",
+        "required": ["generatedAt", "providers", "schemaVersion"],
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportedProviderStatus"
+            },
+            "maxItems": 100
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "maximum": 1,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProviderStatusSource": {
+        "type": "string",
+        "description": "What kind of source a status rests on.",
+        "enum": ["local-history", "live-api", "manual", "unsupported"]
+      },
+      "PublishedSupport": {
+        "type": "object",
+        "description": "What was published beside the Sessions.",
+        "required": [
+          "analytics",
+          "filters",
+          "generatedAt",
+          "omittedRows",
+          "timeZone"
+        ],
+        "properties": {
+          "analytics": {
+            "$ref": "#/components/schemas/AnalyticsSummary"
+          },
+          "datasets": {
+            "$ref": "#/components/schemas/ReportDatasets"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/ReportFilters"
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "omittedRows": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "The one that the days and hours of the report are counted in."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportWarning"
+            },
+            "maxItems": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "PullRequestProvenance": {
+        "type": "string",
+        "enum": ["session-pr-link"]
+      },
+      "QuotaConfidence": {
+        "type": "string",
+        "description": "How far a source is to be believed, best first.",
+        "enum": ["authoritative", "derived", "historical"]
+      },
+      "QuotaCoverage": {
+        "type": "object",
+        "description": "How well the readings of one allowance cover the period.",
+        "required": [
+          "accountScope",
+          "firstObservedAt",
+          "lastObservedAt",
+          "largestGapMs",
+          "machineId",
+          "pointCount",
+          "providerKey",
+          "sourceConfidence",
+          "sourceKey",
+          "windowId"
+        ],
+        "properties": {
+          "accountScope": {
+            "type": ["string", "null"]
+          },
+          "firstObservedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "lastObservedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "largestGapMs": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "machineId": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "pointCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "providerKey": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "sourceConfidence": {
+            "$ref": "#/components/schemas/QuotaConfidence"
+          },
+          "sourceKey": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "windowId": {
+            "$ref": "#/components/schemas/Name"
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaHistory": {
+        "type": "object",
+        "required": [
+          "coverage",
+          "generatedAt",
+          "latest",
+          "points",
+          "skipped",
+          "truncated"
+        ],
+        "properties": {
+          "coverage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaCoverage"
+            },
+            "description": "Of every point that was read, before some were left out."
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "latest": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderStatus"
+            }
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaHistoryPoint"
+            },
+            "description": "Oldest first."
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Stored readings that could not be read."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The period holds more points than there are here."
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaHistoryPoint": {
+        "type": "object",
+        "description": "One allowance in one reading, over the time it was seen unchanged.",
+        "required": [
+          "accountScope",
+          "blocked",
+          "firstObservedAt",
+          "group",
+          "lastObservedAt",
+          "limitSeconds",
+          "machineId",
+          "machineLabel",
+          "plan",
+          "providerKey",
+          "providerLabel",
+          "resetAt",
+          "source",
+          "usedPercent",
+          "windowId",
+          "windowLabel"
+        ],
+        "properties": {
+          "resumed": {
+            "$ref": "#/components/schemas/Resumed",
+            "description": "The first measurement after a reading without any, of the same account and source. Left out otherwise."
+          },
+          "accountScope": {
+            "type": ["string", "null"]
+          },
+          "blocked": {
+            "type": "boolean"
+          },
+          "firstObservedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastObservedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "limitSeconds": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Seconds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "machineId": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "machineLabel": {
+            "type": ["string", "null"]
+          },
+          "plan": {
+            "type": ["string", "null"]
+          },
+          "providerKey": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "providerLabel": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "resetAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/QuotaSource"
+          },
+          "usedPercent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Percent",
+                "description": "Null when the provider did not say."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "windowId": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "windowLabel": {
+            "$ref": "#/components/schemas/Name"
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaHistoryRequest": {
+        "type": "object",
+        "description": "`from` is not after `to`.",
+        "required": ["from", "to"],
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "machineId": {
+            "$ref": "#/components/schemas/Name",
+            "description": "One machine. All of them when it is left out."
+          },
+          "maximumPoints": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PointBudget",
+                "description": "1000 when it is left out or null."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "providerKey": {
+            "$ref": "#/components/schemas/Name",
+            "description": "One provider. All of them when it is left out."
+          },
+          "to": {
+            "$ref": "#/components/schemas/Instant"
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaSource": {
+        "type": "object",
+        "description": "Where a reading comes from.",
+        "required": ["confidence", "key", "mode"],
+        "properties": {
+          "confidence": {
+            "$ref": "#/components/schemas/QuotaConfidence"
+          },
+          "key": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/QuotaSourceMode"
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaSourceMode": {
+        "type": "string",
+        "description": "How a source came by a reading.",
+        "enum": ["poll", "push", "backfill"]
+      },
+      "QuotaWindow": {
+        "type": "object",
+        "description": "What a provider says of one allowance. Null is a fact it did not give, never a zero.",
+        "required": [
+          "blocked",
+          "group",
+          "id",
+          "label",
+          "limitSeconds",
+          "remainingPercent",
+          "resetsAt",
+          "scope",
+          "usedPercent"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "boolean"
+          },
+          "group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "label": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "limitSeconds": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Seconds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "remainingPercent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Percent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resetsAt": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "An RFC 3339 instant, in the spelling of the provider."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/QuotaWindowScope"
+          },
+          "usedPercent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Percent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaWindowScope": {
+        "type": "string",
+        "description": "What a window limits.",
+        "enum": ["global", "model", "provider", "unknown"]
+      },
+      "ReadSession": {
+        "type": "object",
+        "required": ["data", "ok", "requestFingerprint", "revision"],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/FoundSession"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReadSessionCampaignChildren": {
+        "type": "object",
+        "required": ["data", "ok", "requestFingerprint", "revision"],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SessionCampaignChildren"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReadSessionNeighbors": {
+        "type": "object",
+        "required": ["data", "ok", "requestFingerprint", "revision"],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SessionNeighbors"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReadSessionPage": {
+        "type": "object",
+        "required": ["data", "ok", "requestFingerprint", "revision"],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SessionPage"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportBootstrapResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AvailableBootstrap"
+          },
+          {
+            "$ref": "#/components/schemas/UnavailableReport"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "ok",
+          "mapping": {
+            "false": "#/components/schemas/UnavailableReport",
+            "true": "#/components/schemas/AvailableBootstrap"
+          }
+        }
+      },
+      "ReportDatasets": {
+        "type": "object",
+        "description": "The states of the providers when the report was made.",
+        "required": ["providerStatus"],
+        "properties": {
+          "providerStatus": {
+            "$ref": "#/components/schemas/ProviderStatusDataset"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportFilters": {
+        "type": "object",
+        "description": "What the report was made with.",
+        "required": ["limit", "minTokens", "project", "since", "sort"],
+        "properties": {
+          "limit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "minTokens": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "project": {
+            "type": ["string", "null"]
+          },
+          "since": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sort": {
+            "$ref": "#/components/schemas/ReportSort"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportManifest": {
+        "type": "object",
+        "description": "What was published, and when.",
+        "required": [
+          "captureFingerprint",
+          "expiresAt",
+          "generatedAt",
+          "publishedAt",
+          "revision",
+          "rowsBytes",
+          "supportBytes"
+        ],
+        "properties": {
+          "captureFingerprint": {
+            "type": "string",
+            "description": "The digest of what the revision was made from.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Count",
+            "description": "In milliseconds since 1970. The current revision can be read after it too."
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "publishedAt": {
+            "$ref": "#/components/schemas/Count",
+            "description": "In milliseconds since 1970."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "rowsBytes": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "supportBytes": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportManifestResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AvailableManifest"
+          },
+          {
+            "$ref": "#/components/schemas/UnavailableReport"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "ok",
+          "mapping": {
+            "false": "#/components/schemas/UnavailableReport",
+            "true": "#/components/schemas/AvailableManifest"
+          }
+        }
+      },
+      "ReportSort": {
+        "type": "string",
+        "enum": ["cost", "date", "tokens"]
+      },
+      "ReportSupport": {
+        "type": "object",
+        "description": "What a page shows of a revision before it asks for any list.",
+        "required": [
+          "dateDomain",
+          "filterOptions",
+          "machineFreshness",
+          "providerRows",
+          "requestFingerprint",
+          "revision",
+          "support",
+          "truncation"
+        ],
+        "properties": {
+          "dateDomain": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DateDomain",
+                "description": "Null when no Session has a date."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filterOptions": {
+            "$ref": "#/components/schemas/FilterOptions"
+          },
+          "machineFreshness": {
+            "$ref": "#/components/schemas/MachineFreshness"
+          },
+          "providerRows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionRow"
+            },
+            "description": "One Session of each provider on each machine.",
+            "maxItems": 100
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "support": {
+            "$ref": "#/components/schemas/PublishedSupport"
+          },
+          "truncation": {
+            "$ref": "#/components/schemas/SupportTruncation"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportUnavailableReason": {
+        "type": "string",
+        "enum": [
+          "no-store",
+          "no-publication",
+          "store-newer",
+          "store-older",
+          "store-corrupt",
+          "store-busy",
+          "read-failed"
+        ]
+      },
+      "ReportWarning": {
+        "type": "object",
+        "description": "Something that the report could not do as it was asked to.",
+        "required": ["message"],
+        "properties": {
+          "groupId": {
+            "type": "string"
+          },
+          "groupName": {
+            "type": "string"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ProjectGroupingReason"
+          },
+          "selectors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectSelector"
+            }
+          },
+          "sql": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportedProviderStatus": {
+        "type": "object",
+        "description": "The state of one account of a provider, in the words of whoever reported it.",
+        "required": [
+          "generatedAt",
+          "key",
+          "label",
+          "source",
+          "state",
+          "windows"
+        ],
+        "properties": {
+          "accountLabel": {
+            "type": ["string", "null"]
+          },
+          "creditsBalance": {
+            "type": ["string", "null"]
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "key": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "label": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "machineId": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "machineLabel": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "plan": {
+            "type": ["string", "null"]
+          },
+          "resetCredits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportedResetCredit"
+            }
+          },
+          "resetCreditsAvailable": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/ProviderStatusSource"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ProviderState"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaWindow"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportedResetCredit": {
+        "type": "object",
+        "required": ["daysLeft", "expiresAt", "grantedAt", "status", "title"],
+        "properties": {
+          "daysLeft": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expiresAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "grantedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RequestTooLargeRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["RequestTooLarge"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResetAnnouncement": {
+        "type": "object",
+        "required": ["id", "announcedAt", "kind", "url"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "announcedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ResetAnnouncementKind"
+          },
+          "url": {
+            "type": ["string", "null"],
+            "description": "The post that says so.",
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResetAnnouncementKind": {
+        "type": "string",
+        "enum": ["automatic", "banked"]
+      },
+      "ResetAnnouncements": {
+        "type": "object",
+        "required": ["checkedAt", "events", "stale"],
+        "properties": {
+          "checkedAt": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "When the page was last read."
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResetAnnouncement"
+            },
+            "description": "Latest first.",
+            "maxItems": 256
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "The page could not be read since."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResetCredit": {
+        "type": "object",
+        "description": "A reset that the account may still use, or has used.",
+        "required": ["expiresAt", "grantedAt", "status", "daysLeft", "title"],
+        "properties": {
+          "expiresAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grantedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResetCreditStatus"
+          },
+          "daysLeft": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResetCreditStatus": {
+        "type": "string",
+        "enum": ["available", "redeeming", "redeemed", "unknown"]
+      },
+      "ResponseTooLargeRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["ResponseTooLarge"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Resumed": {
+        "type": "boolean",
+        "enum": [true]
+      },
+      "Revision": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$"
+      },
+      "RevisionExpiredRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["RevisionExpired"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "RevisionUnavailable": {
+        "type": "object",
+        "description": "Why there is no report. A page chooses its words by the reason.",
+        "required": ["message", "reason", "tag"],
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ReportUnavailableReason"
+          },
+          "tag": {
+            "type": "string",
+            "enum": ["RevisionUnavailable"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "Seconds": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      },
+      "SeenMachine": {
+        "type": "object",
+        "required": ["id", "label", "lastSeenAt"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "lastSeenAt": {
+            "$ref": "#/components/schemas/Instant"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SeenMachines": {
+        "type": "object",
+        "required": [
+          "kind",
+          "machines",
+          "observedAt",
+          "omittedMachines",
+          "skippedRows"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["available"]
+          },
+          "machines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeenMachine"
+            },
+            "maxItems": 100
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "omittedMachines": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "skippedRows": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Rows that name no machine or no time."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionCampaignChildren": {
+        "type": "object",
+        "required": [
+          "campaignKey",
+          "itemCount",
+          "items",
+          "nextCursor",
+          "requestFingerprint",
+          "revision",
+          "root",
+          "sessionCount"
+        ],
+        "properties": {
+          "campaignKey": {
+            "type": "string"
+          },
+          "itemCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions of the whole list, automated reviews that the filter leaves out included."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionRow"
+            },
+            "maxItems": 200
+          },
+          "nextCursor": {
+            "type": ["string", "null"],
+            "description": "Null on the last page.",
+            "maxLength": 4096,
+            "pattern": "^sq1\\.([0-9a-f]{16})\\.([0-9a-z]+)$"
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "root": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionRow",
+                "description": "The first Session of the campaign. Null when the revision has no such campaign."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sessionCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions that the filter keeps."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionCampaignChildrenRequest": {
+        "type": "object",
+        "description": "The Sessions of one campaign, but for its first one.",
+        "required": ["campaignKey", "query"],
+        "properties": {
+          "campaignKey": {
+            "type": "string",
+            "description": "Without spaces around it.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "query": {
+            "$ref": "#/components/schemas/SessionQuery"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionCampaignChildrenResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ReadSessionCampaignChildren"
+          },
+          {
+            "$ref": "#/components/schemas/FailedSessionRead"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "ok",
+          "mapping": {
+            "false": "#/components/schemas/FailedSessionRead",
+            "true": "#/components/schemas/ReadSessionCampaignChildren"
+          }
+        }
+      },
+      "SessionFieldFilters": {
+        "type": "object",
+        "description": "Exact values. One that is left out leaves nothing out.",
+        "properties": {
+          "campaign": {
+            "$ref": "#/components/schemas/ExactValues",
+            "description": "Keys of campaigns."
+          },
+          "model": {
+            "$ref": "#/components/schemas/ExactValues",
+            "description": "Keys of models."
+          },
+          "project": {
+            "$ref": "#/components/schemas/ExactValues",
+            "description": "Keys of projects."
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ExactValues",
+            "description": "Providers, as they are shown."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionFilters": {
+        "type": "object",
+        "description": "Which Sessions a list holds. A list of values that is empty leaves nothing out.\n\nIn a list, the spaces around a value count for nothing. No text has more than 512 UTF-16 units: a character such as an emoji has two.",
+        "required": ["fields", "harness", "machine", "query"],
+        "properties": {
+          "fields": {
+            "$ref": "#/components/schemas/SessionFieldFilters"
+          },
+          "harness": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Harnesses, as they are shown.",
+            "maxItems": 100
+          },
+          "localTimeCell": {
+            "$ref": "#/components/schemas/LocalTimeCell"
+          },
+          "machine": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Identities of machines.",
+            "maxItems": 100
+          },
+          "origin": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionOrigin"
+            },
+            "description": "A Session of unknown origin is never left out.",
+            "maxItems": 100
+          },
+          "query": {
+            "type": "string",
+            "description": "A text that the names of a Session contain, in any case.",
+            "maxLength": 512
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionLookupRequest": {
+        "type": "object",
+        "description": "One Session, by the identity of its row, or else by what its harness calls it.",
+        "required": ["revision", "rowId"],
+        "properties": {
+          "revision": {
+            "type": "string",
+            "description": "Without spaces around it.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "rowId": {
+            "type": "string",
+            "description": "Without spaces around it.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "source": {
+            "$ref": "#/components/schemas/SessionLookupSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionLookupResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ReadSession"
+          },
+          {
+            "$ref": "#/components/schemas/FailedSessionRead"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "ok",
+          "mapping": {
+            "false": "#/components/schemas/FailedSessionRead",
+            "true": "#/components/schemas/ReadSession"
+          }
+        }
+      },
+      "SessionLookupSource": {
+        "type": "object",
+        "required": ["harness", "machineId", "sourceSessionId"],
+        "properties": {
+          "harness": {
+            "type": "string",
+            "description": "The harness, as it is shown.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "machineId": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "sourceSessionId": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionNeighborRequest": {
+        "type": "object",
+        "description": "The Sessions around one, in the order of a list. The cursor and the size of the page say nothing here.",
+        "required": ["query", "rowId"],
+        "properties": {
+          "query": {
+            "$ref": "#/components/schemas/SessionQuery"
+          },
+          "rowId": {
+            "type": "string",
+            "description": "Without spaces around it.",
+            "maxLength": 4096,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionNeighborResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ReadSessionNeighbors"
+          },
+          {
+            "$ref": "#/components/schemas/FailedSessionRead"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "ok",
+          "mapping": {
+            "false": "#/components/schemas/FailedSessionRead",
+            "true": "#/components/schemas/ReadSessionNeighbors"
+          }
+        }
+      },
+      "SessionNeighbors": {
+        "type": "object",
+        "required": [
+          "found",
+          "next",
+          "previous",
+          "requestFingerprint",
+          "revision"
+        ],
+        "properties": {
+          "found": {
+            "type": "boolean",
+            "description": "Whether the list has the Session."
+          },
+          "next": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionRow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionRow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionOrigin": {
+        "type": "string",
+        "enum": ["human", "subagent", "classifier"]
+      },
+      "SessionPage": {
+        "type": "object",
+        "required": [
+          "itemCount",
+          "items",
+          "nextCursor",
+          "requestFingerprint",
+          "revision",
+          "sessionCount"
+        ],
+        "properties": {
+          "itemCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The campaigns of the whole list."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionPageItem"
+            },
+            "maxItems": 200
+          },
+          "nextCursor": {
+            "type": ["string", "null"],
+            "description": "Null on the last page.",
+            "maxLength": 4096,
+            "pattern": "^sq1\\.([0-9a-f]{16})\\.([0-9a-z]+)$"
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "sessionCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions of the whole list."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPageItem": {
+        "type": "object",
+        "required": ["campaignKey", "chronology", "kind", "row"],
+        "properties": {
+          "campaignKey": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "chronology": {
+            "$ref": "#/components/schemas/CampaignChronology"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["campaign"]
+          },
+          "row": {
+            "$ref": "#/components/schemas/SessionRow"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPageResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ReadSessionPage"
+          },
+          {
+            "$ref": "#/components/schemas/FailedSessionRead"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "ok",
+          "mapping": {
+            "false": "#/components/schemas/FailedSessionRead",
+            "true": "#/components/schemas/ReadSessionPage"
+          }
+        }
+      },
+      "SessionQuery": {
+        "type": "object",
+        "description": "A list of the campaigns of a revision, or of their Sessions, and which page of it.",
+        "required": [
+          "cursor",
+          "filters",
+          "pageSize",
+          "range",
+          "revision",
+          "sort"
+        ],
+        "properties": {
+          "cursor": {
+            "type": ["string", "null"],
+            "description": "The `nextCursor` of the page before, with the same members but for this one. Null for the first page.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "filters": {
+            "$ref": "#/components/schemas/SessionFilters"
+          },
+          "pageSize": {
+            "type": "integer",
+            "maximum": 200,
+            "minimum": 1
+          },
+          "range": {
+            "$ref": "#/components/schemas/SessionRange"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "sort": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionSort"
+            },
+            "description": "Each column once. The next one decides between equals.",
+            "maxItems": 25,
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionRange": {
+        "type": "object",
+        "description": "When the Sessions were last active, both ends included. `from` is not after `to`.",
+        "required": ["from", "to"],
+        "properties": {
+          "from": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "to": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionReadError": {
+        "type": "object",
+        "required": ["message", "revision", "tag"],
+        "properties": {
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "string"
+          },
+          "tag": {
+            "$ref": "#/components/schemas/SessionReadErrorTag"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionReadErrorTag": {
+        "type": "string",
+        "enum": ["QueryFailed", "RevisionExpired"]
+      },
+      "SessionRow": {
+        "type": "object",
+        "description": "A Session, or a whole campaign in the place of the Session it began with. Costs are in US dollars.\n\nA campaign has a `campaignKey`. Its counters, costs and lines are the sums of its Sessions that pass the filter and of\nits automated reviews. What names it is of its first Session.\n\nA date in a year before 0 or after 9999 has a sign and six digits for it, which `date-time` does not know.",
+        "required": [
+          "activeDate",
+          "activeTime",
+          "calls",
+          "costActual",
+          "costApprox",
+          "costKnown",
+          "date",
+          "durationMs",
+          "endDate",
+          "freshTokens",
+          "harness",
+          "lineDelta",
+          "linesAdded",
+          "linesDeleted",
+          "model",
+          "modelKey",
+          "modelLabel",
+          "name",
+          "project",
+          "projectKey",
+          "projectLabel",
+          "provider",
+          "providerDisplay",
+          "rowId",
+          "searchText",
+          "sessionLabel",
+          "sortDate",
+          "sortHarness",
+          "sortMachine",
+          "sortModel",
+          "sortProject",
+          "sortProvider",
+          "sortSession",
+          "tokCr",
+          "tokCw",
+          "tokIn",
+          "tokOut",
+          "tokenTotal",
+          "tools",
+          "turns"
+        ],
+        "properties": {
+          "activeDate": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "When it was last active: its end, or its start when the end is not known."
+          },
+          "activeTime": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Finite",
+                "description": "The same in milliseconds since 1970."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ambiguous": {
+            "type": "boolean",
+            "description": "Its project may be another one."
+          },
+          "calls": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "campaignActualUnknownCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "How many of its Sessions have no actual cost, beside the sum of the others."
+          },
+          "campaignClassifierCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Its automated reviews."
+          },
+          "campaignClassifierFreshTokens": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "campaignKey": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "campaignQuotaUnknownCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "How many of its Sessions have no quota cost, beside the sum of the others."
+          },
+          "campaignTotalCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Its Sessions, whether they pass the filter or not."
+          },
+          "campaignVisibleCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Its Sessions that pass the filter."
+          },
+          "costActual": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount",
+                "description": "What was billed for it. Null when nothing says so."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "costApprox": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "What its tokens cost at the prices of the API."
+          },
+          "costKnown": {
+            "type": "boolean",
+            "description": "Whether every model it used has a price."
+          },
+          "costQuota": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount",
+                "description": "What it took of a subscription. Left out when its harness has none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "date": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "When it began."
+          },
+          "durationMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "endDate": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "freshTokens": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Every token but those read from a cache."
+          },
+          "harness": {
+            "type": "string",
+            "description": "The harness as it is shown."
+          },
+          "lineDelta": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "linesAdded": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "linesDeleted": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "type": "string",
+            "minLength": 1
+          },
+          "modelKey": {
+            "type": "string"
+          },
+          "modelLabel": {
+            "type": "string"
+          },
+          "modelSegments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelSegment"
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/SessionOrigin",
+            "description": "Who began it."
+          },
+          "originProvenance": {
+            "$ref": "#/components/schemas/OriginProvenance",
+            "description": "Why `origin` is left out."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "Some of it could not be read."
+          },
+          "priceMeasurement": {
+            "$ref": "#/components/schemas/PriceMeasurement"
+          },
+          "project": {
+            "type": "string"
+          },
+          "projectGroupId": {
+            "type": "string"
+          },
+          "projectKey": {
+            "type": "string"
+          },
+          "projectLabel": {
+            "type": "string"
+          },
+          "projectSourceId": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "providerDisplay": {
+            "type": "string"
+          },
+          "rawProject": {
+            "type": "string",
+            "description": "The project as the harness names it."
+          },
+          "rowId": {
+            "type": "string",
+            "description": "Names the row in this revision. It changes while the Session goes on.",
+            "minLength": 1
+          },
+          "rtkCommandCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "rtkInputTokens": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "rtkOutputTokens": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "rtkSavedTokens": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "searchText": {
+            "type": "string",
+            "description": "What a search looks in."
+          },
+          "sessionLabel": {
+            "type": "string"
+          },
+          "sortDate": {
+            "$ref": "#/components/schemas/Finite"
+          },
+          "sortHarness": {
+            "type": "string"
+          },
+          "sortMachine": {
+            "type": "string"
+          },
+          "sortModel": {
+            "type": "string"
+          },
+          "sortProject": {
+            "type": "string"
+          },
+          "sortProvider": {
+            "type": "string"
+          },
+          "sortSession": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SessionSource"
+          },
+          "subagent": {
+            "type": "boolean",
+            "description": "Another Session began it."
+          },
+          "titleSource": {
+            "$ref": "#/components/schemas/TitleSource"
+          },
+          "tokCr": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Read from a cache."
+          },
+          "tokCw": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Written to a cache."
+          },
+          "tokIn": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tokOut": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tokenTotal": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tools": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "turns": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "usageUnavailable": {
+            "type": "boolean",
+            "description": "Its harness did not say what it used."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionSort": {
+        "type": "object",
+        "required": ["desc", "id"],
+        "properties": {
+          "desc": {
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/components/schemas/SessionSortColumn"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionSortColumn": {
+        "type": "string",
+        "enum": [
+          "date",
+          "session",
+          "harness",
+          "machine",
+          "provider",
+          "project",
+          "model",
+          "tokIn",
+          "tokOut",
+          "cache",
+          "tokCw",
+          "fresh",
+          "total",
+          "rtkSaved",
+          "cost",
+          "actual",
+          "quota",
+          "duration",
+          "calls",
+          "turns",
+          "tools",
+          "lines",
+          "subagent",
+          "partial",
+          "ambiguous"
+        ]
+      },
+      "SessionSource": {
+        "type": "object",
+        "description": "Where a Session was recorded.",
+        "required": [
+          "harnessKey",
+          "machineId",
+          "machineLabel",
+          "sourceSessionId"
+        ],
+        "properties": {
+          "artifactPath": {
+            "type": ["string", "null"]
+          },
+          "delegatedSessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DelegatedSession"
+            },
+            "description": "The Sessions of another harness that it began."
+          },
+          "harnessKey": {
+            "type": "string",
+            "minLength": 1
+          },
+          "launchMode": {
+            "$ref": "#/components/schemas/LaunchMode"
+          },
+          "machineId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "machineLabel": {
+            "type": "string"
+          },
+          "parentSourceSessionId": {
+            "type": ["string", "null"]
+          },
+          "rootSourceSessionId": {
+            "type": ["string", "null"]
+          },
+          "sourcePath": {
+            "type": ["string", "null"]
+          },
+          "sourceSessionId": {
+            "type": ["string", "null"],
+            "description": "As its harness names it."
+          },
+          "vcs": {
+            "$ref": "#/components/schemas/VcsContext"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SupportTruncation": {
+        "type": "object",
+        "description": "How much of each list is not in the answer.",
+        "required": [
+          "filterProjectOmitted",
+          "filterSinceOmitted",
+          "harnessOptionsOmitted",
+          "machineOptionsOmitted",
+          "providerRowsOmitted",
+          "providerStatusesOmitted",
+          "warningsOmitted"
+        ],
+        "properties": {
+          "filterProjectOmitted": {
+            "$ref": "#/components/schemas/Count",
+            "description": "1 when the filter is too long."
+          },
+          "filterSinceOmitted": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "harnessOptionsOmitted": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "machineOptionsOmitted": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "providerRowsOmitted": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "providerStatusesOmitted": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "warningsOmitted": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TitleSource": {
+        "type": "string",
+        "description": "Where the title of a Session comes from.",
+        "enum": ["ai", "first-prompt", "agent-role", "id", "desktop"]
+      },
+      "UnavailableRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["Unavailable"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": ["object", "null"],
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnavailableReport": {
+        "type": "object",
+        "required": ["error", "ok", "requestFingerprint"],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/RevisionUnavailable"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [false]
+          },
+          "requestFingerprint": {
+            "type": "string",
+            "description": "The question for the current revision. It has no parts, so it is always the same.",
+            "enum": ["report-manifest:v1:{}"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnseenMachines": {
+        "type": "object",
+        "required": [
+          "kind",
+          "observedAt",
+          "omittedMachines",
+          "reason",
+          "skippedRows"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["unavailable"]
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "omittedMachines": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/UnseenMachinesReason"
+          },
+          "skippedRows": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnseenMachinesReason": {
+        "type": "string",
+        "enum": ["bootstrap-budget", "not-captured"]
+      },
+      "UntrustedForwardedProtocolRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["UntrustedForwardedProtocol"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UntrustedHostRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["UntrustedHost"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "VcsBranch": {
+        "type": "object",
+        "required": [
+          "firstObservedAt",
+          "lastObservedAt",
+          "name",
+          "provenance",
+          "webUrl"
+        ],
+        "properties": {
+          "firstObservedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "lastObservedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/VcsProvenance"
+          },
+          "webUrl": {
+            "type": ["string", "null"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "VcsCommit": {
+        "type": "object",
+        "required": ["hash", "observedAt", "provenance", "webUrl"],
+        "properties": {
+          "hash": {
+            "type": "string",
+            "minLength": 1
+          },
+          "observedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/VcsProvenance"
+          },
+          "webUrl": {
+            "type": ["string", "null"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "VcsContext": {
+        "type": "object",
+        "description": "The source control of the directory a Session worked in.",
+        "required": [
+          "branches",
+          "headCommit",
+          "partial",
+          "pullRequests",
+          "repository"
+        ],
+        "properties": {
+          "branches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VcsBranch"
+            },
+            "maxItems": 32
+          },
+          "headCommit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VcsCommit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "There was more than there is here."
+          },
+          "pullRequests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VcsPullRequest"
+            },
+            "maxItems": 16
+          },
+          "repository": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VcsRepository"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "VcsProvenance": {
+        "type": "string",
+        "enum": ["harness-recorded", "local-derived"]
+      },
+      "VcsPullRequest": {
+        "type": "object",
+        "required": ["number", "observedAt", "repository", "url"],
+        "properties": {
+          "number": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/PullRequestProvenance"
+          },
+          "repository": {
+            "type": ["string", "null"]
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "VcsRepository": {
+        "type": "object",
+        "required": ["host", "ownerPath", "provenance", "webUrl"],
+        "properties": {
+          "host": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ownerPath": {
+            "type": "string",
+            "minLength": 1
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/VcsProvenance"
+          },
+          "webUrl": {
+            "type": ["string", "null"]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "responses": {
+      "Refused400": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/BadRequestRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidOriginRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/MissingHostRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                      "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                      "MissingHost": "#/components/schemas/MissingHostRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused403": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UntrustedHostRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                      "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                      "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                      "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused404": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NotFoundRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "NotFound": "#/components/schemas/NotFoundRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused405": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/MethodNotAllowedRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "MethodNotAllowed": "#/components/schemas/MethodNotAllowedRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused413": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/RequestTooLargeRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "RequestTooLarge": "#/components/schemas/RequestTooLargeRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused414": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/RequestTooLargeRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "RequestTooLarge": "#/components/schemas/RequestTooLargeRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused500": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UnavailableRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                      "Unavailable": "#/components/schemas/UnavailableRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused502": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ResponseTooLargeRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "ResponseTooLarge": "#/components/schemas/ResponseTooLargeRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}

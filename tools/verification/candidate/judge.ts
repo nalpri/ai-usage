@@ -63,7 +63,7 @@ const invalid = (evidence: JsonValue): Verdict => ({ cases: [], evidence, reject
 const UNREADABLE = 'candidate.unreadable-answer';
 
 /**
- * How an application can keep the harness from observing it: a store that is none, a server that never listens or
+ * How an application can keep the harness from observing it: a store that cannot be read, a server that never listens or
  * never ends its work, a replay without an end. The reference was observed with the same means just before.
  */
 const KEEPS_FROM_OBSERVING: ReadonlySet<string> = new Set([

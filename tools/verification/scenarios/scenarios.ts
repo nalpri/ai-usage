@@ -4,6 +4,8 @@ import { cliRefusedLines } from './cli-refused-lines';
 import { cliReports } from './cli-reports';
 import { cliStoredLookups } from './cli-stored-lookups';
 import { cliWorkContext } from './cli-work-context';
+import { collectionClaudeHistories } from './collection-claude-histories';
+import { collectionCodexHistories } from './collection-codex-histories';
 import { configEffectiveValues } from './config-effective-values';
 import { configInvalidValues } from './config-invalid-values';
 import { delegationInterruptions } from './delegation-interruptions';
@@ -16,8 +18,10 @@ import { quotaProviderPoll } from './quota-provider-poll';
 import { quotaTwoAccounts } from './quota-two-accounts';
 import { quotaWindowCoverage } from './quota-window-coverage';
 import { reportPinnedRevision } from './report-pinned-revision';
+import { reportSessionsAtScaleSmall } from './report-sessions-at-scale-small';
 import { storeInterruptedWrite } from './store-interrupted-write';
 import { storeMissing } from './store-missing';
+import { storeRefusedVersions } from './store-refused-versions';
 
 /** Every scenario an implementation is held to. */
 export const SCENARIOS: readonly Scenario[] = [
@@ -40,4 +44,8 @@ export const SCENARIOS: readonly Scenario[] = [
   delegationJobs,
   delegationInterruptions,
   delegationRules,
+  collectionClaudeHistories,
+  reportSessionsAtScaleSmall,
+  collectionCodexHistories,
+  storeRefusedVersions,
 ];

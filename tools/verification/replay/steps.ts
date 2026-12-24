@@ -77,6 +77,6 @@ export const performSteps = async (
     await settle();
     return results;
   });
-  // Without results the engine ended by itself, which its own description tells.
+  // Without results the engine ended by itself or could not be asked, which its own description tells.
   return { engine: server, steps: result };
 };

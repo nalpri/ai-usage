@@ -18,7 +18,7 @@ import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { nameStartedTools, startedTools } from './process-numbers';
 import { restRequest, rpcResponse, withoutDeclaration } from './rest';
-import { readContent, type StoreDump } from './store-content';
+import { readContent, STORE_VERSION, type StoreDump } from './store-content';
 import { withoutTelemetry } from './telemetry';
 import { readWire } from './wire';
 
@@ -94,9 +94,11 @@ const writtenAt = (places: Places, wrong: Partial<Places> = {}): JsonValue => {
 const toolCall = (process: number, method: string | null, parameters: JsonValue = null) =>
   ({ arguments: ['app-server'], method, parameters, process, tool: 'codex' }) satisfies ToolCall;
 
+/** A store that the application uses. How one that it has to refuse is laid out is compared. */
 const STORE = [
   'CREATE TABLE facts (id INTEGER PRIMARY KEY, name TEXT, value_json TEXT)',
   `INSERT INTO facts VALUES (1, 'a', NULL), (2, 'b', '{"a":1,"b":2}')`,
+  `PRAGMA user_version = ${STORE_VERSION}`,
 ];
 
 /** The store that some statements make, as SQL reads it. */

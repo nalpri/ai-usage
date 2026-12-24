@@ -12,8 +12,15 @@ use crate::schema;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 const OPEN: &str = "openUsageStoreReader";
 
+/// How many steps of its programs SQLite takes between two looks at whether its work is still wanted.
+const STEPS_BETWEEN_LOOKS: i32 = 10_000;
+
 /// Reports sort tens of megabytes. With this cache and temporary tables in memory, no sort spills to the disk.
 const PAGE_CACHE_KIB: i64 = 65_536;
+
+/// What a connection that only reads keeps of the store. Several of them read at once, and the system keeps the file in
+/// memory too: with more, a server takes hundreds of megabytes and is not faster.
+const READ_CACHE_KIB: i64 = 8192;
 
 /// A read-only connection to a store, inside one transaction: every read of the snapshot sees the same state, whatever
 /// a writer commits meanwhile. Dropping it ends the transaction and closes the connection.
@@ -50,31 +57,52 @@ impl StoreSnapshot {
         read(&self.connection).map_err(|failure| StoreError::reading(operation, &self.path, failure))
     }
 
+    /// Makes a read fail soon after `is_unwanted` begins to say so, and each one after it.
+    pub fn interrupt_when(&mut self, is_unwanted: impl FnMut() -> bool + Send + 'static) -> Result<(), StoreError> {
+        self.connection
+            .progress_handler(STEPS_BETWEEN_LOOKS, Some(is_unwanted))
+            .map_err(|error| StoreError::reading(OPEN, &self.path, StoreFailure::Sqlite(error)))
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     fn open_validated(path: &Path) -> Result<Connection, StoreFailure> {
-        if private_files::metadata_of(path)?.is_none() {
-            return Err(StoreFailure::stated(
-                StoreErrorReason::StoreMissing,
-                "Usage store does not exist",
-            ));
-        }
-        let identity = private_files::inspect(path)?;
-        let connection = Connection::open_with_flags(
-            canonical_path(path)?,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        connection.busy_timeout(BUSY_TIMEOUT)?;
-        use_memory_for_sorts(&connection)?;
+        let connection = connect_read_only(path)?;
         connection.pragma_update(None, "query_only", true)?;
-        connection.pragma_update(None, "foreign_keys", true)?;
-        private_files::require_unchanged(path, identity)?;
         connection.execute_batch("BEGIN")?;
         schema::require_readable(&connection)?;
         Ok(connection)
     }
+}
+
+/// Fails with `store-missing` when there is no store.
+pub fn require_present(path: &Path) -> Result<(), StoreFailure> {
+    if private_files::metadata_of(path)?.is_some() {
+        return Ok(());
+    }
+    Err(StoreFailure::stated(
+        StoreErrorReason::StoreMissing,
+        "Usage store does not exist",
+    ))
+}
+
+/// Opens a store that may have any version, for a backup. Everything else reads through a [`StoreSnapshot`].
+pub fn connect_read_only(path: &Path) -> Result<Connection, StoreFailure> {
+    require_present(path)?;
+    let path = &private_files::absolute(path)?;
+    let identity = private_files::inspect(path)?;
+    let connection = Connection::open_with_flags(
+        canonical_path(path)?,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+    use_memory_for_sorts(&connection)?;
+    connection.pragma_update(None, "cache_size", -READ_CACHE_KIB)?;
+    connection.pragma_update(None, "foreign_keys", true)?;
+    private_files::require_unchanged(path, identity)?;
+    Ok(connection)
 }
 
 pub fn use_memory_for_sorts(connection: &Connection) -> Result<(), rusqlite::Error> {

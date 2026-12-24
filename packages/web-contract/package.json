@@ -9,6 +9,7 @@
     "./errors": "./src/errors.ts",
     "./schema-conventions": "./src/schema-conventions.ts",
     "./report": "./src/report.ts",
+    "./rpc-error-families": "./src/rpc-error-families.generated.ts",
     "./rpc-get-paths": "./src/rpc-get-paths.generated.ts",
     "./rpc-procedure-table": "./src/rpc-procedure-table.ts",
     "./session": "./src/session.ts",
@@ -23,7 +24,7 @@
   "scripts": {
     "check": "bun x --no-install --package @typescript/native tsc --noEmit",
     "format": "biome format --write .",
-    "generate": "bun scripts/generate-rpc-get-paths.ts",
+    "generate": "bun scripts/generate-rpc-get-paths.ts && bun scripts/generate-rpc-error-families.ts",
     "lint": "biome check .",
     "test": "bun test"
   },

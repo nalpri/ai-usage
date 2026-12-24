@@ -9,6 +9,7 @@ import {
   CANDIDATE_MUTATIONS,
   SILENT_SERVER,
   STORE_DESTROYED,
+  STORE_REPLACED_BY_DIRECTORY,
   UNREADABLE_ANSWERS,
   UNREPEATABLE_LOG,
 } from '../faults/candidate';
@@ -17,7 +18,7 @@ import type { ReferenceTree } from '../reference/materialize';
 import { VerificationRefusal } from '../refusal';
 import { recordOf, valueAt } from '../replay/action';
 import { type Alteration, withAlteration } from '../replay/alterations';
-import { compareObservations, rejectionsOf } from '../replay/comparison';
+import { compareObservations, placesOf, rejectionsOf } from '../replay/comparison';
 import { withFault } from '../replay/faults';
 import { missedCases } from '../replay/judge';
 import { CANDIDATE_PROGRAMS, candidateAdapter } from '../replay/native-adapter';
@@ -91,10 +92,12 @@ const detectsCandidateMutations = comparingCheck({
     return judgeChallenges(
       pairs.map(({ candidate, reference, scenario }, index) => {
         const mutation = CANDIDATE_MUTATIONS[index] as Mutation;
+        const discrepancies = compareObservations(scenario, reference, candidate);
         return {
           expected: rejectionsExpectedOf(mutation),
           fault: mutation.id,
-          observed: rejectionsOf(compareObservations(scenario, reference, candidate)),
+          observed: rejectionsOf(discrepancies),
+          places: placesOf(discrepancies),
         };
       }),
     );
@@ -231,13 +234,25 @@ const judgesEachScenarioAlone: Check = {
         observed: await rejectionsWith('silent', [SILENT_SERVER], [storeMissing, quotaProviderPoll]),
       },
       {
-        expected: [{ code: 'fail', identity: quotaTwoAccounts.id }, { code: 'replay.store-unreadable' }],
+        expected: [
+          { code: 'fail', identity: quotaTwoAccounts.id },
+          { code: 'invariant', identity: 'quota.two-accounts/endings' },
+          { code: 'invariant', identity: 'quota.two-accounts/unsound-stores' },
+          { code: 'invariant', identity: 'quota.two-accounts/feed' },
+          { code: 'parity.result', identity: 'quota.two-accounts/parity/feed' },
+          { code: 'parity.stored', identity: 'quota.two-accounts/parity/feed' },
+        ],
         fault: 'command that destroys the store',
         observed: await rejectionsWith('destroyed', [STORE_DESTROYED], [quotaTwoAccounts]),
       },
+      {
+        expected: [{ code: 'fail', identity: quotaTwoAccounts.id }, { code: 'replay.store-unreadable' }],
+        fault: 'command that puts a directory in the place of the store',
+        observed: await rejectionsWith('replaced', [STORE_REPLACED_BY_DIRECTORY], [quotaTwoAccounts]),
+      },
     ]);
   },
-  timeoutMs: timeoutFor(7 * RUNS_PER_JUDGEMENT),
+  timeoutMs: timeoutFor(8 * RUNS_PER_JUDGEMENT),
 };
 
 const loadsNativePrograms: Check = {

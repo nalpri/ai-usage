@@ -1,0 +1,430 @@
+//! The engine with the TypeScript programs it has to work with. They need `bun` and the installed packages, so these
+//! tests only run when they are asked for:
+//!
+//! ```text
+//! bun install --frozen-lockfile --ignore-scripts
+//! cargo test -p ai-usage-engine --test live -- --ignored
+//! ```
+#![allow(clippy::panic, clippy::unwrap_used, reason = "helpers of the tests below")]
+
+#[path = "../../ai-usage-store-writer/tests/older_stores/mod.rs"]
+mod older_stores;
+mod story;
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use ai_usage_config::catalogue::SourceId;
+use ai_usage_control::identity::TargetId;
+use older_stores::OlderStores;
+use serde_json::Value;
+use support::{Machine, answering};
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// A TypeScript program of the repository, for the machine.
+fn typescript(machine: &Machine, program: &str, arguments: &[&str]) -> std::process::Command {
+    let path = std::env::var_os("PATH").unwrap();
+    let bun = std::env::split_paths(&path)
+        .map(|directory| directory.join("bun"))
+        .find(|program| program.is_file())
+        .unwrap_or_else(|| panic!("bun is not on the PATH"));
+    // With such a directory, a library of the TypeScript engine starts a client of its own, and not the one of the tests.
+    assert!(!machine.path("home/.claude").exists());
+    let mut process = machine.program(bun);
+    process
+        .arg("--no-env-file")
+        .arg(repository().join(program))
+        .args(arguments)
+        .env("NO_COLOR", "1");
+    process
+}
+
+async fn run(machine: &Machine, program: &str, arguments: &[&str]) -> Output {
+    let mut process = typescript(machine, program, arguments);
+    tokio::task::spawn_blocking(move || process.output())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn text(output: &[u8]) -> &str {
+    std::str::from_utf8(output).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript client, which needs bun and the installed packages"]
+async fn the_typescript_client_drives_the_engine() {
+    let machine = Machine::new(&answering());
+    let _engine = machine.serve().await;
+    let paths = machine.paths();
+    let rendezvous = paths.rendezvous.to_str().unwrap();
+    let arguments = [rendezvous, TargetId::of(&paths).as_str()].map(str::to_owned);
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let output = run(&machine, "crates/ai-usage-engine/tests/live/client.js", &arguments).await;
+    assert!(output.status.success(), "{output:?}");
+    let understood: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(understood["status"]["readiness"], "ready");
+    assert_eq!(understood["ran"]["state"], "succeeded");
+    // The report of the start does not have the reading that the run made.
+    let first = &understood["status"]["sourceControl"]["publication"]["revision"];
+    let second = &understood["published"]["output"]["publication"]["revision"];
+    assert!(
+        first.is_string() && second.is_string() && first != second,
+        "{first} {second}"
+    );
+    assert_eq!(understood["refused"]["code"], "command-failed");
+    assert_eq!(understood["again"]["admission"], "coalesced");
+    assert_eq!(understood["reused"]["error"]["code"], "command-rejected");
+    assert_eq!(understood["late"]["disposition"], "already-completed");
+    assert_eq!(understood["early"]["disposition"], "cancelled");
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript command line, which needs bun and the installed packages"]
+async fn the_typescript_command_line_reads_a_store_that_only_this_engine_opened() {
+    let machine = Machine::new(&answering());
+    std::fs::remove_file(machine.path("home/.config/ai-usage/machine.json")).unwrap();
+    let engine = machine.serve().await;
+    machine.ran(SourceId::CodexUsageLimits).await;
+    assert_eq!(engine.stop().await.0, Some(0));
+    let stored = run(&machine, "apps/cli/src/main.ts", &["quota", "--stored", "--json"]).await;
+    let shown: Value = serde_json::from_slice(&stored.stdout).unwrap_or_else(|_| panic!("{stored:?}"));
+    assert_eq!(shown["providers"][0]["windows"][0]["usedPercent"], 20, "{shown}");
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn a_check_and_a_backup_say_what_the_typescript_engine_says() {
+    let machine = Machine::new(&answering());
+    let same = async |mode: &[&str]| {
+        let expected = run(&machine, "apps/usage-engine/src/main.ts", mode).await;
+        let found = machine.run(mode).await;
+        assert_eq!(found.status.code(), expected.status.code(), "{found:?} {expected:?}");
+        assert_eq!(text(&found.stderr), text(&expected.stderr));
+        let of = |output: &Output| -> Value { serde_json::from_slice(&output.stdout).unwrap() };
+        (of(&found), of(&expected))
+    };
+    let check = async || {
+        let (found, expected) = same(&["check"]).await;
+        assert_eq!(found, expected);
+    };
+    check().await;
+    let engine = machine.serve().await;
+    machine.ran(SourceId::CodexUsageLimits).await;
+    check().await;
+
+    let (mut found, mut expected) = same(&["backup", "--to", "copies"]).await;
+    for report in [&mut found, &mut expected] {
+        // Each copy has a name and a date of its own.
+        assert!(report["file"].take().is_string());
+        assert!(report["manifest"]["createdAt"].take().is_string(), "{report}");
+        report["manifest"]["file"].take();
+        report["manifest"]["sha256"].take();
+    }
+    assert_eq!(found, expected);
+
+    engine.signal(rustix::process::Signal::KILL);
+    engine.ended().await;
+    check().await;
+    std::fs::write(machine.path("state/rendezvous.json"), "{").unwrap();
+    check().await;
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript engine and command line, which need bun and the installed packages"]
+async fn the_typescript_command_line_drives_the_engine() {
+    let machine = Machine::new("exit 3");
+    // The report that this engine cannot make yet, made by the engine that can.
+    let publish = r#"{"command":{"command":"publish"},"commandId":"command-1","protocolVersion":5}"#;
+    let published = run(&machine, "apps/usage-engine/src/main.ts", &["once", publish]).await;
+    assert!(published.status.success(), "{published:?}");
+
+    let engine = machine.serve().await;
+    let revision = machine.status().await.source_control.publication.revision;
+    assert!(revision.is_some());
+    let first = run(&machine, "apps/cli/src/main.ts", &["quota"]).await;
+    assert!(first.status.success(), "{first:?}");
+    assert!(text(&first.stdout).contains("No stored provider usage-limit observation is available."));
+    assert!(text(&first.stderr).contains("Codex"), "{first:?}");
+
+    machine.behaves(&answering());
+    let fresh = run(&machine, "apps/cli/src/main.ts", &["quota"]).await;
+    assert!(fresh.status.success(), "{fresh:?}");
+    let shown = text(&fresh.stdout);
+    assert!(
+        shown.contains("Codex subscription quota") && shown.contains("20%"),
+        "{shown}"
+    );
+    let asked = machine.noted("processes").len();
+    let stored = run(&machine, "apps/cli/src/main.ts", &["quota", "--stored", "--json"]).await;
+    let stored: Value = serde_json::from_slice(&stored.stdout).unwrap();
+    assert_eq!(stored["providers"][0]["windows"][0]["usedPercent"], 20);
+    assert_eq!(machine.noted("processes").len(), asked);
+
+    let label = run(&machine, "apps/cli/src/main.ts", &["machine", "set-label", "Desk"]).await;
+    assert!(!label.status.success(), "{label:?}");
+    assert!(machine.ran(SourceId::CodexUsageLimits).await.last_success_at.is_some());
+    // Two readings, and the same report.
+    assert_eq!(machine.status().await.source_control.publication.revision, revision);
+    assert_eq!(engine.stop().await.0, Some(0));
+}
+
+/// The notes that are not compared.
+const ONLY_THERE: [&str; 10] = [
+    // A quota reading changes no report of this engine, so it counts no change of the data for one, and publishes none.
+    "dataTarget",
+    "previousPublishedGeneration",
+    "publicationDataGeneration",
+    "requestTarget",
+    "servedProjectionChanged",
+    // Fewer reports are published, so fewer are deleted.
+    "deletedBytes",
+    "deletedRevisions",
+    "deletedRows",
+    "expiredRevisions",
+    // This engine observes no Skills yet.
+    "skillObservationsDeleted",
+];
+
+/// What an engine told, one text for the start and the first command, one for each other command, and one for the stop.
+///
+/// It leaves out what only the TypeScript engine does: the index of Work branches, a source that this engine does not have,
+/// and the publications that follow a quota reading, each with its retention. Such a publication may also be the one that
+/// a command waits for, and is not left out then. A publication and a run that a command asks for go on together, so
+/// their order is not compared.
+fn told_by(mut events: Vec<Value>) -> Vec<String> {
+    events.retain(|event| {
+        event["boundary"] != "work.branches" && event["annotations"]["sourceId"] != "executors.capabilities"
+    });
+    let mut told = Vec::new();
+    for events in events.split_inclusive_mut(|event| event["boundary"] == "engine.command") {
+        let asks_for_one = events.last().is_some_and(|event| {
+            let command = event["annotations"]["command"].as_str();
+            matches!(command, Some("publish" | "set-source-enabled"))
+        });
+        let is_later =
+            |event: &Value, boundary| event["boundary"] == boundary && event["annotations"]["phase"] != "startup";
+        let follows_a_reading = |event: &Value| {
+            let count = |name: &str| event["annotations"][name].as_u64();
+            is_later(event, "publication") && count("dataTarget") > count("previousPublishedGeneration")
+        };
+        let published = events.iter().filter(|event| is_later(event, "publication")).count();
+        let not_asked_for = published.saturating_sub(usize::from(asks_for_one));
+        let after_readings = events.iter().filter(|event| follows_a_reading(event)).count();
+        let mut publications = after_readings.min(not_asked_for);
+        let mut retentions = publications;
+        let mut lines = Vec::new();
+        for event in events {
+            let left_out = if follows_a_reading(event) {
+                &mut publications
+            } else if is_later(event, "retention") {
+                &mut retentions
+            } else {
+                &mut 0
+            };
+            if *left_out > 0 {
+                *left_out -= 1;
+                continue;
+            }
+            let notes = event["annotations"].as_object_mut().unwrap();
+            notes.retain(|name, _| !ONLY_THERE.contains(&name.as_str()));
+            lines.push(story::summary(event));
+        }
+        lines.sort();
+        told.push(lines.join("\n"));
+    }
+    told
+}
+
+/// The members of an event in their order, and which program wrote it. No instance has the id of another one.
+fn frame(event: &Value) -> (Vec<&String>, Value) {
+    let mut resource = event["resource"].clone();
+    assert!(resource["instanceId"].take().is_string());
+    let same = serde_json::json!([event["schemaVersion"], event["event"], resource]);
+    (event.as_object().unwrap().keys().collect(), same)
+}
+
+/// A machine with a store of the last release, in which something was changed.
+fn with_store(statement: &str) -> Machine {
+    let stores = OlderStores::load();
+    let machine = Machine::new(&answering());
+    let store = machine.path("store/usage.sqlite");
+    stores.build(stores.released_ones().last().unwrap(), &store);
+    rusqlite::Connection::open(store)
+        .unwrap()
+        .execute_batch(statement)
+        .unwrap();
+    machine
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_tell_the_same_events() {
+    // Half a character takes more bytes in a report of the TypeScript engine.
+    let machine = || with_store(r"UPDATE usage_rows SET row_json = replace(row_json, '\ud83d', '')");
+    let mut attempts = 0;
+    let reference = loop {
+        let reference = machine();
+        let engine = typescript(&reference, "apps/usage-engine/src/main.ts", &["serve", "--port", "0"]);
+        let engine = reference.ready(reference.start_program(engine)).await;
+        story::tell(&reference, engine).await;
+        // When one write takes too long, it drops its events for half a minute.
+        let said = std::fs::read_to_string(reference.path("errors")).unwrap();
+        if !said.contains("Wide-event file") {
+            break reference;
+        }
+        attempts += 1;
+        assert!(attempts < 3, "the machine is too busy: {said}");
+    };
+    let found = machine();
+    let engine = found.serve().await;
+    story::tell(&found, engine).await;
+    let (expected, found) = (story::events(&reference), story::events(&found));
+    for kind in ["migration", "source.run", "engine.command"] {
+        let of_kind = |events: &[Value]| events.iter().position(|event| event["boundary"] == kind).unwrap();
+        assert_eq!(frame(&found[of_kind(&found)]), frame(&expected[of_kind(&expected)]));
+    }
+    let (expected, found) = (told_by(expected), told_by(found));
+    assert_eq!(expected.len(), 12, "one for each command, and the stop");
+    for (found, expected) in found.iter().zip(&expected) {
+        assert_eq!(found, expected);
+    }
+    assert_eq!(found.len(), expected.len());
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_tell_the_same_of_a_single_command() {
+    for behaviour in [answering(), "exit 3".to_owned()] {
+        let ask = r#"{"command":{"command":"run-source","sourceId":"codex.usage-limits"},"commandId":"one","protocolVersion":5}"#;
+        let reference = Machine::new(&behaviour);
+        let output = run(&reference, "apps/usage-engine/src/main.ts", &["once", ask]).await;
+        let found = Machine::new(&behaviour);
+        assert_eq!(found.run(&["once", ask]).await.status.code(), output.status.code());
+        let told = told_by(story::events(&found));
+        assert_eq!(told, told_by(story::events(&reference)));
+        assert!(told.concat().contains("source.run"), "{told:?}");
+
+        // Then a stored reading cannot be read, and there is no new one.
+        for machine in [&reference, &found] {
+            let store = rusqlite::Connection::open(machine.path("store/usage.sqlite")).unwrap();
+            let damage = "UPDATE provider_quota_observations SET reset_credits_json = '{'";
+            store.execute(damage, []).unwrap();
+            machine.behaves("exit 3");
+        }
+        run(&reference, "apps/usage-engine/src/main.ts", &["once", ask]).await;
+        found.run(&["once", ask]).await;
+        let told = told_by(story::events(&found));
+        assert_eq!(told, told_by(story::events(&reference)));
+        assert!(told[1].contains(r#""inputCount":0"#), "{told:?}");
+    }
+}
+
+/// What a program copied for a terminal, one text for each event, without what is never the same twice. It leaves out the
+/// events that only the TypeScript engine has. A success shows its steps or not by how long they took, so at `info` only
+/// its first line is compared.
+fn shown_by(output: &Output, level: &str) -> Vec<String> {
+    let is_first = |line: &str| line.get(8..9) == Some(".") && line.contains("Z  \u{1b}[");
+    let mut events: Vec<Vec<String>> = Vec::new();
+    for line in text(&output.stderr).lines() {
+        if is_first(line) {
+            events.push(Vec::new());
+        } else if line.starts_with("usage-engine ") {
+            continue;
+        }
+        let is_shared = |word: &&str| !word.split_once('=').is_some_and(|(name, _)| ONLY_THERE.contains(&name));
+        let words = line
+            .split(' ')
+            .filter(is_shared)
+            .map(|word| match word.split_once('=') {
+                Some((name @ ("event" | "instance" | "publishedAt" | "queueDelayMs" | "revision"), _)) => {
+                    format!("{name}=")
+                }
+                _ if word.ends_with("ms") && word.starts_with(|first: char| first.is_ascii_digit()) => "ms".to_owned(),
+                _ if is_first(line) && word.ends_with('Z') => "time".to_owned(),
+                _ => word.to_owned(),
+            });
+        let words: Vec<String> = words.collect();
+        events.last_mut().unwrap().push(words.join(" "));
+    }
+    events.retain(|event| {
+        let has = |text: &str| event.iter().any(|line| line.contains(text));
+        // The report of the start has no request before it.
+        let is_after_a_reading = event[0].contains("  publication  ") && has("queueDelayMs=");
+        !is_after_a_reading && !has("  work.branches  ") && !has("sourceId=executors.capabilities")
+    });
+    if level == "info" {
+        for event in &mut events {
+            if event[0].contains('✓') {
+                event.truncate(1);
+            }
+        }
+    }
+    let mut events: Vec<String> = events.iter().map(|event| event.join("\n")).collect();
+    events.sort();
+    events.dedup();
+    events
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_show_the_same_on_a_terminal() {
+    let ask =
+        r#"{"command":{"command":"run-source","sourceId":"codex.usage-limits"},"commandId":"one","protocolVersion":5}"#;
+    for behaviour in [answering(), "exit 3".to_owned()] {
+        for level in ["debug", "info", "warn", "error"] {
+            let show = async |machine: &Machine, mut engine: std::process::Command| {
+                engine
+                    .args(["once", ask])
+                    .env("LOG_FORMAT", "pretty")
+                    .env("LOG_LEVEL", level);
+                let output = tokio::task::spawn_blocking(move || engine.output())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(!story::events(machine).is_empty());
+                shown_by(&output, level)
+            };
+            let reference = Machine::new(&behaviour);
+            let engine = typescript(&reference, "apps/usage-engine/src/main.ts", &[]);
+            let expected = show(&reference, engine).await;
+            let found = Machine::new(&behaviour);
+            let engine = found.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+            assert_eq!(show(&found, engine).await, expected, "{level}");
+            assert_eq!(
+                expected.is_empty(),
+                level == "error" || (level == "warn" && behaviour != "exit 3"),
+                "{level}"
+            );
+        }
+    }
+}
+
+/// The TypeScript engine ends when its first report fails, so nothing more is compared.
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_tell_the_same_of_a_first_report_that_fails() {
+    let ask = r#"{"command":{"command":"publish"},"commandId":"one","protocolVersion":5}"#;
+    let machine = || {
+        with_store(
+            "CREATE TRIGGER refusal BEFORE INSERT ON served_report_rows
+             BEGIN SELECT RAISE(ABORT, 'no report'); END",
+        )
+    };
+    let reference = machine();
+    run(&reference, "apps/usage-engine/src/main.ts", &["once", ask]).await;
+    let found = machine();
+    found.run(&["once", ask]).await;
+    let summaries = |machine| story::events(machine).iter().map(story::summary).collect::<Vec<_>>();
+    let first = |events: Vec<String>| events.into_iter().find(|event| event.starts_with("publication"));
+    let told = first(summaries(&found));
+    assert_eq!(told, first(summaries(&reference)));
+    assert!(told.unwrap().contains("storage-failure"));
+}

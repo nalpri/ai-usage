@@ -1,0 +1,20 @@
+{
+  "name": "@ai-usage/api-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./quota": "./generated/quota.ts",
+    "./report": "./generated/report.ts",
+    "./session": "./generated/session.ts",
+    "./schemas": "./generated/schemas.ts"
+  },
+  "scripts": {
+    "build": "bun run generate",
+    "check": "bun run generate && bun x --no-install --package @typescript/native tsc --noEmit",
+    "format": "biome format --write .",
+    "generate": "bun ../../tools/api-client/generate.ts",
+    "lint": "biome check .",
+    "test": "bun run generate && bun test"
+  }
+}

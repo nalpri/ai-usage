@@ -8,12 +8,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use ai_usage_store::json::stringify;
+use ai_usage_domain::json_output::stringify;
+use ai_usage_platform::clock::Clock;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{
-    QuotaBatch, QuotaCursorUpdate, QuotaItem, QuotaSourceKey, clear_cursors, import_batch, record_attempt,
-    retain_observations,
+    QuotaBatch, QuotaCursorUpdate, QuotaItem, QuotaSourceKey, clear_cursors, import_answer, import_batch,
+    record_attempt, retain_observations,
 };
 use jiff::Timestamp;
 use rusqlite::types::ValueRef;
@@ -45,7 +46,10 @@ const TABLES: [(&str, &str); 7] = [
 
 fn new_store(directory: &TempDir) -> (StoreWriter, PathBuf) {
     let path = directory.path().join("usage-store.sqlite");
-    (StoreWriter::open(&path).unwrap(), path)
+    (
+        StoreWriter::open(&path, &Clock::from_environment().unwrap()).unwrap(),
+        path,
+    )
 }
 
 fn text_of(value: &Value) -> String {
@@ -209,6 +213,50 @@ fn observations_in(path: &std::path::Path) -> i64 {
 }
 
 /// The readers take such an observation for one without windows. A source that hands it over has lost them.
+#[test]
+fn an_answer_is_stored_with_its_success_or_not_at_all() {
+    let directory = TempDir::new().unwrap();
+    let (mut writer, path) = new_store(&directory);
+    let source = QuotaSourceKey {
+        provider_key: "codex".to_owned(),
+        machine_id: "machine".to_owned(),
+        source_key: "app-server".to_owned(),
+    };
+    let successes = |path: &std::path::Path| {
+        let store = StoreSnapshot::open(path).unwrap();
+        rows_of(&store, "provider_quota_source_state", "cursor_key")
+    };
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON provider_quota_source_state
+                  BEGIN SELECT RAISE(ABORT, 'refused'); END";
+    let change = |writer: &mut StoreWriter, sql: &'static str| {
+        writer
+            .transaction("change", |transaction| Ok(transaction.execute_batch(sql)?))
+            .unwrap();
+    };
+
+    change(&mut writer, refuse);
+    assert!(import_answer(&mut writer, &batch([reading(1)]), &source, "refresh").is_err());
+    assert_eq!((observations_in(&path), successes(&path).as_str()), (0, "[]"));
+
+    change(&mut writer, "DROP TRIGGER refuse");
+    let answer = batch([reading(1)]);
+    assert_eq!(
+        import_answer(&mut writer, &answer, &source, "refresh")
+            .unwrap()
+            .inserted,
+        1
+    );
+    assert_eq!(observations_in(&path), 1);
+    let together = successes(&path);
+
+    // The rows are those of two calls.
+    let apart = TempDir::new().unwrap();
+    let (mut writer, path) = new_store(&apart);
+    import_batch(&mut writer, &answer).unwrap();
+    record_attempt(&mut writer, &source, "refresh", true, answer.imported_at).unwrap();
+    assert_eq!(together, successes(&path));
+}
+
 #[test]
 fn an_observation_without_a_list_of_windows_is_refused_before_anything_is_stored() {
     let directory = TempDir::new().unwrap();

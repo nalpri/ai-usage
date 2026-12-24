@@ -170,6 +170,10 @@ implementation has at the same place, because digests of its path are stored.
 | `delegation.jobs` | A simulation starts nothing. One key starts one read-only review, which is told that it is one. That it ran, that it holds and that its owner wants it stay three facts |
 | `delegation.interruptions` | A review that runs keeps others from starting. It is cancelled, lost with an engine that was killed, or ended with one that was told to stop, and its place is free again |
 | `delegation.rules` | Who may review is what the owner of the machine wrote down: rules saved over what was read, a reserve, a fact nobody knows, and nothing started on rules that changed |
+| `report.sessions-at-scale-small` | Three hundred Sessions, one of them with five sub-agents. Searches, filters, orders with ties, lists followed to their last page, neighbours, campaigns, their names, activity by the hour, and the questions that are refused |
+| `store.refused-versions` | A store of a later or an earlier version, one without a table, one with a broken page and a file that is no store. Everybody who meets one says why, no provider is asked, and what is there stays as it is |
+| `collection.claude-histories` | Forked, resumed, damaged, growing and emptied transcripts, and sub-agents that only a file beside them names. Each call counts once, and what cannot be read is said, retires no Session and is read again later. The same histories collected again write nothing |
+| `collection.codex-histories` | Rollouts that are copied, compressed, damaged, taken up again and still written, with records as long as they can be and letters that a reader meets in two parts. Each answer counts once, and so does a summary. What changes while the source is disabled is read once it is enabled again |
 
 Every scenario runs twice and the two observations must be equal. The checks of
 one verification share the first of these runs: it is also the one that other
@@ -178,12 +182,24 @@ scenario then has facts of its own to meet, so that two runs that fail alike do
 not pass. Four facts hold for every action of every scenario: each process
 ends as expected, none is left running, only the expected public files change,
 and the store is sound: once created it stays, SQLite finds it intact, it has the
-reference's version, and only its owner can open it. A probe of the harness that
-fails gives no verdict. A server that closes on a request, or a command that
-hangs, fails the application. So does a tool server that never answers, answers
-late or says more than anybody reads: its client asks nothing after the first
-question without an answer, and always ends in time. It also reports an answer
-that nobody waited for and a last line without an end.
+reference's version, and only its owner can open it. An answer in a shape that a
+fact cannot read misses that fact. A probe of the harness that fails gives no
+verdict. A server that closes on a request, or a command that hangs, fails the
+application. So does a tool server that never answers, answers late or says more
+than anybody reads: its client asks nothing after the first question without an
+answer, and always ends in time. It also reports an answer that nobody waited
+for and a last line without an end.
+
+A scenario brings files as text, or as base64 for bytes that are no text. It may
+also add to the end of a file that is there, which stays the same file, as a
+coding tool does with the transcript it keeps open.
+
+A scenario may also put a store in the place of the application's own. It is read
+at once, so what the next action does to it is told from that store. For stores
+that the application has to refuse, `scenarios/recorded-store.ts` makes copies of
+one that the reference recorded from synthetic data, so that every implementation
+meets the same bytes. A store of another version, or one that cannot be read, is
+compared by its bytes as well, after an engine as after a reader.
 
 A scenario may kill the application at a named *interruption point*: once a
 quota import has written its events and cursors, or once a publication has
@@ -248,7 +264,7 @@ name:
 | `assigned-places` | Other directories and ports given by the harness | Which of them a value points to |
 | `row-order` | Another order of stored rows | Every row, repeated ones included |
 | `tool-start-order` | Another order between two started tools | The requests to each one, their order and their parameters |
-| `store-layout` | Other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order. What a reader does to the files, see [Readers](#readers) |
+| `store-layout` | In a store of the reference's version: other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order. What a reader does to the files, see [Readers](#readers) |
 | `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
 | `file-identities` | Another device and inode for a file whose identity the store keeps | Which file it is. A pair of numbers that no file has stays as it is |
 | `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, whether `engine/rendezvous.json` or the writer's lock is left behind, an `engine/` that others can open, and whether only their owner can open the caches. Two runs of one implementation must also change the same private files |
@@ -290,7 +306,8 @@ a change of files. All of these fail the comparison of files, the shared case
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one
 whose store is rewritten or whose JSON keys change order, printed or stored.
-Each deliberate fault must be rejected by exactly the cases it breaks. A fault alters one place of the source, one answer, one question, or adds one side
+Each deliberate fault that `verification control` lists must be rejected by
+exactly the cases it breaks. A fault alters one place of the source, one answer, one question, or adds one side
 effect. The pinned reference is never edited: an altered file is mounted over
 the original in one sandbox.
 
@@ -367,7 +384,7 @@ scenario, the first differences and every case they belong to. A candidate whose
 two runs differ fails: there is nothing to compare in what it does once.
 
 - An answer that a scenario cannot read fails that scenario. So does a server that
-  never listens, a store that is none afterwards, and a run without an end: the
+  never listens, a store that cannot be read afterwards, and a run without an end: the
   reference was observed by the same means just before. A scenario that could not
   be judged for another reason is `invalid`. Neither hides what the others found.
 - A candidate passes when every scenario asked for passes, once and with all its
@@ -402,7 +419,18 @@ An engine that serves is found by the document it publishes. The harness reads
 `engine/rendezvous.json` while the engine runs, as a client of the reference does:
 its five fields, the target, the port, the version of the protocol, and that only
 its owner can open the file and its directory. What a client would refuse it for
-is told as `discovery` beside the server.
+is told as `discovery` beside the server. A document that is absent, cut short,
+in a directory that nobody can enter yet, or still under the second name it was
+published from is waited for, as long as for the server itself. Anything else
+counts once the document no longer changes. In one replay, documents that are
+there and never become right have that time once between them, without the time
+each took to appear: the fault is told of each start of the engine, and the
+replay still ends.
+
+The engine is asked all the same, and its answers are compared. Only a document
+without a token that a client could send leaves nothing to ask it with. The
+action then has no answers, and says why. The engine is stopped while it may
+still be at work, so two such runs may differ in what it stored.
 
 A candidate answers a procedure at `POST /api/v1/<namespace>/<procedure>`, with
 plain JSON in both directions and one shape of refusal:
@@ -434,7 +462,7 @@ pinned reference misses that case, and so does a port that ignores the decision.
 | Decision | Where it is held |
 | --- | --- |
 | A quota reading alone publishes no report. The next publication carries it, and an engine that starts publishes once | `quota.provider-poll/reading-publishes-no-report`, and the comparison of every scenario |
-| Above 50,000 Sessions a publication fails once with a clear error and is not tried again for ever | Not held yet. 50,001 Sessions are too heavy for a scenario: the packet that ports the publication owes it, beside the workload `publication-160000` |
+| Above 50,000 Sessions a publication fails once with a clear error and is not tried again for ever | [`crates/ai-usage-engine/tests/publication.rs`](../crates/ai-usage-engine/tests/publication.rs), `a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_until_it_changes`: 50,001 Sessions are too heavy for a scenario. The workload `publication-160000` is above the limit, so there is still no measure of it |
 
 A scenario must state facts that hold with and without these decisions. One whose
 facts are untrue of the reference so changed is `invalid` for a candidate, with

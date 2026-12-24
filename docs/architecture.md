@@ -224,6 +224,7 @@ Use [Public package interfaces](public-package-interfaces.md) for import paths.
 | `usage-engine-runtime`, `usage-engine-control` | Write-side services and the separate operational protocol |
 | `report-data` | Stored projections and portable report assembly |
 | `web-contract`, `design-system` | Browser-safe types, procedures and shared components |
+| `api-client` | Generated client of the web API of the [Rust candidate](#rust-candidate) |
 | `skills`, `mcp-adapter` | Local file workflows and the separate [MCP protocol boundary](mcp.md) |
 | `effect-runtime` | Execution-scoped measurement, sanitization and event delivery |
 
@@ -232,7 +233,7 @@ Use [Public package interfaces](public-package-interfaces.md) for import paths.
 The crates under `crates/` port the engine, the store, the reports, the web API,
 the CLI and the MCP server to Rust ([plan 163](../plans/163-rust-backend-and-static-web.md)).
 They stand beside the packages above. No script, launcher or build of the
-application starts or bundles them, and a program that is not ported yet exits
+current application starts or bundles them, and a program that is not ported yet exits
 with status 64 without touching anything. The TypeScript application remains the
 product and the specification.
 
@@ -259,6 +260,40 @@ domain. That is no guarantee: another crate can do the same, and the check does
 not see the standard library. That the domain takes its facts as arguments, and
 reads no file, clock or environment, is for the review.
 Time zone rules come from the host, through `jiff`.
+
+The web server answers `POST /api/v1/<namespace>/<procedure>` with plain JSON
+and describes itself at `GET /api/v1/openapi.json`. The types of
+`ai-usage-contract` are the only source of that description and of the
+[client made from it](generated-tooling-ownership.md). The client checks a whole
+answer before a page or a cache gets any of it, so a page that is older than the
+server fails with a cause instead of showing a wrong value. The
+[crate documentation](../crates/ai-usage-contract/src/lib.rs) says how to add an
+operation. Only `ai-usage-web` may open a connection to another machine, for the
+public page that `quota.announcements` reads.
+
+The web server also gives the pages, as files. They are the pages of
+`apps/web`: [static-app](../apps/web/static-app/shell-adapter.ts) holds routes
+that render the current ones without a server load, and a
+[client](../apps/web/static-app/rpc-client.ts) that implements the interface of
+the current one over the generated client. An operation the server does not have
+fails there with a typed error, which each page shows in its own place. Every
+page starts from one document, the shell. The build names its inline scripts by
+their hash in the content security policy, and lists the paths that are pages.
+An unknown address is a 404 that the application presents, a file that is not
+there a plain 404, and an unknown API its JSON error. No answer carries the date
+of a file, because a browser would then keep the shell of another build. The
+TypeScript server keeps its own build of the same sources.
+
+The pages follow the engine through the web server, at the address the
+TypeScript server has for it, `/api/source-control`. Each page has a stream of
+its own, which tells the last state, then what changes, and says why before it
+ends. An engine lets 64 clients follow it, so the server follows it once for all
+the pages, from the first one that opens to the last one that leaves. A page that
+opens in between asks once whether the engine is there, and is then told what the
+others know. The four commands of the pages go
+through `/api/source-control/command`. A page learns that a command was taken,
+not how it ended. Both ends speak the private protocol of the engine, so either
+web server works with either engine.
 
 The harness states the time and stops the candidate in the middle of a write.
 That code is behind the `verification` feature of `ai-usage-platform`. The build
@@ -296,7 +331,9 @@ coalesced source changes to a publication. Failure records use a closed set
 of tags, codes and operations. Raw messages, paths, prompts and SQL stay out.
 Log delivery diagnostics avoid recursion. CLI events stay in files so
 structured output remains usable. [Environment variables](development.md#environment-variables)
-control presentation and file locations.
+control presentation and file locations. The Rust engine writes the same
+records to the same files for what it does, and the same copy to standard error,
+between the lines of its own journal. Nothing in it waits for either.
 
 ### Reading the logs
 

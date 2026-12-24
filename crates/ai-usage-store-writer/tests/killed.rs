@@ -5,6 +5,7 @@ use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use ai_usage_platform::clock::Clock;
 use ai_usage_store::StoreSnapshot;
 use ai_usage_store_writer::StoreWriter;
 use rusqlite::Connection;
@@ -14,6 +15,11 @@ use tempfile::TempDir;
 const STORE: &str = "STORE_WRITER_TEST_KILLED";
 const WRITTEN: &str = "written, and not committed";
 const ROWS: usize = 2000;
+
+/// The clock of this process. An old store is migrated with it.
+fn clock() -> Clock {
+    Clock::from_environment().unwrap()
+}
 
 fn insert(connection: &Connection, rows: usize) -> Result<(), rusqlite::Error> {
     let mut insert = connection.prepare(
@@ -46,7 +52,7 @@ fn killed_process() {
     let Some(store) = std::env::var_os(STORE) else {
         return;
     };
-    let mut writer = StoreWriter::open(Path::new(&store)).unwrap();
+    let mut writer = StoreWriter::open(Path::new(&store), &clock()).unwrap();
     writer
         .transaction("killed", |transaction| {
             // So little memory that most of the pages reach the log before the commit.
@@ -86,7 +92,7 @@ fn a_transaction_that_was_killed_left_nothing() {
 
     // Both to a reader, which repairs nothing, and to the next writer.
     assert_eq!(rows_in(&store), 0);
-    let mut writer = StoreWriter::open(&store).unwrap();
+    let mut writer = StoreWriter::open(&store, &clock()).unwrap();
     assert_eq!(rows_in(&store), 0);
     writer
         .transaction("again", |transaction| Ok(insert(transaction, 3)?))

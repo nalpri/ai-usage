@@ -1,0 +1,156 @@
+//! The sources this engine collects, one module for each kind. A source finds out whether its input is there, reads it
+//! and stores what it read. When it runs is up to the [schedule](crate::schedule).
+//!
+//! To add one: write its module, then add its line to [`ported`].
+
+mod usage_limits;
+
+use std::sync::Arc;
+
+use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::machine::Machine;
+use ai_usage_control::source_control::{Availability, Progress, Reason, ReasonCode, Warning};
+use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::{Cause, Within};
+use ai_usage_sources::quota::{LiveQuota, QuotaHost};
+use futures_util::future::BoxFuture;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::store::Store;
+use usage_limits::UsageLimits;
+
+/// What the sources share.
+pub(crate) struct Host {
+    pub(crate) clock: Clock,
+    /// Below it the harnesses keep their histories.
+    pub(crate) home: std::path::PathBuf,
+    pub(crate) machine: Machine,
+    pub(crate) quota: QuotaHost,
+    pub(crate) store: Store,
+}
+
+/// Every source this engine can collect, in the order of the catalogue. The others are told as not collected yet.
+pub(crate) fn ported(host: &Arc<Host>) -> Vec<Arc<dyn Source>> {
+    LiveQuota::ALL
+        .map(|quota| Arc::new(UsageLimits::new(quota, Arc::clone(host))) as Arc<dyn Source>)
+        .to_vec()
+}
+
+pub(crate) trait Source: Send + Sync {
+    fn id(&self) -> SourceId;
+
+    fn lane(&self) -> Lane;
+
+    /// Whether there is something to collect. It may look at files, so it is called on a blocking thread.
+    fn detect(&self) -> Detection;
+
+    /// Collects once. When the run is cancelled, it ends what it started and returns soon.
+    ///
+    /// A run that takes long stores what it reads in bounded batches, each one a call of [`Store::write`], and works on
+    /// blocking threads. So whatever else is due is served between two batches.
+    fn run(self: Arc<Self>, run: Run) -> BoxFuture<'static, RunResult>;
+}
+
+/// Sources of one lane run one after the other, and the lanes run beside each other.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Lane {
+    /// Asks a provider, and waits for it most of the time. A long scan does not keep it from being asked in time.
+    Provider,
+    /// Reads histories. One is enough for the disk, the processor and the memory.
+    Heavy,
+}
+
+impl Lane {
+    pub(crate) const ALL: [Self; 2] = [Self::Provider, Self::Heavy];
+}
+
+pub(crate) struct Run {
+    pub(crate) cancellation: CancellationToken,
+    /// Whether it is the first run of an engine that reads the source at its cadence.
+    pub(crate) follows_a_stop: bool,
+    pub(crate) progress: ProgressReport,
+    /// Where the parts of the run belong that the log of events tells.
+    pub(crate) within: Within,
+}
+
+/// Tells how far a run is.
+#[derive(Clone)]
+pub(crate) struct ProgressReport {
+    pub(crate) source: SourceId,
+    pub(crate) told: mpsc::Sender<(SourceId, Progress)>,
+}
+
+impl ProgressReport {
+    pub(crate) fn tell(&self, progress: Progress) {
+        // What comes too fast is left out, and nobody listens any more when the engine stops.
+        drop(self.told.try_send((self.source, progress)));
+    }
+}
+
+pub(crate) type RunResult = Result<RunReport, RunFailure>;
+
+/// A run that did what it could.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RunReport {
+    pub(crate) input_count: u64,
+    pub(crate) output_count: u64,
+    pub(crate) warnings: Vec<Warning>,
+    /// The report may say something else now, so it is published. A quota reading never changes it.
+    pub(crate) has_changed: bool,
+    /// Something is stored that was not, whether a report shows it or not.
+    pub(crate) has_stored: bool,
+    /// What was asked did not answer. It is asked less often while that lasts.
+    pub(crate) has_to_back_off: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RunFailure {
+    /// The input was there when the source was detected, and is not any more.
+    InputGone,
+    /// Why, for the log of events. The journal knows it already.
+    Failed(Cause),
+    TimedOut,
+    /// The run was cancelled.
+    Stopped,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Detection {
+    pub(crate) availability: Availability,
+    pub(crate) reason: Reason,
+}
+
+impl Detection {
+    pub(crate) fn of(is_detected: bool) -> Self {
+        let availability = if is_detected {
+            Availability::Detected
+        } else {
+            Availability::NotDetected
+        };
+        Self {
+            availability,
+            reason: Self::reason_for(availability),
+        }
+    }
+
+    pub(crate) fn is_detected(&self) -> bool {
+        self.availability == Availability::Detected
+    }
+
+    pub(crate) fn reason_for(availability: Availability) -> Reason {
+        let (code, message) = match availability {
+            Availability::Detected => (ReasonCode::None, None),
+            Availability::NotDetected => (ReasonCode::InputMissing, Some("No supported local input was found.")),
+            Availability::Unsupported => (
+                ReasonCode::UnsupportedPlatform,
+                Some("This engine does not collect this source yet."),
+            ),
+            Availability::Misconfigured => (ReasonCode::Misconfigured, Some("The source configuration is invalid.")),
+        };
+        Reason {
+            code,
+            message: message.map(str::to_owned),
+        }
+    }
+}

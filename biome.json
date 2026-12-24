@@ -15,6 +15,7 @@
       "!.worktrees",
       "!**/dist",
       "!**/node_modules",
+      "!packages/api-client/generated",
       "!crates/**/*.json",
       "!target",
       "!**/reports/mutation",
@@ -96,7 +97,7 @@
       "semicolons": "always",
       "trailingCommas": "all"
     },
-    "globals": ["Bun"]
+    "globals": ["Bun", "HTMLRewriter"]
   },
   "overrides": [
     {

@@ -25,18 +25,24 @@ axum.workspace = true
 base64.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
+# Over TLS, for the one public page this server reads. No other crate may enable it: see the root manifest.
+reqwest = { workspace = true, features = ["rustls"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# SQLite sorts tens of megabytes for a list, and the allocator of the C library keeps them in each thread that did. This one
+# takes the place of that one for SQLite too, and gives back what nobody has used for some seconds.
+tikv-jemallocator = { workspace = true, features = ["background_threads", "unprefixed_malloc_on_supported_platforms"] }
 tokio.workspace = true
 tokio-util.workspace = true
 tower.workspace = true
 tower-http.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 ai-usage-store-writer.workspace = true
-reqwest.workspace = true
+rusqlite.workspace = true
 tempfile.workspace = true
 
 [lints]

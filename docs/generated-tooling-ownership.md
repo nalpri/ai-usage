@@ -1,7 +1,7 @@
 # Generated Tooling Ownership
 
 This repo uses generated files from PandaCSS, SvelteKit, Vite, the selected Bun
-adapter, and Turborepo. The ownership rules are:
+adapter, Turborepo, and its own API client generator. The ownership rules are:
 
 ## Tracked Inputs
 
@@ -14,6 +14,12 @@ adapter, and Turborepo. The ownership rules are:
   `./panda/*`) and rewrites them on every design-system build. The other
   exports stay hand-written. Commit the synced `package.json`; a build that
   changes it means the generated shape changed.
+- `packages/api-client/openapi.json` is the approved description of the Rust web
+  API. The types of `crates/ai-usage-contract` make it: `bun run generate:api`
+  writes it again, and nobody edits it by hand. It is committed because it is
+  what a review approves. A Rust test fails when the types make another one, and
+  `bun run check:api` when a page made for the description of `origin/main`
+  could not go on with this one.
 
 ## Ignored Generated Directories
 
@@ -21,9 +27,14 @@ adapter, and Turborepo. The ownership rules are:
   `@ai-usage/web`. In the design system it also holds `styled-system/panda/`,
   the `panda lib` manifest (`lib.json`, `preset.mjs`, `buildinfo.json`) that
   `apps/web/panda.config.ts` consumes through `designSystem`.
+- `packages/api-client/generated/` is the TypeScript client of that description:
+  types, runtime checks and one module of functions per namespace.
+  `tools/api-client` writes it. The `build`, `check` and `test` scripts of the
+  package do so first, and need no Rust. The same description gives the same
+  bytes, and a construct the generator does not know stops it.
 - `apps/web/.svelte-kit/` contains phase-isolated SvelteKit intermediates.
-- `apps/web/.output-build/` contains the Bun production adapter output and the
-  short-lived production-build lock.
+- `apps/web/.output-build/` contains the Bun production adapter output, the
+  static pages and the short-lived production-build lock.
 - `.turbo/` is Turborepo cache state.
 - `<package-dir>/.stryker-tmp/` holds the Stryker mutation sandbox (or, with
   `--inPlace`, the backup of the original sources) while
@@ -49,14 +60,20 @@ adapter, and Turborepo. The ownership rules are:
 - The production Bun adapter writes only `apps/web/.output-build/sveltekit/`.
   Its generated hand-off module is kept as `adapter-bun.generated.js` behind the
   `adapter-bun.js` module that binds the runtime origin.
-- `apps/web/.output-build/build.lock` serializes production builders. The build
-  wrapper validates the private container before deleting only the canonical
-  production adapter and production intermediate children.
+- `bun run --cwd apps/web build:static` writes the pages of the Rust web server to
+  `apps/web/.output-build/static/`, and its intermediates to
+  `apps/web/.svelte-kit/static/`: the document without its nonce (`app.html`), and
+  a module-graph manifest for the same scanner.
+- `apps/web/.output-build/build.lock` serializes production builders, the static
+  one included. The build wrapper validates the private container before deleting
+  only the canonical production adapter and production intermediate children.
 - Generated trees are disposable, untracked, excluded from recursive scanners,
   and must never be hand-edited or committed.
 
 ## Turbo Outputs
 
+- `@ai-usage/api-client#build`, `#check` and `#test` cache `generated/**`. They
+  take `tools/api-client` as an input.
 - `@ai-usage/design-system#build` and `@ai-usage/design-system#check` cache
   `styled-system/**`.
 - `@ai-usage/web#build` declares `.output-build/sveltekit/**` and

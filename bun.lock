@@ -74,6 +74,7 @@
       "name": "@ai-usage/web",
       "version": "0.1.0",
       "dependencies": {
+        "@ai-usage/api-client": "workspace:*",
         "@ai-usage/design-system": "workspace:*",
         "@ai-usage/effect-runtime": "workspace:*",
         "@ai-usage/local-machine": "workspace:*",
@@ -106,6 +107,10 @@
         "typescript": "6.0.3",
         "vite": "8.3.5",
       },
+    },
+    "packages/api-client": {
+      "name": "@ai-usage/api-client",
+      "version": "0.1.0",
     },
     "packages/design-system": {
       "name": "@ai-usage/design-system",
@@ -237,6 +242,8 @@
     },
   },
   "packages": {
+    "@ai-usage/api-client": ["@ai-usage/api-client@workspace:packages/api-client"],
+
     "@ai-usage/cli": ["@ai-usage/cli@workspace:apps/cli"],
 
     "@ai-usage/design-system": ["@ai-usage/design-system@workspace:packages/design-system"],

@@ -1,0 +1,591 @@
+//! The life of an engine: it takes the lease of the store, starts what it is made of, and gives everything back in the
+//! reverse order.
+
+use std::mem::ManuallyDrop;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use ai_usage_config::files::ConfigFiles;
+use ai_usage_config::paths::RuntimePaths;
+use ai_usage_control::document::Document as _;
+use ai_usage_control::envelope::{CommandRequest, ForegroundOutcome};
+use ai_usage_control::identity::{InstanceId, TargetId};
+use ai_usage_control::rendezvous::Rendezvous;
+use ai_usage_control::status::Readiness;
+use ai_usage_control::token::Token;
+use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::EventLog;
+use ai_usage_platform::process::environment::Environment;
+use ai_usage_sources::quota::QuotaHost;
+use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
+use ai_usage_store_writer::quota::retain_observations;
+use ai_usage_store_writer::{LeaseError, LeaseRequest, WriterLease, record_local_machine};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use crate::board::Board;
+use crate::commands::{Commands, Queue};
+use crate::configuration::{Configuration, ConfigurationWriter};
+use crate::control::{Control, ControlServer};
+use crate::executor::Executor;
+use crate::publication::Publisher;
+use crate::publication::demand::Publications;
+use crate::rendezvous_file::{PublishedRendezvous, RendezvousFileError};
+use crate::report::{self, Cleanup, Phase, StartupFailure};
+use crate::schedule::state::State;
+use crate::schedule::{Collecting, Schedule, Setup};
+use crate::store::{Store, WriteError};
+use crate::{events, log_settings, private_directory, publication, recovery, sources, suspension};
+
+/// Empty, for the clients that are asked for a quota. They must find no project where they start.
+const QUOTA_HELPERS: &str = "quota-helpers";
+/// How long what blocks on the disk may go on once the engine was told to stop. SQLite undoes what is not done then.
+const GIVING_UP: Duration = Duration::from_secs(20);
+/// How long the commands may take to end when the engine stops: longer than the source they wait for.
+const SETTLING: Duration = Duration::from_secs(15);
+
+/// What an engine is started with.
+pub(crate) struct Settings {
+    pub(crate) clock: Clock,
+    pub(crate) environment: Environment,
+    pub(crate) instance_id: InstanceId,
+    pub(crate) log: EventLog,
+    pub(crate) paths: RuntimePaths,
+}
+
+/// Serves on `port` of 127.0.0.1 until `stopping`. The host picks a port for 0.
+///
+/// An engine that failed to start has given everything back when this returns, and one that was told to stop has not
+/// failed, however far it came.
+pub(crate) async fn serve(settings: Settings, port: u16, stopping: CancellationToken) -> Result<(), StartupFailure> {
+    let serving = async |runtime: &Runtime| serve_clients(&settings, port, runtime, &stopping).await;
+    hold_lease(&settings, Collecting::AtItsCadence, &stopping, serving).await?;
+    Ok(())
+}
+
+/// Starts an engine for one command, which no client can reach, and gives everything back. The outcome is written as
+/// soon as it is known: what is left to do cannot change it. Nothing waits for whoever reads it but the end of the
+/// process.
+///
+/// Says whether the command did what was asked, and `None` when the engine was told to stop first.
+pub(crate) async fn once(
+    settings: Settings,
+    request: CommandRequest,
+    stopping: CancellationToken,
+) -> Result<Option<bool>, StartupFailure> {
+    let mut has_started = false;
+    let mut telling = None;
+    let running = async |runtime: &Runtime| {
+        has_started = true;
+        let command_id = request.command_id.clone();
+        let ended = tokio::select! {
+            ended = runtime.commands.run(request) => ended,
+            () = stopping.cancelled() => return (Err(StartupFailure::Unnamed), Left::Nothing),
+        };
+        let has_succeeded = ended.as_ref().is_ok_and(|completion| completion.outcome.is_ok());
+        let outcome = match ended {
+            Ok(completion) => ForegroundOutcome::CommandCompleted {
+                completion: Box::new(completion),
+                status: Box::new(runtime.board.status()),
+            },
+            Err(error) => ForegroundOutcome::AdmissionRejected {
+                command_id,
+                error,
+                instance_id: settings.instance_id.clone(),
+            },
+        };
+        let Ok(outcome) = outcome.to_json() else {
+            return (Err(StartupFailure::Unnamed), Left::Nothing);
+        };
+        telling = Some(tokio::spawn(report::answer(outcome, stopping.clone())));
+        (Ok(has_succeeded), Left::Nothing)
+    };
+    let ended = hold_lease(&settings, Collecting::OnDemand, &stopping, running).await;
+    let is_told = match telling {
+        Some(telling) => telling.await.is_ok_and(|told| told.is_ok()),
+        None => true,
+    };
+    // An engine that has started and fails did not fail to start.
+    match ended.map_err(|failure| if has_started { StartupFailure::Command } else { failure })? {
+        Some(_) if !is_told && stopping.is_cancelled() => Ok(None),
+        Some(_) if !is_told => Err(StartupFailure::Command),
+        ended => Ok(ended),
+    }
+}
+
+/// Runs an engine for as long as `work` takes. `None` when it was told to stop before the work was done.
+async fn hold_lease<Done>(
+    settings: &Settings,
+    collecting: Collecting,
+    stopping: &CancellationToken,
+    work: impl AsyncFnOnce(&Runtime) -> (Result<Done, StartupFailure>, Left),
+) -> Result<Option<Done>, StartupFailure> {
+    // A lease that is dropped is given back. This one is not: when the engine is forced to end, or leaves something
+    // behind, its lock stays. The next start sees from it that this process is gone, and recovers what it left.
+    let lease = match unless_stuck(stopping, acquire_lease(settings)).await {
+        Some(Ok(lease)) => ManuallyDrop::new(lease),
+        Some(Err(failure)) if !stopping.is_cancelled() => return Err(failure),
+        Some(Err(_)) | None => return Ok(None),
+    };
+    let (done, left) = hold_store(settings, collecting, lease.database().to_owned(), stopping, work).await;
+    let is_given_back = match left {
+        Left::Nothing => {
+            let released = blocking(stopping, move || ManuallyDrop::into_inner(lease).release());
+            released.await.is_some_and(|released| released.is_ok())
+        }
+        Left::RendezvousFile => return done.and(Err(StartupFailure::Unnamed)),
+        Left::Work => false,
+    };
+    if !is_given_back {
+        report::cleanup_failed(Cleanup::Runtime);
+        return done.and(Err(StartupFailure::Unnamed));
+    }
+    match done {
+        Ok(done) => Ok(Some(done)),
+        Err(_) if stopping.is_cancelled() => Ok(None),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// Waits for a step. Nothing can stop one that blocks on the disk, so after `stopping` it only has a moment left to end.
+/// `None` when it may still run.
+async fn unless_stuck<T>(stopping: &CancellationToken, step: impl Future<Output = T>) -> Option<T> {
+    let mut step = std::pin::pin!(step);
+    tokio::select! {
+        biased;
+        done = &mut step => return Some(done),
+        () = stopping.cancelled() => {}
+    }
+    tokio::time::timeout(GIVING_UP, step).await.ok()
+}
+
+/// Runs what blocks on the disk on a thread of its own, so that this task goes on hearing the signals. `None` when it may
+/// still run a moment after `stopping`.
+async fn blocking<T: Send + 'static>(
+    stopping: &CancellationToken,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    unless_stuck(stopping, tokio::task::spawn_blocking(work)).await?.ok()
+}
+
+/// What an engine that ended could not take away.
+enum Left {
+    Nothing,
+    /// Or the file of somebody else in its place.
+    RendezvousFile,
+    /// Something that may still use the store, or change the disk.
+    Work,
+}
+
+/// A start that failed, and what it left.
+struct Unstarted {
+    failure: StartupFailure,
+    left: Left,
+}
+
+impl From<StartupFailure> for Unstarted {
+    fn from(failure: StartupFailure) -> Self {
+        let left = Left::Nothing;
+        Self { failure, left }
+    }
+}
+
+async fn hold_store<Done>(
+    settings: &Settings,
+    collecting: Collecting,
+    database: PathBuf,
+    stopping: &CancellationToken,
+    work: impl AsyncFnOnce(&Runtime) -> (Result<Done, StartupFailure>, Left),
+) -> (Result<Done, StartupFailure>, Left) {
+    // A store that is opened can be made or migrated, which there is no way back from.
+    if stopping.is_cancelled() {
+        return (Err(StartupFailure::Unnamed), Left::Nothing);
+    }
+    let event = settings
+        .log
+        .begin(events::MIGRATION)
+        .with(events::PHASE, events::STARTUP);
+    let store = match unless_stuck(stopping, Store::open(database, settings.clock)).await {
+        Some(opened) => {
+            events::end(event, opened.as_ref().err().map(events::of_write));
+            match opened {
+                Ok(store) => store,
+                Err(error) => return (Err(of_store(Phase::StoreInitialization, &error)), Left::Nothing),
+            }
+        }
+        None => return (Err(StartupFailure::Unnamed), Left::Work),
+    };
+    let (done, left) = match Runtime::start(settings, collecting, &store, stopping).await {
+        Ok(runtime) => {
+            let (done, left) = work(&runtime).await;
+            // What still runs then can still write.
+            let is_over = tokio::time::timeout(GIVING_UP, runtime.stop()).await.is_ok();
+            (done, if is_over { left } else { Left::Work })
+        }
+        Err(Unstarted { failure, left }) => (Err(failure), left),
+    };
+    match tokio::time::timeout(GIVING_UP, store.close()).await {
+        Ok(Ok(())) => (done, left),
+        Ok(Err(_)) | Err(_) => (done, Left::Work),
+    }
+}
+
+/// Answers clients until `stopping`. The rendezvous file is there only while the server answers.
+async fn serve_clients(
+    settings: &Settings,
+    port: u16,
+    runtime: &Runtime,
+    stopping: &CancellationToken,
+) -> (Result<(), StartupFailure>, Left) {
+    let token = Token::random();
+    let control = Control::new(
+        token.clone(),
+        settings.instance_id.clone(),
+        Arc::clone(&runtime.board),
+        Arc::clone(&runtime.commands),
+    );
+    let Ok(server) = ControlServer::start(port, control).await else {
+        return (Err(StartupFailure::Unnamed), Left::Nothing);
+    };
+    let rendezvous = Rendezvous {
+        instance_id: settings.instance_id.clone(),
+        port: server.port(),
+        target: TargetId::of(&settings.paths),
+        token,
+    };
+    let ended = be_found(settings, rendezvous, stopping).await;
+    // Whoever follows is told how its commands ended, then that there is nothing more.
+    runtime.board.is_now(Readiness::Stopping);
+    runtime.settle().await;
+    runtime.board.close();
+    if server.stop().await.is_err() {
+        report::cleanup_failed(Cleanup::ControlServer);
+    }
+    ended
+}
+
+/// Leads clients to the server until `stopping`.
+async fn be_found(
+    settings: &Settings,
+    rendezvous: Rendezvous,
+    stopping: &CancellationToken,
+) -> (Result<(), StartupFailure>, Left) {
+    if stopping.is_cancelled() {
+        return (Ok(()), Left::Nothing);
+    }
+    let (path, clock) = (settings.paths.rendezvous.clone(), settings.clock);
+    let publish = move || PublishedRendezvous::publish(&path, &rendezvous, &clock);
+    let published = match blocking(stopping, publish).await {
+        Some(Ok(published)) => published,
+        Some(Err(RendezvousFileError::Left(_))) | None => {
+            report::cleanup_failed(Cleanup::Rendezvous);
+            return (Err(StartupFailure::Unnamed), Left::RendezvousFile);
+        }
+        Some(Err(_)) => return (Err(StartupFailure::Unnamed), Left::Nothing),
+    };
+    stopping.cancelled().await;
+    if blocking(stopping, move || published.remove())
+        .await
+        .is_some_and(|removed| removed.is_ok())
+    {
+        return (Ok(()), Left::Nothing);
+    }
+    report::cleanup_failed(Cleanup::Rendezvous);
+    (Ok(()), Left::RendezvousFile)
+}
+
+/// What collects, and what runs commands.
+struct Runtime {
+    board: Arc<Board>,
+    commands: Arc<Commands>,
+    executing: [JoinHandle<()>; 2],
+    halting: CancellationToken,
+    scheduling: JoinHandle<()>,
+}
+
+impl Runtime {
+    async fn start(
+        settings: &Settings,
+        collecting: Collecting,
+        store: &Store,
+        stopping: &CancellationToken,
+    ) -> Result<Self, Unstarted> {
+        let Settings {
+            clock,
+            environment,
+            instance_id,
+            log,
+            paths,
+        } = settings;
+        // A start that is told to stop ends the step it is in, and begins no other.
+        let go_on = || {
+            if stopping.is_cancelled() {
+                return Err(StartupFailure::Unnamed);
+            }
+            Ok(())
+        };
+
+        go_on()?;
+        let (files, own_clock) = (ConfigFiles::of(paths), *clock);
+        let configuration = blocking(stopping, move || Configuration::read(&files, &own_clock)).await;
+        let Configuration { machine, policies } = finished(configuration, Phase::ConfigValidation)?;
+
+        go_on()?;
+        let now = clock.now();
+        let own = machine.clone();
+        // Readers find the readings of this machine by the identity in the store.
+        let recorded = store.write(move |writer| record_local_machine(writer, &own.id, &own.label, now));
+        let recorded = unless_stuck(stopping, recorded).await.ok_or(StartupFailure::Unnamed)?;
+        recorded.map_err(|error| of_store(Phase::ConfigValidation, &error))?;
+
+        go_on()?;
+        let event = log.begin(events::RETENTION).with(events::PHASE, events::STARTUP);
+        let recovered = store.write(move |writer| {
+            let served = publication::remove_expired(writer, now);
+            let observations = retain_observations(writer, now);
+            events::end_startup_retention(event, served.as_ref().copied(), observations.as_ref().copied());
+            observations
+        });
+        let recovered = unless_stuck(stopping, recovered).await.ok_or(StartupFailure::Unnamed)?;
+        recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
+        let (places, logs) = (
+            paths.clone(),
+            environment.get(log_settings::DIRECTORY).map(PathBuf::from),
+        );
+        let removing = blocking(stopping, move || {
+            recovery::remove_leftovers(&places, logs.as_deref(), now)
+        });
+        report::line(finished(removing.await, Phase::Recovery)?);
+
+        go_on()?;
+        let publisher = Publisher::new(*clock, ConfigFiles::of(paths), log.clone(), store.clone());
+        let published = unless_stuck(stopping, publisher.publish_first()).await;
+        let published = published.ok_or(StartupFailure::Unnamed)?;
+
+        go_on()?;
+        let state = paths.state.clone();
+        let empty_directory = blocking(stopping, move || quota_directory(&state)).await;
+        let empty_directory = finished(empty_directory, Phase::SourceControlStart)?;
+        let sources = sources::ported(&Arc::new(sources::Host {
+            clock: *clock,
+            home: paths.home.clone(),
+            machine,
+            quota: QuotaHost {
+                environment: environment.clone(),
+                empty_directory,
+            },
+            store: store.clone(),
+        }));
+        let ported: Vec<_> = sources.iter().map(|source| source.id()).collect();
+        let state = State::new(
+            instance_id.clone(),
+            &ported,
+            &policies,
+            Publications::new(published),
+            now,
+        );
+        let schema_version = u64::try_from(USAGE_STORE_SCHEMA_VERSION).map_err(|_| StartupFailure::Unnamed)?;
+        let board = Arc::new(Board::new(*clock, state.snapshot(), schema_version));
+        let commands = Arc::new(Commands::new(Arc::clone(&board), *clock));
+        let halting = CancellationToken::new();
+        let told = Arc::clone(&board);
+        let starting = Schedule::start(Setup {
+            clock: *clock,
+            collecting,
+            log: log.clone(),
+            publish: Box::new(move |event| {
+                let publisher = publisher.clone();
+                Box::pin(async move { publisher.publish(event).await })
+            }),
+            slept: Box::new(suspension::slept),
+            sources,
+            state,
+            stopping: halting.clone(),
+            tell: Box::new(move |snapshot| told.follow_schedule(snapshot)),
+        });
+        // It only looks for the input of the sources, which can be left at any time.
+        let (schedule, scheduling) = tokio::select! {
+            started = starting => started,
+            () = stopping.cancelled() => return Err(StartupFailure::Unnamed.into()),
+        };
+        let told = Arc::clone(&board);
+        let scheduling = tokio::spawn(async move {
+            if scheduling.await.is_err() {
+                told.lose_schedule();
+            }
+        });
+        let executor = Arc::new(Executor {
+            board: Arc::clone(&board),
+            configuration: ConfigurationWriter::new(*clock, ConfigFiles::of(paths)),
+            log: log.clone(),
+            schedule,
+        });
+        let executing = [Queue::Ordinary, Queue::Overtaking]
+            .map(|queue| tokio::spawn(Arc::clone(&executor).serve(Arc::clone(&commands), queue)));
+        board.is_now(Readiness::Ready);
+        Ok(Self {
+            board,
+            commands,
+            executing,
+            halting,
+            scheduling,
+        })
+    }
+
+    /// Stops the sources and takes no more commands. Returns once those that ran were told to have ended, unless one of
+    /// them does not end.
+    async fn settle(&self) {
+        self.commands.close();
+        self.halting.cancel();
+        drop(tokio::time::timeout(SETTLING, self.commands.settled()).await);
+    }
+
+    /// Waits for the programs the sources started, and for the commands that cannot be stopped.
+    async fn stop(self) {
+        self.settle().await;
+        let [ordinary, overtaking] = self.executing;
+        // None of them fails: what a command or a source does wrong ends with it.
+        drop(tokio::join!(self.scheduling, ordinary, overtaking));
+    }
+}
+
+/// What a step on the disk gave. One that is given up may still go on.
+fn finished<T, E>(step: Option<Result<T, E>>, phase: Phase) -> Result<T, Unstarted> {
+    let failure = StartupFailure::In { phase, reason: None };
+    let left = Left::Work;
+    step.ok_or(Unstarted { failure, left })?.map_err(|_| failure.into())
+}
+
+fn quota_directory(state: &Path) -> Result<PathBuf, private_directory::PrivateDirectoryError> {
+    let directory = state.join(QUOTA_HELPERS);
+    private_directory::ensure(&directory)?;
+    Ok(directory)
+}
+
+async fn acquire_lease(settings: &Settings) -> Result<WriterLease, StartupFailure> {
+    let Settings {
+        clock,
+        instance_id,
+        paths,
+        ..
+    } = settings;
+    let (clock, instance_id, paths) = (*clock, instance_id.clone(), paths.clone());
+    let acquire = move || {
+        let request = LeaseRequest {
+            database: &paths.database,
+            instance_id: instance_id.as_str(),
+            state_directory: &paths.state,
+        };
+        WriterLease::acquire(request, &clock)
+    };
+    let refused = StartupFailure::In {
+        phase: Phase::WriterLease,
+        reason: None,
+    };
+    let acquired = tokio::task::spawn_blocking(acquire).await.map_err(|_| refused)?;
+    acquired.map_err(|error| match error {
+        LeaseError::Contended(_) => StartupFailure::WriterLockContended,
+        LeaseError::Refused { .. } | LeaseError::NotUndone { .. } | LeaseError::Io { .. } => refused,
+    })
+}
+
+fn of_store(phase: Phase, error: &WriteError) -> StartupFailure {
+    let reason = match error {
+        WriteError::Store(error) => Some(error.reason().as_str()),
+        WriteError::Closed => None,
+    };
+    StartupFailure::In { phase, reason }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_engine_that_is_told_to_stop_while_it_starts_has_not_failed() {
+        let root = tempfile::tempdir().unwrap();
+        let place = root.path().canonicalize().unwrap();
+        private_directory::ensure(&place).unwrap();
+        let variable = |name: &str| {
+            let name = match name {
+                "AI_USAGE_DATABASE_PATH" => "store/usage.sqlite",
+                "AI_USAGE_ENGINE_STATE_DIR" => "state",
+                "AI_USAGE_HOME" => "home",
+                "AI_USAGE_ROOT_DIR" => "installation",
+                "AI_USAGE_TEMP_ROOT" => "temporary",
+                _ => return None,
+            };
+            Some(place.join(name).into_os_string())
+        };
+        let environment = ai_usage_config::paths::Environment {
+            variable: &variable,
+            system_home: None,
+            working_directory: Some(place.clone()),
+        };
+        let paths = RuntimePaths::resolve(&environment, None).unwrap();
+        let settings = || Settings {
+            clock: Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap()),
+            environment: Environment::default(),
+            instance_id: InstanceId::random(),
+            log: EventLog::none(),
+            paths: paths.clone(),
+        };
+        let stopping = CancellationToken::new();
+        // The identity of this machine cannot be read, which fails the start of an engine that goes on.
+        private_directory::ensure(&place.join("home/.config/ai-usage")).unwrap();
+        std::fs::write(place.join("home/.config/ai-usage/machine.json"), "{}").unwrap();
+        let failure = StartupFailure::In {
+            phase: Phase::ConfigValidation,
+            reason: None,
+        };
+        assert_eq!(serve(settings(), 0, stopping.clone()).await, Err(failure));
+        let left = || {
+            let left = std::fs::read_dir(place.join("store")).unwrap();
+            left.map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>()
+        };
+        assert_eq!(left(), ["usage.sqlite"]);
+
+        // It made no store either.
+        std::fs::remove_file(place.join("store/usage.sqlite")).unwrap();
+        stopping.cancel();
+        assert_eq!(serve(settings(), 0, stopping).await, Ok(()));
+        assert!(left().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_signals_are_heard_while_the_disk_does_not_answer() {
+        let (answer, answered) = std::sync::mpsc::channel();
+        let stopping = CancellationToken::new();
+        let mut working = std::pin::pin!(blocking(&stopping, move || answered.recv()));
+        let heard = tokio::time::timeout(Duration::from_millis(20), &mut working);
+        assert!(heard.await.is_err());
+        answer.send("written").unwrap();
+        assert_eq!(working.await, Some(Ok("written")));
+    }
+
+    #[test]
+    fn a_step_that_is_given_up_keeps_the_lease_of_the_engine() {
+        let failure = StartupFailure::In {
+            phase: Phase::Recovery,
+            reason: None,
+        };
+        let step = |step: Option<Result<(), ()>>| finished(step, Phase::Recovery);
+        assert!(step(Some(Ok(()))).is_ok());
+        assert!(
+            matches!(step(Some(Err(()))), Err(Unstarted { failure: told, left: Left::Nothing }) if told == failure)
+        );
+        assert!(matches!(step(None), Err(Unstarted { failure: told, left: Left::Work }) if told == failure));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_step_that_blocks_is_not_waited_for_for_ever() {
+        let stopping = CancellationToken::new();
+        let slow = |time| async move { tokio::time::sleep(time).await };
+        assert!(unless_stuck(&stopping, slow(10 * GIVING_UP)).await.is_some());
+        stopping.cancel();
+        assert!(unless_stuck(&stopping, async {}).await.is_some());
+        assert!(unless_stuck(&stopping, slow(GIVING_UP / 2)).await.is_some());
+        assert!(unless_stuck(&stopping, slow(2 * GIVING_UP)).await.is_none());
+    }
+}

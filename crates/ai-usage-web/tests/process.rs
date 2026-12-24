@@ -1,0 +1,313 @@
+//! The program: what it listens on, and how it starts and stops.
+#![allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "the helpers of these tests fail with the test"
+)]
+
+use std::fs;
+use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::LazyLock;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use ai_usage_platform::clock::Clock;
+use ai_usage_store_writer::StoreWriter;
+use rusqlite::Connection;
+use tempfile::TempDir;
+
+/// The program and its pages, as a candidate has them.
+static CANDIDATE: LazyLock<PathBuf> = LazyLock::new(|| {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("candidate");
+    fs::create_dir_all(root.join("bin")).unwrap();
+    fs::create_dir_all(root.join("web/client")).unwrap();
+    for shell in ["shell.html", "shell.html.br", "shell.html.gz"] {
+        fs::write(root.join("web").join(shell), "the pages").unwrap();
+    }
+    fs::write(
+        root.join("web/shell.json"),
+        r#"{"contentSecurityPolicy":"script-src 'self'","documentRoutes":["/"]}"#,
+    )
+    .unwrap();
+    let program = root.join("bin/ai-usage-web");
+    // The one of the last run is another build.
+    if program.exists() {
+        fs::remove_file(&program).unwrap();
+    }
+    fs::hard_link(env!("CARGO_BIN_EXE_ai-usage-web"), &program).unwrap();
+    program
+});
+
+fn server(home: &TempDir, port: &str) -> Command {
+    server_of(&CANDIDATE, home, port)
+}
+
+fn server_of(program: &Path, home: &TempDir, port: &str) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .env("HOME", home.path())
+        .env("PORT", port)
+        // A machine without certificates, which only the announcements need.
+        .env("SSL_CERT_FILE", "/dev/null")
+        .env("SSL_CERT_DIR", home.path().join("none"))
+        .current_dir(home.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // One that has ended already is no failure.
+        let _is_killed = self.0.kill();
+        let _status = self.0.wait();
+    }
+}
+
+impl Running {
+    /// Starts a server and waits until it listens.
+    fn start(home: &TempDir, port: u16) -> Self {
+        Self::spawn(server(home, &port.to_string()), port)
+    }
+
+    fn spawn(mut server: Command, port: u16) -> Self {
+        let mut running = Self(server.spawn().unwrap());
+        let mut line = String::new();
+        BufReader::new(running.0.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, format!("Listening on http://127.0.0.1:{port}/\n"));
+        running
+    }
+
+    /// How it ended, soon after it was told to.
+    fn end(&mut self) -> ExitStatus {
+        let told = Instant::now();
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status;
+            }
+            assert!(told.elapsed() < Duration::from_secs(10), "it does not stop");
+            sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn terminate(&self) {
+        let sent = Command::new("kill")
+            .args(["-TERM", &self.0.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    }
+}
+
+/// A port that was free a moment ago.
+fn free_port() -> u16 {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+#[test]
+fn it_answers_on_the_loopback_until_it_is_told_to_stop() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+
+    let ask = |head: &str| {
+        let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        connection.write_all(head.as_bytes()).unwrap();
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let answer = ask("GET /api/v1/openapi.json HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    let answer = ask("GET /api/v1/openapi.json HTTP/1.1\r\nconnection: close\r\n\r\n");
+    assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{answer}");
+    assert!(answer.contains(r#""code":"MissingHost""#), "{answer}");
+
+    let answer = ask("GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    assert!(answer.ends_with("\r\n\r\nthe pages"), "{answer}");
+
+    // A second server does not take the port of the first.
+    let second = server(&home, &port.to_string()).output().unwrap();
+    assert_eq!(second.status.code(), Some(1));
+    let error = String::from_utf8(second.stderr).unwrap();
+    assert!(
+        error.starts_with(&format!("The web server cannot listen on http://127.0.0.1:{port}/: ")),
+        "{error}"
+    );
+
+    running.terminate();
+    assert_eq!(running.0.wait().unwrap().code(), Some(0));
+    assert_eq!(home.path().read_dir().unwrap().count(), 0, "it wrote in the home");
+}
+
+#[test]
+fn it_says_that_it_has_no_pages_and_answers_the_api() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let program = Path::new(env!("CARGO_BIN_EXE_ai-usage-web"));
+    let mut running = Running::spawn(server_of(program, &home, &port.to_string()), port);
+    let mut said = String::new();
+    BufReader::new(running.0.stderr.take().unwrap())
+        .read_line(&mut said)
+        .unwrap();
+    assert!(said.starts_with("There are no pages in "), "{said}");
+
+    for (path, status) in [("/", "404 Not Found"), ("/api/v1/openapi.json", "200 OK")] {
+        let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+        connection.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with(&format!("HTTP/1.1 {status}\r\n")), "{answer}");
+        assert!(answer.contains("content-type: application/json"), "{answer}");
+    }
+}
+
+#[test]
+fn it_stops_in_the_middle_of_a_read_that_does_not_end() {
+    let home = TempDir::new().unwrap();
+    let database = home.path().join(".config/ai-usage/usage-store.sqlite");
+    StoreWriter::open(&database, &Clock::from_environment().unwrap())
+        .unwrap()
+        .quiesce()
+        .unwrap();
+    Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE provider_quota_windows;
+             CREATE VIEW provider_quota_windows AS
+               WITH RECURSIVE endless(n) AS (SELECT 1 UNION ALL SELECT n FROM endless)
+               SELECT n AS observation_id, n AS provider_window_id FROM endless WHERE random() IS NULL;
+             INSERT INTO provider_quota_observations (
+               provider_key, provider_label, machine_id, source_key, source_mode, source_confidence, state,
+               first_observed_at, last_observed_at, content_hash
+             ) VALUES (
+               'codex', 'Codex', 'machine', 'source', 'poll', 'authoritative', 'ok',
+               '2026-07-15T10:00:00.000Z', '2026-07-15T10:00:00.000Z', 'hash'
+             );",
+        )
+        .unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let body = r#"{"from":"2026-07-15T09:00:00.000Z","to":"2026-07-15T11:00:00.000Z"}"#;
+    let head = "POST /api/v1/quota/history HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json";
+    write!(connection, "{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
+    connection.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let mut answer = [0; 512];
+    match connection.read(&mut answer) {
+        Ok(length) => panic!("the read ended: {}", String::from_utf8_lossy(&answer[..length])),
+        Err(error) => assert_eq!(error.kind(), ErrorKind::WouldBlock),
+    }
+
+    running.terminate();
+    assert_eq!(running.end().code(), Some(0));
+}
+
+#[test]
+fn it_answers_and_stops_when_nobody_reads_its_output() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    connection.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let body = r#"{"from":"2026-07-15T09:00:00.000Z","to":"2026-07-15T11:00:00.000Z"}"#;
+    let head = "POST /api/v1/quota/history HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json";
+    let request = format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    // There is no store, and the server says so each time. Its output holds less than all of that.
+    for _ in 0..2000 {
+        connection.write_all(request.as_bytes()).unwrap();
+        let mut answer = [0; 512];
+        let length = connection.read(&mut answer).unwrap();
+        let answer = String::from_utf8_lossy(&answer[..length]);
+        assert!(answer.starts_with("HTTP/1.1 500 Internal Server Error\r\n"), "{answer}");
+    }
+
+    running.terminate();
+    assert_eq!(running.end().code(), Some(0));
+    let mut told = String::new();
+    running.0.stderr.take().unwrap().read_to_string(&mut told).unwrap();
+    assert!(told.starts_with("Operation quota.history failed: "), "{told}");
+    // The pipe holds 64 KiB. A line that does not fit waits.
+    assert!(told.len() > 60 * 1024, "nothing held the output: {} bytes", told.len());
+}
+
+#[test]
+fn it_reads_nothing_in_a_demo_and_has_no_answers_for_end_to_end_tests() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let mut demo = server(&home, &port.to_string());
+    demo.env("VITE_AI_USAGE_DEMO", "1");
+    let running = Running::spawn(demo, port);
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let head = "POST /api/v1/quota/announcements HTTP/1.1\r\nhost: localhost\r\nconnection: close";
+    write!(
+        connection,
+        "{head}\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{{}}"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    connection.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 404 Not Found\r\n"), "{answer}");
+    assert!(answer.ends_with("\r\n\r\n"), "{answer}");
+    drop(running);
+
+    let output = server(&home, "3000").env("VITE_AI_USAGE_E2E", "1").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "This server has no synthetic answers for end-to-end tests: unset VITE_AI_USAGE_E2E.\n"
+    );
+}
+
+#[test]
+fn it_measures_only_for_a_benchmark_that_asks_clearly() {
+    let home = TempDir::new().unwrap();
+    let measured = |flag: &str| {
+        let port = free_port();
+        let mut server = server(&home, &port.to_string());
+        server.env("AI_USAGE_PERF", flag);
+        let _running = Running::spawn(server, port);
+        let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let head = "GET /__ai-usage/perf/session-query HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
+        connection.write_all(head.as_bytes()).unwrap();
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let answer = measured("true");
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    assert!(answer.contains(r#""identityChecks":0"#), "{answer}");
+    // Otherwise it is a page that does not exist.
+    let answer = measured("0");
+    assert!(answer.starts_with("HTTP/1.1 404 Not Found\r\n"), "{answer}");
+
+    let output = server(&home, "3000").env("AI_USAGE_PERF", "yes").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "AI_USAGE_PERF must be unset, empty, 0, false, 1 or true.\n"
+    );
+}
+
+#[test]
+fn it_does_not_start_on_a_port_that_is_none() {
+    let home = TempDir::new().unwrap();
+    let output = server(&home, "03000").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "PORT must be a canonical integer between 1 and 65535.\n"
+    );
+}

@@ -9,7 +9,7 @@ const root = path.resolve(import.meta.dir, '../../../..');
 const { parseProviderQuotaObservation, providerQuotaObservationFingerprintInput } = await import(
   path.join(root, 'packages/report-core/src/provider-quota.ts')
 );
-const { canonicalJson } = await import(path.join(root, 'packages/report-core/src/delegation-request.ts'));
+const { stableUsageJson } = await import(path.join(root, 'packages/report-core/src/merge-bundle.ts'));
 
 const write = (name, value) => Bun.write(path.join(import.meta.dir, name), `${JSON.stringify(value, null, 2)}\n`);
 const digest = (text) => createHash('sha256').update(text).digest('hex');
@@ -26,7 +26,6 @@ const TEXTS = [
   '{"é": 1, "z": 2, "Z": 3, "_": 4, "": 5, "😀": 6, "ｚ": 7, "\\ue000": 8}',
   '{"a": 1, "b": 2, "a": 3}',
   '{"toString": 1, "constructor": 2}',
-  // `canonicalJson` loses such a member, whatever it holds.
   '{"b": {"__proto__": {"c": 1}, "a": 1}, "__proto__": 1, "a": 2, "c": [{"__proto__": null}]}',
   '{"a": 1e400, "b": [-1e400, 1e-400]}',
   '"\\u0000\\u0001\\b\\t\\n\\u000b\\f\\r\\u001f \\"\\\\\\/\\u007f\\u0080\\u2028\\u2029\\ufeff😀"',
@@ -36,7 +35,7 @@ const TEXTS = [
 const jsonTexts = () =>
   TEXTS.map((text) => {
     const value = JSON.parse(text);
-    const canonical = canonicalJson(value);
+    const canonical = stableUsageJson(value);
     return { canonical, digest: digest(canonical), stringified: JSON.stringify(value), text };
   });
 
@@ -125,6 +124,10 @@ const OBSERVATIONS = [
   ...['0000-01-01T00:00:00.000Z', '1969-12-31T23:59:59.999Z', '9999-12-31T23:59:59.999Z', '', 'now'].map((observedAt) =>
     observation({ observedAt }),
   ),
+  ...['+010000-01-01T00:00:00.000Z', '-000001-12-31T23:59:59.999Z', '+002026-07-15T10:00:00.000Z'].flatMap((at) => [
+    observation({ observedAt: at, providerGeneratedAt: at }),
+    windows({ resetsAt: at }),
+  ]),
   observation({ providerGeneratedAt: '2026-07-15T09:59:59.123Z' }),
   observation({ providerGeneratedAt: '2026-07-15T09:59:59Z' }),
   ...['partial', 'auth-required', 'unsupported', 'stale', 'error', 'OK', 'toString'].map((state) =>

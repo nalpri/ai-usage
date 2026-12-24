@@ -3,12 +3,18 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ai_usage_platform::clock::Clock;
+use ai_usage_store::private_files::{self, StoreIdentity};
+use ai_usage_store::schema::version_of;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, use_memory_for_sorts};
 use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 
-use crate::{migration, private_store};
+use crate::{backup, migration, private_store};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// A report is written row by row, so its pages can leave the memory before the end. With half of this, some are written
+/// twice.
+const PAGE_CACHE_KIB: i64 = 16_384;
 const OPEN: &str = "openUsageStoreWriter";
 const QUIESCE: &str = "quiesceUsageStoreForShutdown";
 
@@ -25,11 +31,18 @@ pub struct StoreWriter {
 impl StoreWriter {
     /// Opens the store, and makes it when there is none: the directory with mode 0700, the files with mode 0600, and the
     /// schema of this version. A newer store is refused.
-    pub fn open(path: &Path) -> Result<Self, StoreError> {
+    ///
+    /// An older store is brought to this version, all of it or nothing, and there is no way back. A copy of the store as
+    /// it was is made first, in `backups/pre-migration` beside it: without one, the store is left as it is and refused.
+    pub fn open(path: &Path, clock: &Clock) -> Result<Self, StoreError> {
         let storage = |failure: StoreFailure| StoreError::writing(OPEN, path, failure);
-        private_store::prepare(path).map_err(|error| storage(error.into()))?;
-        let mut connection = connect(path).map_err(|error| storage(error.into()))?;
-        let is_changed = migration::migrate(&mut connection).map_err(|failure| {
+        let database = private_files::absolute(path).map_err(|error| storage(error.into()))?;
+        let (mut connection, held) = hold(&database).map_err(storage)?;
+        let now = clock.now();
+        let is_changed = migration::migrate(&mut connection, now, |changed_by| {
+            backup::snapshot_before_migration(&database, held, changed_by, now)
+        })
+        .map_err(|failure| {
             let reason = reason_of_migration(&failure);
             StoreError::new(OPEN, path, reason, failure)
         })?;
@@ -39,7 +52,7 @@ impl StoreWriter {
                 .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))
                 .map_err(|error| storage(error.into()))?;
         }
-        private_store::prepare(path).map_err(|error| storage(error.into()))?;
+        private_store::prepare(&database).map_err(|error| storage(error.into()))?;
         Ok(Self {
             connection,
             path: path.to_path_buf(),
@@ -78,6 +91,14 @@ impl StoreWriter {
         work(&self.connection).map_err(|failure| StoreError::writing(operation, &self.path, failure))
     }
 
+    /// Gives back the memory of the pages that were read and written. SQLite keeps as many as the largest transaction
+    /// used, and a store that is open for days seldom has one as large.
+    pub fn release_memory(&mut self) -> Result<(), StoreError> {
+        self.outside_a_transaction("releaseMemory", |connection| {
+            Ok(connection.execute_batch("PRAGMA shrink_memory")?)
+        })
+    }
+
     /// Closes the store as one file without a write-ahead log, which a copy or a backup of the host can take whole.
     pub fn quiesce(self) -> Result<(), StoreError> {
         let Self { connection, path } = self;
@@ -98,6 +119,17 @@ impl StoreWriter {
     }
 }
 
+/// Opens the store, and tells which files the connection has from now on, whatever comes to their path.
+pub(crate) fn hold(database: &Path) -> Result<(Connection, StoreIdentity), StoreFailure> {
+    private_store::prepare(database)?;
+    let held = private_files::identity_of(database)?;
+    let connection = connect(database)?;
+    // The first read opens the write-ahead log.
+    version_of(&connection)?;
+    private_files::require_held(database, held)?;
+    Ok((connection, held))
+}
+
 fn connect(path: &Path) -> Result<Connection, rusqlite::Error> {
     let connection = Connection::open(path)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
@@ -109,6 +141,7 @@ fn connect(path: &Path) -> Result<Connection, rusqlite::Error> {
     // collected again; an operator's command of the last moments is lost (ADR 0094).
     connection.pragma_update(None, "synchronous", "NORMAL")?;
     use_memory_for_sorts(&connection)?;
+    connection.pragma_update(None, "cache_size", -PAGE_CACHE_KIB)?;
     connection.pragma_update(None, "foreign_keys", true)?;
     Ok(connection)
 }

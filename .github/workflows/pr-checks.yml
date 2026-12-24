@@ -74,16 +74,35 @@ jobs:
               # that no TypeScript project includes.
               crates/*.ts|crates/*.tsx|crates/*.js|crates/*.jsx|crates/*.mjs|crates/*.cjs|crates/*.svelte)
                 code=true; rust=true ;;
+              # The TypeScript client is tested against these answers too.
+              crates/ai-usage-web/tests/golden/quota-history.json) code=true; rust=true ;;
+              # The export tool of the configuration is tested against the schema.
+              crates/ai-usage-config/ai-usage.config.schema.json) code=true; rust=true ;;
               crates/*|.cargo/config.toml|.cargo/config) rust=true ;;
               Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|clippy.toml) rust=true ;;
               # A tools test runs the hook command this file declares.
               .claude/settings.json) code=true ;;
               *.md|docs/*|plans/*|.claude/*|.agent-memory/*|LICENSE) ;;
+              # The Rust crates are compared with what this code says and does.
+              apps/cli/src/*) code=true; rust=true ;;
               apps/cli/*) code=true ;;
               package.json|bun.lock|bunfig.toml|.github/workflows/pr-checks.yml)
                 code=true; browser=true; rust=true
                 [ "$verification" = complete ] || verification=fast ;;
               tools/build-candidate.ts|tools/check-rust-*.ts) code=true; browser=true; rust=true ;;
+              # The Rust types make it, and a test there holds it to them.
+              packages/api-client/openapi.json) code=true; browser=true; rust=true ;;
+              # The Rust programs share the protocol and the machine with these.
+              packages/usage-engine-control/*|packages/local-machine/*|apps/usage-engine/*)
+                code=true; browser=true; rust=true ;;
+              packages/usage-engine-runtime/src/runtime.ts|packages/usage-engine-runtime/src/live.ts)
+                code=true; browser=true; rust=true ;;
+              # The Rust crates are compared with what these say.
+              packages/report-core/src/*|packages/usage-store/src/*|packages/report-data/src/*|packages/local-collectors/src/*)
+                code=true; browser=true; rust=true ;;
+              # The Rust web server has to answer as these do.
+              packages/web-contract/src/*|apps/web/src/server/*|apps/web/src/lib/server/rpc/*)
+                code=true; browser=true; rust=true ;;
               # The verification candidate draws the Quotas chart with these.
               apps/web/src/lib/features/quotas/plot.ts|apps/web/src/lib/features/quotas/analysis.ts)
                 code=true; browser=true; rust=true ;;
@@ -110,6 +129,9 @@ jobs:
       - run: bun run check
       - run: bun run lint
       - run: bun run typecheck
+      - name: Keep the API usable by the pages of the previous revision
+        # The base branch for a pull request, the commit before otherwise.
+        run: bun run check:api HEAD^1
 
   # Rebuilds the pinned reference of plan 163 and replays the harness against
   # it (docs/verification-harness.md). No product change is judged here yet, but
@@ -166,8 +188,60 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: bun run check:rust
       - run: bun run test:rust
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Share a store with the TypeScript application
+        # Left out of test:rust, which needs no dependency of that application.
+        run: cargo test --locked --package ai-usage-store-writer --test typescript -- --include-ignored
+      - name: Share a configuration with the TypeScript application
+        run: cargo test --locked --package ai-usage-config --test writing --test updating -- --ignored
+      - name: Speak the engine protocol with the TypeScript application
+        run: cargo test --locked --package ai-usage-control --test live -- --ignored
+      - name: Answer as the web server of the TypeScript application
+        run: cargo test --locked --package ai-usage-web --test compare -- --ignored
+      - name: Drive the engine with the TypeScript application
+        run: cargo test --locked --package ai-usage-engine --test live -- --ignored
+      - name: Compare random data with the TypeScript application
+        # Each run makes data of its own. A test that fails prints the seed of it.
+        env:
+          SEED: ${{ github.run_number }}
+        run: |
+          cargo test --locked --package ai-usage-domain --test session_facts -- --ignored
+          cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
+          SEED=163 cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
+
+  # Builds the production candidate, and opens its pages in a browser through its
+  # own web server. The pages are those of the application, so a change of either
+  # side can break them.
+  static-pages:
+    name: Static Pages
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.browser == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: bun install --frozen-lockfile
       - name: Build the production candidate
         run: bun run build:rust --out "$RUNNER_TEMP/candidate"
+      - name: Keep the server out of the browser
+        run: bun tools/check-web-client-manifest.ts apps/web/.svelte-kit/static/private/client-modules.json
+      - run: bun x playwright install --with-deps chromium
+      - name: Open the pages of the candidate
+        env:
+          AI_USAGE_STATIC_E2E_CANDIDATE: ${{ runner.temp }}/candidate
+        run: bun run --cwd apps/web test:e2e-static
+      - name: Upload Playwright failure evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: static-pages-failures
+          path: apps/web/test-results
+          retention-days: 7
 
   # Holds the candidate to every scenario crates/parity.json claims, compared
   # with the pinned reference. A claim can be added and never withdrawn.
