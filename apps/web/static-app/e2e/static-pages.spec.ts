@@ -119,13 +119,15 @@ for (const way of ['by its address', 'by a link'] as const) {
     } else {
       await page.goto('/sync');
     }
-    await expect(page.getByRole('region', { name: 'Machine fleet' })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Machine fleet' })).toContainText('Current machine');
     await expect(page.getByText('This server does not import files yet.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Export current machine' })).toBeEnabled();
     for (const name of [IMPORT_OF_A_FILE, 'Import a Cursor usage CSV']) {
       await expect(page.getByRole('button', { name })).toBeDisabled();
     }
-    await expect(page.locator('[data-sync-engine-notice]')).not.toContainText('Imports');
+    await expect(page.locator('[data-sync-engine-notice]')).toHaveText(
+      'The usage engine is disconnected. Exports and stored fleet reads remain available.',
+    );
     expect(seen).toEqual([]);
   });
 }

@@ -80,10 +80,20 @@ const decodePublicErrorData = decodeOwned(PublicErrorData);
 const isDeclared = (path: readonly string[], { code, data }: Omit<Failure, 'message'>): boolean =>
   (rpcErrorFamilies[path.join('/')] ?? []).includes(code) && isSuccess(decodePublicErrorData(data));
 
+/** The pages know a server that cannot be reached by the words of a browser, as with the current client. */
+export class UnreachableServerError extends TypeError {
+  readonly failure: Failure;
+
+  constructor(failure: Failure) {
+    super('Failed to fetch', { cause: failure });
+    this.failure = failure;
+  }
+}
+
 /** What the current client rejects with, for the same thing seen by the pages. */
 const rejectionOf = (path: readonly string[], failure: Failure, status: number | null): Error => {
   if (status === null) {
-    return new TypeError('Failed to fetch', { cause: failure });
+    return new UnreachableServerError(failure);
   }
   const { code, data, message } = failure;
   return new ORPCError(code, {

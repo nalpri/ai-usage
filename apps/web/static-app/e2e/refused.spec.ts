@@ -3,7 +3,7 @@ import { test } from './machine-test';
 import { answersReader } from './quiet-page';
 import { IS_CURRENT_APPLICATION } from './web-program';
 
-const ANOTHER_VERSION = /incompatible/i;
+const ANOTHER_VERSION = /incompatible|newer version of ai-usage/i;
 const RETRY = /^Retry/;
 
 /** The pages that ask the server for something before they are shown. */
@@ -17,7 +17,7 @@ for (const address of ['/', '/campaigns', '/observatory', '/sync']) {
     await expect(main.getByRole('button', { name: RETRY }).first()).toBeVisible();
     await expect(main).not.toContainText('failed in the browser');
     // The application in use has a page of its server for this, which only says that there was a failure.
-    if (address === '/sync' && !IS_CURRENT_APPLICATION) {
+    if (address !== '/sync' || !IS_CURRENT_APPLICATION) {
       await expect(main).toContainText(ANOTHER_VERSION);
     }
   });
