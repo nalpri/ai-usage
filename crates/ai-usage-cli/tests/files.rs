@@ -97,6 +97,29 @@ fn the_sessions_of_a_place_share_the_name_of_its_project() {
     assert!(all.stdout.contains("400 sessions"), "{}", all.stdout);
 }
 
+/// Only two Sessions say the id of their root, and all the others are below the second one.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_sessions_of_a_campaign_share_the_id_of_its_root() {
+    let machine = Machine::new();
+    let root = "r".repeat(1 << 20);
+    let mut export: Value = from_str(&snapshot_of("/synthetic/atlas", &["atlas"; 400])).unwrap();
+    for (index, row) in export["rows"].as_array_mut().unwrap().iter_mut().enumerate() {
+        let (id, parent) = match index {
+            0 => (root.clone(), Value::Null),
+            1 => ("1".to_owned(), root.as_str().into()),
+            _ => (index.to_string(), "1".into()),
+        };
+        row["source"]["sourceSessionId"] = id.into();
+        row["source"]["parentSourceSessionId"] = parent;
+    }
+    write(machine.at("work/desk.json"), export.to_string()).unwrap();
+    // With an id for each Session, they would take 400 MB more.
+    let answer = machine.run_within(200, "merge desk.json --limit 1");
+    assert_eq!(answer.code, Some(0), "{}", answer.stderr);
+    assert!(answer.stdout.contains("400"), "{}", answer.stdout);
+}
+
 /// What nobody looks into takes no more than its text does.
 #[test]
 #[cfg(target_os = "linux")]
