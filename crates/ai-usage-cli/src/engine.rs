@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use ai_usage_config::paths::RuntimePaths;
 use ai_usage_control::client::Client;
 use ai_usage_control::command::{Command, fresh_report_sources};
-use ai_usage_control::error::{ControlError, ErrorCode, Refusal};
+use ai_usage_control::error::{ControlError, ErrorCode, Operation, Refusal};
 use ai_usage_control::execution::Execution;
 use ai_usage_control::identity::TargetId;
 use ai_usage_control::output::Output;
@@ -87,7 +87,11 @@ impl Engine<'_> {
             let execution = Execution::new(command, STORE_SCHEMA_VERSION);
             return match client.complete(&execution, cancelled).await {
                 Ok(completed) => Ok(completed.output),
-                Err(error) if lacks_source && error.code() == ErrorCode::CommandFailed => {
+                Err(error)
+                    if lacks_source
+                        && error.operation() == Operation::Command
+                        && error.code() == ErrorCode::CommandFailed =>
+                {
                     Err(EngineError::SourceNotPorted)
                 }
                 Err(error) => Err(error.into()),

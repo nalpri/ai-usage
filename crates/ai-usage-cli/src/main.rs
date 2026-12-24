@@ -80,15 +80,20 @@ async fn run() -> io::Result<ExitCode> {
     };
     let mut ending = std::pin::pin!(ending);
     let mut heard = Vec::new();
+    // The code of the last signal, but nothing changes the one of a terminal that was closed.
+    let mut told = None;
     loop {
         tokio::select! {
             biased;
-            code = &mut ending => return Ok(ExitCode::from(heard.last().copied().unwrap_or(code))),
+            code = &mut ending => return Ok(ExitCode::from(told.unwrap_or(code))),
             code = signals.next() => {
+                if told != Some(HUNG_UP) {
+                    told = Some(code);
+                }
                 // Who asks twice in the same way does not wait for the end, whatever came in between. An engine that was
                 // started for the command goes with it.
                 if heard.contains(&code) {
-                    return Ok(ExitCode::from(code));
+                    return Ok(ExitCode::from(told.unwrap_or(code)));
                 }
                 heard.push(code);
                 cancelled.cancel();

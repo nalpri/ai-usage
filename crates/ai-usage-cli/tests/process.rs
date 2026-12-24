@@ -588,6 +588,29 @@ fn an_engine_that_cannot_be_used_is_never_replaced() {
     assert!(machine.at("temporary/started").exists());
 }
 
+/// It lacks a source of the report, but it never got the command.
+#[test]
+fn a_request_that_failed_is_no_source_that_is_missing() {
+    let machine = Machine::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    leave(&machine, &file_of(&machine, &listener));
+    let mut found = status();
+    for source in found["sourceControl"]["sources"].as_array_mut().unwrap() {
+        source["availability"] = json!("unsupported");
+    }
+    let serving = std::thread::spawn(move || {
+        let failure = json!({
+            "error": { "code": "command-failed", "message": "It broke." },
+            "ok": false,
+            "protocolVersion": 5,
+        });
+        serve_once(&listener, 200, &found);
+        serve_once(&listener, 500, &failure);
+    });
+    assert_eq!(machine.run("report"), Answer::failed("Usage engine command failed."));
+    serving.join().unwrap();
+}
+
 /// The one that takes its place was not asked whether it is ready, nor for which store it is.
 #[test]
 fn a_command_stays_with_the_engine_that_was_found() {
@@ -910,6 +933,26 @@ fn an_error_is_red_in_a_terminal() {
     assert_eq!(Answer::of(command.output().unwrap()).stderr, plain);
     let forced = command.env("FORCE_COLOR", "1").output().unwrap();
     assert_eq!(Answer::of(forced).stderr, red);
+}
+
+/// As the reference, which a closed terminal ends before it hears anything else.
+#[test]
+fn the_last_signal_gives_the_code_unless_the_terminal_was_closed() {
+    use Signal as S;
+    for (signals, code) in [
+        ([S::INT, S::TERM], 143),
+        ([S::INT, S::HUP], 129),
+        ([S::HUP, S::TERM], 129),
+    ] {
+        let machine = Machine::new();
+        let (child, engine) = refreshing(&machine, &format!("trap '' INT TERM\n{ENDLESS}"));
+        for signal in signals {
+            kill_process(pid_of(&child), signal).unwrap();
+            sleep(Duration::from_millis(100));
+        }
+        assert_eq!(finish(child).code, Some(code), "{signals:?}");
+        assert!(test_kill_process(engine).is_err());
+    }
 }
 
 #[test]

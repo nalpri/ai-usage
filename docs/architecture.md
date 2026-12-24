@@ -298,8 +298,9 @@ web server works with either engine.
 The command line has `quota` and `report`. Every other command exits with status 64
 before it touches anything. A `report --stored` reads the served revision one
 Session at a time. Of each it keeps only what orders the Sessions and tells their
-campaigns, and at most 2 MB of the document wait for whoever reads the output.
-A reader that is slower than that holds the read of the store back for five
+campaigns. The table is made whole before it is written, because its widest price
+decides on the width of a column. Of JSON and CSV, 2 MB wait for whoever reads the
+output. A reader that is slower than that holds the read of the store back for five
 seconds in all. Then the rest of the document is kept in memory, so that the
 engine can clean its journal up.
 A `report` that reads the histories first asks the engine, which refuses before it
