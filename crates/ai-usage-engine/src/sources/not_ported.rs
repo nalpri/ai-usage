@@ -65,10 +65,6 @@ fn program(host: &Host, name: &str, missing: &str) -> Detection {
     }
 }
 
-pub(super) fn opencode(host: &Host) -> Detection {
-    found(host.has_used_opencode())
-}
-
 pub(super) fn cursor(host: &Host) -> Detection {
     has_used_cursor(host).map_or_else(|_| Detection::with(Availability::Misconfigured), found)
 }
@@ -138,7 +134,6 @@ mod tests {
     #[tokio::test]
     async fn a_source_is_only_left_out_where_its_input_is() {
         for (id, input) in [
-            (SourceId::OpencodeSessions, ".local/share/opencode/opencode.db"),
             (
                 SourceId::CursorSessions,
                 ".config/Cursor/User/globalStorage/state.vscdb",

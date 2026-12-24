@@ -109,9 +109,9 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             None
         };
         if command == Command::DetectAll {
-            let histories = machine.path("home/.local/share/opencode");
+            let histories = machine.path("home/.local/share/rtk");
             std::fs::create_dir_all(&histories).unwrap();
-            std::fs::write(histories.join("opencode.db"), "").unwrap();
+            std::fs::write(histories.join("history.db"), "").unwrap();
         }
         let run = Execution::new(command.clone(), 5);
         let ended = client.complete(&run, &CancellationToken::new()).await;
