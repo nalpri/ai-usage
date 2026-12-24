@@ -203,6 +203,7 @@ jobs:
           cargo test --locked --package ai-usage-domain --test session_facts -- --ignored
           cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
           SEED=163 cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
+          HOMES=100 cargo test --locked --package ai-usage-sources --test codex_sessions -- --ignored
 
   # Builds the production candidate, and opens its pages in a browser through its
   # own web server. The pages are those of the application, so a change of either
