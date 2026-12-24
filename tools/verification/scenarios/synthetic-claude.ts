@@ -116,6 +116,12 @@ export const claudeFile = (name: string, content: string, modifiedAt: string): F
 export const claudeLines = (records: readonly Fields[]): string =>
   records.map((record) => `${JSON.stringify(record)}\n`).join('');
 
+/** An answer of the given blocks. */
+export const claudeBlocks = (session: string, call: ClaudeCall, content: readonly JsonValue[]): Fields => {
+  const answer = claudeAnswer(session, call);
+  return { ...answer, message: { ...(answer.message as Fields), content } };
+};
+
 /** One use of a Skill. `id` names it. */
 export interface ClaudeSkillUse {
   readonly args?: string;
@@ -124,16 +130,8 @@ export interface ClaudeSkillUse {
 }
 
 /** An answer that uses a Skill. */
-export const claudeSkillCall = (session: string, call: ClaudeCall, { id, ...input }: ClaudeSkillUse): Fields => {
-  const answer = claudeAnswer(session, call);
-  return {
-    ...answer,
-    message: {
-      ...(answer.message as Fields),
-      content: [{ id: `toolu_${id}`, input, name: 'Skill', type: 'tool_use' }],
-    },
-  };
-};
+export const claudeSkillCall = (session: string, call: ClaudeCall, { id, ...input }: ClaudeSkillUse): Fields =>
+  claudeBlocks(session, call, [{ id: `toolu_${id}`, input, name: 'Skill', type: 'tool_use' }]);
 
 /** What the use returned: `result` is what Claude Code keeps of it beside what the model is told. */
 export const claudeSkillResult = (session: string, at: string, id: string, result: JsonValue): Fields =>

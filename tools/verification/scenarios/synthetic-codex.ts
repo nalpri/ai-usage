@@ -12,8 +12,11 @@ export interface CodexUsage {
   readonly output: number;
 }
 
+/** When a record was written: a text, or the milliseconds since 1970. */
+type Dated = number | string;
+
 /** One line of a rollout. Codex writes the instant, then the type, then the rest, and readers rely on that order. */
-export const rolloutLine = (timestamp: string, type: string, payload: JsonValue): string =>
+export const rolloutLine = (timestamp: Dated, type: string, payload: JsonValue): string =>
   JSON.stringify({ timestamp, type, payload });
 
 /** The counters as Codex writes them: the cached tokens are among the input. */
@@ -86,12 +89,12 @@ export const rolloutFile = (path: string, content: string, modifiedAt: string): 
 });
 
 /** One record of the conversation. Codex names its type first, and what it is of next. */
-const responseItem = (at: string, type: string, item: { readonly [key: string]: JsonValue }): string =>
+const responseItem = (at: Dated, type: string, item: { readonly [key: string]: JsonValue }): string =>
   rolloutLine(at, 'response_item', { type, ...item });
 
-/** A message, as the model is given it. */
-export const message = (at: string, role: string, text: string): string =>
-  responseItem(at, 'message', { role, content: [{ type: 'input_text', text }] });
+/** A message, as the model is given it, in one block or in several. */
+export const message = (at: string, role: string, ...texts: readonly string[]): string =>
+  responseItem(at, 'message', { role, content: texts.map((text) => ({ type: 'input_text', text })) });
 
 /** The list of Skills that Codex puts before the model, in a message of the developer. */
 export const skillList = (at: string, skills: readonly string[]): string =>
@@ -108,16 +111,20 @@ export const skillList = (at: string, skills: readonly string[]): string =>
     ].join('\n'),
   );
 
-const toolCall = (at: string, call: string, name: string, given: JsonValue): string =>
-  responseItem(at, 'function_call', { name, arguments: JSON.stringify(given), call_id: call });
+const toolCall = (at: Dated, call: string | null, name: string, given: JsonValue): string =>
+  responseItem(at, 'function_call', {
+    name,
+    arguments: JSON.stringify(given),
+    ...(call === null ? {} : { call_id: call }),
+  });
 
-/** A command that the model runs with the tool that Codex has for it. `call` names the call. */
-export const command = (at: string, call: string, cmd: string): string =>
+/** A command that the model runs with the tool that Codex has for it. `call` names the call, when anything does. */
+export const command = (at: Dated, call: string | null, cmd: string): string =>
   toolCall(at, call, 'exec_command', { cmd, workdir: '/work/repository' });
 
-/** The same with the tool of older models, which takes the words of a program. No shell reads them. */
-export const wordedCommand = (at: string, call: string, words: readonly string[]): string =>
-  toolCall(at, call, 'shell', { command: words });
+/** The same with the tool of older models. It takes a text, or the words of a program, which no shell reads. */
+export const olderCommand = (at: string, call: string, given: string | readonly string[]): string =>
+  toolCall(at, call, 'shell', { command: given });
 
 /** What the model gives to a tool that takes any text. */
 export const toolInput = (at: string, call: string, name: string, input: string): string =>

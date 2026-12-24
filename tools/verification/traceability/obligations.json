@@ -331,18 +331,33 @@
     "skills.offered-read-and-mentioned-stay-apart": {
       "evidence": [
         "collection.skills/list-of-codex",
+        "collection.skills/list-in-one-block-of-several",
         "collection.skills/read-by-a-command",
+        "collection.skills/commands-of-a-shell",
+        "collection.skills/commands-of-a-script",
+        "collection.skills/calls-that-are-written-otherwise",
         "collection.skills/mentioned-is-not-read"
       ],
       "packet": "C1",
       "source": "packages/local-machine/src/codex-skill-observation.ts",
-      "statement": "A Skill that Codex offered is not one that a command read, and one that a text or a command only mentions is neither"
+      "statement": "That Codex offered a Skill and that a command read it are told apart, and one that a text or a command only mentions is neither"
     },
     "skills.old-lists-are-forgotten": {
-      "evidence": ["collection.skills/old-lists-are-forgotten"],
+      "evidence": [
+        "collection.skills/old-lists-are-forgotten",
+        "collection.skills/used-long-ago"
+      ],
       "packet": "C1",
       "source": "packages/usage-store/src/skill-observation-store.ts",
-      "statement": "What was offered is kept for 400 days, and what was read or used for good"
+      "statement": "What was offered is kept for 400 days, and what was read or used for good, also when its history is gone"
+    },
+    "skills.arguments-are-not-kept": {
+      "evidence": [
+        "collection.skills/what-was-asked-of-a-skill-is-not-repeated"
+      ],
+      "packet": "C1",
+      "source": "docs/skills-management.md",
+      "statement": "What a Skill was asked, and what else a command did that read one, is in no output, log, cache or store"
     },
     "skills.preview-changes-nothing": {
       "evidence": [],
@@ -460,7 +475,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 198,
+      "covered": 205,
       "pending": 0
     },
     "cli.command": {
@@ -544,7 +559,7 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 28,
+      "covered": 29,
       "pending": 32
     }
   },
