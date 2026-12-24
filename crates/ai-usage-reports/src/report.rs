@@ -113,6 +113,20 @@ pub struct Warning {
     pub message: String,
 }
 
+impl Warning {
+    /// Of one that was judged, and is a part of this JSON.
+    pub(crate) fn of(json: &ExactJson, warning: &Value) -> Self {
+        let text = |name: &str| {
+            let text = warning.get(name).and_then(Value::as_str).unwrap_or_default();
+            json.stored(text).into_owned()
+        };
+        Self {
+            harness: text("harness"),
+            message: text("message"),
+        }
+    }
+}
+
 /// What is kept of a row.
 struct Entry {
     ordinal: i64,
@@ -230,15 +244,8 @@ impl<'a> Report<'a> {
     }
 
     pub fn warnings(&self) -> Vec<Warning> {
-        let text = |warning: &Value, name: &str| {
-            let text = warning.get(name).and_then(Value::as_str).unwrap_or_default();
-            self.exact.stored(text).into_owned()
-        };
-        let warnings = self.warnings.iter().map(|warning| Warning {
-            harness: text(warning, "harness"),
-            message: text(warning, "message"),
-        });
-        warnings.collect()
+        let warnings = self.warnings.iter();
+        warnings.map(|warning| Warning::of(&self.exact, warning)).collect()
     }
 
     /// Shows the rows of a table, and calculates what stands below it from all the Sessions.

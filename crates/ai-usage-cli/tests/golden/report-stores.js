@@ -18,7 +18,7 @@ const [{ publishServedReportRevision, updateUsageMachineLabel }, { normalizeUsag
 
 export const NOW = '2026-07-15T12:00:00.000Z';
 export const MACHINE = { id: 'machine-1', label: 'Desk' };
-const LAPTOP = { id: 'machine-2', label: 'Portable 🦀' };
+export const LAPTOP = { id: 'machine-2', label: 'Portable 🦀' };
 const MINUTE = 60_000;
 const PRIVATE = 0o700;
 export const DATABASE = '.config/ai-usage/usage-store.sqlite';
@@ -188,6 +188,23 @@ export const run = async (program, home, options, zone) => {
   return { code, stderr: stderr.replaceAll(home, '<home>'), stdout };
 };
 
+const EXCERPT = 160;
+
+/** Where two answers begin to differ, or nothing. */
+export const differenceOf = (expected, actual) => {
+  for (const name of ['code', 'stderr', 'stdout']) {
+    const [left, right] = [String(expected[name]), String(actual[name])];
+    if (left !== right) {
+      let at = 0;
+      while (left[at] === right[at]) {
+        at += 1;
+      }
+      const excerpt = (text) => JSON.stringify(text.slice(Math.max(0, at - EXCERPT / 2), at + EXCERPT));
+      return `${name} at ${at}\n  expected ${excerpt(left)}\n  actual   ${excerpt(right)}`;
+    }
+  }
+};
+
 /** Numbers that are the same for the same seed, as Park and Miller make them. */
 export const randomOf = (seed) => {
   const modulus = 2_147_483_647;
@@ -205,7 +222,7 @@ export const randomOf = (seed) => {
 };
 
 /** What a cut in the middle of a character leaves. */
-const HALF = '🦀'.slice(0, 1);
+export const HALF = '🦀'.slice(0, 1);
 
 const NAMES = [
   'Fix the parser',
@@ -305,7 +322,7 @@ const savingsOf = (random) => {
   return random.chance(0.8) ? { rtkCommandCount: random.below(9), rtkOutputTokens: input - saved, ...shown } : shown;
 };
 
-const rowOf = (random, index, count) => {
+export const randomRow = (random, index, count) => {
   // Few moments, so that many Sessions have the same.
   const minutes = random.pick([random.below(8), random.below(3000), random.below(60) * 1440, 500]);
   const isDated = random.chance(0.95);
@@ -359,7 +376,7 @@ const WARNINGS = [
 /** A store of any shape that the reference accepts. */
 export const randomStore = (random) => {
   const count = random.pick([0, 1, 2, 8, 30, 90]);
-  const rows = Array.from({ length: count }, (_, index) => rowOf(random, index, count));
+  const rows = Array.from({ length: count }, (_, index) => randomRow(random, index, count));
   return {
     rows,
     support: supportOf({

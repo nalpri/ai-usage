@@ -286,7 +286,7 @@ fn are_machines(machines: &[Value]) -> bool {
         })
 }
 
-fn is_warning(value: &Value) -> bool {
+pub(crate) fn is_warning(value: &Value) -> bool {
     has_some(value, &["message"], |name, value| match name {
         "groupId" | "groupName" | "harness" | "message" | "operation" | "path" | "sql" => value.is_string(),
         "reason" => is_one_of(
@@ -302,7 +302,7 @@ fn is_warning(value: &Value) -> bool {
     })
 }
 
-fn is_provider_status(value: &Value) -> bool {
+pub(crate) fn is_provider_status(value: &Value) -> bool {
     has_exactly(
         value,
         &["generatedAt", "providers", "schemaVersion"],
@@ -377,12 +377,12 @@ fn is_quota_window(value: &Value) -> bool {
 }
 
 /// Whether an object has these members and no other, each of them valid.
-fn has_exactly(value: &Value, names: &[&str], is_valid: impl Fn(&str, &Value) -> bool) -> bool {
+pub(crate) fn has_exactly(value: &Value, names: &[&str], is_valid: impl Fn(&str, &Value) -> bool) -> bool {
     value.as_object().is_some_and(|members| members.len() == names.len()) && has_some(value, names, is_valid)
 }
 
 /// Whether an object has at least the `required` members, and only valid ones.
-fn has_some(value: &Value, required: &[&str], is_valid: impl Fn(&str, &Value) -> bool) -> bool {
+pub(crate) fn has_some(value: &Value, required: &[&str], is_valid: impl Fn(&str, &Value) -> bool) -> bool {
     value
         .as_object()
         .is_some_and(|members| has_each(members, required) && members.iter().all(|(name, value)| is_valid(name, value)))
@@ -392,12 +392,12 @@ fn has_each(members: &Map<String, Value>, names: &[&str]) -> bool {
     names.iter().copied().all(|name| members.contains_key(name))
 }
 
-fn is_list(value: &Value, is_item: impl Fn(&Value) -> bool) -> bool {
+pub(crate) fn is_list(value: &Value, is_item: impl Fn(&Value) -> bool) -> bool {
     value.as_array().is_some_and(|items| items.iter().all(is_item))
 }
 
 /// Whether every number in it is within the range of a double.
-fn is_finite(value: &Value) -> bool {
+pub(crate) fn is_finite(value: &Value) -> bool {
     match value {
         Value::Array(items) => items.iter().all(is_finite),
         Value::Object(members) => !is_out_of_range(value) && members.values().all(is_finite),
@@ -415,7 +415,7 @@ fn is_count(value: &Value) -> bool {
         .is_some_and(|count| (0.0..=MAX_SAFE_INTEGER).contains(&count) && count.fract() == 0.0)
 }
 
-fn is_filled(value: &Value) -> bool {
+pub(crate) fn is_filled(value: &Value) -> bool {
     value.as_str().is_some_and(|text| !text.is_empty())
 }
 
@@ -423,7 +423,7 @@ fn is_name(value: &Value) -> bool {
     value.as_str().is_some_and(|text| !trimmed(text).is_empty())
 }
 
-fn is_one_of(value: &Value, words: &[&str]) -> bool {
+pub(crate) fn is_one_of(value: &Value, words: &[&str]) -> bool {
     value.as_str().is_some_and(|text| words.contains(&text))
 }
 

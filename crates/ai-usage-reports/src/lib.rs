@@ -7,6 +7,7 @@
 pub mod activity;
 mod calendar;
 pub mod overview;
+pub mod portable;
 pub mod quota;
 pub mod report;
 pub mod scope;

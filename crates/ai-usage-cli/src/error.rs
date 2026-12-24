@@ -13,6 +13,7 @@ use crate::machine::MachineError;
 use crate::quota::refresh::RefreshError;
 use crate::report::arguments::NoSuchDay;
 use crate::report::collection::CollectionError;
+use crate::snapshot_file::SnapshotFileError;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
@@ -43,6 +44,8 @@ pub(crate) enum CliError {
     Report(#[from] ReportError),
     #[error("The program cannot start: {0}")]
     Runtime(#[source] io::Error),
+    #[error(transparent)]
+    SnapshotFile(#[from] SnapshotFileError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]

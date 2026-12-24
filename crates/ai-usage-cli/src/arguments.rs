@@ -1,6 +1,7 @@
 //! What the person asked for.
 
 use crate::machine::arguments::MachineArguments;
+use crate::projects::arguments::ProjectsArguments;
 use crate::quota::arguments::QuotaArguments;
 use crate::report::arguments::ReportArguments;
 
@@ -10,14 +11,18 @@ use crate::report::arguments::ReportArguments;
 pub(crate) struct ArgumentError(pub(crate) String);
 
 /// The command families that this program does not have yet. Each port takes its line away.
-const NOT_PORTED: [&str; 6] = ["snapshot", "merge", "projects", "cursor", "work", "delegation"];
+const NOT_PORTED: [&str; 5] = ["snapshot", "merge", "cursor", "work", "delegation"];
+/// The Sessions of this machine are read again first, of every source, and not every source has its port.
+const PROJECTS_OF_THIS_MACHINE: &str = "projects list --local";
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {
     Help,
     Machine(MachineArguments),
-    /// One of [`NOT_PORTED`].
+    /// One of [`NOT_PORTED`], or a form of another command.
     NotPorted(&'static str),
+    /// The places of the Sessions in these files.
+    Projects(Vec<String>),
     Quota(QuotaArguments),
     Report(ReportArguments),
 }
@@ -43,6 +48,15 @@ impl Command {
         }
         if named == "machine" {
             return MachineArguments::parse(options).map(Self::Machine);
+        }
+        if named == "projects" {
+            return ProjectsArguments::parse(options).map(|arguments| {
+                if arguments.is_local {
+                    Self::NotPorted(PROJECTS_OF_THIS_MACHINE)
+                } else {
+                    Self::Projects(arguments.files)
+                }
+            });
         }
         if let Some(family) = NOT_PORTED.into_iter().find(|family| *family == named) {
             return Ok(Self::NotPorted(family));
@@ -86,7 +100,7 @@ mod tests {
         for (line, family) in [
             ("snapshot --out file.json", "snapshot"),
             ("merge", "merge"),
-            ("projects list --paths", "projects"),
+            ("projects list --paths file.json --local", "projects list --local"),
             ("cursor import file.csv", "cursor"),
             ("work context --checkout .", "work"),
             ("delegation list", "delegation"),

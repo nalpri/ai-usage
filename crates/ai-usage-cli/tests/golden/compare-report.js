@@ -9,11 +9,19 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DATABASE, publish, REFERENCE, randomOf, randomStore, run, withoutSource } from './report-stores.js';
+import {
+  DATABASE,
+  differenceOf,
+  publish,
+  REFERENCE,
+  randomOf,
+  randomStore,
+  run,
+  withoutSource,
+} from './report-stores.js';
 
 const LINES_OF_A_STORE = 12;
 const MAX_SHOWN = 5;
-const EXCERPT = 160;
 const ZONES = ['Europe/Paris', 'America/St_Johns', 'UTC', 'Asia/Kathmandu'];
 
 const [program, pairs = '1000', firstSeed = '1'] = process.argv.slice(2);
@@ -51,20 +59,6 @@ const isPublished = async (file, store) => {
       return false;
     }
     throw error;
-  }
-};
-
-const differenceOf = (expected, actual) => {
-  for (const name of ['code', 'stderr', 'stdout']) {
-    const [left, right] = [String(expected[name]), String(actual[name])];
-    if (left !== right) {
-      let at = 0;
-      while (left[at] === right[at]) {
-        at += 1;
-      }
-      const excerpt = (text) => JSON.stringify(text.slice(Math.max(0, at - EXCERPT / 2), at + EXCERPT));
-      return `${name} at ${at}\n  expected ${excerpt(left)}\n  actual   ${excerpt(right)}`;
-    }
   }
 };
 

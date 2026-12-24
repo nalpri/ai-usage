@@ -1,5 +1,6 @@
 //! The answers of the reference to the same lines on the same stores. See `tests/golden/make.js`.
 
+mod files;
 mod report;
 
 use std::collections::BTreeMap;

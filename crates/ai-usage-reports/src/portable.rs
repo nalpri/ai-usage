@@ -1,0 +1,236 @@
+//! Usage that a machine exported to a file, for others to read beside theirs. The Rust counterpart of `parseUsageSnapshot`
+//! and `mergeUsageSnapshotsWithProvenance` of `packages/report-core/src/snapshot.ts`.
+//!
+//! Such a file comes from anywhere, so nothing of it is used when one part breaks a rule.
+
+mod parts;
+mod projects;
+
+use std::collections::HashMap;
+
+use ai_usage_domain::instant::Instant;
+use ai_usage_domain::json_input::ExactJson;
+use ai_usage_domain::json_output::stringify;
+use ai_usage_store::source_row::is_source_row;
+use ai_usage_store::text_order::TextOrder;
+use indexmap::IndexMap;
+use indexmap::map::Entry;
+use serde_json::{Map, Value};
+
+use crate::report::Warning;
+use crate::support::stored::{
+    has_exactly, has_some, is_filled, is_finite, is_list, is_one_of, is_provider_status, is_warning,
+};
+pub use projects::ProjectSource;
+
+/// The largest file that is read.
+pub const MAX_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_ROWS: usize = 50_000;
+
+const MEMBERS: [&str; 9] = [
+    "datasets",
+    "facets",
+    "generatedAt",
+    "machine",
+    "rows",
+    "schemaVersion",
+    "snapshotId",
+    "source",
+    "warnings",
+];
+
+/// What one machine exported at one moment.
+#[derive(Debug)]
+pub struct Snapshot {
+    generated_at: Instant,
+    rows: Vec<Row>,
+    warnings: Vec<Warning>,
+}
+
+#[derive(Debug)]
+struct Row {
+    /// Names the Session in whatever file it is.
+    key: String,
+    /// The row as `JSON.stringify` writes it.
+    json: String,
+}
+
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+#[error("The text is no usage snapshot.")]
+pub struct InvalidSnapshot;
+
+impl Snapshot {
+    pub fn parse(text: &str, order: &TextOrder) -> Result<Self, InvalidSnapshot> {
+        read(text, order).ok_or(InvalidSnapshot)
+    }
+}
+
+/// The Sessions of several snapshots, each once.
+#[derive(Debug, Default)]
+pub struct Merged {
+    /// By their keys: when the snapshot of a row was made, and the row.
+    rows: IndexMap<String, (Instant, String)>,
+    warnings: Vec<Warning>,
+}
+
+impl Merged {
+    /// A Session that was there already keeps its place, and has the row of the newest snapshot. Of two that are equally
+    /// new, that is the last one.
+    pub fn add(&mut self, snapshot: Snapshot) {
+        self.warnings.extend(snapshot.warnings);
+        for Row { key, json } in snapshot.rows {
+            match self.rows.entry(key) {
+                Entry::Vacant(place) => {
+                    place.insert((snapshot.generated_at, json));
+                }
+                Entry::Occupied(mut place) => {
+                    let (generated_at, existing) = place.get_mut();
+                    if *existing != json {
+                        self.warnings.push(Warning {
+                            harness: String::new(),
+                            message: "Duplicate source row differs; kept newest snapshot row".to_owned(),
+                        });
+                    }
+                    if snapshot.generated_at >= *generated_at {
+                        *generated_at = snapshot.generated_at;
+                        *existing = json;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn warnings(&self) -> &[Warning] {
+        &self.warnings
+    }
+}
+
+/// What every row of a snapshot is held against.
+struct Origin<'a> {
+    order: &'a TextOrder,
+    machine: [String; 2],
+    /// The oldest version has no counters of single models, and only the newest has facts of version control.
+    has_model_segments: bool,
+    has_vcs: bool,
+}
+
+fn read(text: &str, order: &TextOrder) -> Option<Snapshot> {
+    // A member that is repeated has its last value.
+    let members: HashMap<String, &str> = parts::members(text)?.into_iter().collect();
+    if !members.keys().all(|name| MEMBERS.contains(&name.as_str())) {
+        return None;
+    }
+    let part = |name: &str| ExactJson::read(members.get(name)?).ok();
+    let version = part("schemaVersion")?.value().as_f64()?;
+    let version = [1_u8, 2, 3].into_iter().find(|known| f64::from(*known) == version)?;
+    let generated_at = Instant::parse(part("generatedAt")?.value().as_str()?)?;
+    let machine = part("machine")?;
+    if !(is_filled(part("snapshotId")?.value()) && is_machine(machine.value()) && is_source(part("source")?.value())) {
+        return None;
+    }
+    let origin = Origin {
+        order,
+        machine: ["id", "label"].map(|name| spelled(&machine, machine.value().get(name))),
+        has_model_segments: version > 1,
+        has_vcs: version > 2,
+    };
+    let rows = parts::items(members.get("rows")?, MAX_ROWS)?;
+    let rows = rows.into_iter().map(|json| origin.row(json));
+    let rows: Vec<Row> = rows.collect::<Option<_>>()?;
+    let holds = |name: &str, is_valid: fn(&Value) -> bool| {
+        !members.contains_key(name) || part(name).is_some_and(|json| is_valid(json.value()))
+    };
+    if !(holds("datasets", are_datasets) && holds("facets", is_json_object)) {
+        return None;
+    }
+    let warnings = if members.contains_key("warnings") {
+        let json = part("warnings").filter(|json| is_list(json.value(), is_warning))?;
+        let warnings = json.value().as_array().into_iter().flatten();
+        warnings.map(|warning| Warning::of(&json, warning)).collect()
+    } else {
+        Vec::new()
+    };
+    Some(Snapshot {
+        generated_at,
+        rows,
+        warnings,
+    })
+}
+
+impl Origin<'_> {
+    fn row(&self, json: &str) -> Option<Row> {
+        let json = ExactJson::read(json).ok()?;
+        let row = json.value().as_object()?;
+        let source = row.get("source")?.as_object()?;
+        let machine = ["machineId", "machineLabel"].map(|name| spelled(&json, source.get(name)));
+        let is_valid = is_source_row(row, self.order)
+            && (self.has_model_segments || !row.contains_key("modelSegments"))
+            && (self.has_vcs || !source.contains_key("vcs"))
+            && machine == self.machine;
+        is_valid.then(|| Row {
+            key: key_of(&json, row, source),
+            json: json.spelled(&stringify(json.value())).into_owned(),
+        })
+    }
+}
+
+/// A Session has the id that its harness gave it. One without an id is told by what it says of itself.
+fn key_of(json: &ExactJson, row: &Map<String, Value>, source: &Map<String, Value>) -> String {
+    let text = |value: Option<&Value>| spelled(json, value);
+    let machine = text(source.get("machineId"));
+    let id = text(source.get("sourceSessionId"));
+    if !id.is_empty() {
+        return [machine, text(source.get("harnessKey")), id].join("|");
+    }
+    let is_there = |name: &&str| row.get(*name).is_some_and(|value| !value.is_null());
+    let moment = ["activeDate", "date"].iter().find(|name| is_there(name));
+    let models = row.get("models").and_then(Value::as_array).into_iter().flatten();
+    let models: Vec<String> = models.map(|model| text(Some(model))).collect();
+    [
+        machine,
+        text(row.get("harness")),
+        text(moment.and_then(|name| row.get(*name))),
+        text(row.get("model")),
+        models.join("+"),
+        text(row.get("project")),
+        text(row.get("name")),
+        text(row.get("tokenTotal")),
+    ]
+    .join("|")
+}
+
+/// A text as JSON spells it between its quotes, so that two that were cut in the middle of a character are only the same
+/// when they are. Nothing is empty, and a number has no quotes.
+fn spelled(json: &ExactJson, value: Option<&Value>) -> String {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return String::new();
+    };
+    let text = stringify(value);
+    let text = json.spelled(&text);
+    let inner = text.strip_prefix('"').and_then(|text| text.strip_suffix('"'));
+    inner.unwrap_or(&text).to_owned()
+}
+
+fn is_machine(value: &Value) -> bool {
+    has_exactly(value, &["id", "label"], |name, value| match name {
+        "id" => is_filled(value),
+        _ => value.is_string(),
+    })
+}
+
+fn is_source(value: &Value) -> bool {
+    has_some(value, &["appVersion", "platform"], |name, value| match name {
+        "appVersion" => value.is_null() || is_filled(value),
+        "hostname" => value.is_string(),
+        "platform" => is_one_of(value, &["macos", "linux", "windows"]),
+        _ => false,
+    })
+}
+
+fn is_json_object(value: &Value) -> bool {
+    value.is_object() && is_finite(value)
+}
+
+fn are_datasets(value: &Value) -> bool {
+    is_json_object(value) && value.get("providerStatus").is_none_or(is_provider_status)
+}

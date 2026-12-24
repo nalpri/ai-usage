@@ -295,8 +295,9 @@ through `/api/source-control/command`. A page learns that a command was taken,
 not how it ended. Both ends speak the private protocol of the engine, so either
 web server works with either engine.
 
-The command line has `quota` and `report`. Every other command exits with status 64
-before it touches anything. A `report --stored` reads the served revision one
+The command line has `quota`, `report`, `machine` and `projects`, which for now takes
+exported files only. Every other command exits with status 64 before it touches
+anything. A `report --stored` reads the served revision one
 Session at a time. Of each it keeps only what orders the Sessions and tells their
 campaigns, and at most 2 MB of the document wait for whoever reads the output.
 A reader that is slower than that holds the read of the store back for five

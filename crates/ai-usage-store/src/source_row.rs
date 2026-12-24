@@ -33,7 +33,7 @@ impl SourceRow {
     fn parse(ordinal: i64, row_id: String, json: &str, order: &TextOrder) -> Result<Self, StoreFailure> {
         ExactJson::read(json)
             .ok()
-            .filter(|json| json.value().as_object().is_some_and(|row| is_valid(row, order)))
+            .filter(|json| json.value().as_object().is_some_and(|row| is_source_row(row, order)))
             .map(|json| Self { ordinal, row_id, json })
             .ok_or_else(|| StoreFailure::corrupt("Served report revision contains an invalid serialized row"))
     }
@@ -62,7 +62,8 @@ impl SourceRow {
     }
 }
 
-fn is_valid(row: &Map<String, Value>, order: &TextOrder) -> bool {
+/// Whether a row keeps every rule of a report. It may say nothing of where it was read.
+pub fn is_source_row(row: &Map<String, Value>, order: &TextOrder) -> bool {
     REQUIRED
         .iter()
         // The store needs to know where a row was read, a report does not.

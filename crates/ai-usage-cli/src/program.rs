@@ -40,6 +40,7 @@ impl Program<'_> {
             Command::Help => output.tell(format!("{HELP}\n")).await,
             Command::Machine(arguments) => self.machine(arguments, output).await?,
             Command::NotPorted(family) => return Ok(refuse(family, errors).await),
+            Command::Projects(files) => self.projects(files, output, errors).await?,
             Command::Quota(arguments) => self.quota(arguments, output, errors).await?,
             Command::Report(arguments) => match self.report(arguments, output, errors).await {
                 // The report would be without the Sessions of that source, and nobody could tell.

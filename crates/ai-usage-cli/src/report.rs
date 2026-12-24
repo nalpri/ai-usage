@@ -2,7 +2,7 @@
 
 mod analysis;
 pub(crate) mod arguments;
-mod cells;
+pub(crate) mod cells;
 pub(crate) mod collection;
 mod notes;
 mod table;
