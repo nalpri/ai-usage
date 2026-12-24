@@ -61,6 +61,19 @@ fn a_private_file_leads_to_its_engine() {
 }
 
 #[test]
+fn a_byte_order_mark_is_no_part_of_the_file() {
+    let (_directory, path) = published(&format!("\u{feff}{}", document()));
+    Rendezvous::load(&path, &target()).unwrap();
+    write_private(&path, &format!("\u{feff}{}", with("protocolVersion", json!(4))));
+    let another_version = Rendezvous::load(&path, &target()).unwrap_err();
+    assert!(
+        !matches!(another_version, RendezvousError::NotJson),
+        "{another_version}"
+    );
+    assert_eq!(stale_owner(&path).unwrap().as_str(), INSTANCE);
+}
+
+#[test]
 fn a_file_that_is_just_being_published_is_waited_for() {
     let (directory, path) = published(&document().to_string());
     let temporary = directory.path().join(".rendezvous.tmp");

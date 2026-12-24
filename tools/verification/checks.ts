@@ -174,15 +174,23 @@ export const judgeChallenges = (
     readonly expected: Expected;
     readonly fault: string;
     readonly observed: readonly Rejection[];
+    /** Where each rejection was found, told with a fault that was not detected as expected. */
+    readonly places?: Readonly<Record<string, string>>;
   }[],
 ): CheckReport => {
-  const reports = outcomes.map(({ expected, fault, observed }) => ({
+  const reports = outcomes.map(({ expected, fault, observed, places }) => ({
     fault,
+    places,
     report: judgeChallenge(expected, observed),
   }));
   const missed = reports.find(({ report }) => report.verdict !== 'pass');
   if (missed !== undefined) {
-    return failed(missed.report.reason, { fault: missed.fault, ...asRecord(missed.report.evidence) });
+    const { fault, places, report } = missed;
+    return failed(report.reason, {
+      fault,
+      ...asRecord(report.evidence),
+      ...(places === undefined ? {} : { places }),
+    });
   }
   if (reports.length === 0) {
     return failed('challenge.no-fault-injected');

@@ -7,6 +7,7 @@ export const TYPECHECK_PROJECTS = [
   'apps/usage-engine/tsconfig.json',
   'apps/web/tsconfig.json',
   'apps/web/tsconfig.e2e.json',
+  'packages/api-client/tsconfig.json',
   'packages/design-system/tsconfig.json',
   'packages/effect-runtime/tsconfig.json',
   'packages/local-collectors/tsconfig.json',

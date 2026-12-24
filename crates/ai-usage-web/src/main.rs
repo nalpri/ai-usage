@@ -1,15 +1,135 @@
 //! The web server: the public API, the event stream, file transfers and the static application, on the loopback only.
 //! It reads SQLite and sends every mutation of the usage database to the engine.
 //!
-//! No crate depends on it.
+//! No crate depends on it. `ai-usage-contract` says what the API is, and how to add an operation to it. An operation is
+//! answered here by an `Answer` of [`Services`](services::Services), in the module of its namespace.
+//!
+//! # What differs from the TypeScript server
+//!
+//! - Every operation is a `POST` under `/api/v1`, with plain JSON both ways. An unknown path answers JSON too.
+//! - The content type of a request is `application/json`, in any case and with any parameters. The other server takes each
+//!   type that begins so (`application/json-patch+json`), refuses capitals, and reads a body without a type from its own
+//!   page. It answers 403, and not 400, to an `application/x-sveltekit-formdata` without an origin.
+//! - A `Content-Length` with leading zeros is a length. The other server refuses it with 413. A body without a length is
+//!   refused with 413 too, once it is past the limit.
+//! - JSON of more than 127 levels is no JSON: the code and the status are the same, the message is another.
+//! - A body of the largest size, 12 MiB, can take 1.8 GB of memory while it is read, when it is made of numbers out of the
+//!   range of a double. The other server takes 0.3 GB. No page of another site gets that far.
+//! - A client that closes its half of the connection after a request gets no answer: this is how a page that leaves looks,
+//!   and its read of the store is given up.
+//! - A read of the store fails after 45 seconds.
+//! - The issues of a refused request stand in the order of its members. The other server puts names that are numbers first.
+//! - A date in an answer of the public page is one of ISO 8601 or of RFC 2822. The other server also reads the older form
+//!   of HTTP, `Wednesday, 15-Jul-26 13:00:00 GMT`, and refuses the names of zones that RFC 2822 does not know, which count
+//!   as UTC here.
+//! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
+//!   that sends a byte now and then can keep one.
+//! - A demo answers no operation, as there: a 404 without a body. The synthetic answers for end-to-end tests are not
+//!   here: the server does not start when it is asked for them.
 
-use std::process::ExitCode;
+mod announcements;
+mod idle;
+mod json_body;
+mod listener;
+mod operation;
+mod output;
+mod quota;
+mod services;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod trust;
 
-/// `EX_USAGE` of sysexits.h: nothing was attempted.
-const NOT_PORTED: u8 = 64;
+use std::io::Write as _;
+use std::process::{ExitCode, exit};
+use std::thread;
+use std::time::Duration;
 
-#[expect(clippy::print_stderr, reason = "the only thing this program does yet")]
+use ai_usage_platform::clock::{Clock, ClockError};
+use jiff::tz::TimeZone;
+use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
+use tokio::signal::unix::{SignalKind, signal};
+
+use crate::announcements::AnnouncementReader;
+use crate::idle::{IDLE, IdleListener};
+use crate::output::tell_listening;
+use crate::services::Services;
+use crate::settings::{Settings, SettingsError};
+
+/// How long the requests under way may take to end once the server has to stop.
+const DRAIN: Duration = Duration::from_secs(2);
+
+#[derive(Debug, thiserror::Error)]
+enum StartError {
+    #[error(transparent)]
+    Clock(#[from] ClockError),
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+    #[error("The web server cannot listen on http://127.0.0.1:{port}/: {error}")]
+    Listen { port: u16, error: std::io::Error },
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
 fn main() -> ExitCode {
-    eprintln!("The Rust web server is not available yet. Use the TypeScript application.");
-    ExitCode::from(NOT_PORTED)
+    let ended = Runtime::new().map_err(StartError::from).and_then(|runtime| {
+        let ended = runtime.block_on(run());
+        // The search for a host may still run on a thread of its own, and a read of the store is only told to stop.
+        // Nothing here waits for them: they write nothing, and they end with the process.
+        runtime.shutdown_background();
+        ended
+    });
+    match ended {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // Whoever started the server may not listen any more, here and below.
+            let _is_written = writeln!(std::io::stderr(), "{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<(), StartError> {
+    let clock = Clock::from_environment()?;
+    let Settings { database, port } = Settings::from_environment()?;
+    let services = database.map(|database| {
+        Services::new(
+            database,
+            clock,
+            TimeZone::system(),
+            AnnouncementReader::of_public_page(clock),
+        )
+    });
+
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|error| StartError::Listen { port, error })?;
+    let (mut interrupted, mut terminated) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
+    tell_listening(port)?;
+
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let mut until_stopped = stopped.clone();
+    let listener = IdleListener { limit: IDLE, listener };
+    let server = axum::serve(listener, listener::application(services, port)).with_graceful_shutdown(async move {
+        // An error says that the sender is gone, which it is not before the server.
+        let _ = until_stopped.wait_for(|is_stopped| *is_stopped).await;
+    });
+    let mut server = std::pin::pin!(server.into_future());
+    tokio::select! {
+        ended = &mut server => return Ok(ended?),
+        _ = interrupted.recv() => {}
+        _ = terminated.recv() => {}
+    }
+    stop.send_replace(true);
+    // It depends on nothing that a request may hold: the threads that answer them, or the output.
+    thread::Builder::new().spawn(end_after_drain)?;
+    Ok(server.await?)
+}
+
+/// Ends the process with the requests that are left. They write nothing.
+#[expect(clippy::exit, reason = "whatever main waits for may not end")]
+fn end_after_drain() {
+    thread::sleep(DRAIN);
+    exit(0);
 }

@@ -12,6 +12,29 @@
       "dependsOn": ["^build"],
       "outputs": []
     },
+    "@ai-usage/api-client#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/tools/api-client/**"],
+      "outputs": ["generated/**"]
+    },
+    "@ai-usage/api-client#check": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/tools/api-client/**",
+        "$TURBO_ROOT$/crates/ai-usage-web/tests/golden/quota-history.json"
+      ],
+      "outputs": ["generated/**"]
+    },
+    "@ai-usage/api-client#test": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/tools/api-client/**",
+        "$TURBO_ROOT$/crates/ai-usage-web/tests/golden/quota-history.json"
+      ],
+      "outputs": ["generated/**"]
+    },
     "@ai-usage/design-system#build": {
       "dependsOn": ["^build"],
       "outputs": ["styled-system/**"]
