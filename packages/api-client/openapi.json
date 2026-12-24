@@ -177,10 +177,466 @@
           }
         }
       }
+    },
+    "/api/v1/report/revisionBootstrap": {
+      "post": {
+        "summary": "The current revision of the report and what a page first shows of it, or why there is none.",
+        "operationId": "report.revisionBootstrap",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportBootstrapResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/report/revisionManifest": {
+      "post": {
+        "summary": "The current revision of the report, or why there is none.",
+        "operationId": "report.revisionManifest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportManifestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/IncompatibleStoreRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "IncompatibleStore": "#/components/schemas/IncompatibleStoreRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "Amount": {
+        "type": "number",
+        "minimum": 0
+      },
+      "AnalyticsGroup": {
+        "type": "object",
+        "description": "The same for the Sessions of one harness, model or provider. A cost that is null has nothing to be made from.",
+        "required": [
+          "ambiguous",
+          "cache",
+          "cacheHitPct",
+          "costPer100Lines",
+          "costPercent",
+          "costPerSession",
+          "costSum",
+          "fresh",
+          "harness",
+          "inp",
+          "key",
+          "lineCount",
+          "linesA",
+          "linesD",
+          "medianCost",
+          "priced",
+          "provider",
+          "sessions",
+          "tools",
+          "turns",
+          "unpriced",
+          "unpricedFreshTokens",
+          "usageUnavailable"
+        ],
+        "properties": {
+          "ambiguous": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "cache": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "cacheHitPct": {
+            "$ref": "#/components/schemas/Percent"
+          },
+          "costPer100Lines": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "costPercent": {
+            "$ref": "#/components/schemas/Percent",
+            "description": "Of all the costs."
+          },
+          "costPerSession": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "costSum": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "fresh": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "inp": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "key": {
+            "type": "string"
+          },
+          "lineCount": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "linesA": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "linesD": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "medianCost": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priced": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tools": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "turns": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "unpriced": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "unpricedFreshTokens": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Of the Sessions without a price."
+          },
+          "usageUnavailable": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnalyticsSummary": {
+        "type": "object",
+        "description": "The sums of a report. Costs are in US dollars. Its groups are left out: the breakdown of the report has them.",
+        "required": [
+          "averageDurationMs",
+          "byHarness",
+          "byModel",
+          "byProvider",
+          "costPer100Lines",
+          "durationMs",
+          "durationRows",
+          "lineCount",
+          "linesA",
+          "linesD",
+          "meanCost",
+          "medianCost",
+          "pricedCount",
+          "recentSessions",
+          "sessionCount",
+          "tools",
+          "totalCost",
+          "turns",
+          "unpricedCount"
+        ],
+        "properties": {
+          "averageDurationMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "byHarness": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsGroup"
+            },
+            "maxItems": 0
+          },
+          "byModel": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsGroup"
+            },
+            "maxItems": 0
+          },
+          "byProvider": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsGroup"
+            },
+            "maxItems": 0
+          },
+          "costPer100Lines": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "durationMs": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "durationRows": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "lineCount": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "linesA": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "linesD": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "meanCost": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "medianCost": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "pricedCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "recentSessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "sessionCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "tools": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "totalCost": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "turns": {
+            "$ref": "#/components/schemas/Amount"
+          },
+          "unpricedCount": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AvailableBootstrap": {
+        "type": "object",
+        "required": ["bootstrap", "manifest", "ok", "requestFingerprint"],
+        "properties": {
+          "bootstrap": {
+            "$ref": "#/components/schemas/ReportSupport"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/ReportManifest"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "requestFingerprint": {
+            "type": "string",
+            "description": "The question for the current revision. It has no parts, so it is always the same.",
+            "enum": ["report-manifest:v1:{}"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "AvailableManifest": {
+        "type": "object",
+        "required": ["manifest", "ok", "requestFingerprint"],
+        "properties": {
+          "manifest": {
+            "$ref": "#/components/schemas/ReportManifest"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "requestFingerprint": {
+            "type": "string",
+            "description": "The question for the current revision. It has no parts, so it is always the same.",
+            "enum": ["report-manifest:v1:{}"]
+          }
+        },
+        "additionalProperties": false
+      },
       "BadRequestRefusal": {
         "type": "object",
         "required": ["code", "message", "data"],
@@ -253,9 +709,49 @@
         },
         "additionalProperties": false
       },
+      "DateDomain": {
+        "type": "object",
+        "description": "The first and the last time a Session was active.",
+        "required": ["first", "last"],
+        "properties": {
+          "first": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "last": {
+            "$ref": "#/components/schemas/Instant"
+          }
+        },
+        "additionalProperties": false
+      },
       "EmptyRequest": {
         "type": "object",
         "description": "The request of an operation that asks for nothing: `{}`.",
+        "additionalProperties": false
+      },
+      "FilterOptions": {
+        "type": "object",
+        "description": "The values that a list can be filtered by.",
+        "required": ["harness", "machine", "truncated"],
+        "properties": {
+          "harness": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100
+          },
+          "machine": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MachineOption"
+            },
+            "maxItems": 100
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The revision has more options, or more providers, than there are here."
+          }
+        },
         "additionalProperties": false
       },
       "ForbiddenDemoRefusal": {
@@ -265,6 +761,33 @@
           "code": {
             "type": "string",
             "enum": ["ForbiddenDemo"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "IncompatibleStoreRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["IncompatibleStore"]
           },
           "message": {
             "type": "string",
@@ -374,6 +897,39 @@
         },
         "additionalProperties": false
       },
+      "MachineFreshness": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SeenMachines"
+          },
+          {
+            "$ref": "#/components/schemas/UnseenMachines"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "available": "#/components/schemas/SeenMachines",
+            "unavailable": "#/components/schemas/UnseenMachines"
+          }
+        }
+      },
+      "MachineOption": {
+        "type": "object",
+        "required": ["label", "value"],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": {
+            "type": "string",
+            "description": "The identity of the machine.",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "MethodNotAllowedRefusal": {
         "type": "object",
         "required": ["code", "message", "data"],
@@ -445,6 +1001,39 @@
         "type": "integer",
         "maximum": 5000,
         "minimum": 2
+      },
+      "ProjectGroupingReason": {
+        "type": "string",
+        "description": "What is wrong with a configured group of projects.",
+        "enum": [
+          "broad-selector",
+          "legacy-alias",
+          "partial-group",
+          "unmatched-group"
+        ]
+      },
+      "ProjectSelector": {
+        "type": "object",
+        "description": "The sources that have every one of these members. It has at least one.",
+        "properties": {
+          "gitRemote": {
+            "type": "string",
+            "minLength": 1
+          },
+          "machineId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "project": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sourcePath": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
       },
       "ProviderState": {
         "type": "string",
@@ -518,10 +1107,73 @@
         },
         "additionalProperties": false
       },
+      "ProviderStatusDataset": {
+        "type": "object",
+        "required": ["generatedAt", "providers", "schemaVersion"],
+        "properties": {
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportedProviderStatus"
+            },
+            "maxItems": 100
+          },
+          "schemaVersion": {
+            "type": "integer",
+            "maximum": 1,
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "ProviderStatusSource": {
         "type": "string",
         "description": "What kind of source a status rests on.",
         "enum": ["local-history", "live-api", "manual", "unsupported"]
+      },
+      "PublishedSupport": {
+        "type": "object",
+        "description": "What was published beside the Sessions.",
+        "required": [
+          "analytics",
+          "filters",
+          "generatedAt",
+          "omittedRows",
+          "timeZone"
+        ],
+        "properties": {
+          "analytics": {
+            "$ref": "#/components/schemas/AnalyticsSummary"
+          },
+          "datasets": {
+            "$ref": "#/components/schemas/ReportDatasets"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/ReportFilters"
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "omittedRows": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "The one that the days and hours of the report are counted in."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportWarning"
+            },
+            "maxItems": 100
+          }
+        },
+        "additionalProperties": false
       },
       "QuotaConfidence": {
         "type": "string",
@@ -863,6 +1515,343 @@
         "description": "What a window limits.",
         "enum": ["global", "model", "provider", "unknown"]
       },
+      "ReportBootstrapResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AvailableBootstrap"
+          },
+          {
+            "$ref": "#/components/schemas/UnavailableReport"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "ok",
+          "mapping": {
+            "false": "#/components/schemas/UnavailableReport",
+            "true": "#/components/schemas/AvailableBootstrap"
+          }
+        }
+      },
+      "ReportDatasets": {
+        "type": "object",
+        "description": "The states of the providers when the report was made.",
+        "required": ["providerStatus"],
+        "properties": {
+          "providerStatus": {
+            "$ref": "#/components/schemas/ProviderStatusDataset"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportFilters": {
+        "type": "object",
+        "description": "What the report was made with.",
+        "required": ["limit", "minTokens", "project", "since", "sort"],
+        "properties": {
+          "limit": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "minTokens": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "project": {
+            "type": ["string", "null"]
+          },
+          "since": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sort": {
+            "$ref": "#/components/schemas/ReportSort"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportManifest": {
+        "type": "object",
+        "description": "What was published, and when.",
+        "required": [
+          "captureFingerprint",
+          "expiresAt",
+          "generatedAt",
+          "publishedAt",
+          "revision",
+          "rowsBytes",
+          "supportBytes"
+        ],
+        "properties": {
+          "captureFingerprint": {
+            "type": "string",
+            "description": "The digest of what the revision was made from.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "expiresAt": {
+            "$ref": "#/components/schemas/Count",
+            "description": "In milliseconds since 1970. The current revision can be read after it too."
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "publishedAt": {
+            "$ref": "#/components/schemas/Count",
+            "description": "In milliseconds since 1970."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "rowsBytes": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "supportBytes": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportManifestResult": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AvailableManifest"
+          },
+          {
+            "$ref": "#/components/schemas/UnavailableReport"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "ok",
+          "mapping": {
+            "false": "#/components/schemas/UnavailableReport",
+            "true": "#/components/schemas/AvailableManifest"
+          }
+        }
+      },
+      "ReportSort": {
+        "type": "string",
+        "enum": ["cost", "date", "tokens"]
+      },
+      "ReportSupport": {
+        "type": "object",
+        "description": "What a page shows of a revision before it asks for any list.",
+        "required": [
+          "dateDomain",
+          "filterOptions",
+          "machineFreshness",
+          "providerRows",
+          "requestFingerprint",
+          "revision",
+          "support",
+          "truncation"
+        ],
+        "properties": {
+          "dateDomain": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DateDomain",
+                "description": "Null when no Session has a date."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filterOptions": {
+            "$ref": "#/components/schemas/FilterOptions"
+          },
+          "machineFreshness": {
+            "$ref": "#/components/schemas/MachineFreshness"
+          },
+          "providerRows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionRow"
+            },
+            "description": "One Session of each provider on each machine.",
+            "maxItems": 100
+          },
+          "requestFingerprint": {
+            "type": "string"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "support": {
+            "$ref": "#/components/schemas/PublishedSupport"
+          },
+          "truncation": {
+            "$ref": "#/components/schemas/SupportTruncation"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportUnavailableReason": {
+        "type": "string",
+        "enum": [
+          "no-store",
+          "no-publication",
+          "store-newer",
+          "store-older",
+          "store-corrupt",
+          "store-busy",
+          "read-failed"
+        ]
+      },
+      "ReportWarning": {
+        "type": "object",
+        "description": "Something that the report could not do as it was asked to.",
+        "required": ["message"],
+        "properties": {
+          "groupId": {
+            "type": "string"
+          },
+          "groupName": {
+            "type": "string"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ProjectGroupingReason"
+          },
+          "selectors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectSelector"
+            }
+          },
+          "sql": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportedProviderStatus": {
+        "type": "object",
+        "description": "The state of one account of a provider, in the words of whoever reported it.",
+        "required": [
+          "generatedAt",
+          "key",
+          "label",
+          "source",
+          "state",
+          "windows"
+        ],
+        "properties": {
+          "accountLabel": {
+            "type": ["string", "null"]
+          },
+          "creditsBalance": {
+            "type": ["string", "null"]
+          },
+          "generatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "key": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "label": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "machineId": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "machineLabel": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "plan": {
+            "type": ["string", "null"]
+          },
+          "resetCredits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportedResetCredit"
+            }
+          },
+          "resetCreditsAvailable": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/ProviderStatusSource"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ProviderState"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Name"
+            }
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaWindow"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReportedResetCredit": {
+        "type": "object",
+        "required": ["daysLeft", "expiresAt", "grantedAt", "status", "title"],
+        "properties": {
+          "daysLeft": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expiresAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "grantedAt": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "RequestTooLargeRefusal": {
         "type": "object",
         "required": ["code", "message", "data"],
@@ -1004,9 +1993,127 @@
         "type": "boolean",
         "enum": [true]
       },
+      "Revision": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$"
+      },
+      "RevisionUnavailable": {
+        "type": "object",
+        "description": "Why there is no report. A page chooses its words by the reason.",
+        "required": ["message", "reason", "tag"],
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ReportUnavailableReason"
+          },
+          "tag": {
+            "type": "string",
+            "enum": ["RevisionUnavailable"]
+          }
+        },
+        "additionalProperties": false
+      },
       "Seconds": {
         "type": "number",
         "exclusiveMinimum": 0
+      },
+      "SeenMachine": {
+        "type": "object",
+        "required": ["id", "label", "lastSeenAt"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "lastSeenAt": {
+            "$ref": "#/components/schemas/Instant"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SeenMachines": {
+        "type": "object",
+        "required": [
+          "kind",
+          "machines",
+          "observedAt",
+          "omittedMachines",
+          "skippedRows"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["available"]
+          },
+          "machines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeenMachine"
+            },
+            "maxItems": 100
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "omittedMachines": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "skippedRows": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Rows that name no machine or no time."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionRow": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "SupportTruncation": {
+        "type": "object",
+        "description": "How much of each list is not in the answer.",
+        "required": [
+          "filterProjectOmitted",
+          "filterSinceOmitted",
+          "harnessOptionsOmitted",
+          "machineOptionsOmitted",
+          "providerRowsOmitted",
+          "providerStatusesOmitted",
+          "warningsOmitted"
+        ],
+        "properties": {
+          "filterProjectOmitted": {
+            "$ref": "#/components/schemas/Count",
+            "description": "1 when the filter is too long."
+          },
+          "filterSinceOmitted": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "harnessOptionsOmitted": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "machineOptionsOmitted": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "providerRowsOmitted": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "providerStatusesOmitted": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "warningsOmitted": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
       },
       "UnavailableRefusal": {
         "type": "object",
@@ -1034,6 +2141,58 @@
           }
         },
         "additionalProperties": false
+      },
+      "UnavailableReport": {
+        "type": "object",
+        "required": ["error", "ok", "requestFingerprint"],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/RevisionUnavailable"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [false]
+          },
+          "requestFingerprint": {
+            "type": "string",
+            "description": "The question for the current revision. It has no parts, so it is always the same.",
+            "enum": ["report-manifest:v1:{}"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnseenMachines": {
+        "type": "object",
+        "required": [
+          "kind",
+          "observedAt",
+          "omittedMachines",
+          "reason",
+          "skippedRows"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["unavailable"]
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "omittedMachines": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/UnseenMachinesReason"
+          },
+          "skippedRows": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnseenMachinesReason": {
+        "type": "string",
+        "enum": ["bootstrap-budget", "not-captured"]
       },
       "UntrustedForwardedProtocolRefusal": {
         "type": "object",

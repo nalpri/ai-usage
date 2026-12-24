@@ -35,6 +35,8 @@ use crate::pages::Pages;
 use crate::pages::tests::directory_of_pages;
 use crate::services::Services;
 
+mod report;
+
 const HISTORY: &str = "/api/v1/quota/history";
 const ANNOUNCEMENTS: &str = "/api/v1/quota/announcements";
 const RANGE: &str = r#"{"from":"2026-07-15T09:00:00.000Z","to":"2026-07-15T11:00:00.000Z"}"#;
@@ -51,7 +53,9 @@ impl Store {
         let store = Self(TempDir::new().unwrap());
         fs::set_permissions(store.0.path(), Permissions::from_mode(0o700)).unwrap();
         let connection = Connection::open(store.path()).unwrap();
-        connection.execute_batch("BEGIN").unwrap();
+        connection
+            .execute_batch("BEGIN; PRAGMA defer_foreign_keys = ON")
+            .unwrap();
         let fresh: Value = serde_json::from_str(include_str!(
             "../../ai-usage-store-writer/tests/golden/fresh-store.json"
         ))
@@ -66,13 +70,20 @@ impl Store {
             if row["store"] != name {
                 continue;
             }
-            let values: Vec<SqlValue> = row["row"].as_array().unwrap().iter().map(sql_value).collect();
             let columns: Vec<&str> = row["columns"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|column| column.as_str().unwrap())
                 .collect();
+            let values = row["row"].as_array().unwrap();
+            let values = columns.iter().zip(values).map(|(column, value)| {
+                // A cost that is unknown comes after every other, and JSON has no word for it.
+                if column.starts_with("sort_") && value.is_null() {
+                    return SqlValue::Real(f64::NEG_INFINITY);
+                }
+                sql_value(value)
+            });
             connection
                 .execute(
                     &format!(
@@ -87,7 +98,7 @@ impl Store {
         }
         connection.pragma_update(None, "user_version", 5).unwrap();
         connection
-            .execute_batch("INSERT INTO usage_store_metadata VALUES ('generation', 0); COMMIT")
+            .execute_batch("INSERT OR IGNORE INTO usage_store_metadata VALUES ('generation', 0); COMMIT")
             .unwrap();
         drop(connection);
         fs::set_permissions(store.path(), Permissions::from_mode(0o600)).unwrap();

@@ -24,6 +24,7 @@ pub mod openapi;
 pub mod operation;
 pub mod quota;
 pub mod refusal;
+pub mod report;
 pub mod request;
 pub mod session;
 pub mod text;
@@ -35,6 +36,8 @@ macro_rules! for_each_operation {
         $visit! {
             quota::Announcements,
             quota::History,
+            report::RevisionBootstrap,
+            report::RevisionManifest,
         }
     };
 }

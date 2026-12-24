@@ -39,6 +39,7 @@ mod operation;
 mod output;
 mod pages;
 mod quota;
+mod report;
 mod services;
 mod settings;
 #[cfg(test)]
