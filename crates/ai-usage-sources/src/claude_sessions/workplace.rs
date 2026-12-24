@@ -68,7 +68,7 @@ impl Workplace {
             }
             match event.branch {
                 record::Branch::NotSaid => {}
-                record::Branch::Named(name) => found.add_branch(names.text(name), event.at),
+                record::Branch::Named(name) => found.add_branch(names.text(name), event.at, order),
                 record::Branch::Unreadable => found.refuse(),
             }
             if let Content::PullRequest(link) = &event.content {
@@ -91,21 +91,27 @@ impl Workplace {
         self.is_partial = true;
     }
 
-    fn add_branch(&mut self, name: &str, at: Instant) {
+    fn add_branch(&mut self, name: &str, at: Instant, order: &TextOrder) {
         self.has_versions = true;
         if !is_bounded(name) {
             self.is_partial = true;
             return;
         }
-        let is_full = self.branches.len() >= MAX_BRANCHES;
-        match self.branches.last_mut() {
-            Some(branch) if branch.name == name => branch.last = at,
-            _ if is_full => self.is_partial = true,
-            _ => self.branches.push(Branch {
+        if let Some(branch) = self.branches.last_mut().filter(|branch| branch.name == name) {
+            branch.last = at;
+            return;
+        }
+        // The branches of a row are in the order of the texts of their dates, which is another one before the year 0 and
+        // after 9999.
+        let is_after = |last: &Branch| order.compare(&last.first.to_string(), &at.to_string()).is_le();
+        if self.branches.len() < MAX_BRANCHES && self.branches.last().is_none_or(is_after) {
+            self.branches.push(Branch {
                 name: name.to_owned(),
                 first: at,
                 last: at,
-            }),
+            });
+        } else {
+            self.is_partial = true;
         }
     }
 }
@@ -179,5 +185,45 @@ fn page(text: &str) -> Option<String> {
     }
     url.set_query(None);
     url.set_fragment(None);
-    Some(url.into())
+    let url = String::from(url);
+    // That spelling may be longer than what was written, and a row holds no longer one.
+    (!is_longer(&url, MAX_URL_UNITS)).then_some(url)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that stops says where")]
+mod tests {
+    use super::*;
+
+    /// The reference stops there, and with it the whole collection.
+    #[test]
+    fn an_address_that_is_too_long_when_it_is_written_out_is_none() {
+        let address = |letters| format!("https://a/é{}", "x".repeat(letters));
+        assert_eq!(page(&address(2032)).unwrap().len(), MAX_URL_UNITS);
+        assert_eq!(page(&address(2033)), None);
+    }
+
+    /// The reference stops there too.
+    #[test]
+    fn a_branch_whose_date_comes_before_the_last_one_as_a_text_is_left_out() {
+        let order = TextOrder::new().unwrap();
+        let day = 24 * 60 * 60 * 1000;
+        let last_of_9999 = 253_402_300_799_999;
+        for (first, second) in [
+            (-62_230_000_000_000, -62_230_000_000_000 + 370 * day),
+            (last_of_9999, last_of_9999 + 1),
+        ] {
+            let [first, second] = [first, second].map(|ms| Instant::from_ms(ms).unwrap());
+            let mut found = Workplace::default();
+            found.add_branch("one", first, &order);
+            found.add_branch("two", second, &order);
+            found.add_branch("one", second, &order);
+            let names: Vec<_> = found
+                .branches
+                .iter()
+                .map(|branch| (branch.name.as_str(), branch.last))
+                .collect();
+            assert_eq!((names, found.is_partial), (vec![("one", second)], true), "{first}");
+        }
+    }
 }

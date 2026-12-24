@@ -206,14 +206,16 @@ pub struct ModelContribution {
     pub price: ApiPrice,
 }
 
+/// A sum that no counter holds is the largest number, which no row may have. So a damaged history ends in a row that is
+/// refused, and never in a small number.
 impl TokenCounts {
     pub const fn total(&self) -> u64 {
-        self.input + self.output + self.cache_read + self.cache_write
+        self.fresh().saturating_add(self.cache_read)
     }
 
     /// The tokens that were not read from the cache.
     pub const fn fresh(&self) -> u64 {
-        self.input + self.output + self.cache_write
+        self.input.saturating_add(self.output).saturating_add(self.cache_write)
     }
 }
 
@@ -249,10 +251,10 @@ impl ModelSegment {
     pub fn add(&mut self, other: &Self) {
         self.cost_approx += other.cost_approx;
         self.cost_known &= other.is_cost_known();
-        self.tok_cr += other.tok_cr;
-        self.tok_cw += other.tok_cw;
-        self.tok_in += other.tok_in;
-        self.tok_out += other.tok_out;
+        self.tok_cr = self.tok_cr.saturating_add(other.tok_cr);
+        self.tok_cw = self.tok_cw.saturating_add(other.tok_cw);
+        self.tok_in = self.tok_in.saturating_add(other.tok_in);
+        self.tok_out = self.tok_out.saturating_add(other.tok_out);
     }
 
     pub fn api_price(&self) -> Result<ApiPrice, InvalidPrice> {
@@ -452,4 +454,24 @@ fn exact_count(number: &Number) -> Option<u64> {
 /// A member that is there. One that is not has the default of serde, the outer `None`.
 fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<T>>, D::Error> {
     Option::deserialize(deserializer).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ModelSegment;
+
+    #[test]
+    fn a_sum_past_all_counters_is_the_largest_number() {
+        let full = ModelSegment {
+            tok_cr: u64::MAX,
+            tok_cw: u64::MAX,
+            tok_in: u64::MAX,
+            tok_out: u64::MAX,
+            ..ModelSegment::empty("model".to_owned())
+        };
+        let mut sum = full.clone();
+        sum.add(&full);
+        assert_eq!(sum, full);
+        assert_eq!((sum.tokens().fresh(), sum.tokens().total()), (u64::MAX, u64::MAX));
+    }
 }

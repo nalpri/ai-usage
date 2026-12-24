@@ -19,6 +19,9 @@ const { createLocalHistoryStorage, LocalHistoryStorage } = await reference('loca
 const { readClaudeSessionFile } = await reference('local-machine/src/claude-session-analysis.ts');
 const { claudeLaunchEvidenceFromDetail } = await reference('report-core/src/session-lineage.ts');
 
+if (!(Number.isSafeInteger(Number(count)) && Number(count) > 0)) {
+  throw new Error(`${count} is no number of transcripts`);
+}
 seedWith(seed);
 
 const randomTranscript = () => {
@@ -156,6 +159,10 @@ const outcomeOf = (name, reading) => {
   return parse.kind === 'empty' && unparseableLines + oversizedLines === 0 ? 'WithoutUsage' : 'Unknown';
 };
 
+/**
+ * The numbers of the records that were omitted and of those without a place are not here: the collector tells nobody. It
+ * only asks whether there were any, which `is_cut` and `is_complete` say.
+ */
 const expectedOf = (name, reading) => {
   const { oversizedLines, parse, unparseableLines } = reading;
   const said = parse.kind === 'facts' ? parse.facts.report : parse;

@@ -3,13 +3,14 @@
 //! A call names no Session. Its result does, or the file that Claude Code writes beside the transcript of an agent.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::text_order::TextOrder;
 
-use super::launch_evidence::{Launch, LaunchEvidence, LaunchKind, MAX_LAUNCHES};
+use super::launch_evidence::{LaunchEvidence, LaunchKind, MAX_LAUNCHES};
 use super::names::{Name, Names};
-use super::record::{Content, Event, LaunchCall, LaunchKind as Call, ToolResult};
+use super::record::{Content, Event, LaunchCall, LaunchKind as Call, Recipient, ToolResult};
 use super::shell::{CodexCommand, ResumedThread};
 use super::sidecars::{Sidecar, Sidecars, agent_session_id};
 
@@ -18,10 +19,13 @@ const MAX_CHILDREN: usize = 512;
 
 /// What a transcript and the files beside it say of other Sessions.
 pub(super) struct Launches {
-    /// Named by the launch itself.
-    pub(super) children: Vec<String>,
-    /// Named by the files beside the transcript only. A copy of a Session has copies of them, so they say less.
-    pub(super) children_beside: Vec<String>,
+    /// The Sessions that it started or wrote to.
+    found: Vec<String>,
+    /// The places of those that a launch names.
+    spawned: Vec<usize>,
+    /// The places of those that only the files beside the transcript name. A copy of a Session has copies of them, so they
+    /// say less.
+    beside: Vec<usize>,
     pub(super) codex_threads: Vec<String>,
     /// There were more of them.
     pub(super) are_codex_threads_cut: bool,
@@ -29,7 +33,17 @@ pub(super) struct Launches {
     pub(super) is_incomplete: bool,
     /// The calls that have no id, so nothing can say what became of them.
     calls_without_id: u64,
-    calls: Vec<Launch>,
+    calls: Vec<Started>,
+}
+
+struct Started {
+    key: Name,
+    kind: LaunchKind,
+    at: Instant,
+    /// Its place among those that were found, which may have been too many to keep.
+    child: Option<usize>,
+    /// It is known by a part of its name only, which ends inside a character.
+    is_name_broken: bool,
 }
 
 impl Launches {
@@ -42,6 +56,7 @@ impl Launches {
         let mut launches = Vec::new();
         let mut omitted_calls = 0;
         for Called { at, id, call } in &calls {
+            let mut is_name_broken = false;
             let (child, kind) = match call {
                 Call::Command(_) => continue,
                 Call::Workflow => {
@@ -51,24 +66,31 @@ impl Launches {
                     (None, LaunchKind::Spawn)
                 }
                 Call::Agent => {
-                    let agent = results.agents.get(id).map(|agent| names.text(*agent));
-                    let agent = agent.or_else(|| sidecars.started_by(names.text(*id)));
-                    (children.add_result(agent), LaunchKind::Spawn)
+                    let child = match results.agents.get(id) {
+                        Some(agent) => Some(children.add_named(*agent, names)),
+                        None => sidecars.started_by(names.text(*id)).map(|agent| children.add(agent)),
+                    };
+                    children.has_lost_results |= child.is_none();
+                    (child, LaunchKind::Spawn)
                 }
                 Call::Message { to } => {
-                    let to = to.map(|to| names.text(to));
-                    (to.map(|to| children.add(to)), LaunchKind::Message)
+                    is_name_broken = to.as_ref().is_some_and(|to| to.is_broken);
+                    let child = to
+                        .as_ref()
+                        .map(|Recipient { name, .. }| children.add_named(*name, names));
+                    (child, LaunchKind::Message)
                 }
             };
             if launches.len() >= MAX_LAUNCHES {
                 omitted_calls += 1;
                 continue;
             }
-            launches.push(Launch {
-                key: names.owned(*id),
+            launches.push(Started {
+                key: *id,
                 kind,
                 at: *at,
-                child_session_id: child,
+                child,
+                is_name_broken,
             });
         }
         // Claude Code may have lost the launch, and kept the file.
@@ -81,17 +103,16 @@ impl Launches {
             || children.has_lost_results
             || children.found.len() > MAX_CHILDREN;
         children.found.truncate(MAX_CHILDREN);
-        let kept: HashSet<&str> = children.found.iter().map(String::as_str).collect();
-        for launch in &mut launches {
-            launch.child_session_id = launch.child_session_id.take().filter(|id| kept.contains(id.as_str()));
-        }
         let spawned = launches.iter().filter(|launch| launch.kind == LaunchKind::Spawn);
-        let spawned = distinct(spawned.filter_map(|launch| launch.child_session_id.clone()));
+        let spawned = distinct(spawned.filter_map(|launch| launch.child));
         let beside: HashSet<String> = sidecars.read.iter().map(Sidecar::session_id).collect();
-        let is_only_beside = |id: &&String| beside.contains(*id) && !spawned.contains(id);
+        let named: HashSet<usize> = spawned.iter().copied().collect();
+        let places = children.found.iter().enumerate();
+        let only_beside = places.filter(|(place, id)| beside.contains(*id) && !named.contains(place));
         Self {
-            children_beside: children.found.iter().filter(is_only_beside).cloned().collect(),
-            children: spawned,
+            beside: only_beside.map(|(place, _)| place).collect(),
+            found: children.found,
+            spawned,
             codex_threads,
             are_codex_threads_cut,
             is_incomplete,
@@ -101,9 +122,36 @@ impl Launches {
     }
 
     /// `unread_records` is the number of records that may hold another launch.
-    pub(super) fn evidence(&self, session_id: &str, unread_records: u64) -> LaunchEvidence {
+    pub(super) fn evidence(&self, session_id: &str, unread_records: u64, names: &Names) -> LaunchEvidence {
         let is_complete = !self.is_incomplete && self.calls_without_id == 0 && unread_records == 0;
-        LaunchEvidence::new(session_id, self.calls.iter().cloned(), is_complete)
+        let mut evidence = LaunchEvidence::new(session_id, is_complete);
+        for call in &self.calls {
+            if call.is_name_broken {
+                evidence.is_complete = false;
+                continue;
+            }
+            let child = call.child.and_then(|place| self.found.get(place));
+            evidence.add(names.text(call.key), call.kind, call.at, child.map(String::as_str));
+        }
+        evidence
+    }
+
+    /// The Sessions that a launch names.
+    pub(super) fn children(&self) -> Vec<String> {
+        self.at(&self.spawned)
+    }
+
+    /// The other ones, that only the files beside the transcript name.
+    pub(super) fn children_beside(&self) -> Vec<String> {
+        self.at(&self.beside)
+    }
+
+    fn at(&self, places: &[usize]) -> Vec<String> {
+        places
+            .iter()
+            .filter_map(|place| self.found.get(*place))
+            .cloned()
+            .collect()
     }
 }
 
@@ -229,32 +277,42 @@ fn distinct_threads(mut threads: Vec<(Instant, String)>, order: &TextOrder) -> (
     (threads, is_cut)
 }
 
-fn distinct(texts: impl IntoIterator<Item = String>) -> Vec<String> {
+fn distinct<T: Clone + Eq + Hash>(items: impl IntoIterator<Item = T>) -> Vec<T> {
     let mut seen = HashSet::new();
-    texts.into_iter().filter(|text| seen.insert(text.clone())).collect()
+    items.into_iter().filter(|item| seen.insert(item.clone())).collect()
 }
 
 /// The Sessions of the agents, each once.
 #[derive(Default)]
 struct Children {
     found: Vec<String>,
-    seen: HashSet<String>,
+    places: HashMap<String, usize>,
+    /// The same by the names of the agents: many launches may have the same one, and it may be long.
+    known: HashMap<Name, usize>,
     /// A call started an agent, and nothing says which one.
     has_lost_results: bool,
 }
 
 impl Children {
-    fn add(&mut self, agent: &str) -> String {
+    /// Gives its place.
+    fn add(&mut self, agent: &str) -> usize {
         let id = agent_session_id(agent);
-        if self.seen.insert(id.clone()) {
-            self.found.push(id.clone());
+        if let Some(place) = self.places.get(&id) {
+            return *place;
         }
-        id
+        let place = self.found.len();
+        self.found.push(id.clone());
+        self.places.insert(id, place);
+        place
     }
 
-    fn add_result(&mut self, agent: Option<&str>) -> Option<String> {
-        self.has_lost_results |= agent.is_none();
-        agent.map(|agent| self.add(agent))
+    fn add_named(&mut self, agent: Name, names: &Names) -> usize {
+        if let Some(place) = self.known.get(&agent) {
+            return *place;
+        }
+        let place = self.add(names.text(agent));
+        self.known.insert(agent, place);
+        place
     }
 
     fn add_workflow(&mut self, run: Option<&str>, sidecars: &Sidecars) {
