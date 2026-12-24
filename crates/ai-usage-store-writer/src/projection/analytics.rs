@@ -175,13 +175,14 @@ impl Analytics {
     /// `sessions` are in the order of the report, which is made at `now`.
     pub(super) fn of(sessions: &[SessionNumbers], names: &Names, now: Instant) -> Self {
         let of_sessions = || sessions.iter().map(|session| &session.amounts);
-        let total = |count: fn(&Amounts) -> u64| of_sessions().map(count).sum::<u64>();
+        // A sum that no counter holds is none that a report can tell.
+        let total = |count: fn(&Amounts) -> u64| of_sessions().map(count).fold(0, u64::saturating_add);
         let mut priced_costs: Vec<f64> = of_sessions().filter_map(|amounts| amounts.priced_cost).collect();
         let fully_priced = sum(priced_costs.iter().copied());
         let total_cost = sum(of_sessions().map(|amounts| amounts.known_cost));
         let lines_added = total(|amounts| amounts.lines_added);
         let lines_deleted = total(|amounts| amounts.lines_deleted);
-        let line_count = lines_added + lines_deleted;
+        let line_count = lines_added.saturating_add(lines_deleted);
         let durations = || {
             sessions
                 .iter()
@@ -262,14 +263,16 @@ fn groups<'a>(
         draft.sessions += 1;
         draft.unavailable += usize::from(amounts.is_unavailable);
         draft.ambiguous += usize::from(amounts.is_ambiguous);
-        draft.fresh += amounts.fresh;
-        draft.input += amounts.input;
-        draft.cache += amounts.cache;
-        draft.lines_added += amounts.lines_added;
-        draft.lines_deleted += amounts.lines_deleted;
-        draft.turns += amounts.turns;
-        draft.tools += amounts.tools;
-        draft.unpriced_fresh_tokens += amounts.unpriced_fresh_tokens;
+        draft.fresh = draft.fresh.saturating_add(amounts.fresh);
+        draft.input = draft.input.saturating_add(amounts.input);
+        draft.cache = draft.cache.saturating_add(amounts.cache);
+        draft.lines_added = draft.lines_added.saturating_add(amounts.lines_added);
+        draft.lines_deleted = draft.lines_deleted.saturating_add(amounts.lines_deleted);
+        draft.turns = draft.turns.saturating_add(amounts.turns);
+        draft.tools = draft.tools.saturating_add(amounts.tools);
+        draft.unpriced_fresh_tokens = draft
+            .unpriced_fresh_tokens
+            .saturating_add(amounts.unpriced_fresh_tokens);
         draft.cost += amounts.priced_cost.unwrap_or(amounts.known_cost);
         draft.priced_costs.extend(amounts.priced_cost);
     }
@@ -291,8 +294,8 @@ impl Draft {
         let priced = self.priced_costs.len();
         let is_priced = priced > 0;
         let priced_cost = sum(self.priced_costs.iter().copied());
-        let line_count = self.lines_added + self.lines_deleted;
-        let read = self.input + self.cache;
+        let line_count = self.lines_added.saturating_add(self.lines_deleted);
+        let read = self.input.saturating_add(self.cache);
         let share = |part: f64, whole: f64| if whole > 0.0 { (part / whole) * 100.0 } else { 0.0 };
         Group {
             key: key.to_owned(),

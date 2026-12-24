@@ -91,13 +91,13 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             Err(ErrorCode::CommandFailed),
         ),
         (Command::Publish, Ok(Some(0))),
-        // Three harnesses and the savings, none of which is collected yet.
+        // Three harnesses and the savings, none of which this engine has yet.
         (
             Command::CollectFreshReport {
                 harness: None,
                 include_cursor: false,
             },
-            Ok(Some(4)),
+            Err(ErrorCode::CommandFailed),
         ),
         (Command::CollectFreshQuota, Ok(Some(3))),
     ] {
@@ -141,6 +141,7 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     let said = [
         failure("run-source", "source-not-collected"),
         failure("set-machine-label", "configuration-not-writable"),
+        failure("collect-fresh-report", "not-ported"),
     ];
     assert_eq!(engine.stop().await, (Some(0), said.concat()));
 }

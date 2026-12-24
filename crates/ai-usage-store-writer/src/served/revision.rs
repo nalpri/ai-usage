@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::digest::CaptureDigest;
+use super::readable::require_readable;
 use super::{MAX_CAPTURE_BYTES, MAX_PROJECTION_BYTES};
 
 /// Tells the projections of two versions of the code apart. A revision of another one is assembled again.
@@ -124,7 +125,8 @@ impl Record {
             return Err(StoreFailure::corrupt("Served report revision metadata is invalid"));
         }
         self.require_whole(store)?;
-        self.require_unaltered(store)
+        self.require_unaltered(store)?;
+        require_readable(store, &self.revision)
     }
 
     /// Refuses a revision that lacks a part of what its row promises, or holds more than one may.

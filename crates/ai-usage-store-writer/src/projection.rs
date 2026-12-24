@@ -7,6 +7,7 @@
 
 mod analytics;
 mod capture;
+mod desktop_titles;
 mod git_files;
 mod projects;
 mod ranks;
@@ -27,7 +28,8 @@ use serde_json::{Map, Number, Value, json};
 
 use crate::served::{MAX_SESSIONS, ReportSettings};
 use analytics::{Analytics, Names, SessionNumbers};
-use capture::{Authority, DesktopTitles, StoredSession};
+use capture::{Authority, StoredSession};
+use desktop_titles::DesktopTitles;
 use projects::{Projects, Sources};
 
 /// A report whose rows are still in the store. It is only good for the transaction it was assembled in.
@@ -101,8 +103,8 @@ impl Report {
         );
         let analytics = Analytics::of(&numbers, &names, instant_of(now)?);
         let (analytics, projects_in_report) = (json_of(&analytics)?, json_of(&projects.projects)?);
-        require_exact_counts(&analytics)?;
-        require_exact_counts(&projects_in_report)?;
+        require_known_totals(&analytics)?;
+        require_known_totals(&projects_in_report)?;
         let mut support = Map::from_iter([
             ("generatedAt".to_owned(), Value::from(generated_at.as_str())),
             (
@@ -194,14 +196,18 @@ const AMOUNTS: [&str; 10] = [
     "totalCost",
 ];
 
+/// The amounts that a report may not know: what they are divided by, or their middle, is not there.
+const MAY_BE_UNKNOWN: [&str; 4] = ["averageDurationMs", "costPer100Lines", "costPerSession", "medianCost"];
+
 /// The largest whole number that JSON readers tell from the next one.
 const MAX_EXACT_TOTAL: f64 = 9_007_199_254_740_991.0;
 
-/// Readers refuse a whole report for one count that is not exact, and the durations of a harness may have fractions. The
-/// report that is current stays then.
-fn require_exact_counts(part: &Value) -> Result<(), StoreFailure> {
+/// Readers refuse a whole report for one count that is not exact, and the durations of a harness may have fractions. They
+/// refuse it as well for a sum of costs that is larger than any number, which JSON writes as a null. The report that is
+/// current stays then.
+fn require_known_totals(part: &Value) -> Result<(), StoreFailure> {
     match part {
-        Value::Array(parts) => parts.iter().try_for_each(require_exact_counts),
+        Value::Array(parts) => parts.iter().try_for_each(require_known_totals),
         Value::Object(members) => members.iter().try_for_each(|(name, value)| {
             let is_exact = |total: &Number| {
                 let total = total.as_f64();
@@ -211,8 +217,11 @@ fn require_exact_counts(part: &Value) -> Result<(), StoreFailure> {
                 Value::Number(total) if !AMOUNTS.contains(&name.as_str()) && !is_exact(total) => Err(
                     StoreFailure::corrupt(format!("The report cannot tell its {name}: {total} is no exact count")),
                 ),
+                Value::Null if !MAY_BE_UNKNOWN.contains(&name.as_str()) => Err(StoreFailure::corrupt(format!(
+                    "The report cannot tell its {name}: it is no finite number"
+                ))),
                 Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
-                Value::Array(_) | Value::Object(_) => require_exact_counts(value),
+                Value::Array(_) | Value::Object(_) => require_known_totals(value),
             }
         }),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
@@ -247,14 +256,16 @@ mod tests {
     }
 
     #[test]
-    fn a_count_that_is_not_exact_is_refused_and_an_amount_is_not() {
-        require_exact_counts(&json!([{"cost": 0.5, "tokens": 9_007_199_254_740_991_u64, "name": "1.5"}])).unwrap();
+    fn a_count_that_is_not_exact_and_a_sum_that_is_not_finite_are_refused() {
+        let known = json!([{"cost": 0.5, "medianCost": null, "name": "1.5", "tokens": 9_007_199_254_740_991_u64}]);
+        require_known_totals(&known).unwrap();
         for part in [
             json!({"analytics": [{"durationMs": 1.5}]}),
             json!({"tokens": 9_007_199_254_740_992_u64}),
             json!({"tokens": -1}),
+            json!({"byHarness": [{"costSum": f64::INFINITY}]}),
         ] {
-            assert!(require_exact_counts(&part).is_err(), "{part}");
+            assert!(require_known_totals(&part).is_err(), "{part}");
         }
     }
 }

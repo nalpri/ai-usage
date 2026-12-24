@@ -79,6 +79,7 @@ impl Publications {
             dirty: false,
             dirty_generation: owed,
             last_duration_ms: None,
+            last_failure: failure.and_then(PublicationFailure::told).map(str::to_owned),
             last_outcome: if failure.is_some() {
                 PublicationOutcome::Failed
             } else {
@@ -169,6 +170,7 @@ impl Publications {
             Ok(publication) => {
                 state.published_generation = state.published_generation.max(attempt.changes);
                 state.acknowledged_request_generation = state.acknowledged_request_generation.max(attempt.requests);
+                state.last_failure = None;
                 state.last_outcome = PublicationOutcome::Success;
                 state.last_published_at = Some(publication.published_at.clone());
                 state.revision = Some(publication.revision.clone());
@@ -181,6 +183,7 @@ impl Publications {
                 }
             }
             Err(failure) => {
+                state.last_failure = failure.told().map(str::to_owned);
                 state.last_outcome = PublicationOutcome::Failed;
                 let has_changed = state.requested_generation > attempt.requests;
                 match failure {
@@ -296,12 +299,17 @@ pub(crate) mod tests {
             Next::Nothing
         );
         assert!(publications.state().dirty);
+        let reason = PublicationFailure::TooLarge.told().map(str::to_owned);
+        assert!(reason.is_some());
+        assert_eq!(publications.state().last_failure, reason);
         // What changed while it was made may have made it small enough.
         assert!(publications.queue());
         let running = publications.start(NOW);
         publications.note_change();
         let next = publications.finish(running, &Err(PublicationFailure::TooLarge), NOW);
         assert_eq!(next, Next::AtOnce);
+        assert_eq!(attempt(&mut publications, &Ok(publication())), Next::Nothing);
+        assert_eq!(publications.state().last_failure, None);
     }
 
     #[test]

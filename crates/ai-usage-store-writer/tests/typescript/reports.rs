@@ -1,16 +1,17 @@
 //! What each language publishes of the same store: the same served report, but for the id of its revision.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_platform::clock::Clock;
-use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::served::{
-    Publication, PublicationOutcome, ReportSettings, TrustedRevision, publish, retain,
+    Publication, PublicationOutcome, PublishError, ReportSettings, TrustedRevision, publish, retain,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -96,10 +97,18 @@ impl Machine {
         )
     }
 
-    fn publish(&self, now: &str) -> Result<Publication, StoreError> {
+    fn publish(&self, now: &str) -> Result<Publication, PublishError<Infallible>> {
+        self.publish_with(|| self.settings(), now)
+    }
+
+    fn publish_with(
+        &self,
+        settings: impl Fn() -> ReportSettings,
+        now: &str,
+    ) -> Result<Publication, PublishError<Infallible>> {
         let now = now.parse().unwrap();
         let mut writer = StoreWriter::open(&self.store(OURS), &Clock::from_environment().unwrap()).unwrap();
-        let published = publish(&mut writer, &self.settings(), now, &mut TrustedRevision::default())?;
+        let published = publish(&mut writer, || Ok(settings()), now, &mut TrustedRevision::default())?;
         retain(&mut writer, now).unwrap();
         Ok(published)
     }
@@ -298,6 +307,55 @@ fn a_report_is_renewed_replaced_and_deleted_at_the_same_time_in_both_languages()
     assert_eq!(revisions(&machine), 3);
 }
 
+/// A clock that was set back leaves reports of a time to come. They take no place of those that are published since, whose
+/// readers have their five minutes.
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
+fn a_replaced_report_is_kept_for_its_readers_after_the_clock_was_set_back_in_both_languages() {
+    let machine = Machine::new(&json!({}));
+    machine.fill(4, 20, json!({}));
+    for (number, now) in ["11:00", "11:01", "11:02", "10:00", "10:01"].into_iter().enumerate() {
+        machine.configure(&json!({"projectAliases": [{"match": ["a"], "name": format!("Name {number}")}]}));
+        machine.publish_twice(&format!("2026-11-02T{now}:00.000Z")).unwrap();
+    }
+    let kept = &contents(&machine.store(OURS))["served_report_revisions"];
+    assert_eq!(kept.len(), 5);
+}
+
+/// A report of settings that are not those of the configuration any more is served to nobody.
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
+fn a_configuration_that_changes_meanwhile_is_the_one_of_the_report() {
+    let machine = Machine::new(&json!({}));
+    machine.fill(4, 20, json!({}));
+    let settings = |number: u32| {
+        machine.configure(&json!({"projectAliases": [{"match": ["a"], "name": format!("Name {number}")}]}));
+        machine.settings()
+    };
+    let reads = Cell::new(0);
+    let changing_until = |last: u32| {
+        reads.set(0);
+        let reads = &reads;
+        move || {
+            reads.set(reads.get() + 1);
+            settings(reads.get().min(last))
+        }
+    };
+    machine.publish_with(changing_until(2), NOW).unwrap();
+    assert_eq!(reads.get(), 3);
+    let published = contents(&machine.store(OURS));
+    assert_eq!(published["served_report_revisions"].len(), 1);
+    assert!(published["served_report_local_context"][0].contains("Name 2"));
+
+    // It is not made again for ever.
+    let refused = machine
+        .publish_with(changing_until(100), "2026-11-02T11:01:00.000Z")
+        .unwrap_err();
+    assert!(refused.to_string().contains("The configuration changed"), "{refused}");
+    assert_eq!(reads.get(), 4);
+    assert_eq!(contents(&machine.store(OURS)), published);
+}
+
 /// Readers go on with the report before.
 #[test]
 #[ignore = "needs the dependencies of the TypeScript application"]
@@ -318,6 +376,81 @@ fn what_no_reader_could_read_is_refused_in_both_languages() {
         theirs.contains("Report payload contains invalid required fields"),
         "{theirs}"
     );
+
+    // Costs whose sum is larger than any number, and names that an overview cannot show.
+    let segment = json!({
+        "costApprox": 1e308, "costKnown": true, "model": "o3", "tokCr": 0, "tokCw": 0, "tokIn": 1, "tokOut": 0,
+    });
+    for (change, expected) in [
+        (json!({"modelSegments": [segment]}), "it is no finite number"),
+        (
+            json!({"cost": {"_tag": "ActualCost", "amount": 1e308}}),
+            "no sum of its cost_actual",
+        ),
+        (json!({"costQuota": 1e308}), "no sum of its cost_quota"),
+        (json!({"harness": " Codex "}), "whose name an overview cannot show"),
+    ] {
+        let machine = Machine::new(&json!({}));
+        machine.fill(2, 20, json!({"change": change}));
+        let (ours, theirs) = machine.publish_twice(NOW).unwrap_err();
+        assert!(ours.contains(expected), "{change}: {ours}\n{theirs}");
+    }
+}
+
+/// Nothing that Claude Desktop says of a Session is used when one part of it breaks a rule.
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
+fn a_desktop_session_that_breaks_a_rule_names_nothing_in_both_languages() {
+    let changes = [
+        "account_directory = ' '",
+        "branch = printf('%257s', 'x')",
+        "completed_turns = 1.5",
+        "completed_turns = NULL",
+        "created_at = 'yesterday'",
+        "created_at = '2026-10-19T08:00:00'",
+        "cwd = ''",
+        "file_path = printf('%4097s', 'x')",
+        "format = 'claude-desktop-session-v2'",
+        "latest_user_frame_at = 'soon'",
+        "latest_user_frame_at = '2026-10-19'",
+        "title = printf('%257s', 'x')",
+        "title = x'00'",
+        "title_source = 'person'",
+        "worktree_path = ''",
+        // Nothing is said of a turn without its status, nor of an origin without its Session.
+        "status_detail = printf('%513s', 'x')",
+        "status_category = 'completed'",
+        "status_category = 'completed', status_detail = '', summarizes_uuid = 'x'",
+        "status_category = 'running', status_detail = ''",
+        "spawned_from_title = printf('%257s', 'x')",
+        "spawned_from_session_id = ' '",
+        "spawned_from_session_id = 'local_1', spawned_from_side_session = 1",
+        "prior_cli_session_ids_json = 'null'",
+        "prior_cli_session_ids_json = '['",
+        "prior_cli_session_ids_json = '[\"session-5\", \"\"]'",
+        "prior_cli_session_ids_json = '[]'",
+        "written_branches_json = '{}'",
+        "written_branches_json = '[\"main\", 1]'",
+        "open_suggestions_json = '[{\"id\": \"a\", \"title\": \"b\", \"later\": 1, \"createdAt\": 0}]'",
+        "open_suggestions_json = '[{\"id\": \"a\"}]'",
+        "open_suggestions_json = '[{\"id\": \"a\", \"title\": \"b\", \"expiresAt\": true}]'",
+        "resolved_suggestions_json = '{\"a\": \"dismissed\", \" \": \"started_notified\"}'",
+        "resolved_suggestions_json = '{\"\": \"dismissed\"}'",
+        "resolved_suggestions_json = '{\"a\": \"later\"}'",
+        "side_session_notes_json = '[{\"at\": 9e15, \"report\": \"\", \"sessionId\": \"a\", \"title\": \"\"}]'",
+        "side_session_notes_json = '[{\"at\": 8e15, \"report\": \"\", \"sessionId\": \"a\", \"title\": \"\"}]'",
+        "declared_pull_requests_json = '[{\"host\": \"h\", \"number\": 0, \"repository\": \"r\", \"state\": \"s\"}]'",
+        "declared_pull_requests_json = '[{\"host\": \"h\", \"number\": 1.0, \"repository\": \"r\", \"state\": \"s\"}]'",
+        "declared_pull_requests_json = '[{\"host\": \"h\", \"number\": 1, \"own\": 1, \"repository\": \"r\", \"state\": \"s\"}]'",
+    ];
+    let machine = Machine::new(&json!({}));
+    machine.fill(6, 200, json!({"change": {"name": "", "titleSource": "id"}}));
+    machine.execute("UPDATE claude_desktop_sessions SET title = 'Title ' || id");
+    for (id, change) in (1..).zip(changes) {
+        machine.execute(&format!("UPDATE claude_desktop_sessions SET {change} WHERE id = {id}"));
+    }
+    let published = machine.publish_twice(NOW).unwrap();
+    assert_eq!(published.desktop_titles_skipped, 26);
 }
 
 /// A later version may store what this one does not know, and a disk may lose what was stored.
@@ -347,6 +480,10 @@ fn a_damaged_report_is_replaced_in_both_languages() {
     let damages = [
         "UPDATE served_report_rows SET source_row_json = '{}' WHERE ordinal = 3",
         "DELETE FROM served_report_rows WHERE ordinal = 3",
+        "UPDATE served_report_rows SET row_json = '{}' WHERE ordinal = 3",
+        "UPDATE served_report_rows SET row_json = json_set(row_json, '$.freshTokens', -1) WHERE ordinal = 3",
+        "UPDATE served_report_rows SET row_json = json_remove(row_json, '$.sortDate') WHERE ordinal = 3",
+        "UPDATE served_report_rows SET cost_approx = -1 WHERE ordinal = 3",
         "UPDATE served_report_support SET support_json = '{}'",
         "DELETE FROM served_report_local_context",
         "UPDATE served_report_revisions SET projection_schema_version = 17",
@@ -356,10 +493,10 @@ fn a_damaged_report_is_replaced_in_both_languages() {
     let machine = Machine::new(&json!({}));
     machine.fill(2, 20, json!({}));
     machine.publish_twice(NOW).unwrap();
-    for (second, damage) in (1..).zip(damages) {
+    for (second, damage) in (10..).zip(damages) {
         machine.execute(damage);
         let published = machine
-            .publish_twice(&format!("2026-11-02T11:00:0{second}.000Z"))
+            .publish_twice(&format!("2026-11-02T11:00:{second}.000Z"))
             .unwrap();
         assert_eq!(published.outcome, PublicationOutcome::New, "{damage}");
     }
