@@ -1,12 +1,14 @@
 //! The configuration files belong to one user. One that is a link, or that has a second name, is refused: what is
-//! written to it would also land elsewhere.
+//! written to it would also land elsewhere. They are never written in place: a power loss leaves the file as it was or
+//! the whole new one.
 
-use std::fs::{File, Metadata};
-use std::io::{self, Read as _};
-use std::os::unix::fs::MetadataExt as _;
-use std::path::Path;
+use std::fs::{DirBuilder, File, Metadata, OpenOptions, Permissions};
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::path::{Path, PathBuf};
 
 use rustix::fs::{Mode, OFlags};
+use uuid::Uuid;
 
 use crate::error::ConfigFault;
 
@@ -44,6 +46,60 @@ pub(crate) fn read_shared_text(path: &Path) -> Result<Option<String>, ConfigFaul
     // Links are followed, as they were to open the file.
     require_still_there(path, &opened, if_there(std::fs::metadata(path))?)?;
     Ok(Some(text))
+}
+
+/// Creates a directory that is missing, with what is missing above it, and closes it to other people.
+pub(crate) fn ensure_private_directory(directory: &Path) -> Result<(), ConfigFault> {
+    if metadata_of(directory)?.is_some_and(|metadata| !metadata.is_dir()) {
+        return Err(ConfigFault::UnsafeDirectory(directory.to_path_buf()));
+    }
+    create_missing(directory).map_err(ConfigFault::Io)
+}
+
+fn create_missing(directory: &Path) -> io::Result<()> {
+    let is_missing = |path: &&Path| matches!(path.try_exists(), Ok(false));
+    let missing: Vec<&Path> = directory.ancestors().take_while(is_missing).collect();
+    for path in missing.iter().rev() {
+        match DirBuilder::new().mode(0o700).create(path) {
+            // Another process that starts at the same moment.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
+            created => created?,
+        }
+    }
+    std::fs::set_permissions(directory, Permissions::from_mode(0o700))?;
+    // The entry of a directory is in its parent. Without it, a file that was flushed would be nowhere.
+    missing
+        .iter()
+        .filter_map(|path| path.parent())
+        .try_for_each(sync_directory)
+}
+
+fn sync_directory(directory: &Path) -> io::Result<()> {
+    File::open(directory)?.sync_all()
+}
+
+/// Puts a new file in the place of a private one, or where there is none.
+pub(crate) fn replace(path: &Path, text: &str) -> Result<(), ConfigFault> {
+    if let Some(metadata) = metadata_of(path)? {
+        require_private(path, &metadata)?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".{}.{}.tmp", std::process::id(), Uuid::new_v4()));
+    let temporary = PathBuf::from(temporary);
+    let replaced = write_synced(&temporary, text).and_then(|()| std::fs::rename(&temporary, path));
+    if let Err(error) = replaced {
+        // The first failure is the one to tell. Often there is nothing to remove.
+        drop(std::fs::remove_file(&temporary));
+        return Err(ConfigFault::Io(error));
+    }
+    path.parent().map_or(Ok(()), sync_directory).map_err(ConfigFault::Io)
+}
+
+fn write_synced(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
 }
 
 /// Opens a path without waiting, which a pipe would otherwise do until somebody writes to it.
