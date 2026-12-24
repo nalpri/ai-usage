@@ -357,7 +357,7 @@ impl<'a> Report<'a> {
             let mut fact = entry.campaign_fact();
             // A store gives each Session a name, which only matters for one without an id of its harness.
             if let Origin::Files { rows, .. } = &self.origin
-                && fact.source_session_id.as_ref().is_none_or(String::is_empty)
+                && fact.source_session_id.is_none()
             {
                 fact.row_id = rows.get(entry.ordinal)?.row_id()?;
             }

@@ -212,6 +212,11 @@ const FILES = {
   'no list.json': desk({ rows: {} }),
   'a warning without words.json': desk({ warnings: [{ harness: 'codex' }] }),
   'a provider that is none.json': desk({ datasets: { providerStatus: null } }),
+  'states of a moment that is none.json': desk({
+    datasets: { providerStatus: { ...status(1, []), generatedAt: 'now' } },
+  }),
+  'states with a member nobody knows.json': desk({ datasets: { providerStatus: { ...status(1, []), unheardOf: 1 } } }),
+  'states of a version to come.json': desk({ datasets: { providerStatus: { ...status(1, []), schemaVersion: 2 } } }),
   'a number too large.json': { text: JSON.stringify(snapshotOf([], { facets: { far: 0 } })).replace('0}}', '1e999}}') },
   'more after it.json': { text: `${JSON.stringify(snapshotOf([]))}]` },
   'twice the rows.json': { text: JSON.stringify(snapshotOf(DESK)).replace('{', '{"rows":1,') },
