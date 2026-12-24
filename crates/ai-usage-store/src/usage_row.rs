@@ -220,7 +220,7 @@ fn text_in<'a>(members: &'a Map<String, Value>, name: &str) -> &'a str {
 }
 
 /// The members every version writes. The others may be absent.
-const REQUIRED: [&str; 30] = [
+pub(crate) const REQUIRED: [&str; 30] = [
     "activeDate",
     "calls",
     "contentHash",

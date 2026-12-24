@@ -7,7 +7,7 @@ mod project_groups;
 use std::collections::HashSet;
 
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::json_input::is_out_of_range;
+use ai_usage_domain::json_input::{ExactJson, is_out_of_range};
 use ai_usage_domain::text::trimmed;
 use ai_usage_domain::time_zone::ReportTimeZone;
 use ai_usage_store::StoreFailure;
@@ -16,6 +16,21 @@ use ai_usage_store::report_support::MAX_SUPPORT_ITEMS;
 use serde_json::{Map, Value};
 
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// Everything that a support may have.
+const MEMBERS: [&str; 11] = [
+    "analytics",
+    "datasets",
+    "facets",
+    "filters",
+    "generatedAt",
+    "machineFreshness",
+    "omittedRows",
+    "projectGroupConfigs",
+    "projectGroups",
+    "timeZone",
+    "warnings",
+];
 
 #[derive(Debug)]
 pub(crate) struct StoredSupport {
@@ -37,6 +52,27 @@ impl StoredSupport {
             .into_iter()
             .find(|holder| status_in(&members, holder).is_some_and(is_provider_status));
         Ok(Self { members, status_holder })
+    }
+
+    /// The same for a read of the whole report, which says a little more of what is wrong.
+    pub(crate) fn of_report(exact: &ExactJson) -> Result<Self, StoreFailure> {
+        let stored = as_sqlite_holds(exact, exact.value());
+        let Value::Object(members) = &stored else {
+            return Err(StoreFailure::corrupt("focused report support must be an object"));
+        };
+        let refusal = if ["rows", "tableRows"].iter().any(|name| members.contains_key(*name)) {
+            "Focused report support must not contain report rows"
+        } else if !members.keys().all(|name| MEMBERS.contains(&name.as_str())) {
+            "Report payload must be an object with supported fields"
+        } else {
+            "Report payload contains invalid required fields"
+        };
+        let mut payload = members.clone();
+        payload.remove("machineFreshness");
+        if is_support(&payload) {
+            return Self::of(stored);
+        }
+        Err(StoreFailure::corrupt(refusal))
     }
 
     fn invalid() -> StoreFailure {
@@ -66,7 +102,7 @@ impl StoredSupport {
             .collect())
     }
 
-    pub(super) fn warnings(&self) -> Option<&Vec<Value>> {
+    pub(crate) fn warnings(&self) -> Option<&Vec<Value>> {
         self.members.get("warnings")?.as_array()
     }
 
@@ -93,6 +129,20 @@ impl StoredSupport {
 
     pub(super) fn providers(&self) -> Option<&Vec<Value>> {
         self.provider_status()?.get("providers")?.as_array()
+    }
+}
+
+/// A part of the support with U+FFFD for each half that a cut left. A number that no double holds stays one.
+fn as_sqlite_holds(exact: &ExactJson, part: &Value) -> Value {
+    let text = |text: &str| exact.stored(text).into_owned();
+    match part {
+        Value::String(held) => Value::String(text(held)),
+        Value::Array(items) => items.iter().map(|item| as_sqlite_holds(exact, item)).collect(),
+        Value::Object(members) => members
+            .iter()
+            .map(|(name, member)| (text(name), as_sqlite_holds(exact, member)))
+            .collect(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => part.clone(),
     }
 }
 
@@ -411,6 +461,7 @@ fn is_time_zone(name: &str) -> bool {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use ai_usage_domain::json_input::from_str;
     use serde_json::json;
 
     use super::*;
@@ -504,8 +555,9 @@ pub(super) mod tests {
         let stored = support_with(&json!({ "facets": { "other": 0 } }))
             .to_string()
             .replace("\"other\":0", "\"other\":1e400");
-        let stored = ai_usage_domain::json_input::from_str(&stored).unwrap();
-        assert!(StoredSupport::of(stored).is_err());
+        assert!(StoredSupport::of(from_str(&stored).unwrap()).is_err());
+        let refusal = StoredSupport::of_report(&ExactJson::read(&stored).unwrap()).unwrap_err();
+        assert!(refusal.to_string().contains("invalid required fields"), "{refusal}");
     }
 
     #[test]

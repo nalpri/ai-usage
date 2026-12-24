@@ -5,7 +5,12 @@
     "A command line that cannot be carried out says why, exits with 1 and changes nothing",
     "One history reads the same as a table, as rows, as CSV and as a payload, with an engine beside and without one",
     "What one machine exports is private, and files merged twice or in another order make one report",
-    "A question that the store answers changes nothing, and one that needs an engine says so"
+    "A question that the store answers changes nothing, and one that needs an engine says so",
+    "The installation has the last word on its settings, and settings changed at once are all kept",
+    "A configuration that cannot be used is refused before anything is written, and tells nothing of itself",
+    "A client of the tool server knows what each tool does before it asks, gets an answer to every question, and is refused in words",
+    "A review is handed over once, on the rules its owner wrote down, and is read-only, watched, stopped and found lost",
+    "That a review ran, that it holds and that its owner wants it are three facts, and an assistant says the second only"
   ],
   "checks": [
     "H7.cli-refused-lines",
@@ -13,7 +18,17 @@
     "H7.cli-portable-files",
     "H7.cli-stored-lookups",
     "H7.cli-work-context",
-    "H7.detects-command-line-mutations"
+    "H7.config-effective-values",
+    "H7.config-invalid-values",
+    "H7.mcp-conversation",
+    "H7.mcp-delegated-review",
+    "H7.delegation-jobs",
+    "H7.delegation-interruptions",
+    "H7.delegation-rules",
+    "H7.detects-command-line-mutations",
+    "H7.detects-configuration-mutations",
+    "H7.detects-tool-server-mutations",
+    "H7.detects-delegation-mutations"
   ],
   "data": [],
   "forbiddenEffects": [

@@ -157,8 +157,7 @@ async fn run() -> Result<(), StartError> {
             let services = Services::new(
                 paths.database.clone(),
                 ConfigFiles::of(&paths),
-                // The engine is on this machine, and one without certificates has one too.
-                Client::of_builder(reqwest::Client::builder().tls_certs_only([]), &paths)?,
+                Client::of(&paths)?,
                 stopping.clone(),
                 clock,
                 time_zone::of_host(),

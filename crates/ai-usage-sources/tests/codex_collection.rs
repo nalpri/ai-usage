@@ -216,6 +216,16 @@ fn a_cache_that_cannot_be_used_costs_time_and_nothing_else() {
     assert_eq!(operations(&collection), ["collectionCache.unwritable"]);
     assert_eq!(collection.flatten().collect::<Vec<_>>(), expected);
 
+    // One that is damaged is made again, and helps the next time.
+    let mut damaged = fs::read(cache).unwrap();
+    damaged[100..].fill(0);
+    fs::write(cache, damaged).unwrap();
+    assert_eq!(operations(&home.collect()), ["collectionCache.unreadable"]);
+    let kept = home.entries();
+    assert!(!kept.is_empty());
+    assert!(operations(&home.collect()).is_empty());
+    assert_eq!(home.entries(), kept);
+
     fs::write(cache, "no database").unwrap();
     let collection = home.collect();
     assert_eq!(operations(&collection), ["collectionCache.unreadable"]);

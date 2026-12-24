@@ -100,7 +100,8 @@ const parityCasesOf = async ({ id, perform }: Scenario): Promise<string[]> => {
     cases.push(parityCaseOf(id, name));
     return Promise.resolve(null);
   };
-  await perform({ play, write: () => Promise.resolve() }).catch(() => undefined);
+  const nothing = () => Promise.resolve();
+  await perform({ configure: nothing, play, write: nothing }).catch(() => undefined);
   return cases;
 };
 

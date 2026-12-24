@@ -177,6 +177,10 @@ impl ControlError {
         self.code
     }
 
+    pub fn operation(&self) -> Operation {
+        self.operation
+    }
+
     pub fn retry(&self) -> Retry {
         self.code.retry(self.operation)
     }

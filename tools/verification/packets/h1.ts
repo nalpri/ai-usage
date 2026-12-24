@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { type Check, type CheckContext, failed, judgeChallenges, passed, type Rejection, refusalOf } from '../checks';
 import { parseJsonText } from '../decode';
-import { canonicalJson, type JsonValue } from '../digest';
+import { canonicalJson, type JsonValue, sha256 } from '../digest';
 import { assertPublishable } from '../evidence';
 import type { ReferenceTree } from '../reference/materialize';
 import { errorCode, VerificationRefusal } from '../refusal';
@@ -574,6 +574,9 @@ const endsWithItsRunner: Check = {
   },
 };
 
+/** Whole within the room for one text, and beyond it together with its size and digest. */
+const ALMOST_TOO_LONG = 'a'.repeat(16_290);
+
 const fakeTools: Check = {
   id: 'H1.fake-tools',
   kind: 'requirement',
@@ -582,6 +585,7 @@ const fakeTools: Check = {
       tools: {
         codex: { kind: 'json-rpc', results: { initialize: { ready: true } } },
         git: { code: 3, kind: 'exit', stderr: 'no repository\n', stdout: '' },
+        reviewer: { answers: [{ asked: ['exec'], reads: true }], kind: 'script' },
       },
     });
     const options = { fixture, root: path.join(temporaryDirectory, 'sandbox'), tree: await tree() };
@@ -596,6 +600,7 @@ const fakeTools: Check = {
         stdin: requests.map((request) => `${JSON.stringify(request)}\n`).join(''),
         timeoutMs: STEP_TIMEOUT_MS,
       });
+      await sandbox.run({ command: ['reviewer', 'exec'], stdin: ALMOST_TOO_LONG, timeoutMs: STEP_TIMEOUT_MS });
       const absent = await sandbox.run({ command: ['claude', '--version'], timeoutMs: STEP_TIMEOUT_MS });
       const observed = {
         absentExit: absent.exitCode,
@@ -615,6 +620,15 @@ const fakeTools: Check = {
           { arguments: ['app-server'], method: null, parameters: null, tool: 'codex' },
           { arguments: ['app-server'], method: 'initialize', parameters: { version: 1 }, tool: 'codex' },
           { arguments: ['app-server'], method: 'account/unknown', parameters: null, tool: 'codex' },
+          ...[
+            [null, null] as const,
+            ['started', { directory: INNER.work }] as const,
+            // Its own size and digest, not those of what is told of it.
+            [
+              'read',
+              { bytes: ALMOST_TOO_LONG.length, sha256: sha256(ALMOST_TOO_LONG), text: ALMOST_TOO_LONG },
+            ] as const,
+          ].map(([method, parameters]) => ({ arguments: ['exec'], method, parameters, tool: 'reviewer' })),
         ],
         codex: {
           answers: [
