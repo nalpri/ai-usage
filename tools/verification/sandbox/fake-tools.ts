@@ -11,7 +11,7 @@ const ScriptedAnswer = Schema.Struct({
   reads: Schema.optionalKey(Schema.Boolean),
   /** It converses before anything else: line-delimited JSON-RPC, as the kind of that name does. */
   results: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
-  /** The argument that a file with a JSON schema comes after. It reports the file, and fails without a usable one. */
+  /** The argument that a file with a JSON schema comes after. It reports the file, and fails when that is none. */
   schema: Schema.optionalKey(Schema.String),
   /** Once it has spoken it stays, until it is told to end. */
   stays: Schema.optionalKey(Schema.Boolean),

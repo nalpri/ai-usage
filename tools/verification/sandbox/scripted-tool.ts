@@ -18,12 +18,15 @@ const ARGUMENT_AFTER = /<argument after ([^<>]+)>/g;
 const executable = process.argv[1] ?? '';
 const given = process.argv.slice(2);
 
-/** Reports one call and waits until the runner holds it. A tool that cannot report must not act. */
+/**
+ * Reports one call and waits until the runner holds it. A tool that cannot report must not act. What came with it is
+ * evidence already: summed up once more, its size and digest would be those of the sum.
+ */
 const record = async (method: string | null, parameters: unknown = null): Promise<void> => {
   const call = {
     arguments: evidenceOfArguments(given),
     method,
-    parameters: await evidenceOfValue(parameters),
+    parameters,
     process: process.pid,
     tool: path.basename(executable),
   };
@@ -60,6 +63,7 @@ const openGiven = (location: string): { readonly content: string; readonly mode:
   }
 };
 
+/** Whether it reads as a schema at all. Which one it is shows in what is reported of it. */
 const isSchema = (text: string): boolean => {
   try {
     const schema: unknown = JSON.parse(text);
@@ -69,7 +73,7 @@ const isSchema = (text: string): boolean => {
   }
 };
 
-/** Tells what it was given to answer by, and whether that can be used. */
+/** Tells what it was given to answer by, and whether that is a schema. */
 const hasSchema = async (option: string): Promise<boolean> => {
   const file = openGiven(argumentAfter(option));
   await record('schema', file === undefined ? null : { ...(await evidenceOfText(file.content)), mode: file.mode });
@@ -88,7 +92,7 @@ if (answer === undefined) {
 
 const { afterMs = 0, code = 0, reads, results, schema, stays, stderr = '', stdout = '', variables = [] } = answer;
 const told = Object.fromEntries(variables.map((name) => [name, process.env[name] ?? null]));
-await record('started', { directory: process.cwd(), ...told });
+await record('started', await evidenceOfValue({ directory: process.cwd(), ...told }));
 if (schema !== undefined && !(await hasSchema(schema))) {
   process.stderr.write(`${schema} names no schema\n`);
   process.exit(1);
@@ -103,7 +107,7 @@ if (results !== undefined) {
     if (message.method === undefined) {
       continue;
     }
-    await record(message.method, message.params ?? null);
+    await record(message.method, await evidenceOfValue(message.params ?? null));
     if (message.id !== undefined) {
       const reply = Object.hasOwn(results, message.method)
         ? { result: results[message.method] }

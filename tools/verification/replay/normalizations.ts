@@ -377,6 +377,13 @@ export const NORMALIZATIONS: readonly Normalization[] = [
         'one digest for all': job(choosing(A), 'a'.repeat(64)),
         'the digest of another choice': job(choosing(A), choosing(B)),
         'the digest of everything': job(choosing(A), { ...choosing(A), selectorVersion: 'synthetic/1' }),
+        // Whatever stands for a right digest, no text that is stored can be it.
+        ...Object.fromEntries(
+          ['<digest of its selection>', '{"digestOf":"selection_json"}'].map((text) => [
+            `the text ${text}`,
+            job(choosing(A), text),
+          ]),
+        ),
       },
       normalize: (row: JsonValue) => {
         const content = nameSelectionDigests({ exists: true, tables: { delegation_jobs: [row as Row] } });

@@ -12,8 +12,11 @@ const digestOf = (selection: JsonValue): string => {
   return digestJson({ kind, qualificationId, ...(kind === 'choice' ? { routeId } : {}) });
 };
 
+/** No column holds an object, so that nothing an application stores can read like it. */
+const ITS_OWN = { digestOf: 'selection_json' };
+
 /**
- * The content with a word in place of the digest that a delegated job keeps of the choice beside it. That one holds an
+ * The content with a mark in place of the digest that a delegated job keeps of the choice beside it. That one holds an
  * identifier drawn at random, so it differs in every run. Anything else there stays as it is, nothing at all included.
  */
 export const nameSelectionDigests = (content: StoreDump): StoreDump => {
@@ -24,7 +27,7 @@ export const nameSelectionDigests = (content: StoreDump): StoreDump => {
   const named = jobs.map((job) => {
     const selection = valueAt(job, ['selection_json', 'json']) ?? null;
     return selection !== null && job.selection_digest === digestOf(selection)
-      ? { ...job, selection_digest: '<digest of its selection>' }
+      ? { ...job, selection_digest: ITS_OWN }
       : job;
   });
   return { ...content, tables: { ...content.tables, [JOBS]: named } };

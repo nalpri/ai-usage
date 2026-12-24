@@ -397,8 +397,11 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
           database,
         ];
         // It ends the command itself, so that one which hangs is the application's failure and not its own.
-        const limits = { outputLimitBytes: DECOY_LIMIT_BYTES, timeoutMs: ACTION_TIMEOUT_MS + PROBE_MARGIN_MS };
-        const probe = await run([...BUN, ...decoy, String(ACTION_TIMEOUT_MS), ...command], limits);
+        const probe = await run([...BUN, ...decoy, String(ACTION_TIMEOUT_MS), ...command], {
+          input: action.input,
+          outputLimitBytes: DECOY_LIMIT_BYTES,
+          timeoutMs: ACTION_TIMEOUT_MS + PROBE_MARGIN_MS,
+        });
         if (!isDone(probe)) {
           throw probeFailed('The stand-in for the engine', probe);
         }
