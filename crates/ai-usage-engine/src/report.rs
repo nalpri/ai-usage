@@ -2,21 +2,16 @@
 //! words, and a copy of the events of its log. No line holds a path, an answer of a provider or the text of an error.
 //! Standard output is for the document that was asked for.
 
-use std::collections::VecDeque;
-use std::io::{self, Write};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::fmt;
+use std::io::{self, Write as _};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-use std::{fmt, thread};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::CommandName;
+use ai_usage_platform::journal::Journal;
 use ai_usage_store::StoreErrorReason;
 use tokio_util::sync::CancellationToken;
-
-/// The lines that may wait for whoever reads standard error.
-const WAITING: usize = 256;
-/// How long the end of the process waits for its last lines to be read.
-const LAST_LINES: Duration = Duration::from_secs(1);
 
 /// How long the answer may still wait for its reader once the engine was told to stop.
 const LAST_READER: Duration = Duration::from_secs(5);
@@ -125,70 +120,6 @@ impl fmt::Display for Cleanup {
     }
 }
 
-/// Written by a thread of its own. Whoever started the engine may read nothing, and nothing the engine does may wait for
-/// that: a line that finds no room is dropped.
-struct Journal {
-    /// The first one is being written.
-    lines: Mutex<VecDeque<String>>,
-    has_changed: Condvar,
-}
-
-impl Journal {
-    fn writing_to(output: impl Write + Send + 'static) -> Arc<Self> {
-        let journal = Arc::new(Self {
-            lines: Mutex::default(),
-            has_changed: Condvar::new(),
-        });
-        let writing = Arc::clone(&journal);
-        // An engine without this thread says nothing, and goes on.
-        drop(
-            thread::Builder::new()
-                .name("journal".to_owned())
-                .spawn(move || writing.write(output)),
-        );
-        journal
-    }
-
-    fn write(&self, mut output: impl Write) {
-        let mut lines = self.lines();
-        loop {
-            let Some(line) = lines.front().cloned() else {
-                lines = self.has_changed.wait(lines).unwrap_or_else(PoisonError::into_inner);
-                continue;
-            };
-            drop(lines);
-            // An engine whose standard error is closed goes on.
-            let _written = output.write_all(line.as_bytes());
-            lines = self.lines();
-            lines.pop_front();
-            self.has_changed.notify_all();
-        }
-    }
-
-    /// Answers with `false` when there is no room for the line.
-    fn add(&self, line: String) -> bool {
-        let mut lines = self.lines();
-        let has_room = lines.len() < WAITING;
-        if has_room {
-            lines.push_back(line);
-            self.has_changed.notify_all();
-        }
-        has_room
-    }
-
-    fn finish(&self) {
-        let is_waiting = |lines: &mut VecDeque<String>| !lines.is_empty();
-        drop(
-            self.has_changed
-                .wait_timeout_while(self.lines(), LAST_LINES, is_waiting),
-        );
-    }
-
-    fn lines(&self) -> MutexGuard<'_, VecDeque<String>> {
-        self.lines.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
 pub(crate) fn line(text: impl fmt::Display) {
     // A line that is lost is no reason to say more.
     let _has_room = JOURNAL.add(format!("{text}\n"));
@@ -263,59 +194,7 @@ pub(crate) fn command_failed(command: CommandName, reason: &str) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
-
     use super::*;
-
-    /// Takes nothing while `held` has a sender, like a pipe that is full.
-    struct Unread {
-        held: mpsc::Receiver<()>,
-        said: mpsc::Sender<String>,
-    }
-
-    impl Write for Unread {
-        fn write(&mut self, text: &[u8]) -> io::Result<usize> {
-            assert!(self.held.recv().is_err());
-            self.said.send(String::from_utf8_lossy(text).into_owned()).unwrap();
-            Ok(text.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn an_output_that_nobody_reads_holds_nothing_up() {
-        let (release, held) = mpsc::channel();
-        let (said, heard) = mpsc::channel();
-        let journal = Journal::writing_to(Unread { held, said });
-        let line = |index: usize| format!("line {index}");
-        for index in 0..10_000 {
-            assert_eq!(journal.add(line(index)), index < WAITING);
-        }
-        // The end of the process does not wait for ever either.
-        journal.finish();
-        assert_eq!(journal.lines().len(), WAITING);
-        assert!(heard.try_recv().is_err());
-
-        // Whoever reads it then gets the first ones.
-        drop(release);
-        journal.finish();
-        assert!(heard.try_iter().eq((0..WAITING).map(line)));
-    }
-
-    #[test]
-    fn the_last_line_is_written_before_the_end() {
-        let (mut read, write) = io::pipe().unwrap();
-        let journal = Journal::writing_to(write);
-        assert!(journal.add("the last line".to_owned()));
-        journal.finish();
-        assert!(journal.lines().is_empty());
-        let mut said = [0; 13];
-        io::Read::read_exact(&mut read, &mut said).unwrap();
-        assert_eq!(&said, b"the last line");
-    }
 
     #[test]
     fn a_failed_start_is_told_in_the_words_of_the_reference() {

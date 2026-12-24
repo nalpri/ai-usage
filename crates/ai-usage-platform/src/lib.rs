@@ -10,5 +10,6 @@
 pub mod clock;
 pub mod event_log;
 pub mod interruption;
+pub mod journal;
 pub mod process;
 pub mod time_zone;

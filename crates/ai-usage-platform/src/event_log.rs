@@ -8,13 +8,14 @@
 
 pub mod copy;
 mod files;
+pub mod settings;
 mod text;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -539,6 +540,7 @@ struct Log {
     files: Option<Arc<Writing>>,
     journal: Arc<Journal>,
     origin: Origin,
+    over: Once,
 }
 
 impl fmt::Debug for Log {
@@ -590,6 +592,7 @@ impl EventLog {
             files,
             journal,
             origin,
+            over: Once::new(),
         })))
     }
 
@@ -608,18 +611,39 @@ impl EventLog {
 
     /// Takes no more events, waits a moment for those that were told to be written, and tells what was lost.
     pub fn finish(&self) {
-        let Some(log) = &self.0 else {
-            return;
-        };
-        let losses = log.files.as_ref().map(|writing| writing.finish(LAST_EVENTS));
-        let unsaid = log.journal.dropped.load(Ordering::Relaxed);
+        if let Some(log) = &self.0 {
+            log.over.call_once(|| log.finish());
+        }
+    }
+
+    /// The same for a program that listens to signals meanwhile. The thread that waits is none of the runtime, which would
+    /// wait for it as well when a second signal ends the program.
+    pub async fn finished(&self) {
+        let (tell, told) = tokio::sync::oneshot::channel();
+        let log = self.clone();
+        let finishing = std::thread::Builder::new().spawn(move || {
+            log.finish();
+            // Nobody listens after a second signal.
+            let _is_told = tell.send(());
+        });
+        if finishing.is_ok() {
+            // It only ends without a word when the thread did.
+            let _is_written = told.await;
+        }
+    }
+}
+
+impl Log {
+    fn finish(&self) {
+        let losses = self.files.as_ref().map(|writing| writing.finish(LAST_EVENTS));
+        let unsaid = self.journal.dropped.load(Ordering::Relaxed);
         if unsaid == 0 && losses.unwrap_or_default() == Losses::default() {
             return;
         }
         let Losses { dropped, failed } = losses.unwrap_or_default();
         // The TypeScript programs stop writing for a while after a write that hung, which they call an open circuit.
         let circuit = if losses.is_some() { ",circuit=closed" } else { "" };
-        (log.journal.say)(&format!(
+        (self.journal.say)(&format!(
             "[wide-event] delivery summary file(dropped={dropped},failed={failed}{circuit}) \
              console(dropped={unsaid},failed=0)"
         ));

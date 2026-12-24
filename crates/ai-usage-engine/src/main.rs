@@ -12,7 +12,6 @@ mod control;
 mod engine;
 mod events;
 mod executor;
-mod log_settings;
 mod maintenance;
 mod private_directory;
 mod publication;
@@ -26,8 +25,9 @@ mod suspension;
 mod termination;
 
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::io::IsTerminal as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -36,6 +36,7 @@ use ai_usage_control::envelope::CommandRequest;
 use ai_usage_control::identity::InstanceId;
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::event_log::copy::Copying;
+use ai_usage_platform::event_log::settings::{self as log_settings, SettingError};
 use ai_usage_platform::event_log::{EventLog, Origin};
 use ai_usage_platform::process::environment::Environment;
 use serde::Serialize;
@@ -64,35 +65,62 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode, StartupFailure> {
     // What is wrong with the arguments is not told: they can hold paths and more.
     let mode = Mode::parse(std::env::args_os().skip(1)).map_err(|_| StartupFailure::Unnamed)?;
-    let copying = log_settings::read(|name| std::env::var_os(name), std::io::stderr().is_terminal());
-    let copying = copying.map_err(StartupFailure::Setting)?;
+    let program = std::env::current_exe().ok();
+    let telling = Telling::read(|name| std::env::var_os(name), program.as_deref());
+    let telling = telling.map_err(StartupFailure::Setting)?;
     match mode {
-        Mode::Serve { port } => serve(port, copying),
-        Mode::Once(request) => once(*request, copying),
+        Mode::Serve { port } => serve(port, telling),
+        Mode::Once(request) => once(*request, telling),
         Mode::Check => check(),
         Mode::BackUp { directory } => back_up(&directory),
     }
 }
 
-fn serve(port: u16, copying: Copying) -> Result<ExitCode, StartupFailure> {
-    let settings = settings(copying)?;
+/// How the events of this engine are told.
+struct Telling {
+    copying: Copying,
+    /// Where the files are.
+    directory: Option<PathBuf>,
+}
+
+impl Telling {
+    /// Or the reason why the environment cannot be used, in one closed word that names the variable and not its value.
+    fn read(variable: impl Fn(&str) -> Option<OsString>, program: Option<&Path>) -> Result<Self, &'static str> {
+        let is_known_flag = |value: OsString| ["", "0", "false", "1", "true"].iter().any(|known| value == **known);
+        if !variable("AI_USAGE_PERF").is_none_or(is_known_flag) {
+            return Err("perf-flag-invalid");
+        }
+        let refused = |error| match error {
+            SettingError::Level => "log-level-invalid",
+            SettingError::Format => "log-format-invalid",
+            SettingError::Directory => "log-dir-invalid",
+        };
+        Ok(Self {
+            copying: log_settings::copying(&variable, std::io::stderr().is_terminal()).map_err(refused)?,
+            directory: log_settings::directory(&variable, program).map_err(refused)?,
+        })
+    }
+}
+
+fn serve(port: u16, telling: Telling) -> Result<ExitCode, StartupFailure> {
+    let settings = settings(telling)?;
     let log = settings.log.clone();
     until_stopped(None, async |stopping, _| {
         let ended = engine::serve(settings, port, stopping).await;
-        written(log).await;
+        log.finished().await;
         ended.map(|()| ExitCode::SUCCESS)
     })
 }
 
-fn once(request: CommandRequest, copying: Copying) -> Result<ExitCode, StartupFailure> {
+fn once(request: CommandRequest, telling: Telling) -> Result<ExitCode, StartupFailure> {
     let parent = termination::end_with_parent()
         .map_err(|_| StartupFailure::Unnamed)?
         .ok_or(StartupFailure::Unnamed)?;
-    let settings = settings(copying)?;
+    let settings = settings(telling)?;
     let log = settings.log.clone();
     until_stopped(Some(parent), async |stopping, stopped_by| {
         let ended = engine::once(settings, request, stopping).await;
-        written(log).await;
+        log.finished().await;
         Ok(match ended? {
             Some(true) => ExitCode::SUCCESS,
             Some(false) => ExitCode::FAILURE,
@@ -100,21 +128,6 @@ fn once(request: CommandRequest, copying: Copying) -> Result<ExitCode, StartupFa
             None => stopped_by.get().map_or(ExitCode::FAILURE, ExitCode::from),
         })
     })
-}
-
-/// Waits a moment for the last events. The thread is none of the runtime, which would wait for it as well when a second
-/// signal ends the program.
-async fn written(log: EventLog) {
-    let (tell, told) = tokio::sync::oneshot::channel();
-    let finishing = std::thread::Builder::new().spawn(move || {
-        log.finish();
-        // Nobody listens after a second signal.
-        let _is_told = tell.send(());
-    });
-    if finishing.is_ok() {
-        // It only ends without a word when the thread did.
-        let _is_written = told.await;
-    }
 }
 
 /// Runs what a signal stops, and the end of `parent` too. The second signal ends the process, whatever is still being done.
@@ -182,7 +195,7 @@ fn to_its_end(
     })
 }
 
-fn settings(copying: Copying) -> Result<Settings, StartupFailure> {
+fn settings(telling: Telling) -> Result<Settings, StartupFailure> {
     let instance_id = match std::env::var_os(INSTANCE) {
         Some(id) => id
             .to_str()
@@ -194,16 +207,14 @@ fn settings(copying: Copying) -> Result<Settings, StartupFailure> {
     Ok(Settings {
         clock,
         environment: Environment::of_this_process(),
-        log: event_log(clock, copying, &instance_id),
+        log: event_log(clock, telling, &instance_id),
         instance_id,
         paths,
     })
 }
 
 /// Starts the log of what this engine does.
-fn event_log(clock: Clock, copying: Copying, instance_id: &InstanceId) -> EventLog {
-    let program = std::env::current_exe().ok();
-    let directory = log_settings::directory(std::env::var_os(log_settings::DIRECTORY), program.as_deref());
+fn event_log(clock: Clock, Telling { copying, directory }: Telling, instance_id: &InstanceId) -> EventLog {
     let mode = std::env::var("NODE_ENV").ok();
     let origin = Origin::new("engine", instance_id.as_str(), mode.as_deref());
     EventLog::start(directory, Some(copying), origin, clock, report::copied)
@@ -215,4 +226,26 @@ fn clock() -> Result<Clock, StartupFailure> {
 
 fn paths() -> Result<RuntimePaths, StartupFailure> {
     RuntimePaths::from_environment(None).map_err(|_| StartupFailure::Unnamed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_outside_its_vocabulary_stops_the_start_with_its_reason() {
+        for (name, value, expected) in [
+            ("AI_USAGE_PERF", "", None),
+            ("AI_USAGE_PERF", "true", None),
+            ("AI_USAGE_PERF", "yes", Some("perf-flag-invalid")),
+            ("LOG_LEVEL", "debug", None),
+            ("LOG_LEVEL", "INFO", Some("log-level-invalid")),
+            ("LOG_FORMAT", "text", Some("log-format-invalid")),
+            ("AI_USAGE_LOG_DIR", "/logs", None),
+            ("AI_USAGE_LOG_DIR", "logs", Some("log-dir-invalid")),
+        ] {
+            let read = Telling::read(|asked| (asked == name).then(|| value.into()), None);
+            assert_eq!(read.err(), expected, "{name}={value}");
+        }
+    }
 }
