@@ -122,11 +122,20 @@ struct Golden {
     tables: BTreeMap<String, Value>,
 }
 
-/// `typescript/rows.js` writes these sequences. To see which row differs, and not only that a table does, run
-/// `rows_typescript.rs`.
 #[test]
 fn sequences_leave_the_tables_that_the_typescript_store_left() {
-    for (sequence, line) in include_str!("golden/rows.jsonl").lines().enumerate() {
+    follow(include_str!("golden/rows.jsonl"));
+}
+
+#[test]
+fn files_of_other_machines_leave_the_tables_that_the_typescript_store_left() {
+    follow(include_str!("golden/merges.jsonl"));
+}
+
+/// `typescript/rows.js` and `typescript/merges.js` write these sequences. To see which row differs, and not only that a
+/// table does, run `rows_typescript.rs`.
+fn follow(sequences: &str) {
+    for (sequence, line) in sequences.lines().enumerate() {
         let mut store = Store::new();
         let steps: Vec<Golden> = serde_json::from_str(line).unwrap();
         for (place, golden) in steps.iter().enumerate() {

@@ -1,4 +1,4 @@
-//! The operations that `typescript/rows.js` makes, done by the Rust store. Shared by the tests of this crate.
+//! The operations that `typescript/rows.js` and `typescript/merges.js` make, done by the Rust store. Shared by the tests of this crate.
 #![allow(
     clippy::panic,
     clippy::unwrap_used,
@@ -9,8 +9,11 @@
 use ai_usage_domain::stored_row::RowMachine;
 use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
 use ai_usage_platform::clock::Clock;
-use ai_usage_store::StoreError;
+use ai_usage_store::peer_bundle::{InvalidBundle, PeerBundle};
+use ai_usage_store::text_order::TextOrder;
+use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 use ai_usage_store_writer::StoreWriter;
+use ai_usage_store_writer::merge::{self, MergeCounts};
 use ai_usage_store_writer::rows::import::import_batch;
 use ai_usage_store_writer::rows::relabel::update_machine_label;
 use ai_usage_store_writer::rows::retire::retire_sessions;
@@ -19,6 +22,7 @@ use jiff::Timestamp;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 #[derive(Deserialize)]
 pub struct Machine {
@@ -56,6 +60,18 @@ pub enum Step {
         machine: Machine,
         harness_key: String,
         session_ids: Vec<String>,
+    },
+    Preview {
+        at: String,
+        machine: Machine,
+        file: String,
+    },
+    Confirm {
+        at: String,
+        machine: Machine,
+        file: String,
+        digest: String,
+        token: String,
     },
     Rows {
         at: String,
@@ -105,6 +121,30 @@ pub fn collected(row: &Value) -> UsageRow {
     collected
 }
 
+fn refused(reason: &str) -> Value {
+    json!({ "reason": reason })
+}
+
+fn unread(error: InvalidBundle) -> Value {
+    refused(match error {
+        InvalidBundle::NoJson => "invalid-json",
+        InvalidBundle::Refused => "invalid-input",
+    })
+}
+
+fn counted(counts: &MergeCounts) -> Value {
+    json!({
+        "deleted": counts.deleted,
+        "fleetChanged": counts.is_fleet_changed,
+        "inserted": counts.inserted,
+        "reactivated": counts.reactivated,
+        "superseded": counts.superseded,
+        "unchanged": counts.unchanged,
+        "updated": counts.updated,
+        "warnings": 0,
+    })
+}
+
 fn instant(text: &str) -> Timestamp {
     text.parse().unwrap()
 }
@@ -119,6 +159,16 @@ impl Step {
         }
         match self.answer(writer) {
             Ok(answer) => answer,
+            Err(error) if matches!(self, Self::Preview { .. } | Self::Confirm { .. }) => {
+                let reason = error.reason();
+                refused(if reason == StoreErrorReason::PreviewStale {
+                    "preview-stale"
+                } else if reason == StoreErrorReason::SelfImport {
+                    "self-merge"
+                } else {
+                    "store-failed"
+                })
+            }
             Err(error) => json!({
                 "message": error.to_string().replace(store.to_str().unwrap(), "<store>"),
                 "reason": error.reason().as_str(),
@@ -148,6 +198,53 @@ impl Step {
                     "retired": done.retired,
                     "skipped": done.skipped,
                     "unmatched": done.unmatched,
+                }))
+            }
+            Self::Preview { at, machine, file } => {
+                let bundle = match PeerBundle::read(file, &TextOrder::new().unwrap()) {
+                    Ok(bundle) => bundle,
+                    Err(error) => return Ok(unread(error)),
+                };
+                let snapshot = StoreSnapshot::open(writer.path()).unwrap();
+                let seen = merge::preview(&snapshot, &bundle, &machine.id, instant(at))?;
+                let mut answer = counted(&seen.counts);
+                let shown = json!({
+                    "bytes": file.len(),
+                    "confirmationToken": seen.confirmation_token,
+                    "documentDigest": hex::encode(Sha256::digest(file)),
+                    "generatedAt": bundle.generated_at,
+                    "machine": { "id": bundle.machine.id, "label": bundle.machine.label },
+                    "rows": bundle.rows.len(),
+                    "warningCount": bundle.warning_count,
+                    "warningItems": bundle.warnings,
+                });
+                answer
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(shown.as_object().unwrap().clone());
+                Ok(answer)
+            }
+            Self::Confirm {
+                at,
+                machine,
+                file,
+                digest,
+                token,
+            } => {
+                if hex::encode(Sha256::digest(file)) != *digest {
+                    return Ok(refused("preview-stale"));
+                }
+                let bundle = match PeerBundle::read(file, &TextOrder::new().unwrap()) {
+                    Ok(bundle) => bundle,
+                    Err(error) => return Ok(unread(error)),
+                };
+                let counts = merge::confirm(writer, &bundle, &machine.id, token, instant(at))?;
+                Ok(json!({
+                    "generatedAt": bundle.generated_at,
+                    "machine": { "id": bundle.machine.id, "label": bundle.machine.label },
+                    "result": counted(&counts),
+                    "rows": bundle.rows.len(),
+                    "warnings": bundle.warning_count,
                 }))
             }
             Self::Rows { at, machine, rows } => {

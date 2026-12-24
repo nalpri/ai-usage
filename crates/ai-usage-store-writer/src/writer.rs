@@ -28,6 +28,21 @@ const QUIESCE: &str = "quiesceUsageStoreForShutdown";
 pub struct StoreWriter {
     connection: Connection,
     path: PathBuf,
+    held: StoreIdentity,
+}
+
+/// The files that a [`StoreWriter`] has open.
+#[derive(Clone, Debug)]
+pub(crate) struct HeldFiles {
+    path: PathBuf,
+    held: StoreIdentity,
+}
+
+impl HeldFiles {
+    /// Whether they are still what the path of the store names. Another program could not open them otherwise.
+    pub(crate) fn are_held(&self) -> bool {
+        private_files::absolute(&self.path).is_ok_and(|path| private_files::require_held(&path, self.held).is_ok())
+    }
 }
 
 impl StoreWriter {
@@ -58,7 +73,15 @@ impl StoreWriter {
         Ok(Self {
             connection,
             path: path.to_path_buf(),
+            held,
         })
+    }
+
+    pub(crate) fn files(&self) -> HeldFiles {
+        HeldFiles {
+            path: self.path.clone(),
+            held: self.held,
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -87,7 +110,7 @@ impl StoreWriter {
         operation: &'static str,
         write: impl FnOnce(&Transaction<'_>) -> Result<ControlFlow<Reason, T>, StoreFailure>,
     ) -> Result<ControlFlow<Reason, T>, StoreError> {
-        let Self { connection, path } = self;
+        let Self { connection, path, .. } = self;
         let attempt = || {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let written = write(&transaction)?;
@@ -122,7 +145,7 @@ impl StoreWriter {
 
     /// Closes the store as one file without a write-ahead log, which a copy or a backup of the host can take whole.
     pub fn quiesce(self) -> Result<(), StoreError> {
-        let Self { connection, path } = self;
+        let Self { connection, path, .. } = self;
         let quiesce = || {
             connection.flush_prepared_statement_cache();
             connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
