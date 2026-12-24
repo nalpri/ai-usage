@@ -6,8 +6,10 @@
 
 use std::collections::HashMap;
 
+use ai_usage_domain::desktop_session::{
+    Format, MAX_DETAIL, MAX_ID, MAX_LIST, MAX_NOTES, MAX_PATH, MAX_REPORT, MAX_SHORT, TitleSource, TurnStatus,
+};
 use ai_usage_domain::json_input;
-use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::trimmed;
 use ai_usage_domain::usage_row::UsageRow;
 use ai_usage_platform::time_zone;
@@ -17,45 +19,9 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Row};
 use serde_json::Value;
 
-const MAX_DETAIL: usize = 512;
-const MAX_ID: usize = 512;
-const MAX_LIST: usize = 64;
-const MAX_NOTES: usize = 20;
-const MAX_PATH: usize = 4096;
-const MAX_REPORT: usize = 1000;
-const MAX_SHORT: usize = 256;
-
-const MAX_COUNT: f64 = 9_007_199_254_740_991.0;
-/// The instants that JavaScript knows are no further from 1970, in milliseconds.
-const MAX_INSTANT: f64 = 8.64e15;
-
-/// What a value may be. The lengths are in UTF-16 units.
-enum Rule {
-    Text(usize),
-    /// A text that is not blank.
-    Named(usize),
-    Word(&'static [&'static str]),
-    /// 0 or 1.
-    Bit,
-    Flag,
-    Count,
-    Positive,
-    Instant,
-    /// Nothing is fine too.
-    Maybe(&'static Rule),
-    List(&'static Rule, usize),
-    /// Members that are not named here say nothing.
-    Members(&'static [(&'static str, Rule)]),
-    /// How each suggestion ended, by its id.
-    Resolutions,
-}
-
-const MAYBE_SHORT: Rule = Rule::Maybe(&Rule::Text(MAX_SHORT));
-const MAYBE_DETAIL: Rule = Rule::Maybe(&Rule::Text(MAX_DETAIL));
-const MAYBE_ID: Rule = Rule::Maybe(&Rule::Text(MAX_ID));
-const MAYBE_PATH: Rule = Rule::Maybe(&Rule::Text(MAX_PATH));
-const MAYBE_REPORT: Rule = Rule::Maybe(&Rule::Text(MAX_REPORT));
-const MAYBE_INSTANT: Rule = Rule::Maybe(&Rule::Instant);
+use crate::desktop_sessions::rule::{
+    MAYBE_DETAIL, MAYBE_ID, MAYBE_INSTANT, MAYBE_PATH, MAYBE_REPORT, MAYBE_SHORT, Rule, keeps, value_of,
+};
 
 const COLUMNS: &[(&str, Rule)] = &[
     ("account_directory", Rule::Named(MAX_ID)),
@@ -69,7 +35,7 @@ const COLUMNS: &[(&str, Rule)] = &[
     ("effort", MAYBE_SHORT),
     ("file_modified_at", Rule::Instant),
     ("file_path", Rule::Named(MAX_PATH)),
-    ("format", Rule::Word(&["claude-desktop-session-v1", "unsupported"])),
+    ("format", Rule::Word(&Format::ALL)),
     ("last_activity_at", Rule::Instant),
     ("last_turn_report", MAYBE_REPORT),
     ("latest_user_frame_at", MAYBE_INSTANT),
@@ -80,7 +46,7 @@ const COLUMNS: &[(&str, Rule)] = &[
     ("origin_cwd", MAYBE_PATH),
     ("source_branch", MAYBE_SHORT),
     ("title", Rule::Text(MAX_SHORT)),
-    ("title_source", Rule::Word(&["auto", "tool", "unknown"])),
+    ("title_source", Rule::Word(&TitleSource::ALL)),
     ("unsupported_reason", MAYBE_DETAIL),
     ("worktree_path", MAYBE_PATH),
     ("wrap_up_description", MAYBE_REPORT),
@@ -88,7 +54,7 @@ const COLUMNS: &[(&str, Rule)] = &[
 
 /// What the last turn said of itself. There is none without a `status_category`.
 const LAST_TURN: &[(&str, Rule)] = &[
-    ("status_category", Rule::Word(&["blocked", "completed", "review_ready"])),
+    ("status_category", Rule::Word(&TurnStatus::ALL)),
     ("status_detail", Rule::Text(MAX_DETAIL)),
     ("needs_action", MAYBE_DETAIL),
     ("summarizes_uuid", MAYBE_ID),
@@ -152,50 +118,6 @@ const LISTS: &[(&str, Rule)] = &[
     ("written_branches_json", Rule::List(&Rule::Named(MAX_SHORT), MAX_LIST)),
 ];
 
-impl Rule {
-    fn accepts(&self, value: &Value, zone: &TimeZone) -> bool {
-        let units = |text: &str| text.encode_utf16().count();
-        let is_count = |least: f64| {
-            let count = value.as_f64();
-            count.is_some_and(|count| count.fract() == 0.0 && (least..=MAX_COUNT).contains(&count))
-        };
-        match self {
-            Self::Text(most) => value.as_str().is_some_and(|text| units(text) <= *most),
-            Self::Named(most) => value
-                .as_str()
-                .is_some_and(|text| units(text) <= *most && !trimmed(text).is_empty()),
-            Self::Word(words) => value.as_str().is_some_and(|text| words.contains(&text)),
-            // Only 1 says yes, and any other number says no.
-            Self::Bit => value.is_number(),
-            Self::Flag => value.is_boolean(),
-            Self::Count => is_count(0.0),
-            Self::Positive => is_count(1.0),
-            Self::Instant => match value.as_str() {
-                Some(text) => instant_ms_in(text, zone).is_some(),
-                None => value.as_f64().is_some_and(|ms| ms.abs() <= MAX_INSTANT),
-            },
-            Self::Maybe(rule) => value.is_null() || rule.accepts(value, zone),
-            Self::List(rule, most) => value
-                .as_array()
-                .is_some_and(|items| items.len() <= *most && items.iter().all(|item| rule.accepts(item, zone))),
-            Self::Members(rules) => value.as_object().is_some_and(|members| {
-                let of = |name: &str| members.get(name).unwrap_or(&Value::Null);
-                rules.iter().all(|(name, rule)| rule.accepts(of(name), zone))
-            }),
-            Self::Resolutions => value.as_object().is_some_and(|resolved| {
-                let is_resolution = |(id, resolution): (&String, &Value)| {
-                    !id.is_empty()
-                        && units(id) <= MAX_ID
-                        && resolution
-                            .as_str()
-                            .is_some_and(|resolution| ["dismissed", "started_notified"].contains(&resolution))
-                };
-                resolved.len() <= MAX_LIST && resolved.iter().all(is_resolution)
-            }),
-        }
-    }
-}
-
 /// What a report uses of what Claude Desktop says of a Session.
 struct Named {
     machine_id: String,
@@ -207,14 +129,7 @@ struct Named {
 impl Named {
     /// `None` for a row that breaks a rule.
     fn read(row: &Row<'_>, zone: &TimeZone) -> Result<Option<Self>, rusqlite::Error> {
-        let keep = |rules: &[(&str, Rule)]| -> Result<bool, rusqlite::Error> {
-            for (column, rule) in rules {
-                if !rule.accepts(&value_of(row.get_ref(*column)?), zone) {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        };
+        let keep = |rules: &[(&str, Rule)]| keeps(row, rules, zone);
         let has = |column: &str| Ok::<_, rusqlite::Error>(row.get_ref(column)? != ValueRef::Null);
         if !keep(COLUMNS)?
             || (has("status_category")? && !keep(LAST_TURN)?)
@@ -243,17 +158,6 @@ impl Named {
             title: text("title")?,
             session_ids: [text("cli_session_id")?].into_iter().chain(prior).collect(),
         }))
-    }
-}
-
-/// A blob is no value of any rule.
-fn value_of(stored: ValueRef<'_>) -> Value {
-    match stored {
-        ValueRef::Null => Value::Null,
-        ValueRef::Integer(number) => Value::from(number),
-        ValueRef::Real(number) => Value::from(number),
-        ValueRef::Text(text) => Value::from(String::from_utf8_lossy(text)),
-        ValueRef::Blob(_) => Value::Array(Vec::new()),
     }
 }
 
@@ -287,6 +191,14 @@ impl DesktopTitles {
             }
         }
         Ok(found)
+    }
+
+    /// Whether each Session has the same title in both, whatever blanks are around it.
+    pub(crate) fn name_the_same(&self, others: &Self) -> bool {
+        let has_same = |((machine_id, session_id), title): (&(String, String), &String)| {
+            others.of(machine_id, session_id) == Some(trimmed(title))
+        };
+        self.titles.len() == others.titles.len() && self.titles.iter().all(has_same)
     }
 
     /// The title of a Session, without the blanks around it.
