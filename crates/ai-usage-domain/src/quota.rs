@@ -7,9 +7,14 @@
 //!
 //! The types serialize as the TypeScript application writes them: same names, same order, absent members left out.
 
+pub mod claude;
+pub mod codex;
 pub mod history;
 pub mod instant;
 pub mod observation;
+pub mod opencode;
+mod payload;
+pub mod reading;
 pub mod status;
 pub mod window;
 

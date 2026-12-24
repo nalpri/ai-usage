@@ -1,0 +1,215 @@
+{
+  "candidates": {
+    "claude": {
+      "projectsDir": [
+        "/home/fixture/.claude/projects"
+      ],
+      "historyFile": [
+        "/home/fixture/.claude/history.jsonl"
+      ],
+      "configFile": [
+        "/home/fixture/.claude.json"
+      ],
+      "desktopSessionsDir": [
+        "/home/fixture/.config/Claude/claude-code-sessions",
+        "/home/fixture/Library/Application Support/Claude/claude-code-sessions",
+        "/home/fixture/AppData/Roaming/Claude/claude-code-sessions"
+      ]
+    },
+    "codex": {
+      "sessionsDir": [
+        "/home/fixture/.codex/sessions"
+      ],
+      "sessionIndexFile": [
+        "/home/fixture/.codex/session_index.jsonl"
+      ]
+    },
+    "opencode": {
+      "liveDb": [
+        "/home/fixture/.local/share/opencode/opencode.db",
+        "/home/fixture/Library/Application Support/opencode/opencode.db",
+        "/home/fixture/AppData/Local/opencode/opencode.db"
+      ],
+      "stableDb": [
+        "/home/fixture/.local/share/opencode/opencode-stable.db",
+        "/home/fixture/Library/Application Support/opencode/opencode-stable.db",
+        "/home/fixture/AppData/Local/opencode/opencode-stable.db"
+      ]
+    },
+    "cursor": {
+      "stateVscdb": [
+        "/home/fixture/.config/Cursor/User/globalStorage/state.vscdb",
+        "/home/fixture/Library/Application Support/Cursor/User/globalStorage/state.vscdb",
+        "/home/fixture/AppData/Roaming/Cursor/User/globalStorage/state.vscdb"
+      ],
+      "aiTrackingDb": [
+        "/home/fixture/.cursor/ai-tracking/ai-code-tracking.db",
+        "/home/fixture/Library/Application Support/Cursor/ai-tracking/ai-code-tracking.db",
+        "/home/fixture/AppData/Roaming/Cursor/ai-tracking/ai-code-tracking.db"
+      ],
+      "workspaceStorageDir": [
+        "/home/fixture/.config/Cursor/User/workspaceStorage",
+        "/home/fixture/Library/Application Support/Cursor/User/workspaceStorage",
+        "/home/fixture/AppData/Roaming/Cursor/User/workspaceStorage"
+      ]
+    },
+    "rtk": {
+      "historyDb": [
+        "/home/fixture/.local/share/rtk/history.db",
+        "/home/fixture/Library/Application Support/rtk/history.db",
+        "/home/fixture/AppData/Local/rtk/history.db"
+      ]
+    }
+  },
+  "linux": {
+    "claude": {
+      "projectsDir": "/home/fixture/.claude/projects",
+      "historyFile": "/home/fixture/.claude/history.jsonl",
+      "configFile": "/home/fixture/.claude.json",
+      "settingsFile": "/home/fixture/.claude/settings.json",
+      "desktopSessionsDir": "/home/fixture/.config/Claude/claude-code-sessions"
+    },
+    "codex": {
+      "sessionsDir": "/home/fixture/.codex/sessions",
+      "archivedSessionsDir": "/home/fixture/.codex/archived_sessions",
+      "sessionIndexFile": "/home/fixture/.codex/session_index.jsonl"
+    },
+    "opencode": {
+      "liveDb": "/home/fixture/.local/share/opencode/opencode.db",
+      "stableDb": "/home/fixture/.local/share/opencode/opencode-stable.db"
+    },
+    "cursor": {
+      "stateVscdb": "/home/fixture/.config/Cursor/User/globalStorage/state.vscdb",
+      "aiTrackingDb": "/home/fixture/.cursor/ai-tracking/ai-code-tracking.db",
+      "workspaceStorageDir": "/home/fixture/.config/Cursor/User/workspaceStorage"
+    },
+    "rtk": {
+      "historyDb": "/home/fixture/.local/share/rtk/history.db"
+    }
+  },
+  "sources": [
+    {
+      "cadenceMs": 60000,
+      "defaultEnabled": true,
+      "group": "sessions",
+      "harnessKey": "claude",
+      "id": "claude.sessions",
+      "kind": "producer",
+      "label": "Claude sessions",
+      "isEnabledByDefault": true
+    },
+    {
+      "cadenceMs": 60000,
+      "defaultEnabled": true,
+      "group": "sessions",
+      "harnessKey": "codex",
+      "id": "codex.sessions",
+      "kind": "producer",
+      "label": "Codex sessions",
+      "isEnabledByDefault": true
+    },
+    {
+      "cadenceMs": 60000,
+      "defaultEnabled": true,
+      "group": "sessions",
+      "harnessKey": "opencode",
+      "id": "opencode.sessions",
+      "kind": "producer",
+      "label": "OpenCode sessions",
+      "isEnabledByDefault": true
+    },
+    {
+      "cadenceMs": 60000,
+      "defaultEnabled": true,
+      "group": "sessions",
+      "harnessKey": "cursor",
+      "id": "cursor.sessions",
+      "kind": "producer",
+      "label": "Cursor sessions",
+      "isEnabledByDefault": true
+    },
+    {
+      "cadenceMs": 300000,
+      "defaultEnabled": true,
+      "group": "provider-usage",
+      "id": "codex.usage-limits",
+      "kind": "producer",
+      "label": "Codex usage limits",
+      "isEnabledByDefault": true
+    },
+    {
+      "cadenceMs": 300000,
+      "defaultEnabled": true,
+      "experimental": true,
+      "group": "provider-usage",
+      "id": "claude.usage-limits",
+      "kind": "producer",
+      "label": "Claude usage limits",
+      "isEnabledByDefault": true
+    },
+    {
+      "cadenceMs": 300000,
+      "defaultEnabled": true,
+      "experimental": true,
+      "group": "provider-usage",
+      "id": "opencode.usage-limits",
+      "kind": "producer",
+      "label": "OpenCode usage limits",
+      "isEnabledByDefault": true
+    },
+    {
+      "cadenceMs": 60000,
+      "defaultEnabled": true,
+      "group": "enrichments",
+      "id": "rtk.savings",
+      "kind": "enricher",
+      "label": "RTK savings",
+      "isEnabledByDefault": true
+    },
+    {
+      "cadenceMs": 60000,
+      "defaultEnabled": true,
+      "group": "enrichments",
+      "id": "claude.desktop-sessions",
+      "kind": "dataset-producer",
+      "label": "Claude Desktop sessions",
+      "isEnabledByDefault": true
+    },
+    {
+      "cadenceMs": 900000,
+      "defaultEnabled": true,
+      "group": "enrichments",
+      "id": "executors.capabilities",
+      "kind": "producer",
+      "label": "Executor capabilities",
+      "isEnabledByDefault": true
+    },
+    {
+      "cadenceMs": 300000,
+      "defaultEnabled": true,
+      "group": "enrichments",
+      "id": "checkouts.status",
+      "kind": "producer",
+      "label": "Checkout status",
+      "isEnabledByDefault": true
+    },
+    {
+      "cadenceMs": 600000,
+      "defaultEnabled": true,
+      "group": "enrichments",
+      "id": "github.pull-requests",
+      "kind": "producer",
+      "label": "GitHub pull requests",
+      "isEnabledByDefault": true
+    },
+    {
+      "cadenceMs": 120000,
+      "defaultEnabled": true,
+      "group": "enrichments",
+      "id": "jira.issues",
+      "kind": "producer",
+      "label": "Jira issues",
+      "isEnabledByDefault": true
+    }
+  ]
+}

@@ -163,6 +163,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-util",
  "uuid",
 ]
 
@@ -240,6 +241,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
+ "uuid",
  "zstd",
 ]
 

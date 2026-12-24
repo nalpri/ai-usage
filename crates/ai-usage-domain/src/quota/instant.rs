@@ -3,6 +3,10 @@
 //! `jiff::Timestamp` ends in 9999, and what a provider sends or the store holds may be later. An instant is a number of
 //! milliseconds since 1970 here, and its text the one of `Date.toISOString`: `2026-07-15T10:00:00.000Z`.
 
+use jiff::SignedDuration;
+use jiff::civil::DateTime;
+use jiff::tz::{AmbiguousOffset, TimeZone};
+
 /// The furthest a JavaScript date goes from 1970, both ways.
 const MAX_EPOCH_MS: i64 = 8_640_000_000_000_000;
 const MS_PER_DAY: i64 = 86_400_000;
@@ -28,29 +32,66 @@ pub fn instant_text(epoch_ms: i64) -> Option<String> {
 
 /// Reads an ISO 8601 instant: a day alone (its midnight in UTC), or a day, a time and an offset from UTC.
 ///
-/// What it reads, it reads as `new Date(text)` does. That one also takes a time without an offset, which depends on the
-/// zone of the process, and texts in other formats: here they are no instant.
+/// What it reads, it reads as `new Date(text)` does. That one also takes a time without an offset, for which there is
+/// [`instant_ms_in`], and texts in other formats, which are no instant here.
 pub fn instant_ms(text: &str) -> Option<i64> {
-    let mut text = Reader(text.as_bytes());
-    let year = match text.next_if(|byte| matches!(byte, b'+' | b'-')) {
-        None => text.number(4)?,
-        Some(b'+') => text.number(6)?,
-        Some(_) => -text.number(6).filter(|year| *year != 0)?,
-    };
-    text.expect(b'-')?;
-    let month = text.number(2).filter(|month| (1..=12).contains(month))?;
-    text.expect(b'-')?;
-    // A day past the end of its month runs into the next one.
-    let day = text.number(2).filter(|day| (1..=31).contains(day))?;
-    let midnight = (days_to_month(year, month) + day - 1) * MS_PER_DAY;
-    let epoch_ms = if text.0.is_empty() {
-        midnight
-    } else {
-        text.next_if(|byte| matches!(byte, b'T' | b't' | b' '))?;
-        midnight + time_ms(&mut text)? - offset_ms(&mut text)?
-    };
-    let is_whole = text.0.is_empty();
-    (is_whole && (-MAX_EPOCH_MS..=MAX_EPOCH_MS).contains(&epoch_ms)).then_some(epoch_ms)
+    match Written::read(text)? {
+        Written::Instant(epoch_ms) => Some(epoch_ms),
+        Written::Local(_) => None,
+    }
+}
+
+/// Reads the same, and a day with a time but no offset as a time of this zone, up to the year 9999.
+///
+/// A time that the clocks skip is read with the offset of before, and one that they show twice is the first one.
+pub fn instant_ms_in(text: &str, zone: &TimeZone) -> Option<i64> {
+    match Written::read(text)? {
+        Written::Instant(epoch_ms) => Some(epoch_ms),
+        Written::Local(civil_ms) => {
+            let since_1970 = SignedDuration::from_millis(civil_ms);
+            let civil = DateTime::constant(1970, 1, 1, 0, 0, 0, 0).checked_add(since_1970);
+            // Only the offset is asked for: a `Timestamp` ends a day before the year does.
+            let offset = match zone.to_ambiguous_timestamp(civil.ok()?).offset() {
+                AmbiguousOffset::Unambiguous { offset } => offset,
+                AmbiguousOffset::Gap { before, .. } | AmbiguousOffset::Fold { before, .. } => before,
+            };
+            Some(civil_ms - i64::from(offset.seconds()) * 1000)
+        }
+    }
+}
+
+/// What a text says, in milliseconds since 1970.
+enum Written {
+    Instant(i64),
+    /// As a clock on the wall shows it. The text does not say where.
+    Local(i64),
+}
+
+impl Written {
+    fn read(text: &str) -> Option<Self> {
+        let mut text = Reader(text.as_bytes());
+        let year = match text.next_if(|byte| matches!(byte, b'+' | b'-')) {
+            None => text.number(4)?,
+            Some(b'+') => text.number(6)?,
+            Some(_) => -text.number(6).filter(|year| *year != 0)?,
+        };
+        text.expect(b'-')?;
+        let month = text.number(2).filter(|month| (1..=12).contains(month))?;
+        text.expect(b'-')?;
+        // A day past the end of its month runs into the next one.
+        let day = text.number(2).filter(|day| (1..=31).contains(day))?;
+        let mut epoch_ms = (days_to_month(year, month) + day - 1) * MS_PER_DAY;
+        if !text.0.is_empty() {
+            text.next_if(|byte| matches!(byte, b'T' | b't' | b' '))?;
+            epoch_ms += time_ms(&mut text)?;
+            if text.0.is_empty() {
+                return Some(Self::Local(epoch_ms));
+            }
+            epoch_ms -= offset_ms(&mut text)?;
+        }
+        let is_whole = text.0.is_empty();
+        (is_whole && (-MAX_EPOCH_MS..=MAX_EPOCH_MS).contains(&epoch_ms)).then_some(Self::Instant(epoch_ms))
+    }
 }
 
 fn time_ms(text: &mut Reader<'_>) -> Option<i64> {
@@ -59,6 +100,7 @@ fn time_ms(text: &mut Reader<'_>) -> Option<i64> {
     let minute = text.number(2).filter(|minute| *minute < 60)?;
     let mut second = 0;
     let mut ms = 0;
+    let mut has_smaller_part = false;
     if text.next_if(|byte| byte == b':').is_some() {
         second = text.number(2).filter(|second| *second < 60)?;
         if text.next_if(|byte| byte == b'.').is_some() {
@@ -67,11 +109,13 @@ fn time_ms(text: &mut Reader<'_>) -> Option<i64> {
             while let Some(digit) = text.digit() {
                 unit /= 10;
                 ms += digit * unit;
+                has_smaller_part |= unit == 0 && digit != 0;
             }
         }
     }
     let time = ((hour * 60 + minute) * 60 + second) * 1000 + ms;
-    (time <= MS_PER_DAY).then_some(time)
+    // The midnight that ends the day is written `24:00`, and nothing comes after it.
+    (time < MS_PER_DAY || (time == MS_PER_DAY && !has_smaller_part)).then_some(time)
 }
 
 fn offset_ms(text: &mut Reader<'_>) -> Option<i64> {
@@ -172,7 +216,10 @@ mod tests {
             ("-000000-07-15T13:00:00Z", None),
             ("2026-07-15T13Z", None),
             ("2026-07-15T13:00:00+02", None),
+            ("2026-07-15T24:00:00.0000Z", Some("2026-07-16T00:00:00.000Z")),
             ("2026-07-15T24:00:01Z", None),
+            ("2026-07-15T24:00:00.001Z", None),
+            ("2026-07-15T24:00:00.0001Z", None),
             ("2026-07-15T13:60:00Z", None),
             ("2026-07-15T13:00:60Z", None),
             ("2026-07-15T13:00:00+24:00", None),
@@ -190,11 +237,38 @@ mod tests {
         }
     }
 
-    /// `new Date` reads these too, one in the zone of the process and the other by guessing.
+    /// The right column is what `new Date(text)` gives under Bun 1.4.5 in this zone.
     #[test]
-    fn a_text_that_does_not_name_its_offset_is_no_instant() {
+    fn a_time_without_an_offset_is_one_of_the_zone() {
+        let zone = TimeZone::get("Europe/Paris").unwrap();
+        for (text, expected) in [
+            ("2026-07-15T13:00:00", Some("2026-07-15T11:00:00.000Z")),
+            ("2026-07-15 13:00:00", Some("2026-07-15T11:00:00.000Z")),
+            ("2026-07-15T13:00", Some("2026-07-15T11:00:00.000Z")),
+            ("2026-07-15t13:00:00.5", Some("2026-07-15T11:00:00.500Z")),
+            ("2026-07-15T24:00:00", Some("2026-07-15T22:00:00.000Z")),
+            ("2026-03-29T02:30:00", Some("2026-03-29T01:30:00.000Z")),
+            ("2026-10-25T02:30:00", Some("2026-10-25T00:30:00.000Z")),
+            ("2026-02-30T10:00:00", Some("2026-03-02T09:00:00.000Z")),
+            ("0001-01-01T00:00:00", Some("0000-12-31T23:50:39.000Z")),
+            ("9999-12-31T23:59:59", Some("9999-12-31T22:59:59.000Z")),
+            ("2026-07-15T24:00:00.0001", None),
+            ("2026-07-15T13:00:00Z", Some("2026-07-15T13:00:00.000Z")),
+            ("2026-07-15", Some("2026-07-15T00:00:00.000Z")),
+            ("2026-07-15T13", None),
+        ] {
+            let read = instant_ms_in(text, &zone).and_then(instant_text);
+            assert_eq!(read.as_deref(), expected, "{text:?}");
+        }
         assert_eq!(instant_ms("2026-07-15T13:00:00"), None);
-        assert_eq!(instant_ms("Jul 15 2026 13:00 GMT"), None);
+    }
+
+    /// `new Date` reads both. The first is past the years of the zones, and the second it guesses.
+    #[test]
+    fn some_texts_are_no_instant_here() {
+        for text in ["+012026-07-15T13:00:00", "Jul 15 2026 13:00 GMT"] {
+            assert_eq!(instant_ms_in(text, &TimeZone::UTC), None);
+        }
     }
 
     #[test]
