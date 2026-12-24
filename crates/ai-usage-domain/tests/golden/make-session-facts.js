@@ -490,16 +490,18 @@ const namelessRoot = () => {
     source: { ...source, sourceSessionId },
   }));
 };
-const families = [instantFamily(), namelessRoot(), ...Array.from({ length: isWide ? 3000 : 40 }, familyOf)].map((rows) => ({
-  rows: rows.map(({ date, endDate, origin, rowId, source }) => ({
-    date,
-    endDate,
-    rowId,
-    ...source,
-    isClassifier: origin === 'classifier',
-  })),
-  expected: campaignsOf(rows),
-}));
+const families = [instantFamily(), namelessRoot(), ...Array.from({ length: isWide ? 3000 : 40 }, familyOf)].map(
+  (rows) => ({
+    rows: rows.map(({ date, endDate, origin, rowId, source }) => ({
+      date,
+      endDate,
+      rowId,
+      ...source,
+      isClassifier: origin === 'classifier',
+    })),
+    expected: campaignsOf(rows),
+  }),
+);
 
 /** Sessions that name each other, themselves or nobody. */
 const rooted = (sources) => {
