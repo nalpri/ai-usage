@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 ai-usage-config.workspace = true
 ai-usage-contract.workspace = true
-ai-usage-control.workspace = true
+ai-usage-control = { workspace = true, features = ["tls"] }
 ai-usage-domain.workspace = true
 ai-usage-platform.workspace = true
 ai-usage-reports.workspace = true
