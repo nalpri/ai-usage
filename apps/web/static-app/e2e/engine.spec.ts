@@ -165,8 +165,11 @@ for (const kind of ENGINES) {
       // The box changes at once. The reason changes when the engine tells that the source is off, which it writes down first.
       await expect(run).toHaveAttribute('title', 'Enable this source before running it.');
 
+      // The page reads again once the source is off, and the TypeScript engine ends with an error while somebody does.
+      await machine.stopWeb();
       await machine.stopEngine();
       await machine.startEngine(kind);
+      await machine.startWeb();
       await page.reload();
       await expect(codexLimits(page).getByRole('checkbox')).toBeEnabled(SOON_ENOUGH);
       await expect(codexLimits(page).getByRole('checkbox')).not.toBeChecked();
