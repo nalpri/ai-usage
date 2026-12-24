@@ -3,13 +3,17 @@
 //! The TypeScript application measures its limits in bytes and makes its digests of such texts, so another spelling of the
 //! same value is another size and another digest.
 
+use std::cmp::Ordering;
 use std::io;
 
 use serde::Serialize;
+use serde::ser::Error as _;
 use serde_json::ser::Formatter;
 use serde_json::{Number, Serializer, Value};
+use sha2::{Digest as _, Sha256};
 
 use crate::json_input::is_out_of_range;
+use crate::text::utf16_order;
 
 /// The text of a value that came from outside: what `JSON.stringify` makes of what `JSON.parse` read. Integer keys come
 /// first and ascending, a whole number that no double holds becomes the nearest one, and a number out of range is
@@ -26,6 +30,60 @@ pub fn to_vec<T: Serialize + ?Sized>(document: &T) -> Result<Vec<u8>, serde_json
     let mut bytes = Vec::new();
     document.serialize(&mut Serializer::with_formatter(&mut bytes, Numbers))?;
     Ok(bytes)
+}
+
+/// The text of a document of this program, as [`to_vec`].
+pub(crate) fn to_string<T: Serialize + ?Sized>(document: &T) -> Result<String, serde_json::Error> {
+    String::from_utf8(to_vec(document)?).map_err(serde_json::Error::custom)
+}
+
+/// The text that the digest of a value is made of: as [`stringify`], with the names in the order of their UTF-16 units
+/// after the integer ones. This is `stableUsageJson`.
+pub fn canonical(value: &Value) -> String {
+    let mut text = String::new();
+    push_canonical(&mut text, value);
+    text
+}
+
+/// The SHA-256 digest of a text, in lower-case hexadecimal.
+pub fn sha256_hex(text: &str) -> String {
+    hex::encode(Sha256::digest(text))
+}
+
+fn push_canonical(text: &mut String, value: &Value) {
+    match value {
+        Value::Array(items) => {
+            text.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    text.push(',');
+                }
+                push_canonical(text, item);
+            }
+            text.push(']');
+        }
+        Value::Object(members) if !is_out_of_range(value) => {
+            let mut members: Vec<(&String, &Value)> = members.iter().collect();
+            members.sort_by(|(left, _), (right, _)| match (index_of(left), index_of(right)) {
+                (Some(left), Some(right)) => left.cmp(&right),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => utf16_order(left, right),
+            });
+            text.push('{');
+            for (index, (name, member)) in members.into_iter().enumerate() {
+                if index > 0 {
+                    text.push(',');
+                }
+                push_string(text, name);
+                text.push(':');
+                push_canonical(text, member);
+            }
+            text.push('}');
+        }
+        Value::String(string) => push_string(text, string),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => text.push_str(&stringify(value)),
+    }
 }
 
 fn push_value(text: &mut String, value: &Value) {
@@ -133,7 +191,7 @@ impl Formatter for Numbers {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{stringify, to_vec};
+    use super::{canonical, sha256_hex, stringify, to_vec};
     use crate::json_input;
 
     /// What `JSON.stringify(JSON.parse(text))` answers in Bun.
@@ -180,6 +238,17 @@ mod tests {
             let value: Value = json_input::from_str(text).unwrap();
             assert_eq!(stringify(&value), written, "{text}");
         }
+    }
+
+    #[test]
+    fn a_digest_is_made_of_sorted_members() {
+        let value: Value =
+            json_input::from_str(r#"{"b":[{"z":1.0,"y":1e400}],"\uff5e":1,"😀":2,"10":3,"9":4,"a":{},"é":null}"#).unwrap();
+        // What `stableUsageJson` makes of it.
+        let expected = r#"{"9":4,"10":3,"a":{},"b":[{"y":null,"z":1}],"é":null,"😀":2,"～":1}"#;
+        assert_eq!(canonical(&value), expected);
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(sha256_hex("abc"), digest);
     }
 
     #[test]
