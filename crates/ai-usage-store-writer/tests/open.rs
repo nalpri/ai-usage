@@ -169,7 +169,7 @@ fn a_store_of_this_version_opens_while_another_writer_writes() {
 }
 
 #[test]
-fn a_newer_store_is_refused_and_an_older_one_left_as_it_was() {
+fn a_newer_store_is_refused_and_an_older_one_migrated() {
     let directory = TempDir::new().unwrap();
     let path = store_in(&directory);
     drop(StoreWriter::open(&path, &clock()).unwrap());
@@ -193,9 +193,11 @@ fn a_newer_store_is_refused_and_an_older_one_left_as_it_was() {
         let path = store_in(&directory);
         drop(StoreWriter::open(&path, &clock()).unwrap());
         change(&path, older);
-        let before = contents_of(&path);
-        assert_eq!(reason_of(&path), StoreErrorReason::MigrationFailure, "{older}");
-        assert_eq!(contents_of(&path), before);
+        drop(StoreWriter::open(&path, &clock()).unwrap());
+        // The version, every object and every marker are there again, so another start has nothing to change.
+        let migrated = contents_of(&path);
+        drop(StoreWriter::open(&path, &clock()).unwrap());
+        assert_eq!(contents_of(&path), migrated, "{older}");
     }
 }
 
