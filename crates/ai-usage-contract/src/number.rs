@@ -54,6 +54,31 @@ impl PartialSchema for Seconds {
 
 impl ToSchema for Seconds {}
 
+/// Zero or more.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Amount(f64);
+
+impl Amount {
+    pub fn new(value: f64) -> Option<Self> {
+        (value >= 0.0 && value.is_finite()).then_some(Self(value))
+    }
+}
+
+impl<'de> Deserialize<'de> for Amount {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(f64::deserialize(deserializer)?).ok_or_else(|| D::Error::custom("out of its bounds"))
+    }
+}
+
+impl PartialSchema for Amount {
+    fn schema() -> RefOr<Schema> {
+        ObjectBuilder::new().schema_type(Type::Number).minimum(Some(0)).into()
+    }
+}
+
+impl ToSchema for Amount {}
+
 /// How many of something there are.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
@@ -63,6 +88,21 @@ impl Count {
     /// `None` past what a JavaScript number counts exactly.
     pub fn new(value: u64) -> Option<Self> {
         (value <= MAXIMUM_COUNT).then_some(Self(value))
+    }
+}
+
+impl<'de> Deserialize<'de> for Count {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = f64::deserialize(deserializer)?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a whole number within the exact doubles"
+        )]
+        if value.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&value) {
+            return Ok(Self(value as u64));
+        }
+        Err(D::Error::custom("out of its bounds"))
     }
 }
 

@@ -25,6 +25,7 @@ pub mod operation;
 pub mod quota;
 pub mod refusal;
 pub mod request;
+pub mod session;
 pub mod text;
 
 /// Gives the list of operations to a macro, as `<namespace module>::<operation type>, ...`.

@@ -54,6 +54,16 @@ impl Services {
         refusal: Refusal,
         read: impl FnOnce(&StoreSnapshot) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, Failure> {
+        self.read_served(read)
+            .await?
+            .map_err(|error| Failure::new(refusal, error))
+    }
+
+    /// The same for an operation whose answer tells why the store was not read.
+    pub(crate) async fn read_served<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&StoreSnapshot) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<Result<T, StoreError>, Failure> {
         let database = Arc::clone(&self.database);
         let Ok(turn) = Arc::clone(&self.store_reads).acquire_owned().await else {
             return Err(Failure::from(Refusal::not_run()));
@@ -70,8 +80,7 @@ impl Services {
             read(&snapshot)
         });
         match task.await {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => Err(Failure::new(refusal, error)),
+            Ok(read) => Ok(read),
             Err(error) => Err(Failure::new(Refusal::not_run(), error)),
         }
     }

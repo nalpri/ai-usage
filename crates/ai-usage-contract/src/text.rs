@@ -49,6 +49,37 @@ impl PartialSchema for Instant {
 
 impl ToSchema for Instant {}
 
+/// The name of a published revision of the report.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Revision(String);
+
+impl Revision {
+    pub fn parse(text: &str) -> Option<Self> {
+        let is_part = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+        let is_named = text.bytes().all(is_part) && text.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric);
+        (is_named && text.len() <= 160).then(|| Self(text.to_owned()))
+    }
+}
+
+impl<'de> Deserialize<'de> for Revision {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::parse(&text).ok_or_else(|| D::Error::custom("no revision"))
+    }
+}
+
+impl PartialSchema for Revision {
+    fn schema() -> RefOr<Schema> {
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .pattern(Some(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$"))
+            .into()
+    }
+}
+
+impl ToSchema for Revision {}
+
 /// A text that is not blank.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
