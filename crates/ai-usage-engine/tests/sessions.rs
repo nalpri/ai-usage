@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 const CLAUDE: SourceId = SourceId::ClaudeSessions;
 const CODEX: SourceId = SourceId::CodexSessions;
+const OPENCODE: SourceId = SourceId::OpencodeSessions;
 
 /// A Session of one answer, as Codex writes it.
 fn history(id: &str, cwd: &str, input: u64) -> String {
@@ -75,6 +76,16 @@ fn transcript(id: &str, input: u64) -> String {
     messages.map(line).concat()
 }
 
+/// A Session of one answer, as OpenCode writes it.
+fn answer(database: &Connection, session: &str, input: u64, date: &Value) {
+    let message = json!({
+        "role": "assistant", "providerID": "openai", "modelID": "gpt-5.5", "time": { "created": date },
+        "tokens": { "input": input, "output": 10 },
+    });
+    let statement = "INSERT INTO message (session_id, time_created, data) VALUES (?, 0, ?)";
+    database.execute(statement, (session, message.to_string())).unwrap();
+}
+
 fn rename(label: &str) -> Command {
     Command::SetMachineLabel {
         label: label.to_owned(),
@@ -84,6 +95,8 @@ fn rename(label: &str) -> Command {
 trait Histories {
     fn claude_wrote(&self, path: &str, text: &str);
     fn codex_wrote(&self, id: &str, text: &str);
+    /// OpenCode, which has its database open and its log beside it.
+    fn opencode(&self) -> Connection;
     fn served(&self) -> Vec<Served>;
     async fn ask(&self, command: Command) -> Output;
     /// From now on the configuration takes no other name, and the store does not take the one before back from `Desk`.
@@ -117,6 +130,18 @@ impl Histories for Machine {
         let directory = self.path("home/.codex/sessions/2026/05/01");
         fs::create_dir_all(&directory).unwrap();
         fs::write(directory.join(format!("rollout-2026-05-01T10-00-00-{id}.jsonl")), text).unwrap();
+    }
+
+    fn opencode(&self) -> Connection {
+        let directory = self.path("home/.local/share/opencode");
+        fs::create_dir_all(&directory).unwrap();
+        let database = Connection::open(directory.join("opencode.db")).unwrap();
+        let tables = "PRAGMA journal_mode = WAL;
+            CREATE TABLE session (id, parent_id, title, directory, summary_additions, summary_deletions);
+            CREATE TABLE message (id INTEGER PRIMARY KEY, session_id, time_created, data);
+            CREATE TABLE part (id, message_id, session_id, time_created, data);";
+        database.execute_batch(tables).unwrap();
+        database
     }
 
     /// The Sessions of the report that is served.
@@ -255,6 +280,42 @@ async fn the_sessions_of_claude_code_outlive_its_transcripts() {
     assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
 
+/// OpenCode goes on while its database is read, and nobody waits for the other.
+#[tokio::test]
+async fn the_sessions_of_opencode_are_read_while_it_runs() {
+    let machine = Machine::new(&answering());
+    let opencode = machine.opencode();
+    let date = json!(1_777_629_600_000_u64);
+    answer(&opencode, "one", 100, &date);
+    let engine = machine.serve().await;
+    let entry = machine.ran(OPENCODE).await;
+    assert_eq!((entry.input_count, entry.output_count), (Some(1), Some(1)));
+    assert!(entry.warnings.is_empty(), "{:?}", entry.warnings);
+
+    // What it writes is in its log only.
+    answer(&opencode, "two", 200, &date);
+    let run = || machine.ask(Command::RunSource { source_id: OPENCODE });
+    run().await;
+    machine.ask(Command::Publish).await;
+    let sessions = [served("one", "Machine one", 100), served("two", "Machine one", 200)];
+    assert_eq!(machine.served(), sessions);
+
+    // It may keep everybody out, and it may go away with all that it has.
+    let alone = "PRAGMA locking_mode = EXCLUSIVE; DELETE FROM message WHERE session_id = 'one';";
+    opencode.execute_batch(alone).unwrap();
+    run().await;
+    let status = machine.status().await;
+    let entry = status.source_control.sources.iter().find(|entry| entry.id == OPENCODE);
+    let told = entry.unwrap().warnings.iter().map(|warning| warning.code.as_str());
+    assert_eq!(told.collect::<Vec<_>>(), ["openDatabase"]);
+    opencode.close().unwrap();
+    fs::rename(machine.path("home/.local/share/opencode"), machine.path("elsewhere")).unwrap();
+    run().await;
+    machine.ask(Command::Publish).await;
+    assert_eq!(machine.served(), sessions);
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
 /// The engines of these tests run in Paris. What one of another zone kept of the same file does not hold there.
 #[tokio::test]
 async fn a_date_without_an_offset_is_one_of_the_machine() {
@@ -262,6 +323,13 @@ async fn a_date_without_an_offset_is_one_of_the_machine() {
     let local = |text: String| text.replace("10:00:00.000Z", "10:00:00");
     machine.codex_wrote("one", &local(history("one", "/work/parser", 100)));
     machine.claude_wrote("two.jsonl", &local(transcript("two", 200)));
+    answer(&machine.opencode(), "three", 300, &json!("2026-05-01T10:00:00"));
+    // What is read of a database that was just written is not kept.
+    let database = fs::File::options()
+        .write(true)
+        .open(machine.path("home/.local/share/opencode/opencode.db"));
+    let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_777_629_600);
+    database.unwrap().set_modified(long_ago).unwrap();
     for (zone, start) in [
         ("Asia/Tokyo", "2026-05-01T01:00:00.000Z"),
         ("Europe/Paris", "2026-05-01T08:00:00.000Z"),
@@ -269,7 +337,7 @@ async fn a_date_without_an_offset_is_one_of_the_machine() {
         let mut program = machine.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
         program.arg("serve").args(["--port", "0"]).env("TZ", zone);
         let engine = machine.ready(machine.start_program(program)).await;
-        for source_id in [CODEX, CLAUDE] {
+        for source_id in [CODEX, CLAUDE, OPENCODE] {
             machine.ask(Command::RunSource { source_id }).await;
         }
         machine.ask(Command::Publish).await;
@@ -279,7 +347,7 @@ async fn a_date_without_an_offset_is_one_of_the_machine() {
             .prepare("SELECT row_json ->> 'date' FROM usage_rows ORDER BY row_json ->> 'date'")
             .unwrap();
         let dates = rows.query_map((), |row| row.get::<_, String>(0)).unwrap();
-        assert_eq!(dates.map(Result::unwrap).collect::<Vec<_>>(), [start, start], "{zone}");
+        assert_eq!(dates.map(Result::unwrap).collect::<Vec<_>>(), [start; 3], "{zone}");
     }
 }
 

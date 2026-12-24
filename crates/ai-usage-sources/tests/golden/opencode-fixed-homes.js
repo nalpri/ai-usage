@@ -579,6 +579,20 @@ const noDatabases = () => [
   ]),
 ];
 
+/** The stable database has an older state of one Session, and says that the other is work of Claude Code. */
+const locked = () =>
+  home(
+    'a database that is locked, beside another one',
+    [
+      first(session('one'), call('one', { tokens: { input: 5000 } }), session('two'), call('two')),
+      made(STABLE, ['first'], session('one'), call('one'), session('two'), call('two', { provider: 'claude-agent' })),
+    ],
+    [{ path: LIVE, isLocked: true }],
+    // What was read of it is not what it holds any more.
+    [written(LIVE, call('one', { seconds: 60 })), { path: LIVE, isLocked: true }],
+    [written(LIVE, call('two', { seconds: 60 }))],
+  );
+
 export const fixedHomes = () => [
   counters(),
   refusedCounters(),
@@ -602,4 +616,5 @@ export const fixedHomes = () => [
   changes(),
   repositories(),
   ...noDatabases(),
+  locked(),
 ];

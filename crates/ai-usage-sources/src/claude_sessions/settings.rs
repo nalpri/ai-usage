@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::fields::{is_truthy, object_in};
-use super::small_files::settings_text;
+use crate::small_files::settings_text;
 use crate::warning::CollectionWarning;
 
 const MAX_BYTES: u64 = 1024 * 1024;
