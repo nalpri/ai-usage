@@ -26,6 +26,7 @@
   "data": [
     "reference/build-web.sh",
     "reference/reference.json",
+    "sandbox/discovery-check.ts",
     "sandbox/engine-decoy.ts",
     "sandbox/http-client.ts",
     "sandbox/reference-seams.ts",

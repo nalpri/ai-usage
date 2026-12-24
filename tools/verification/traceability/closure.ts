@@ -3,12 +3,12 @@ import { canonicalJson, digestJson, type JsonValue } from '../digest';
 import type { Inventory } from '../reference/inventory';
 import type { ReceiptIdentity } from '../register/records';
 import { movedFields } from '../register/register';
-import type { Discrepancy } from '../replay/comparison';
 import type { Scenario } from '../replay/replay';
 import { SHARED_CASES } from '../scenarios/shared-cases';
-import type { ApprovedChange } from './approvals';
+import { type ApprovedChange, judgeByApprovals } from './approvals';
+import { APPROVED_BEHAVIOURS, type ApprovedBehaviour, heldToByPort } from './approved-behaviours';
 import { aspectsOf, type Count, type Obligations } from './obligations';
-import { isParityCase, isSealed, type ScenarioProof } from './proof';
+import { isParityCase, isSealed, parityCaseOf, type ScenarioProof } from './proof';
 
 export interface CoverageInput {
   readonly approvals: readonly ApprovedChange[];
@@ -93,6 +93,17 @@ const unlikeInventory = ({ surfaces }: Obligations, inventory: Inventory): Rejec
 
 const scenarioOf = (caseId: string): string => caseId.slice(0, caseId.indexOf('/'));
 
+/** The comparisons a scenario leads to, by performing it on nothing at all. What needs an answer to go on is not known. */
+const parityCasesOf = async ({ id, perform }: Scenario): Promise<string[]> => {
+  const cases: string[] = [];
+  const play = (name: string): Promise<JsonValue> => {
+    cases.push(parityCaseOf(id, name));
+    return Promise.resolve(null);
+  };
+  await perform({ play, write: () => Promise.resolve() }).catch(() => undefined);
+  return cases;
+};
+
 /** The cases a claim must rest on. What every scenario is held to alike supports a claim without needing one. */
 const casesOwed = (scenarios: readonly Scenario[]): string[] =>
   scenarios
@@ -112,6 +123,58 @@ const unsoundCases = (scenarios: readonly Scenario[]): Rejection[] => {
     ...without(shared, new Set(names)).map((caseId) => reject('shared-case-missing', caseId)),
   ];
 };
+
+/** An approval stands beside a case that goes on holding the implementation, and is there once. */
+const unsoundApprovals = (approvals: readonly ApprovedChange[], scenarios: readonly Scenario[]): Rejection[] => {
+  const cases = new Set(casesOwed(scenarios));
+  return [
+    ...approvals
+      .filter(
+        ({ caseId, regressionCase }) => !cases.has(regressionCase) || scenarioOf(regressionCase) !== scenarioOf(caseId),
+      )
+      .map(({ id }) => reject('approval-without-a-case', id)),
+    ...repeatedIn(approvals.map(({ id }) => id)).map((id) => reject('approval-repeated', id)),
+  ];
+};
+
+/** What a scenario holds a port alone to was decided, and what was decided is held by the scenario it names. */
+const unsoundDecisions = (
+  behaviours: readonly Pick<ApprovedBehaviour, 'cases'>[],
+  scenarios: readonly Scenario[],
+): Rejection[] => {
+  const decided = behaviours.flatMap(({ cases }) => cases);
+  const held = scenarios.flatMap(({ portCases = [] }) => portCases.map(({ id }) => id));
+  return [
+    ...without(held, new Set(decided)).map((caseId) => reject('case-undecided', caseId)),
+    ...without(decided, new Set(held)).map((caseId) => reject('decision-without-a-case', caseId)),
+  ];
+};
+
+/** An approval excuses a difference in an action. One that no scenario performs would never be missed. */
+const approvalsOfNothing = async (
+  approvals: readonly ApprovedChange[],
+  scenarios: readonly Scenario[],
+): Promise<Rejection[]> => {
+  const approved = new Set(approvals.map(({ caseId }) => scenarioOf(caseId)));
+  const named = await Promise.all(scenarios.filter(({ id }) => approved.has(id)).map(parityCasesOf));
+  const compared = new Set(named.flat());
+  return approvals.filter(({ caseId }) => !compared.has(caseId)).map(({ id }) => reject('approval-of-nothing', id));
+};
+
+/**
+ * Why a verdict about a port would rest on nothing, whatever was observed of it: a scenario that states too little, a
+ * decision that no case holds, an approval that excuses a difference without anything beside it. Every scenario there
+ * is must be given, whichever of them are judged.
+ */
+export const unsoundExpectations = async (
+  { approvals, scenarios }: Pick<CoverageInput, 'approvals' | 'scenarios'>,
+  behaviours: readonly Pick<ApprovedBehaviour, 'cases'>[] = APPROVED_BEHAVIOURS,
+): Promise<Rejection[]> => [
+  ...unsoundCases(scenarios.map(heldToByPort)),
+  ...unsoundDecisions(behaviours, scenarios),
+  ...unsoundApprovals(approvals, scenarios),
+  ...(await approvalsOfNothing(approvals, scenarios)),
+];
 
 const countsOf = (claims: readonly Claim[], scenarios: readonly Scenario[]): Record<string, Count> => {
   const counts: Record<string, { covered: number; pending: number }> = {
@@ -195,36 +258,19 @@ const unfoundedClaims = (claims: readonly Claim[], { proofs, scenarios }: Covera
   ];
 };
 
-const isApprovedBy = (discrepancy: Discrepancy, change: ApprovedChange): boolean => {
-  const [found, decided] = [discrepancy, change].map(({ caseId, expected, observed, path, reason }) => ({
-    caseId,
-    expected,
-    observed,
-    path,
-    reason,
-  }));
-  return canonicalJson(found) === canonicalJson(decided);
-};
-
 /** Every difference that nobody decided, and every decision that no longer describes a difference. */
 const undecided = ({ approvals, proofs, scenarios }: CoverageInput): Rejection[] => {
-  const found = proofs.flatMap(({ discrepancies }) => discrepancies);
-  const cases = new Set(casesOwed(scenarios));
-  const open = found.filter((discrepancy) => !approvals.some((change) => isApprovedBy(discrepancy, change)));
+  const { open, unused } = judgeByApprovals(
+    proofs.flatMap(({ discrepancies }) => discrepancies),
+    approvals,
+  );
   const failed = open.map(({ caseId, reason }) =>
     reason === 'invariant' ? reject('case-failed', caseId) : reject('difference-unapproved', `${reason} ${caseId}`),
   );
   return [
     ...failed,
-    ...approvals
-      .filter((change) => !found.some((discrepancy) => isApprovedBy(discrepancy, change)))
-      .map(({ id }) => reject('approval-unused', id)),
-    ...approvals
-      .filter(
-        ({ caseId, regressionCase }) => !cases.has(regressionCase) || scenarioOf(regressionCase) !== scenarioOf(caseId),
-      )
-      .map(({ id }) => reject('approval-without-a-case', id)),
-    ...repeatedIn(approvals.map(({ id }) => id)).map((id) => reject('approval-repeated', id)),
+    ...unused.map(({ id }) => reject('approval-unused', id)),
+    ...unsoundApprovals(approvals, scenarios),
   ];
 };
 

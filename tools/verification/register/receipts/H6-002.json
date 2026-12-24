@@ -1,0 +1,162 @@
+{
+  "attempt": 2,
+  "decision": {
+    "approvedDifferences": [],
+    "nextAction": "Stop for the handoff. No port packet starts without its own mandate.",
+    "reason": "all-checks-passed",
+    "verdict": "pass"
+  },
+  "execution": {
+    "checks": [
+      {
+        "evidence": {
+          "again": [],
+          "checks": 5,
+          "exitCode": 0,
+          "left": [
+            1,
+            0
+          ],
+          "resumed": [
+            "H0.clean-reconstruction",
+            "H0.closed-inventory",
+            "H0.rejects-unpinned-reference"
+          ],
+          "resumedChecks": [
+            "H0.clean-reconstruction",
+            "H0.closed-inventory",
+            "H0.rejects-unpinned-reference"
+          ],
+          "state": "passed"
+        },
+        "reason": "resume.continues",
+        "verdict": "pass",
+        "durationMs": 7202,
+        "id": "H6.resumes-interrupted-run",
+        "kind": "requirement"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": {
+                "code": "register.busy"
+              },
+              "fault": "second run of the same register"
+            },
+            {
+              "detectedAs": {
+                "code": "resume.stale",
+                "identity": "H0"
+              },
+              "fault": "verifier altered since the interruption"
+            },
+            {
+              "detectedAs": {
+                "code": "made again",
+                "identity": "H0.clean-reconstruction"
+              },
+              "fault": "answers that are refused and used all the same"
+            },
+            {
+              "detectedAs": {
+                "code": "resume.altered"
+              },
+              "fault": "answers altered since the interruption"
+            },
+            {
+              "detectedAs": {
+                "code": "resume.other-command",
+                "identity": "bun run verification verify --record H0"
+              },
+              "fault": "answers to another question"
+            },
+            {
+              "detectedAs": {
+                "code": "stale",
+                "identity": "verifierSha256"
+              },
+              "fault": "receipt of another verifier"
+            },
+            {
+              "detectedAs": {
+                "code": "register.receipt-altered"
+              },
+              "fault": "receipt edited by hand"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 13053,
+        "id": "H6.rejects-stale-evidence",
+        "kind": "challenge"
+      },
+      {
+        "evidence": {
+          "faults": [
+            {
+              "detectedAs": [
+                {
+                  "code": "invariant",
+                  "identity": "quota.window-coverage/feed-at-fifteen-minutes"
+                },
+                {
+                  "code": "parity.result",
+                  "identity": "quota.window-coverage/parity/feed-at-fifteen-minutes"
+                }
+              ],
+              "fault": "product fault that passes by the expectations of its own branch"
+            },
+            {
+              "detectedAs": {
+                "code": "protection.mixed-change"
+              },
+              "fault": "easier question beside a change of the product"
+            },
+            {
+              "detectedAs": {
+                "code": "protection.verifier-altered"
+              },
+              "fault": "guard that is not the reviewed one"
+            }
+          ]
+        },
+        "reason": "challenge.detected",
+        "verdict": "pass",
+        "durationMs": 15871,
+        "id": "H6.protects-expectations",
+        "kind": "challenge"
+      }
+    ],
+    "command": "bun run verification verify --record",
+    "endedAt": "2026-12-23T21:43:07.722Z",
+    "resumedChecks": [],
+    "startedAt": "2026-12-23T21:42:31.484Z"
+  },
+  "identity": {
+    "candidateCommit": null,
+    "clock": "fixture clocks are declared per scenario; durations are real",
+    "locks": {
+      "bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d",
+      "flake.lock": "a52bdf3a3b9a069175d3af298234c3cf7adeba54540833eed6ad902e9ccc0a64",
+      "verifier bun.lock": "da23dd027556514b49310e068d63716df78b84cb6a547394aeddc095c99ffe9d"
+    },
+    "packetSha256": "5e3686747b3822e426dabe978d86a40c5ae42309d8b7fbe9ae85d78bc82959cf",
+    "platform": "linux-x64",
+    "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
+    "referenceSourceSha256": "9884a42dc4d77bddddee6fa2af13eb31b7b2148b646978f569a85ce38eb33124",
+    "seed": 163,
+    "toolchain": {
+      "bun": "1.4.4"
+    },
+    "verifierSha256": "e2e6308c66827f37fe3a3564c754a817bfcd53d0aaae16f8983bb2a30b02d947"
+  },
+  "packet": "H6",
+  "prerequisites": {
+    "H4": "ffa27f851046fdfb64078edb3ae4f6940ebf657999d81a25ee922c75591358d2",
+    "H5": "e0a53e8e42862b286b098272a06e78dc26d13e9bb8fc3e731d1d1ea166e79ae1"
+  },
+  "version": 1,
+  "sha256": "7c31e2e7b48799b6049c298b609a11d7fed3ba79c005de64b0d8754e99235c75"
+}
