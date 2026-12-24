@@ -10,7 +10,7 @@ const STORE = 'packages/usage-store/src/work-fact-store.ts';
 const LOOKS = ['first', 'later', 'enable', 'fourth', 'fifth', 'sixth', 'many', 'set back'];
 const STORED = [
   ...['first', 'later', 'disable', 'disabled', 'enable', 'fourth', 'fifth', 'sixth'],
-  ...['registry again', 'many', 'set back'],
+  ...['histories again', 'registry again', 'many', 'set back'],
 ];
 const since = (action: string): readonly string[] => STORED.slice(STORED.indexOf(action));
 
@@ -89,7 +89,7 @@ export const CHECKOUT_MUTATIONS: readonly Mutation[] = [
       to: '        if (candidates.length > 100 * CHECKOUT_STATUS_DEFAULTS.maxPaths) {',
     },
     id: 'directories-that-are-gone-take-the-place-of-others',
-    invariants: ['how-many-looks-are-kept', 'too-many-directories', 'what-a-run-says'],
+    invariants: ['too-many-directories', 'what-a-run-says'],
     parity: { 'parity.calls': ['many', 'set back'], 'parity.stored': ['many', 'set back'] },
     scenario: collectionCheckouts,
   },

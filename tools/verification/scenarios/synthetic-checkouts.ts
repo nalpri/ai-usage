@@ -60,21 +60,33 @@ const VARIABLES = [
 const asked = (name: string): string[] => [...FOR_ALL, '-C', `/work/${name}`, 'status'];
 const told = (answer: ScriptedAnswer): ScriptedAnswer => ({ ...answer, variables: VARIABLES });
 
-/** It says of each checkout what the files in it hold, and nothing it does changes any. */
+/** It says of each checkout what the files in it hold, also when it fails, and nothing it does changes any. */
 export const readingGit: ToolBehaviour = {
   answers: [
     told({ asked: asked('hangs'), stays: true }),
-    told({ asked: asked('refused'), code: 1, stderr: 'error: bad index\n' }),
+    told({ asked: asked('refused'), code: 1, stderr: 'error: bad index\n', stdoutOf: '<argument after -C>/.status' }),
     told({
       asked: ['status', '--porcelain=v2', '--branch', '--untracked-files=normal'],
       stdoutOf: '<argument after -C>/.status',
     }),
     told({ asked: ['log', '-1', '--format=%cI'], stdoutOf: '<argument after -C>/.committed' }),
-    told({ asked: ['log'], code: 1 }),
+    told({ asked: ['log'], code: 1, stdout: '2026-07-13T18:00:00+02:00\n' }),
     told({ asked: ['status'], code: 128, stderr: 'fatal: not a git repository\n' }),
   ],
   kind: 'script',
 };
+
+/** One Session of Claude Code in each of these directories, with its number. */
+const sessionsIn = (names: readonly string[], first: number): Files =>
+  Object.assign(
+    {},
+    ...names.map((name, index) => {
+      const number = first + index;
+      const id = `80000000-0000-4000-8000-00000000000${number}`;
+      const call = { at: day(number), id: `call-${number}`, usage: { input: 100, output: 10 } };
+      return claudeFile(`${id}.jsonl`, claudeLines([claudeAnswer(id, call, { cwd: `/work/${name}` })]), day(number));
+    }),
+  );
 
 /** Where Claude Code itself puts the second checkouts of a repository. */
 export const SECOND_CHECKOUT = 'fields/.claude/worktrees/pond';
@@ -83,24 +95,18 @@ export const SECOND_CHECKOUT = 'fields/.claude/worktrees/pond';
  * The Sessions of Claude Code: in a checkout, below it, in a second one of the same repository, in a second one of a
  * repository where no other Session worked, and in a directory that is gone.
  */
-export const CLAUDE_SESSIONS: Files = Object.assign(
-  {
-    '<work>/gardens/.git/HEAD': { content: 'ref: refs/heads/main\n' },
-    '<work>/gardens/packages/web/README.md': { content: 'Gardens\n' },
-    '<work>/gardens/.git/worktrees/beds/commondir': { content: '../..\n' },
-    '<work>/beds/.git': { content: 'gitdir: /work/gardens/.git/worktrees/beds\n' },
-  },
-  checkout('gardens', [...BRANCH, ...FOLLOWED]),
-  checkout('gardens/packages/web', BRANCH),
-  checkout('beds', BRANCH),
-  checkout('fields', BRANCH),
-  checkout(SECOND_CHECKOUT, BRANCH),
-  ...['gardens', 'gardens/packages/web', 'beds', SECOND_CHECKOUT, 'gone'].map((name, index) => {
-    const id = `80000000-0000-4000-8000-00000000000${index}`;
-    const call = { at: day(index), id: `call-${index}`, usage: { input: 100, output: 10 } };
-    return claudeFile(`${id}.jsonl`, claudeLines([claudeAnswer(id, call, { cwd: `/work/${name}` })]), day(index));
-  }),
-);
+export const CLAUDE_SESSIONS: Files = {
+  '<work>/gardens/.git/HEAD': { content: 'ref: refs/heads/main\n' },
+  '<work>/gardens/packages/web/README.md': { content: 'Gardens\n' },
+  '<work>/gardens/.git/worktrees/beds/commondir': { content: '../..\n' },
+  '<work>/beds/.git': { content: 'gitdir: /work/gardens/.git/worktrees/beds\n' },
+  ...checkout('gardens', [...BRANCH, ...FOLLOWED]),
+  ...checkout('gardens/packages/web', BRANCH),
+  ...checkout('beds', BRANCH),
+  ...checkout('fields', BRANCH),
+  ...checkout(SECOND_CHECKOUT, BRANCH),
+  ...sessionsIn(['gardens', 'gardens/packages/web', 'beds', SECOND_CHECKOUT, 'gone'], 0),
+};
 
 /** Two weeks before the first look, to the millisecond. A Session that is older by one more names no checkout. */
 const TWO_WEEKS = Date.UTC(2026, 6, 1, 10, 15);
@@ -148,7 +154,7 @@ export const FIRST: Files = {
   ...onlyFirst('nameless'),
   ...checkout('nameless', [`# branch.oid ${HEAD}`]),
   ...onlyFirst('refused'),
-  '<work>/refused/README.md': { content: 'Its index is broken\n' },
+  ...checkout('refused', BRANCH),
   ...onlyFirst('endless'),
   ...checkout('endless', answerOf(MOST_BYTES + 1)),
   ...onlyFirst('most'),
@@ -179,10 +185,13 @@ export const NO_LONGER_THERE = ['<work>/detached/.status'];
 /** What an engine whose clock was set back finds. It sorts before all that is kept. */
 export const EARLIER: Files = checkout('changed', [...BRANCH, ...FOLLOWED, '? found/', '? other/']);
 
-/** More directories than are looked at in one run, and the only one that is there comes last. */
+/** Directories of the report that are gone, by the letters that people read: one with two Sessions, and two with one. */
+export const LATER_SESSIONS = sessionsIn(['zucchini', 'apples', 'Beans', 'zucchini'], 5);
+
+/** With those of the report more directories than are looked at in one run. The only one that is there comes last. */
 export const MANY: Files = Object.assign(
   {},
-  ...Array.from({ length: 101 }, (_, index) => workedIn(`many-${100 + index}`, 60 + index)),
+  ...Array.from({ length: 90 }, (_, index) => workedIn(`many-${100 + index}`, 60 + index)),
   workedIn('last', 0),
   checkout('last', BRANCH),
 );

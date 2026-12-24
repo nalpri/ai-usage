@@ -20,6 +20,7 @@ import {
   FIRST,
   HEAD,
   LATER,
+  LATER_SESSIONS,
   LONG_HEAD,
   MANY,
   MOST_NEW_FILES,
@@ -110,6 +111,10 @@ const ran = (action: string, observed: number, failed: number, message: string |
   source_id: SOURCE,
 });
 
+/** The directories that Desktop worked in, by their numbers. */
+const many = (first: number, last: number): string[] =>
+  Array.from({ length: last - first + 1 }, (_, index) => `many-${first + index}`);
+
 /** The checkouts that are there in every look. */
 const EVERY_TIME = ['beds', 'changed', 'detached', 'fields', SECOND_CHECKOUT, 'gardens', 'gardens/packages/web'];
 
@@ -155,13 +160,15 @@ export const collectionCheckouts: Scenario = {
       },
     },
     {
-      // Nothing is said of what could not be told, not even what Git said of it before it was cut.
+      // Nothing is said of what could not be told, not even what Git said of it before it was cut. A look that found a
+      // branch with too long a name is not stored at all.
       expected: {
         apart: 'invalid',
         endless: 'invalid',
         file: 'missing',
         gone: 'missing',
         hangs: 'timeout',
+        long: 'not stored',
         missing: 'missing',
         nameless: 'invalid',
         odd: 'invalid',
@@ -170,18 +177,18 @@ export const collectionCheckouts: Scenario = {
         short: 'invalid',
       },
       id: caseId('what-cannot-be-told'),
-      project: (observation) =>
-        Object.fromEntries(
-          Object.entries(foundIn(observation, 'first'))
-            .filter(([, row]) => row.outcome !== 'observed')
-            .map(([name, row]) => {
-              const said = pick(row, WHAT_GIT_SAYS);
-              return [
-                name,
-                Bun.deepEquals(said, NOTHING_TOLD) ? (row.outcome ?? null) : { ...said, outcome: row.outcome ?? null },
-              ];
-            }),
-        ),
+      project: (observation) => {
+        const found = foundIn(observation, 'first');
+        const untold = Object.entries(found)
+          .filter(([, { outcome }]) => outcome !== 'observed')
+          .map(([name, row]): [string, JsonValue] => {
+            const said = pick(row, WHAT_GIT_SAYS);
+            const outcome = row.outcome ?? null;
+            return [name, Bun.deepEquals(said, NOTHING_TOLD) ? outcome : { ...said, outcome }];
+          });
+        const notStored = askedFor(observation, 'first', 'status').filter((name) => found[name] === undefined);
+        return Object.fromEntries([...untold, ...notStored.map((name): [string, JsonValue] => [name, 'not stored'])]);
+      },
     },
     {
       // What Desktop knows of the last two weeks, and what is in the report. A directory that is not there needs no Git.
@@ -260,8 +267,8 @@ export const collectionCheckouts: Scenario = {
     {
       // Five, and the last one that told something.
       expected: {
-        changed: [7, 8, 9, 10, 12].map((look) => [pass(look), 'observed']),
-        detached: [[pass(3), 'observed'], ...[7, 8, 9, 10, 12].map((look) => [pass(look), 'not-a-repository'])],
+        changed: [7, 8, 9, 10, 13].map((look) => [pass(look), 'observed']),
+        detached: [[pass(3), 'observed'], ...[7, 8, 9, 10, 13].map((look) => [pass(look), 'not-a-repository'])],
       },
       id: caseId('how-many-looks-are-kept'),
       project: (observation) =>
@@ -278,10 +285,10 @@ export const collectionCheckouts: Scenario = {
         first: ran(pass(3), 12, 7, '3 known paths no longer exist. 1 known path is not a repository.'),
         later: ran(pass(4), 9, 0, '1 known path no longer exists. 1 known path is not a repository.'),
         many: ran(
-          pass(12),
+          pass(13),
           7,
           0,
-          'Observed the first 100 of 110 candidate checkouts. 92 known paths no longer exist. 1 known path is not a repository.',
+          'Observed the first 100 of 102 candidate checkouts. 92 known paths no longer exist. 1 known path is not a repository.',
         ),
         nothing: ran(pass(0), 0, 0, null),
       },
@@ -312,22 +319,27 @@ export const collectionCheckouts: Scenario = {
         ),
     },
     {
-      // First those that are there, then the ones that Desktop worked in last, then the ones of the report.
+      // First those that are there, then the ones that Desktop worked in last, then the ones of the report: the one with
+      // the most Sessions first. With the earlier clock three more are there, and one of Desktop is left out.
       expected: {
-        looks: 100,
-        missing: Array.from({ length: 92 }, (_, index) => `many-${109 + index}`),
-        there: [...EVERY_TIME, 'last'].sort(),
+        many: {
+          missing: [...many(100, 189), 'apples', 'zucchini'].sort(),
+          there: [...EVERY_TIME, 'last'].sort(),
+        },
+        'set back': {
+          missing: many(101, 189),
+          there: [...EVERY_TIME, 'clean', 'last', 'missing', 'undated'].sort(),
+        },
       },
       id: caseId('too-many-directories'),
-      project: (observation) => {
-        const found = Object.entries(foundIn(observation, 'many'));
-        const named = (isMissing: boolean): string[] =>
-          found
-            .filter(([, { outcome }]) => (outcome === 'missing') === isMissing)
-            .map(([name]) => name)
-            .sort();
-        return { looks: found.length, missing: named(true), there: named(false) };
-      },
+      project: (observation) =>
+        Object.fromEntries(
+          ['many', 'set back'].map((action) => {
+            const found = Object.entries(foundIn(observation, action));
+            const missing = found.filter(([, { outcome }]) => outcome === 'missing').map(([name]) => name);
+            return [action, { missing: missing.sort(), there: askedFor(observation, action, 'status') }];
+          }),
+        ),
     },
     {
       // Work reads these facts by themselves, so no report is made for them.
@@ -366,6 +378,8 @@ export const collectionCheckouts: Scenario = {
     await run('fourth');
     await run('fifth');
     await run('sixth');
+    await write(LATER_SESSIONS);
+    await next('histories again', (sequence) => collecting(sequence, 'claude'));
     await write(MANY);
     await run('registry again', DESKTOP);
     await run('many');
