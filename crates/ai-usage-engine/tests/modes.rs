@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use ai_usage_control::status::Readiness;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
+use rusqlite::Connection;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
 use support::{LONGEST, Machine, answering};
@@ -18,6 +19,8 @@ use support::{LONGEST, Machine, answering};
 const FAILED: &str = "Usage engine failed to start or complete its command.\nusage-engine startupFailureKind=";
 /// A client that asks for nothing and does not end.
 const WAITING: &str = "leave_behind; arrive; stay";
+/// What Claude Code keeps of the first request of a Session.
+const REQUEST_OF_ONE: &str = r#"{"display":"Begin","project":"/work","sessionId":"one","timestamp":1777629600000}"#;
 
 fn request(command: &Value) -> String {
     json!({ "command": command, "commandId": "command-1", "protocolVersion": 5 }).to_string()
@@ -99,18 +102,16 @@ async fn a_report_is_refused_when_a_history_would_be_left_out() {
     let ids = ["claude.sessions", "codex.sessions", "opencode.sessions", "rtk.savings"].map(|id| json!(id));
     assert_eq!(found, ids.iter().map(|id| (id, &absent)).collect::<Vec<_>>());
 
-    let request_of_one =
-        json!({ "display": "Begin", "project": "/work", "sessionId": "one", "timestamp": 1_777_629_600_000_u64 });
     for (input, text) in [
-        ("home/.claude/history.jsonl", request_of_one.to_string()),
-        ("home/.local/share/rtk/history.db", String::new()),
+        ("home/.claude/history.jsonl", REQUEST_OF_ONE),
+        ("home/.local/share/rtk/history.db", ""),
     ] {
         let input = machine.path(input);
         std::fs::create_dir_all(input.parent().unwrap()).unwrap();
         std::fs::write(input, text).unwrap();
     }
     let sessions = || {
-        let store = rusqlite::Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
         let count = store.query_row("SELECT count(*) FROM usage_rows", (), |row| row.get::<_, u64>(0));
         count.unwrap()
     };
@@ -128,6 +129,41 @@ async fn a_report_is_refused_when_a_history_would_be_left_out() {
         assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     }
     assert_eq!(sessions(), 1);
+}
+
+/// The engine looks for what it leaves out before it reads anything, and once more when the turn of that comes.
+#[tokio::test]
+async fn a_history_that_comes_while_others_are_read_is_missed_as_well() {
+    let machine = Machine::new(&answering());
+    for (input, text) in [
+        ("home/.claude/history.jsonl", REQUEST_OF_ONE),
+        ("home/.codex/session_index.jsonl", ""),
+    ] {
+        std::fs::create_dir_all(machine.path(input).parent().unwrap()).unwrap();
+        std::fs::write(machine.path(input), text).unwrap();
+    }
+    // The engine waits for this cache for some seconds, once it has stored the Sessions of Claude Code.
+    let cache = machine.path("home/.config/ai-usage/codex-session-facts-cache.sqlite");
+    let cache = Connection::open(cache).unwrap();
+    cache.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let report = json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": false });
+    let engine = machine.start(&["once", &request(&report)]);
+    let stored = || {
+        let store = Connection::open(machine.path("store/usage.sqlite")).ok()?;
+        let count = store.query_row("SELECT count(*) FROM usage_rows", (), |row| row.get::<_, u64>(0));
+        count.ok()
+    };
+    let deadline = Instant::now() + LONGEST;
+    while stored() != Some(1) {
+        assert!(Instant::now() < deadline, "nothing was stored");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let savings = machine.path("home/.local/share/rtk/history.db");
+    std::fs::create_dir_all(savings.parent().unwrap()).unwrap();
+    std::fs::write(savings, "").unwrap();
+    cache.execute_batch("ROLLBACK").unwrap();
+    let expected = "usage-engine commandFailure=collect-fresh-report reason=not-ported\n";
+    assert_eq!(engine.ended().await, (Some(1), expected.to_owned()));
 }
 
 #[tokio::test]

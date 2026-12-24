@@ -6,7 +6,6 @@ use std::sync::Arc;
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_control::command::{Command, fresh_report_sources};
 use ai_usage_control::output::{MachineIdentity, Output, Publication};
-use ai_usage_control::source_control::{Availability, Policy, SourceEntry};
 use ai_usage_control::status::Status;
 use ai_usage_platform::event_log::{EventLog, Note};
 use futures_util::FutureExt as _;
@@ -17,7 +16,7 @@ use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{ConfigurationError, ConfigurationWriter};
 use crate::events;
 use crate::own_machine::OwnMachine;
-use crate::schedule::{Demand, Ended, Schedule, Unanswered};
+use crate::schedule::{Demand, Ended, Schedule, Unanswered, is_left_out};
 use crate::store::{Store, WriteError};
 
 pub(crate) struct Executor {
@@ -130,11 +129,9 @@ impl Executor {
 
     /// Reads the sources one after the other. One that cannot be read, or fails, is told in the output and does not keep
     /// the others from being read. The answer names the report that is served, so without one the command fails, whatever
-    /// was stored. It reads nothing when this engine leaves out the input of one of the sources, unless that is disabled: a
-    /// report without it is not the one that was asked for.
+    /// was stored. It fails as well when this engine leaves out one of the sources: a report without it is not the one that
+    /// was asked for. Nothing is read then, unless the input of that source came meanwhile.
     async fn collect(&self, ids: Vec<SourceId>) -> Outcome {
-        let is_left_out =
-            |source: &SourceEntry| source.policy == Policy::Enabled && source.availability == Availability::Unsupported;
         for id in &ids {
             let found = self.schedule.ask(Demand::Look(*id)).await?;
             if found.iter().any(|found| is_left_out(&found.entry)) {
@@ -145,6 +142,9 @@ impl Executor {
         for id in ids {
             let ended = self.schedule.ask(Demand::Run(id)).await?;
             sources.extend(ended.into_iter().map(|ended| ended.entry));
+            if sources.iter().any(is_left_out) {
+                return Err(CommandFailure::NotPorted);
+            }
         }
         Ok(Output::Collection {
             publication: self.publication()?,

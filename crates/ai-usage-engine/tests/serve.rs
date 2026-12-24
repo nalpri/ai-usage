@@ -152,6 +152,34 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     assert_eq!(engine.stop().await, (Some(0), said.concat()));
 }
 
+/// The engine that serves noted that a history is there which it does not collect.
+#[tokio::test]
+async fn a_history_that_is_gone_refuses_no_report() {
+    let machine = Machine::new(&answering());
+    let history = machine.path("home/.local/share/rtk/history.db");
+    std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+    std::fs::write(&history, "").unwrap();
+    let engine = machine.serve().await;
+    let report = async || {
+        let command = Command::CollectFreshReport {
+            harness: None,
+            include_cursor: true,
+        };
+        let run = Execution::new(command, 5);
+        let ended = machine.client().complete(&run, &CancellationToken::new()).await;
+        ended.map(|_| ()).map_err(|error| error.code())
+    };
+    for _ in 0..2 {
+        assert_eq!(report().await, Err(ErrorCode::CommandFailed));
+    }
+    std::fs::remove_file(history).unwrap();
+    assert_eq!(report().await, Ok(()));
+    let sources = machine.status().await.source_control.sources;
+    let savings = sources.iter().find(|entry| entry.id == SourceId::RtkSavings).unwrap();
+    assert_eq!(savings.availability, Availability::NotDetected);
+    assert_eq!(engine.stop().await.0, Some(0));
+}
+
 #[tokio::test]
 async fn a_source_stays_disabled_until_somebody_enables_it() {
     let machine = Machine::new(&answering());

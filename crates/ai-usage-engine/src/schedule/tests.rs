@@ -25,6 +25,8 @@ pub(super) struct Fake {
     pub(super) id: SourceId,
     lane: Lane,
     pub(super) is_there: AtomicBool,
+    /// Its input is there, and this engine does not collect it.
+    is_left_out: AtomicBool,
     started: AtomicUsize,
     behaviour: Behaviour,
 }
@@ -39,6 +41,7 @@ impl Fake {
             id,
             lane,
             is_there: AtomicBool::new(true),
+            is_left_out: AtomicBool::new(false),
             started: AtomicUsize::new(0),
             behaviour: Box::new(behaviour),
         })
@@ -59,6 +62,11 @@ impl Source for Fake {
     }
 
     fn detect(&self) -> Detection {
+        if self.is_left_out.load(Ordering::SeqCst) {
+            let availability = Availability::Unsupported;
+            let reason = Detection::reason_for(availability);
+            return Detection { availability, reason };
+        }
         Detection::of(self.is_there.load(Ordering::SeqCst))
     }
 
@@ -612,7 +620,7 @@ async fn an_engine_for_one_command_reads_what_it_is_asked_for_and_nothing_else()
 }
 
 #[tokio::test(start_paused = true)]
-async fn whoever_asks_how_a_source_stands_changes_nothing() {
+async fn whoever_asks_for_a_source_that_is_not_left_out_changes_nothing() {
     for (collecting, found) in [
         (Collecting::OnDemand, Availability::Detected),
         (Collecting::AtItsCadence, Availability::NotDetected),
@@ -627,6 +635,31 @@ async fn whoever_asks_how_a_source_stands_changes_nothing() {
         assert_eq!((ended.entry.availability, ended.uncollected), (found, None));
         assert_eq!(scheduled.entry(source.id).availability, Availability::NotDetected);
         assert_eq!((scheduled.generations(), source.started()), (before, 0));
+    }
+}
+
+/// Whoever is refused a report finds the reason in the status. It holds only as long as the input is there.
+#[tokio::test(start_paused = true)]
+async fn a_source_that_is_left_out_is_noted_until_its_input_is_gone() {
+    for collecting in [Collecting::OnDemand, Collecting::AtItsCadence] {
+        let source = answering(|| Ok(RunReport::default()));
+        source.is_there.store(false, Ordering::SeqCst);
+        source.is_left_out.store(true, Ordering::SeqCst);
+        let scheduled = Scheduled::collecting(collecting, vec![Arc::clone(&source)]).await;
+        let look = async || scheduled.ask(Demand::Look(source.id)).await.pop().unwrap().entry;
+        for _ in 0..2 {
+            assert!(is_left_out(&look().await), "{collecting:?}");
+            assert_eq!(scheduled.entry(source.id).availability, Availability::Unsupported);
+        }
+        source.is_left_out.store(false, Ordering::SeqCst);
+        assert_eq!(look().await.availability, Availability::NotDetected);
+        assert_eq!(scheduled.entry(source.id).availability, Availability::NotDetected);
+        assert_eq!(source.started(), 0);
+
+        // Nobody expects it once it is disabled.
+        source.is_left_out.store(true, Ordering::SeqCst);
+        scheduled.ask(Demand::SetEnabled(source.id, false)).await;
+        assert!(!is_left_out(&look().await), "{collecting:?}");
     }
 }
 

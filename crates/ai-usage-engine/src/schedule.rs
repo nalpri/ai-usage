@@ -80,7 +80,7 @@ pub(crate) enum Collecting {
 /// What a client may ask for. A run that changes what is stored is over once that is published.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Demand {
-    /// Tells how a source stands, and runs nothing.
+    /// Looks whether this engine leaves out the input of a source, and runs nothing.
     Look(SourceId),
     Publish,
     Run(SourceId),
@@ -253,6 +253,11 @@ fn join(waiting: &mut Vec<Waiter>) -> oneshot::Receiver<Result<Ended, Publicatio
     let (waiter, joined) = oneshot::channel();
     waiting.push(waiter);
     joined
+}
+
+/// Whether a report lacks the source though its input is there. Whoever disables a source does not expect it.
+pub(crate) fn is_left_out(source: &SourceEntry) -> bool {
+    source.policy == Policy::Enabled && source.availability == Availability::Unsupported
 }
 
 /// The answer to whoever has nothing to wait for.
@@ -492,13 +497,19 @@ impl Scheduler {
         answered(Ended { entry, uncollected })
     }
 
-    /// An engine that looks for an input on demand does so here too. It notes nothing, for the run looks again.
+    /// What an engine found that reads at its cadence holds until it looks again, but an input that it leaves out may be
+    /// gone. Only such an input is noted: for any other one the run looks again.
     async fn look(&mut self, source: SourceId) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
         let mut entry = self.state.entry(source);
-        if self.collecting == Collecting::OnDemand
+        let was_left_out = is_left_out(&entry);
+        if (was_left_out || self.collecting == Collecting::OnDemand)
             && let Some(detection) = self.find(source).await
         {
             entry.availability = detection.availability;
+            if was_left_out || is_left_out(&entry) {
+                self.state.detect(source, &detection, self.clock.now());
+                entry = self.state.entry(source);
+            }
         }
         answered(Ended {
             entry,
