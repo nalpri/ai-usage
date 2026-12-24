@@ -3,6 +3,7 @@
 //! What was read is stored at once and shows in the Quotas panel. It asks for no publication: no report depends on it.
 //! The rollouts of Codex also hold readings of the past, which this engine does not import yet.
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -107,14 +108,16 @@ impl UsageLimits {
     /// Asks the provider, unless the clock says that it cannot be told when.
     async fn refresh(&self, run: &Run, step: &mut Step) -> Result<Refreshed, RunFailure> {
         let host = &self.host;
-        let now = host.clock.now();
-        if let Some(latest) = self.read_later(now).await? {
-            return Ok(Refreshed {
-                latest,
-                failure: None,
-                has_stored: false,
-            });
-        }
+        let now = match self.when_to_ask().await? {
+            ControlFlow::Continue(now) => now,
+            ControlFlow::Break(latest) => {
+                return Ok(Refreshed {
+                    latest,
+                    failure: None,
+                    has_stored: false,
+                });
+            }
+        };
         let machine = host.machine.current();
         let reading = Reading {
             account_scope: None,
@@ -143,16 +146,19 @@ impl UsageLimits {
         self.store_answer(answer, now, run.follows_a_stop).await
     }
 
-    /// A clock that was set back would date a new reading before the last one. The provider is not asked until the clock
-    /// is past that one again, and what is stored is shown meanwhile: how many observations, or `None` to go on.
-    async fn read_later(&self, now: Timestamp) -> Result<Option<u64>, RunFailure> {
-        let key = self.key();
+    /// The time of the reading that is made now. A clock that was set back would date it before the last one. The
+    /// provider is not asked until the clock is past that one again, and what is stored is shown meanwhile: how many
+    /// observations.
+    async fn when_to_ask(&self) -> Result<ControlFlow<u64, Timestamp>, RunFailure> {
+        let (key, clock) = (self.key(), self.host.clock);
         let look = move |writer: &mut StoreWriter| {
+            // The store may have been busy for long with the rows of a collection, and a limit may have been reset since.
+            let now = clock.now();
             let last = last_asked(writer, &key)?.success;
             if last.is_some_and(|last| last > now) {
-                return latest_observations(writer, &key).map(Some);
+                return latest_observations(writer, &key).map(ControlFlow::Break);
             }
-            Ok(None)
+            Ok(ControlFlow::Continue(now))
         };
         self.host.write(self.source(), look).await
     }
@@ -334,6 +340,8 @@ fn latest_observations(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result
 
 #[cfg(test)]
 mod tests {
+    use ai_usage_platform::clock::Clock;
+
     use super::*;
     use crate::sources::fixture::{Fixture, run_of};
 
@@ -357,6 +365,38 @@ mod tests {
             let report = source(now).run(run).await.unwrap();
             assert_eq!(report.has_to_back_off, is_asked, "{now}");
         }
+    }
+
+    /// A limit that was reset during the wait would be told with what was used before.
+    #[tokio::test]
+    async fn a_reading_that_waits_for_the_store_is_as_old_as_its_question() {
+        let machine = Fixture::new().await;
+        std::fs::create_dir_all(machine.path(".codex/sessions")).unwrap();
+        let clock = Clock::from_environment().unwrap();
+        let source = Arc::new(UsageLimits::new(LiveQuota::Codex, machine.with(clock)));
+        let key = source.key();
+        // The rows of a long collection are being stored.
+        let (release, is_released) = std::sync::mpsc::channel();
+        let storing = machine.host.store.write(move |_| {
+            is_released.recv().unwrap();
+            Ok(())
+        });
+        let (run, _progress) = run_of(SourceId::CodexUsageLimits);
+        let releasing = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let released = clock.now();
+            release.send(()).unwrap();
+            released
+        };
+        let (stored, report, released) = tokio::join!(storing, source.run(run), releasing);
+        stored.unwrap();
+        report.unwrap();
+        let asked = machine.host.store.write(move |writer| last_asked(writer, &key));
+        let asked = asked.await.unwrap().attempt.unwrap();
+        assert!(
+            asked.as_millisecond() >= released.as_millisecond(),
+            "{asked} {released}"
+        );
     }
 
     #[test]

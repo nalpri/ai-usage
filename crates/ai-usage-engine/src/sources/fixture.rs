@@ -48,6 +48,11 @@ impl Fixture {
 
     /// The same machine at another time.
     pub(super) fn at(&self, now: &str) -> Arc<Host> {
+        self.with(Clock::frozen(now.parse().unwrap()))
+    }
+
+    /// The same machine with another clock.
+    pub(super) fn with(&self, clock: Clock) -> Arc<Host> {
         let Host {
             home,
             machine,
@@ -56,7 +61,7 @@ impl Fixture {
             ..
         } = &*self.host;
         Arc::new(Host {
-            clock: Clock::frozen(now.parse().unwrap()),
+            clock,
             home: home.clone(),
             machine: machine.clone(),
             quota: quota.clone(),
