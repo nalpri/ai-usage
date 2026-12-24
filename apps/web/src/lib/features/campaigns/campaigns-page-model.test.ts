@@ -11,6 +11,7 @@ import {
   bootstrapCampaignRevision,
   campaignMapFor,
   campaignRefreshFor,
+  campaignsTold,
   campaignTimelineContext,
   detailNavigationRowsFor,
   matchingRestorationFor,
@@ -21,6 +22,7 @@ import {
   sessionCount,
   syntheticCampaignRevision,
   timelineCampaignAnchorFor,
+  unansweredCampaignsTold,
 } from './campaigns-page-model';
 import { campaignsRequest } from './campaigns-query';
 
@@ -29,6 +31,54 @@ const row = (rowId: string, label = rowId) => ({ rowId, label });
 const forecast = campaignMapFixtureRows
   .filter((entry) => entry.source?.rootSourceSessionId === 'forecast-root')
   .map(enrichSessionPresentationRow);
+
+describe('what the page says of the campaigns that were asked for', () => {
+  const asked = {
+    answersRequest: false,
+    isFetching: false,
+    itemCount: undefined,
+    reportFailed: false,
+    requestFailed: false,
+  };
+  const none = { ...asked, answersRequest: true, itemCount: 0 };
+  const loading = { count: null, hierarchy: 'loading', list: 'loading', saysNone: false } as const;
+  const failed = { count: null, hierarchy: 'failed', list: 'failed', saysNone: false } as const;
+  const empty = { count: 0, hierarchy: 'answered', list: 'answered', saysNone: true } as const;
+
+  test('the static pages say nothing of campaigns while the report or the campaigns are loading', () => {
+    expect(unansweredCampaignsTold(asked)).toEqual(loading);
+    expect(unansweredCampaignsTold({ ...asked, isFetching: true })).toEqual(loading);
+    expect(unansweredCampaignsTold({ ...none, isFetching: true, itemCount: 3 })).toEqual({ ...loading, count: 3 });
+  });
+
+  test('the static pages say that a report or campaigns cannot be read, also while they are asked for again', () => {
+    expect(unansweredCampaignsTold({ ...asked, reportFailed: true })).toEqual(failed);
+    expect(unansweredCampaignsTold({ ...asked, requestFailed: true })).toEqual(failed);
+    expect(unansweredCampaignsTold({ ...asked, isFetching: true, requestFailed: true })).toEqual(failed);
+  });
+
+  test('the static pages say that there is none for an answer, also when a newer report cannot be read', () => {
+    expect(unansweredCampaignsTold(none)).toEqual(empty);
+    expect(unansweredCampaignsTold({ ...none, reportFailed: true })).toEqual(empty);
+  });
+
+  test('the application in use says that there is none whenever it asks for nothing', () => {
+    // The server draws the page of an empty report without the request that the browser makes again.
+    expect(campaignsTold(asked)).toEqual(empty);
+    expect(campaignsTold(none)).toEqual(empty);
+    expect(campaignsTold({ ...asked, reportFailed: true })).toEqual(empty);
+    expect(campaignsTold({ ...asked, requestFailed: true })).toEqual({ ...empty, list: 'failed' });
+  });
+
+  test('the application in use says that campaigns are loading while it asks for them', () => {
+    expect(campaignsTold({ ...asked, isFetching: true })).toEqual({ ...loading, count: 0 });
+    expect(campaignsTold({ ...asked, isFetching: true, requestFailed: true })).toEqual({
+      ...loading,
+      count: 0,
+      list: 'failed',
+    });
+  });
+});
 
 describe('campaign revisions', () => {
   test('the synthetic revision is fixed but a fresh value per call', () => {

@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./campaign": "./generated/campaign.ts",
     "./quota": "./generated/quota.ts",
     "./report": "./generated/report.ts",
     "./session": "./generated/session.ts",
