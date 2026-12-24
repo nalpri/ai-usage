@@ -4,8 +4,9 @@
  */
 import path from 'node:path';
 
-const runtime = path.resolve(import.meta.dir, '../../../../packages/usage-engine-runtime');
-const { sanitizeSourceWarnings } = await import(path.join(runtime, 'src/source-warnings.ts'));
+const root = path.resolve(import.meta.dir, '../../../..');
+const runtime = path.join(root, 'packages/usage-engine-runtime/src');
+const { sanitizeSourceWarnings } = await import(path.join(runtime, 'source-warnings.ts'));
 
 const NOW = new Date('2026-07-15T10:00:00.000Z');
 const COUNTED = [
