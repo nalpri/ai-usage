@@ -29,6 +29,9 @@ pub(crate) enum RendezvousFileError {
     TooManyEntries(PathBuf),
     #[error("Usage engine rendezvous changed: {}", .0.display())]
     Changed(PathBuf),
+    /// The name was given and could not be taken back, so there still is a file under it.
+    #[error("Usage engine rendezvous could not be checked or removed: {}", .0.display())]
+    Left(PathBuf),
     #[error(transparent)]
     Directory(#[from] PrivateDirectoryError),
     #[error(transparent)]
@@ -61,6 +64,7 @@ impl PublishedRendezvous {
             .open(&temporary.0)?;
         file.write_all(rendezvous.document().as_bytes())?;
         file.sync_all()?;
+        let identity = identity_of(&file.metadata()?);
         std::fs::hard_link(&temporary.0, path).map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 RendezvousFileError::Exists(path.to_owned())
@@ -68,20 +72,29 @@ impl PublishedRendezvous {
                 error.into()
             }
         })?;
+        // From here on the name leads somewhere, whatever goes wrong.
         let published = Self {
-            identity: identity_of(&file.metadata()?),
+            identity,
             _file: file,
             path: path.to_owned(),
         };
         drop(temporary);
-        let metadata = std::fs::symlink_metadata(path)?;
-        if identity_of(&metadata) != published.identity || !is_private_file(&metadata) {
-            let changed = RendezvousFileError::Changed(path.to_owned());
-            // What is there now may be somebody else's. Then it stays.
-            drop(published.remove());
-            return Err(changed);
+        published.checked()
+    }
+
+    /// Takes the file back unless it is there as it was written.
+    fn checked(self) -> Result<Self, RendezvousFileError> {
+        let is_there = std::fs::symlink_metadata(&self.path)
+            .is_ok_and(|metadata| identity_of(&metadata) == self.identity && is_private_file(&metadata));
+        if is_there {
+            return Ok(self);
         }
-        Ok(published)
+        let path = self.path.clone();
+        // What is there now may be somebody else's. Then it stays.
+        match self.remove() {
+            Ok(()) => Err(RendezvousFileError::Changed(path)),
+            Err(_) => Err(RendezvousFileError::Left(path)),
+        }
     }
 
     /// Fails when another file took its place, and leaves that one.
@@ -134,14 +147,17 @@ fn remove_abandoned(directory: &Path, clock: &Clock) -> Result<(), RendezvousFil
     Ok(())
 }
 
-/// The process that made a temporary file, from its name.
+/// The process that made a temporary file, from its name. `None` for a name that no engine gives.
 fn writer_of(name: &str) -> Option<i32> {
     let (process, id) = name
         .strip_prefix(".rendezvous-")?
         .strip_suffix(".tmp")?
         .split_once('-')?;
-    Uuid::parse_str(id).ok()?;
-    process.parse().ok()
+    let is_canonical = Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id);
+    let is_number = !process.is_empty() && process.bytes().all(|byte| byte.is_ascii_digit());
+    (is_canonical && is_number)
+        .then(|| process.parse().ok())?
+        .filter(|process| *process > 0)
 }
 
 fn is_alive(process: i32) -> bool {
@@ -158,6 +174,9 @@ fn is_private_file(metadata: &Metadata) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt as _;
+
     use ai_usage_control::identity::{InstanceId, TargetId};
     use ai_usage_control::token::Token;
 
@@ -229,6 +248,41 @@ mod tests {
         std::fs::write(&state.path, "another").unwrap();
         assert!(matches!(published.remove(), Err(RendezvousFileError::Changed(_))));
         assert_eq!(std::fs::read_to_string(&state.path).unwrap(), "another");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_published_is_taken_back() {
+        let state = State::new();
+        let published = state.publish().unwrap();
+        std::fs::set_permissions(&state.path, Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(published.checked(), Err(RendezvousFileError::Changed(_))));
+        assert_eq!(state.names(), [""; 0]);
+
+        // Whoever ends without this file must know that something is there.
+        let published = state.publish().unwrap();
+        std::fs::remove_file(&state.path).unwrap();
+        std::fs::write(&state.path, "another").unwrap();
+        assert!(matches!(published.checked(), Err(RendezvousFileError::Left(_))));
+        assert_eq!(state.names(), ["rendezvous.json"]);
+    }
+
+    #[test]
+    fn only_a_name_that_an_engine_gives_is_taken_for_one() {
+        let id = "0a1b2c3d-0000-4000-8000-00000000000f";
+        let process = |name: String| writer_of(&name);
+        assert_eq!(process(format!(".rendezvous-12-{id}.tmp")), Some(12));
+        for other in [
+            format!(".rendezvous-12-{}.tmp", id.to_uppercase()),
+            format!(".rendezvous-12-{}.tmp", id.replace('-', "")),
+            format!(".rendezvous-12-{{{id}}}.tmp"),
+            format!(".rendezvous-+12-{id}.tmp"),
+            format!(".rendezvous-0-{id}.tmp"),
+            format!(".rendezvous--{id}.tmp"),
+            format!(".rendezvous-12-{id}"),
+            "rendezvous.json".to_owned(),
+        ] {
+            assert_eq!(process(other.clone()), None, "{other}");
+        }
     }
 
     #[test]

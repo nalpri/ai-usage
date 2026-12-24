@@ -41,6 +41,7 @@ pub(crate) struct Commands {
     clock: Clock,
     table: Mutex<Table>,
     is_queued: [Notify; 2],
+    has_ended: Notify,
 }
 
 #[derive(Default)]
@@ -118,6 +119,7 @@ impl Commands {
             clock,
             table: Mutex::default(),
             is_queued: [Notify::new(), Notify::new()],
+            has_ended: Notify::new(),
         }
     }
 
@@ -230,6 +232,8 @@ impl Commands {
 
     /// Tells how the command of a turn ended. One that was cancelled has failed, whatever it did meanwhile.
     pub(crate) fn finish(&self, queue: Queue, turn: Turn, outcome: Result<Output, CommandFailure>) {
+        // Under the lock, or a cancellation that comes now would be promised and not kept.
+        let mut table = self.table();
         let outcome = match outcome {
             _ if turn.cancellation.is_cancelled() => Err(aborted(NOT_COMPLETED)),
             Ok(output) => Ok(output),
@@ -241,9 +245,20 @@ impl Commands {
                 })
             }
         };
-        let mut table = self.table();
         table.lane(queue).active = None;
         self.end(&mut table, turn.command.name(), turn.command_id, outcome);
+        self.has_ended.notify_waiters();
+    }
+
+    /// Waits until no command runs.
+    pub(crate) async fn settled(&self) {
+        loop {
+            let has_ended = self.has_ended.notified();
+            if self.table().is_idle() {
+                return;
+            }
+            has_ended.await;
+        }
     }
 
     /// Takes no more commands. Those that wait have failed, and so has a running one that can be stopped.
@@ -306,6 +321,10 @@ impl Table {
             Queue::Ordinary => &mut self.ordinary,
             Queue::Overtaking => &mut self.overtaking,
         }
+    }
+
+    fn is_idle(&self) -> bool {
+        self.ordinary.active.is_none() && self.overtaking.active.is_none()
     }
 
     fn has_a_full_queue(&self) -> bool {
@@ -550,6 +569,43 @@ mod tests {
             ["aborted", "command-failed"].map(|code| Some(code.to_owned()))
         );
         assert!(commands.next(Queue::Ordinary).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cancellation_that_was_promised_is_kept() {
+        // Either may be first.
+        for _ in 0..2000 {
+            let commands = commands();
+            let both = std::sync::Barrier::new(2);
+            admit(&commands, "run", RUN).unwrap();
+            let running = commands.next(Queue::Ordinary).await.unwrap();
+            let cancelled = std::thread::scope(|scope| {
+                let cancelling = scope.spawn(|| {
+                    both.wait();
+                    commands.cancel(&id("run"))
+                });
+                both.wait();
+                commands.finish(Queue::Ordinary, running, Ok(Output::None));
+                cancelling.join().unwrap()
+            });
+            assert_ne!(cancelled, Cancellation::Finishing);
+            let is_promised = cancelled == Cancellation::Cancelling;
+            let expected = is_promised.then(|| "aborted".to_owned());
+            assert_eq!(completions(&commands), [expected]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_stops_waits_for_its_commands() {
+        let commands = commands();
+        commands.settled().await;
+        admit(&commands, "run", RUN).unwrap();
+        let running = commands.next(Queue::Ordinary).await.unwrap();
+        commands.close();
+        let mut settled = std::pin::pin!(commands.settled());
+        assert!(futures_util::poll!(settled.as_mut()).is_pending());
+        commands.finish(Queue::Ordinary, running, Ok(Output::None));
+        settled.await;
     }
 
     #[tokio::test]

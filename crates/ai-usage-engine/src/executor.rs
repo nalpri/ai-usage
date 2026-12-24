@@ -128,7 +128,7 @@ impl From<ConfigurationError> for CommandFailure {
     fn from(error: ConfigurationError) -> Self {
         match error {
             ConfigurationError::NotWritable => Self::ConfigurationNotWritable,
-            ConfigurationError::Refused(_) | ConfigurationError::NoMachine => Self::ConfigurationRefused,
+            ConfigurationError::Refused(_) => Self::ConfigurationRefused,
         }
     }
 }

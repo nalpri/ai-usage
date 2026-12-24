@@ -69,6 +69,19 @@ async fn the_typescript_client_drives_the_engine() {
 }
 
 #[tokio::test]
+#[ignore = "runs the TypeScript command line, which needs bun and the installed packages"]
+async fn the_typescript_command_line_reads_a_store_that_only_this_engine_opened() {
+    let machine = Machine::new(&answering());
+    std::fs::remove_file(machine.path("home/.config/ai-usage/machine.json")).unwrap();
+    let engine = machine.serve().await;
+    machine.ran(SourceId::CodexUsageLimits).await;
+    assert_eq!(engine.stop().await.0, Some(0));
+    let stored = run(&machine, "apps/cli/src/main.ts", &["quota", "--stored", "--json"]).await;
+    let shown: Value = serde_json::from_slice(&stored.stdout).unwrap_or_else(|_| panic!("{stored:?}"));
+    assert_eq!(shown["providers"][0]["windows"][0]["usedPercent"], 20, "{shown}");
+}
+
+#[tokio::test]
 #[ignore = "runs the TypeScript engine and command line, which need bun and the installed packages"]
 async fn the_typescript_command_line_drives_the_engine() {
     let machine = Machine::new("exit 3");

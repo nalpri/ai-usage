@@ -5,13 +5,12 @@ use ai_usage_config::error::ConfigError;
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_config::machine::Machine;
 use ai_usage_config::sections::source_policies::SourcePolicies;
+use ai_usage_platform::clock::Clock;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ConfigurationError {
     #[error(transparent)]
     Refused(#[from] ConfigError),
-    #[error("this machine has no identity, and this engine cannot make one yet")]
-    NoMachine,
     #[error("this engine cannot write the configuration yet")]
     NotWritable,
 }
@@ -23,17 +22,14 @@ pub(crate) struct Configuration {
 }
 
 impl Configuration {
-    pub(crate) fn read(files: &ConfigFiles) -> Result<Self, ConfigurationError> {
+    /// Reads the configuration, and gives this machine its identity when it has none. It may wait for another program
+    /// that writes there.
+    pub(crate) fn read(files: &ConfigFiles, clock: &Clock) -> Result<Self, ConfigurationError> {
         Ok(Self {
-            machine: read_machine(files)?,
+            machine: files.ensure_machine(clock)?,
             policies: files.read_effective()?.source_policies,
         })
     }
-}
-
-/// The identity every row of this machine carries. The TypeScript engine makes it at its first start.
-fn read_machine(files: &ConfigFiles) -> Result<Machine, ConfigurationError> {
-    files.read_machine()?.ok_or(ConfigurationError::NoMachine)
 }
 
 /// Keeps whether a source is collected.

@@ -381,3 +381,14 @@ async fn every_state_is_told_once_and_in_order() {
         entry.progress.is_some() && entry.lifecycle == Lifecycle::Running
     }));
 }
+
+#[test]
+fn whoever_gave_up_is_not_remembered() {
+    let mut waiting = Vec::new();
+    let stays = join(&mut waiting);
+    for _ in 0..1000 {
+        drop(join(&mut waiting));
+    }
+    assert_eq!(waiting.len(), 2);
+    drop(stays);
+}

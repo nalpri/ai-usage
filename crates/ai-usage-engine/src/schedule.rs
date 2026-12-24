@@ -123,6 +123,14 @@ impl Schedule {
     }
 }
 
+/// Waits with the others. Whoever gave up meanwhile is forgotten.
+fn join(waiting: &mut Vec<oneshot::Sender<Ended>>) -> Waiting {
+    waiting.retain(|waiter| !waiter.is_closed());
+    let (waiter, joined) = oneshot::channel();
+    waiting.push(waiter);
+    joined
+}
+
 #[derive(Default)]
 struct LaneState {
     is_running: bool,
@@ -216,9 +224,7 @@ impl Scheduler {
         if !self.state.is_busy(source) && !self.admit(source) {
             return self.refuse(source);
         }
-        let (waiter, waiting) = oneshot::channel();
-        self.waiting.entry(source).or_default().push(waiter);
-        waiting
+        join(self.waiting.entry(source).or_default())
     }
 
     /// Answers at once for a source that must not run.

@@ -11,6 +11,7 @@ mod configuration;
 mod control;
 mod engine;
 mod executor;
+mod log_settings;
 mod private_directory;
 mod publication;
 mod rendezvous_file;
@@ -63,6 +64,9 @@ fn main() -> ExitCode {
 }
 
 fn serve(port: u16) -> Result<ExitCode, StartupFailure> {
+    if let Some(reason) = log_settings::refusal(|name| std::env::var_os(name)) {
+        return Err(StartupFailure::Setting(reason));
+    }
     let settings = settings(port).ok_or(StartupFailure::Unnamed)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(THREADS)

@@ -27,6 +27,8 @@ pub(crate) enum StartupFailure {
         /// One of the reasons of the store.
         reason: Option<&'static str>,
     },
+    /// Before the first phase: a variable of the environment holds what it cannot hold.
+    Setting(&'static str),
     /// Before the first phase, or after the last one.
     Unnamed,
 }
@@ -65,6 +67,7 @@ impl fmt::Display for StartupFailure {
                     None => Ok(()),
                 }
             }
+            Self::Setting(reason) => write!(formatter, "startup-failure startupReason={reason}"),
             Self::Unnamed => formatter.write_str("startup-failure"),
         }
     }
@@ -129,6 +132,10 @@ mod tests {
                     reason: None,
                 },
                 "startup-failure startupPhase=config-validation",
+            ),
+            (
+                StartupFailure::Setting("log-level-invalid"),
+                "startup-failure startupReason=log-level-invalid",
             ),
             (StartupFailure::Unnamed, "startup-failure"),
         ] {

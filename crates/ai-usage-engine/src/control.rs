@@ -1,11 +1,12 @@
 //! The control server: what a client may ask over HTTP, on 127.0.0.1 alone, and only with the token of this engine.
 
+mod connections;
 mod events;
 #[cfg(test)]
 mod tests;
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,15 +17,15 @@ use ai_usage_control::envelope::{CancellationResult, CommandRequest, CommandResu
 use ai_usage_control::error::{ErrorCode, ErrorPayload};
 use ai_usage_control::identity::{CommandId, InstanceId};
 use ai_usage_control::token::Token;
-use axum::Router;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::Request;
+use axum::http::uri::Scheme;
 use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
 use axum::response::Response;
 use futures_util::StreamExt as _;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::board::{Board, NoStream};
@@ -38,10 +39,13 @@ const FOLLOWERS: usize = 64;
 /// What is read of a command that is too large, so that its client gets the refusal and no broken connection.
 const LARGEST_IGNORED: usize = 1024 * 1024;
 
+const LONGEST_COMMAND: u64 = bounds::COMMAND as u64;
+
 const JSON: &str = "application/json";
 const COMMANDS: &str = "/v1/commands";
 
-struct Control {
+/// What the server answers from.
+pub(crate) struct Control {
     board: Arc<Board>,
     commands: Arc<Commands>,
     followers: Arc<Semaphore>,
@@ -52,35 +56,20 @@ struct Control {
 pub(crate) struct ControlServer {
     port: u16,
     closing: CancellationToken,
-    serving: JoinHandle<io::Result<()>>,
+    serving: JoinHandle<()>,
 }
 
 impl ControlServer {
     /// Begins to answer. The host picks the port for 0.
-    pub(crate) async fn start(
-        port: u16,
-        token: Token,
-        instance_id: InstanceId,
-        board: Arc<Board>,
-        commands: Arc<Commands>,
-    ) -> io::Result<Self> {
+    pub(crate) async fn start(port: u16, control: Control) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
         let port = listener.local_addr()?.port();
-        let control = Control {
-            board,
-            commands,
-            followers: Arc::new(Semaphore::new(FOLLOWERS)),
-            instance_id,
-            token,
-        };
-        let router = Router::new().fallback(answer).with_state(Arc::new(control));
         let closing = CancellationToken::new();
-        let served = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
-            .with_graceful_shutdown(closing.clone().cancelled_owned());
+        let serving = connections::serve(listener, Arc::new(control), closing.clone());
         Ok(Self {
             port,
             closing,
-            serving: tokio::spawn(async move { served.await }),
+            serving: tokio::spawn(serving),
         })
     }
 
@@ -89,18 +78,15 @@ impl ControlServer {
     }
 
     /// Takes no more requests, and waits a moment for the open ones. The streams end with the board.
-    pub(crate) async fn stop(self) -> io::Result<()> {
+    pub(crate) async fn stop(self) -> Result<(), JoinError> {
         self.closing.cancel();
         let mut serving = self.serving;
-        match tokio::time::timeout(CLOSING, &mut serving).await {
-            Ok(Ok(served)) => served,
-            Ok(Err(error)) => Err(io::Error::other(error)),
-            Err(_) => {
-                // A client that does not read its answer cannot keep the engine from stopping.
-                serving.abort();
-                Ok(())
-            }
-        }
+        let Ok(served) = tokio::time::timeout(CLOSING, &mut serving).await else {
+            // A client that does not read its answer cannot keep the engine from stopping.
+            serving.abort();
+            return Ok(());
+        };
+        served
     }
 }
 
@@ -122,15 +108,20 @@ impl Refused {
     }
 }
 
-async fn answer(
-    State(control): State<Arc<Control>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    request: Request,
-) -> Response {
-    control
-        .answer(peer, request)
-        .await
-        .unwrap_or_else(|Refused(status, error)| {
+impl Control {
+    pub(crate) fn new(token: Token, instance_id: InstanceId, board: Arc<Board>, commands: Arc<Commands>) -> Self {
+        Self {
+            board,
+            commands,
+            followers: Arc::new(Semaphore::new(FOLLOWERS)),
+            instance_id,
+            token,
+        }
+    }
+
+    async fn respond(&self, is_local: bool, request: Request) -> Response {
+        let answer = self.answer(is_local, request).await;
+        answer.unwrap_or_else(|Refused(status, error)| {
             // The engine names itself to nobody it refuses.
             let refusal = ErrorResponse {
                 error,
@@ -138,11 +129,10 @@ async fn answer(
             };
             document(status, &refusal)
         })
-}
+    }
 
-impl Control {
-    async fn answer(&self, peer: SocketAddr, request: Request) -> Result<Response, Refused> {
-        self.authorize(peer, request.uri(), request.headers())?;
+    async fn answer(&self, is_local: bool, request: Request) -> Result<Response, Refused> {
+        self.authorize(is_local, request.uri(), request.headers())?;
         if self.board.is_broken() {
             return Err(Refused::unavailable("Usage engine is unavailable."));
         }
@@ -162,12 +152,13 @@ impl Control {
     }
 
     /// A page in a browser can reach this port under a name of its own. Its host gives it away.
-    fn authorize(&self, peer: SocketAddr, uri: &Uri, headers: &HeaderMap) -> Result<(), Refused> {
+    fn authorize(&self, is_local: bool, uri: &Uri, headers: &HeaderMap) -> Result<(), Refused> {
         let host = match uri.host() {
             Some(host) => Some(host),
             None => only(headers, header::HOST.as_str()).and_then(host_of),
         };
-        if peer.ip() != Ipv4Addr::LOCALHOST || host != Some("127.0.0.1") {
+        let is_http = uri.scheme().is_none_or(|scheme| *scheme == Scheme::HTTP);
+        if !(is_local && is_http && host == Some("127.0.0.1")) {
             return Err(Refused::because(
                 StatusCode::FORBIDDEN,
                 ErrorCode::AuthenticationFailed,
@@ -234,10 +225,14 @@ impl Control {
             let message = "Usage engine commands require JSON.";
             return Err(Refused::command(StatusCode::UNSUPPORTED_MEDIA_TYPE, message));
         }
-        let body = tokio::time::timeout(REQUEST, read_body(request.into_body()));
-        let body = body
-            .await
-            .map_err(|_| Refused(StatusCode::REQUEST_TIMEOUT, ErrorCode::Timeout.into()))??;
+        let body = request.into_body();
+        if axum::body::HttpBody::size_hint(&body).lower() > LONGEST_COMMAND {
+            // What the client still sends is read while it is answered, or it could miss the answer.
+            tokio::spawn(tokio::time::timeout(REQUEST, read_body(body)));
+            return Err(too_large());
+        }
+        let body = tokio::time::timeout(REQUEST, read_body(body)).await;
+        let body = body.map_err(|_| Refused(StatusCode::REQUEST_TIMEOUT, ErrorCode::Timeout.into()))??;
         let invalid = || Refused::command(StatusCode::BAD_REQUEST, "Usage engine command is invalid.");
         let text = std::str::from_utf8(&body).map_err(|_| invalid())?;
         // A decoder of JavaScript leaves the mark out.
@@ -269,13 +264,17 @@ async fn read_body(body: Body) -> Result<Vec<u8>, Refused> {
         }
     }
     if length > bounds::COMMAND {
-        return Err(Refused::because(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            ErrorCode::RequestTooLarge,
-            "Usage engine command exceeds its byte limit.",
-        ));
+        return Err(too_large());
     }
     Ok(read)
+}
+
+fn too_large() -> Refused {
+    Refused::because(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        ErrorCode::RequestTooLarge,
+        "Usage engine command exceeds its byte limit.",
+    )
 }
 
 /// A header that came once. Two of them are no value.

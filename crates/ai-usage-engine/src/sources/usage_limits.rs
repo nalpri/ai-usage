@@ -80,6 +80,13 @@ impl UsageLimits {
         });
         let host = &self.host;
         let now = host.clock.now();
+        if let Some(latest) = self.read_later(now).await? {
+            return Ok(RunReport {
+                input_count: latest,
+                output_count: latest,
+                ..RunReport::default()
+            });
+        }
         let reading = Reading {
             account_scope: None,
             machine_id: host.machine.id.clone(),
@@ -95,6 +102,42 @@ impl UsageLimits {
             return Err(RunFailure::Stopped);
         }
         self.finish(failure, now).await
+    }
+
+    /// A clock that was set back would date a new reading before the last one. The provider is not asked until the clock
+    /// is past that one again, and what is stored is shown meanwhile: how many observations, or `None` to go on.
+    async fn read_later(&self, now: Timestamp) -> Result<Option<u64>, RunFailure> {
+        let key = self.key();
+        let look = move |writer: &mut StoreWriter| {
+            let last = last_success(writer, &key)?;
+            if last.is_some_and(|last| last > now) {
+                return latest_observations(writer, &key).map(Some);
+            }
+            Ok(None)
+        };
+        self.write(look).await
+    }
+
+    fn key(&self) -> QuotaSourceKey {
+        let provider = self.quota.provider();
+        QuotaSourceKey {
+            provider_key: provider.key.to_owned(),
+            machine_id: self.host.machine.id.clone(),
+            source_key: provider.source_key.to_owned(),
+        }
+    }
+
+    async fn write<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, RunFailure> {
+        self.host.store.write(work).await.map_err(|error| match error {
+            WriteError::Closed => RunFailure::Stopped,
+            WriteError::Store(_) => {
+                report::source_failed(self.source(), error.reason());
+                RunFailure::Failed
+            }
+        })
     }
 
     /// Stores what was read. An observation that the store refuses is a failure of the provider, as far as its operator
@@ -131,23 +174,13 @@ impl UsageLimits {
         if let Some(reason) = failure {
             report::source_failed(self.source(), reason.as_str());
         }
-        let key = QuotaSourceKey {
-            provider_key: provider.key.to_owned(),
-            machine_id: self.host.machine.id.clone(),
-            source_key: provider.source_key.to_owned(),
-        };
+        let key = self.key();
         let has_succeeded = failure.is_none();
         let finish = move |writer: &mut StoreWriter| {
             record_attempt(writer, &key, LIVE_READING, has_succeeded, now)?;
             latest_observations(writer, &key)
         };
-        let latest = self.host.store.write(finish).await.map_err(|error| match error {
-            WriteError::Closed => RunFailure::Stopped,
-            WriteError::Store(_) => {
-                report::source_failed(self.source(), error.reason());
-                RunFailure::Failed
-            }
-        })?;
+        let latest = self.write(finish).await?;
         let warning = |reason: QuotaErrorReason| Warning {
             code: "provider-warning".to_owned(),
             message: Some(reason.warning(&provider)),
@@ -177,6 +210,23 @@ impl Source for UsageLimits {
     fn run(self: Arc<Self>, run: Run) -> BoxFuture<'static, RunResult> {
         Box::pin(self.collect(run))
     }
+}
+
+/// When the provider answered last, to this engine or to one before it.
+fn last_success(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result<Option<Timestamp>, StoreError> {
+    writer.transaction("readLastQuotaSuccess", |transaction| {
+        let mut statement = transaction.prepare_cached(
+            "SELECT last_success_at FROM provider_quota_source_state
+             WHERE provider_key = ? AND machine_id = ? AND source_key = ? AND cursor_key = ?",
+        )?;
+        let mut rows = statement.query([&key.provider_key, &key.machine_id, &key.source_key, LIVE_READING])?;
+        let last: Option<String> = match rows.next()? {
+            Some(row) => row.get(0)?,
+            None => None,
+        };
+        // A date nobody can read is no reason to stop asking.
+        Ok(last.and_then(|last| last.parse().ok()))
+    })
 }
 
 /// An observation that may be the latest one of its account.
@@ -213,4 +263,75 @@ fn latest_observations(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result
         provider_key: &head.provider_key,
     });
     Ok(u64::try_from(latest.len()).unwrap_or(u64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use ai_usage_config::files::ConfigFiles;
+    use ai_usage_config::machine::Machine;
+    use ai_usage_config::paths::RuntimePaths;
+    use ai_usage_platform::clock::Clock;
+    use ai_usage_platform::process::environment::Environment;
+    use ai_usage_sources::quota::QuotaHost;
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+    use crate::sources::ProgressReport;
+    use crate::store::Store;
+
+    #[tokio::test]
+    async fn a_provider_is_not_asked_before_its_last_answer() {
+        let place = tempfile::tempdir().unwrap();
+        // Codex was used here, and is gone: whoever asks it fails.
+        std::fs::create_dir_all(place.path().join(".codex/sessions")).unwrap();
+        let store = Store::open(place.path().join("store/usage.sqlite")).await.unwrap();
+        let home = place.path().as_os_str().to_owned();
+        let environment = ai_usage_config::paths::Environment {
+            variable: &|name| (name == "AI_USAGE_HOME").then(|| home.clone()),
+            system_home: None,
+            working_directory: Some(place.path().to_owned()),
+        };
+        let paths = RuntimePaths::resolve(&environment, None).unwrap();
+        let now = "2026-07-15T10:00:00Z".parse().unwrap();
+        let machine = ConfigFiles::of(&paths).ensure_machine(&Clock::frozen(now)).unwrap();
+        let source = |now: &str| {
+            let host = sources_host(place.path(), &store, now, &machine);
+            Arc::new(UsageLimits::new(LiveQuota::Codex, host))
+        };
+        let noon: Timestamp = "2026-07-15T12:00:00Z".parse().unwrap();
+        let key = source("2026-07-15T12:00:00Z").key();
+        let succeed = move |writer: &mut StoreWriter| record_attempt(writer, &key, LIVE_READING, true, noon);
+        store.write(succeed).await.unwrap();
+
+        for (now, is_asked) in [
+            ("2026-07-15T11:05:00Z", false),
+            ("2026-07-15T12:00:00Z", true),
+            ("2026-07-15T12:00:01Z", true),
+        ] {
+            let (told, _progress) = mpsc::channel(1);
+            let run = Run {
+                cancellation: CancellationToken::new(),
+                progress: ProgressReport {
+                    source: SourceId::CodexUsageLimits,
+                    told,
+                },
+            };
+            let report = source(now).run(run).await.unwrap();
+            assert_eq!(report.has_to_back_off, is_asked, "{now}");
+        }
+    }
+
+    fn sources_host(home: &std::path::Path, store: &Store, now: &str, machine: &Machine) -> Arc<Host> {
+        Arc::new(Host {
+            clock: Clock::frozen(now.parse().unwrap()),
+            home: home.to_owned(),
+            machine: machine.clone(),
+            quota: QuotaHost {
+                environment: Environment::default(),
+                empty_directory: home.to_owned(),
+            },
+            store: store.clone(),
+        })
+    }
 }
