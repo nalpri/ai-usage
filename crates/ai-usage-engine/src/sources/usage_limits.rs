@@ -183,26 +183,22 @@ impl UsageLimits {
         let mut failure = answer.as_ref().err().copied();
         let store = move |writer: &mut StoreWriter| {
             let last = last_asked(writer, &key)?;
-            let (has_stored, refused) = match answer.map(|observation| {
+            let (has_stored, is_refused) = match answer.map(|observation| {
                 let batch = batch_of(observation, now);
                 import_answer(writer, &batch, &key, LIVE_READING)
             }) {
-                Ok(Ok(imported)) => (imported.inserted + imported.coalesced > 0, None),
-                Ok(Err(error)) => (false, Some(error)),
-                Err(_) => (false, None),
+                Ok(Ok(imported)) => (imported.inserted + imported.coalesced > 0, false),
+                Ok(Err(_)) => (false, true),
+                Err(_) => (false, false),
             };
-            if failure.is_some() || refused.is_some() {
+            if failure.is_some() || is_refused {
                 record_attempt(writer, &key, LIVE_READING, false, now)?;
             }
-            Ok((last, has_stored, refused, latest_observations(writer, &key)?))
+            Ok((last, has_stored, is_refused, latest_observations(writer, &key)?))
         };
-        let (last, has_stored, refused, latest) = self.host.write(self.source(), store).await?;
-        if let Some(error) = refused {
-            report::source_failed(self.source(), error.reason().as_str());
+        let (last, has_stored, is_refused, latest) = self.host.write(self.source(), store).await?;
+        if is_refused {
             failure = Some(QuotaErrorReason::MalformedResult);
-        }
-        if let Some(reason) = failure {
-            report::source_failed(self.source(), reason.as_str());
         }
         if follows_a_stop {
             let missed = last.missed(now, self.source().definition().cadence);

@@ -135,11 +135,6 @@ pub(super) fn claude_desktop(host: &Host) -> Detection {
     found(host.has_any([|paths| paths.claude.desktop_sessions]))
 }
 
-pub(super) fn executors(host: &Host) -> Detection {
-    let mut clients = ["claude", "codex"].into_iter();
-    found(clients.any(|client| host.quota.environment.find(client).is_some()))
-}
-
 pub(super) fn checkouts(host: &Host) -> Detection {
     let missing = "git was not found on PATH, so checkouts cannot be observed.";
     program(host, "git", missing)
@@ -204,8 +199,6 @@ mod tests {
                 SourceId::ClaudeDesktopSessions,
                 ".config/Claude/claude-code-sessions/one.json",
             ),
-            (SourceId::ExecutorsCapabilities, "programs/claude"),
-            (SourceId::ExecutorsCapabilities, "programs/codex"),
             (SourceId::CheckoutsStatus, "programs/git"),
             (SourceId::GithubPullRequests, "programs/gh"),
             (SourceId::JiraIssues, "programs/acli"),

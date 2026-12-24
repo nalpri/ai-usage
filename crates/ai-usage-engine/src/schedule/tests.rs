@@ -308,6 +308,22 @@ async fn a_provider_that_keeps_failing_is_asked_less_often_until_it_answers() {
     assert_eq!(started, [2, 2, 3, 3, 4, 4, 5, 6, 7]);
 }
 
+/// Only a provider is spared: what is on this machine can be asked at its cadence.
+#[tokio::test(start_paused = true)]
+async fn a_failed_run_puts_off_the_next_one_of_a_quota_alone() {
+    for (id, runs) in [(SourceId::ClaudeUsageLimits, 3), (SourceId::ExecutorsCapabilities, 5)] {
+        let source = Fake::new(id, Lane::Provider, |_| {
+            Box::pin(async { Err(RunFailure::Failed(events::panicked())) })
+        });
+        let _scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+        pass(MOMENT).await;
+        for _ in 0..4 {
+            pass(id.definition().cadence).await;
+        }
+        assert_eq!(source.started(), runs, "{id}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_run_that_fails_is_told_to_whoever_asked() {
     for (result, uncollected) in [
