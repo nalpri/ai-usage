@@ -1,5 +1,5 @@
 //! What the engine says of itself in the log of events: one event for the store it opens, for what it deletes, for each
-//! run of a source, each publication and each command. The names and the words are those of the TypeScript engine, so
+//! run of a source, each publication, each look at the branches of Work and each command. The names and the words are those of the TypeScript engine, so
 //! that whoever reads the log needs not know which engine wrote it.
 
 use ai_usage_control::identity::Instant;
@@ -8,6 +8,7 @@ use ai_usage_platform::event_log::{Cause, Execution, Note, Outcome};
 use ai_usage_sources::input::HistoryError;
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::served::{Publication, PublicationOutcome, RetainedRevisions};
+use ai_usage_store_writer::work::WorkBranches;
 
 use crate::commands::CommandFailure;
 use crate::schedule::Uncollected;
@@ -19,6 +20,7 @@ pub(crate) const MIGRATION: &str = "migration";
 pub(crate) const PUBLICATION: &str = "publication";
 pub(crate) const RETENTION: &str = "retention";
 pub(crate) const SOURCE_RUN: &str = "source.run";
+pub(crate) const WORK_BRANCHES: &str = "work.branches";
 
 /// The parts of a run and of a publication.
 pub(crate) const EXECUTE: &str = "source.execute";
@@ -126,6 +128,15 @@ pub(crate) fn end_retention(mut event: Execution, served: Result<RetainedRevisio
         event.note("expiredRevisions", served.expired);
     }
     end(event, served.err().as_ref().map(of_store));
+}
+
+pub(crate) fn end_work_branches(mut event: Execution, done: Result<WorkBranches, StoreError>) {
+    if let Ok(done) = done
+        && done.desktop_titles_skipped > 0
+    {
+        event.note("claudeDesktopTitlesSkipped", done.desktop_titles_skipped);
+    }
+    end(event, done.err().as_ref().map(of_store));
 }
 
 /// Only those that follow the start say when they published: that one is as old as the engine.

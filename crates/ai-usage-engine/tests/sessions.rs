@@ -6,6 +6,7 @@ mod support;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::slice;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
@@ -17,7 +18,9 @@ use ai_usage_control::identity::CommandId;
 use ai_usage_control::output::Output;
 use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle, PublicationOutcome};
 use ai_usage_control::status::Readiness;
+use ai_usage_platform::clock::Clock;
 use ai_usage_store::StoreSnapshot;
+use jiff::SignedDuration;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use support::{LONGEST, Machine, answering};
@@ -315,6 +318,68 @@ async fn the_sessions_of_opencode_are_read_while_it_runs() {
 }
 
 /// The engines of these tests run in Paris. What one of another zone kept of the same file does not hold there.
+/// The names of hosts, the shared branches and the default branch are those that the machine says at that moment.
+#[tokio::test]
+async fn the_tasks_of_work_follow_a_report_that_says_something_new() {
+    let machine = Machine::new(&answering());
+    let clone = machine.path("work/allotment");
+    fs::create_dir_all(clone.join(".git/refs/remotes/origin")).unwrap();
+    fs::write(
+        clone.join(".git/refs/remotes/origin/HEAD"),
+        "ref: refs/remotes/origin/usual\n",
+    )
+    .unwrap();
+    fs::create_dir_all(machine.path("home/.ssh")).unwrap();
+    let hosts = "Host gh-work\n  HostName github.com\nHost lab\n  HostName lab.example\n";
+    fs::write(machine.path("home/.ssh/config"), hosts).unwrap();
+    let settings = json!({ "github": { "hostAliases": { "lab": "gitlab.example" }, "sharedBranches": ["release"] } });
+    fs::write(machine.path("home/.config/ai-usage/config.json"), settings.to_string()).unwrap();
+    let wrote = |id: &str, host: &str, branch: &str| {
+        let began = Clock::from_environment().unwrap().now() - SignedDuration::from_hours(1);
+        let place = json!({ "branch": branch, "repository_url": format!("git@{host}:garden/allotment.git") });
+        let text = history(id, clone.to_str().unwrap(), 100)
+            .replace("2026-05-01T10:00:00.000Z", &format!("{began:.3}"))
+            .replace(
+                "\"originator\"",
+                &format!("\"git\":{place},\"thread_source\":\"user\",\"originator\""),
+            );
+        machine.codex_wrote(id, &text);
+    };
+    let tasks = || -> Vec<(String, String)> {
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let mut tasks = store
+            .prepare("SELECT origin_key, title FROM work_threads ORDER BY origin_key")
+            .unwrap();
+        let tasks = tasks.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        tasks.collect::<Result<_, _>>().unwrap()
+    };
+    let of = |branch: &str, title: &str| (format!("branch:{branch}"), title.to_owned());
+    for (id, host, branch) in [
+        ("a", "gh-work", "feature/a"),
+        ("b", "gh-work", "usual"),
+        ("c", "lab", "release"),
+    ] {
+        wrote(id, host, branch);
+    }
+
+    let engine = machine.serve().await;
+    machine.ran(CODEX).await;
+    machine.ask(Command::Publish).await;
+    let first = of("github.com/garden/allotment@feature/a", "feature/a");
+    assert_eq!(tasks(), slice::from_ref(&first));
+
+    let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+    store.execute("UPDATE work_threads SET title = 'My name'", ()).unwrap();
+    drop(store);
+    wrote("d", "gh-work", "feature/a");
+    wrote("e", "lab", "feature/e");
+    machine.ask(Command::RunSource { source_id: CODEX }).await;
+    machine.ask(Command::Publish).await;
+    let second = of("gitlab.example/garden/allotment@feature/e", "feature/e");
+    assert_eq!(tasks(), [(first.0, "My name".to_owned()), second]);
+    assert_eq!(engine.stop().await.0, Some(0));
+}
+
 #[tokio::test]
 async fn a_date_without_an_offset_is_one_of_the_machine() {
     let machine = Machine::new(&answering());

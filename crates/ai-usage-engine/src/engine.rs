@@ -361,7 +361,14 @@ impl Runtime {
         report::line(finished(removing.await, Phase::Recovery)?);
 
         go_on()?;
-        let publisher = Publisher::new(*clock, ConfigFiles::of(paths), log.clone(), store.clone());
+        let publisher = Publisher::new(
+            *clock,
+            ConfigFiles::of(paths),
+            paths.home.clone(),
+            log.clone(),
+            machine.clone(),
+            store.clone(),
+        );
         let published = unless_stuck(stopping, publisher.publish_first()).await;
         let published = published.ok_or(StartupFailure::Unnamed)?;
 

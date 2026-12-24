@@ -1,5 +1,5 @@
-//! The clones that hold the folders of the Sessions, for the harnesses that do not say it. The Rust counterpart of
-//! `readLocalGitRepository` in `packages/local-machine/src/local-git.ts`.
+//! The clones that hold the folders of the Sessions: where they came from, for the harnesses that do not say it, and
+//! their default branch. The Rust counterpart of `packages/local-machine/src/local-git.ts`.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -16,6 +16,7 @@ use crate::small_files::text_of;
 /// The directories above a folder that are looked at.
 const MAX_PARENTS: usize = 32;
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
+const MAX_HEAD_BYTES: u64 = 1024;
 
 /// The repositories of now, each looked for once. A folder may be gone, moved or cloned again since the Session.
 #[derive(Default)]
@@ -66,18 +67,26 @@ impl Repository {
     }
 }
 
-/// From the nearest `.git` that is a directory: a linked worktree has none, and its remotes are the ones of the checkout.
+/// The `.git` directories that hold a folder, the nearest one first. A linked worktree has a file of that name instead,
+/// and its remotes are the ones of the checkout.
+fn git_directories(folder: &str) -> impl Iterator<Item = PathBuf> {
+    let directories = and_above(folder).into_iter().flatten();
+    let named = directories.map(|directory| directory.join(".git"));
+    named.filter(|git| git.symlink_metadata().is_ok_and(|metadata| metadata.is_dir()))
+}
+
 fn repository_of(folder: &str) -> Option<Repository> {
-    for directory in and_above(folder)? {
-        let git = directory.join(".git");
-        if !git.symlink_metadata().is_ok_and(|metadata| metadata.is_dir()) {
-            continue;
-        }
-        if let Ok(config) = text_of(&git.join("config"), MAX_CONFIG_BYTES) {
-            return Repository::new(origin_in(&config)?);
-        }
-    }
-    None
+    let config = git_directories(folder).find_map(|git| text_of(&git.join("config"), MAX_CONFIG_BYTES).ok())?;
+    Repository::new(origin_in(&config)?)
+}
+
+/// The branch that the origin of the clone calls its default one, when the clone recorded it.
+pub fn default_branch_of(folder: &str) -> Option<String> {
+    static HEAD: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"^ref: refs/remotes/origin/([^\n\r\u{2028}\u{2029}]+?)\s*$"));
+    let git = git_directories(folder).next()?;
+    let head = text_of(&git.join("refs/remotes/origin/HEAD"), MAX_HEAD_BYTES).ok()?;
+    Some(HEAD.captures(&head)?.get(1)?.as_str().to_owned())
 }
 
 /// The address of `origin` in the configuration of a repository. It is empty when it has none.
@@ -128,4 +137,46 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
         }
     }
     resolved
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that stops says where")]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn a_clone_says_its_default_branch() {
+        let home = TempDir::new().unwrap();
+        let clone = home.path().canonicalize().unwrap().join("clone");
+        let origin = clone.join(".git/refs/remotes/origin");
+        fs::create_dir_all(&origin).unwrap();
+        let (folder, worktree) = (clone.join("a/b"), clone.join("worktree"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir(&worktree).unwrap();
+        fs::write(worktree.join(".git"), "gitdir: elsewhere").unwrap();
+        let default_of = |folder: &Path| default_branch_of(folder.to_str().unwrap());
+        assert_eq!(default_of(&folder), None);
+        for (head, branch) in [
+            ("ref: refs/remotes/origin/main\n", Some("main")),
+            ("ref: refs/remotes/origin/release/next \r\n", Some("release/next")),
+            ("ref: refs/remotes/other/main\n", None),
+            ("ref: refs/remotes/origin/a\nb\n", None),
+            ("0123456789abcdef\n", None),
+        ] {
+            fs::write(origin.join("HEAD"), head).unwrap();
+            assert_eq!(default_of(&folder).as_deref(), branch, "{head}");
+        }
+        fs::write(origin.join("HEAD"), "ref: refs/remotes/origin/main").unwrap();
+        // The one of the checkout, for a worktree and for a folder that is gone.
+        assert_eq!(default_of(&worktree).as_deref(), Some("main"));
+        assert_eq!(default_of(&clone.join("gone")).as_deref(), Some("main"));
+        assert_eq!(default_branch_of("clone"), None);
+        // The nearest one answers, also when it does not know.
+        fs::create_dir(folder.join(".git")).unwrap();
+        assert_eq!(default_of(&folder), None);
+    }
 }
