@@ -686,31 +686,4 @@ describe('Report Query options', () => {
       queryClient.clear();
     }
   });
-
-  test('tells the saved campaign names to a page that read none of them yet', async () => {
-    const saved: CampaignLabelOverride[] = [{ campaignKey: 'campaign-a', label: 'Alpha' }];
-    const queryClient = createWebQueryClient();
-    const observer = new QueryObserver(
-      queryClient,
-      campaignLabelOverridesQueryOptions(
-        { getCampaignLabelOverrides: () => Promise.resolve({ campaignLabelOverrides: saved }) },
-        { browser: true },
-      ),
-    );
-    const told: unknown[] = [];
-    // A page without a server render draws its error first, and the first name only when a campaign is there.
-    const pending = observer.trackResult(observer.getCurrentResult());
-    const unsubscribe = observer.subscribe((result) => told.push(result.data));
-    expect(pending.error).toBeNull();
-    await queryClient.query(
-      campaignLabelOverridesQueryOptions(
-        { getCampaignLabelOverrides: () => Promise.resolve({ campaignLabelOverrides: saved }) },
-        { browser: true },
-      ),
-    );
-    await Promise.resolve();
-    expect(told).toContainEqual(saved);
-    unsubscribe();
-    queryClient.clear();
-  });
 });

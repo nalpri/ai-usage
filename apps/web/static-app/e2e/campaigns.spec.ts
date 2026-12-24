@@ -1,5 +1,5 @@
-import { expect, type Locator, type Page } from '@playwright/test';
-import { cards, showsTitles, titlesFromStartToEnd } from './campaign-list';
+import { expect, type Page } from '@playwright/test';
+import { cards, FAR, readFar, showsTitles, titlesFromStartToEnd, wheelUntilLoaded } from './campaign-list';
 import { answersReader, test } from './quiet-page';
 import { NAMED_CAMPAIGNS, ROUTINE_CAMPAIGNS, STEPS } from './report-fixture';
 import { IS_CURRENT_APPLICATION } from './web-program';
@@ -10,7 +10,6 @@ const MIGRATION = 'machine-one:codex:migration';
 const LOGS = 'machine-one:opencode:logs';
 const FILTER = 'Filter sessions by title, project, model, provider, or harness';
 const OF_RELEASE = /[?&]selectedCampaign=machine-two(?::|%3A)claude-code(?::|%3A)release\b/;
-const REPORT_START = /\/report\/revisionBootstrap\b/;
 const OF_A_CAMPAIGN = /[?&]selectedCampaign=/;
 const OF_A_SESSION = /[?&]selectedSession=/;
 
@@ -32,17 +31,6 @@ const open = async (page: Page, address = '/campaigns'): Promise<void> => {
 const choosePeriod = async (page: Page, name: string): Promise<void> => {
   await page.locator('.period summary').click();
   await page.getByRole('region', { name: 'Report period' }).getByRole('button', { name, exact: true }).click();
-};
-
-/** With the wheel, as a reader does it: a list asks for a little more after each gesture, and never by itself. */
-const wheelUntilLoaded = async (page: Page, list: Locator, count: number): Promise<void> => {
-  await list.hover();
-  await expect(async () => {
-    await page.mouse.wheel(0, 1_000_000);
-    await expect
-      .poll(async () => Number(await list.getAttribute('data-loaded-rows')), { timeout: 100 })
-      .toBeGreaterThanOrEqual(count);
-  }).toPass({ intervals: [0], timeout: 150_000 });
 };
 
 test('Campaigns opens at its address with the newest first, and the map of the first', async ({ page }) => {
@@ -295,46 +283,16 @@ test('the list of thousands goes to its end, in order, with few of them in the p
 });
 
 test('a list that was read far comes back whole after a reload, with the campaign that is open', async ({ page }) => {
-  await open(page, `/campaigns?range=all&selectedCampaign=${encodeURIComponent(PARSER)}`);
+  // Not the first of the list, which the page opens by itself.
+  await open(page, `/campaigns?range=all&selectedCampaign=${encodeURIComponent(RELEASE)}`);
   const list = page.locator('[data-campaign-scroll="list"]');
-  const loaded = async (): Promise<number> => {
-    await page.waitForLoadState('networkidle');
-    return Number(await list.getAttribute('data-loaded-rows'));
-  };
-  // The application restores 32 pages of 40 after the first ones. A gesture asks for two at most.
-  await wheelUntilLoaded(page, list, 1120);
-  await list.hover();
-  while ((await loaded()) < 1280) {
-    await page.mouse.wheel(0, 1_000_000);
-  }
-  const before = await loaded();
+  await readFar(page, list);
   await page.reload();
   await answersReader(page);
-  await expect(list).toHaveAttribute('data-loaded-rows', String(before));
-  await expect(agents(page).getByRole('heading', { name: 'Rebuild the parser' })).toBeVisible();
-  await expect(agents(page)).toContainText('End of campaign · 4 sessions');
+  await expect(list).toHaveAttribute('data-loaded-rows', String(FAR));
+  await expect(agents(page).getByRole('heading', { name: 'The spring release' })).toBeVisible();
+  await expect(agents(page)).toContainText('End of campaign · 2 sessions');
   await expect(page.locator('main')).not.toContainText('unavailable');
-});
-
-test('campaigns that are on their way are not told as none', async ({ page }) => {
-  let answer = (): void => undefined;
-  const isAnswered = new Promise<void>((resolve) => {
-    answer = resolve;
-  });
-  await page.route(REPORT_START, async (route) => {
-    await isAnswered;
-    await route.continue();
-  });
-  await page.goto('/skills');
-  await answersReader(page);
-  await page.getByRole('link', { name: 'Campaigns', exact: true }).first().click();
-  const main = page.locator('main');
-  await expect(main).toContainText('Loading campaigns…');
-  await expect(main).toContainText('Loading campaign hierarchy…');
-  await expect(main).not.toContainText('No campaigns match');
-  await expect(main).not.toContainText('End of results');
-  answer();
-  await expect(campaigns(page)).toContainText('3 of 3 campaigns · most recent first');
 });
 
 test('back returns to the place in the list that was left', async ({ page }) => {

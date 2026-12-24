@@ -24,6 +24,11 @@ import { createSyntheticCampaignClient } from './campaigns-synthetic';
 export interface CampaignsPageData {
   readonly mode: RuntimeMode;
   readonly queryState: WebQueryHydrationState;
+  /**
+   * The static pages set this. No server draws a page for them, so the reader sees it before its first answer, and it
+   * tells what is loading and what could not be read. The application in use shows both as a report without a campaign.
+   */
+  readonly tellsUnanswered?: true;
 }
 
 export const deferredCampaignsPageData = (mode: RuntimeMode): CampaignsPageData => ({

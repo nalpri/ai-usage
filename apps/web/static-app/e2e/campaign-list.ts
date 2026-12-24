@@ -31,3 +31,42 @@ export const titlesFromStartToEnd = (list: Locator): Promise<string[]> =>
     }
     return [...titles.values()];
   });
+
+/** With the wheel, as a reader does it: a list asks for a little more after each gesture, and never by itself. */
+export const wheelUntilLoaded = async (page: Page, list: Locator, count: number): Promise<void> => {
+  await list.hover();
+  await expect(async () => {
+    await page.mouse.wheel(0, 1_000_000);
+    await expect
+      .poll(async () => Number(await list.getAttribute('data-loaded-rows')), { timeout: 100 })
+      .toBeGreaterThanOrEqual(count);
+  }).toPass({ intervals: [0], timeout: 150_000 });
+};
+
+/** What a reload restores at most: the first page of 40, and 32 after it. */
+export const FAR = 1320;
+
+/** Reads the list to exactly there, so that a restoration has no page to spare. */
+export const readFar = async (page: Page, list: Locator): Promise<void> => {
+  // What a gesture asked for can still be on its way, so a number counts when it is the same a moment later.
+  const loaded = async (): Promise<number> => {
+    let last = -1;
+    await expect
+      .poll(
+        async () => {
+          const before = last;
+          last = Number(await list.getAttribute('data-loaded-rows'));
+          return last === before;
+        },
+        { intervals: [300] },
+      )
+      .toBe(true);
+    return last;
+  };
+  await wheelUntilLoaded(page, list, FAR - 200);
+  // One gesture asks for one page when nothing else is on its way.
+  while ((await loaded()) < FAR) {
+    await page.mouse.wheel(0, 1_000_000);
+  }
+  await expect(list).toHaveAttribute('data-loaded-rows', String(FAR));
+};

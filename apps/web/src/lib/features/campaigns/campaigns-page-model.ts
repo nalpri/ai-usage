@@ -34,16 +34,29 @@ export interface CampaignMemberPage {
   readonly items: readonly SessionPresentationRow[];
 }
 
-/** Only an answer to what was asked can say that there is nothing. */
 export type CampaignAnswerState = 'answered' | 'failed' | 'loading';
 
-/** A failed request stays failed while it is asked again, so its Retry stays in place. */
-export const campaignAnswerStateFor = (input: {
+interface CampaignAnswer {
   readonly answersRequest: boolean;
   readonly isFetching: boolean;
+  /** Of the first page of the list, if there is one. */
+  readonly itemCount: number | undefined;
   readonly reportFailed: boolean;
   readonly requestFailed: boolean;
-}): CampaignAnswerState => {
+}
+
+/** What the page says of its campaigns beside the ones it shows. */
+export interface CampaignsTold {
+  /** How many there are, or null where that is not known. */
+  readonly count: number | null;
+  readonly hierarchy: CampaignAnswerState;
+  readonly list: CampaignAnswerState;
+  /** Whether it says, when it shows none, that none matches. */
+  readonly saysNone: boolean;
+}
+
+/** Only an answer to what was asked can say that there is nothing. A failure is one also while it is asked again. */
+const answerStateFor = (input: CampaignAnswer): CampaignAnswerState => {
   if (input.requestFailed) {
     return 'failed';
   }
@@ -54,6 +67,23 @@ export const campaignAnswerStateFor = (input: {
     return 'answered';
   }
   return input.reportFailed ? 'failed' : 'loading';
+};
+
+/** What the static pages say, which tell what has no answer. */
+export const unansweredCampaignsTold = (input: CampaignAnswer): CampaignsTold => {
+  const state = answerStateFor(input);
+  return { count: input.itemCount ?? null, hierarchy: state, list: state, saysNone: state === 'answered' };
+};
+
+/** What the application in use says: whatever is not being asked for is told as answered. */
+export const campaignsTold = (input: CampaignAnswer): CampaignsTold => {
+  const state = input.isFetching ? 'loading' : 'answered';
+  return {
+    count: input.itemCount ?? 0,
+    hierarchy: state,
+    list: input.requestFailed ? 'failed' : state,
+    saysNone: !input.isFetching,
+  };
 };
 
 const isKey = (key: string | undefined): key is string => Boolean(key);
