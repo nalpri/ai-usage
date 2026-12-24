@@ -1,5 +1,5 @@
 import type { JsonValue } from '../digest';
-import { type Observation, valueAt } from '../replay/action';
+import { type Action, type Observation, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import type { Fixture } from '../sandbox/fixture';
 import {
@@ -26,6 +26,7 @@ import {
   type OpenCodeCall,
   type OpenCodeLayout,
   STABLE,
+  summaryMark,
 } from './synthetic-opencode';
 
 const SOURCE = 'opencode.sessions';
@@ -51,6 +52,17 @@ const SESSIONS = [
   'beside the engine',
   'later',
   'summed up',
+  'cut',
+  'two models',
+  'unfinished',
+  'overlapping',
+  'untitled',
+  'without a name',
+  'zen',
+  'handed over there',
+  'handed over in one',
+  'handed over and damaged',
+  'in the grown log',
 ] as const;
 type Name = (typeof SESSIONS)[number];
 
@@ -64,14 +76,21 @@ const idOf = (name: Name): string => `ses_${name.replaceAll(' ', '')}`;
 const NAMES: ReadonlyMap<JsonValue, string> = new Map(SESSIONS.map((name) => [idOf(name), name]));
 const nameOf = (session: JsonValue): JsonValue => NAMES.get(session) ?? session;
 
-const CALL: OpenCodeCall = { cost: 0.25, input: 600, output: 100, read: 400 };
+const CALL: OpenCodeCall = { cost: 0.25, input: 600, output: 100, read: 400, reasoning: 20, write: 50 };
+const REFUSED: OpenCodeCall = { ...CALL, input: -1 };
+const DAY = 24 * 60 * 60;
 /** Work that OpenCode gives to Claude Code. The histories of Claude Code tell it. */
 const HANDED_OVER: OpenCodeCall = { ...CALL, provider: 'claude-agent' };
 
 interface Said {
   readonly calls?: readonly OpenCodeCall[];
+  /** Whether a record of it was cut short. */
+  readonly cut?: true;
   readonly directory?: string;
   readonly parent?: Name;
+  /** Whether OpenCode went on by itself. */
+  readonly prompted?: true;
+  readonly questions?: number;
   readonly title?: string;
 }
 
@@ -80,18 +99,29 @@ const sessionsIn =
   (layout: OpenCodeLayout) =>
   (
     name: Name,
-    { calls = [CALL], directory = '/work/repository', parent, title = `About ${name}` }: Said = {},
+    {
+      calls = [CALL],
+      cut,
+      directory = '/work/repository',
+      parent,
+      prompted,
+      questions = 1,
+      title = `About ${name}`,
+    }: Said = {},
   ): string => {
     const id = idOf(name);
     return [
       layout.session({
+        at: instant(name, 0),
         directory,
         id,
         title,
         ...(parent === undefined ? {} : { parent: idOf(parent) }),
       }),
-      layout.asked(id, instant(name, 0)),
+      ...Array.from({ length: questions }, (_, index) => layout.asked(id, instant(name, 20 * index))),
       ...calls.map((call, index) => layout.call(id, instant(name, index + 1), call)),
+      ...(prompted === undefined ? [] : [layout.prompted(id, instant(name, 10))]),
+      ...(cut === undefined ? [] : [layout.cut(id, instant(name, 11))]),
     ].join('\n');
   };
 const first = sessionsIn(FIRST_LAYOUT);
@@ -102,39 +132,71 @@ const PLAIN = first('plain', {
     { ...CALL, tools: 2 },
     { cost: 0.5, input: 100, output: 10 },
   ],
+  questions: 2,
 });
 
-/** The live database was migrated: it has the tables of both layouts, and what was said before stands in both. */
-const LIVE_AT_FIRST = [
-  FIRST_TABLES,
+const LIVE_ALONE = [FIRST_TABLES, PLAIN].join('\n');
+
+/**
+ * Then the live database is migrated: it has the tables of both layouts, and what was said before stands in both. The
+ * later one says that such an answer ended when it was migrated.
+ */
+const LIVE_MIGRATED = [
   LATER_TABLES,
-  PLAIN,
-  first('child', { parent: 'plain' }),
+  first('child', { parent: 'plain', prompted: true }),
   first('unpriced', { calls: [{ input: 700, model: UNPRICED_MODEL, output: 70, provider: 'someone' }] }),
   // What a subscription pays costs nothing by the call.
   first('subscribed', { calls: [{ cost: 0, input: 800, model: 'gpt-5.5', output: 80, provider: 'openai' }] }),
-  first('damaged', { calls: [{ ...CALL, input: -1 }, CALL] }),
+  first('damaged', { calls: [REFUSED, CALL] }),
+  first('cut', { cut: true }),
   first('in a repository', { directory: '/work/gardens/packages/web' }),
-  first('migrated'),
-  later('migrated', { calls: [{ ...CALL, input: 9000 }, CALL], title: 'Renamed since' }),
+  first('migrated', { calls: [{ ...CALL, tools: 2 }] }),
+  later('migrated', { calls: [{ ...CALL, seconds: DAY, tools: 2 }, CALL], title: 'Renamed since' }),
   first('in both'),
-  first('half handed over', { calls: [HANDED_OVER, { cost: 0.1, input: 50, output: 5 }] }),
+  first('half handed over', {
+    calls: [
+      { ...HANDED_OVER, tools: 3 },
+      { cost: 0.1, input: 50, output: 5, tools: 1 },
+    ],
+  }),
   first('handed over', { calls: [HANDED_OVER] }),
   first('handed over later'),
+  first('handed over in one', { calls: [HANDED_OVER] }),
+  first('handed over and damaged'),
   first('gone later'),
+  first('two models', {
+    calls: [
+      { input: 500, model: 'claude-haiku-4-5', output: 50 },
+      { ...CALL, input: 6000 },
+    ],
+  }),
+  first('unfinished', { calls: [CALL, { ...CALL, seconds: null }] }),
+  first('overlapping', { calls: [{ ...CALL, seconds: 90 }, CALL] }),
+  first('untitled', { title: ' ' }),
+  first('without a name', { title: 'New session' }),
+  first('zen', { calls: [{ ...CALL, provider: 'opencode' }] }),
 ].join('\n');
 
 const STABLE_AT_FIRST = [
   LATER_TABLES,
-  later('later', { calls: [{ ...CALL, tools: 1 }] }),
+  later('later', { calls: [{ ...CALL, model: 'gpt-5.5', provider: 'openai', tools: 1 }], cut: true, prompted: true }),
   LATER_LAYOUT.record(idOf('later'), instant('later', 2), 'made up', { input: 9000, output: 900 }),
   later('summed up'),
   LATER_LAYOUT.record(idOf('summed up'), instant('summed up', 2), 'compaction', { cost: 0.05, input: 700, output: 7 }),
+  summaryMark(idOf('summed up'), instant('summed up', 3)),
+  later('handed over there', { calls: [HANDED_OVER] }),
+  later('handed over in one'),
   later('in both', { calls: [{ cost: 9, input: 9000, output: 900 }] }),
 ].join('\n');
 
-/** The live database once it is back: one Session of the first ones as it was, and one whose work was all handed over. */
-const LIVE_IN_THE_END = [FIRST_TABLES, PLAIN, first('handed over later', { calls: [HANDED_OVER] })].join('\n');
+/** The live database once it is back. What cannot be read of a Session may be work that was not handed over. */
+const LIVE_IN_THE_END = [
+  FIRST_TABLES,
+  PLAIN,
+  first('damaged', { calls: [REFUSED] }),
+  first('handed over later', { calls: [HANDED_OVER] }),
+  first('handed over and damaged', { calls: [HANDED_OVER, REFUSED] }),
+].join('\n');
 const LIVE_WHILE_DISABLED = [LIVE_IN_THE_END, first('while disabled')].join('\n');
 
 const WHOLE = databaseOf(STABLE_AT_FIRST);
@@ -157,28 +219,56 @@ const REPOSITORY: Fixture['files'] = {
 };
 
 /** Every action that collects, in the order they happen. */
-const COLLECTIONS = ['closed', 'unchanged', 'locked', 'open', 'emptied', 'gone', 'back', 'disabled', 'resumed'];
+const COLLECTIONS = [
+  'alone',
+  'closed',
+  'unchanged',
+  'locked',
+  'let go',
+  'open',
+  'grown',
+  'emptied',
+  'gone',
+  'back',
+  'disabled',
+  'resumed',
+];
 const DATABASES = '<home>/.local/share/opencode';
 const POLICY = '<home>/.config/ai-usage/config.json';
 const LOG_AND_INDEX = ['opencode-stable.db-shm', 'opencode-stable.db-wal', 'opencode.db-shm', 'opencode.db-wal'];
-const MEASURES = ['calls', 'tokIn', 'tokCr', 'tokOut', 'costActual', 'costKnown', 'partial', 'turns', 'tools'];
+const MEASURES = [
+  'calls',
+  'tokIn',
+  'tokCr',
+  'tokCw',
+  'tokOut',
+  'costActual',
+  'costKnown',
+  'durationMs',
+  'partial',
+  'turns',
+  'tools',
+];
 
 /** What a call like `CALL` amounts to, but for what is said otherwise. */
 const counted = (session: Name, more: Row = {}): Row => ({
   calls: 1,
   costActual: 0.25,
   costKnown: true,
+  durationMs: 5000,
   partial: false,
   session,
   tokCr: 400,
+  tokCw: 50,
   tokIn: 600,
-  tokOut: 100,
+  tokOut: 120,
   tools: 0,
   turns: 1,
   ...more,
 });
 
 const described = (session: Name, more: Row = {}): Row => ({
+  model: 'anthropic/claude-sonnet-4-5',
   name: `About ${session}`,
   origin: '<absent>',
   parent: null,
@@ -189,6 +279,20 @@ const described = (session: Name, more: Row = {}): Row => ({
   ...more,
 });
 
+/** Two calls like `CALL`. */
+const TWICE: Row = { calls: 2, costActual: 0.5, tokCr: 800, tokCw: 100, tokIn: 1200, tokOut: 240 };
+
+const besideDatabase = (action: string, name: string): Row => ({
+  action,
+  change: 'added',
+  // An index has room for so much from the start.
+  content: name.endsWith('-wal') ? '' : { length: 32_768 },
+  kind: 'file',
+  mode: '600',
+  path: `${DATABASES}/${name}`,
+});
+const indexChanged = (action: string, name: string): Row => ({ ...besideDatabase(action, name), change: 'modified' });
+
 const byCollection = <Value>(tell: (action: string) => Value) =>
   Object.fromEntries(COLLECTIONS.map((action) => [action, tell(action)]));
 
@@ -196,10 +300,15 @@ const byCollection = <Value>(tell: (action: string) => Value) =>
 const from = (collection: string, after: JsonValue, before: JsonValue) =>
   byCollection((action) => (COLLECTIONS.indexOf(action) < COLLECTIONS.indexOf(collection) ? before : after));
 
-const REFUSED_CALL = 'metricValidation: 1';
+const REFUSED_RECORDS = 'metricValidation: 3';
 const UNKNOWN_TYPE = 'unrecognizedRecordType: 1';
 
-const read = (sessions: number) => ({ availability: 'detected', outcome: 'warning', reason: 'none', sessions });
+const read = (sessions: number, outcome = 'warning') => ({
+  availability: 'detected',
+  outcome,
+  reason: 'none',
+  sessions,
+});
 const notRead = (availability: string, reason: string) => ({
   availability,
   outcome: 'not-run',
@@ -215,14 +324,18 @@ const measured = (observation: Observation, action: string, names: readonly Name
   );
 };
 
+const inOrder = (sessions: readonly Row[]): Row[] =>
+  SESSIONS.flatMap((name) => sessions.filter(({ session }) => session === name));
+
 /** From which collection on a Session is stored, and as what: `active`, `deleted` or not at all. */
 const statusOf = (observation: Observation, name: Name) =>
   byCollection(
     (action) => storedSessions(observation, action, nameOf).find(({ session }) => session === name)?.status ?? null,
   );
 
+const HANDED_OVER_IN_THE_END: readonly Name[] = ['handed over', 'handed over later', 'handed over there'];
 /** All but those whose work was handed over, by the order of their hours. */
-const IN_THE_END = SESSIONS.filter((name) => name !== 'handed over' && name !== 'handed over later');
+const IN_THE_END = SESSIONS.filter((name) => !HANDED_OVER_IN_THE_END.includes(name));
 
 const namesIn = (observation: Observation, step: string): JsonValue[] =>
   listIn(stepsOf(observation, 'served')[step] ?? null, ['stdout'])
@@ -234,22 +347,12 @@ export const collectionOpencodeHistories: Scenario = {
     ...sharedCases('collection.opencode-histories', {
       files: [
         // SQLite makes these beside a database that was closed, for a reader that may write there, and leaves them.
-        ...LOG_AND_INDEX.map((name) => ({
-          action: 'closed',
-          change: 'added',
-          ...(name.endsWith('-wal') ? { content: '' } : {}),
-          kind: 'file',
-          mode: '600',
-          path: `${DATABASES}/${name}`,
-        })),
-        // It counts its readers in the index.
-        ...['opencode-stable.db-shm', 'opencode.db-shm'].map((name) => ({
-          action: 'open',
-          change: 'modified',
-          kind: 'file',
-          mode: '600',
-          path: `${DATABASES}/${name}`,
-        })),
+        ...LOG_AND_INDEX.filter((name) => name.startsWith('opencode.db')).map((name) => besideDatabase('alone', name)),
+        ...LOG_AND_INDEX.map((name) => besideDatabase('closed', name)),
+        // A reader notes in the index how far it reads, unless whoever wrote last has read as far.
+        indexChanged('let go', 'opencode.db-shm'),
+        indexChanged('open', 'opencode-stable.db-shm'),
+        indexChanged('open', 'opencode.db-shm'),
         // And takes a log away that stands beside an empty database.
         { action: 'emptied', change: 'removed', path: `${DATABASES}/opencode.db-wal` },
         {
@@ -261,55 +364,90 @@ export const collectionOpencodeHistories: Scenario = {
           path: POLICY,
         },
         { action: 'enable', change: 'modified', content: {}, kind: 'file', mode: '600', path: POLICY },
-        { action: 'served', change: 'modified', kind: 'file', mode: '600', path: `${DATABASES}/opencode.db-shm` },
+        indexChanged('served', 'opencode.db-shm'),
       ],
     }),
     {
       expected: [
-        counted('plain', { calls: 2, costActual: 0.75, tokIn: 700, tokOut: 110, tools: 2 }),
+        counted('plain', {
+          calls: 2,
+          costActual: 0.75,
+          durationMs: 10_000,
+          tokIn: 700,
+          tokOut: 130,
+          tools: 2,
+          turns: 2,
+        }),
         counted('child'),
-        counted('unpriced', { costActual: null, costKnown: false, tokCr: 0, tokIn: 700, tokOut: 70 }),
-        counted('subscribed', { costActual: 0, tokCr: 0, tokIn: 800, tokOut: 80 }),
+        counted('unpriced', { costActual: null, costKnown: false, tokCr: 0, tokCw: 0, tokIn: 700, tokOut: 70 }),
+        counted('subscribed', { costActual: 0, tokCr: 0, tokCw: 0, tokIn: 800, tokOut: 80 }),
         counted('damaged'),
+        counted('cut'),
+        // What one of two answers cost is not what both cost.
+        counted('two models', { calls: 2, costActual: null, durationMs: 10_000, tokIn: 6500, tokOut: 170 }),
+        counted('unfinished', { ...TWICE, partial: true }),
+        counted('overlapping', { ...TWICE, durationMs: 90_000 }),
       ],
       id: 'collection.opencode-histories/first-layout',
       project: (observation) =>
-        measured(observation, 'closed', ['plain', 'child', 'unpriced', 'subscribed', 'damaged']),
+        measured(observation, 'closed', [
+          'plain',
+          'child',
+          'unpriced',
+          'subscribed',
+          'damaged',
+          'cut',
+          'two models',
+          'unfinished',
+          'overlapping',
+        ]),
     },
     {
-      // A summary is a call of its own, and a record of an unknown type counts nothing.
+      // A summary is a call of its own. A record of an unknown type counts nothing, nor does the mark of a summary.
       expected: [
         counted('later', { tools: 1 }),
-        counted('summed up', { calls: 2, costActual: 0.3, tokIn: 1300, tokOut: 107 }),
+        counted('summed up', { calls: 2, costActual: 0.3, durationMs: 10_000, tokIn: 1300, tokOut: 127 }),
       ],
       id: 'collection.opencode-histories/later-layout',
       project: (observation) => measured(observation, 'closed', ['later', 'summed up']),
     },
     {
       // What was said before the migration is told by the first layout, and the rest by the later one.
-      expected: [counted('migrated', { calls: 2, costActual: 0.5, tokCr: 800, tokIn: 1200, tokOut: 200 })],
+      expected: [counted('migrated', { ...TWICE, durationMs: 10_000, tools: 2 })],
       id: 'collection.opencode-histories/migrated-database',
       project: (observation) => measured(observation, 'closed', ['migrated']),
     },
     {
       // The live database tells it as long as it can be read and has it.
-      expected: { ...from('back', 9000, 600), locked: 9000 },
+      expected: { ...from('back', 9000, 600), alone: null, locked: 9000 },
       id: 'collection.opencode-histories/session-in-both-databases',
       project: (observation) =>
         byCollection((action) => measured(observation, action, ['in both'], ['tokIn'])[0]?.tokIn ?? null),
     },
     {
       // What is left of a Session is said to be a part of it. One without a call of its own is none.
-      expected: [counted('half handed over', { costActual: 0.1, partial: true, tokCr: 0, tokIn: 50, tokOut: 5 })],
+      expected: [
+        counted('half handed over', {
+          costActual: 0.1,
+          partial: true,
+          tokCr: 0,
+          tokCw: 0,
+          tokIn: 50,
+          tokOut: 5,
+          tools: 1,
+        }),
+        counted('handed over in one'),
+      ],
       id: 'collection.opencode-histories/work-that-claude-code-tells',
-      project: (observation) => measured(observation, 'closed', ['half handed over', 'handed over']),
+      project: (observation) =>
+        measured(observation, 'closed', ['half handed over', 'handed over', 'handed over there', 'handed over in one']),
     },
     {
       expected: [
         described('plain'),
         described('child', { origin: 'subagent', parent: 'plain' }),
-        described('unpriced', { provider: 'someone' }),
-        described('subscribed', { provider: 'Codex sub (OC)' }),
+        described('unpriced', { model: `someone/${UNPRICED_MODEL}`, provider: 'someone' }),
+        described('subscribed', { model: 'openai/gpt-5.5', provider: 'Codex sub (OC)' }),
         described('damaged'),
         described('in a repository', { project: 'web', repository: 'team/gardens' }),
         described('migrated', { name: 'Renamed since' }),
@@ -317,13 +455,23 @@ export const collectionOpencodeHistories: Scenario = {
         described('half handed over'),
         described('handed over later'),
         described('gone later'),
-        described('later'),
+        described('later', { model: 'openai/gpt-5.5', provider: 'OpenAI API' }),
         described('summed up'),
+        described('cut'),
+        // The one that did more of the work.
+        described('two models'),
+        described('unfinished'),
+        described('overlapping'),
+        described('untitled', { name: 'ses_untitl' }),
+        described('without a name', { name: 'ses_withou' }),
+        described('zen', { model: 'opencode/claude-sonnet-4-5', provider: 'OpenCode Zen' }),
+        described('handed over in one'),
+        described('handed over and damaged'),
       ],
       id: 'collection.opencode-histories/who-and-where',
       project: (observation) =>
-        storedSessions(observation, 'closed', nameOf).map((session) => ({
-          ...pick(session, ['session', 'name', 'provider', 'project', 'origin']),
+        inOrder(storedSessions(observation, 'closed', nameOf)).map((session) => ({
+          ...pick(session, ['session', 'name', 'model', 'provider', 'project', 'origin']),
           parent: nameOf(valueAt(session.source ?? null, ['parentSourceSessionId']) ?? null),
           repository: valueAt(session.source ?? null, ['vcs', 'repository', 'ownerPath']) ?? null,
         })),
@@ -339,7 +487,14 @@ export const collectionOpencodeHistories: Scenario = {
       project: (observation) => statusOf(observation, 'in the log of the killed one'),
     },
     {
-      expected: from('open', 'active', null),
+      // OpenCode writes to the log that was read just before, and has begun to write more.
+      expected: from('grown', 'active', null),
+      id: 'collection.opencode-histories/log-that-grows',
+      project: (observation) => statusOf(observation, 'in the grown log'),
+    },
+    {
+      // Nothing but the lock is gone.
+      expected: from('let go', 'active', null),
       id: 'collection.opencode-histories/locked-database-is-read-later',
       project: (observation) => statusOf(observation, 'behind the lock'),
     },
@@ -350,7 +505,16 @@ export const collectionOpencodeHistories: Scenario = {
       project: (observation) => statusOf(observation, 'gone later'),
     },
     {
-      expected: from('back', 'deleted', 'active'),
+      // What could not be read of them may be work that OpenCode did itself.
+      expected: { damaged: from('closed', 'active', null), handedOver: from('closed', 'active', null) },
+      id: 'collection.opencode-histories/session-that-is-damaged-later',
+      project: (observation) => ({
+        damaged: statusOf(observation, 'damaged'),
+        handedOver: statusOf(observation, 'handed over and damaged'),
+      }),
+    },
+    {
+      expected: { ...from('back', 'deleted', 'active'), alone: null },
       id: 'collection.opencode-histories/session-handed-over-later',
       project: (observation) => statusOf(observation, 'handed over later'),
     },
@@ -362,15 +526,18 @@ export const collectionOpencodeHistories: Scenario = {
     {
       expected: {
         absent: notRead('not-detected', 'input-missing'),
-        back: read(4),
-        closed: read(13),
+        alone: read(1, 'success'),
+        back: read(5),
+        closed: read(22),
         disabled: notRead('detected', 'policy-disabled'),
         emptied: read(0),
         gone: read(0),
-        locked: read(3),
-        open: read(16),
-        resumed: read(5),
-        unchanged: read(13),
+        grown: read(26),
+        'let go': read(23),
+        locked: read(4),
+        open: read(25),
+        resumed: read(6),
+        unchanged: read(22),
       },
       id: 'collection.opencode-histories/source-states',
       project: (observation) => ({
@@ -381,18 +548,25 @@ export const collectionOpencodeHistories: Scenario = {
     {
       // Neither a database that is not there nor a Session that is told elsewhere is one of them.
       expected: {
-        back: [UNKNOWN_TYPE],
-        closed: [REFUSED_CALL, UNKNOWN_TYPE],
+        alone: [],
+        back: [REFUSED_RECORDS, UNKNOWN_TYPE],
+        closed: [REFUSED_RECORDS, UNKNOWN_TYPE],
         disabled: [],
-        emptied: ['sqlite.identityChanged: no number', 'opencode.schema: no number'],
+        emptied: ['opencode.schema: no number'],
         gone: ['openDatabase: no number'],
-        locked: ['openDatabase: no number', UNKNOWN_TYPE],
-        open: [REFUSED_CALL, UNKNOWN_TYPE],
-        resumed: [UNKNOWN_TYPE],
-        unchanged: [REFUSED_CALL, UNKNOWN_TYPE],
+        grown: [REFUSED_RECORDS, UNKNOWN_TYPE],
+        'let go': [REFUSED_RECORDS, UNKNOWN_TYPE],
+        locked: ['openDatabase: no number', 'metricValidation: 1', UNKNOWN_TYPE],
+        open: [REFUSED_RECORDS, UNKNOWN_TYPE],
+        resumed: [REFUSED_RECORDS, UNKNOWN_TYPE],
+        unchanged: [REFUSED_RECORDS, UNKNOWN_TYPE],
       },
       id: 'collection.opencode-histories/what-was-left-out-is-said',
-      project: (observation) => byCollection((action) => warningsIn(observation, action, SOURCE)),
+      project: (observation) => ({
+        ...byCollection((action) => warningsIn(observation, action, SOURCE)),
+        // Why the emptied database cannot be read depends on whether the log beside it was taken away.
+        emptied: warningsIn(observation, 'emptied', SOURCE).slice(1),
+      }),
     },
     {
       expected: {
@@ -408,15 +582,18 @@ export const collectionOpencodeHistories: Scenario = {
     },
     {
       expected: {
-        back: 15,
-        closed: 13,
-        disabled: 15,
-        emptied: 16,
-        gone: 16,
-        locked: 13,
-        open: 16,
-        resumed: 16,
-        unchanged: 13,
+        alone: 1,
+        back: 25,
+        closed: 22,
+        disabled: 25,
+        emptied: 26,
+        gone: 26,
+        grown: 26,
+        'let go': 23,
+        locked: 22,
+        open: 25,
+        resumed: 26,
+        unchanged: 22,
       },
       id: 'collection.opencode-histories/served-sessions',
       project: (observation) => byCollection((action) => servedIn(observation, action)?.row_count ?? null),
@@ -431,50 +608,64 @@ export const collectionOpencodeHistories: Scenario = {
   fixture: { files: { ...machineFiles, ...REPOSITORY }, id: 'collection.opencode-histories', tools: {}, version: 1 },
   id: 'collection.opencode-histories',
   perform: async ({ play, remove, start, write }) => {
-    const opencode = (file: string, statements: string, number: number, more: { readonly alone?: true } = {}) =>
-      start('opencode-writer.ts', { ...more, file: `<home>/${file}`, modifiedAt: written(number), statements });
-    const database = (file: string, statements: string, number: number) =>
-      databaseFile(file, databaseOf(statements), written(number));
+    // How many actions there were. Each comes five minutes after the last one.
+    let done = 0;
+    const next = async (name: string, action: (sequence: number) => Action): Promise<void> => {
+      const time = pass(done);
+      done += 1;
+      await play(name, action(done), time);
+    };
+    const collect = (name: string) => next(name, (sequence) => collecting(sequence, 'opencode'));
+    const allow = (name: string, enabled: boolean) => next(name, (sequence) => allowing(sequence, SOURCE, enabled));
+    const opencode = (
+      file: string,
+      statements: string,
+      more: { readonly alone?: true; readonly begun?: string } = {},
+    ) => start('opencode-writer.ts', { ...more, file: `<home>/${file}`, modifiedAt: written(done), statements });
+    const used = async (file: string, statements: string) => (await opencode(file, statements)).close();
+    const database = (file: string, bytes: Uint8Array) => databaseFile(file, bytes, written(done));
 
-    await play('absent', collecting(1, 'opencode'), pass(0));
-    for (const [file, statements] of [
-      [LIVE, LIVE_AT_FIRST],
-      [STABLE, STABLE_AT_FIRST],
-    ] as const) {
-      const used = await opencode(file, statements, 1);
-      await used.close();
-    }
-    await play('closed', collecting(2, 'opencode'), pass(1));
-    await play('unchanged', collecting(3, 'opencode'), pass(2));
+    await collect('absent');
+    await used(LIVE, LIVE_ALONE);
+    await collect('alone');
+    await used(LIVE, LIVE_MIGRATED);
+    await used(STABLE, STABLE_AT_FIRST);
+    await collect('closed');
+    await collect('unchanged');
 
-    const alone = await opencode(LIVE, first('behind the lock'), 3, { alone: true });
-    await play('locked', collecting(4, 'opencode'), pass(3));
-    await alone.close();
+    const alone = await opencode(LIVE, first('behind the lock'), { alone: true });
+    await collect('locked');
+    // It leaves the database and its log as they are.
+    await alone.kill();
+    await collect('let go');
 
-    const killed = await opencode(STABLE, later('in the log of the killed one'), 4);
+    const killed = await opencode(STABLE, later('in the log of the killed one'));
     await killed.kill();
-    const open = await opencode(LIVE, first('in the log'), 4);
-    await play('open', collecting(5, 'opencode'), pass(4));
+    const open = await opencode(LIVE, first('in the log'));
+    await collect('open');
+    const again = await opencode(LIVE, first('in the grown log'), { begun: "UPDATE session SET title = 'Not yet'" });
+    await collect('grown');
+    await again.close();
     await open.close();
 
     await remove([`${STABLE}-shm`, `${STABLE}-wal`]);
-    await write({ ...EMPTIED, ...databaseFile(STABLE, FOREIGN, written(5)) });
-    await play('emptied', collecting(6, 'opencode'), pass(5));
+    await write({ ...EMPTIED, ...database(STABLE, FOREIGN) });
+    await collect('emptied');
     await remove([LIVE, `${LIVE}-wal`]);
-    await write(databaseFile(STABLE, CUT, written(6)));
-    await play('gone', collecting(7, 'opencode'), pass(6));
-    await write({ ...database(LIVE, LIVE_IN_THE_END, 7), ...databaseFile(STABLE, WHOLE, written(7)) });
-    await play('back', collecting(8, 'opencode'), pass(7));
+    await write(database(STABLE, CUT));
+    await collect('gone');
+    await write({ ...database(LIVE, databaseOf(LIVE_IN_THE_END)), ...database(STABLE, WHOLE) });
+    await collect('back');
 
-    await play('disable', allowing(9, SOURCE, false), pass(8));
-    await write(database(LIVE, LIVE_WHILE_DISABLED, 9));
-    await play('disabled', collecting(10, 'opencode'), pass(9));
-    await play('enable', allowing(11, SOURCE, true), pass(10));
-    await play('resumed', collecting(12, 'opencode'), pass(11));
+    await allow('disable', false);
+    await write(database(LIVE, databaseOf(LIVE_WHILE_DISABLED)));
+    await collect('disabled');
+    await allow('enable', true);
+    await collect('resumed');
 
-    const beside = await opencode(LIVE, first('beside the engine'), 12);
+    const beside = await opencode(LIVE, first('beside the engine'));
     const steps = { fresh: cli('--json'), stored: cli('report', '--stored', '--json') };
-    await play('served', { besideEngine: true, kind: 'steps', steps }, pass(12));
+    await next('served', () => ({ besideEngine: true, kind: 'steps', steps }));
     await beside.close();
   },
 };

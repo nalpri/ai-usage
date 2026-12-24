@@ -10,10 +10,13 @@ const SCHEMA = 'packages/local-machine/src/opencode-schema.ts';
 
 /** Every action from which on the store holds Sessions of OpenCode. What is stored wrong stays wrong. */
 const STORED = [
+  'alone',
   'closed',
   'unchanged',
   'locked',
+  'let go',
   'open',
+  'grown',
   'emptied',
   'gone',
   'back',
@@ -25,7 +28,7 @@ const STORED = [
 ];
 const since = (action: string): readonly string[] => STORED.slice(STORED.indexOf(action));
 /** Every action that reads a database of OpenCode, and says what it found. */
-const READ = ['closed', 'unchanged', 'locked', 'open', 'back', 'enable', 'resumed', 'served'];
+const READ = ['closed', 'unchanged', 'locked', 'let go', 'open', 'grown', 'back', 'enable', 'resumed', 'served'];
 
 export const OPENCODE_MUTATIONS: readonly Mutation[] = [
   {
@@ -46,10 +49,23 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
       'source-states',
       'what-was-left-out-is-said',
       'who-and-where',
+      'work-that-claude-code-tells',
     ],
     parity: {
-      'parity.result': ['closed', 'unchanged', 'locked', 'open', 'emptied', 'back', 'enable', 'resumed', 'served'],
-      'parity.stored': STORED,
+      'parity.result': [
+        'closed',
+        'unchanged',
+        'locked',
+        'let go',
+        'open',
+        'grown',
+        'emptied',
+        'back',
+        'enable',
+        'resumed',
+        'served',
+      ],
+      'parity.stored': since('closed'),
     },
     scenario: collectionOpencodeHistories,
   },
@@ -61,8 +77,8 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
       to: 'if (claimedByEarlierSchemas.size < 0) {',
     },
     id: 'migrated-call-counts-twice',
-    invariants: ['migrated-database'],
-    parity: { 'parity.result': ['served'], 'parity.stored': STORED },
+    invariants: ['engine-that-serves', 'migrated-database'],
+    parity: { 'parity.result': ['served'], 'parity.stored': since('closed') },
     scenario: collectionOpencodeHistories,
   },
   {
@@ -76,8 +92,9 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
       'session-in-both-databases',
       'source-states',
       'who-and-where',
+      'work-that-claude-code-tells',
     ],
-    parity: { 'parity.result': READ, 'parity.stored': STORED },
+    parity: { 'parity.result': READ, 'parity.stored': since('closed') },
     scenario: collectionOpencodeHistories,
   },
   {
@@ -89,7 +106,27 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
     },
     id: 'session-in-both-databases-comes-twice',
     invariants: ['session-in-both-databases', 'source-states', 'unchanged-histories-write-nothing'],
-    parity: { 'parity.result': ['closed', 'unchanged', 'open'], 'parity.stored': STORED },
+    parity: { 'parity.result': ['closed', 'unchanged', 'let go', 'open', 'grown'], 'parity.stored': since('closed') },
+    scenario: collectionOpencodeHistories,
+  },
+  {
+    // As if a collection without a word had nothing to tell.
+    fault: {
+      file: COLLECTOR,
+      from: 'const metricWarning = metricValidationWarning(',
+      kind: 'source',
+      to: 'if (warnings.length + rejectedMetricRecords + unrecognizedRecords === 0) { liveRows.length = 0; } const metricWarning = metricValidationWarning(',
+    },
+    id: 'collection-without-a-warning-is-empty',
+    invariants: ['served-sessions', 'source-states'],
+    parity: { 'parity.result': ['alone'], 'parity.stored': STORED },
+    scenario: collectionOpencodeHistories,
+  },
+  {
+    fault: { file: SCHEMA, from: "kinds.push('v2');", kind: 'source', to: "kinds.unshift('v2');" },
+    id: 'copy-of-a-migrated-call-is-told',
+    invariants: ['engine-that-serves', 'migrated-database'],
+    parity: { 'parity.result': ['served'], 'parity.stored': since('closed') },
     scenario: collectionOpencodeHistories,
   },
   {
@@ -103,10 +140,88 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
       'who-and-where',
       'work-that-claude-code-tells',
     ],
-    parity: {
-      'parity.result': ['closed', 'unchanged', 'open', 'back', 'enable', 'resumed', 'served'],
-      'parity.stored': STORED,
+    parity: { 'parity.result': READ, 'parity.stored': since('closed') },
+    scenario: collectionOpencodeHistories,
+  },
+  {
+    fault: {
+      file: COLLECTOR,
+      from: 'const decoded = decodeOpenCodeMessageColumns(row);',
+      kind: 'source',
+      to: "const decoded = decodeOpenCodeMessageColumns(isCurrent && row.provider_id === 'claude-agent' ? { ...row, provider_id: 'anthropic' } : row);",
     },
+    id: 'work-handed-over-in-the-later-layout-counts',
+    invariants: [
+      'engine-that-serves',
+      'served-sessions',
+      'source-states',
+      'who-and-where',
+      'work-that-claude-code-tells',
+    ],
+    parity: { 'parity.result': READ, 'parity.stored': since('closed') },
+    scenario: collectionOpencodeHistories,
+  },
+  {
+    fault: {
+      file: COLLECTOR,
+      from: 'if (!facts.rejectedSessionIds.has(sid)) {',
+      kind: 'source',
+      to: 'if (sid.length > 0) {',
+    },
+    id: 'session-with-a-refused-call-is-retired',
+    invariants: ['engine-that-serves', 'served-sessions', 'session-that-is-damaged-later'],
+    parity: { 'parity.result': ['served'], 'parity.stored': since('back') },
+    scenario: collectionOpencodeHistories,
+  },
+  {
+    fault: {
+      file: COLLECTOR,
+      from: "FROM message WHERE json_valid(data) AND json_extract(data, '$.role') = 'assistant' ORDER BY",
+      kind: 'source',
+      to: "FROM message WHERE json_extract(data, '$.role') = 'assistant' ORDER BY",
+    },
+    id: 'cut-record-fails-the-database',
+    invariants: [
+      'engine-that-serves',
+      'first-layout',
+      'locked-database-is-read-later',
+      'log-of-a-running-opencode',
+      'log-that-grows',
+      'migrated-database',
+      'served-sessions',
+      'session-handed-over-later',
+      'session-in-both-databases',
+      'session-no-longer-there',
+      'session-that-is-damaged-later',
+      'source-states',
+      'what-was-left-out-is-said',
+      'who-and-where',
+      'work-that-claude-code-tells',
+    ],
+    parity: {
+      'parity.result': [
+        'closed',
+        'unchanged',
+        'locked',
+        'let go',
+        'open',
+        'grown',
+        'emptied',
+        'gone',
+        'back',
+        'disable',
+        'disabled',
+        'served',
+      ],
+      'parity.stored': since('closed'),
+    },
+    scenario: collectionOpencodeHistories,
+  },
+  {
+    fault: { file: FACTS, from: 'cacheWrite: cacheWrite.value,', kind: 'source', to: 'cacheWrite: 0,' },
+    id: 'tokens-written-to-the-cache-are-lost',
+    invariants: ['first-layout', 'later-layout', 'migrated-database', 'work-that-claude-code-tells'],
+    parity: { 'parity.result': ['served'], 'parity.stored': STORED },
     scenario: collectionOpencodeHistories,
   },
   {
@@ -125,7 +240,7 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
     },
     id: 'summary-of-opencode-is-not-counted',
     invariants: ['later-layout'],
-    parity: { 'parity.result': ['served'], 'parity.stored': STORED },
+    parity: { 'parity.result': ['served'], 'parity.stored': since('closed') },
     scenario: collectionOpencodeHistories,
   },
   {
@@ -139,8 +254,10 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
     id: 'log-of-opencode-is-not-read',
     invariants: [
       'engine-that-serves',
+      'locked-database-is-read-later',
       'log-of-a-killed-opencode',
       'log-of-a-running-opencode',
+      'log-that-grows',
       'public-files',
       'served-sessions',
       'session-in-both-databases',
@@ -148,8 +265,8 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
       'what-was-left-out-is-said',
     ],
     parity: {
-      'parity.files': ['closed', 'open', 'emptied', 'served'],
-      'parity.result': ['locked', 'open', 'emptied', 'served'],
+      'parity.files': ['alone', 'closed', 'let go', 'open', 'emptied', 'served'],
+      'parity.result': ['locked', 'let go', 'open', 'grown', 'emptied', 'gone', 'served'],
       'parity.stored': since('locked'),
     },
     scenario: collectionOpencodeHistories,
@@ -164,7 +281,7 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
     },
     id: 'reader-changes-the-database-of-opencode',
     invariants: ['public-files'],
-    parity: { 'parity.files': ['closed', 'open'] },
+    parity: { 'parity.files': ['alone', 'closed', 'let go', 'open'] },
     scenario: collectionOpencodeHistories,
   },
   {
@@ -180,6 +297,7 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
       'locked-database-is-read-later',
       'log-of-a-killed-opencode',
       'log-of-a-running-opencode',
+      'log-that-grows',
       'public-files',
       'served-sessions',
       'session-in-both-databases',
@@ -187,9 +305,9 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
       'what-was-left-out-is-said',
     ],
     parity: {
-      'parity.files': ['open', 'served'],
-      'parity.result': ['open', 'emptied', 'gone', 'served'],
-      'parity.stored': since('open'),
+      'parity.files': ['let go', 'open', 'grown', 'served'],
+      'parity.result': ['let go', 'open', 'grown', 'emptied', 'gone', 'served'],
+      'parity.stored': since('let go'),
     },
     scenario: collectionOpencodeHistories,
   },
@@ -203,7 +321,10 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
     id: 'growing-log-is-no-change',
     invariants: [
       'engine-that-serves',
+      'locked-database-is-read-later',
       'log-of-a-killed-opencode',
+      'log-of-a-running-opencode',
+      'log-that-grows',
       'public-files',
       'served-sessions',
       'session-in-both-databases',
@@ -211,9 +332,77 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
       'what-was-left-out-is-said',
     ],
     parity: {
-      'parity.files': ['open'],
-      'parity.result': ['locked', 'open', 'served'],
+      'parity.files': ['let go', 'open'],
+      'parity.result': ['locked', 'let go', 'open', 'grown', 'emptied', 'gone', 'served'],
       'parity.stored': since('locked'),
+    },
+    scenario: collectionOpencodeHistories,
+  },
+  {
+    // That the log holds something is all that is looked at.
+    fault: {
+      file: FINGERPRINT,
+      from: 'Effect.map((metadata) => (metadata?.size === 0 ? null : metadata)),',
+      kind: 'source',
+      to: 'Effect.map((metadata) => (metadata?.size ? { ...metadata, mtimeMs: 0, size: 1 } : null)),',
+    },
+    id: 'log-that-grows-is-the-same-log',
+    invariants: [
+      'engine-that-serves',
+      'log-of-a-running-opencode',
+      'log-that-grows',
+      'public-files',
+      'served-sessions',
+      'source-states',
+    ],
+    parity: {
+      'parity.files': ['open'],
+      'parity.result': ['open', 'grown', 'emptied', 'gone', 'served'],
+      'parity.stored': since('open'),
+    },
+    scenario: collectionOpencodeHistories,
+  },
+  {
+    // What could not be read is kept as what the database holds, until the database changes.
+    fault: {
+      file: COLLECTOR,
+      from: 'Effect.map(readOpenCodeDatabase(dbPath, storage, source), (reading) => ({ cacheable: true, reading })),',
+      kind: 'source',
+      to: "Effect.map(readOpenCodeDatabase(dbPath, storage, source).pipe(Effect.catch((error) => Effect.succeed({ observations: [], rejected: 0, rejectedMetricRecords: 0, retiredSourceSessionIds: [], rows: [], truncated: false, unrecognizedRecords: 0, unrecognizedTypes: [], warnings: [localHistoryWarningFromError(error, { harness: 'opencode', message: 'Failed to read OpenCode ' + source + ' database' })] }))), (reading) => ({ cacheable: true, reading })),",
+    },
+    id: 'database-that-was-locked-stays-unread',
+    invariants: [
+      'locked-database-is-read-later',
+      'public-files',
+      'served-sessions',
+      'session-in-both-databases',
+      'source-states',
+      'what-was-left-out-is-said',
+    ],
+    parity: { 'parity.files': ['let go'], 'parity.result': ['let go', 'emptied'], 'parity.stored': since('locked') },
+    scenario: collectionOpencodeHistories,
+  },
+  {
+    fault: {
+      file: READER,
+      from: "db.exec('PRAGMA cache_size = -65536');",
+      kind: 'source',
+      to: "db.exec('PRAGMA cache_size = -65536'); if (dbPath.includes('opencode')) { const writer = new Database(dbPath); try { writer.exec('BEGIN IMMEDIATE; ROLLBACK'); } finally { writer.close(); } }",
+    },
+    id: 'reader-takes-the-lock-of-opencode',
+    invariants: [
+      'engine-that-serves',
+      'log-that-grows',
+      'public-files',
+      'served-sessions',
+      'session-in-both-databases',
+      'source-states',
+      'what-was-left-out-is-said',
+    ],
+    parity: {
+      'parity.files': ['grown'],
+      'parity.result': ['grown', 'emptied', 'served'],
+      'parity.stored': since('grown'),
     },
     scenario: collectionOpencodeHistories,
   },
@@ -237,8 +426,11 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
       to: 'continue;\n            }\n            tokenRows++;',
     },
     id: 'refused-call-is-not-said',
-    invariants: ['what-was-left-out-is-said'],
-    parity: { 'parity.result': ['closed', 'unchanged', 'open'] },
+    invariants: ['engine-that-serves', 'served-sessions', 'session-that-is-damaged-later', 'what-was-left-out-is-said'],
+    parity: {
+      'parity.result': ['closed', 'unchanged', 'let go', 'open', 'grown', 'back', 'enable', 'resumed', 'served'],
+      'parity.stored': since('back'),
+    },
     scenario: collectionOpencodeHistories,
   },
   {
@@ -249,7 +441,7 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
       to: 'if (unrecognizedWarning === undefined) {',
     },
     id: 'unknown-record-is-not-said',
-    invariants: ['source-states', 'what-was-left-out-is-said'],
+    invariants: ['what-was-left-out-is-said'],
     parity: { 'parity.result': READ },
     scenario: collectionOpencodeHistories,
   },
@@ -261,6 +453,19 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
     scenario: collectionOpencodeHistories,
   },
   {
+    // No byte of it changes.
+    fault: {
+      file: COLLECTOR,
+      from: 'const persisted = yield* withPerfSpan(',
+      kind: 'source',
+      to: "for (const file of [...paths.liveDb, ...paths.stableDb]) { if (require('node:fs').existsSync(file)) { require('node:fs').utimesSync(file, 1, 1); } } const persisted = yield* withPerfSpan(",
+    },
+    id: 'database-of-opencode-gets-another-date',
+    invariants: ['public-files'],
+    parity: { 'parity.files': ['alone', 'closed', 'emptied', 'gone', 'back', 'enable', 'served'] },
+    scenario: collectionOpencodeHistories,
+  },
+  {
     fault: {
       file: COLLECTOR,
       from: 'const repository = readLocalGitRepository(directory || null);',
@@ -269,7 +474,7 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
     },
     id: 'repository-of-a-session-is-not-told',
     invariants: ['who-and-where'],
-    parity: { 'parity.result': ['served'], 'parity.stored': STORED },
+    parity: { 'parity.result': ['served'], 'parity.stored': since('closed') },
     scenario: collectionOpencodeHistories,
   },
   {
@@ -287,12 +492,12 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
   },
   {
     fault: { action: 'disable', change: (action) => commanding(action, { enabled: true }), kind: 'confusion' },
-    id: 'disabled-databases-are-read',
+    id: 'source-stays-enabled',
     invariants: ['new-while-disabled', 'public-files', 'served-sessions', 'source-states', 'what-was-left-out-is-said'],
     parity: {
       'parity.files': ['disable', 'enable'],
       'parity.result': ['disable', 'disabled', 'enable'],
-      'parity.stored': ['disabled', 'enable', 'resumed', 'served'],
+      'parity.stored': since('disabled'),
     },
     scenario: collectionOpencodeHistories,
   },
@@ -305,7 +510,7 @@ export const OPENCODE_MUTATIONS: readonly Mutation[] = [
     },
     id: 'subscription-reads-as-paid-by-the-call',
     invariants: ['who-and-where'],
-    parity: { 'parity.result': ['served'], 'parity.stored': STORED },
+    parity: { 'parity.result': ['served'], 'parity.stored': since('closed') },
     scenario: collectionOpencodeHistories,
   },
 ];

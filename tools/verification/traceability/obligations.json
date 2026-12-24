@@ -112,7 +112,7 @@
       "source": "packages/local-machine/src/claude-session-facts.ts",
       "statement": "A call written twice in a transcript counts once"
     },
-    "report.call-told-by-two-tools-counts-once": {
+    "report.work-handed-to-another-tool-is-not-counted": {
       "evidence": [
         "collection.opencode-histories/work-that-claude-code-tells",
         "collection.opencode-histories/session-handed-over-later",
@@ -120,7 +120,7 @@
       ],
       "packet": "C1",
       "source": "packages/local-machine/src/opencode-session-facts.ts",
-      "statement": "What OpenCode hands to Claude Code, and what two databases of OpenCode tell, counts once"
+      "statement": "What OpenCode hands to Claude Code is not counted as its own work, and what two databases of OpenCode tell counts once"
     },
     "report.unchanged-capture-renews-only-its-term": {
       "evidence": [
@@ -434,7 +434,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 160,
+      "covered": 162,
       "pending": 0
     },
     "cli.command": {
@@ -904,7 +904,8 @@
           "degraded": [
             "collection.opencode-histories/what-was-left-out-is-said",
             "collection.opencode-histories/locked-database-is-read-later",
-            "collection.opencode-histories/session-no-longer-there"
+            "collection.opencode-histories/session-no-longer-there",
+            "collection.opencode-histories/session-that-is-damaged-later"
           ],
           "disabled": [
             "collection.opencode-histories/source-states",
@@ -918,6 +919,7 @@
             "collection.opencode-histories/who-and-where",
             "collection.opencode-histories/log-of-a-running-opencode",
             "collection.opencode-histories/log-of-a-killed-opencode",
+            "collection.opencode-histories/log-that-grows",
             "collection.opencode-histories/engine-that-serves"
           ],
           "resumed": ["collection.opencode-histories/new-while-disabled"]

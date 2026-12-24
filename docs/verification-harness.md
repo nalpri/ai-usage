@@ -181,7 +181,7 @@ implementation has at the same place, because digests of its path are stored.
 | `store.refused-versions` | A store of a later or an earlier version, one without a table, one with a broken page and a file that is no store. Everybody who meets one says why, no provider is asked, and what is there stays as it is |
 | `collection.claude-histories` | Forked, resumed, damaged, growing and emptied transcripts, and sub-agents that only a file beside them names. Each call counts once, and what cannot be read is said, retires no Session and is read again later. The same histories collected again write nothing |
 | `collection.codex-histories` | Rollouts that are copied, compressed, damaged, taken up again and still written, with records as long as they can be and letters that a reader meets in two parts. Each answer counts once, and so does a summary. What changes while the source is disabled is read once it is enabled again |
-| `collection.opencode-histories` | The two databases of OpenCode, in both of its layouts, one of them migrated. OpenCode is closed, writes, was killed or lets nobody read. A database is emptied beside its log, cut, of another program, gone and back. Each call counts once, and what Claude Code tells too is not counted here. What cannot be read is said and retires no Session. No database and no log of OpenCode is changed |
+| `collection.opencode-histories` | The two databases of OpenCode, in both of its layouts, one of them migrated. One is there alone and whole. OpenCode is closed, writes twice into one log, was killed or lets nobody read. A database is emptied beside its log, cut, of another program, gone and back. Each call counts once, and one that OpenCode handed to Claude Code is not counted here. What cannot be read is said and retires no Session. The databases stay as they are, and so does what OpenCode has begun to write. For what lies beside them, see [Readers](#readers) |
 
 Every scenario runs twice and the two observations must be equal. The checks of
 one verification share the first of these runs: it is also the one that other
@@ -210,7 +210,8 @@ actions until the scenario closes or kills it. A companion is none of what an
 action left running, a scenario that ends with one is refused, and one that is
 there when an action fails ends with the sandbox. `sandbox/opencode-writer.ts`
 stands for OpenCode: it writes to a database with a write-ahead log, which holds
-what was written last for as long as it runs, and may let nobody else read.
+what was written last for as long as it runs. It may let nobody else read, or
+keep the lock of a writer. An implementation that ends a companion fails.
 
 A scenario may also put a store in the place of the application's own. It is read
 at once, so what the next action does to it is told from that store. For stores
@@ -286,7 +287,7 @@ name:
 | `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
 | `file-identities` | Another device and inode for a file whose identity the store keeps | Which file it is. A pair of numbers that no file has stays as it is |
 | `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, whether `engine/rendezvous.json` or the writer's lock is left behind, an `engine/` that others can open, and whether only their owner can open the caches. Two runs of one implementation must also change the same private files |
-| `index-of-a-log` | Another content of the `-shm` file beside a database of OpenCode, in which SQLite draws a number at random and counts the readers | That it was made, changed or taken away, and its mode. The database and its log, with their content |
+| `index-of-a-log` | Another content of the `-shm` file beside a database of OpenCode, in which SQLite draws a number at random and counts the readers | That it was made, changed or taken away, its mode and its size. The database and its log, with their content |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
 | `process-numbers` | Another process number for a tool the application started, under `pid` and after `pid` in a text | Which start of which tool it was, by its first argument and the identifiers it was given, and by its turn among starts that are alike. Two that are alike and start at once have to do so in the same order. A number that no tool had stays as it is |
@@ -331,11 +332,17 @@ reference opens one as SQLite does for a reader that may write in its directory:
 - beside an empty database it takes the log away, whatever the log holds.
 
 A port that has SQLite read the files as they are does neither, and leaves the
-directory of another program as it was. It then fails
-`collection.opencode-histories/public-files` and the comparison of files after
-`closed` and `emptied`, and nothing else for it. No claim of the register rests on
-these three, and no rule sets them aside: which of the two a port shall do is
-[still to be decided](#decided-differences).
+directory of another program as it was. For that it fails, in
+`collection.opencode-histories`:
+
+- the case `public-files`;
+- the comparison of files after `alone`, `closed`, `let go` and `emptied`;
+- the comparison of results after `emptied`. The reference took the log away, so it
+  says that the files changed while it read. Such a port says that the database has
+  no table that it knows.
+
+No claim of the register rests on these, and no rule sets them aside: which of the
+two a port shall do is [still to be decided](#decided-differences).
 
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one
