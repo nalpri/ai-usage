@@ -23,4 +23,5 @@ pub mod text;
 pub mod text_order;
 pub mod time_zone;
 pub mod usage_row;
+pub mod work_link;
 pub mod work_observation;
