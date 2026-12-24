@@ -18,7 +18,7 @@ import {
 } from './action';
 import type { Adapter, Places } from './adapter';
 import { withInterruption } from './alterations';
-import { listenFor } from './confidential';
+import { listenFor, overheard } from './confidential';
 import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { type FileIdentities, nameFileIdentities } from './file-identity';
@@ -30,6 +30,7 @@ import { nameStartedTools, type StartedTools, startedTools } from './process-num
 import { nameSelectionDigests } from './selection-digests';
 import { withEarlierAnswers } from './steps';
 import { decidedOf, labelContent, readContent, type StoreDump } from './store-content';
+import { saysSlowWrite } from './telemetry';
 
 export interface Player {
   /** Gives the installation another configuration, as its owner would between two actions. */
@@ -264,6 +265,7 @@ interface Recording {
   readonly declared: ReadonlySet<string>;
   readonly exercised: ReadonlySet<string>;
   readonly inputs: readonly JsonValue[];
+  readonly slowLogs: ReadonlySet<string>;
   readonly tools: StartedTools;
 }
 
@@ -283,6 +285,7 @@ const record = async (
   const declared = new Set(identifiersIn(scenario.fixture as unknown as JsonValue));
   const observed = new Set<string>();
   const exercised = new Set<string>(scenario.collects ?? []);
+  const slowLogs = new Set<string>();
   // An identifier the scenario brings in is data, unless it repeats one the application drew.
   const declare = (value: JsonValue): void => {
     for (const identifier of identifiersIn(value)) {
@@ -328,7 +331,12 @@ const record = async (
       const isStore = action.kind === 'store';
       const installation = configuration === undefined ? {} : { installation: INSTALLATION };
       const moment = { action: name, clock, ...installation, timeZone };
-      const listening = listenFor(sandbox, scenario.confidential);
+      const heard = overheard(sandbox, ({ stderr, stdout }) => {
+        if (saysSlowWrite(stderr) || saysSlowWrite(stdout)) {
+          slowLogs.add(name);
+        }
+      });
+      const listening = listenFor(heard, scenario.confidential);
       const outcome = isStore
         ? null
         : await adapter.perform(listening.sandbox, atPlaces(withEarlierAnswers(action, results), places), moment);
@@ -381,7 +389,7 @@ const record = async (
       }
     },
   });
-  return { actions, declared, exercised, inputs, tools: startedTools(sandbox.calls()) };
+  return { actions, declared, exercised, inputs, slowLogs, tools: startedTools(sandbox.calls()) };
 };
 
 /** The records in order, with everything the harness assigned or the application drew at random named. */
@@ -437,6 +445,7 @@ const performReplay = async (scenario: Scenario, options: ReplayOptions): Promis
     fixtureSha256,
     inputsSha256: digestJson(recording.inputs),
     scenario: scenario.id,
+    slowLogs: [...recording.slowLogs],
   };
 };
 

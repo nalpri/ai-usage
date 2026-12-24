@@ -12,6 +12,7 @@ import { delegationInterruptions } from './delegation-interruptions';
 import { delegationJobs } from './delegation-jobs';
 import { delegationRules } from './delegation-rules';
 import { engineCommandRefusal } from './engine-command-refusal';
+import { engineToldToEnd } from './engine-told-to-end';
 import { mcpConversation } from './mcp-conversation';
 import { mcpDelegatedReview } from './mcp-delegated-review';
 import { quotaProviderPoll } from './quota-provider-poll';
@@ -30,6 +31,7 @@ export const SCENARIOS: readonly Scenario[] = [
   quotaProviderPoll,
   reportPinnedRevision,
   engineCommandRefusal,
+  engineToldToEnd,
   storeInterruptedWrite,
   storeMissing,
   cliRefusedLines,

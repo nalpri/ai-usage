@@ -16,6 +16,7 @@ const observationOf = (scenario: string): Observation => ({
   fixtureSha256: '',
   inputsSha256: '',
   scenario,
+  slowLogs: [],
 });
 const treeOf = (directory: string) => ({ bun: 'bun', directory });
 
