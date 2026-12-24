@@ -10,7 +10,7 @@ use ai_usage_config::paths::RuntimePaths;
 use ai_usage_domain::json_input;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use reqwest::redirect::Policy;
-use reqwest::{Method, RequestBuilder, Response};
+use reqwest::{ClientBuilder, Method, RequestBuilder, Response};
 use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
@@ -85,22 +85,38 @@ impl Client {
         Self::new(&paths.rendezvous, TargetId::of(paths))
     }
 
+    /// As [`Client::of`], for a program that has TLS in it. Such a program looks for the certificates of the machine when
+    /// it makes a client, and fails where there are none. The engine needs no certificate, and only the program can say so
+    /// on its builder.
+    pub fn of_builder(builder: ClientBuilder, paths: &RuntimePaths) -> Result<Self, ControlError> {
+        Self::at(
+            builder,
+            Address::File {
+                path: paths.rendezvous.clone(),
+                target: TargetId::of(paths),
+            },
+        )
+    }
+
     pub fn new(rendezvous: &Path, target: TargetId) -> Result<Self, ControlError> {
-        Self::at(Address::File {
-            path: rendezvous.to_path_buf(),
-            target,
-        })
+        Self::at(
+            reqwest::Client::builder(),
+            Address::File {
+                path: rendezvous.to_path_buf(),
+                target,
+            },
+        )
     }
 
     /// A client of this one engine. When another one takes its place, a request fails and does not reach that one.
     pub fn of_engine(rendezvous: Rendezvous) -> Result<Self, ControlError> {
-        Self::at(Address::Engine(rendezvous))
+        Self::at(reqwest::Client::builder(), Address::Engine(rendezvous))
     }
 
-    fn at(address: Address) -> Result<Self, ControlError> {
+    fn at(builder: ClientBuilder, address: Address) -> Result<Self, ControlError> {
         // The token goes to this machine only: no proxy of the environment sees it, and no answer sends it elsewhere.
         // A connection serves one request, since the next one may find another engine behind the same port.
-        let http = reqwest::Client::builder()
+        let http = builder
             .no_proxy()
             .redirect(Policy::none())
             .pool_max_idle_per_host(0)

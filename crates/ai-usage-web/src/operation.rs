@@ -9,7 +9,7 @@ use ai_usage_contract::request::Request as _;
 use axum::body::{Body, Bytes, HttpBody as _};
 use axum::extract::{Request, State};
 use axum::http::header::CONTENT_TYPE;
-use axum::http::{HeaderMap, Method};
+use axum::http::{HeaderMap, Method, Uri};
 use axum::response::Response;
 use futures_util::StreamExt as _;
 use serde_json::Value;
@@ -94,13 +94,15 @@ async fn read_request<O: Operation>(application: &Application, request: Request)
     if !is_proven {
         return Err(Stopped::ByListener(Refusal::unverified_origin()));
     }
-    if application.origin.len() + request.uri().path_and_query().map_or(0, |target| target.as_str().len())
-        > MAXIMUM_URL_BYTES
-    {
+    if is_url_too_long(application, request.uri()) {
         return Err(Stopped::ByListener(Refusal::url_too_large()));
     }
     let is_json = content_type(headers).is_some_and(|content_type| content_type == "application/json");
-    let body = read_body(request.into_body(), MAXIMUM_BODY_BYTES).await?;
+    let body = match read_body(request.into_body(), MAXIMUM_BODY_BYTES).await {
+        Ok(body) => body,
+        Err(Unread::TooLarge) => return Err(Stopped::ByListener(Refusal::body_too_large())),
+        Err(Unread::Broken) => return Err(Stopped::ByOperation(Refusal::malformed_body())),
+    };
     if !is_json {
         return Err(Stopped::ByOperation(Refusal::malformed_body()));
     }
@@ -124,26 +126,36 @@ fn is_not_a_form(headers: &HeaderMap) -> bool {
         })
 }
 
+pub(crate) fn is_url_too_long(application: &Application, target: &Uri) -> bool {
+    let target = target.path_and_query().map_or(0, |target| target.as_str().len());
+    application.origin.len() + target > MAXIMUM_URL_BYTES
+}
+
 /// Without its parameters.
-fn content_type(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn content_type(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(CONTENT_TYPE)?.to_str().ok()?;
     let essence = value.split(';').next().unwrap_or_default();
     Some(essence.trim().to_ascii_lowercase())
 }
 
-async fn read_body(body: Body, maximum: usize) -> Result<Bytes, Stopped> {
-    let too_large = || Stopped::ByListener(Refusal::body_too_large());
+/// Why there is no body.
+pub(crate) enum Unread {
+    /// The client left, or broke the framing of its request.
+    Broken,
+    TooLarge,
+}
+
+pub(crate) async fn read_body(body: Body, maximum: usize) -> Result<Bytes, Unread> {
     let announced = body.size_hint().lower();
     if usize::try_from(announced).map_or(true, |announced| announced > maximum) {
-        return Err(too_large());
+        return Err(Unread::TooLarge);
     }
     let mut read = Vec::new();
     let mut chunks = body.into_data_stream();
     while let Some(chunk) = chunks.next().await {
-        // The client left, or broke the framing of its request.
-        let chunk = chunk.map_err(|_| Stopped::ByOperation(Refusal::malformed_body()))?;
+        let chunk = chunk.map_err(|_| Unread::Broken)?;
         if read.len() + chunk.len() > maximum {
-            return Err(too_large());
+            return Err(Unread::TooLarge);
         }
         read.extend_from_slice(&chunk);
     }
