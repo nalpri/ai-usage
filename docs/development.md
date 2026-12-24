@@ -345,6 +345,9 @@ interruption points and the seams of the
 `ai-usage-engine` has the modes of the TypeScript engine: `serve`, `once`, `check`
 and `backup`. A command of a part that is not ported fails, with
 `usage-engine commandFailure=<command> reason=not-ported` on standard error.
+So does the collection of a report on a machine with a history that the engine does
+not collect yet. Its source is `unsupported` then, and `not-detected` where there is
+nothing to collect.
 
 When the quota of a provider is old, the journal of the engine says why:
 

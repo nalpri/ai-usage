@@ -35,7 +35,6 @@ impl Ready {
         let instance_id = InstanceId::parse("engine-one").unwrap();
         let state = ScheduleState::new(
             instance_id.clone(),
-            &[],
             &SourcePolicies::default(),
             Publications::after_a_start(),
             clock.now(),
