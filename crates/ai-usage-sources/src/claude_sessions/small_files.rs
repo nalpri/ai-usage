@@ -20,11 +20,6 @@ pub(super) fn text_of(path: &Path, most_bytes: u64) -> Result<String, HistoryFau
     Ok(text.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(text))
 }
 
-/// The same for a file that the person writes, and may keep somewhere else behind a link.
-pub(super) fn settings_text(path: &Path, most_bytes: u64) -> Result<String, HistoryFault> {
-    text_of(&path.canonicalize()?, most_bytes)
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test that stops says where")]
 mod tests {
@@ -47,18 +42,14 @@ mod tests {
     }
 
     #[test]
-    fn a_link_is_followed_to_settings_only() {
+    fn a_link_is_followed_to_a_directory_only() {
         let home = TempDir::new().unwrap();
         let (real, link) = (home.path().join("real"), home.path().join("link"));
         fs::create_dir(&real).unwrap();
         fs::write(real.join("file"), "text").unwrap();
         symlink(&real, &link).unwrap();
-        symlink(real.join("file"), home.path().join("settings")).unwrap();
+        symlink(real.join("file"), real.join("other")).unwrap();
         assert_eq!(text_of(&link.join("file"), 9).unwrap(), "text");
-        assert!(matches!(
-            text_of(&home.path().join("settings"), 9),
-            Err(HistoryFault::NotAFile)
-        ));
-        assert_eq!(settings_text(&home.path().join("settings"), 9).unwrap(), "text");
+        assert!(matches!(text_of(&real.join("other"), 9), Err(HistoryFault::NotAFile)));
     }
 }

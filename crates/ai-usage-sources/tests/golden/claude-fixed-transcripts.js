@@ -33,7 +33,7 @@ export const answer = (id, parent, seconds, message = {}, more = {}) => ({
 
 const uses = (name, id, input = {}) => ({ type: 'tool_use', id, name, input });
 const calls = (id, parent, seconds, ...blocks) => answer(id, parent, seconds, { content: blocks });
-const result = (id, parent, seconds, call, content = 'done', more = {}, outcome) => ({
+const result = (id, parent, seconds, call, content = 'done', { outcome, ...more } = {}) => ({
   type: 'user',
   uuid: id,
   parentUuid: parent,
@@ -59,23 +59,37 @@ const transcript = (records, more = {}) => ({ name: 'session', parts: [[1, lines
 /** The parts of a record in which the text `@` is that many letters. */
 const long = (record, letters) => {
   const [before, after] = lines([record]).split('"@"');
-  return [[1, `${before}"`], [letters, 'x'], [1, `"${after}`]];
+  return [
+    [1, `${before}"`],
+    [letters, 'x'],
+    [1, `"${after}`],
+  ];
 };
 /** The parts of a record in which the item `@` of a list comes that many times, as another one. */
 const crowded = (record, times, item) => {
   const [before, after] = lines([record]).split('"@"');
-  return [[1, before], [times, `${JSON.stringify(item)},`], [1, `null${after}`]];
+  return [
+    [1, before],
+    [times, `${JSON.stringify(item)},`],
+    [1, `null${after}`],
+  ];
 };
 const beside = (name, said, directory = 'subagents', times = 1) => ({
   times,
   path: `${directory}/agent-${name}.meta.json`,
   text: typeof said === 'string' ? said : JSON.stringify(said),
 });
-const threadId = (index) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+const threadId = (index) => `0000abcd-0000-4000-8000-${String(index).padStart(12, '0')}`;
 
 const streamed = () => {
   const block = (id, parent, seconds, content, output, message = {}) =>
-    answer(id, parent, seconds, { id: 'msg-1', content, usage: usageOf(100, output, 1000, 200), ...message }, { requestId: 'req-1' });
+    answer(
+      id,
+      parent,
+      seconds,
+      { id: 'msg-1', content, usage: usageOf(100, output, 1000, 200), ...message },
+      { requestId: 'req-1' },
+    );
   const read = (id) => uses('Read', id);
   return transcript([
     ask('q', 0),
@@ -85,9 +99,16 @@ const streamed = () => {
     block('c', 'b', 3, [read('t3')], 20, { usage: { ...usageOf(7, 60, 7, 7), service_tier: 'priority' } }),
     block('d', 'c', 4, [read('t4')], 0, { usage: { output_tokens: -1 } }),
     block('e', 'd', 5, [read('t5')], 0, { usage: undefined }),
-    block('f', 'e', 6, [], 9_007_199_254_740_991),
+    // Its place is the one of the message, whatever it follows.
+    block('f', 'lost', 6, [], 9_007_199_254_740_991),
     // The same message of another request is another one, and its calls are not counted again.
-    answer('g', 'f', 7, { id: 'msg-1', content: [read('t1'), read('t6')], usage: usageOf(1, 1) }, { requestId: 'req-2' }),
+    answer(
+      'g',
+      'f',
+      7,
+      { id: 'msg-1', content: [read('t1'), read('t6')], usage: usageOf(1, 1) },
+      { requestId: 'req-2' },
+    ),
     // Without a name, a message cannot be told to be the same.
     ...many(2, (index) => answer(`h${index}`, 'g', 8, { id: '', usage: usageOf(3, 0) })),
     ended('f', 60, 30_000),
@@ -96,7 +117,10 @@ const streamed = () => {
 
 /** The copy of the Session that another one goes on from. */
 const origin = (more = {}) =>
-  [ask('old-q', 0), answer('old-a', 'old-q', 1, { usage: usageOf(5000, 500) })].map((record) => ({ ...record, ...more }));
+  [ask('old-q', 0), answer('old-a', 'old-q', 1, { usage: usageOf(5000, 500) })].map((record) => ({
+    ...record,
+    ...more,
+  }));
 const own = (record) => ({ ...record, sessionId: 'session' });
 const snapshot = { type: 'file-history-snapshot', timestamp: at(2) };
 const continuation = [own(ask('q', 10)), own(answer('a', 'q', 11))];
@@ -113,7 +137,9 @@ const copies = () => [
   transcript([snapshot, ...origin({ sessionId: 'old', timestamp: undefined })]),
   transcript([...origin({ forkedFrom: 'old', sessionId: 'session' }), ...continuation]),
   // An agent has the id of the Session that started it, and its copies are marked.
-  transcript([...origin({ sessionId: 'old' }), answer('a', 'old-a', 5, {}, { sessionId: 'later' })], { name: 'agent-one' }),
+  transcript([...origin({ sessionId: 'old' }), answer('a', 'old-a', 5, {}, { sessionId: 'later' })], {
+    name: 'agent-one',
+  }),
   transcript([...origin({ sessionId: 'old', forkedFrom: {} }), ...continuation], { name: 'agent-one' }),
 ];
 
@@ -142,7 +168,10 @@ const usages = () => {
     only({ usage: { input_tokens: 20, output_tokens: 3.0 } }),
     transcript([ask('q', 0), ...refused.map((usage, index) => answer(`a${index}`, 'q', index, { usage }))]),
     // Too much together, for the Session or for one of its models.
-    transcript([ask('q', 0), ...many(3, (index) => answer(`a${index}`, 'q', index, { usage: usageOf(all - index, 0) }))]),
+    transcript([
+      ask('q', 0),
+      ...many(3, (index) => answer(`a${index}`, 'q', index, { usage: usageOf(all - index, 0) })),
+    ]),
     // Told by Claude Code itself.
     only({ model: '<synthetic>', content: [{ type: 'text', text: 'API Error: 529' }] }, { isApiErrorMessage: true }),
     transcript([ask('q', 0), answer('a', 'q', 1, { model: '<synthetic>' }), answer('b', 'a', 2)]),
@@ -159,24 +188,57 @@ const usages = () => {
     }),
     // A file cut while it was written, or with a line that is none.
     { ...only({ model: '<synthetic>' }), parts: [[1, lines([ask('q', 0, 'ok'), snapshot])]] },
-    { ...only({}), parts: [[1, lines([ask('q', 0, 'ok')])], [1, '{"type":"assist']] },
-    { ...only({}), parts: [[1, lines([answer('a', null, 1)])], [3, '\n'], [1, '[]\n null\n7\n"x"\n']] },
+    {
+      ...only({}),
+      parts: [
+        [1, lines([ask('q', 0, 'ok')])],
+        [1, '{"type":"assist'],
+      ],
+    },
+    {
+      ...only({}),
+      parts: [
+        [1, lines([answer('a', null, 1)])],
+        [3, '\n'],
+        [1, '[]\n null\n7\n"x"\n'],
+      ],
+    },
     { ...only({}), parts: [[1, '']] },
   ];
 };
 
 const models = () => {
   const of = (...answers) =>
-    transcript([ask('q', 0), ...answers.map(([model, usage, seconds], index) => answer(`a${index}`, 'q', seconds ?? index + 1, { model, usage }))]);
+    transcript([
+      ask('q', 0),
+      ...answers.map(([model, usage, seconds], index) =>
+        answer(`a${index}`, 'q', seconds ?? index + 1, { model, usage }),
+      ),
+    ]);
   const year = 365 * 24 * 3600;
   return [
-    of(['claude-opus-4-6', usageOf(1, 2, 3, 4)], ['claude-haiku-4-5', usageOf(100, 200, 300, 400)], ['claude-opus-4-6', usageOf(5, 6, 7, 8)]),
+    of(
+      ['claude-opus-4-6', usageOf(1, 2, 3, 4)],
+      ['claude-haiku-4-5', usageOf(100, 200, 300, 400)],
+      ['claude-opus-4-6', usageOf(5, 6, 7, 8)],
+    ),
     // The first one of those that did the same.
     of(['claude-haiku-4-5', usageOf(5, 5)], ['claude-opus-4-6', usageOf(9, 1)]),
     of(['', usageOf(5, 5)], [undefined, usageOf(5, 5)], [7, usageOf(1, 1)], ['unheard-of', usageOf(1, 1)]),
     // The price of the day, and thousands of small sums in their order.
-    of(...[-2 * year, -year, 0, 1, 7200, 20_000, year].map((seconds) => ['deepseek-v4-pro', usageOf(1000, 100, 10, 1), seconds])),
-    of(...many(90, (index) => [index % 3 ? 'claude-sonnet-4-5' : 'claude-opus-4-6', usageOf(index * 7, index * 13, index * 1001, index * 17)])),
+    of(
+      ...[-2 * year, -year, 0, 1, 7200, 20_000, year].map((seconds) => [
+        'deepseek-v4-pro',
+        usageOf(1000, 100, 10, 1),
+        seconds,
+      ]),
+    ),
+    of(
+      ...many(90, (index) => [
+        index % 3 ? 'claude-sonnet-4-5' : 'claude-opus-4-6',
+        usageOf(index * 7, index * 13, index * 1001, index * 17),
+      ]),
+    ),
   ];
 };
 
@@ -195,6 +257,18 @@ const rounds = () => {
       attachment(`c${index}`, index === 0 ? 'q' : `d${index - 1}`, index + 1),
       attachment(`d${index}`, index === 0 ? 'q' : `c${index - 1}`, index + 1),
     ]).flat();
+  /**
+   * The time of the request is refused, so the time of the answer `a` counts only when it does not belong to the request.
+   */
+  const besideRefused = (above, ...between) =>
+    transcript([
+      ask('q', 0, 'One request', { promptId: 'p' }),
+      answer('b', 'q', 1),
+      ended('b', 2, 0),
+      ...between,
+      answer('a', above, 98),
+      ended('a', 99, 1000),
+    ]);
   return [
     transcript([ask('q', 0), answer('a', 'q', 1), answer('b', 'lost', 2), answer('c', null, 3), answer('d', 'd', 4)]),
     transcript([ask('q', 0), attachment('x', 'y', 1), attachment('y', 'x', 2), answer('a', 'x', 3)]),
@@ -208,13 +282,49 @@ const rounds = () => {
       answer('c', 'r', 4, {}, { promptId: 'other' }),
     ]),
     // The same record behind two others: the request is the same, or none.
-    transcript([ask('q', 0), attachment('x', 'q', 1), attachment('y', 'x', 1), attachment('x', 'y', 2), answer('a', 'x', 3)]),
-    transcript([ask('q', 0), ask('p', 1), attachment('x', 'q', 2), attachment('x', 'p', 2), answer('a', 'x', 3), ended('a', 9, 1000)]),
-    transcript([ask('q', 0), answer('a', 'q', 1), attachment('a', 'q', 2), answer('b', 'a', 3), answer('b', 'a', 4, { id: 'other' })]),
+    transcript([
+      ask('q', 0),
+      attachment('x', 'q', 1),
+      attachment('y', 'x', 1),
+      attachment('x', 'y', 2),
+      answer('a', 'x', 3),
+    ]),
+    transcript([
+      ask('q', 0),
+      ask('p', 1),
+      attachment('x', 'q', 2),
+      attachment('x', 'p', 2),
+      answer('a', 'x', 3),
+      ended('a', 9, 1000),
+    ]),
+    transcript([
+      ask('q', 0),
+      answer('a', 'q', 1),
+      attachment('a', 'q', 2),
+      answer('b', 'a', 3),
+      answer('b', 'a', 4, { id: 'other' }),
+    ]),
     transcript([ask('q', 0), ask('q', 0), ask('q', 1, 'Another one')]),
     transcript([ask('q', 0), ask(undefined, 1), answer(undefined, 'q', 2), answer('a', undefined, 3)]),
     transcript([ask('q', 0), ...conflicts(10), answer('a', 'c9', 99)]),
-    transcript([ask('q', 0), ...conflicts(70), answer('a', 'c69', 99)]),
+    ...[65, 66].map((depth) => besideRefused(`c${depth - 1}`, ...conflicts(depth))),
+    besideRefused('x', ask('other', 3), attachment('x', 'q', 4), attachment('x', 'other', 4)),
+    besideRefused('x', ...['lost', 'gone'].map((parent) => attachment('x', parent, 4, { promptId: 'p' }))),
+    besideRefused('x', attachment('x', 'lost', 4, { promptId: 'p' })),
+    // The first request that has the number.
+    besideRefused(
+      'x',
+      ask('other', 3, 'Another one', { promptId: 'p' }),
+      attachment('x', 'lost', 4, { promptId: 'p' }),
+    ),
+    // The chain comes back to itself, though the request is known.
+    transcript([
+      ask('q', 0, 'One request', { promptId: 'p' }),
+      attachment('x', 'y', 1),
+      attachment('y', 'x', 2),
+      answer('a', 'x', 3, {}, { promptId: 'p' }),
+    ]),
+    transcript([ask('q', 0), ...[7, 8].map((type) => attachment('x', 'q', 1, { type }))]),
     {
       name: 'session',
       parts: [
@@ -227,7 +337,8 @@ const rounds = () => {
 };
 
 const durations = () => {
-  const two = (...more) => transcript([ask('q', 0), answer('a', 'q', 100), ask('p', 200), answer('b', 'p', 300), ...more]);
+  const two = (...more) =>
+    transcript([ask('q', 0), answer('a', 'q', 100), ask('p', 200), answer('b', 'p', 300), ...more]);
   return [
     two(ended('a', 110, 60_000), ended('b', 310, 50_000)),
     // Two agents at once, and a pause.
@@ -284,19 +395,48 @@ const requests = () => {
     { message: { role: 'assistant', content: 'Fix it' } },
     { message: 'Fix it' },
   ];
-  return [...spoken.map((content) => message(content)), ...others].map((more) => transcript([ask('q', 0, '', more), snapshot]));
+  return [...spoken.map((content) => message(content)), ...others].map((more) =>
+    transcript([ask('q', 0, '', more), snapshot]),
+  );
 };
 
 const dates = () => {
   const dated = (timestamp) => transcript([{ ...ask('q', 0), timestamp }, answer('a', 'q', 1)]);
   return [
-    ...[START, START + 0.7, 0, -1, 8.64e15, 8.64e15 + 1, String(START), '2026-08-20', '2026-08-20T12:00:00+02:00', 'x', '', null, true, {}].map(dated),
-    transcript([ask('q', 0), { ...answer('a', 'q', 1), timestamp: undefined }, { type: 'mode' }, { uuid: 'x' }, { type: 7 }]),
+    ...[
+      START,
+      START + 0.7,
+      0,
+      -1,
+      8.64e15,
+      8.64e15 + 1,
+      String(START),
+      '2026-08-20',
+      '2026-08-20T12:00:00+02:00',
+      'x',
+      '',
+      null,
+      true,
+      {},
+    ].map(dated),
+    transcript([
+      ask('q', 0),
+      { ...answer('a', 'q', 1), timestamp: undefined },
+      { type: 'mode' },
+      { uuid: 'x' },
+      { type: 7 },
+    ]),
     transcript([{ type: 'mode' }, { type: 'brand-new' }]),
     transcript([{ type: 'mode', timestamp: at(0) }, { type: 7 }]),
     transcript([{ type: 'mode', timestamp: at(0) }, { type: 'last-prompt' }]),
     // The order is the one of the dates, and the one of the file for the same date.
-    transcript([answer('b', 'q', 9, { model: 'claude-haiku-4-5' }), answer('a', 'q', 5), ask('q', 5), { type: 'ai-title', aiTitle: 'Later', timestamp: at(7) }, { type: 'ai-title', aiTitle: 'Earlier', timestamp: at(6) }]),
+    transcript([
+      answer('b', 'q', 9, { model: 'claude-haiku-4-5' }),
+      answer('a', 'q', 5),
+      ask('q', 5),
+      { type: 'ai-title', aiTitle: 'Later', timestamp: at(7) },
+      { type: 'ai-title', aiTitle: 'Earlier', timestamp: at(6) },
+    ]),
   ];
 };
 
@@ -321,30 +461,78 @@ const names = () => {
     entered(7, null, 'cli'),
     // The parent of an agent is the last Session that its records name.
     transcript(
-      [ask('q', 0, 'Look', { sessionId: 'one' }), answer('a', 'q', 1, {}, { sessionId: 'two' }), answer('b', 'a', 2, {}, { sessionId: 'agent-1' }), answer('c', 'b', 3)],
+      [
+        ask('q', 0, 'Look', { sessionId: 'one' }),
+        answer('a', 'q', 1, {}, { sessionId: 'two' }),
+        answer('b', 'a', 2, {}, { sessionId: 'agent-1' }),
+        answer('c', 'b', 3),
+      ],
       { name: 'agent-1' },
     ),
-    transcript([ask('q', 0), ...many(12, (index) => ({ type: ['a b', 'a-b', '😀', '', 'x'.repeat(70)][index] ?? `new${index}` }))]),
+    transcript([
+      ask('q', 0),
+      ...many(12, (index) => ({ type: ['a b', 'a-b', '😀', '', 'x'.repeat(70)][index] ?? `new${index}` })),
+    ]),
   ];
 };
 
 const workplaces = () => {
   const mode = (seconds, more) => ({ type: 'mode', timestamp: at(seconds), ...more });
-  const link = (seconds, prUrl, more = {}) => ({ type: 'pr-link', timestamp: at(seconds), sessionId: 'session', prNumber: 1, prUrl, prRepository: 'example/alpha', ...more });
+  const link = (seconds, prUrl, more = {}) => ({
+    type: 'pr-link',
+    timestamp: at(seconds),
+    sessionId: 'session',
+    prNumber: 1,
+    prUrl,
+    prRepository: 'example/alpha',
+    ...more,
+  });
   const page = (index) => `https://github.com/example/alpha/pull/${index}`;
   const of = (...records) => transcript([ask('q', 0), ...records]);
   return [
     of(...['/a', '/b', '/a', '', '/c/', 7].map((cwd, index) => mode(index, { cwd }))),
     of(...many(70, (index) => mode(index, { cwd: `/work/${index}` })), mode(99, { cwd: '/work/3' })),
-    of(...['main', 'main', 'next', 'main', '', 'a\u{7f}', 'x'.repeat(256), 'x'.repeat(257), '\u{85}'].map((gitBranch, index) => mode(index, { gitBranch }))),
+    of(
+      ...['main', 'main', 'next', 'main', '', 'a\u{7f}', 'x'.repeat(256), 'x'.repeat(257), '\u{85}'].map(
+        (gitBranch, index) => mode(index, { gitBranch }),
+      ),
+    ),
     of(mode(1, { gitBranch: null })),
     of(...many(40, (index) => mode(index, { gitBranch: `b${index}` })), mode(50, { gitBranch: 'b39' })),
-    of(link(3, page(2)), link(2, page(1)), link(2, page('01')), link(4, `${page(1)}#`), link(5, page(1), { sessionId: 'other', prNumber: 7 })),
-    of(link(1, page(1), { sessionId: 'other' }), link(2, page(1), { sessionId: null, prNumber: 5 }), link(3, page(1), { sessionId: undefined, prNumber: 6 })),
+    of(
+      link(3, page(2)),
+      link(2, page(1)),
+      link(2, page('01')),
+      link(4, `${page(1)}#`),
+      link(5, page(1), { sessionId: 'other', prNumber: 7 }),
+    ),
+    of(
+      link(1, page(1), { sessionId: 'other' }),
+      link(2, page(1), { sessionId: null, prNumber: 5 }),
+      link(3, page(1), { sessionId: undefined, prNumber: 6 }),
+    ),
     of(...[0, -1, 1.5, '1', null, 2 ** 53].map((prNumber, index) => link(index, page(index), { prNumber }))),
-    of(...['', 'a\nb', null, 7, 'x'.repeat(257)].map((prRepository, index) => link(index, page(index), { prRepository }))),
-    ...[undefined, 7, '', 'x', 'http://a/b', 'https://u@a/b', 'https://:p@a/b', 'https://a/b?c', 'https://a/b#c', 'https://', `https://a/${'x'.repeat(2050)}`, 'https://A:443/é b/../c?'].map((url) => of(link(1, url))),
+    of(
+      ...['', 'a\nb', null, 7, 'x'.repeat(257)].map((prRepository, index) =>
+        link(index, page(index), { prRepository }),
+      ),
+    ),
+    ...[
+      undefined,
+      7,
+      '',
+      'x',
+      'http://a/b',
+      'https://u@a/b',
+      'https://:p@a/b',
+      'https://a/b?c',
+      'https://a/b#c',
+      'https://',
+      `https://a/${'x'.repeat(2050)}`,
+      'https://A:443/é b/../c?',
+    ].map((url) => of(link(1, url))),
     of(...many(20, (index) => link(20 - index, page(index)))),
+    of(...[3, 1, 2].map((index) => link(1, page(index)))),
     // An agent repeats the link of the Session that started it.
     transcript([ask('q', 0), link(1, page(1), { sessionId: 'agent-1' })], { name: 'agent-1' }),
     of(link(1, page(1)), mode(2, { isSidechain: true }), link(3, page(1), { prNumber: 9 }), link(4, page(2))),
@@ -352,31 +540,86 @@ const workplaces = () => {
 };
 
 const launches = () => {
-  const agent = (index, seconds = index) => calls(`a${index}`, 'q', seconds, uses('Agent', `t${index}`, { description: 'Look' }));
-  const found = (index, outcome, more) => result(`r${index}`, `a${index}`, index + 1, `t${index}`, 'done', more, outcome);
+  const agent = (index, seconds = index) =>
+    calls(`a${index}`, 'q', seconds, uses('Agent', `t${index}`, { description: 'Look' }));
+  const found = (index, outcome, more) =>
+    result(`r${index}`, `a${index}`, index + 1, `t${index}`, 'done', { ...more, outcome });
   const to = (value) => uses('SendMessage', `m${JSON.stringify(value)}`, { to: value });
   return [
     transcript([ask('q', 0), agent(1), found(1, { agentId: 'one' }), agent(3), found(3, { agentId: 'agent-three' })]),
     transcript([ask('q', 0), agent(1), found(1, { agentId: '' }), agent(3)], {
-      beside: [beside('one', { toolUseId: ' t1 ', agentType: 7 }), beside('lost', {}), beside('two', { toolUseId: 't1' })],
+      beside: [
+        beside('one', { toolUseId: ' t1 ', agentType: 7 }),
+        beside('lost', {}),
+        beside('two', { toolUseId: 't1' }),
+      ],
     }),
     // Nothing is missing, so the evidence is complete. A name is an agent too, for all that is known.
-    transcript([ask('q', 0), calls('a', 'q', 1, ...['one', ' two ', 'x'.repeat(300), '', 7].map(to), uses('SendMessage', 'none'))]),
-    transcript([ask('q', 0), calls('a', 'q', 1, uses('Workflow', 'w')), result('r', 'a', 2, 'w', 'done', {}, { runId: 'run' })], {
-      beside: ['one', 'two'].map((name) => beside(name, {}, 'subagents/workflows/run')),
+    transcript([
+      ask('q', 0),
+      calls('a', 'q', 1, ...['one', ' two ', 'x'.repeat(300), '', 7].map(to), uses('SendMessage', 'none')),
+    ]),
+    transcript(
+      [
+        ask('q', 0),
+        calls('a', 'q', 1, uses('Workflow', 'w')),
+        result('r', 'a', 2, 'w', 'done', { outcome: { runId: 'run' } }),
+      ],
+      {
+        beside: ['one', 'two'].map((name) => beside(name, {}, 'subagents/workflows/run')),
+      },
+    ),
+    transcript(
+      [
+        ask('q', 0),
+        calls('a', 'q', 1, uses('Workflow', 'w'), uses('Task', 'k')),
+        result('r', 'a', 2, 'w', 'done', { outcome: { runId: 'other', agentId: 'z' } }),
+      ],
+      {
+        beside: [beside('one', {}, 'subagents/workflows/run'), beside('one', { toolUseId: 'k' })],
+      },
+    ),
+    transcript([
+      ask('q', 0),
+      calls('a', 'q', 1, uses('Agent', undefined), uses('Agent', ''), uses('Bash', undefined), uses('Read', undefined)),
+    ]),
+    transcript([
+      ask('q', 0),
+      calls('a', 'q', 1, uses('Agent', 't')),
+      calls('b', 'q', 2, uses('Agent', 't')),
+      result('r', 'a', 3, 't', 'done', { outcome: { agentId: 'one' } }),
+    ]),
+    transcript([
+      ask('q', 0),
+      { ...calls('a', 'q', 1, uses('Agent', 't')), message: { model: '<synthetic>', content: [uses('Agent', 't')] } },
+    ]),
+    ...[' ', 'x'.repeat(513), 'a\nb', 'a\u{85}b'].map((id) =>
+      transcript([ask('q', 0), calls('a', 'q', 1, uses('SendMessage', id, { to: 'one' }))]),
+    ),
+    ...['{', '[]', `${' '.repeat(65_534)}{}`, `${' '.repeat(65_535)}{}`].map((text) =>
+      transcript([ask('q', 0)], { beside: [beside('one', text), beside('two', {})] }),
+    ),
+    transcript([ask('q', 0)], {
+      beside: [
+        beside('', {}),
+        beside('a b', {}),
+        beside('-x', {}),
+        beside('x'.repeat(200), {}),
+        { path: 'subagents/agent-one.jsonl', text: '' },
+      ],
     }),
-    transcript([ask('q', 0), calls('a', 'q', 1, uses('Workflow', 'w'), uses('Task', 'k')), result('r', 'a', 2, 'w', 'done', {}, { runId: 'other', agentId: 'z' })], {
-      beside: [beside('one', {}, 'subagents/workflows/run'), beside('one', { toolUseId: 'k' })],
-    }),
-    transcript([ask('q', 0), calls('a', 'q', 1, uses('Agent', undefined), uses('Agent', ''), uses('Bash', undefined), uses('Read', undefined))]),
-    transcript([ask('q', 0), calls('a', 'q', 1, uses('Agent', 't')), calls('b', 'q', 2, uses('Agent', 't')), result('r', 'a', 3, 't', 'done', {}, { agentId: 'one' })]),
-    transcript([ask('q', 0), { ...calls('a', 'q', 1, uses('Agent', 't')), message: { model: '<synthetic>', content: [uses('Agent', 't')] } }]),
-    ...[' ', 'x'.repeat(513), 'a\nb', 'a\u{85}b'].map((id) => transcript([ask('q', 0), calls('a', 'q', 1, uses('SendMessage', id, { to: 'one' }))])),
-    ...['{', '[]', `${' '.repeat(65_534)}{}`, `${' '.repeat(65_535)}{}`].map((text) => transcript([ask('q', 0)], { beside: [beside('one', text), beside('two', {})] })),
-    transcript([ask('q', 0)], { beside: [beside('', {}), beside('a b', {}), beside('-x', {}), beside('x'.repeat(200), {}), { path: 'subagents/agent-one.jsonl', text: '' }] }),
     transcript([ask('q', 0)], { beside: [{ path: 'subagents', text: 'no directory' }] }),
+    transcript([ask('q', 0)], { beside: [{ path: 'subagents/agent-one.meta.json/file', text: 'of a directory' }] }),
+    // Nobody knows which run it was, though there are agents of none.
+    transcript([ask('q', 0), calls('a', 'q', 1, uses('Workflow', 'w')), result('r', 'a', 2, 'w')], {
+      beside: [beside('one', {})],
+    }),
     transcript([ask('q', 0)], { beside: [{ path: 'subagents/workflows', text: 'no directory' }] }),
-    transcript([ask('q', 0)], { beside: ['.run', 'r'.repeat(129), 'r'.repeat(128)].map((run, index) => beside(`one${index}`, {}, `subagents/workflows/${run}`)) }),
+    transcript([ask('q', 0)], {
+      beside: ['.run', 'r'.repeat(129), 'r'.repeat(128)].map((run, index) =>
+        beside(`one${index}`, {}, `subagents/workflows/${run}`),
+      ),
+    }),
     // An agent has no files beside it.
     transcript([ask('q', 0)], { name: 'agent-1', beside: [beside('one', {})] }),
     ...[512, 513].map((count) => transcript([ask('q', 0)], { beside: [beside('n{n}', {}, 'subagents', count)] })),
@@ -389,7 +632,11 @@ const launches = () => {
       name: 'session',
       parts: crowded(calls('a', 'q', 1, '@'), count, uses('SendMessage', 'm{n}', { to: 'one' })),
     })),
-    transcript([ask('q', 0), answer('a', 'q', 1, { usage: 'x', content: [uses('SendMessage', 'm', { to: 'one' })] }), { type: 'user' }]),
+    transcript([
+      ask('q', 0),
+      answer('a', 'q', 1, { usage: 'x', content: [uses('SendMessage', 'm', { to: 'one' })] }),
+      { type: 'user' },
+    ]),
   ];
 };
 
@@ -505,7 +752,9 @@ const codex = () => {
     [() => 'done', {}],
   ];
   const everyCommand = parts(COMMANDS, 30).flatMap((commands) =>
-    told.map(([output, more]) => transcript([ask('q', 0), ...commands.flatMap((command, index) => ran(command, index, output, more))])),
+    told.map(([output, more]) =>
+      transcript([ask('q', 0), ...commands.flatMap((command, index) => ran(command, index, output, more))]),
+    ),
   );
   const outputs = [
     (thread) => `\r\n  session id:${thread}  \r\n`,
@@ -525,17 +774,53 @@ const codex = () => {
   const [call, first] = ran('codex exec a', 1, (thread) => `session id: ${thread}`);
   const again = (seconds, content, more) => result(`r${seconds}`, 'a1', seconds, 't1', content, more);
   const resumed = ran('codex exec resume THREAD a; codex exec resume THREAD b; ls', 1, () => 'x')[0];
+  const both = ran(`codex exec resume THREAD a; codex exec resume ${threadId(3)} b`, 1, () => 'x')[0];
+  const named = ran('codex exec resume THREAD a; codex exec b', 1, () => 'x')[0];
+  const [call2] = ran('codex exec a', 2, () => 'x');
+  const again2 = (seconds, content) => result(`r${seconds}`, 'a2', seconds, 't2', content);
   return [
     ...everyCommand,
     transcript([ask('q', 0), ...outputs.flatMap((output, index) => ran('codex exec a', index, output))]),
     // The first thread that is named, however often the result comes. A result before its call is none.
     transcript([ask('q', 0), call, again(3, 'none'), first, again(5, `session id: ${threadId(2)}`)]),
     transcript([ask('q', 0), call, again(0, `session id: ${threadId(2)}`)]),
-    transcript([ask('q', 0), resumed, again(3, 'none', { is_error: true }), again(4, `session id: ${threadId(1)}`), again(5, 'x')]),
+    transcript([
+      ask('q', 0),
+      resumed,
+      again(3, 'none', { is_error: true }),
+      again(4, `session id: ${threadId(1)}`),
+      again(5, 'x'),
+    ]),
     // In the order in which they ran, each once.
-    transcript([ask('q', 0), ...[5, 3, 4].flatMap((index) => ran('codex exec a', index, (thread) => `session id: ${thread}`)), ...ran('codex exec resume 00000000-0000-4000-8000-000000000005', 9, () => 'x')]),
-    ...[32, 33].map((count) => transcript([ask('q', 0), ...many(count, (index) => ran('codex exec a', index, (thread) => `session id: ${thread}`)).flat()])),
-    transcript([ask('q', 0), calls('a', 'q', 1, uses('Bash', 't', {}), uses('Bash', 'u', { command: 7 }), uses('Bash', 'v', 'x'))]),
+    transcript([
+      ask('q', 0),
+      ...[5, 3, 4].flatMap((index) => ran('codex exec a', index, (thread) => `session id: ${thread}`)),
+      ...ran(`codex exec resume ${threadId(5)}`, 9, () => 'x'),
+    ]),
+    // A thread that went on did so when it was asked to, and one that is new when it was named.
+    transcript([
+      ask('q', 0),
+      named,
+      call2,
+      again2(3, `session id: ${threadId(2)}`),
+      again(4, `session id: ${threadId(1)}`),
+    ]),
+    transcript([ask('q', 0), named, again(0, `session id: ${threadId(1)}`)]),
+    transcript([
+      ask('q', 0),
+      both,
+      ...[1, 3].map((index) => again(1 + index, `session id: ${threadId(index)}`, { is_error: true })),
+    ]),
+    ...[32, 33].map((count) =>
+      transcript([
+        ask('q', 0),
+        ...many(count, (index) => ran('codex exec a', index, (thread) => `session id: ${thread}`)).flat(),
+      ]),
+    ),
+    transcript([
+      ask('q', 0),
+      calls('a', 'q', 1, uses('Bash', 't', {}), uses('Bash', 'u', { command: 7 }), uses('Bash', 'v', 'x')),
+    ]),
   ];
 };
 
@@ -549,7 +834,11 @@ const budgets = () => {
     ...[32_768, 32_769].map((size) => cut(...long(ask('q', 0, '@'), size))),
     ...[32, 33].map((count) => cut(...many(count, (index) => long(ask(`q${index}`, index, '@'), 32_768)).flat())),
     ...[1023, 1024].map((count) =>
-      cut([1, lines([ask('q', 0)])], [count, lines([answer('a{n}', null, 1)])], [1, lines([ended(`a${count - 1}`, 5000, 1000)])]),
+      cut(
+        [1, lines([ask('q', 0)])],
+        [count, lines([answer('a{n}', null, 1)])],
+        [1, lines([ended(`a${count - 1}`, 5000, 1000)])],
+      ),
     ),
     cut([1, one], [99_998, small]),
     cut([1, one], [99_999, small]),

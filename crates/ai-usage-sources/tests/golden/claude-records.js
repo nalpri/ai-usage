@@ -46,7 +46,14 @@ const REQUESTS = [
 ];
 const BRANCHES = ['main', 'main', 'feature/é 1', 'fix/a?b#c', `long-${'x'.repeat(260)}`, '', 'tab\tname', 'HEAD'];
 const UNKNOWN_TYPES = ['brand-new', 'brand-new', 'with space/é', '😀', '', 'x'.repeat(70), ...'abcdefghij'];
-const HOUSEKEEPING = ['mode', 'last-prompt', 'permission-mode', 'attachment', 'queue-operation', 'file-history-snapshot'];
+const HOUSEKEEPING = [
+  'mode',
+  'last-prompt',
+  'permission-mode',
+  'attachment',
+  'queue-operation',
+  'file-history-snapshot',
+];
 const PULL_REQUESTS = [
   'https://github.com/example/alpha/pull/12',
   'https://github.com/example/alpha/pull/12',
@@ -59,7 +66,23 @@ const PULL_REQUESTS = [
   'not an address',
   '',
 ];
-const ODD = [null, '', ' ', 'x', 0, -1, 1.5, 7, 1e300, 9_007_199_254_740_991, 9_007_199_254_740_992, [], {}, true, false];
+const ODD = [
+  null,
+  '',
+  ' ',
+  'x',
+  0,
+  -1,
+  1.5,
+  7,
+  1e300,
+  9_007_199_254_740_991,
+  9_007_199_254_740_992,
+  [],
+  {},
+  true,
+  false,
+];
 
 /** One member anywhere in the value has another one, or is gone. */
 const damaged = (value) => {
@@ -78,7 +101,9 @@ const damaged = (value) => {
     if (chance(0.3)) {
       delete place[name];
     } else {
-      place[name] = pick(ODD);
+      const odd = pick(ODD);
+      // The reference stops at a turn that began before there were dates, and with it the whole collection.
+      place[name] = name === 'durationMs' && odd === Number.MAX_SAFE_INTEGER ? 1 : odd;
     }
     return copy;
   }
@@ -119,24 +144,39 @@ const quoted = (text) => pick([`'${text}'`, `"${text}"`, text.replaceAll(' ', '\
 const codexCommand = (named) => {
   const run = [
     ...several(1, () => pick(['A=1', "B='x y'", '"C"=1', 'D\\=1'])),
-    ...maybe(0.2, () => ['env', ...several(1, () => pick(['-i', 'E=1', '--ignore-environment', '-u']))]) ?? [],
-    ...maybe(0.2, () => ['timeout', pick(['600', '1.5', '10m', ''])]) ?? [],
+    ...(maybe(0.2, () => ['env', ...several(1, () => pick(['-i', 'E=1', '--ignore-environment', '-u']))]) ?? []),
+    ...(maybe(0.2, () => ['timeout', pick(['600', '1.5', '10m', ''])]) ?? []),
     pick(['codex', 'codex', 'codex', '/opt/bin/codex', 'npx codex', '"codex"']),
     pick(['exec', 'exec', 'exec', 'exec', 'login']),
     ...several(3, () =>
-      pick(['--json', '--full-auto', '-m gpt-6', '--model=gpt-6', '-C /work', '--cd', '--help', '-', '-x', '--color=never']),
+      pick([
+        '--json',
+        '--full-auto',
+        '-m gpt-6',
+        '--model=gpt-6',
+        '-C /work',
+        '--cd',
+        '--help',
+        '-',
+        '-x',
+        '--color=never',
+      ]),
     ),
-    ...maybe(named ? 0.95 : 0.1, () => ['resume', ...several(1, () => '--last'), named ?? thread()]) ?? [],
+    ...(maybe(named ? 0.95 : 0.1, () => ['resume', ...several(1, () => '--last'), named ?? thread()]) ?? []),
     ...several(1, () => '--'),
     ...several(2, () => quoted(pick(['Review it', 'a $HOME b', 'a `b` c', 'plain', '-x']))),
-    ...several(1, () => pick(['2>&1', '> out.log', '>> out.log 2>&1', '2>/dev/null', '< in.txt', '2>', '<<EOF', '3> x', '2>>e'])),
+    ...several(1, () =>
+      pick(['2>&1', '> out.log', '>> out.log 2>&1', '2>/dev/null', '< in.txt', '2>', '<<EOF', '3> x', '2>>e']),
+    ),
   ].join(' ');
   const parts = [
     ...several(1, () => pick(['cd /work', 'cd -', 'cat log', 'X=1', 'echo $PWD', 'ls *', 'sleep 1'])),
     run,
-    ...several(2, () => pick(['echo "exit=$?"', 'echo done', 'true', 'tail log', "echo exit=$?", 'grep x y', run])),
+    ...several(2, () => pick(['echo "exit=$?"', 'echo done', 'true', 'tail log', 'echo exit=$?', 'grep x y', run])),
   ];
-  const line = parts.reduce((left, right) => `${left}${pick([' && ', ' && ', '; ', ' ; ', ' | ', '\n', ' &\\\n& '])}${right}`);
+  const line = parts.reduce(
+    (left, right) => `${left}${pick([' && ', ' && ', '; ', ' ; ', ' | ', '\n', ' &\\\n& '])}${right}`,
+  );
   return line + pick(['', '', '', ';', ' &&', ' # end', "'"]);
 };
 
@@ -190,7 +230,12 @@ const resultOf = (call) => {
     content = pick([output, [{ type: 'image' }, { type: 'text', text: output }]]);
   }
   return {
-    block: { type: 'tool_result', tool_use_id: call.id ?? 'toolu_lost', content, is_error: maybe(0.3, () => chance(0.5)) },
+    block: {
+      type: 'tool_result',
+      tool_use_id: call.id ?? 'toolu_lost',
+      content,
+      is_error: maybe(0.3, () => chance(0.5)),
+    },
     outcome: maybe(0.8, () => ({ agentId: call.agent, runId: call.run })),
   };
 };
@@ -250,7 +295,11 @@ const step = (session) => {
     return [
       ...answers,
       ...results.map(({ block, outcome }) =>
-        record('user', { message: { role: 'user', content: [block] }, promptId: session.promptId, toolUseResult: outcome }),
+        record('user', {
+          message: { role: 'user', content: [block] },
+          promptId: session.promptId,
+          toolUseResult: outcome,
+        }),
       ),
     ];
   }
@@ -258,7 +307,13 @@ const step = (session) => {
     return [record('system', { subtype: 'turn_duration', durationMs: pick([1, 20_000, 60_000, 90_000, 0, 1e9]) })];
   }
   if (kind === 14) {
-    return [{ type: 'ai-title', aiTitle: pick(['Repair the login', 'Repair  it ', '', 'é😀'.repeat(60)]), timestamp: written(tick(10)) }];
+    return [
+      {
+        type: 'ai-title',
+        aiTitle: pick(['Repair the login', 'Repair  it ', '', 'é😀'.repeat(60)]),
+        timestamp: written(tick(10)),
+      },
+    ];
   }
   if (kind === 15) {
     return [
@@ -281,7 +336,13 @@ const step = (session) => {
     // Claude Code writes an attachment again behind another record.
     return [record('attachment', {}, pick(session.uuids.slice(-6)))];
   }
-  return [{ type: pick([...HOUSEKEEPING, pick(UNKNOWN_TYPES)]), sessionId: session.id, timestamp: maybe(0.3, () => written(session.at)) }];
+  return [
+    {
+      type: pick([...HOUSEKEEPING, pick(UNKNOWN_TYPES)]),
+      sessionId: session.id,
+      timestamp: maybe(0.3, () => written(session.at)),
+    },
+  ];
 };
 
 /** Records as Claude Code writes them, before anything happens to them. */
@@ -309,10 +370,7 @@ const forked = (records, id) =>
   );
 
 /** The transcript of a Session that goes on from another one: its records come first, marked in one way or the other. */
-export const continued = (origin, id, records) => [
-  ...(chance(0.5) ? forked(origin, id) : origin),
-  ...records,
-];
+export const continued = (origin, id, records) => [...(chance(0.5) ? forked(origin, id) : origin), ...records];
 
 const lineOf = (record) => {
   const line = JSON.stringify(record);

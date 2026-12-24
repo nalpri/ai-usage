@@ -44,7 +44,7 @@ pub(super) fn codex_command(command: &str) -> Option<CodexCommand> {
             has_unknown_output |= !command.only_prints_status;
         }
     }
-    (runs > 0).then(|| CodexCommand {
+    (runs > 0).then_some(CodexCommand {
         names_its_thread: !has_other_output && runs == 1 && resumed.is_empty(),
         names_resumed_threads: !has_unknown_output,
         resumed,

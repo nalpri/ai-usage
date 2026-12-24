@@ -328,9 +328,12 @@ impl<'a> TranscriptReader<'a> {
         let is_agent_file = is_agent(id);
         let is_agent = is_agent_file || own.events.iter().any(|event| event.is_sidechain);
         let last_name = |of: &dyn Fn(&Event) -> Option<Name>| own.events.iter().rev().find_map(of);
-        let title = last_name(&|event| match event.content {
-            Content::Title(title) => Some(title),
-            _ => None,
+        let title = last_name(&|event| {
+            if let Content::Title(title) = event.content {
+                Some(title)
+            } else {
+                None
+            }
         });
         let title = title.map(|title| names.owned(title));
         let title_source = match &title {
@@ -381,14 +384,6 @@ impl<'a> TranscriptReader<'a> {
 }
 
 impl UnknownTypes {
-    /// Adds the records of another transcript.
-    pub(super) fn add(&mut self, other: &Self) {
-        self.records += other.records;
-        for name in &other.names {
-            self.add_name(name.clone());
-        }
-    }
-
     fn add_name(&mut self, name: String) {
         if !name.is_empty() && self.names.len() < MAX_UNKNOWN_TYPES && !self.names.contains(&name) {
             self.names.push(name);
@@ -406,4 +401,66 @@ fn plain_type(name: &str) -> String {
         .take(MAX_TYPE_UNITS)
         .map(|unit| char::from(unit.unwrap_or(b'-')))
         .collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that stops says where")]
+mod tests {
+    use super::*;
+
+    fn read(lines: &[&str], zone: &TimeZone) -> Transcript {
+        let mut reader = TranscriptReader::new("session", zone);
+        lines.iter().for_each(|line| reader.visit(line));
+        reader.finish(0, &Sidecars::default(), &TextOrder::new().unwrap())
+    }
+
+    fn session(lines: &[&str], zone: &TimeZone) -> Session {
+        match read(lines, zone).outcome {
+            Outcome::Session(session) => *session,
+            other @ (Outcome::WithoutUsage | Outcome::Unknown) => panic!("{other:?}"),
+        }
+    }
+
+    const REQUEST: &str = r#"{"type":"user","uuid":"q","timestamp":"2026-08-20T10:00:00Z","message":{"role":"user","content":"Fix the login"}}"#;
+    const ANSWER: &str = r#"{"type":"assistant","uuid":"a","parentUuid":"q","timestamp":"2026-08-20T10:00:09Z","message":{"id":"m","model":"claude-opus-4-8","usage":{"input_tokens":1,"output_tokens":2}}}"#;
+
+    #[test]
+    fn a_date_without_an_offset_is_the_one_of_this_place() {
+        let local = REQUEST.replace("00Z", "00");
+        let paris = TimeZone::get("Europe/Paris").unwrap();
+        assert_eq!(session(&[&local], &paris).start.to_string(), "2026-08-20T08:00:00.000Z");
+        assert_eq!(
+            session(&[&local], &TimeZone::UTC).start.to_string(),
+            "2026-08-20T10:00:00.000Z"
+        );
+    }
+
+    /// The reference stops there, and with it the whole collection.
+    #[test]
+    fn a_turn_that_began_before_there_were_dates_only_makes_the_time_a_part() {
+        let end = r#"{"type":"system","subtype":"turn_duration","uuid":"e","parentUuid":"a","timestamp":"2026-08-20T10:00:10Z","durationMs":9007199254740991}"#;
+        let found = session(&[REQUEST, ANSWER, end], &TimeZone::UTC);
+        assert_eq!((found.active_ms, found.is_partial), (None, true));
+        assert_eq!(found.tokens.counts().output, 2);
+    }
+
+    /// JSON can say it, and the golden transcripts cannot.
+    #[test]
+    fn a_counter_past_all_numbers_is_as_wrong_as_a_negative_one() {
+        let [past, negative] = ["1e400", "-1"].map(|count| {
+            let answer = ANSWER.replace("\"output_tokens\":2", &format!("\"output_tokens\":{count}"));
+            read(&[REQUEST, &answer], &TimeZone::UTC)
+        });
+        assert_eq!(past.refused_usages, 1);
+        assert_eq!(past, negative);
+    }
+
+    #[test]
+    fn the_first_of_two_models_that_did_the_same_is_the_main_one() {
+        let other = ANSWER
+            .replace("\"id\":\"m\"", "\"id\":\"n\"")
+            .replace("opus-4-8", "sonnet-5");
+        let found = session(&[REQUEST, ANSWER, &other], &TimeZone::UTC);
+        assert_eq!((found.main_model(), found.segments.len()), ("claude-opus-4-8", 2));
+    }
 }

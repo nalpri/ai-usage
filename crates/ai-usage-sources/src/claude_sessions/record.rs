@@ -171,7 +171,9 @@ impl RecordReader<'_> {
         match record.get("type")? {
             Value::Null => None,
             Value::String(name) => Some(self.names.name(name)),
-            other => Some(self.names.name(&stringify(other))),
+            other @ (Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_)) => {
+                Some(self.names.name(&stringify(other)))
+            }
         }
     }
 
@@ -285,7 +287,7 @@ fn request(message: &Value) -> Option<String> {
             let texts = blocks.iter().filter(|block| is_block(block, "text"));
             texts.filter_map(|block| text(block, "text")).find_map(usable)
         }
-        _ => None,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => None,
     }
 }
 
@@ -323,7 +325,7 @@ fn codex_thread(content: Option<&Value>) -> Option<String> {
             let texts = blocks.iter().filter(|block| is_block(block, "text"));
             texts.filter_map(|block| text(block, "text")).find_map(thread_in)
         }
-        _ => None,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => None,
     }
 }
 
