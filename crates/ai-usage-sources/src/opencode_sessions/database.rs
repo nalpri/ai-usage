@@ -1,13 +1,13 @@
 //! One look at a database that OpenCode may be writing to.
 //!
 //! OpenCode writes to a log beside its database. It copies the log into the database from time to time, and when it closes,
-//! after which there is no log. A reader takes both as they are at one moment, and never makes that copy.
+//! after which there is no log. A reader takes both as they are at one moment. It never makes that copy, also when it is
+//! the last one to close the database, since SQLite makes none through a file that was opened to be read.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -118,8 +118,6 @@ fn connect(path: &Path, is_at_rest: bool, cancellation: &CancellationToken) -> R
     connection
         .and_then(|mut connection| {
             connection.busy_timeout(BUSY_TIMEOUT)?;
-            // Whoever closes a database last copies its log into it. That is for OpenCode to do.
-            connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
             let cancellation = cancellation.clone();
             connection.progress_handler(STEPS, Some(move || cancellation.is_cancelled()))?;
             // Also the first look at the file, so whatever it is, it is known here.

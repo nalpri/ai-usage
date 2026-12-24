@@ -218,7 +218,7 @@ const dates = () => {
       each(
         {
           'apart-and-together': [from(START, START + 10), from(START + 5, START + 20), from(START + 100, START + 101)],
-          inside: [from(START, START + 100), from(START + 10, START + 20)],
+          inside: [from(START, START + 100), from(START + 10, START + 20), from(START + 30, START + 40)],
           'never-ended': [from(START, null), from(START + 5, START + 20)],
           'ended-before': [from(START, START - 1), from(START + 5, START + 5)],
           'end-alone': [from(null, START)],
@@ -513,14 +513,19 @@ const repositories = () =>
       configured('work/beta', 'git@gitlab.com:Example/Beta.git'),
       configured('work/beta/inner', 'nothing that is an address'),
       { path: 'work/gamma/.git/config', text: '[remote "upstream"]\n\turl = https://github.com/example/gamma\n' },
+      {
+        path: 'work/delta/.git/config',
+        text: '[remote "origin"]\n[branch "main"]\n\turl = https://github.com/example/delta\n',
+      },
       { path: 'work/linked/.git', text: 'gitdir: {home}/work/alpha/.git/worktrees/linked\n' },
       first(
-        ...['alpha', 'alpha/web/src', 'alpha/web/..', 'beta', 'beta/inner', 'gamma', 'linked', 'gone'].map((folder) => [
-          session(folder, { folder: `{home}/work/${folder}` }),
-          call(folder),
-        ]),
+        ...['alpha', 'alpha/web/src', 'alpha/web/..', 'beta', 'beta/inner', 'gamma', 'delta', 'linked', 'gone'].map(
+          (folder) => [session(folder, { folder: `{home}/work/${folder}` }), call(folder)],
+        ),
         session('here', { folder: 'work/alpha' }),
         call('here'),
+        session('not-from-the-root', { folder: '.{home}/work/alpha' }),
+        call('not-from-the-root'),
       ),
     ],
     [configured('work/alpha', 'https://github.com/example/renamed'), { path: 'work/beta/.git/config', isGone: true }],

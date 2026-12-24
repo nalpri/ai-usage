@@ -149,7 +149,7 @@ impl Work {
             let share = share_of(&mut shares, call);
             share.add(&ModelSegment {
                 cost_approx: rates.map_or(0.0, |rates| rates.cost(&call.tokens)),
-                cost_known: rates.is_some() || call.tokens.total() == 0,
+                cost_known: rates.is_some(),
                 tok_cr: call.tokens.cache_read,
                 tok_cw: call.tokens.cache_write,
                 tok_in: call.tokens.input,
