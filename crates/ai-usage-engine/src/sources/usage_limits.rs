@@ -256,7 +256,7 @@ fn latest_observations(writer: &mut StoreWriter, key: &QuotaSourceKey) -> Result
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     })?;
-    let latest = without_superseded_heads(heads, |head| QuotaHead {
+    let latest = without_superseded_heads(heads, &TimeZone::system(), |head| QuotaHead {
         account_scope: head.account_scope.as_deref(),
         last_observed_at: &head.last_observed_at,
         machine_id: &head.machine_id,
