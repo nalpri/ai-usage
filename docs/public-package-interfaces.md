@@ -17,6 +17,19 @@ paths or relative workspace paths.
 
 This package imports no other `@ai-usage/*` package.
 
+## `@ai-usage/api-client`
+
+The client of the Rust web API. No page uses it yet: the application still calls
+`@ai-usage/web-contract` procedures. It is
+[generated](generated-tooling-ownership.md) from the description of that API.
+
+- `./quota`: one function per operation of the namespace. Each gives the answer,
+  a refusal of the server, or a failure of the call. No part of an answer that
+  the description does not allow is given.
+- `./schemas`: the types of the requests, answers and refusals, and their checks.
+
+This package imports no other package.
+
 ## `@ai-usage/report-core`
 
 - `./analytics`: analytics summary and grouping.

@@ -1,7 +1,7 @@
 # Generated Tooling Ownership
 
 This repo uses generated files from PandaCSS, SvelteKit, Vite, the selected Bun
-adapter, and Turborepo. The ownership rules are:
+adapter, Turborepo, and its own API client generator. The ownership rules are:
 
 ## Tracked Inputs
 
@@ -14,6 +14,12 @@ adapter, and Turborepo. The ownership rules are:
   `./panda/*`) and rewrites them on every design-system build. The other
   exports stay hand-written. Commit the synced `package.json`; a build that
   changes it means the generated shape changed.
+- `packages/api-client/openapi.json` is the approved description of the Rust web
+  API. The types of `crates/ai-usage-contract` make it: `bun run generate:api`
+  writes it again, and nobody edits it by hand. It is committed because it is
+  what a review approves. A Rust test fails when the types make another one, and
+  `bun run check:api` when a page made for the description of `origin/main`
+  could not go on with this one.
 
 ## Ignored Generated Directories
 
@@ -21,6 +27,11 @@ adapter, and Turborepo. The ownership rules are:
   `@ai-usage/web`. In the design system it also holds `styled-system/panda/`,
   the `panda lib` manifest (`lib.json`, `preset.mjs`, `buildinfo.json`) that
   `apps/web/panda.config.ts` consumes through `designSystem`.
+- `packages/api-client/generated/` is the TypeScript client of that description:
+  types, runtime checks and one module of functions per namespace.
+  `tools/api-client` writes it. The `build`, `check` and `test` scripts of the
+  package do so first, and need no Rust. The same description gives the same
+  bytes, and a construct the generator does not know stops it.
 - `apps/web/.svelte-kit/` contains phase-isolated SvelteKit intermediates.
 - `apps/web/.output-build/` contains the Bun production adapter output and the
   short-lived production-build lock.
@@ -57,6 +68,8 @@ adapter, and Turborepo. The ownership rules are:
 
 ## Turbo Outputs
 
+- `@ai-usage/api-client#build`, `#check` and `#test` cache `generated/**`. They
+  take `tools/api-client` as an input.
 - `@ai-usage/design-system#build` and `@ai-usage/design-system#check` cache
   `styled-system/**`.
 - `@ai-usage/web#build` declares `.output-build/sveltekit/**` and
