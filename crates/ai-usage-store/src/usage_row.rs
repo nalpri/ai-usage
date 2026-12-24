@@ -7,6 +7,8 @@
 
 mod vcs;
 
+use std::collections::HashSet;
+
 use ai_usage_domain::json_input::ExactJson;
 use serde_json::{Map, Value, json};
 
@@ -348,11 +350,8 @@ fn has_valid_totals(row: &Map<String, Value>) -> bool {
 fn has_coherent_models(row: &Map<String, Value>) -> bool {
     let model = text_in(row, "model");
     let is_list_of_it = |models: &[&str]| {
-        models.contains(&model)
-            && models
-                .iter()
-                .enumerate()
-                .all(|(index, name)| !name.is_empty() && !models.iter().take(index).any(|earlier| earlier == name))
+        let mut earlier = HashSet::new();
+        models.contains(&model) && models.iter().all(|name| !name.is_empty() && earlier.insert(*name))
     };
     let named: Option<Vec<&str>> = row
         .get("models")

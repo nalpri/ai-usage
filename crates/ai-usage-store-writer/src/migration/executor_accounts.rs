@@ -3,9 +3,11 @@
 
 use std::collections::HashMap;
 
+use ai_usage_domain::quota::instant::{instant_ms_in, instant_text};
 use ai_usage_store::StoreFailure;
+use ai_usage_store::quota_observation::is_javascript_space;
 use ai_usage_store::schema::has_table;
-use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use rusqlite::{Connection, Row, params};
 
 const MAX_TEXT: usize = 256;
@@ -37,9 +39,10 @@ pub(super) fn create(store: &Connection) -> Result<bool, StoreFailure> {
          FROM executor_observations
          ORDER BY machine_id, harness, observed_at ASC, id ASC",
     )?;
+    let zone = TimeZone::system();
     let mut rows = select.query([])?;
     while let Some(row) = rows.next()? {
-        let Some((machine, harness, fingerprint, observed_at)) = signed_in(row) else {
+        let Some((machine, harness, fingerprint, observed_at)) = signed_in(row, &zone) else {
             continue;
         };
         let executor = (machine, harness);
@@ -96,7 +99,8 @@ fn advance(account: &mut Account, fingerprint: String, observed_at: String) {
 }
 
 /// The machine, the harness, the account and the instant of an observation that keeps every rule and names an account.
-fn signed_in(row: &Row<'_>) -> Option<(String, String, String, String)> {
+/// The instant may be a day alone, or a time of this zone.
+fn signed_in(row: &Row<'_>, zone: &TimeZone) -> Option<(String, String, String, String)> {
     let text = |column: &str| row.get_ref(column).ok()?.as_str().ok();
     let is_absent = |column: &str| {
         row.get_ref(column)
@@ -111,7 +115,7 @@ fn signed_in(row: &Row<'_>) -> Option<(String, String, String, String)> {
         && ["claude-code", "codex"].contains(&text("harness")?)
         && ["logged-in", "logged-out", "unknown"].contains(&text("auth_state")?)
         && ["observed", "unavailable", "timeout", "invalid"].contains(&text("outcome")?);
-    let observed_at: Timestamp = text("observed_at")?.parse().ok()?;
+    let observed_at = instant_ms_in(text("observed_at")?, zone).and_then(instant_text)?;
     let fingerprint = text("account_fingerprint")
         .filter(|text| text.len() == 16 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))?;
     is_valid.then_some(())?;
@@ -119,13 +123,15 @@ fn signed_in(row: &Row<'_>) -> Option<(String, String, String, String)> {
         text("machine_id")?.to_owned(),
         text("harness")?.to_owned(),
         fingerprint.to_owned(),
-        format!("{observed_at:.3}"),
+        observed_at,
     ))
 }
 
 /// Text that is not blank and holds no control character, up to a number of UTF-16 units.
 fn is_printable(text: &str, maximum: usize) -> bool {
-    !text.trim().is_empty() && text.encode_utf16().count() <= maximum && !text.chars().any(char::is_control)
+    !text.chars().all(is_javascript_space)
+        && text.encode_utf16().count() <= maximum
+        && !text.chars().any(char::is_control)
 }
 
 #[cfg(test)]

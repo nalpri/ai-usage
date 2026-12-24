@@ -8,7 +8,7 @@ use ai_usage_store::quota_observation::instant_ms;
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::usage_row::UsageRow;
 use jiff::Timestamp;
-use rusqlite::types::ValueRef;
+use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, params};
 
 use crate::fleet_order;
@@ -79,7 +79,7 @@ pub(super) fn rtk_savings(store: &Connection, now: Timestamp) -> Result<bool, St
         for id in row_ids(store)? {
             let (savings, key) = select.query_row([id], |columns| {
                 let row = text_of(columns.get_ref(0)?).and_then(|json| UsageRow::parse(json, &order));
-                Ok((row.and_then(|row| row.rtk_savings()), columns.get::<_, String>(1)?))
+                Ok((row.and_then(|row| row.rtk_savings()), key_of(columns.get_ref(1)?)))
             })?;
             if let Some(savings) = savings {
                 debug_assert_eq!(savings.content_hash, sha256_hex(&savings.json));
@@ -102,23 +102,25 @@ pub(super) fn fleet_metadata(store: &Connection) -> Result<bool, StoreFailure> {
     once(store, "migration.machine-fleet-metadata-v1", || {
         let order = TextOrder::new()?;
         let mut select = store.prepare(
-            "SELECT row_json, origin_machine_id, status, active_date, last_seen_at FROM usage_rows WHERE rowid = ?",
+            "SELECT row_json, origin_machine_id, status, active_date, last_seen_at, row_key FROM usage_rows WHERE rowid = ?",
         )?;
         let mut update =
-            store.prepare("UPDATE usage_rows SET machine_label = ?, fleet_metadata_valid = ? WHERE rowid = ?")?;
+            store.prepare("UPDATE usage_rows SET machine_label = ?, fleet_metadata_valid = ? WHERE row_key = ?")?;
         for id in row_ids(store)? {
-            let name = select.query_row([id], |columns| {
+            let (name, key) = select.query_row([id], |columns| {
+                let key = key_of(columns.get_ref(5)?);
                 let row = text_of(columns.get_ref(0)?).and_then(|json| UsageRow::parse(json, &order));
                 let Some(row) = row else {
-                    return Ok(None);
+                    return Ok((None, key));
                 };
                 let is_the_same = text_of(columns.get_ref(1)?) == Some(row.machine_id())
                     && text_of(columns.get_ref(2)?) == Some(row.status())
                     && columns.get_ref(3)? == row.active_date().map_or(ValueRef::Null, ValueRef::from)
                     && text_of(columns.get_ref(4)?).and_then(instant_ms).is_some();
-                Ok(is_the_same.then(|| row.machine_name()))
+                Ok((is_the_same.then(|| row.machine_name()), key))
             })?;
-            update.execute(params![name.as_deref().unwrap_or_default(), name.is_some(), id])?;
+            // A row without a key is found by none, and stays as it is.
+            update.execute(params![name.as_deref().unwrap_or_default(), name.is_some(), key])?;
         }
         Ok(())
     })
@@ -168,4 +170,15 @@ fn row_ids(store: &Connection) -> Result<Vec<i64>, rusqlite::Error> {
 
 fn text_of(value: ValueRef<'_>) -> Option<&str> {
     value.as_str().ok()
+}
+
+/// The key of a row, which every version writes as text. SQLite also keeps nothing there, or bytes.
+fn key_of(value: ValueRef<'_>) -> Value {
+    match value {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(number) => Value::Integer(number),
+        ValueRef::Real(number) => Value::Real(number),
+        ValueRef::Text(text) => Value::Text(String::from_utf8_lossy(text).into_owned()),
+        ValueRef::Blob(bytes) => Value::Blob(bytes.to_vec()),
+    }
 }

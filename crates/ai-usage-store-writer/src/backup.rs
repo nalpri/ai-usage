@@ -14,13 +14,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ai_usage_platform::clock::Clock;
-use ai_usage_store::private_files::{PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE, PrivateFileError, metadata_of};
+use ai_usage_store::private_files::{
+    PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE, PrivateFileError, StoreIdentity, absolute, metadata_of, require_held,
+};
 use ai_usage_store::schema::{USAGE_STORE_SCHEMA_VERSION, has_table, version_of};
-use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, connect_read_only, json};
+use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, connect_read_only, json, require_present};
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::Connection;
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, Row};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::private_store::{create_directories, set_mode, sync_directory};
@@ -86,21 +89,14 @@ impl BackupKind {
 /// One that is there must be a directory of this user, closed to everyone else, or the reason is `invalid-input`.
 pub fn back_up(database: &Path, directory: &Path, clock: &Clock) -> Result<StoreBackup, StoreError> {
     let copy = || {
-        let source = connect_read_only_after(database, || prepare_destination(directory))?;
-        write_copy(&source, database, directory, clock.now(), None)
+        // A missing store is told before the destination is made.
+        require_present(database)?;
+        let directory = absolute(directory)?;
+        prepare_destination(&directory)?;
+        let source = connect_read_only(database)?;
+        write_copy(&source, database, &directory, clock.now(), None)
     };
     copy().map_err(|failure| StoreError::reading(BACKUP, database, failure))
-}
-
-/// A missing store is told before the destination is made.
-fn connect_read_only_after(
-    database: &Path,
-    prepare: impl FnOnce() -> Result<(), StoreFailure>,
-) -> Result<Connection, StoreFailure> {
-    if metadata_of(database)?.is_some() {
-        prepare()?;
-    }
-    connect_read_only(database)
 }
 
 fn prepare_destination(directory: &Path) -> Result<(), StoreFailure> {
@@ -126,22 +122,31 @@ fn prepare_destination(directory: &Path) -> Result<(), StoreFailure> {
 ///
 /// The transaction of the migration keeps every other writer out meanwhile, and this reads through a connection of its
 /// own, which sees only what was committed. `changed_by` names the steps that found work.
+///
+/// `held` are the files that the migration changes. When something else came to their path, the copy would be of that, or
+/// nobody would find the store at its place: it fails, and so must the migration.
 pub(crate) fn snapshot_before_migration(
     database: &Path,
+    held: StoreIdentity,
     changed_by: &[&str],
     now: Timestamp,
 ) -> Result<(), StoreFailure> {
     let snapshot = || {
+        require_held(database, held)?;
         let directory = prepare_snapshot_directory(database)?;
         let source = connect_read_only(database)?;
         source.busy_timeout(SNAPSHOT_BUSY_TIMEOUT)?;
         let digest = migration_digest(&source, database, changed_by)?;
+        // This first read opened the write-ahead log. From here on, the connection keeps the files it has.
+        require_held(database, held)?;
         let names = names_in(&directory)?;
         remove_abandoned_copies(&directory, &names, &store_key_of(database))?;
         refuse_repeated_migration(&directory, &names, &digest, now)?;
-        write_copy(&source, database, &directory, now, Some(digest))
+        write_copy(&source, database, &directory, now, Some(digest))?;
+        require_held(database, held)?;
+        Ok(())
     };
-    snapshot().map(drop).map_err(|failure| {
+    snapshot().map_err(|failure: StoreFailure| {
         StoreFailure::stated(
             StoreErrorReason::MigrationFailure,
             format!("The pre-migration snapshot failed: {failure}"),
@@ -173,21 +178,12 @@ fn prepare_snapshot_directory(database: &Path) -> Result<PathBuf, StoreFailure> 
 fn migration_digest(source: &Connection, database: &Path, changed_by: &[&str]) -> Result<String, StoreFailure> {
     let schema: Vec<Value> = source
         .prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")?
-        .query_map([], |row| {
-            Ok(json!({
-                "type": row.get::<_, String>(0)?,
-                "name": row.get::<_, String>(1)?,
-                "tbl_name": row.get::<_, String>(2)?,
-                "sql": row.get::<_, Option<String>>(3)?,
-            }))
-        })?
+        .query_map([], |row| members_of(row, ["type", "name", "tbl_name", "sql"]))?
         .collect::<Result<_, _>>()?;
     let markers: Vec<Value> = if has_table(source, "usage_store_metadata")? {
         source
             .prepare("SELECT key, value FROM usage_store_metadata WHERE key LIKE 'migration.%' ORDER BY key")?
-            .query_map([], |row| {
-                Ok(json!({ "key": row.get::<_, String>(0)?, "value": row.get::<_, i64>(1)? }))
-            })?
+            .query_map([], |row| members_of(row, ["key", "value"]))?
             .collect::<Result<_, _>>()?
     } else {
         Vec::new()
@@ -195,11 +191,40 @@ fn migration_digest(source: &Connection, database: &Path, changed_by: &[&str]) -
     Ok(json::sha256_hex(&json::stringify(&json!({
         "markers": markers,
         "schema": schema,
-        "sourceSchemaVersion": version_of(source)?,
+        "sourceSchemaVersion": source_version_of(source)?,
         "steps": changed_by,
         "store": name_of(database),
         "targetSchemaVersion": USAGE_STORE_SCHEMA_VERSION,
     }))))
+}
+
+/// The first columns of a row as an object, with each value as the TypeScript application writes it: SQLite keeps what it
+/// is given, also where a column asks for a whole number.
+fn members_of<const COUNT: usize>(row: &Row<'_>, names: [&str; COUNT]) -> Result<Value, rusqlite::Error> {
+    let mut members = Map::new();
+    for (column, name) in names.into_iter().enumerate() {
+        let value = match row.get_ref(column)? {
+            ValueRef::Null => Value::Null,
+            ValueRef::Integer(number) => number.into(),
+            ValueRef::Real(number) => number.into(),
+            ValueRef::Text(text) => String::from_utf8_lossy(text).into(),
+            ValueRef::Blob(bytes) => {
+                let bytes = bytes.iter().enumerate();
+                Value::Object(bytes.map(|(place, byte)| (place.to_string(), (*byte).into())).collect())
+            }
+        };
+        members.insert(name.to_owned(), value);
+    }
+    Ok(Value::Object(members))
+}
+
+/// The version of the store that is copied. SQLite keeps a negative one, which is none, and which no name of a copy has.
+fn source_version_of(source: &Connection) -> Result<i64, StoreFailure> {
+    let version = version_of(source)?;
+    if version < 0 {
+        return Err(failed("SQLite returned an invalid user_version."));
+    }
+    Ok(version)
 }
 
 fn names_in(directory: &Path) -> Result<Vec<String>, StoreFailure> {
@@ -292,7 +317,7 @@ fn write_copy(
     now: Timestamp,
     migration_digest: Option<String>,
 ) -> Result<StoreBackup, StoreFailure> {
-    let source_schema_version = version_of(source)?;
+    let source_schema_version = source_version_of(source)?;
     let mut created = CreatedFiles::default();
     let (kind, (created_at, stem)) = if migration_digest.is_some() {
         let kind = BackupKind::PreMigration;
@@ -451,6 +476,12 @@ fn check_copy(source: &Connection, copy: &Path, kind: BackupKind, expected_versi
             .collect::<Result<_, _>>()?;
         if verdicts != ["ok"] {
             return Err(failed(format!("The backup copy failed its {name}.")));
+        }
+        let has_tables = source
+            .prepare("SELECT 1 FROM backup_copy.sqlite_schema WHERE type = 'table'")?
+            .exists([])?;
+        if !has_tables {
+            return Err(failed("The backup copy has no table."));
         }
         let version: i64 = source.query_row("PRAGMA backup_copy.user_version", [], |row| row.get(0))?;
         if version != expected_version {

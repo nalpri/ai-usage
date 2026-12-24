@@ -22,8 +22,9 @@ globalThis.Date = class extends RealDate {
 };
 
 const root = path.resolve(import.meta.dir, '../../../..');
-const [{ initializeUsageStore }, { result, runPromise }] = await Promise.all([
+const [{ initializeUsageStore }, { usageContentHash }, { result, runPromise }] = await Promise.all([
   import(path.join(root, 'packages/usage-store/src/testing.ts')),
+  import(path.join(root, 'packages/report-core/src/merge-bundle.ts')),
   import(path.join(root, 'node_modules/effect/dist/Effect.js')),
 ]);
 const released = await Bun.file(path.join(import.meta.dir, 'released-stores.json')).json();
@@ -117,7 +118,45 @@ const CASES = [
       UPDATE usage_rows SET last_seen_at = 'never' WHERE row_key LIKE '%session-a';
       UPDATE usage_rows SET active_date = NULL WHERE row_key LIKE '%session-d'`,
   })),
+  {
+    name: 'a damaged row without a key and one with bytes for it',
+    store: storeOf('7bb9304b'),
+    change: `
+      UPDATE usage_rows SET row_key = NULL, row_json = '{' WHERE row_key LIKE '%session-plain';
+      UPDATE usage_rows SET row_key = CAST(row_key AS BLOB), row_json = '{' WHERE row_key LIKE '%session-cut'`,
+  },
+  ...Object.entries({ 'bytes for a key': 'CAST(row_key AS BLOB)', 'no key': 'NULL' }).map(([what, key]) => ({
+    name: `rows of today with ${what}`,
+    store: latest,
+    change: `
+      ${WAITING_MARKERS}
+      UPDATE usage_rows SET row_json = '{' WHERE row_key LIKE '%session-plain';
+      UPDATE usage_rows SET machine_label = '', fleet_metadata_valid = 0 WHERE row_key LIKE '%session-a';
+      UPDATE usage_rows SET row_key = ${key}`,
+  })),
+  {
+    name: 'markers that are no whole numbers',
+    store: storeOf('88b45743'),
+    change: `
+      UPDATE usage_store_metadata SET value = 1.5 WHERE key = 'migration.merge-row-v3-vcs';
+      UPDATE usage_store_metadata SET value = 'done' WHERE key = 'migration.rtk-contributions-v1';
+      UPDATE usage_store_metadata SET value = x'01ff' WHERE key = 'migration.machine-fleet-order-v1'`,
+  },
+  {
+    name: 'accounts seen at instants in other spellings, and on a machine without a visible name',
+    store: latest,
+    change: `
+      DROP TABLE executor_account_changes;
+      INSERT INTO executor_observations (
+        machine_id, harness, observed_at, auth_state, auth_evidence, account_fingerprint, outcome
+      ) VALUES
+        ('machine-b', 'codex', '2026-07-01', 'logged-in', 'exit 0', 'ffffffffffffffff', 'observed'),
+        ('machine-c', 'codex', '2026-07-01T10:00:00.5+02:00', 'logged-in', 'exit 0', 'ffffffffffffffff', 'observed'),
+        ('machine-c', 'codex', '+012026-07-01T10:00:00Z', 'logged-in', 'exit 0', 'eeeeeeeeeeeeeeee', 'observed'),
+        (char(65279), 'codex', '2026-07-01T10:00:00.000Z', 'logged-in', 'exit 0', 'ffffffffffffffff', 'observed')`,
+  },
   // These cannot be migrated.
+  { name: 'a negative version', store: storeOf('88b45743'), change: 'PRAGMA user_version = -1' },
   { name: 'version 6', store: latest, change: 'PRAGMA user_version = 6' },
   {
     name: 'a view with the name of a table',
@@ -162,10 +201,13 @@ const read = (dbPath, of) => {
   }
 };
 
-const migrated = async (parent, { change, name, store }) => {
-  const directory = path.join(parent, name.replaceAll(' ', '-'));
+const databaseOf = (parent, { name }) => path.join(parent, name.replaceAll(' ', '-'), 'usage-store.sqlite');
+
+const migrated = async (parent, one) => {
+  const { change, name, store } = one;
+  const dbPath = databaseOf(parent, one);
+  const directory = path.dirname(dbPath);
   await mkdir(directory, { mode: 0o700 });
-  const dbPath = path.join(directory, 'usage-store.sqlite');
   build(dbPath, released.stores[store], definitions, change);
   const before = read(dbPath, rowsOf);
   const opened = await runPromise(result(initializeUsageStore({ dbPath })));
@@ -200,6 +242,20 @@ const migrated = async (parent, { change, name, store }) => {
   });
 };
 
+/** Rows that still say what RTK saved, as no released version left them. One has a key, one has bytes and one nothing. */
+const rowsWithSavings = (dbPath) => {
+  const rows = read(dbPath, (database) => database.query('SELECT row_key, row_json FROM usage_rows').all());
+  const keys = { 'session-saved': 'row_key', 'session-c': 'CAST(row_key AS BLOB)', 'session-d': 'NULL' };
+  const changes = Object.entries(keys).map(([session, key], place) => {
+    const { row_json, row_key } = rows.find((one) => one.row_key.endsWith(session));
+    const { contentHash: _contentHash, ...row } = JSON.parse(row_json);
+    const saving = { ...row, rtkCommandCount: 3, rtkInputTokens: 100, rtkOutputTokens: 40, rtkSavedTokens: 60 + place };
+    const json = JSON.stringify({ ...saving, contentHash: usageContentHash(saving) });
+    return `UPDATE usage_rows SET row_json = '${json.replaceAll("'", "''")}', row_key = ${key} WHERE row_key = '${row_key}';`;
+  });
+  return { name: 'rows that say what RTK saved', store: latest, change: [WAITING_MARKERS, ...changes].join('\n') };
+};
+
 const home = await mkdtemp(path.join(tmpdir(), 'migrations-'));
 try {
   const known = definitions.length;
@@ -207,6 +263,7 @@ try {
   for (const one of CASES) {
     cases.push(await migrated(home, one));
   }
+  cases.push(await migrated(home, rowsWithSavings(databaseOf(home, CASES[latest]))));
   // What the store does when one table is gone: whether it keeps a copy, or why it fails.
   const withoutTable = {};
   const tables = released.stores[latest].schema
