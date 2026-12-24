@@ -285,9 +285,11 @@ of a file, because a browser would then keep the shell of another build. The
 TypeScript server keeps its own build of the same sources.
 
 The pages follow the engine through the web server, at the address the
-TypeScript server has for it, `/api/source-control`. The server keeps nothing of
-the engine: each page has a stream of its own, which tells the last state, then
-what changes, and says why before it ends. The four commands of the pages go
+TypeScript server has for it, `/api/source-control`. Each page has a stream of
+its own, which tells the last state, then what changes, and says why before it
+ends. An engine lets 64 clients follow it, so the server follows it once for all
+the pages, from the first one that opens to the last one that leaves. A page that
+opens in between is told what the others know. The four commands of the pages go
 through `/api/source-control/command`. A page learns that a command was taken,
 not how it ended. Both ends speak the private protocol of the engine, so either
 web server works with either engine.

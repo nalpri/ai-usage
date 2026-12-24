@@ -4,7 +4,10 @@
 //! Both are where the current application has them and say the same, so the pages use their own client for them. They are
 //! no operations of the contract: one never ends, and the other answers a refusal in the words of its page.
 
-pub(crate) mod events;
+mod events;
+pub(crate) mod following;
+
+use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::client::Client;
@@ -22,7 +25,6 @@ use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::any;
-use futures_util::StreamExt as _;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -33,6 +35,7 @@ use crate::trust;
 pub(crate) const EVENTS: &str = "/api/source-control";
 pub(crate) const COMMAND: &str = "/api/source-control/command";
 const MAXIMUM_COMMAND_BYTES: usize = 4096;
+const HEARTBEAT: Duration = Duration::from_secs(5);
 
 pub(crate) fn routes() -> Router<Application> {
     Router::new().route(EVENTS, any(tell)).route(COMMAND, any(take))
@@ -51,8 +54,7 @@ async fn tell(State(application): State<Application>, request: Request) -> Respo
         ("x-accel-buffering", "no"),
     ];
     let services = &application.services;
-    let events = events::of(services.engine.clone(), events::Pace::default())
-        .take_until(services.stopping.clone().cancelled_owned());
+    let events = events::of(&services.follower, HEARTBEAT, services.stopping.clone());
     (headers, Body::from_stream(events)).into_response()
 }
 

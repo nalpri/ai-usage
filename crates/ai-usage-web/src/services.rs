@@ -15,14 +15,18 @@ use tokio_util::sync::CancellationToken;
 use crate::announcements::AnnouncementReader;
 use crate::idle::IDLE;
 use crate::operation::Failure;
+use crate::source_control::following::Follower;
 
 /// Each connection to the store may keep 64 MiB of it in memory. More requests than this wait for their turn.
 const MAX_STORE_READS: usize = 4;
+/// How often the engine is asked whether it is there, for as long as a page wants to know.
+const PROBE: Duration = Duration::from_secs(5);
 
 pub(crate) struct Services {
     pub(crate) announcements: AnnouncementReader,
     pub(crate) clock: Clock,
     pub(crate) engine: Client,
+    pub(crate) follower: Follower,
     /// Once the server has to stop. What has no end of its own ends then.
     pub(crate) stopping: CancellationToken,
     /// How long one use of the store may last. Nobody waits longer for an answer.
@@ -45,6 +49,7 @@ impl Services {
         Self {
             announcements,
             clock,
+            follower: Follower::new(engine.clone(), PROBE),
             engine,
             stopping,
             longest_read: IDLE,

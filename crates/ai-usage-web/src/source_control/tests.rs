@@ -6,11 +6,12 @@
 )]
 
 use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ai_usage_control::client::Client;
+use ai_usage_control::client::{Client, Timing};
 use ai_usage_control::identity::InstanceId;
 use ai_usage_control::rendezvous::Rendezvous;
 use ai_usage_control::token::Token;
@@ -19,12 +20,15 @@ use axum::body::{Bytes, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
-use futures_util::{Stream, StreamExt as _};
+use futures_util::stream::BoxStream;
+use futures_util::{StreamExt as _, future, stream};
 use serde_json::{Value, json};
+use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-use super::events::{Pace, of};
+use super::events::of;
+use super::following::Follower;
 use super::{COMMAND, EVENTS};
 use crate::tests::{Server, answer_of};
 
@@ -60,8 +64,37 @@ fn degraded() -> Value {
     with(with(live(0), "readiness", json!("degraded")), "degradedReason", reason)
 }
 
-/// An engine that takes every command. Each question for its status gets the next one of the script, and the last one
-/// from then on. `None` stands for no engine. It tells its events once.
+/// What an engine says when it is asked for its status.
+#[derive(Clone)]
+enum Answer {
+    Status(Value),
+    /// The connection breaks, as when there is no engine any more.
+    Gone,
+    /// The client waits for as long as it wants to.
+    Nothing,
+    /// The address of the engine is gone from then on.
+    Leaving(Value),
+    /// The next engine is there from then on, and this one still tells its events.
+    Last(Value),
+    /// The next engine is there already, and this one tells no more events. Its answer comes late.
+    Overtaken(Value),
+}
+
+impl From<Option<Value>> for Answer {
+    fn from(status: Option<Value>) -> Self {
+        status.map_or(Self::Gone, Self::Status)
+    }
+}
+
+/// What an engine says to one who follows it.
+enum Events {
+    /// These, then the ones that come late, and then nothing.
+    Told(Vec<Value>, Vec<Value>),
+    Refused(u16),
+}
+
+/// An engine that takes every command. Each question for its status gets the next answer of the script, and the last one
+/// from then on. Each time it is followed, it tells the next events of the script.
 struct Engine {
     script: Script,
     _directory: tempfile::TempDir,
@@ -69,35 +102,44 @@ struct Engine {
 
 #[derive(Clone)]
 struct Script {
-    statuses: Arc<Mutex<VecDeque<Option<Value>>>>,
-    events: Arc<Mutex<Option<Vec<Value>>>>,
+    statuses: Arc<Mutex<VecDeque<Answer>>>,
+    events: Arc<Mutex<VecDeque<Events>>>,
     refusal: Option<&'static str>,
-    /// The path after which another engine is there, at the same port.
-    ends_after: Arc<Mutex<Option<&'static str>>>,
+    /// Another engine is there once this one took a command.
+    ends_after_command: Arc<Mutex<bool>>,
     instance: Arc<Mutex<&'static str>>,
+    /// The end of the events of this instance.
+    ended: Arc<Mutex<CancellationToken>>,
+    /// Lets come what comes late.
+    late: CancellationToken,
+    /// How often the engine was followed, and by how many it is now.
+    followed: watch::Sender<(usize, usize)>,
     port: u16,
     commands: Arc<Mutex<Vec<Value>>>,
     rendezvous: PathBuf,
 }
 
 impl Engine {
-    async fn start(statuses: impl IntoIterator<Item = Option<Value>>) -> Self {
-        Self::telling(statuses, None, None).await
+    async fn start(statuses: impl IntoIterator<Item = impl Into<Answer>>) -> Self {
+        Self::telling(statuses, [], None).await
     }
 
     async fn telling(
-        statuses: impl IntoIterator<Item = Option<Value>>,
-        events: Option<Vec<Value>>,
+        statuses: impl IntoIterator<Item = impl Into<Answer>>,
+        events: impl IntoIterator<Item = Events>,
         refusal: Option<&'static str>,
     ) -> Self {
         let directory = documents::private_directory();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let script = Script {
-            statuses: Arc::new(Mutex::new(statuses.into_iter().collect())),
-            events: Arc::new(Mutex::new(events)),
+            statuses: Arc::new(Mutex::new(statuses.into_iter().map(Into::into).collect())),
+            events: Arc::new(Mutex::new(events.into_iter().collect())),
             refusal,
-            ends_after: Arc::default(),
+            ends_after_command: Arc::default(),
             instance: Arc::new(Mutex::new(INSTANCE)),
+            ended: Arc::default(),
+            late: CancellationToken::new(),
+            followed: watch::Sender::default(),
             port: listener.local_addr().unwrap().port(),
             commands: Arc::default(),
             rendezvous: directory.path().join("rendezvous.json"),
@@ -112,19 +154,43 @@ impl Engine {
     }
 
     fn client(&self) -> Client {
-        Client::new(&self.script.rendezvous, documents::target())
-            .unwrap()
-            .with_timing(QUICK)
+        self.client_that_waits(QUICK.request)
+    }
+
+    /// It waits for an answer for so long, and never gives up events by itself.
+    fn client_that_waits(&self, request: Duration) -> Client {
+        let client = Client::new(&self.script.rendezvous, documents::target()).unwrap();
+        client.with_timing(Timing {
+            request,
+            event_idle: NEVER,
+            ..QUICK
+        })
+    }
+
+    /// Nobody asks this engine for its status beside the events.
+    fn follower(&self) -> Follower {
+        Follower::new(self.client(), NEVER)
+    }
+
+    fn probed(&self) -> Follower {
+        Follower::new(self.client(), PROBE)
     }
 
     fn commands(&self) -> Vec<Value> {
         self.script.commands.lock().unwrap().clone()
     }
+
+    /// Waits until it was followed so often, and is by so many.
+    async fn is_followed(&self, times: usize, now: usize) {
+        let mut followed = self.script.followed.subscribe();
+        let is_so = followed.wait_for(|followed| *followed == (times, now));
+        timeout(LONGEST, is_so).await.unwrap().unwrap();
+    }
 }
 
 /// The connection breaks before there is an answer, as when the engine ends.
 fn hang_up() -> Response {
-    let broken = futures_util::stream::iter([Err::<Bytes, _>(std::io::Error::other("the engine ended"))]);
+    let broken = stream::iter([Err::<Bytes, _>(std::io::Error::other("the engine ended"))]);
     respond(200, "application/json", axum::body::Body::from_stream(broken))
 }
 
@@ -139,13 +205,36 @@ impl Script {
         documents::write_private(&self.rendezvous, &rendezvous.document());
     }
 
-    fn end_after(&self, path: &str) {
-        let mut ends_after = self.ends_after.lock().unwrap();
-        if ends_after.is_some_and(|last| last == path) {
-            *ends_after = None;
-            *self.instance.lock().unwrap() = NEXT_INSTANCE;
-            self.publish();
-        }
+    fn next_engine(&self) {
+        *self.instance.lock().unwrap() = NEXT_INSTANCE;
+        self.publish();
+    }
+
+    fn tell(&self, first: Vec<Value>, late: Vec<Value>) -> Response {
+        self.followed.send_modify(|(times, now)| {
+            *times += 1;
+            *now += 1;
+        });
+        let leaves = Leaves(self.followed.clone());
+        let is_late = self.late.clone();
+        let late =
+            stream::once(async move { is_late.cancelled().await }).flat_map(move |()| stream::iter(late.clone()));
+        let told = stream::iter(first).chain(late).chain(stream::pending());
+        let ended = self.ended.lock().unwrap().clone();
+        let told = told.take_until(ended.cancelled_owned()).map(move |event| {
+            let _is_kept = &leaves;
+            Ok::<_, std::io::Error>(frame(&event))
+        });
+        respond(200, "text/event-stream", axum::body::Body::from_stream(told))
+    }
+}
+
+/// Goes with the connection of one who follows the engine.
+struct Leaves(watch::Sender<(usize, usize)>);
+
+impl Drop for Leaves {
+    fn drop(&mut self) {
+        self.0.send_modify(|(_, now)| *now -= 1);
     }
 }
 
@@ -154,15 +243,33 @@ async fn play(State(script): State<Script>, request: Request) -> Response {
     let path = request.uri().path().to_owned();
     match path.as_str() {
         "/v1/status" => {
-            let mut statuses = script.statuses.lock().unwrap();
-            let status = if statuses.len() > 1 {
-                statuses.pop_front().unwrap()
-            } else {
-                statuses[0].clone()
+            let answer = {
+                let mut statuses = script.statuses.lock().unwrap();
+                if statuses.len() > 1 {
+                    statuses.pop_front().unwrap()
+                } else {
+                    statuses[0].clone()
+                }
             };
-            drop(statuses);
-            script.end_after(&path);
-            status.map_or_else(hang_up, |status| document(&status))
+            match answer {
+                Answer::Status(status) => document(&status),
+                Answer::Gone => hang_up(),
+                Answer::Nothing => future::pending().await,
+                Answer::Leaving(status) => {
+                    std::fs::remove_file(&script.rendezvous).unwrap();
+                    document(&status)
+                }
+                Answer::Last(status) => {
+                    script.next_engine();
+                    document(&status)
+                }
+                Answer::Overtaken(status) => {
+                    script.next_engine();
+                    std::mem::take(&mut *script.ended.lock().unwrap()).cancel();
+                    script.late.cancelled().await;
+                    document(&status)
+                }
+            }
         }
         "/v1/commands" => {
             let body = to_bytes(request.into_body(), usize::MAX).await.unwrap();
@@ -170,7 +277,9 @@ async fn play(State(script): State<Script>, request: Request) -> Response {
             script.commands.lock().unwrap().push(asked["command"].clone());
             let mut answer = documents::accepted(asked["commandId"].as_str().unwrap());
             answer["instanceId"] = json!(*script.instance.lock().unwrap());
-            script.end_after(&path);
+            if *script.ends_after_command.lock().unwrap() {
+                script.next_engine();
+            }
             if let Some(code) = script.refusal {
                 let members = answer.as_object_mut().unwrap();
                 members.remove("admission");
@@ -181,14 +290,11 @@ async fn play(State(script): State<Script>, request: Request) -> Response {
             document(&answer)
         }
         "/v1/events" => {
-            let events = script.events.lock().unwrap().take();
+            let events = script.events.lock().unwrap().pop_front();
             match events {
-                Some(events) => {
-                    let told = futures_util::stream::iter(events).map(|event| Ok::<_, std::io::Error>(frame(&event)));
-                    let told = told.chain(futures_util::stream::pending());
-                    respond(200, "text/event-stream", axum::body::Body::from_stream(told))
-                }
-                None => std::future::pending().await,
+                Some(Events::Told(first, late)) => script.tell(first, late),
+                Some(Events::Refused(status)) => respond(status, "text/plain", ""),
+                None => future::pending().await,
             }
         }
         path => panic!("{path} is no path of an engine"),
@@ -224,14 +330,17 @@ async fn each_command_of_a_page_becomes_the_one_of_the_engine() {
             json!({"command": "set-source-enabled", "enabled": false, "sourceId": "claude.sessions"}),
         ),
     ] {
-        let engine = Engine::start([Some(live(3)), Some(live(4))]).await;
-        let (status, headers, body) = sent(&server(&engine).await, &asked.to_string()).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(headers["content-type"], "application/json;charset=utf-8");
-        // What the engine is once it took the command.
-        let expected = json!({"accepted": true, "ok": true, "snapshot": live(4)["sourceControl"]});
-        assert_eq!(body, expected);
-        assert_eq!(engine.commands(), [told]);
+        // A text may begin with the mark of its byte order.
+        for asked in [asked.to_string(), format!("\u{feff}{asked}")] {
+            let engine = Engine::start([Some(live(3)), Some(live(4))]).await;
+            let (status, headers, body) = sent(&server(&engine).await, &asked).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(headers["content-type"], "application/json;charset=utf-8");
+            // What the engine is once it took the command.
+            let expected = json!({"accepted": true, "ok": true, "snapshot": live(4)["sourceControl"]});
+            assert_eq!(body, expected);
+            assert_eq!(engine.commands(), std::slice::from_ref(&told));
+        }
     }
 }
 
@@ -365,7 +474,7 @@ async fn a_command_that_did_not_go_through_says_why_in_fixed_words() {
             unavailable,
         ),
     ] {
-        let engine = Engine::telling(statuses, None, refusal).await;
+        let engine = Engine::telling(statuses, [], refusal).await;
         let (answered, _, body) = sent(&server(&engine).await, r#"{"command":"run-all"}"#).await;
         assert_eq!(answered.as_u16(), status, "{body}");
         let error = json!({"message": message, "reason": reason, "tag": "SourceControlCommandError"});
@@ -374,15 +483,26 @@ async fn a_command_that_did_not_go_through_says_why_in_fixed_words() {
     }
 }
 
+#[tokio::test]
+async fn a_command_to_an_engine_that_says_nothing_can_be_tried_again() {
+    let engine = Engine::start([Answer::Nothing]).await;
+    let server = Server::of_engine(engine.client_that_waits(PROBE), CancellationToken::new()).await;
+    let (status, _, body) = sent(&server, r#"{"command":"run-all"}"#).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["reason"], "timeout");
+    assert_eq!(body["error"]["message"], "The usage engine did not respond in time.");
+}
+
 /// What the page would be told belongs to no engine that it knows.
 #[tokio::test]
 async fn a_command_is_not_done_when_another_engine_comes_in_between() {
-    for last in ["/v1/status", "/v1/commands"] {
-        let engine = Engine::start([Some(live(0)), Some(live_as(NEXT_INSTANCE, 0))]).await;
-        *engine.script.ends_after.lock().unwrap() = Some(last);
+    let next = || Answer::Status(live_as(NEXT_INSTANCE, 0));
+    for (first, ends_after_command) in [(Answer::Last(live(0)), false), (Answer::Status(live(0)), true)] {
+        let engine = Engine::start([first, next()]).await;
+        *engine.script.ends_after_command.lock().unwrap() = ends_after_command;
         let (status, _, body) = sent(&server(&engine).await, r#"{"command":"run-all"}"#).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{last}: {body}");
-        assert_eq!(body["error"]["reason"], "invalid-response", "{last}");
+        assert_eq!(status, StatusCode::CONFLICT, "{ends_after_command}: {body}");
+        assert_eq!(body["error"]["reason"], "invalid-response", "{ends_after_command}");
         assert_eq!(engine.commands().len(), 1);
     }
 }
@@ -398,22 +518,59 @@ async fn a_demo_has_no_engine() {
     }
 }
 
-/// The events of a stream, as `(event, id, data)`. Heartbeats and the delay are left out.
-async fn told(stream: impl Stream<Item = Result<Bytes, std::convert::Infallible>>) -> Vec<Told> {
-    let frames = timeout(LONGEST, stream.collect::<Vec<_>>()).await.unwrap();
-    let frames = frames
-        .into_iter()
-        .map(|frame| String::from_utf8(frame.unwrap().to_vec()).unwrap());
-    frames.filter_map(|frame| read(&frame)).collect()
-}
+/// Often enough for a test to see some of them.
+const PROBE: Duration = Duration::from_millis(100);
 
 type Told = (String, String, Value);
 
-fn read(frame: &str) -> Option<Told> {
+/// The frames of one page.
+struct Page(BoxStream<'static, Result<Bytes, Infallible>>);
+
+/// A page that is told no heartbeat, so that a test sees only what it wrote down.
+fn page(follower: &Follower) -> Page {
+    Page(of(follower, NEVER, CancellationToken::new()).boxed())
+}
+
+impl Page {
+    async fn frame(&mut self) -> Option<String> {
+        let frame = timeout(LONGEST, self.0.next()).await.unwrap()?.unwrap();
+        Some(String::from_utf8(frame.to_vec()).unwrap())
+    }
+
+    /// The next event, as `(event, id, data)`.
+    async fn next(&mut self) -> Option<Told> {
+        loop {
+            let frame = self.frame().await?;
+            if frame != "retry: 3000\n\n" {
+                return Some(read(&frame));
+            }
+        }
+    }
+
+    /// The events up to this one.
+    async fn until(&mut self, last: &Told) -> Vec<Told> {
+        let mut told = Vec::new();
+        while told.last() != Some(last) {
+            told.push(self.next().await.unwrap());
+        }
+        told
+    }
+
+    /// The events that are left, up to the end of the stream.
+    async fn rest(mut self) -> Vec<Told> {
+        let mut told = Vec::new();
+        while let Some(event) = self.next().await {
+            told.push(event);
+        }
+        told
+    }
+}
+
+fn read(frame: &str) -> Told {
     assert!(frame.ends_with("\n\n"), "{frame}");
-    let line = |name: &str| frame.lines().find_map(|line| line.strip_prefix(name));
-    let data = serde_json::from_str(line("data: ")?).unwrap();
-    Some((line("event: ")?.to_owned(), line("id: ")?.to_owned(), data))
+    let line = |name: &str| frame.lines().find_map(|line| line.strip_prefix(name)).unwrap();
+    let data = serde_json::from_str(line("data: ")).unwrap();
+    (line("event: ").to_owned(), line("id: ").to_owned(), data)
 }
 
 fn snapshot(status: &Value) -> Told {
@@ -421,43 +578,61 @@ fn snapshot(status: &Value) -> Told {
     ("snapshot".to_owned(), id, status["sourceControl"].clone())
 }
 
+fn report(event: &Value) -> Told {
+    let publication = &event["publication"];
+    let id = format!("{INSTANCE}:report:{}", publication["sourceControlGeneration"]);
+    ("report-published".to_owned(), id, publication.clone())
+}
+
 fn state(state: &str, id: &str) -> Told {
     ("control-state".to_owned(), id.to_owned(), json!({ "state": state }))
 }
 
-/// The page is told nothing on its own, so that a test sees only what it wrote down.
-const QUIET: Pace = Pace {
-    heartbeat: NEVER,
-    probe: NEVER,
-};
-const PROBING: Pace = Pace {
-    heartbeat: NEVER,
-    probe: Duration::from_millis(100),
-};
+/// The page may ask for commands.
+fn commanded(status: &Value) -> Told {
+    let instance = status["instanceId"].as_str().unwrap();
+    state("live", &format!("{instance}:control:{}", status["generation"]))
+}
+
+fn degraded_at(generation: u64) -> Value {
+    let mut status = degraded();
+    status["generation"] = json!(generation);
+    status["sourceControl"]["generation"] = json!(generation);
+    status
+}
+
+/// A state in which this report is the last one that was published.
+fn showing(mut status: Value, revision: &str) -> Value {
+    let publication = &mut status["sourceControl"]["publication"];
+    publication["revision"] = json!(revision);
+    publication["lastPublishedAt"] = json!(documents::GENERATED_AT);
+    let current = json!({ "publishedAt": documents::GENERATED_AT, "revision": revision });
+    with(status, "currentPublication", current)
+}
 
 #[tokio::test]
 async fn a_page_is_told_the_engine_and_then_what_changes() {
     let published = documents::published_event("event-3", 3);
-    let events = vec![
+    let mut again = published.clone();
+    again["eventId"] = json!("event-6");
+    again["sequence"] = json!(6);
+    let first = vec![
         status_event("event-1", 1, &live(0)),
         status_event("event-2", 2, &live(1)),
         published.clone(),
         // The same state again, and one that is older.
         status_event("event-4", 4, &live(1)),
-        status_event("event-5", 5, &live(0)),
-        status_event("event-6", 6, &degraded_at(2)),
+        status_event("event-5", 5, &degraded_at(0)),
     ];
-    let engine = Engine::telling([Some(live(0))], Some(events), None).await;
-    let told = told(of(engine.client(), QUIET)).await;
-    let live_id = format!("{INSTANCE}:control:0");
-    assert_eq!(told[..2], [snapshot(&live(0)), state("live", &live_id)]);
-    let published = &published["publication"];
-    let report = told.iter().find(|(event, ..)| event == "report-published").unwrap();
-    assert_eq!(report.2, *published);
-    assert_eq!(
-        report.1,
-        format!("{INSTANCE}:report:{}", published["sourceControlGeneration"])
-    );
+    let late = vec![again, status_event("event-7", 7, &degraded_at(2))];
+    let engine = Engine::telling([Some(live(0))], [Events::Told(first, late)], None).await;
+    let mut page = page(&engine.follower());
+    let mut told = page.until(&report(&published)).await;
+    assert_eq!(told[..2], [snapshot(&live(0)), commanded(&live(0))]);
+    engine.script.late.cancel();
+    told.extend(page.rest().await);
+    let reports = told.iter().filter(|(event, ..)| event == "report-published");
+    assert_eq!(reports.count(), 1);
     // The states before may be skipped, and the last one never is.
     let generations: Vec<u64> = told
         .iter()
@@ -470,39 +645,199 @@ async fn a_page_is_told_the_engine_and_then_what_changes() {
     assert_eq!(told.last(), Some(&last));
 }
 
-fn degraded_at(generation: u64) -> Value {
-    let mut status = degraded();
-    status["generation"] = json!(generation);
-    status["sourceControl"]["generation"] = json!(generation);
-    status
+/// It knows this report from the first snapshot.
+#[tokio::test]
+async fn a_page_is_told_no_report_that_was_there_before_it() {
+    let events = vec![
+        status_event("event-1", 1, &showing(live(1), "revision-1")),
+        documents::published_event("event-2", 1),
+        status_event("event-3", 3, &degraded_at(2)),
+    ];
+    let engine = Engine::telling(
+        [Some(showing(live(1), "revision-1"))],
+        [Events::Told(events, Vec::new())],
+        None,
+    )
+    .await;
+    let told = page(&engine.follower()).rest().await;
+    assert!(told.iter().all(|(event, ..)| event != "report-published"), "{told:?}");
+    assert_eq!(
+        told.last(),
+        Some(&state("disconnected", &format!("{INSTANCE}:control:2")))
+    );
+}
+
+/// The first answer is for the page, the second for the events, and the third for the probe, which overtakes them.
+#[tokio::test]
+async fn a_report_that_is_older_than_the_state_a_page_knows_is_not_told() {
+    let first = showing(live(1), "revision-1");
+    let probed = showing(live(3), "revision-3");
+    let last = showing(degraded_at(4), "revision-3");
+    let events = Events::Told(
+        vec![status_event("event-1", 1, &first)],
+        vec![
+            documents::published_event("event-2", 2),
+            status_event("event-3", 3, &last),
+        ],
+    );
+    let statuses = [first.clone(), first.clone(), probed.clone()].map(Some);
+    let engine = Engine::telling(statuses, [events], None).await;
+    let mut page = page(&engine.probed());
+    assert_eq!(
+        page.until(&snapshot(&probed)).await,
+        [snapshot(&first), commanded(&first), snapshot(&probed)]
+    );
+    engine.script.late.cancel();
+    let ending = state("disconnected", &format!("{INSTANCE}:control:4"));
+    assert_eq!(page.rest().await, [snapshot(&last), ending]);
+}
+
+/// The engine is asked for its status, and another one takes its place before it answers.
+#[tokio::test]
+async fn a_late_answer_does_not_bring_an_engine_back() {
+    let next = |generation| live_as(NEXT_INSTANCE, generation);
+    let statuses = [
+        Answer::Status(live(8)),
+        Answer::Status(live(8)),
+        Answer::Overtaken(live(9)),
+        Answer::Status(next(1)),
+        Answer::Status(next(1)),
+        Answer::Status(next(2)),
+    ];
+    let events = [live(8), next(1)].map(|status| Events::Told(vec![status_event("event-1", 1, &status)], Vec::new()));
+    let engine = Engine::telling(statuses, events, None).await;
+    let mut page = page(&engine.probed());
+    assert_eq!(
+        page.until(&snapshot(&next(1))).await,
+        [snapshot(&live(8)), commanded(&live(8)), snapshot(&next(1))]
+    );
+    engine.script.late.cancel();
+    assert_eq!(page.next().await, Some(snapshot(&next(2))));
+}
+
+/// The probe is the first to find the next engine, while the one before still tells its events.
+#[tokio::test]
+async fn a_late_event_does_not_bring_an_engine_back() {
+    let next = |generation| live_as(NEXT_INSTANCE, generation);
+    let statuses = [
+        Answer::Status(live(8)),
+        Answer::Status(live(8)),
+        Answer::Last(live(8)),
+        Answer::Status(next(1)),
+    ];
+    let events = [
+        Events::Told(
+            vec![status_event("event-1", 1, &live(8))],
+            vec![status_event("event-2", 2, &live(9))],
+        ),
+        Events::Told(
+            vec![status_event("event-1", 1, &next(1))],
+            vec![status_event("event-2", 2, &next(2))],
+        ),
+    ];
+    let engine = Engine::telling(statuses, events, None).await;
+    let mut page = page(&engine.probed());
+    assert_eq!(
+        page.until(&snapshot(&next(1))).await,
+        [snapshot(&live(8)), commanded(&live(8)), snapshot(&next(1))]
+    );
+    engine.script.late.cancel();
+    assert_eq!(page.next().await, Some(snapshot(&next(2))));
+    // The one before was left, and the next one is followed.
+    engine.is_followed(2, 1).await;
+}
+
+/// An engine lets 64 clients follow it.
+#[tokio::test]
+async fn all_pages_follow_the_engine_together_and_leave_it_with_the_last_one() {
+    let mut change = json!({"event": "source-control", "eventId": "event-2", "instanceId": INSTANCE, "sequence": 2});
+    change["snapshot"] = live(1)["sourceControl"].clone();
+    let events = [
+        Events::Told(vec![status_event("event-1", 1, &live(0))], vec![change]),
+        Events::Told(vec![status_event("event-1", 1, &live(2))], Vec::new()),
+    ];
+    let statuses = [Some(live(0)), Some(live(0)), Some(live(2))];
+    let engine = Engine::telling(statuses, events, None).await;
+    let follower = engine.follower();
+    let mut pages: Vec<_> = (0..100).map(|_| page(&follower)).collect();
+    for page in &mut pages {
+        assert_eq!(page.next().await, Some(snapshot(&live(0))));
+        assert_eq!(page.next().await, Some(commanded(&live(0))));
+    }
+    engine.is_followed(1, 1).await;
+    engine.script.late.cancel();
+    for page in &mut pages {
+        assert_eq!(page.next().await, Some(snapshot(&live(1))));
+    }
+    // One that comes later is told what the others know.
+    let mut late = page(&follower);
+    assert_eq!(late.next().await, Some(snapshot(&live(1))));
+    assert_eq!(late.next().await, Some(commanded(&live(0))));
+
+    drop(pages);
+    engine.is_followed(1, 1).await;
+    drop(late);
+    engine.is_followed(1, 0).await;
+    // The next one asks the engine anew.
+    assert_eq!(page(&follower).next().await, Some(snapshot(&live(2))));
 }
 
 #[tokio::test]
+async fn a_page_that_reads_nothing_leaves_the_engine_when_the_server_stops() {
+    let events = Events::Told(vec![status_event("event-1", 1, &live(0))], Vec::new());
+    let engine = Engine::telling([Some(live(0))], [events], None).await;
+    let stopping = CancellationToken::new();
+    let _unread = of(&engine.follower(), NEVER, stopping.clone());
+    engine.is_followed(1, 1).await;
+    stopping.cancel();
+    engine.is_followed(1, 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_page_that_finds_no_engine_is_told_so_and_the_stream_ends() {
-    let gone = Engine::start([None]).await;
+    let gone = Engine::start([None, Some(live(0))]).await;
+    let follower = gone.follower();
+    let _unread = page(&follower);
     assert_eq!(
-        told(of(gone.client(), QUIET)).await,
+        page(&follower).rest().await,
         [state("disconnected", "usage-engine:initial-status-failed")]
     );
+    // The next page asks again.
+    assert_eq!(page(&follower).next().await, Some(snapshot(&live(0))));
 
     let other = with(live(7), "storeSchemaVersion", json!(6));
     let engine = Engine::start([Some(other.clone())]).await;
-    let ending = state("protocol-mismatch", &format!("{INSTANCE}:control:7"));
-    assert_eq!(told(of(engine.client(), QUIET)).await, [snapshot(&other), ending]);
+    let all = [
+        snapshot(&other),
+        state("protocol-mismatch", &format!("{INSTANCE}:control:7")),
+    ];
+    // It is never told that this one is live, whichever thread comes first.
+    for _ in 0..200 {
+        assert_eq!(page(&engine.follower()).rest().await, all);
+    }
+}
+
+#[tokio::test]
+async fn an_engine_that_speaks_another_protocol_by_now_is_told_as_such() {
+    let engine = Engine::telling([Some(live(0))], [Events::Refused(426)], None).await;
+    let ending = state("protocol-mismatch", "usage-engine:events-failed");
+    let told = page(&engine.follower()).rest().await;
+    assert_eq!(told.first(), Some(&snapshot(&live(0))));
+    assert_eq!(told.last(), Some(&ending));
 }
 
 /// The first answer is for the page, the second for the events, which then say nothing, and the others for the probes.
 #[tokio::test]
 async fn one_probe_without_an_engine_is_forgiven_and_two_in_a_row_are_not() {
-    let events = status_event("event-1", 1, &live(1));
+    let events = Events::Told(vec![status_event("event-1", 1, &live(1))], Vec::new());
     // The third one was made before the event that the page has already.
     let statuses = [Some(0), Some(1), Some(0), None, Some(2), None, Some(3), None, None];
-    let engine = Engine::telling(statuses.map(|status| status.map(live)), Some(vec![events]), None).await;
+    let engine = Engine::telling(statuses.map(|status| status.map(live)), [events], None).await;
     assert_eq!(
-        told(of(engine.client(), PROBING)).await,
+        page(&engine.probed()).rest().await,
         [
             snapshot(&live(0)),
-            state("live", &format!("{INSTANCE}:control:0")),
+            commanded(&live(0)),
             snapshot(&live(1)),
             snapshot(&live(2)),
             snapshot(&live(3)),
@@ -512,20 +847,40 @@ async fn one_probe_without_an_engine_is_forgiven_and_two_in_a_row_are_not() {
 }
 
 #[tokio::test]
-async fn the_stream_lives_on_while_nothing_happens_and_ends_with_the_server_or_the_page() {
+async fn an_engine_without_an_address_is_none_and_one_that_says_nothing_is_not_forgiven() {
+    let ending = state("disconnected", "usage-engine:control-error");
+    let all = [snapshot(&live(0)), commanded(&live(0)), ending];
+
+    let engine = Engine::start([Some(live(0)).into(), Some(live(0)).into(), Answer::Leaving(live(0))]).await;
+    let begun = Instant::now();
+    assert_eq!(page(&engine.probed()).rest().await, all);
+    // The one that found the engine, and two that did not.
+    assert!(begun.elapsed() >= 3 * PROBE);
+
+    let events = Events::Told(vec![status_event("event-1", 1, &live(0))], Vec::new());
+    let statuses = [
+        Some(live(0)).into(),
+        Some(live(0)).into(),
+        Answer::Nothing,
+        Some(live(2)).into(),
+        Answer::Gone,
+    ];
+    let engine = Engine::telling(statuses, [events], None).await;
+    let follower = Follower::new(engine.client_that_waits(Duration::from_secs(1)), PROBE);
+    assert_eq!(page(&follower).rest().await, all);
+}
+
+#[tokio::test]
+async fn the_stream_lives_on_while_nothing_happens_and_ends_with_the_server() {
     let engine = Engine::start([Some(live(0))]).await;
-    let often = Pace {
-        heartbeat: Duration::from_millis(5),
-        probe: NEVER,
-    };
-    let mut stream = Box::pin(of(engine.client(), often));
-    let mut frames = Vec::new();
-    while frames.len() < 6 {
-        let frame = timeout(LONGEST, stream.next()).await.unwrap().unwrap().unwrap();
-        frames.push(String::from_utf8(frame.to_vec()).unwrap());
+    let often = Duration::from_millis(5);
+    let mut page = Page(of(&engine.follower(), often, CancellationToken::new()).boxed());
+    assert_eq!(page.frame().await.unwrap(), "retry: 3000\n\n");
+    // One may come before the engine has answered.
+    while !page.frame().await.unwrap().contains(r#"{"state":"live"}"#) {}
+    for _ in 0..2 {
+        assert_eq!(page.frame().await.unwrap(), ": heartbeat\n\n");
     }
-    assert_eq!(frames[0], "retry: 3000\n\n");
-    assert_eq!(frames[4..], [": heartbeat\n\n", ": heartbeat\n\n"]);
 
     let engine = Engine::start([Some(live(0))]).await;
     let stopping = CancellationToken::new();
