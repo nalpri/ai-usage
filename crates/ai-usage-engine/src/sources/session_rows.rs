@@ -1,7 +1,8 @@
 //! How a source of Sessions reads the histories of its harness, and what it stores of them.
 //!
 //! The rows are one transaction, and the Sessions to retire another one after it. So the report that an engine publishes
-//! when it starts never has a part of the rows, however the one before ended.
+//! when it starts never has a part of the rows, however the one before ended. The launches come last, and no report shows
+//! them.
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
@@ -10,11 +11,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::source_control::{Progress, ProgressPhase};
 use ai_usage_domain::instant::Instant;
+use ai_usage_domain::launch_evidence::LaunchEvidence;
 use ai_usage_domain::usage_row::UsageRow;
 use ai_usage_sources::input::HistoryError;
 use ai_usage_sources::warning::CollectionWarning;
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
+use ai_usage_store_writer::launches::{MAX_SESSIONS, record_launches};
 use ai_usage_store_writer::rows::import::import_collection;
 use ai_usage_store_writer::rows::retire::retire_sessions;
 use tokio_util::sync::CancellationToken;
@@ -26,6 +29,8 @@ use crate::{events, report};
 pub(super) const EMITTED_AND_RETIRED: &str = "rowRetirement.emittedAndRetired";
 /// Sessions to retire whose row breaks a rule of the store.
 pub(super) const NOT_RETIRED: &str = "rowRetirement.storeRefused";
+/// Sessions whose launches the store cannot name.
+pub(super) const LAUNCHES_REFUSED: &str = "launchEvidence.storeRefused";
 
 /// What a source changed that no publication was asked for yet. A run that stops after it stored the rows asks for none,
 /// so the next one that ends well does.
@@ -60,6 +65,8 @@ pub(super) struct Collected<Batches> {
     pub(super) row_count: usize,
     pub(super) harness_key: &'static str,
     pub(super) retired_session_ids: Vec<String>,
+    /// Which Sessions each one started, for a harness that says so.
+    pub(super) launches: Vec<LaunchEvidence>,
     /// The worst ones first.
     pub(super) warnings: Vec<CollectionWarning>,
 }
@@ -108,6 +115,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         let definition = source.definition();
         let (row_count, harness_key) = (count(self.row_count), self.harness_key);
         let mut warnings = std::mem::take(&mut self.warnings);
+        let launches = std::mem::take(&mut self.launches);
         let tell = |phase, completed, message| {
             run.progress.tell(Progress {
                 completed: Some(completed),
@@ -152,6 +160,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             );
             tell(ProgressPhase::Importing, stored, Some(message));
         }
+        let launches_refused = store_launches(source, host, run, harness_key, launches).await?;
         let refused = |operation, sessions: u64| {
             (sessions > 0).then(|| CollectionWarning {
                 operation,
@@ -161,6 +170,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         };
         warnings.extend(refused(EMITTED_AND_RETIRED, emitted_and_retired));
         warnings.extend(refused(NOT_RETIRED, count(retired.skipped)));
+        warnings.extend(refused(LAUNCHES_REFUSED, launches_refused));
         let warnings = warnings::told(definition.label, warnings, host.clock.now());
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
         run.go_on()?;
@@ -222,12 +232,39 @@ impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
     }
 }
 
+/// Stores the launches, and gives the number of Sessions whose launches were refused. A run that is stopped in between left
+/// a part of them, and the next one stores them all again.
+async fn store_launches(
+    source: SourceId,
+    host: &Arc<Host>,
+    run: &Run,
+    harness_key: &'static str,
+    launches: Vec<LaunchEvidence>,
+) -> Result<u64, RunFailure> {
+    let mut launches = launches.into_iter();
+    let observed_at = host.clock.now();
+    let mut refused = 0;
+    loop {
+        let batch: Vec<LaunchEvidence> = launches.by_ref().take(MAX_SESSIONS).collect();
+        if batch.is_empty() {
+            return Ok(refused);
+        }
+        run.go_on()?;
+        let sharing = Arc::clone(host);
+        let record = move |writer: &mut StoreWriter| {
+            record_launches(writer, &sharing.machine.of_rows().id, harness_key, &batch, observed_at)
+        };
+        refused += count(host.write(source, record).await?);
+    }
+}
+
 pub(super) fn count(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
 mod tests {
+    use ai_usage_domain::launch_evidence::LaunchKind;
     use serde_json::json;
 
     use super::*;
@@ -254,6 +291,19 @@ mod tests {
         where
             Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static,
         {
+            self.store_all(batches, retired, Vec::new(), run).await
+        }
+
+        async fn store_all<Batches>(
+            &self,
+            batches: Batches,
+            retired: &[&str],
+            launches: Vec<LaunchEvidence>,
+            run: &Run,
+        ) -> RunResult
+        where
+            Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static,
+        {
             let unreadable = CollectionWarning {
                 operation: "malformedHistoryLine",
                 rejected_records: Some(1),
@@ -268,6 +318,7 @@ mod tests {
                 row_count: 2,
                 harness_key: "codex",
                 retired_session_ids: retired.iter().copied().map(str::to_owned).collect(),
+                launches,
                 warnings: vec![unreadable, deleting],
             };
             collected
@@ -279,6 +330,11 @@ mod tests {
             rusqlite::Connection::open(self.machine.path("store/usage.sqlite")).unwrap()
         }
 
+        fn launch_count(&self) -> usize {
+            let count = "SELECT count(*) FROM session_launch_edges";
+            self.connect().query_row(count, [], |row| row.get(0)).unwrap()
+        }
+
         /// The Sessions that count.
         fn active(&self) -> Vec<String> {
             let store = self.connect();
@@ -287,6 +343,40 @@ mod tests {
             let rows = statement.query_map([], |row| row.get(0)).unwrap();
             rows.collect::<Result<_, _>>().unwrap()
         }
+    }
+
+    /// Of as many Sessions, each of which started another one.
+    fn launches(count: usize) -> Vec<LaunchEvidence> {
+        let session = |index| {
+            let mut session = LaunchEvidence::new(&format!("session-{index}"), true);
+            session.add("call", LaunchKind::Spawn, Instant::from_ms(0).unwrap(), Some("agent"));
+            session
+        };
+        (0..count).map(session).collect()
+    }
+
+    /// They are stored in as many parts as it takes, and what each part says of them counts.
+    #[tokio::test]
+    async fn the_refused_launches_of_every_part_are_told() {
+        let collector = Collector::new().await;
+        let mut of_two_parts = launches(MAX_SESSIONS + 9);
+        for place in [0, 1, MAX_SESSIONS + 3] {
+            of_two_parts.get_mut(place).unwrap().parent_session_id = " ".to_owned();
+        }
+        let (run, _progress) = run_of(SOURCE);
+        let rows = batches(["one", "two"]);
+        let report = collector.store_all(rows, &[], of_two_parts, &run).await.unwrap();
+        let refused = report.warnings.iter().find(|warning| warning.code == LAUNCHES_REFUSED);
+        let message = refused.and_then(|warning| warning.message.as_deref()).unwrap();
+        assert!(message.contains("the launch evidence of 3 session(s)"), "{message}");
+        assert_eq!(collector.launch_count(), MAX_SESSIONS + 6);
+        let first = "SELECT min(first_observed_at), max(first_observed_at) FROM session_launch_edges";
+        let dates: (String, String) = collector
+            .connect()
+            .query_row(first, [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        let now = format!("{:.3}", collector.machine.host.clock.now());
+        assert_eq!(dates, (now.clone(), now));
     }
 
     fn codes(report: &RunReport) -> Vec<&str> {
@@ -361,6 +451,55 @@ mod tests {
             .unwrap();
         assert_eq!(codes(&report), ["claude.settings", NOT_RETIRED, "malformedHistoryLine"]);
         assert_eq!(collector.active(), ["one", "two"]);
+    }
+
+    /// No report shows them, so nothing is published for them.
+    #[tokio::test]
+    async fn launches_are_stored_and_make_no_report() {
+        let collector = Collector::new().await;
+        let (first, _progress) = run_of(SOURCE);
+        collector.store(batches(["one", "one"]), &[], &first).await.unwrap();
+        let mut launches = launches(MAX_SESSIONS + 1);
+        launches.push(LaunchEvidence::new("no\nid", true));
+        let (second, _progress) = run_of(SOURCE);
+        let report = collector
+            .store_all(batches(["one", "one"]), &[], launches, &second)
+            .await
+            .unwrap();
+        assert_eq!(
+            (report.has_changed, codes(&report)),
+            (false, vec!["claude.settings", LAUNCHES_REFUSED, "malformedHistoryLine"])
+        );
+        assert_eq!(collector.launch_count(), MAX_SESSIONS + 1);
+    }
+
+    #[tokio::test]
+    async fn a_run_that_is_stopped_between_the_launches_leaves_the_others_to_the_next_one() {
+        let collector = Collector::new().await;
+        let (before, _progress) = run_of(SOURCE);
+        collector.store(batches(["one", "two"]), &[], &before).await.unwrap();
+        let count = 5 * MAX_SESSIONS;
+        let (stopped, mut progress) = run_of(SOURCE);
+        let stopping = async {
+            // The last thing that is told before them.
+            while let Some((_, progress)) = progress.recv().await {
+                if progress.message.is_some() {
+                    return stopped.cancellation.cancel();
+                }
+            }
+        };
+        let storing = collector.store_all(batches(["one", "one"]), &["two"], launches(count), &stopped);
+        let (result, ()) = tokio::join!(storing, stopping);
+        assert_eq!(result, Err(RunFailure::Stopped));
+        assert!(collector.launch_count() < count);
+        let (next, _progress) = run_of(SOURCE);
+        let report = collector
+            .store_all(batches(["one", "one"]), &[], launches(count), &next)
+            .await
+            .unwrap();
+        // The retirement of the one that was stopped is published by this one.
+        assert!(report.has_changed);
+        assert_eq!(collector.launch_count(), count);
     }
 
     /// The machines are shown with when they were last seen. That says nothing new of a Session.

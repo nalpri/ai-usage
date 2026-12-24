@@ -599,6 +599,7 @@ describe('a judged observation', () => {
     fixtureSha256: '0',
     inputsSha256: '0',
     scenario: 'test',
+    slowLogs: [],
   });
 
   test('names the case it misses', () => {

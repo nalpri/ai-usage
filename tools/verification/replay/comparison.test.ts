@@ -31,6 +31,7 @@ const observation = (...actions: readonly ActionRecord[]): Observation => ({
   fixtureSha256: 'a',
   inputsSha256: 'a',
   scenario: 'test',
+  slowLogs: [],
 });
 
 const scenario: Scenario = {

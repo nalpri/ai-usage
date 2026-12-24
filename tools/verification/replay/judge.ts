@@ -8,9 +8,12 @@ import type { Scenario } from './replay';
 /** Differences shown for one case or one pair of runs. The first ones tell what went wrong. */
 const SHOWN = 5;
 
-/** Where two observations differ, whatever they were made on. What was exercised only repeats what the actions hold. */
+/**
+ * Where two observations differ, whatever they were made on. What was exercised only repeats what the actions hold, and
+ * a slow log tells how busy the machine was.
+ */
 export const observationDifferences = (left: Observation, right: Observation): Difference[] => {
-  const [expected, observed] = [left, right].map(({ exercised: _, ...observation }) => observation);
+  const [expected, observed] = [left, right].map(({ exercised: _, slowLogs: __, ...observation }) => observation);
   return differences(expected as unknown as JsonValue, observed as unknown as JsonValue);
 };
 
@@ -43,7 +46,8 @@ export interface MissedCase {
 export const isMisreading = (error: unknown): error is Error =>
   error instanceof TypeError || error instanceof RangeError || error instanceof SyntaxError;
 
-const projected = ({ project }: Scenario['cases'][number], observation: Observation): JsonValue => {
+/** What a stated case reads from an observation. An answer that it cannot read is a finding as well. */
+export const projected = ({ project }: Scenario['cases'][number], observation: Observation): JsonValue => {
   try {
     return project(observation);
   } catch (error) {

@@ -17,7 +17,7 @@ const recording = ({ engineEnds = false } = {}) => {
       const ask: Ask = async (requests) => {
         await Promise.resolve();
         told.push(requests.length === 0 ? 'idle' : 'asked');
-        return requests.map(({ path }) => path);
+        return { responses: requests.map(({ path }) => path) };
       };
       return engineEnds ? { result: null, server: 'ended' } : { result: await during(ask), server: 'served' };
     },

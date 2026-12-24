@@ -22,7 +22,55 @@ const reportingSuccess = (answer: JsonValue): JsonValue => ({
   exitCode: 0,
 });
 
+/** An engine that carries a command out as it should, and says something else of its end to whoever listens. */
+const tellingOtherwise = (
+  id: string,
+  tell: string,
+  { invariants = [], results = ['accepted'] }: { readonly invariants?: string[]; readonly results?: string[] } = {},
+): Mutation => ({
+  fault: {
+    file: 'packages/usage-engine-runtime/src/runtime-command-coordinator.ts',
+    from: '    dependencies.onCompletion(completion);',
+    kind: 'source',
+    to: tell,
+  },
+  id,
+  invariants,
+  parity: { 'parity.result': results },
+  scenario: engineCommandRefusal,
+});
+
+/** The page server waits for the end of a command as well, and answers with it. */
+const HEARD_BY_PAGES = { invariants: ['accepted-controls'], results: ['accepted', 'accepted-by-web'] };
+
 export const REFUSAL_MUTATIONS: readonly Mutation[] = [
+  // All that was seen before it, and all that comes after, is still compared. It is waited for, so it comes first here.
+  // Only the harness gives its commands such names: the page server would wait for the end of its own as long again.
+  tellingOtherwise(
+    'command-that-is-carried-out-never-ends',
+    `    if (!completion.commandId.startsWith('20000000-')) dependencies.onCompletion(completion);`,
+  ),
+  tellingOtherwise(
+    'command-that-is-carried-out-ends-as-failed',
+    `    const { command, commandId, completedAt } = completion;
+    const error = { code: 'command-failed' as const, message: 'It failed.' };
+    dependencies.onCompletion({ command, commandId, completedAt, error, state: 'failed' });`,
+    HEARD_BY_PAGES,
+  ),
+  tellingOtherwise(
+    'command-ends-twice',
+    `    dependencies.onCompletion(completion);
+    dependencies.onCompletion(completion);`,
+  ),
+  // Later than one who waits for the end listens on, and before all is done.
+  tellingOtherwise(
+    'command-ends-again-later-as-failed',
+    `    dependencies.onCompletion(completion);
+    const { command, commandId, completedAt } = completion;
+    const error = { code: 'command-failed' as const, message: 'It failed.' };
+    const again = { command, commandId, completedAt, error, state: 'failed' as const };
+    setTimeout(() => dependencies.onCompletion(again), 250);`,
+  ),
   {
     fault: {
       file: CONTROL,
