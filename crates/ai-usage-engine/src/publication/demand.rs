@@ -54,9 +54,21 @@ pub(crate) enum Next {
     After(Duration),
 }
 
+/// What is missing in the report that is served.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Owed {
+    /// It has every change, and answers every request.
+    Nothing,
+    /// The one that is being made has the rest. It answers this request, which is the last one.
+    Running(u64),
+    Publication,
+}
+
 /// What is owed, and what was published last.
 pub(crate) struct Publications {
     state: PublicationState,
+    /// The last request that the one which is being made answers.
+    running: Option<u64>,
     /// Somebody asked since the last one began, and is not to wait for more changes.
     has_request: bool,
     /// How many times in a row it failed for a reason that may pass.
@@ -98,6 +110,7 @@ impl Publications {
         };
         let mut publications = Self {
             state,
+            running: None,
             has_request: false,
             failures: u32::from(failure == Some(PublicationFailure::Failed)),
         };
@@ -107,6 +120,18 @@ impl Publications {
 
     pub(crate) fn state(&self) -> &PublicationState {
         &self.state
+    }
+
+    /// A new name is a request and no change, so a report without it is not only one without a change.
+    pub(crate) fn owed(&self) -> Owed {
+        let last = self.state.requested_generation;
+        if !self.state.pending_demand {
+            Owed::Nothing
+        } else if self.running == Some(last) {
+            Owed::Running(last)
+        } else {
+            Owed::Publication
+        }
     }
 
     /// Whether whoever asked waits for a publication that did not begin.
@@ -162,6 +187,7 @@ impl Publications {
         self.state.queued = false;
         self.state.running = true;
         self.has_request = false;
+        self.running = Some(self.state.requested_generation);
         Attempt {
             changes: self.state.dirty_generation,
             requests: self.state.requested_generation,
@@ -176,6 +202,7 @@ impl Publications {
         now: Timestamp,
     ) -> Next {
         let took = Duration::try_from(now.duration_since(attempt.since)).unwrap_or_default();
+        self.running = None;
         let state = &mut self.state;
         state.running = false;
         state.last_duration_ms = Some(
@@ -327,6 +354,32 @@ pub(crate) mod tests {
         assert_eq!(next, Next::AtOnce);
         assert_eq!(attempt(&mut publications, &Ok(publication())), Next::Nothing);
         assert_eq!(publications.state().last_failure, None);
+    }
+
+    #[test]
+    fn a_report_lacks_what_no_publication_had_that_ended_well() {
+        for note in [Publications::note_request, Publications::note_change] {
+            let mut publications = Publications::after_a_start();
+            assert_eq!(publications.owed(), Owed::Nothing);
+            let first = note(&mut publications);
+            assert_eq!(publications.owed(), Owed::Publication);
+            assert!(publications.queue());
+            let running = publications.start(NOW);
+            assert_eq!(publications.owed(), Owed::Running(first));
+            // This one came too late for it.
+            note(&mut publications);
+            assert_eq!(publications.owed(), Owed::Publication);
+            publications.finish(running, &Ok(publication()), NOW);
+            for failure in [PublicationFailure::TooLarge, PublicationFailure::Failed] {
+                attempt(&mut publications, &Err(failure));
+                assert_eq!(publications.owed(), Owed::Publication);
+                let served = Some(publication());
+                let started = Publications::new(FirstPublication::Failed { failure, served });
+                assert_eq!(started.owed(), Owed::Publication);
+            }
+            attempt(&mut publications, &Ok(publication()));
+            assert_eq!(publications.owed(), Owed::Nothing);
+        }
     }
 
     #[test]

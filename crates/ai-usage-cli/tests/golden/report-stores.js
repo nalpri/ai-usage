@@ -6,7 +6,7 @@ import { Database } from 'bun:sqlite';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
-const root = path.resolve(import.meta.dir, '../../../..');
+export const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
 const [{ publishServedReportRevision, updateUsageMachineLabel }, { normalizeUsageRow }, { serializeUsageRow }, effect] =
   await Promise.all([
@@ -122,8 +122,12 @@ export const MEASURED = `UPDATE served_report_revisions SET rows_bytes = (
 export const withoutSource = (rows) =>
   `UPDATE served_report_rows SET source_row_json = json_remove(source_row_json, '$.source') WHERE ${rows}; ${MEASURED}`;
 
+/** The first Session says that it has other tokens than its parts have. */
+export const WRONG_TOTAL = `UPDATE served_report_rows
+  SET source_row_json = json_set(source_row_json, '$.tokenTotal', 1) WHERE ordinal = 0; ${MEASURED}`;
+
 /** Publishes the rows as the one revision of a new store. */
-export const publish = async (dbPath, { aliases = [], damage, rows, support = supportOf() }) => {
+export const publish = async (dbPath, { aliases = [], authorities, damage, rows, support = supportOf() }) => {
   await mkdir(path.dirname(dbPath), { mode: PRIVATE, recursive: true });
   await effect.runPromise(updateUsageMachineLabel({ dbPath, machine: MACHINE, updatedAt: new Date(NOW) }));
   if (rows !== undefined) {
@@ -135,7 +139,7 @@ export const publish = async (dbPath, { aliases = [], damage, rows, support = su
           projectAliases: aliases,
           projectGroupConfigs: support.projectGroupConfigs ?? [],
           rows,
-          sourceAuthorities: rows.map(() => 'local-observed'),
+          sourceAuthorities: authorities ?? rows.map(() => 'local-observed'),
           support,
         }),
         dbPath,
@@ -149,6 +153,19 @@ export const publish = async (dbPath, { aliases = [], damage, rows, support = su
     const database = new Database(dbPath);
     database.run(damage);
     database.close();
+  }
+};
+
+/** Whether the reference publishes this store. It refuses a review whose Session is nowhere, which chance can make. */
+export const isPublished = async (dbPath, store) => {
+  try {
+    await publish(dbPath, store);
+    return true;
+  } catch (error) {
+    if (String(error).includes('has no resolvable parent session')) {
+      return false;
+    }
+    throw error;
   }
 };
 
@@ -212,7 +229,7 @@ const EXCERPT = 160;
 
 /** Where two answers begin to differ, or nothing. */
 export const differenceOf = (expected, actual) => {
-  for (const name of ['code', 'stderr', 'stdout']) {
+  for (const name of ['code', 'stderr', 'stdout', 'written']) {
     const [left, right] = [String(expected[name]), String(actual[name])];
     if (left !== right) {
       let at = 0;

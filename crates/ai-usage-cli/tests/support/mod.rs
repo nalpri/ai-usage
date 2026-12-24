@@ -7,15 +7,22 @@
     reason = "each test binary uses a part of it, and a fixture that cannot be made fails its test"
 )]
 
+pub mod content;
+
 use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::fs::{DirBuilder, Permissions, hard_link, read_dir, set_permissions, write};
+use std::ffi::{OsStr, OsString};
+use std::fs::{DirBuilder, Permissions, hard_link, read_dir, remove_file, set_permissions, write};
+use std::net::TcpStream;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::paths::{Environment, RuntimePaths};
+use ai_usage_control::identity::TargetId;
+use ai_usage_control::rendezvous::Rendezvous;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
@@ -25,6 +32,8 @@ use tempfile::TempDir;
 
 pub const INSTANCE: &str = "11111111-1111-4111-8111-111111111111";
 pub const GENERATED_AT: &str = "2026-07-29T12:00:00.000Z";
+/// Longer than anything should ever need, so that an engine that does not start fails the test.
+pub const LONGEST: Duration = Duration::from_secs(90);
 
 const DIRECTORIES: [&str; 8] = [
     "home",
@@ -51,6 +60,16 @@ const VARIABLES: [(&str, &str); 13] = [
     ("XDG_DATA_HOME", "home/.local/share"),
     ("XDG_STATE_HOME", "home/.local/state"),
 ];
+
+/// An engine that does not outlive its test.
+pub struct Serving(Child);
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        drop(self.0.kill());
+        drop(self.0.wait());
+    }
+}
 
 pub struct Machine {
     root: TempDir,
@@ -149,6 +168,39 @@ impl Machine {
     /// Puts the script in the place of the engine that is started for one command.
     pub fn engine(&self, script: &str) {
         write(self.at("work/once"), script).unwrap();
+    }
+
+    /// The engine that is built beside this program, in place of a script.
+    pub fn install_engine(&self) {
+        let engine = Path::new(env!("CARGO_BIN_EXE_ai-usage")).with_file_name("ai-usage-engine");
+        assert!(engine.is_file(), "make it first: cargo build --package ai-usage-engine");
+        let installed = self.at("installation/bin/ai-usage-engine");
+        remove_file(&installed).unwrap();
+        hard_link(engine, installed).unwrap();
+    }
+
+    /// Starts an engine that goes on, and waits until it listens.
+    pub fn serve(&self, program: impl AsRef<OsStr>, arguments: &[&str]) -> Serving {
+        let engine = Command::new(program)
+            .args(arguments)
+            .env_clear()
+            .envs(self.environment())
+            .env("AI_USAGE_ROOT_DIR", self.at("installation"))
+            .current_dir(self.at("work"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let serving = Serving(engine.unwrap());
+        let (paths, begun) = (self.paths(), Instant::now());
+        let is_listening = || {
+            Rendezvous::load(&paths.rendezvous, &TargetId::of(&paths))
+                .is_ok_and(|engine| TcpStream::connect(("127.0.0.1", engine.port)).is_ok())
+        };
+        while !is_listening() {
+            assert!(begun.elapsed() < LONGEST, "the engine did not start");
+            sleep(Duration::from_millis(50));
+        }
+        serving
     }
 
     /// Makes a store with one old reading of one provider.
