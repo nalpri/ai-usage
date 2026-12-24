@@ -12,15 +12,17 @@ mod origin;
 mod rollout;
 mod rows;
 mod session;
+mod skills;
 mod threads;
 mod warnings;
 mod work;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use ai_usage_domain::instant::Instant;
+use ai_usage_domain::skill_observation::{Missed, SkillEvidence, SkillGathering};
 use ai_usage_domain::usage_row::UsageRow;
 use ai_usage_domain::work_observation::WorkObservation;
 use jiff::tz::TimeZone;
@@ -31,6 +33,7 @@ use self::lineage::Sessions;
 use self::rollout::RolloutReader;
 use self::rows::{Entry, Place};
 use self::session::CodexSession;
+use self::skills::SharedLists;
 use self::warnings::{Lost, Refused, Told, Withheld};
 use crate::cache::{CacheTrouble, FileCache, Method};
 use crate::input::{self, HistoryError, Stamp};
@@ -38,7 +41,7 @@ use crate::jsonl::{ReadLimits, read_records};
 use crate::warning::CollectionWarning;
 
 /// Of what [`CodexSession`] holds and of how it is read. Another number makes the next collection read every file.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 /// Little enough for one transaction of the store.
 const ROWS_IN_A_BATCH: usize = 500;
 
@@ -102,6 +105,8 @@ pub struct CodexCollection {
     /// The Sessions that were read and are no work of Codex. Their rows are to be retired.
     pub retired_session_ids: Vec<String>,
     pub work_observations: Vec<WorkObservation>,
+    /// The Skills that the Sessions were offered and used, also of those without a row here.
+    pub skill_evidence: SkillEvidence,
     /// The worst ones first, since a source shows only some of them.
     pub warnings: Vec<CollectionWarning>,
     entries: std::vec::IntoIter<Entry>,
@@ -185,15 +190,19 @@ fn read_all(
         FileCache::open(&places.cache, method)
     };
     let mut pass = Pass::default();
+    let mut lists = SharedLists::default();
     for path in &files.paths {
         let session = input::go_on(cancellation)
             .map_err(|fault| fault.at(path))
             .and_then(|()| session_of(path, &places.archived_sessions, &mut cache, read));
         match session {
-            Ok(session) => pass.readings.push(Reading {
-                path: path.clone(),
-                session,
-            }),
+            Ok(mut session) => {
+                session.skills.share(&mut lists);
+                pass.readings.push(Reading {
+                    path: path.clone(),
+                    session,
+                });
+            }
             Err(error) if error.is_cancelled() => {
                 cache.save();
                 return Err(error);
@@ -245,6 +254,19 @@ fn collected(
         .into_iter()
         .partition(|Reading { session, .. }| session.is_import());
 
+    let skill_evidence = {
+        // Each of them may say more of both, of Sessions that nobody knows.
+        let unread =
+            pass.failures.len() + usize::from(files.archive_failure.is_some()) + usize::from(!files.omitted.is_empty());
+        let unread = Missed {
+            rejected: unread as u64,
+            is_cut: false,
+        };
+        let (mut used, mut offered) = (lost.skills_used, lost.skills_offered);
+        used.add(unread);
+        offered.add(unread);
+        skills_of(&readings, now).finish(used, offered)
+    };
     let mut withheld = Withheld::default();
     let mut deferred = 0;
     let entries = {
@@ -292,6 +314,7 @@ fn collected(
     CodexCollection {
         retired_session_ids,
         warnings: told.warnings(),
+        skill_evidence,
         work_observations: readings
             .iter_mut()
             .filter_map(|reading| reading.session.work.take())
@@ -299,6 +322,29 @@ fn collected(
         entries: taken(readings, entries).into_iter(),
         now: Some(now),
     }
+}
+
+/// A Session can have several files that tell the same. The first one counts.
+fn skills_of(readings: &[Reading], now: Instant) -> SkillGathering {
+    let mut gathering = SkillGathering::at(now);
+    let ids = readings.iter().filter_map(|reading| reading.session.id.as_deref());
+    let mut files: HashMap<&str, usize> = HashMap::new();
+    for id in ids {
+        *files.entry(id).or_default() += 1;
+    }
+    let mut told = HashSet::new();
+    for Reading { session, .. } in readings {
+        let Some(id) = session.id.as_deref() else {
+            continue;
+        };
+        let is_alone = files.get(id) == Some(&1);
+        for observation in session.skills.observations(id) {
+            if is_alone || told.insert((id, observation.tier, observation.key.clone())) {
+                gathering.add(observation);
+            }
+        }
+    }
+    gathering
 }
 
 /// The Sessions that were only copied from another harness, each once.

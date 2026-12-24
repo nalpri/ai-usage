@@ -16,14 +16,14 @@ pub const MAX_OBSERVATIONS: usize = 4096;
 /// In UTF-16 units: the name of a Skill, and the id of a Session.
 const MAX_NAME_UNITS: usize = 512;
 /// In UTF-16 units: a path, and a key, which may have one in it.
-const MAX_PATH_UNITS: usize = 4096;
+pub const MAX_PATH_UNITS: usize = 4096;
 /// Of all Sessions of a harness, in one pass over its histories.
 const MAX_OBSERVATIONS_OF_A_PASS: usize = 100_000;
 /// Every Session says of many Skills that they were offered, which soon says nothing any more.
 pub const EXPOSURE_RETENTION: SignedDuration = SignedDuration::from_hours(400 * 24);
 
 /// How strong the evidence is. A report never adds up observations of two tiers.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
     /// The harness recorded the invocation as one.
@@ -125,7 +125,7 @@ pub struct SkillEvidence {
 }
 
 /// While something was missed, that an observation is not there says nothing.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Missed {
     /// What looked like an observation and is none, and what could not be read and may be one.
     pub rejected: u64,

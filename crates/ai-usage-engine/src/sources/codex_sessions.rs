@@ -48,7 +48,7 @@ impl CodexSessions {
             harness_key: "codex",
             retired_session_ids: std::mem::take(&mut collection.retired_session_ids),
             launches: Vec::new(),
-            skills: None,
+            skills: Some(std::mem::take(&mut collection.skill_evidence)),
             warnings: std::mem::take(&mut collection.warnings),
             batches: collection,
         }))
