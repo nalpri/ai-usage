@@ -5,9 +5,10 @@ use std::collections::HashSet;
 use serde::ser::SerializeMap as _;
 use serde::{Serialize, Serializer};
 
+use ai_usage_domain::work_link::{self, BranchKey};
+
 use crate::bounds::{self, LARGEST_INTEGER};
 use crate::identity::{Instant, WorkThreadId};
-use crate::javascript::is_space;
 use crate::reading::{Field, Members, Read, count, each, flag, hold, shaped, text, word, written};
 use crate::vocabulary::vocabulary;
 
@@ -364,77 +365,12 @@ fn key_of(kind: LinkKind) -> impl Fn(&Field<'_>) -> Read<String> {
 }
 
 fn is_key(kind: LinkKind, key: &str) -> bool {
-    let has_shape = match kind {
-        LinkKind::PullRequest => is_pull_request(key),
-        LinkKind::JiraIssue => key.strip_prefix("jira:").and_then(is_jira_issue),
-        LinkKind::Session => key.strip_prefix("session:").and_then(is_session),
-        LinkKind::Branch => key.strip_prefix("branch:").and_then(is_branch),
-    };
-    has_shape.unwrap_or(false)
-}
-
-/// `host/owner/repository#number`
-fn is_pull_request(key: &str) -> Option<bool> {
-    let (host, rest) = key.split_once('/')?;
-    let (repository, number) = rest.split_once('#')?;
-    let is_positive = is_digits(number) && {
-        let number = number.trim_start_matches('0').parse::<u64>().ok()?;
-        (1..=LARGEST_INTEGER).contains(&number)
-    };
-    Some(is_host(host) && is_repository(repository) && is_positive)
-}
-
-/// `site/KEY-number`
-fn is_jira_issue(key: &str) -> Option<bool> {
-    let (site, issue) = key.split_once('/')?;
-    let (project, number) = issue.split_once('-')?;
-    let is_project = project.len() >= 2
-        && project.starts_with(|character: char| character.is_ascii_uppercase())
-        && project
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit());
-    Some(is_segment(site) && is_project && is_digits(number))
-}
-
-/// `machine/harness/session`
-fn is_session(key: &str) -> Option<bool> {
-    let (machine, rest) = key.split_once('/')?;
-    let (harness, session) = rest.split_once('/')?;
-    Some(!machine.is_empty() && !harness.is_empty() && is_segment(session))
-}
-
-/// `host/owner/repository@branch`
-fn is_branch(key: &str) -> Option<bool> {
-    let (host, rest) = key.split_once('/')?;
-    let (repository, branch) = rest.split_once('@')?;
-    let is_one_line = !branch.is_empty() && !branch.contains(['\n', '\r', '\u{2028}', '\u{2029}']);
-    Some(is_host(host) && is_repository(repository) && is_one_line)
-}
-
-fn is_digits(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn is_host(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'-'))
-}
-
-fn is_repository(text: &str) -> bool {
-    let is_name = |name: &str| {
-        !name.is_empty()
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
-    };
-    text.split_once('/')
-        .is_some_and(|(owner, name)| is_name(owner) && is_name(name))
-}
-
-fn is_segment(text: &str) -> bool {
-    !text.is_empty() && !text.starts_with('/') && !text.contains(is_space)
+    match kind {
+        LinkKind::PullRequest => work_link::is_pull_request_key(key),
+        LinkKind::JiraIssue => work_link::is_jira_issue_key(key),
+        LinkKind::Session => work_link::is_session_key(key),
+        LinkKind::Branch => BranchKey::parse(key).is_some(),
+    }
 }
 
 /// What a Work thread command did.

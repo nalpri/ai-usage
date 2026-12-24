@@ -1,10 +1,12 @@
 migration success {"phase":"startup"}
 retention success {"phase":"startup","quotaObservationsDeleted":0,"servedBytesDeleted":2,"servedRevisionsDeleted":1,"servedRowsDeleted":1,"skillObservationsDeleted":2}
 retention success {"phase":"publication","deletedBytes":0,"deletedRevisions":0,"deletedRows":0,"expiredRevisions":0}
+work.branches success {"phase":"publication","claudeDesktopTitlesSkipped":1}
 publication success {"phase":"startup","changed":true,"revision":null,"claudeDesktopTitlesSkipped":1,"renewed":false,"rowCount":7,"rowsBytes":5331}
 source.run success {"queueDelayMs":null,"sourceId":"codex.usage-limits","trigger":"detection","changed":true,"domainOutcome":"success","servedProjectionChanged":false,"inputCount":1,"outputCount":1,"warningsCount":0} > source.execute success {} > quota.refresh success {}
 source.run success {"queueDelayMs":null,"sourceId":"executors.capabilities","trigger":"detection","changed":false,"domainOutcome":"success","servedProjectionChanged":false,"inputCount":2,"outputCount":2,"warningsCount":0} > source.execute success {}
 retention success {"phase":"publication","deletedBytes":0,"deletedRevisions":0,"deletedRows":0,"expiredRevisions":0}
+work.branches success {"phase":"publication","claudeDesktopTitlesSkipped":1}
 publication success {"dataTarget":0,"previousPublishedGeneration":0,"queueDelayMs":null,"requestTarget":1,"changed":true,"publishedAt":null,"revision":null,"claudeDesktopTitlesSkipped":1,"renewed":false,"rowCount":7,"rowsBytes":5331,"rowCountDelta":0,"rowsBytesDelta":0} > publication.publish success {}
 engine.command success {"command":"set-source-enabled","commandId":null}
 retention success {"phase":"publication","deletedBytes":0,"deletedRevisions":0,"deletedRows":0,"expiredRevisions":0}
@@ -12,6 +14,7 @@ publication success {"dataTarget":0,"previousPublishedGeneration":0,"queueDelayM
 engine.command success {"command":"publish","commandId":null}
 engine.command failure {"command":"run-source","commandId":null} because {"tag":"UsageEngineSoftSourceError","code":"disabled"}
 retention success {"phase":"publication","deletedBytes":0,"deletedRevisions":0,"deletedRows":0,"expiredRevisions":0}
+work.branches success {"phase":"publication","claudeDesktopTitlesSkipped":1}
 publication success {"dataTarget":0,"previousPublishedGeneration":0,"queueDelayMs":null,"requestTarget":3,"changed":true,"publishedAt":null,"revision":null,"claudeDesktopTitlesSkipped":1,"renewed":false,"rowCount":7,"rowsBytes":5331,"rowCountDelta":0,"rowsBytesDelta":0} > publication.publish success {}
 source.run success {"queueDelayMs":null,"sourceId":"codex.usage-limits","trigger":"manual","changed":true,"domainOutcome":"success","servedProjectionChanged":false,"inputCount":1,"outputCount":1,"warningsCount":0} > source.execute success {} > quota.refresh success {}
 engine.command success {"command":"set-source-enabled","commandId":null}
@@ -22,9 +25,11 @@ engine.command failure {"command":"set-source-enabled","commandId":null} because
 publication failure {"dataTarget":0,"previousPublishedGeneration":0,"queueDelayMs":null,"requestTarget":4,"failureKind":"publication-failed"} because {"tag":"LocalHistoryError","operation":"readAiUsageConfig"} > publication.publish failure {}
 engine.command failure {"command":"publish","commandId":null} because {"tag":"Error"}
 retention success {"phase":"publication","deletedBytes":18837,"deletedRevisions":1,"deletedRows":7,"expiredRevisions":1}
+work.branches success {"phase":"publication","claudeDesktopTitlesSkipped":1}
 publication success {"dataTarget":0,"previousPublishedGeneration":0,"queueDelayMs":null,"requestTarget":5,"changed":true,"publishedAt":null,"revision":null,"claudeDesktopTitlesSkipped":1,"renewed":false,"rowCount":7,"rowsBytes":5331,"rowCountDelta":0,"rowsBytesDelta":0} > publication.publish success {}
 engine.command success {"command":"set-source-enabled","commandId":null}
 retention success {"phase":"publication","deletedBytes":19352,"deletedRevisions":1,"deletedRows":7,"expiredRevisions":1}
+work.branches success {"phase":"publication","claudeDesktopTitlesSkipped":1}
 publication success {"dataTarget":0,"previousPublishedGeneration":0,"queueDelayMs":null,"requestTarget":6,"changed":true,"publishedAt":null,"revision":null,"claudeDesktopTitlesSkipped":1,"renewed":false,"rowCount":7,"rowsBytes":5331,"rowCountDelta":0,"rowsBytesDelta":0} > publication.publish success {}
 source.run degraded {"queueDelayMs":null,"sourceId":"codex.usage-limits","trigger":"manual","changed":false,"domainOutcome":"warning","servedProjectionChanged":false,"inputCount":1,"outputCount":1,"warningsCount":1,"warningCodes":["provider-warning"]} > source.execute success {} > quota.refresh degraded {}
 engine.command success {"command":"set-source-enabled","commandId":null}
