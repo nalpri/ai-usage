@@ -17,8 +17,10 @@ export interface Limits {
   readonly conversationMs: number;
   /** For the server to end once the client is gone, and then for what it left to let go of its output. */
   readonly endMs: number;
+  /** Of the whole report. What repeats an identifier or ends many lines makes one longer than what was said. */
+  readonly reportBytes: number;
   /** Of each stream, counted as the report spells it. A line that never ends is cut off there too. */
-  readonly streamLength: number;
+  readonly streamBytes: number;
 }
 
 interface Plan {
@@ -41,7 +43,10 @@ export interface Report {
   readonly isLastLineEnded: boolean;
   readonly stderr: string;
   readonly told: readonly string[];
-  /** Questions without an answer. After the first one nothing more is asked, unless all were asked at once. */
+  /**
+   * Questions that were not answered in time: an answer that comes later is told and changes nothing here. After the
+   * first one nothing more is asked, unless all were asked at once and the end of the server is all the time they have.
+   */
   readonly unanswered: readonly unknown[];
   /** Answers to nothing that was asked by then: given twice, too early, or to somebody else. */
   readonly unasked: readonly unknown[];
@@ -71,7 +76,7 @@ const listen = async (
   let length = 0;
   for await (const chunk of stream) {
     const text = decoder.decode(chunk, { stream: true });
-    length += JSON.stringify(text).length;
+    length += Buffer.byteLength(JSON.stringify(text));
     if (length > limit) {
       return 'overrun';
     }
@@ -84,6 +89,7 @@ const listen = async (
 const createTranscript = () => {
   const told: string[] = [];
   const outstanding = new Set<unknown>();
+  const late = new Set<unknown>();
   const unasked: unknown[] = [];
   let rest = '';
   let wake = (): void => undefined;
@@ -91,13 +97,20 @@ const createTranscript = () => {
     told.push(line);
     const { id, method } = parsed(line);
     // An error that answers nobody in particular has no identifier to give.
-    if (id !== undefined && id !== null && method === undefined && !outstanding.delete(id)) {
+    if (id !== undefined && id !== null && method === undefined && !(outstanding.delete(id) || late.has(id))) {
       unasked.push(id);
     }
   };
   return {
     ask: (id: unknown): void => {
       outstanding.add(id);
+    },
+    /** Time is up for what is not answered yet. */
+    expire: (): void => {
+      for (const id of outstanding) {
+        late.add(id);
+      }
+      outstanding.clear();
     },
     hear: (text: string): void => {
       const lines = (rest + text).split('\n');
@@ -116,7 +129,7 @@ const createTranscript = () => {
       if (!isLastLineEnded) {
         note(rest);
       }
-      return { isLastLineEnded, told, unanswered: [...outstanding], unasked };
+      return { isLastLineEnded, told, unanswered: [...late, ...outstanding], unasked };
     },
   };
 };
@@ -133,8 +146,8 @@ export const converseWith = async ({ command, env, hangsUp, limits, lines }: Pla
   let hasOverrun = false;
   const reading = Promise.all(
     [
-      listen(server.stdout, limits.streamLength, transcript.hear),
-      listen(server.stderr, limits.streamLength, (text) => {
+      listen(server.stdout, limits.streamBytes, transcript.hear),
+      listen(server.stderr, limits.streamBytes, (text) => {
         stderr += text;
       }),
     ].map(async (stream) => {
@@ -161,7 +174,9 @@ export const converseWith = async ({ command, env, hangsUp, limits, lines }: Pla
       ]);
       isListening = what === 'heard';
     }
-    return !transcript.isWaiting();
+    const isComplete = !transcript.isWaiting();
+    transcript.expire();
+    return isComplete;
   };
 
   for (const line of lines) {
@@ -193,12 +208,20 @@ export const converseWith = async ({ command, env, hangsUp, limits, lines }: Pla
   // What the server started and left behind may hold its output open for ever.
   await inTime(reading, limits.endMs);
   const { told, ...summary } = transcript.summary();
-  if (hasOverrun) {
-    return { ...summary, ending: 'output-limit', exitCode: null, isLastLineEnded: false, stderr: '', told: [] };
-  }
-  return endedByItself
+  const report: Report = endedByItself
     ? { ...summary, ending: 'exited', exitCode, stderr, told }
     : { ...summary, ending: 'stayed', exitCode: null, stderr, told };
+  return hasOverrun || Buffer.byteLength(JSON.stringify(report)) > limits.reportBytes
+    ? {
+        ending: 'output-limit',
+        exitCode: null,
+        isLastLineEnded: false,
+        stderr: '',
+        told: [],
+        unanswered: summary.unanswered,
+        unasked: [],
+      }
+    : report;
 };
 
 if (import.meta.main) {

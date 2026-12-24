@@ -181,6 +181,18 @@ export const MCP_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
       file: ADAPTER,
+      from: ").`, type: 'text' as const }],\n  isError",
+      kind: 'source',
+      to: ").`, type: 'text' as const }].map((part) => ({ ...part, text: JSON.stringify(part.text) })),\n  isError",
+    },
+    id: 'failure-is-told-in-quotation-marks',
+    invariants: ['without-a-store'],
+    parity: { 'parity.result': ['discovery', 'questions'] },
+    scenario: mcpConversation,
+  },
+  {
+    fault: {
+      file: ADAPTER,
       from: 'Pass exactly one of checkoutPath',
       kind: 'source',
       to: 'Pass at least one of checkoutPath',

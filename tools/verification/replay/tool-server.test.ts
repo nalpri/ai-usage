@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import path from 'node:path';
 import { INNER } from '../sandbox/environment';
 import type { StepResult } from '../sandbox/sandbox';
-import type { ConversationAction } from './action';
+import { type ConversationAction, valueAt } from './action';
 import { converse } from './tool-server';
 
 /** Runs the client outside a sandbox, where its program and Bun have other places. */
@@ -37,7 +37,7 @@ const server = (onMessage: string, onEnd = ''): string[] => [
 
 const question = (id: number) => ({ id, jsonrpc: '2.0', method: 'synthetic' });
 /** Long enough for a program to start, and short enough for a test to wait for what never comes. */
-const LIMITS = { answerMs: 1500, conversationMs: 3000, endMs: 300, streamLength: 20_000 };
+const LIMITS = { answerMs: 1500, conversationMs: 3000, endMs: 300, reportBytes: 30_000, streamBytes: 20_000 };
 const talkTo = (command: readonly string[], action: Omit<ConversationAction, 'kind'>) =>
   converse(command, { ...action, kind: 'mcp' }, run, LIMITS);
 /** What a conversation without any breach of the protocol reports beside its messages. */
@@ -61,6 +61,18 @@ describe('a conversation with the tool server', () => {
     );
     expect(asText).toMatchObject({ messages: [{ result: { content: [{ text: {}, type: 'text' }] } }] });
     expect(asValue).toMatchObject({ messages: [{ result: { content: [{ insteadOfText: {}, type: 'text' }] } }] });
+  });
+
+  test('tells a text from the same one in quotation marks', async () => {
+    const [plain, quoted] = await Promise.all(
+      ["'no store'", "JSON.stringify('no store')"].map((text) =>
+        talkTo(server(`say({ id: message.id, result: { content: [{ text: ${text} }], isError: true } });`), {
+          messages: [question(1)],
+        }),
+      ),
+    );
+    expect(plain).toMatchObject({ messages: [{ result: { content: [{ text: 'no store' }] } }] });
+    expect(quoted).toMatchObject({ messages: [{ result: { content: [{ text: '"no store"' }] } }] });
   });
 
   test('keeps what is no message, and how the server ended', async () => {
@@ -104,6 +116,15 @@ describe('a conversation with the tool server', () => {
     expect(performance.now() - startedAt).toBeLessThan(LIMITS.conversationMs);
   });
 
+  test('says that an answer came too late, though it came while the server ended', async () => {
+    const told = server('late = message.id;', 'say({ id: late, result: {} });').map((part) => `let late;${part}`);
+    expect(await talkTo([process.execPath, '-e', told[2] ?? ''], { messages: [question(1)] })).toEqual({
+      ...IN_ORDER,
+      messages: [{ id: 1, result: {} }],
+      unanswered: [1],
+    });
+  });
+
   test('ends in time with a server that is late each time', async () => {
     const told = server('await Bun.sleep(1100); say({ id: message.id, result: {} });');
     expect(await talkTo(told, { messages: [1, 2, 3, 4].map(question) })).toMatchObject({ unanswered: [3] });
@@ -116,13 +137,36 @@ describe('a conversation with the tool server', () => {
 
   test('does not wait for what a server left behind with its output', async () => {
     const told = server(
-      `Bun.spawn(['${process.execPath}', '-e', 'await Bun.sleep(5000)'], { stderr: 'inherit', stdout: 'inherit' }).unref();
-      say({ id: message.id, result: {} });`,
+      `const left = Bun.spawn(['${process.execPath}', '-e', 'await Bun.sleep(5000)'], { stderr: 'inherit', stdout: 'inherit' });
+      left.unref();
+      say({ id: message.id, result: { left: left.pid } });`,
       'process.exit(0);',
     );
     const startedAt = performance.now();
-    expect(await talkTo(told, { messages: [question(1)] })).toMatchObject({ ...IN_ORDER });
-    expect(performance.now() - startedAt).toBeLessThan(LIMITS.conversationMs);
+    const conversation = await talkTo(told, { messages: [question(1)] });
+    const tookMs = performance.now() - startedAt;
+    const left = valueAt(conversation, ['messages', 0, 'result', 'left']);
+    // It was there all the time, and nothing of the test is left behind.
+    expect(process.kill(Number(left), 'SIGKILL')).toBe(true);
+    expect(conversation).toMatchObject({ ...IN_ORDER });
+    expect(tookMs).toBeLessThan(LIMITS.conversationMs);
+  });
+
+  test('counts bytes, and those of the whole report', async () => {
+    const overrun = {
+      ...IN_ORDER,
+      ending: 'output-limit',
+      exitCode: null,
+      isLastLineEnded: false,
+      messages: [],
+    };
+    // Fewer characters than the limit of a stream, and more bytes.
+    const wide = server("say({ id: message.id, result: '\\u20ac'.repeat(8000) });");
+    expect(await talkTo(wide, { messages: [question(1)] })).toEqual({ ...overrun, unanswered: [1] });
+    // Each stream within its limit, and both together with the identifiers that nobody asked for past that of a report.
+    const talkative = server(`say({ id: message.id, result: {} });
+      for (const id of ['a', 'b', 'c']) { say({ id: id.repeat(5000), result: {} }); }`);
+    expect(await talkTo(talkative, { messages: [question(1)] })).toEqual(overrun);
   });
 
   test.each(['process.stdout', 'process.stderr'])('stops listening to a server that floods %s', async (stream) => {

@@ -11,8 +11,9 @@ const CONVERSATION_LIMITS: Limits = {
   answerMs: 10_000,
   conversationMs: 30_000,
   endMs: 5000,
-  // Two streams of this length are within what the sandbox lets one program say.
-  streamLength: 1_500_000,
+  // Within the 4 MiB that the sandbox lets one program say.
+  reportBytes: 4_000_000,
+  streamBytes: 1_500_000,
 };
 /** Longer than all of its waits together: whatever the server does, its client ends by itself and says what it did. */
 const CLIENT_TIMEOUT_MS = 60_000;
