@@ -84,7 +84,7 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     // How many sources the answer tells, with the report that is served.
     let disabling = Command::SetSourceEnabled {
         enabled: false,
-        source_id: SourceId::OpencodeSessions,
+        source_id: savings,
     };
     for (command, expected) in [
         (Command::RunSource { source_id: CODEX }, Ok(None)),
