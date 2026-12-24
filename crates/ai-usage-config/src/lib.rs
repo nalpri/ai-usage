@@ -3,7 +3,7 @@
 //!
 //! [`paths::RuntimePaths`] says where everything is, from the environment. [`files::ConfigFiles`] reads the two
 //! configuration files and the machine identity. What they say together is a [`config::Config`]. Only the engine
-//! writes: [`files::ConfigFiles::ensure_machine`] gives the machine its identity on the first start, and
+//! writes: [`files::ConfigFiles::ensure_machine`] gives the machine its identity on the first start,
 //! [`files::ConfigFiles::update_home`] changes the home file, one section at a time, and
 //! [`files::ConfigFiles::rename_machine`] gives the machine another name.
 //!
