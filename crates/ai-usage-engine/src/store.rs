@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use ai_usage_platform::clock::Clock;
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
 use tokio::sync::{mpsc, oneshot};
@@ -43,10 +44,10 @@ pub(crate) struct Store(mpsc::Sender<Request>);
 
 impl Store {
     /// Opens the store, and makes or migrates it when that is needed. The caller holds its lease.
-    pub(crate) async fn open(database: PathBuf) -> Result<Self, WriteError> {
+    pub(crate) async fn open(database: PathBuf, clock: Clock) -> Result<Self, WriteError> {
         let (requests, received) = mpsc::channel(WAITING);
         let (opened, is_open) = oneshot::channel();
-        let serve = move || match StoreWriter::open(&database) {
+        let serve = move || match StoreWriter::open(&database, &clock) {
             Ok(writer) => {
                 if opened.send(Ok(())).is_ok() {
                     write_what_is_asked(writer, received);
@@ -103,7 +104,12 @@ mod tests {
     #[tokio::test]
     async fn what_was_asked_first_is_done_first_and_a_closed_store_refuses() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(directory.path().join("store/usage.sqlite")).await.unwrap();
+        let store = Store::open(
+            directory.path().join("store/usage.sqlite"),
+            Clock::from_environment().unwrap(),
+        )
+        .await
+        .unwrap();
         let (done, order) = std::sync::mpsc::channel();
         let note = |name: &'static str| {
             let done = done.clone();
