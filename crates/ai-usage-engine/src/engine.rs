@@ -369,8 +369,9 @@ impl Runtime {
         let state = paths.state.clone();
         let empty_directory = blocking(stopping, move || quota_directory(&state)).await;
         let empty_directory = finished(empty_directory, Phase::SourceControlStart)?;
-        let sources = sources::ported(&Arc::new(sources::Host {
+        let sources = sources::all(&Arc::new(sources::Host {
             clock: *clock,
+            files: ConfigFiles::of(paths),
             home: paths.home.clone(),
             machine: machine.clone(),
             quota: QuotaHost {
@@ -379,14 +380,7 @@ impl Runtime {
             },
             store: store.clone(),
         }));
-        let ported: Vec<_> = sources.iter().map(|source| source.id()).collect();
-        let state = State::new(
-            instance_id.clone(),
-            &ported,
-            &policies,
-            Publications::new(published),
-            now,
-        );
+        let state = State::new(instance_id.clone(), &policies, Publications::new(published), now);
         let schema_version = u64::try_from(USAGE_STORE_SCHEMA_VERSION).map_err(|_| StartupFailure::Unnamed)?;
         let board = Arc::new(Board::new(*clock, state.snapshot(), schema_version));
         let commands = Arc::new(Commands::new(Arc::clone(&board), *clock));

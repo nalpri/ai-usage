@@ -1,5 +1,5 @@
 /**
- * Writes `source-warnings.json`: what the TypeScript engine says of the warnings of a Codex collection, for the tests of
+ * Writes `source-warnings.json`: what the TypeScript engine says of the warnings of a collection, for the tests of
  * `src/sources/warnings.rs`. `docs/development.md` has the command.
  */
 import path from 'node:path';
@@ -12,14 +12,18 @@ const NOW = new Date('2026-07-15T10:00:00.000Z');
 const COUNTED = [
   'deferredUsageOwnership',
   'historyFileBudget',
+  'historyRecordBudget',
   'malformedHistoryLine',
   'oversizedHistoryLine',
   'rowRetirement.emittedAndRetired',
   'rowRetirement.storeRefused',
+  'skillObservationValidation',
   'unreadableHistoryFile',
   'unrecognizedRecordType',
 ];
+const AFFECTING = ['claude.lineage-conflict', 'claude.lineage-partial', 'claude.lineage-unresolved'];
 const UNCOUNTED = [
+  'claude.settings',
   'codex.threadMetadata',
   'collectionCache.unreadable',
   'collectionCache.unwritable',
@@ -39,6 +43,10 @@ const warnings = [
   ...['historyFileBudget', 'unreadableHistoryFile', 'malformedHistoryLine'].flatMap((operation) =>
     [0, 1, 1_000_001].map((withheldSessions) => ({ operation, rejectedRecords: 3, withheldSessions })),
   ),
+  ...AFFECTING.flatMap((operation) =>
+    [undefined, 0, 1, 2, 1_000_000, 1_000_001].map((affectedSessions) => ({ operation, affectedSessions })),
+  ),
+  ...AFFECTING.map((operation) => ({ operation, rejectedRecords: 2 })),
   ...UNCOUNTED.map((operation) => ({ operation })),
   metrics(1, 1, '2026-07-15T10:00:00.000Z'),
   metrics(1, 1, '2026-07-15T10:00:00.001Z'),
@@ -56,11 +64,25 @@ const warnings = [
   { operation: 'somethingNew', rejectedRecords: 2 },
   { operation: 'somethingNew' },
 ];
-/** One at a time, for a source shows only the first ones. */
-const cases = warnings.map((warning) => ({
-  told: sanitizeSourceWarnings('Codex sessions', [warning], NOW)[0],
-  warning,
+/** What the engine says comes before what a collector says, and a source shows only the first eight. */
+const collector = COUNTED.filter((operation) => !operation.startsWith('rowRetirement.')).map((operation, index) => ({
+  operation,
+  rejectedRecords: index + 1,
+}));
+const retention = { operation: 'claude.settings' };
+const emitted = { operation: 'rowRetirement.emittedAndRetired', rejectedRecords: 1 };
+const refused = { operation: 'rowRetirement.storeRefused', rejectedRecords: 2 };
+const lists = [
+  [],
+  collector,
+  [...collector, retention],
+  [...collector, retention, emitted, refused],
+  [...collector.slice(0, 2), refused, ...collector.slice(2, 4), emitted],
+];
+const cases = [...warnings.map((warning) => [warning]), ...lists].map((collected) => ({
+  told: sanitizeSourceWarnings('Codex sessions', collected, NOW),
+  warnings: collected,
 }));
 const golden = path.join(import.meta.dirname, 'source-warnings.json');
 await Bun.write(golden, `[\n${cases.map((entry) => JSON.stringify(entry)).join(',\n')}\n]\n`);
-process.stdout.write(`${cases.length} warnings\n`);
+process.stdout.write(`${cases.length} collections\n`);

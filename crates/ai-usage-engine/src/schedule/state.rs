@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::sections::source_policies::SourcePolicies;
+use ai_usage_control::bounds::PORTABLE_ROWS;
 use ai_usage_control::identity::{InstanceId, Instant};
 use ai_usage_control::output::Publication;
 use ai_usage_control::source_control::{
@@ -87,28 +88,23 @@ pub(crate) enum Start {
 }
 
 impl State {
-    /// `ported` are the sources this engine can collect. The others are told, with the reason why they never run.
+    /// Nobody looked for the input of a source yet.
     pub(crate) fn new(
         instance_id: InstanceId,
-        ported: &[SourceId],
         policies: &SourcePolicies,
         publications: Publications,
         now: Timestamp,
     ) -> Self {
         let source = |id: SourceId| {
             let is_enabled = policies.is_enabled(id);
-            let (availability, reason) = if !ported.contains(&id) {
-                let availability = Availability::Unsupported;
-                (availability, Detection::reason_for(availability))
-            } else if is_enabled {
-                let message = "Source detection has not completed.";
-                (Availability::NotDetected, told(ReasonCode::InputMissing, message))
+            let reason = if is_enabled {
+                told(ReasonCode::InputMissing, "Source detection has not completed.")
             } else {
-                (Availability::NotDetected, disabled())
+                disabled()
             };
             SourceState {
                 id,
-                availability,
+                availability: Availability::NotDetected,
                 is_enabled,
                 phase: JobPhase::None,
                 policy_revision: 0,
@@ -232,7 +228,11 @@ impl State {
     pub(crate) fn progress(&mut self, id: SourceId, progress: Progress, now: Timestamp) {
         let source = self.source_mut(id);
         if matches!(source.phase, JobPhase::Running { .. }) {
-            source.progress = Some(progress);
+            source.progress = Some(Progress {
+                completed: progress.completed.map(told_count),
+                total: progress.total.map(told_count),
+                ..progress
+            });
             self.changed(now);
         }
     }
@@ -252,8 +252,8 @@ impl State {
         let after_run = if source.is_enabled { none() } else { disabled() };
         (source.last_outcome, source.reason) = match result {
             Ok(report) => {
-                source.input_count = Some(report.input_count);
-                source.output_count = Some(report.output_count);
+                source.input_count = Some(told_count(report.input_count));
+                source.output_count = Some(told_count(report.output_count));
                 source.warnings.clone_from(&report.warnings);
                 source.last_success_at = Some(now.into());
                 let outcome = if report.warnings.is_empty() {
@@ -380,6 +380,11 @@ impl State {
     }
 }
 
+/// The largest count that a status can tell stands for every larger one. No client reads a status with another.
+fn told_count(count: u64) -> u64 {
+    count.min(PORTABLE_ROWS)
+}
+
 fn position(id: SourceId) -> usize {
     SourceId::ALL.into_iter().take_while(|source| *source != id).count()
 }
@@ -472,7 +477,6 @@ mod tests {
     fn state() -> State {
         State::new(
             InstanceId::parse("engine-one").unwrap(),
-            &[SOURCE],
             &SourcePolicies::default(),
             Publications::after_a_start(),
             at(0),
@@ -712,16 +716,25 @@ mod tests {
 
     #[test]
     fn a_source_that_is_not_collected_yet_never_says_that_it_ran() {
-        let state = detected();
-        for id in SourceId::ALL.into_iter().filter(|id| *id != SOURCE) {
-            let entry = state.entry(id);
-            assert_eq!(entry.availability, Availability::Unsupported, "{id}");
-            assert_eq!(entry.last_outcome, LastOutcome::NotRun, "{id}");
-            assert_eq!(
-                entry.reason.message.as_deref(),
-                Some("This engine does not collect this source yet.")
-            );
+        let mut state = state();
+        let unsupported = Detection {
+            availability: Availability::Unsupported,
+            reason: Detection::reason_for(Availability::Unsupported),
+        };
+        state.detect(SOURCE, &unsupported, at(1));
+        assert_eq!(state.admit(SOURCE, at(2)), None);
+        // Neither once somebody wanted it, or did not want it.
+        for is_enabled in [false, true] {
+            state.set_enabled(SOURCE, is_enabled, at(3));
+            assert_eq!(state.admit(SOURCE, at(4)), None);
         }
+        let entry = state.entry(SOURCE);
+        assert_eq!(entry.availability, Availability::Unsupported);
+        assert_eq!(entry.last_outcome, LastOutcome::NotRun);
+        assert_eq!(
+            entry.reason.message.as_deref(),
+            Some("This engine does not collect this source yet.")
+        );
     }
 
     #[test]
