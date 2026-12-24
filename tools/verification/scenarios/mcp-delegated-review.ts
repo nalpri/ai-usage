@@ -1,7 +1,7 @@
 import type { JsonValue } from '../digest';
 import { type Awaited, type Observation, type Step, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
-import { answerTo, talk, toldBy, usesTool } from './conversations';
+import { answerTo, askUntil, ONLY_ANSWER, talk, toldBy, usesTool } from './conversations';
 import {
   besideEngine,
   delegationFixture,
@@ -20,21 +20,14 @@ import { stepsOf } from './step-results';
 const REQUEST = reviewRequest(SLOW_CHECKOUT);
 
 /** What the first question of an earlier conversation was answered. */
-const told = (step: string, location: string): string => `<from ${step}: messages/1/result/content/0/text/${location}>`;
+const told = (step: string, location: string): string => `<from ${step}: ${ONLY_ANSWER}/${location}>`;
 
 const JOB = told('started', 'job/jobId');
 
 /** Where a conversation has the job it asked about. */
-const TOLD_JOB = 'messages/1/result/content/0/text/job';
+const TOLD_JOB = `${ONLY_ANSWER}/job`;
 
-/** Only a conversation in which everything was answered may be repeated. */
-const statusOnce = ({ holds, meanwhile }: Awaited): Step => ({
-  ...talk(usesTool('delegation.status', { jobId: JOB })),
-  until: {
-    holds,
-    meanwhile: { ...meanwhile, ending: ['exited'], exitCode: [0], stderr: [''], unanswered: [[]], unasked: [[]] },
-  },
-});
+const statusOnce = (awaited: Awaited): Step => askUntil(usesTool('delegation.status', { jobId: JOB }), awaited);
 
 const toldIn = (observation: Observation, step: string, question = 1): JsonValue =>
   toldBy(stepsOf(observation, 'delegated')[step], question);

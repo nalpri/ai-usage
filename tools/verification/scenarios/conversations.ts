@@ -1,5 +1,5 @@
 import type { JsonValue } from '../digest';
-import { type ConversationAction, valueAt } from '../replay/action';
+import { type Awaited, type ConversationAction, type Step, valueAt } from '../replay/action';
 
 /** The version of the protocol that the clients of these scenarios speak. */
 export const SPOKEN_VERSION = '2025-06-18';
@@ -26,6 +26,33 @@ export const usesTool = (name: string, input: JsonValue): Question => ['tools/ca
 export const talk = (...questions: readonly Question[]): ConversationAction => ({
   kind: 'mcp',
   messages: [...greeting(), ...questions.map(([method, params], index) => asked(index + 1, method, params))],
+});
+
+/** Where a conversation of one question has what the tool answered. */
+export const ONLY_ANSWER = 'messages/1/result/content/0/text';
+
+/**
+ * One question, asked again in a new conversation until its answer holds what is waited for. Only a conversation without
+ * a flaw is followed by another: a greeting that fails, an answer that is an error or a line too many is what came of it.
+ */
+export const askUntil = (question: Question, { holds, meanwhile, without = [] }: Awaited): Step => ({
+  ...talk(question),
+  until: {
+    holds,
+    meanwhile: {
+      ...meanwhile,
+      ending: ['exited'],
+      exitCode: [0],
+      isLastLineEnded: [true],
+      'messages/0/id': [0],
+      'messages/0/result/protocolVersion': [SPOKEN_VERSION],
+      'messages/1/id': [1],
+      stderr: [''],
+      unanswered: [[]],
+      unasked: [[]],
+    },
+    without: [...without, 'messages/0/error', 'messages/1/error', 'messages/1/result/isError', 'messages/2'],
+  },
 });
 
 /** The answer to the question of this number: what the server says, or the error it answers with. */

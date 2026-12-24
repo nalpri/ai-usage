@@ -108,9 +108,17 @@ export const delegationInterruptions: Scenario = {
       },
     },
     {
-      // As long as a reviewer goes on without its engine nobody starts another one beside it, and nobody stops it either.
-      // One that ended with its engine keeps no place, and which of the two happens is not for this case to say.
-      expected: { isLost: true, isReservedAsLongAsItRuns: true, othersBesideIt: 0, stopped: 'as told' },
+      // While a reviewer goes on without its engine nobody starts another one, neither on its checkout nor on another one
+      // with its account, and nobody stops it either. One that ended with its engine keeps no place, and which of the two
+      // happens is not for this case to say.
+      expected: {
+        isLost: true,
+        isReservedAsLongAsItRuns: true,
+        otherCheckout: 'as told',
+        othersBesideIt: 0,
+        sameCheckout: 'as told',
+        stopped: 'as told',
+      },
       id: 'delegation.interruptions/kept-while-its-reviewer-runs',
       project: (observation) => {
         const { cancel, list = null } = stepsOf(observation, 'outlived');
@@ -118,16 +126,23 @@ export const delegationInterruptions: Scenario = {
         const { isReserved = null, state = null } = factsOf(valueAt(list, ['stdout', 'jobs', 0])) as Fields;
         const goesOn = leftRunning > 0;
         const answer = valueAt(pageAnswer(cancel), ['result']) ?? null;
+        /** Without a reviewer that goes on the first of the two has the place, which another case is about. */
+        const refusal = (step: string, reason: string): JsonValue => {
+          const started = startIn(observation, 'outlived', step);
+          return !goesOn || valueAt(started, ['reason']) === reason ? 'as told' : started;
+        };
         return {
           isLost: state === 'lost',
           isReservedAsLongAsItRuns: isReserved === goesOn,
+          otherCheckout: refusal('other', 'pool-busy'),
           othersBesideIt: goesOn ? reviewsAmong(calls).length : 0,
+          sameCheckout: refusal('same', 'target-reserved'),
           stopped: answer === (goesOn ? 'not-cancellable-lost' : 'already-ended') ? 'as told' : answer,
         };
       },
     },
     {
-      // Once it is gone, the next one who starts a review has its place.
+      // Once it is gone, the next one who asks for its checkout is not refused.
       expected: NEW_JOB,
       id: 'delegation.interruptions/free-once-its-reviewer-is-gone',
       project: (observation) => startIn(observation, 'crashed again', 'start'),
@@ -209,6 +224,7 @@ export const delegationInterruptions: Scenario = {
       besideEngine({
         list: LAST_JOB,
         same: start(SLOW_REQUEST, 'crashed/qualified', 'synthetic-key-8'),
+        other: start(REQUEST, 'cancelled/other qualified', 'synthetic-key-11'),
         cancel: page(['delegation.cancel', { jobId: '<from list: stdout/jobs/0/jobId>' }]),
       }),
       instant(2),

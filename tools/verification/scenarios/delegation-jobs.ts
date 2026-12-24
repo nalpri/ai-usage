@@ -48,10 +48,15 @@ const reviewsIn = (observation: Observation, action: string): JsonValue[] =>
     };
   });
 
+const OTHER_WORK = reviewRequest(CHECKOUT, { objective: 'Other work' });
+
 const statusOf = (observation: Observation, step: string): JsonValue =>
   valueAt(stepsOf(observation, 'reviewed')[step] ?? null, ['stdout']) ?? null;
 
-/** Who judged it, and whether each was answered with the judgment that is then told of the job, and with no refusal. */
+/**
+ * Who judged it, and whether each was answered with the judgment that is then told of the job, and with no refusal. An
+ * answer that says so and is an error all the same is for the comparison to find.
+ */
 const judgmentsIn = (observation: Observation): JsonValue => {
   const { accept, verify } = stepsOf(observation, 'reviewed');
   const judgments: (readonly [readonly (number | string)[], JsonValue])[] = [
@@ -178,6 +183,12 @@ export const delegationJobs: Scenario = {
         };
       },
     },
+    {
+      // The same checkout and the same change, and still another request than the one that was qualified.
+      expected: { reason: 'qualification-mismatch', reused: false, state: 'refused' },
+      id: 'delegation.jobs/qualified-for-one-request',
+      project: (observation) => startIn(observation, 'reviewed', 'another request, another key'),
+    },
   ],
   fixture: delegationFixture('delegation.jobs'),
   id: 'delegation.jobs',
@@ -202,7 +213,8 @@ export const delegationJobs: Scenario = {
         start: start(REQUEST, 'qualified', 'synthetic-key-1'),
         finished: jobHasEnded('start'),
         again: start(REQUEST, 'qualified', 'synthetic-key-1'),
-        'another request': start(reviewRequest(CHECKOUT, { objective: 'Other work' }), 'qualified', 'synthetic-key-1'),
+        'another request': start(OTHER_WORK, 'qualified', 'synthetic-key-1'),
+        'another request, another key': start(OTHER_WORK, 'qualified', 'synthetic-key-3'),
         verify: talk(
           usesTool('delegation.evaluate', {
             evaluation: { checks: ['read the finding'], kind: 'verification', verdict: 'partially-confirmed' },

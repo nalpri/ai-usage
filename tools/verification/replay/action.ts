@@ -73,6 +73,8 @@ export interface Awaited {
    * last one: an attempt that failed is what came of the step, and not something to try again.
    */
   readonly meanwhile: Readonly<Record<string, readonly JsonValue[]>>;
+  /** Places where one that is on the way there has nothing at all, such as an error. */
+  readonly without?: readonly string[];
 }
 
 /**

@@ -1,9 +1,46 @@
 import { mcpConversation } from '../scenarios/mcp-conversation';
-import type { Mutation } from './mutation';
+import { mcpDelegatedReview } from '../scenarios/mcp-delegated-review';
+import { type Mutation, PRIVATE_PLACE } from './mutation';
 
 const ADAPTER = 'packages/mcp-adapter/src/index.ts';
 const TOOL_INPUT = 'packages/mcp-adapter/src/tool-input.ts';
 const SERVER = 'apps/mcp/src/main.ts';
+
+/**
+ * What the first conversation about the state of a review hears instead, whatever that state is: that the review is
+ * still on its way, with a flaw. It hears it once the review runs, so that nothing that is asked next depends on time.
+ */
+const firstStatus = (flaw: string): Mutation['fault'] => ({
+  file: SERVER,
+  from: '  await dependencies.connect(server);',
+  kind: 'source',
+  to: `  const { readdirSync, writeFileSync } = require('node:fs');
+  const conversation = readdirSync(${PRIVATE_PLACE}).filter((name: string) => name.startsWith('conversation-')).length;
+  writeFileSync(${PRIVATE_PLACE} + 'conversation-' + conversation, '');
+  const say = process.stdout.write.bind(process.stdout);
+  const tell = async (message: any) => {
+    const [part] = message.result?.content ?? [];
+    if (part !== undefined) {
+      const told = JSON.parse(part.text);
+      const read = { dbPath: runtimePaths.databasePath, jobId: told.job.jobId, now: new Date().toISOString() };
+      while ((await readDelegationJobView(read) as any).value.state !== 'running') {
+        await Bun.sleep(50);
+      }
+      told.job.state = 'starting';
+      part.text = JSON.stringify(told);
+    }
+    ${flaw}
+    say(\`\${JSON.stringify(message)}\\n\`);
+  };
+  // After the one that qualified and the one that started it.
+  if (conversation === 2) {
+    process.stdout.write = ((line: string) => {
+      tell(JSON.parse(line));
+      return true;
+    }) as typeof process.stdout.write;
+  }
+  await dependencies.connect(server);`,
+});
 
 /** What a port of the tool server could do wrong and still answer every question. */
 export const MCP_MUTATIONS: readonly Mutation[] = [
@@ -201,5 +238,29 @@ export const MCP_MUTATIONS: readonly Mutation[] = [
     invariants: [],
     parity: { 'parity.result': ['discovery'] },
     scenario: mcpConversation,
+  },
+  {
+    fault: firstStatus('if (part !== undefined) { message.result.isError = true; }'),
+    id: 'first-status-is-an-error',
+    invariants: ['from-start-to-end'],
+    parity: { 'parity.result': ['delegated'] },
+    scenario: mcpDelegatedReview,
+  },
+  {
+    fault: firstStatus(
+      "if (message.id === 0) { delete message.result; message.error = { code: -32603, message: 'Not ready' }; }",
+    ),
+    id: 'first-greeting-about-a-review-fails',
+    invariants: ['from-start-to-end'],
+    parity: { 'parity.result': ['delegated'] },
+    scenario: mcpDelegatedReview,
+  },
+  {
+    // After the answer, when nobody waits for anything any more.
+    fault: firstStatus("if (part !== undefined) { queueMicrotask(() => say('bye\\n')); }"),
+    id: 'first-status-comes-with-another-line',
+    invariants: ['from-start-to-end'],
+    parity: { 'parity.result': ['delegated'] },
+    scenario: mcpDelegatedReview,
   },
 ];

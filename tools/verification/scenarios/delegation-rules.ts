@@ -78,13 +78,18 @@ const REFUSED: Readonly<Record<string, Step>> = {
   'outside the checkouts': qualify(reviewRequest('/work')),
 };
 
-/** What a reviewer would do to hand its work on, though it has the request and an engine to ask. */
-const AS_WORKER: Readonly<Record<string, readonly string[]>> = {
-  'worker qualifies': ['qualify'],
-  'worker starts': ['start', ...NOBODY_QUALIFIED, '--key', 'synthetic-key-4'],
+/** The same request from a file, as anybody may give it. */
+const FROM_FILE = ['--request', '<home>/request.json', '--json'];
+
+/** What a reviewer would do to hand its work on, though it has the request, in either way, and an engine to ask. */
+const AS_WORKER = {
+  'worker qualifies': cli('delegation', 'qualify', ...FROM_FILE),
+  'worker starts': {
+    ...cli('delegation', 'start', '--request', '-', '--key', 'synthetic-key-4', '--json', ...NOBODY_QUALIFIED),
+    input: REQUEST,
+  },
 };
 const WORKER = { AI_USAGE_DELEGATION_DEPTH: '1' };
-const REQUEST_FILE = '<home>/request.json';
 
 const DEFAULTS = { identityEvidence: 'declared', maxAttempts: 2, maxConcurrent: 1, reservePercent: 20 };
 const FOR_TEN_MINUTES = '2026-07-15T12:10:00.000Z';
@@ -249,7 +254,7 @@ export const delegationRules: Scenario = {
       'ruled',
       besideEngine({
         settings: page(['delegation.settings']),
-        'no rule': qualify(REQUEST),
+        'no rule': cli('delegation', 'qualify', ...FROM_FILE),
         forbidden: page(
           save('settings: answers/0', withRules([NOT_HERE, { effect: 'wrong', id: 'unheard-of', match: {} }])),
           save('settings: answers/0', withRules([NOT_HERE])),
@@ -276,12 +281,8 @@ export const delegationRules: Scenario = {
       besideEngine({ 'too late': start(REQUEST, 'ruled/the rules are lifted', 'synthetic-key-3') }),
       instant(2),
     );
-    for (const [name, words] of Object.entries(AS_WORKER)) {
-      await play(
-        name,
-        { ...cli('delegation', ...words, '--request', REQUEST_FILE, '--json'), besideEngine: true, env: WORKER },
-        instant(3),
-      );
+    for (const [name, asked] of Object.entries(AS_WORKER)) {
+      await play(name, { ...asked, besideEngine: true, env: WORKER }, instant(3));
     }
   },
   undecided: leftToChance('ruled', 'later'),

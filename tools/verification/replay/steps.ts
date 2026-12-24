@@ -68,12 +68,14 @@ const hasOneOf = (answer: JsonValue, places: Readonly<Record<string, readonly Js
 
 /** The answer that was waited for, the first one that does not lead there, or the last one before time was up. */
 const performUntil = async (step: Step, performStep: StepPerformer['perform']): Promise<JsonValue> => {
-  const { holds = {}, meanwhile = {} } = step.until ?? {};
+  const { holds = {}, meanwhile = {}, without = [] } = step.until ?? {};
   const awaited = Object.fromEntries(Object.entries(holds).map(([location, value]) => [location, [value]]));
+  const isOnTheWay = (answer: JsonValue): boolean =>
+    hasOneOf(answer, meanwhile) && without.every((location) => valueAt(answer, location.split('/')) === undefined);
   const deadline = performance.now() + ASK_AGAIN_FOR_MS;
   for (;;) {
     const answer = await performStep(step);
-    if (hasOneOf(answer, awaited) || !hasOneOf(answer, meanwhile) || performance.now() > deadline) {
+    if (hasOneOf(answer, awaited) || !isOnTheWay(answer) || performance.now() > deadline) {
       return answer;
     }
     await Bun.sleep(ASK_AGAIN_EVERY_MS);

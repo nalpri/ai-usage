@@ -2,7 +2,7 @@ import { delegationInterruptions } from '../scenarios/delegation-interruptions';
 import { delegationJobs } from '../scenarios/delegation-jobs';
 import { delegationRules } from '../scenarios/delegation-rules';
 import { mcpDelegatedReview } from '../scenarios/mcp-delegated-review';
-import type { Mutation } from './mutation';
+import { type Mutation, PRIVATE_PLACE } from './mutation';
 
 const ENGINE = 'packages/usage-engine-runtime/src/delegation.ts';
 const JOB = 'packages/report-core/src/delegation-job.ts';
@@ -12,6 +12,7 @@ const REVIEWER = 'packages/local-collectors/src/codex-review-worker.ts';
 const STORE = 'packages/usage-store/src/delegation-store.ts';
 const WORKER = 'packages/local-collectors/src/review-worker.ts';
 const COMMANDS = 'apps/cli/src/delegation.ts';
+const RESERVATIONS = 'packages/usage-store/src/review-reservations.ts';
 const PROCESSES = 'packages/usage-engine-runtime/src/review-attempts-process.ts';
 
 /** What a port of the delegation could do wrong and still have its reviews done. */
@@ -69,21 +70,29 @@ export const DELEGATION_MUTATIONS: readonly Mutation[] = [
     scenario: delegationJobs,
   },
   {
-    // It fails late, once the review is over: what is asked next would otherwise meet it running or not, by chance.
+    // The first time it is asked it fails, whatever the state is by then, and later it answers. It fails once the review
+    // is over: what is asked next would otherwise meet it running or not, by chance.
     fault: {
       file: COMMANDS,
       from: '      return renderDelegationJob(await readJobView(dependencies, command.args.jobId), command.args.json);',
       kind: 'source',
       to: `      {
-        const view = await readJobView(dependencies, command.args.jobId);
-        if (view.reservation.held) {
-          await new Promise((resolve) => setTimeout(resolve, 5000));
+        const { existsSync, writeFileSync } = require('node:fs');
+        const asked = ${PRIVATE_PLACE} + 'asked-about-' + command.args.jobId;
+        const isFirst = !existsSync(asked);
+        writeFileSync(asked, '');
+        let view = await readJobView(dependencies, command.args.jobId);
+        while (isFirst && (view.reservation.held || view.evaluations.automatedChecks.length === 0)) {
+          await Bun.sleep(50);
+          view = await readJobView(dependencies, command.args.jobId);
+        }
+        if (isFirst) {
           throw new CliDelegationError('store-missing', 'The job is busy.');
         }
         return renderDelegationJob(view, command.args.json);
       }`,
     },
-    id: 'status-fails-while-a-review-runs',
+    id: 'first-status-fails',
     invariants: ['endings', 'result', 'three-separate-facts'],
     parity: { 'parity.result': ['reviewed'] },
     scenario: delegationJobs,
@@ -114,6 +123,18 @@ export const DELEGATION_MUTATIONS: readonly Mutation[] = [
       'parity.result': ['simulated'],
       'parity.stored': ['reviewed', 'simulated'],
     },
+    scenario: delegationJobs,
+  },
+  {
+    fault: {
+      file: QUALIFICATION,
+      from: '    cited.request.digest !== input.requestDigest ||\n',
+      kind: 'source',
+      to: '',
+    },
+    id: 'qualification-serves-any-request',
+    invariants: ['one-read-only-review', 'qualified-for-one-request'],
+    parity: { 'parity.calls': ['reviewed'], 'parity.result': ['reviewed'], 'parity.stored': ['reviewed'] },
     scenario: delegationJobs,
   },
   {
@@ -180,6 +201,42 @@ export const DELEGATION_MUTATIONS: readonly Mutation[] = [
       'parity.calls': ['outlived'],
       'parity.result': ['crashed again', 'outlived'],
       'parity.stored': ['crashed again', 'outlived', 'recovered'],
+    },
+    scenario: delegationInterruptions,
+  },
+  {
+    fault: {
+      file: RESERVATIONS,
+      from: 'const occupiesPool = (holder: ReviewReservationHolder, pool: ReviewReservationPool): boolean => {',
+      kind: 'source',
+      to: `const occupiesPool = (holder: ReviewReservationHolder, pool: ReviewReservationPool): boolean => {
+  if (holder.state === 'lost') {
+    return false;
+  }`,
+    },
+    id: 'lost-review-frees-its-account',
+    invariants: ['kept-while-its-reviewer-runs'],
+    parity: {
+      'parity.calls': ['outlived'],
+      'parity.result': ['outlived'],
+      'parity.stored': ['crashed again', 'outlived', 'recovered'],
+    },
+    scenario: delegationInterruptions,
+  },
+  {
+    fault: {
+      file: ENGINE,
+      from: 'await settleLostDelegationJobs(machineId, signal);',
+      kind: 'source',
+      to: '',
+    },
+    id: 'start-does-not-look-whether-a-reviewer-is-gone',
+    invariants: ['ended-with-its-engine', 'free-once-its-reviewer-is-gone', 'lost-with-its-engine'],
+    parity: {
+      'parity.calls': ['crashed again', 'recovered'],
+      'parity.left-running': ['crashed again'],
+      'parity.result': ['afterwards', 'crashed again', 'recovered'],
+      'parity.stored': ['crashed again', 'recovered'],
     },
     scenario: delegationInterruptions,
   },
@@ -300,6 +357,30 @@ export const DELEGATION_MUTATIONS: readonly Mutation[] = [
     id: 'worker-delegates-on-the-command-line',
     invariants: ['worker-never-delegates'],
     parity: { 'parity.result': ['worker qualifies', 'worker starts'] },
+    scenario: delegationRules,
+  },
+  {
+    fault: {
+      file: COMMANDS,
+      from: 'if (DELEGATION_DEPTH_ENVIRONMENT_KEY in dependencies.environment) {',
+      kind: 'source',
+      to: "if (DELEGATION_DEPTH_ENVIRONMENT_KEY in dependencies.environment && !process.argv.includes('-')) {",
+    },
+    id: 'worker-delegates-through-standard-input',
+    invariants: ['worker-never-delegates'],
+    parity: { 'parity.result': ['worker starts'] },
+    scenario: delegationRules,
+  },
+  {
+    fault: {
+      file: COMMANDS,
+      from: 'if (DELEGATION_DEPTH_ENVIRONMENT_KEY in dependencies.environment) {',
+      kind: 'source',
+      to: "if (DELEGATION_DEPTH_ENVIRONMENT_KEY in dependencies.environment || !process.argv.includes('-')) {",
+    },
+    id: 'whoever-asks-from-a-file-is-a-worker',
+    invariants: ['endings', 'nothing-starts-on-old-rules', 'who-may-review'],
+    parity: { 'parity.calls': ['ruled'], 'parity.result': ['ruled'], 'parity.stored': ['later', 'ruled'] },
     scenario: delegationRules,
   },
   {
