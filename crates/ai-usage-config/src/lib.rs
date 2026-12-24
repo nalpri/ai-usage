@@ -18,7 +18,7 @@ pub mod harness_paths;
 mod lock;
 pub mod machine;
 pub mod paths;
-mod private_files;
+pub mod private_files;
 pub mod sections;
 pub mod update;
 mod vocabulary;
