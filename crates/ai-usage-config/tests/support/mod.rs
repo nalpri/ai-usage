@@ -50,7 +50,12 @@ impl<'a> Writers<'a> {
 
     /// Starts this test program again for the one test `test`, which asks [`turn`] whether it is a writer.
     pub fn start(&mut self, test: &str) {
-        let process = Command::new(std::env::current_exe().unwrap())
+        self.start_by(&mut Command::new(std::env::current_exe().unwrap()), test);
+    }
+
+    /// The same, where `program` runs this test program with the arguments it gets.
+    pub fn start_by(&mut self, program: &mut Command, test: &str) {
+        let process = program
             .args(["--exact", "--include-ignored", test])
             .env(HOME, self.home)
             .env(INDEX, self.processes.len().to_string())

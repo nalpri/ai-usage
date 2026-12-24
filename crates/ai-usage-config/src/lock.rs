@@ -6,11 +6,15 @@
 //!
 //! What can still go wrong: between the last look at a lock and its removal, or between the last look and the write,
 //! another writer can come in. It takes a stall of a minute in the middle of a write, or three writers that meet on one
-//! stale lock. Then one update can be lost. The file itself is always a whole one.
+//! stale lock. Then one update can be lost, and the file is still a whole one. What may never be written twice goes through
+//! [`ConfigLock::create`], which replaces nothing.
+//!
+//! A writer that dies between the creation of its lock and its signature leaves one that names nobody. The others then
+//! wait until it is a minute old.
 
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,14 +26,19 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::error::ConfigFault;
-use crate::private_files::{ensure_private_directory, replace};
+use crate::private_files::{create, ensure_private_directory, replace};
 
 const LONGEST_WAIT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(10);
 const EXPIRATION_MS: i64 = 60_000;
 const LARGEST: u64 = 1024;
 
-/// The right to replace a file, until it is dropped.
+/// When a writer that starts to wait now gives up.
+pub(crate) fn deadline() -> Instant {
+    Instant::now() + LONGEST_WAIT
+}
+
+/// The right to write a file, until it is dropped.
 #[derive(Debug)]
 pub(crate) struct ConfigLock {
     file: PathBuf,
@@ -40,12 +49,8 @@ pub(crate) struct ConfigLock {
 }
 
 impl ConfigLock {
-    /// Waits for the other writers of `file`, for 15 s at most. The directory is created when it is missing.
-    pub(crate) fn acquire(file: &Path, clock: &Clock) -> Result<Self, ConfigFault> {
-        Self::acquire_within(file, clock, LONGEST_WAIT)
-    }
-
-    fn acquire_within(file: &Path, clock: &Clock, longest_wait: Duration) -> Result<Self, ConfigFault> {
+    /// Waits for the other writers of `file`. The directory is created when it is missing.
+    pub(crate) fn acquire(file: &Path, clock: &Clock, deadline: Instant) -> Result<Self, ConfigFault> {
         let (Some(directory), Some(name)) = (file.parent(), file.file_name()) else {
             return Err(ConfigFault::UnsafeFile(file.to_path_buf()));
         };
@@ -54,7 +59,6 @@ impl ConfigLock {
         let mut path = canonical.clone().into_os_string();
         path.push(".lock");
         let path = PathBuf::from(path);
-        let deadline = Instant::now() + longest_wait;
         let created = loop {
             match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
                 Ok(created) => break created,
@@ -87,12 +91,23 @@ impl ConfigLock {
         })
     }
 
-    /// Replaces the file, unless another writer took the lock for a stale one meanwhile.
+    /// Creates the file. One that is there all the same stays, and the answer is `false`.
+    pub(crate) fn create(&self, text: &str) -> Result<bool, ConfigFault> {
+        self.require_right()?;
+        create(&self.file, text)
+    }
+
     pub(crate) fn replace(&self, text: &str) -> Result<(), ConfigFault> {
+        self.require_right()?;
+        replace(&self.file, text)
+    }
+
+    /// Another writer may have taken the lock for a stale one meanwhile, and a link the place of the directory.
+    fn require_right(&self) -> Result<(), ConfigFault> {
         if !self.held.is_still(&self.path) {
             return Err(ConfigFault::LockLost(self.canonical.clone()));
         }
-        replace(&self.file, text)
+        self.file.parent().map_or(Ok(()), ensure_private_directory)
     }
 }
 
@@ -117,6 +132,8 @@ fn sign(mut lock: &File, clock: &Clock) -> io::Result<Seen> {
         "pid": owner.pid.as_raw_nonzero(),
         "version": 1,
     });
+    // The umask may have closed it to its owner too, and then nobody could tell whose it is.
+    lock.set_permissions(Permissions::from_mode(0o600))?;
     lock.write_all(format!("{line}\n").as_bytes())?;
     lock.sync_all()?;
     Ok(Seen::new(&lock.metadata()?, Some(owner)))
@@ -142,7 +159,7 @@ impl Owner {
         Some(Self {
             host: text("hostname")?,
             id: text("ownerId")?,
-            pid: Pid::from_raw(line.get("pid")?.as_i64()?.try_into().ok()?)?,
+            pid: process(line.get("pid")?)?,
         })
     }
 
@@ -150,6 +167,12 @@ impl Owner {
     fn is_gone(&self) -> bool {
         self.host == host_name() && test_kill_process(self.pid) == Err(Errno::SRCH)
     }
+}
+
+/// The process a number names. To the system, one below 1 means a group of them.
+fn process(number: &Value) -> Option<Pid> {
+    let number: i32 = number.as_i64()?.try_into().ok()?;
+    if number > 0 { Pid::from_raw(number) } else { None }
 }
 
 /// A lock as it was when somebody looked at it.
@@ -261,7 +284,7 @@ mod tests {
         }
 
         fn acquire(&self) -> Result<ConfigLock, ConfigFault> {
-            ConfigLock::acquire_within(&self.file(), &self.clock, Duration::from_millis(50))
+            ConfigLock::acquire(&self.file(), &self.clock, Instant::now() + Duration::from_millis(50))
         }
 
         fn names(&self) -> Vec<String> {
@@ -295,7 +318,7 @@ mod tests {
             "2026-12-23T10:00:00.000Z".len()
         );
         assert_eq!(fs::metadata(fixture.lock()).unwrap().mode() & 0o777, 0o600);
-        lock.replace("{}\n").unwrap();
+        assert!(lock.create("{}\n").unwrap());
         drop(lock);
         assert_eq!(fixture.names(), ["config.json"]);
     }
@@ -307,7 +330,7 @@ mod tests {
         let refused = fixture.acquire().unwrap_err();
         assert!(matches!(refused, ConfigFault::LockTimeout(_)), "{refused}");
         std::thread::scope(|scope| {
-            let waiting = scope.spawn(|| ConfigLock::acquire(&fixture.file(), &fixture.clock).map(drop));
+            let waiting = scope.spawn(|| ConfigLock::acquire(&fixture.file(), &fixture.clock, deadline()).map(drop));
             std::thread::sleep(Duration::from_millis(50));
             assert!(!waiting.is_finished());
             drop(lock);
@@ -333,8 +356,14 @@ mod tests {
             fixture.age_lock(MINUTE);
             fixture.acquire().unwrap();
         }
-        for text in ["", r#"{"createdAt":"#, &"x".repeat(2000)] {
+        let line = |pid: i64| {
+            let host = host_name();
+            json!({ "createdAt": "", "hostname": host, "ownerId": "damaged", "pid": pid, "version": 1 }).to_string()
+        };
+        let long = "x".repeat(2000);
+        for text in ["", r#"{"createdAt":"#, &long, &line(0), &line(-1), &line(i64::MAX)] {
             fs::write(fixture.lock(), text).unwrap();
+            assert!(matches!(fixture.acquire(), Err(ConfigFault::LockTimeout(_))), "{text}");
             fixture.age_lock(MINUTE);
             fixture.acquire().unwrap();
         }
@@ -370,14 +399,28 @@ mod tests {
     #[test]
     fn a_writer_that_lost_its_lock_writes_nothing() {
         let fixture = Fixture::new();
-        fs::write(fixture.file(), "before").unwrap();
         let lock = fixture.acquire().unwrap();
         fixture.write_lock("another writer", &host_name(), std::process::id());
         let written = fs::read_to_string(fixture.lock()).unwrap();
-        let refused = lock.replace("after").unwrap_err();
+        let refused = lock.create("").unwrap_err();
         assert!(matches!(refused, ConfigFault::LockLost(_)), "{refused}");
         drop(lock);
-        assert_eq!(fs::read_to_string(fixture.file()).unwrap(), "before");
+        assert!(!fixture.file().exists());
         assert_eq!(fs::read_to_string(fixture.lock()).unwrap(), written);
+    }
+
+    #[test]
+    fn a_directory_that_a_link_replaced_meanwhile_is_not_written_to() {
+        let root = TempDir::new().unwrap();
+        let directory = root.path().join("directory");
+        let file = directory.join("config.json");
+        let lock = ConfigLock::acquire(&file, &Clock::from_environment().unwrap(), deadline()).unwrap();
+        let moved = root.path().join("moved");
+        fs::rename(&directory, &moved).unwrap();
+        symlink(&moved, &directory).unwrap();
+        for refused in [lock.create("{}").map(drop), lock.replace("{}")] {
+            assert!(matches!(refused, Err(ConfigFault::UnsafeDirectory(_))));
+        }
+        assert!(!file.exists());
     }
 }
