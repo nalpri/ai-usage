@@ -350,7 +350,7 @@ scenario, the first differences and every case they belong to. A candidate whose
 two runs differ fails: there is nothing to compare in what it does once.
 
 - An answer that a scenario cannot read fails that scenario. So does a server that
-  never listens, a store that is none afterwards, and a run without an end: the
+  never listens, a store that cannot be read afterwards, and a run without an end: the
   reference was observed by the same means just before. A scenario that could not
   be judged for another reason is `invalid`. Neither hides what the others found.
 - A candidate passes when every scenario asked for passes, once and with all its
