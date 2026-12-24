@@ -578,6 +578,9 @@ async fn an_engine_for_one_command_reads_what_it_is_asked_for_and_nothing_else()
     assert_eq!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.len(), 1);
     assert!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.is_empty());
     assert_eq!(quota.started(), 2);
+    // None was told together with the next one.
+    let last = scheduled.generations().last().copied().unwrap();
+    assert_eq!(scheduled.generations(), (0..=last).collect::<Vec<_>>());
 }
 
 /// A command that ended is answered with the status, which has to know what the command did.
