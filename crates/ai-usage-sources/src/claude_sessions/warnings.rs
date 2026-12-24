@@ -98,7 +98,7 @@ impl Told<'_> {
             cache_trouble.map(|trouble| CollectionWarning {
                 operation: match trouble {
                     CacheTrouble::Unreadable => "collectionCache.unreadable",
-                    CacheTrouble::Unwritable => "collectionCache.unwritable",
+                    CacheTrouble::Unmade | CacheTrouble::Unwritable => "collectionCache.unwritable",
                 },
                 detail: "every file may be read again".to_owned(),
                 ..CollectionWarning::default()
