@@ -144,6 +144,8 @@ export const staticSessions = (now: Date): readonly UsageRowWithOptionalSource[]
         begun: 12 * DAY,
         harness: 'OpenCode',
         id: 'logs',
+        // The list dates it by its beginning and the activity by its end: one day at every hour of the day.
+        lasted: 0,
         model: 'kimi-k2',
         name: 'Read the logs',
         project: 'atlas',
