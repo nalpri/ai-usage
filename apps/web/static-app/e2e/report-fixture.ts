@@ -12,8 +12,10 @@ const DAY = 24 * HOUR;
 const LOCAL_MACHINE = { id: 'machine-one', label: 'Machine one' };
 const OTHER_MACHINE = { id: 'machine-two', label: 'Machine two' };
 
-/** With the ones that have a name, there are 5,000 Sessions. */
-const ROUTINES = 4992;
+/** More than the one page of a campaign that a browser asks for at first. */
+export const STEPS = 160;
+/** With the ones above and the ones that have a name, there are 5,000 Sessions. */
+const ROUTINES = 4832;
 /** One each hour, and none in the last three months, so only a long period has them. */
 const FIRST_ROUTINE = 95 * DAY;
 export const ROUTINE_CAMPAIGNS = ROUTINES;
@@ -77,8 +79,8 @@ const sessionOf = (now: Date, session: SessionOf, change: Partial<UsageRow> = {}
 
 /**
  * What a report made at `now` holds: a campaign of four Sessions on three levels with an automated review, one of two on
- * another machine, one whose counters are partial, one that is older than the period a page starts with, and thousands
- * that are much older, one alone in each campaign.
+ * another machine, one whose counters are partial, one of many Sessions that is older than the period a page starts with,
+ * and thousands that are much older, one alone in each campaign.
  */
 export const staticSessions = (now: Date): readonly UsageRowWithOptionalSource[] => {
   const parser = { harness: 'Codex', model: 'gpt-5.4', project: 'atlas' } as const;
@@ -155,6 +157,23 @@ export const staticSessions = (now: Date): readonly UsageRowWithOptionalSource[]
       project: 'cellar',
       tokens: 7000,
     }),
+    ...Array.from({ length: STEPS }, (_, index) =>
+      sessionOf(
+        now,
+        {
+          ...parser,
+          begun: 45 * DAY - (index + 1) * 10,
+          id: `step-${index + 1}`,
+          lasted: 5,
+          name: `Step ${index + 1}`,
+          parent: 'migration',
+          project: 'cellar',
+          root: 'migration',
+          tokens: 3000,
+        },
+        { origin: 'subagent', subagent: true },
+      ),
+    ),
     ...Array.from({ length: ROUTINES }, (_, index) =>
       sessionOf(now, {
         begun: FIRST_ROUTINE + index * HOUR,

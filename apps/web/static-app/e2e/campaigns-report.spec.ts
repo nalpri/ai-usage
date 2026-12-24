@@ -1,11 +1,12 @@
 import { expect, type Page } from '@playwright/test';
 import { quietMachineTest, test } from './machine-test';
-import { staticSessions } from './report-fixture';
+import { NAMED_CAMPAIGNS, ROUTINE_CAMPAIGNS, staticSessions } from './report-fixture';
 
 const NO_STORE = 'No usage store exists yet. The report appears after the usage engine has collected once.';
 const NO_REPORT = 'The usage engine has not published a report yet. It appears after the first collection finishes.';
 const NOTHING = 'No campaigns match this period and search. Try a wider period or clear the search.';
 const NEWER = 'New data is available. Your current exploration is preserved.';
+const COUNT = NAMED_CAMPAIGNS + ROUTINE_CAMPAIGNS;
 /** After this long, a page that is looked at again asks which report is the newest. */
 const STALE_MS = 31_000;
 
@@ -71,7 +72,7 @@ quietMachineTest(
     const expiresAt = new Date(Date.now() + 5000);
     await machine.publish('revision-one', staticSessions, expiresAt);
     await page.goto('/campaigns?range=all');
-    await expect(campaigns(page)).toContainText('40 of 4996 campaigns');
+    await expect(campaigns(page)).toContainText(`40 of ${COUNT} campaigns`);
     await machine.publish('revision-two', staticSessions);
     await expect.poll(() => Date.now()).toBeGreaterThan(expiresAt.getTime());
 
@@ -81,7 +82,7 @@ quietMachineTest(
     await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-one');
     await main(page).getByRole('button', { name: 'Return to latest results' }).click();
     await expect(main(page)).toHaveAttribute('data-report-revision', 'revision-two');
-    await expect(campaigns(page)).toContainText('of 4996 campaigns');
+    await expect(campaigns(page)).toContainText(`of ${COUNT} campaigns`);
     await expect(main(page)).not.toContainText('unavailable');
   },
 );

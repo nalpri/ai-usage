@@ -1,9 +1,10 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { IS_CURRENT_APPLICATION, test } from './quiet-page';
-import { NAMED_CAMPAIGNS, ROUTINE_CAMPAIGNS } from './report-fixture';
+import { NAMED_CAMPAIGNS, ROUTINE_CAMPAIGNS, STEPS } from './report-fixture';
 
 const PARSER = 'machine-one:codex:parser';
 const RELEASE = 'machine-two:claude-code:release';
+const MIGRATION = 'machine-one:codex:migration';
 const LOGS = 'machine-one:opencode:logs';
 const FILTER = 'Filter sessions by title, project, model, provider, or harness';
 const OF_RELEASE = /[?&]selectedCampaign=machine-two(?::|%3A)claude-code(?::|%3A)release\b/;
@@ -32,6 +33,15 @@ const open = async (page: Page, address = '/campaigns'): Promise<void> => {
 const choosePeriod = async (page: Page, name: string): Promise<void> => {
   await page.locator('.period summary').click();
   await page.getByRole('region', { name: 'Report period' }).getByRole('button', { name, exact: true }).click();
+};
+
+/** With the wheel, as a reader does it: a list asks for a little more after each gesture, and never by itself. */
+const wheelUntilLoaded = async (page: Page, list: Locator, count: number): Promise<void> => {
+  await list.hover();
+  await expect(async () => {
+    await page.mouse.wheel(0, 1_000_000);
+    await expect(list).toHaveAttribute('data-loaded-rows', String(count), { timeout: 100 });
+  }).toPass({ intervals: [0], timeout: 150_000 });
 };
 
 test('Campaigns opens at its address with the newest first, and the map of the first', async ({ page }) => {
@@ -172,6 +182,26 @@ test('a Session opens from the map with the keyboard, and gives the focus back',
   await expect(drawer(page)).toContainText('Write the grammar');
 });
 
+test('a Session far in a campaign opens from its address, before the ones around it', async ({ page }) => {
+  await open(page, `/campaigns?range=90d&selectedCampaign=${encodeURIComponent(MIGRATION)}`);
+  await wheelUntilLoaded(page, page.locator('[data-campaign-scroll="map"]'), STEPS + 1);
+  await expect(agents(page)).toContainText(`End of campaign · ${STEPS + 1} sessions`);
+  await page.mouse.wheel(0, 1_000_000);
+  await agents(page)
+    .getByRole('button', { name: `Open session Step ${STEPS}` })
+    .click();
+  await expect(page).toHaveURL(OF_A_SESSION);
+
+  // From elsewhere, for a reload brings back what was loaded. The first hundred are there then.
+  const address = page.url();
+  await page.goto('/quotas');
+  await page.goto(address);
+  await expect(drawer(page).getByText(`Step ${STEPS}`, { exact: true }).first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(drawer(page)).toHaveCount(0);
+  await expect(agents(page)).toContainText(`101 / ${STEPS + 1}`);
+});
+
 test('a branch of the map closes and opens with the keyboard', async ({ page }) => {
   await open(page);
   const members = agents(page).locator('[data-campaign-node]');
@@ -205,15 +235,6 @@ test('the timeline has the same campaigns by project, and the address keeps the 
   await page.getByRole('button', { name: 'Agent Map' }).click();
   await expect(agents(page).getByRole('heading', { name: 'The spring release' })).toBeVisible();
 });
-
-/** With the wheel, as a reader does it: a list asks for a little more after each gesture, and never by itself. */
-const wheelUntilLoaded = async (page: Page, list: Locator, count: number): Promise<void> => {
-  await list.hover();
-  await expect(async () => {
-    await page.mouse.wheel(0, 1_000_000);
-    await expect(list).toHaveAttribute('data-loaded-rows', String(count), { timeout: 100 });
-  }).toPass({ intervals: [0], timeout: 150_000 });
-};
 
 test('the list of thousands goes to its end, in order, with few of them in the page', async ({ page }) => {
   test.setTimeout(180_000);
