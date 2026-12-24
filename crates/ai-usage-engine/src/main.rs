@@ -44,6 +44,12 @@ const THREADS: usize = 2;
 const LAST_THREADS: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
+    let code = run();
+    report::finish();
+    code
+}
+
+fn run() -> ExitCode {
     match Mode::parse(std::env::args_os().skip(1)) {
         Ok(Mode::Serve { port }) => serve(port).unwrap_or_else(|failure| {
             report::line(failure);

@@ -2,7 +2,7 @@
 //! reverse order.
 
 use std::mem::ManuallyDrop;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -62,7 +62,10 @@ pub(crate) async fn serve(settings: Settings, stopping: CancellationToken) -> Re
     };
     let (served, left) = hold_store(&settings, lease.database().to_owned(), &stopping).await;
     let is_given_back = match left {
-        Left::Nothing => ManuallyDrop::into_inner(lease).release().is_ok(),
+        Left::Nothing => {
+            let released = on_disk(&stopping, move || ManuallyDrop::into_inner(lease).release());
+            released.await.is_some_and(|released| released.is_ok())
+        }
         Left::RendezvousFile => return served.and(Err(StartupFailure::Unnamed)),
         Left::OpenStore => false,
     };
@@ -83,6 +86,15 @@ async fn unless_stuck<T>(stopping: &CancellationToken, step: impl Future<Output 
         () = stopping.cancelled() => {}
     }
     tokio::time::timeout(GIVING_UP, step).await.ok()
+}
+
+/// Runs what blocks on the disk on a thread of its own, so that this task goes on hearing the signals. `None` when it may
+/// still run a moment after `stopping`.
+async fn on_disk<T: Send + 'static>(
+    stopping: &CancellationToken,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    unless_stuck(stopping, tokio::task::spawn_blocking(work)).await?.ok()
 }
 
 /// What an engine that ended could not take away.
@@ -144,24 +156,7 @@ async fn serve_clients(
         target: TargetId::of(&settings.paths),
         token,
     };
-    let publish = || PublishedRendezvous::publish(&settings.paths.rendezvous, &rendezvous, &settings.clock);
-    let ended = match (!stopping.is_cancelled()).then(publish) {
-        None => (Ok(()), Left::Nothing),
-        Some(Ok(published)) => {
-            stopping.cancelled().await;
-            if published.remove().is_ok() {
-                (Ok(()), Left::Nothing)
-            } else {
-                report::cleanup_failed(Cleanup::Rendezvous);
-                (Ok(()), Left::RendezvousFile)
-            }
-        }
-        Some(Err(RendezvousFileError::Left(_))) => {
-            report::cleanup_failed(Cleanup::Rendezvous);
-            (Err(StartupFailure::Unnamed), Left::RendezvousFile)
-        }
-        Some(Err(_)) => (Err(StartupFailure::Unnamed), Left::Nothing),
-    };
+    let ended = be_found(settings, rendezvous, stopping).await;
     // Whoever follows is told how its commands ended, then that there is nothing more.
     runtime.board.is_now(Readiness::Stopping);
     runtime.settle().await;
@@ -170,6 +165,36 @@ async fn serve_clients(
         report::cleanup_failed(Cleanup::ControlServer);
     }
     ended
+}
+
+/// Leads clients to the server until `stopping`.
+async fn be_found(
+    settings: &Settings,
+    rendezvous: Rendezvous,
+    stopping: &CancellationToken,
+) -> (Result<(), StartupFailure>, Left) {
+    if stopping.is_cancelled() {
+        return (Ok(()), Left::Nothing);
+    }
+    let (path, clock) = (settings.paths.rendezvous.clone(), settings.clock);
+    let publish = move || PublishedRendezvous::publish(&path, &rendezvous, &clock);
+    let published = match on_disk(stopping, publish).await {
+        Some(Ok(published)) => published,
+        Some(Err(RendezvousFileError::Left(_))) | None => {
+            report::cleanup_failed(Cleanup::Rendezvous);
+            return (Err(StartupFailure::Unnamed), Left::RendezvousFile);
+        }
+        Some(Err(_)) => return (Err(StartupFailure::Unnamed), Left::Nothing),
+    };
+    stopping.cancelled().await;
+    if on_disk(stopping, move || published.remove())
+        .await
+        .is_some_and(|removed| removed.is_ok())
+    {
+        return (Ok(()), Left::Nothing);
+    }
+    report::cleanup_failed(Cleanup::Rendezvous);
+    (Ok(()), Left::RendezvousFile)
 }
 
 /// What collects, and what runs commands.
@@ -201,9 +226,8 @@ impl Runtime {
 
         go_on()?;
         let (files, own_clock) = (ConfigFiles::of(paths), *clock);
-        let configuration = tokio::task::spawn_blocking(move || Configuration::read(&files, &own_clock));
-        let configuration = unless_stuck(stopping, configuration).await;
-        let Some(Ok(Ok(Configuration { machine, policies }))) = configuration else {
+        let configuration = on_disk(stopping, move || Configuration::read(&files, &own_clock)).await;
+        let Some(Ok(Configuration { machine, policies })) = configuration else {
             return Err(failed_in(Phase::ConfigValidation));
         };
 
@@ -224,7 +248,10 @@ impl Runtime {
         let published = recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
 
         go_on()?;
-        let empty_directory = quota_directory(paths).map_err(|_| failed_in(Phase::SourceControlStart))?;
+        let state = paths.state.clone();
+        let Some(Ok(empty_directory)) = on_disk(stopping, move || quota_directory(&state)).await else {
+            return Err(failed_in(Phase::SourceControlStart));
+        };
         let sources = sources::ported(&Arc::new(sources::Host {
             clock: *clock,
             home: paths.home.clone(),
@@ -299,8 +326,8 @@ impl Runtime {
     }
 }
 
-fn quota_directory(paths: &RuntimePaths) -> Result<PathBuf, private_directory::PrivateDirectoryError> {
-    let directory = paths.state.join(QUOTA_HELPERS);
+fn quota_directory(state: &Path) -> Result<PathBuf, private_directory::PrivateDirectoryError> {
+    let directory = state.join(QUOTA_HELPERS);
     private_directory::ensure(&directory)?;
     Ok(directory)
 }
@@ -393,6 +420,17 @@ mod tests {
         stopping.cancel();
         assert_eq!(serve(settings(), stopping).await, Ok(()));
         assert!(left().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_signals_are_heard_while_the_disk_does_not_answer() {
+        let (answer, answered) = std::sync::mpsc::channel();
+        let stopping = CancellationToken::new();
+        let mut working = std::pin::pin!(on_disk(&stopping, move || answered.recv()));
+        let heard = tokio::time::timeout(Duration::from_millis(20), &mut working);
+        assert!(heard.await.is_err());
+        answer.send("written").unwrap();
+        assert_eq!(working.await, Some(Ok("written")));
     }
 
     #[tokio::test(start_paused = true)]

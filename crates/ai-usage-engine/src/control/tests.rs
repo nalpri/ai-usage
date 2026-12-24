@@ -298,11 +298,17 @@ async fn a_request_without_the_right_address_version_and_token_is_refused() {
         ("ftp://127.0.0.1", "127.0.0.1", 403),
         ("http://127.0.0.1", "attacker.test", 403),
         ("http://attacker.test", "127.0.0.1", 403),
+        ("http://127.0.0.1:1", "127.0.0.1", 403),
     ] {
         let mut headers = served.headers();
         headers.retain(|(name, _)| name != "host");
         headers.push(("host".to_owned(), format!("{host}:{port}")));
-        let target = format!("{place}:{port}/v1/status");
+        let port = if place.ends_with(":1") {
+            String::new()
+        } else {
+            format!(":{port}")
+        };
+        let target = format!("{place}{port}/v1/status");
         let answer = served.send("GET", &target, &headers, b"").await;
         assert_eq!(answer.status, expected, "{target}, {host}");
     }

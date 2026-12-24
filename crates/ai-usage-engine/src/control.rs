@@ -154,10 +154,11 @@ impl Control {
 
     /// A page in a browser can reach this port under a name of its own. Its host gives it away.
     fn authorize(&self, is_local: bool, uri: &Uri, headers: &HeaderMap) -> Result<(), Refused> {
-        let host = only(headers, header::HOST.as_str()).and_then(host_of);
+        let host = only(headers, header::HOST.as_str());
         // A whole address in the request says the same as the host beside it.
         let is_http = uri.scheme().is_none_or(|scheme| *scheme == Scheme::HTTP);
-        let is_here = host == Some(ADDRESS) && uri.host().is_none_or(|host| host == ADDRESS);
+        let is_same = uri.authority().is_none_or(|authority| host == Some(authority.as_str()));
+        let is_here = is_same && host.and_then(host_of) == Some(ADDRESS);
         if !(is_local && is_http && is_here) {
             return Err(Refused::because(
                 StatusCode::FORBIDDEN,
