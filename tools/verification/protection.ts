@@ -7,6 +7,8 @@ const COMPANION_DIRECTORIES = ['.github/', 'docs/', 'plans/', 'tools/'];
 const COMPANION_FILE = /^(?:[^/]+\.(?:json|lock|md)|\.gitignore)$/;
 /** Tools that are how the product is started. */
 const PRODUCT_TOOLS: ReadonlySet<string> = new Set(['tools/run-web-demo.ts', 'tools/start-production.ts']);
+/** What builds a candidate and what says which scenarios it claims: with the harness, they would decide its verdict. */
+const CANDIDATE_TOOLS = /^tools\/(?:build-candidate|check-rust-[^/]+?)(?:\.test)?\.ts$/;
 
 const COMMIT = /^[0-9a-f]{40}$/;
 
@@ -23,6 +25,7 @@ export type ProtectionVerdict =
 
 const isProduct = (file: string): boolean =>
   PRODUCT_TOOLS.has(file) ||
+  CANDIDATE_TOOLS.test(file) ||
   !(COMPANION_DIRECTORIES.some((directory) => file.startsWith(directory)) || COMPANION_FILE.test(file));
 
 /**
