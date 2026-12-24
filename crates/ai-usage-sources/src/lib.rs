@@ -11,6 +11,7 @@ mod codex_app_server;
 pub mod codex_sessions;
 pub mod input;
 mod jsonl;
+pub mod opencode_sessions;
 mod pattern;
 pub mod quota;
 mod session_label;
