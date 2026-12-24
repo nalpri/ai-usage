@@ -31,6 +31,7 @@ pub mod refusal;
 pub mod report;
 pub mod request;
 pub mod session;
+pub mod sync;
 pub mod text;
 
 /// Gives the list of operations to a macro, as `<namespace module>::<operation type>, ...`.
@@ -51,6 +52,8 @@ macro_rules! for_each_operation {
             session::Lookup,
             session::Neighbors,
             session::Page,
+            sync::Fleet,
+            sync::SetMachineLabel,
         }
     };
 }

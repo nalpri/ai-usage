@@ -8,13 +8,14 @@ use ai_usage_contract::operation::{Access, MAXIMUM_BODY_BYTES, Operation};
 use ai_usage_contract::refusal::Refusal;
 use ai_usage_contract::request::Request as _;
 use axum::body::{Body, Bytes, HttpBody as _};
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::Response;
 use futures_util::StreamExt as _;
 use serde_json::Value;
 
+use crate::idle::ClientConnection;
 use crate::json_body;
 use crate::listener::{Application, answered, refused, rejected, wrong_method};
 use crate::output::tell_failure;
@@ -95,7 +96,11 @@ impl From<Refusal> for Failure {
 }
 
 /// The route of one operation. Whether the request may be trusted was checked before.
-pub(crate) async fn serve<O: Operation>(State(application): State<Application>, request: Request) -> Response
+pub(crate) async fn serve<O: Operation>(
+    State(application): State<Application>,
+    ConnectInfo(connection): ConnectInfo<ClientConnection>,
+    request: Request,
+) -> Response
 where
     Services: Answer<O>,
 {
@@ -106,6 +111,8 @@ where
         Ok(input) => input,
         Err(stopped) => return stopped.response(),
     };
+    // Whatever changes something is done by the engine.
+    let _held = (O::ACCESS == Access::Mutation).then(|| connection.hold());
     match application.services.answer(input).await {
         Ok(answer) => answered(answer.json),
         Err(Failure { refused_by, cause }) => {

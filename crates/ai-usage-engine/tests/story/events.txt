@@ -3,6 +3,7 @@ retention success {"phase":"startup","quotaObservationsDeleted":0,"servedBytesDe
 retention success {"phase":"publication","deletedBytes":0,"deletedRevisions":0,"deletedRows":0,"expiredRevisions":0}
 publication success {"phase":"startup","changed":true,"revision":null,"claudeDesktopTitlesSkipped":1,"renewed":false,"rowCount":7,"rowsBytes":5331}
 source.run success {"queueDelayMs":null,"sourceId":"codex.usage-limits","trigger":"detection","changed":true,"domainOutcome":"success","servedProjectionChanged":false,"inputCount":1,"outputCount":1,"warningsCount":0} > source.execute success {} > quota.refresh success {}
+source.run success {"queueDelayMs":null,"sourceId":"executors.capabilities","trigger":"detection","changed":false,"domainOutcome":"success","servedProjectionChanged":false,"inputCount":2,"outputCount":2,"warningsCount":0} > source.execute success {}
 retention success {"phase":"publication","deletedBytes":0,"deletedRevisions":0,"deletedRows":0,"expiredRevisions":0}
 publication success {"dataTarget":0,"previousPublishedGeneration":0,"queueDelayMs":null,"requestTarget":1,"changed":true,"publishedAt":null,"revision":null,"claudeDesktopTitlesSkipped":1,"renewed":false,"rowCount":7,"rowsBytes":5331,"rowCountDelta":0,"rowsBytesDelta":0} > publication.publish success {}
 engine.command success {"command":"set-source-enabled","commandId":null}

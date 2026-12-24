@@ -2,7 +2,9 @@
  * Synthetic files that a machine exported its usage to. `make-files.js` and `compare-files.js` use them. Synthetic data
  * only.
  */
-import { HALF, LAPTOP, MACHINE, NOW, randomRow, supportOf } from './report-stores.js';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { HALF, LAPTOP, MACHINE, NOW, randomRow, randomStore, supportOf } from './report-stores.js';
 
 const HOUR = 3_600_000;
 const NEWEST = 3;
@@ -27,6 +29,15 @@ const WARNINGS = [
   { message: `A name that was cut: ${HALF}`, operation: 'projectGrouping', reason: 'broad-selector' },
   { message: 'With selectors.', selectors: [{ project: 'atlas' }] },
 ];
+/** What the grouping of projects says, with what tells the projects of this machine apart. */
+const GROUPING = ['broad-selector', 'legacy-alias', 'partial-group', 'unmatched-group', undefined].map((reason) => ({
+  groupId: 'a',
+  groupName: 'Group "A"',
+  message: 'Group "A" matched /synthetic/atlas.',
+  operation: 'projectGrouping',
+  ...(reason === undefined ? {} : { reason }),
+  selectors: [{ sourcePath: '/synthetic/atlas' }],
+}));
 const PROVIDER = {
   generatedAt: NOW,
   key: 'codex',
@@ -73,6 +84,48 @@ export const randomSettings = (random) => ({
     projectGroupConfigs: random.pick(GROUPS).filter(() => random.chance(0.6)),
   }),
 });
+
+/** Makes a repository in the home, with a linked worktree beside it. Gives the paths that a Session may have run in. */
+export const makeWorktrees = async (home) => {
+  const [repository, linked] = ['repository', 'linked'].map((name) => path.join(home, name));
+  const own = path.join(repository, '.git/worktrees/linked');
+  await mkdir(own, { recursive: true });
+  await mkdir(linked);
+  await Bun.write(path.join(linked, '.git'), `gitdir: ${own}\n`);
+  await Bun.write(path.join(own, 'commondir'), '../..\n');
+  return [
+    repository,
+    linked,
+    `${linked}/`,
+    `${repository}/.claude/worktrees/one`,
+    '/.claude/worktrees/of the root',
+    '/synthetic/atlas/.claude/worktrees/two/inner',
+    `/cut/${HALF}/.claude/worktrees/three`,
+  ];
+};
+
+/** A store with Sessions that this machine read itself, among others, in these paths and in any other. */
+export const randomLocalStore = (random, paths) => {
+  const settings = randomSettings(random);
+  const { rows, support } = randomStore(random);
+  return {
+    aliases: settings.aliases,
+    authorities: rows.map(() => (random.chance(0.9) ? 'local-observed' : 'portable-opaque')),
+    rows: rows.map((row) => {
+      const { rawProject, ...unnamed } = row;
+      return {
+        ...(random.chance(0.8) ? { ...row, rawProject: random.pick(['raw', '', 'atlas', `cut ${HALF}`]) } : unnamed),
+        source: { ...row.source, sourcePath: random.pick(random.chance(0.6) ? paths : PATHS) },
+      };
+    }),
+    support: {
+      ...support,
+      projectGroupConfigs: settings.support.projectGroupConfigs,
+      warnings: [...(support.warnings ?? []), ...WARNINGS, ...GROUPING].filter(() => random.chance(0.3)),
+      ...(random.chance(0.4) ? { datasets: random.pick(DATASETS) } : {}),
+    },
+  };
+};
 
 /** What a member may be instead of itself. */
 const ODD = [
@@ -149,16 +202,18 @@ const written = (random, snapshot) => {
   ]);
 };
 
-/** The texts of some files with Sessions in common. */
-export const randomFiles = (random) => {
+const randomRows = (random) => {
   const count = random.pick([0, 1, 3, 12, 40]);
-  const rows = Array.from({ length: count }, (_, index) => {
+  return Array.from({ length: count }, (_, index) => {
     const row = randomRow(random, index, count);
-    const path = random.pick(PATHS);
-    return random.chance(0.7) ? { ...row, source: { ...row.source, sourcePath: path } } : row;
+    const sourcePath = random.pick(PATHS);
+    return random.chance(0.7) ? { ...row, source: { ...row.source, sourcePath } } : row;
   });
-  return Array.from({ length: 1 + random.below(3) }, () => {
+};
+
+/** The texts of some files with Sessions in common, of these or of any. */
+export const randomFiles = (random, rows = randomRows(random)) =>
+  Array.from({ length: 1 + random.below(3) }, () => {
     const snapshot = randomSnapshot(random, rows);
     return written(random, random.chance(0.15) ? damaged(random, snapshot) : snapshot);
   });
-};

@@ -4,7 +4,8 @@
 #![allow(clippy::unwrap_used, reason = "helpers of the tests below")]
 
 use std::collections::{BTreeMap, HashSet};
-use std::os::unix::fs::symlink;
+use std::fs::Permissions;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -352,6 +353,21 @@ async fn a_client_that_is_not_installed_is_unsupported() {
         let mut client = Client::new(source, "exit 0");
         client.host.environment = client.host.environment.with("PATH", client.home.path().join("empty"));
         assert_eq!(source.find_client(&client.host.environment), None);
+        let read = source.read(&client.host, reading(), &CancellationToken::new()).await;
+        assert_eq!(reason_of(read), Some(Unsupported), "{source:?}");
+    }
+}
+
+/// An installation leaves it like this for a moment.
+#[tokio::test]
+async fn a_client_whose_file_is_empty_is_unsupported() {
+    for source in LiveQuota::ALL {
+        let client = Client::new(source, "exit 0");
+        let installed = client.home.path().join("bin").join(source.provider().key);
+        std::fs::remove_file(&installed).unwrap();
+        std::fs::write(&installed, "").unwrap();
+        std::fs::set_permissions(&installed, Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(source.find_client(&client.host.environment), Some(installed));
         let read = source.read(&client.host, reading(), &CancellationToken::new()).await;
         assert_eq!(reason_of(read), Some(Unsupported), "{source:?}");
     }

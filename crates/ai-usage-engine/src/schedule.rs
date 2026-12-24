@@ -25,7 +25,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_control::output::Publication;
 use ai_usage_control::source_control::{
     Availability, LONGEST_SOURCE_RUN, LastOutcome, Policy, Progress, Snapshot, SourceEntry,
@@ -42,7 +42,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::events::{self, Trigger};
 use crate::publication::PublicationFailure;
-use crate::publication::demand::{Attempt, Next};
+use crate::publication::demand::{Attempt, Next, Owed};
 use crate::report::{self, Miss};
 use crate::sources::{Detection, Lane, ProgressReport, Run, RunFailure, RunResult, Source};
 use state::{Job, Start, State};
@@ -68,6 +68,11 @@ const LOOK: Duration = Duration::from_secs(30);
 /// A shorter sleep moves nothing.
 const SHORTEST_SLEEP: Duration = Duration::from_secs(1);
 
+/// Whether the source asks a provider for the limits of a subscription.
+fn is_quota(source: SourceId) -> bool {
+    source.definition().group == SourceGroup::ProviderUsage
+}
+
 /// When sources run without being asked.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Collecting {
@@ -83,6 +88,8 @@ pub(crate) enum Demand {
     /// Looks whether this engine leaves out the input of a source, and runs nothing.
     Look(SourceId),
     Publish,
+    /// Publishes, unless the report has every change and answers every request.
+    PublishOwed,
     Run(SourceId),
     RunAllEnabled,
     /// Looks for the input of every source again, and runs those that have one.
@@ -320,6 +327,13 @@ impl Due {
     }
 }
 
+/// What was not read of a provider before this reading, and why. A history can still be read later, and a client asked.
+/// What a provider would have said is gone.
+fn missed(source: SourceId, due: Option<Due>, queued_for: Duration) -> Option<(Miss, u64)> {
+    let due = due.filter(|_| is_quota(source))?;
+    due.miss(source.definition().cadence, queued_for)
+}
+
 struct EndedRun {
     event: Execution,
     lane: Lane,
@@ -423,6 +437,7 @@ impl Scheduler {
             Demand::SetEnabled(_, false)
             | Demand::Look(_)
             | Demand::Publish
+            | Demand::PublishOwed
             | Demand::RunAllEnabled
             | Demand::DetectAll => false,
         };
@@ -432,7 +447,7 @@ impl Scheduler {
             self.detect(source, Trigger::Manual).await;
         }
         let runs = match demand {
-            Demand::Publish => Vec::new(),
+            Demand::Publish | Demand::PublishOwed => Vec::new(),
             Demand::Look(source) => vec![self.look(source).await],
             Demand::Run(source) if self.state.is_eligible(source) => vec![self.demand(source)],
             Demand::Run(source) => vec![self.refuse(source)],
@@ -471,6 +486,11 @@ impl Scheduler {
         self.tell();
         let publication = match demand {
             Demand::Publish | Demand::SetEnabled(..) => Some(self.demand_publication()),
+            Demand::PublishOwed => match self.state.publications().owed() {
+                Owed::Nothing => None,
+                Owed::Running(request) => Some(self.await_publication(request)),
+                Owed::Publication => Some(self.demand_publication()),
+            },
             Demand::Look(_) | Demand::Run(_) | Demand::RunAllEnabled | Demand::DetectAll => None,
         };
         // Whoever asked may have given up.
@@ -529,6 +549,11 @@ impl Scheduler {
         } else {
             self.queue_publication(0);
         }
+        self.await_publication(request)
+    }
+
+    /// The end of the publication that answers this request.
+    fn await_publication(&mut self, request: u64) -> oneshot::Receiver<Published> {
         let (waiter, waiting) = oneshot::channel();
         self.awaiting.push(AwaitsPublication {
             request,
@@ -634,12 +659,8 @@ impl Scheduler {
         }
         match self.state.start(job, now) {
             Start::Run => {
-                // A history can still be read later. What a provider would have said is gone.
-                let cadence = job.source.definition().cadence;
-                if lane == Lane::Provider
-                    && let Some((miss, missed)) = due.and_then(|due| due.miss(cadence, at.elapsed()))
-                {
-                    report::source_missed(job.source, miss, missed);
+                if let Some((miss, cadences)) = missed(job.source, due, at.elapsed()) {
+                    report::source_missed(job.source, miss, cadences);
                 }
                 let event = self.log.begin(events::SOURCE_RUN);
                 let event = event.with("queueDelayMs", job.queue_delay(now));
@@ -806,15 +827,15 @@ impl Scheduler {
         if request.is_some() && self.publication_due.is_none() {
             self.queue_publication(PATIENCE);
         }
-        self.schedule_next(source, lane, &result, now);
+        self.schedule_next(source, &result, now);
         self.release(source, Some(Ran { request }));
     }
 
-    fn schedule_next(&mut self, source: SourceId, lane: Lane, result: &RunResult, now: Timestamp) {
+    fn schedule_next(&mut self, source: SourceId, result: &RunResult, now: Timestamp) {
         if self.collecting == Collecting::OnDemand || self.closing.is_cancelled() {
             return;
         }
-        let due_in = self.next_delay(source, lane, result);
+        let due_in = self.next_delay(source, result);
         let due_at = now.checked_add(SignedDuration::try_from(due_in).unwrap_or(SignedDuration::MAX));
         if !self.stopping.is_cancelled() && self.state.schedule(source, due_at.unwrap_or(now), now) {
             let due = Due {
@@ -826,11 +847,11 @@ impl Scheduler {
     }
 
     /// The cadence of the source, or more for a provider that keeps failing.
-    fn next_delay(&mut self, source: SourceId, lane: Lane, result: &RunResult) -> Duration {
+    fn next_delay(&mut self, source: SourceId, result: &RunResult) -> Duration {
         let cadence = source.definition().cadence;
         let has_failed = match result {
             Ok(report) => report.has_to_back_off,
-            Err(RunFailure::Failed(_) | RunFailure::TimedOut) => lane == Lane::Provider,
+            Err(RunFailure::Failed(_) | RunFailure::TimedOut) => is_quota(source),
             Err(RunFailure::InputGone | RunFailure::Stopped) => false,
         };
         if !has_failed {

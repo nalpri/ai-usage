@@ -13,6 +13,7 @@ mod program;
 mod projects;
 mod quota;
 mod report;
+mod snapshot;
 mod snapshot_file;
 mod stream;
 mod style;
@@ -143,7 +144,9 @@ struct Signals {
 }
 
 impl Signals {
+    /// From here on a write past the largest file that this process may have fails like any other write.
     fn listen() -> io::Result<Self> {
+        drop(signal(SignalKind::from_raw(rustix::process::Signal::XFSZ.as_raw()))?);
         Ok(Self {
             hang_up: (!is_hang_up_ignored())
                 .then(|| signal(SignalKind::hangup()))

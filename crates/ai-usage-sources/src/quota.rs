@@ -4,7 +4,7 @@
 //! A reading starts its client, asks and ends it. Whatever the outcome, nothing of the client is left when it returns.
 //! It stores nothing: what to do with an observation, or with a failure, is up to the engine.
 
-mod claude;
+pub(crate) mod claude;
 mod codex;
 mod opencode;
 
@@ -169,7 +169,7 @@ impl QuotaError {
 }
 
 /// The digest that stands for an account. It is short, because it only has to tell the accounts of one person apart.
-fn account_scope(identity: &str) -> String {
+pub(crate) fn account_scope(identity: &str) -> String {
     let mut digest = hex::encode(Sha256::digest(identity));
     digest.truncate(16);
     digest
