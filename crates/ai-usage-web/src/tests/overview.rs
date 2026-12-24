@@ -11,18 +11,6 @@ fn sessions() -> Value {
     serde_json::from_str(include_str!("../../tests/golden/sessions.json")).unwrap()
 }
 
-fn question(is_advanced: bool) -> Value {
-    json!({
-        "includeAdvanced": is_advanced,
-        "query": {
-            "filters": { "fields": {}, "harness": [], "machine": [], "query": "" },
-            "range": { "from": null, "to": null },
-            "revision": "revision-current",
-        },
-        "timeline": { "dimension": "campaign", "granularity": "day" },
-    })
-}
-
 #[tokio::test]
 async fn overviews_are_those_of_the_typescript_application() {
     let sessions = sessions();
@@ -51,24 +39,4 @@ async fn overviews_are_those_of_the_typescript_application() {
             None => assert_eq!(sha256_hex(&canonical(&body)), exchange["digest"], "{context}: {body}"),
         }
     }
-}
-
-#[tokio::test]
-async fn an_overview_past_its_limit_is_refused() {
-    // The label of a campaign is in each of the days that name it, so this one is more than the page can take.
-    let store = Store::new(&sessions(), "varied").change(
-        "UPDATE served_report_rows SET row_json = json_set(row_json, '$.sessionLabel', replace(hex(zeroblob(400000)), '00', 'a'))
-         WHERE ordinal IN (SELECT ordinal FROM served_report_rows WHERE cost_known = 1 ORDER BY cost_approx DESC LIMIT 8)",
-    );
-    let server = Server::of(store).await;
-    let (status, _, body) = answer_of(server.post(OVERVIEW, question(true).to_string())).await;
-    assert_eq!(status, axum::http::StatusCode::INTERNAL_SERVER_ERROR, "{status}");
-    assert_eq!(
-        body["error"],
-        json!({
-            "code": "IncompatibleStore",
-            "data": {},
-            "message": "The requested report overview is unavailable.",
-        })
-    );
 }

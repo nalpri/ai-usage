@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use ai_usage_contract::answer::Unwritten;
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::{Amount, Count, Finite};
 use ai_usage_contract::operation::Operation;
@@ -53,38 +52,36 @@ impl Answer<Id> for Services {
         self.answer_from_revision(
             question,
             move |snapshot, now| overview(snapshot, &query, &zone, now),
-            move |read, question| written(read, timeline, question),
+            move |read, question| described(read, timeline, question),
             contract::OverviewResult::Failed,
+            Refusal::of_operation::<Id>(
+                Family::IncompatibleStore,
+                "The requested report overview is unavailable.",
+                None,
+            ),
         )
         .await
     }
 }
 
-fn written(read: Overview, options: contract::TimelineOptions, question: &Question) -> Result<Encoded<Id>, Failure> {
-    let data = match overview_of(read, options, question) {
-        Ok(data) => data,
+fn described(
+    read: Overview,
+    options: contract::TimelineOptions,
+    question: &Question,
+) -> Result<contract::OverviewResult, Failure> {
+    match overview_of(read, options, question) {
+        Ok(data) => Ok(contract::OverviewResult::Read(contract::ReadOverview {
+            data: Box::new(data),
+            ok: Is,
+            request_fingerprint: question.fingerprint.clone(),
+            revision: question.revision.clone(),
+        })),
         Err(Unanswerable::OutOfBounds) => {
             tell_failure(Id::ID, "a sum of the report is out of its bounds");
-            return Encoded::of(&contract::OverviewResult::Failed(question.query_failed()));
+            Ok(contract::OverviewResult::Failed(question.query_failed()))
         }
-        Err(Unanswerable::Undescribed(failure)) => return Err(failure),
-    };
-    let answer = contract::OverviewResult::Read(contract::ReadOverview {
-        data: Box::new(data),
-        ok: Is,
-        request_fingerprint: question.fingerprint.clone(),
-        revision: question.revision.clone(),
-    });
-    Encoded::within(&answer, Id::MAXIMUM_ANSWER_BYTES).map_err(|error| match error {
-        Unwritten::TooLarge(_) => {
-            let message = "The requested report overview is unavailable.";
-            Failure::new(
-                Refusal::of_operation::<Id>(Family::IncompatibleStore, message, None),
-                error,
-            )
-        }
-        Unwritten::Json(error) => Failure::new(Refusal::invalid_answer(), error),
-    })
+        Err(Unanswerable::Undescribed(failure)) => Err(failure),
+    }
 }
 
 /// Why what was read makes no answer.

@@ -13,6 +13,8 @@ use super::Granularity;
 
 pub(super) struct Calendar(TimeZone);
 
+const DAY_MS: i64 = 86_400_000;
+
 /// The beginning of a day.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Day {
@@ -91,14 +93,30 @@ impl Calendar {
 
     /// The date of a moment that is the first of its day.
     pub(super) fn date_beginning_at(&self, ms: i64) -> Result<Option<Date>, StoreFailure> {
-        let at = self.at(ms)?;
-        Ok((at.time() == Time::midnight()).then(|| at.date()))
+        let on_the_clock = self.on_the_clock(ms);
+        if on_the_clock.rem_euclid(DAY_MS) != 0 {
+            return Ok(None);
+        }
+        let day = Date::constant(1970, 1, 1).checked_add(on_the_clock.div_euclid(DAY_MS).days());
+        day.map(Some).map_err(|_| no_day())
     }
 
     /// The date of a moment that is the last millisecond of its day.
     pub(super) fn date_ending_at(&self, ms: i64) -> Result<Option<Date>, StoreFailure> {
-        let at = self.at(ms)?;
-        Ok((at.time() == Time::constant(23, 59, 59, 999_000_000)).then(|| at.date()))
+        let next = self.on_the_clock(ms) + 1;
+        if next.rem_euclid(DAY_MS) != 0 {
+            return Ok(None);
+        }
+        let day = Date::constant(1970, 1, 1).checked_add((next.div_euclid(DAY_MS) - 1).days());
+        day.map(Some).map_err(|_| no_day())
+    }
+
+    /// What the clocks show, in milliseconds since they showed the beginning of 1970. A page can ask for a period that ends
+    /// after the last moment that `jiff` knows, which is a day before the year 10000.
+    fn on_the_clock(&self, ms: i64) -> i64 {
+        let known = ms.clamp(Timestamp::MIN.as_millisecond(), Timestamp::MAX.as_millisecond());
+        let offset = Timestamp::from_millisecond(known).map_or(0, |at| self.0.to_offset(at).seconds());
+        ms + i64::from(offset) * 1000
     }
 
     pub(super) fn date_of(&self, ms: i64) -> Result<Date, StoreFailure> {
@@ -160,6 +178,24 @@ mod tests {
             "2026-04-05T04:00:00.000Z"
         );
         assert_eq!(start("UTC", "0001-01-01T00:00:00.000Z"), "1901-01-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn a_period_can_begin_and_end_with_the_years_that_a_date_is_written_for() {
+        let last = ms("9999-12-31T23:59:59.999Z");
+        let ending = |zone: &str| calendar(zone).date_ending_at(last).unwrap().map(key_of);
+        assert_eq!(ending("UTC").as_deref(), Some("9999-12-31"));
+        assert_eq!(ending("America/New_York"), None);
+        assert_eq!(ending("Europe/Paris"), None);
+        let first = ms("0001-01-01T00:00:00.000Z");
+        let beginning = |zone: &str| calendar(zone).date_beginning_at(first).unwrap().map(key_of);
+        assert_eq!(beginning("UTC").as_deref(), Some("1-01-01"));
+        assert_eq!(beginning("America/New_York"), None);
+        // The day after the last one that has a name.
+        let midnight_in_paris = ms("9999-12-31T23:00:00.000Z");
+        calendar("Europe/Paris")
+            .date_beginning_at(midnight_in_paris)
+            .unwrap_err();
     }
 
     #[test]

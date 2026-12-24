@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use ai_usage_contract::answer::Unwritten;
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
 use ai_usage_contract::operation::Operation;
@@ -23,7 +22,6 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::operation::{Answer, Encoded, Failure};
-use crate::output::tell_failure;
 use crate::question::{Question, filter_of};
 use crate::services::Services;
 
@@ -148,34 +146,8 @@ impl Services {
         describe: impl FnOnce(T, &Question) -> Result<O::Answer, Failure> + Send + 'static,
         failed: fn(FailedRead) -> O::Answer,
     ) -> Result<Encoded<O>, Failure> {
-        let write = move |read, question: &Question| encoded(question, &describe(read, question)?, failed);
-        self.answer_from_revision(question, read, write, failed).await
-    }
-}
-
-/// Writes the answer, unless it is too large. When its data alone passes the limit, the page is told that the question
-/// failed and can ask for less. When only the whole does, the operation refuses.
-fn encoded<O: Operation>(
-    question: &Question,
-    answer: &O::Answer,
-    failed: fn(FailedRead) -> O::Answer,
-) -> Result<Encoded<O>, Failure> {
-    // What stands around the data, whose length only depends on these two.
-    let envelope = r#"{"data":,"ok":true,"requestFingerprint":,"revision":}"#.len()
-        + Value::from(question.fingerprint.as_str()).to_string().len()
-        + Value::from(question.revision.as_str()).to_string().len();
-    match Encoded::within(answer, O::MAXIMUM_ANSWER_BYTES + envelope) {
-        Ok(encoded) if encoded.len() > O::MAXIMUM_ANSWER_BYTES => {
-            let cause = format!("its answer has {} bytes", encoded.len());
-            Err(Failure::new(unavailable::<O>(), cause))
-        }
-        Ok(encoded) => Ok(encoded),
-        Err(Unwritten::TooLarge(_)) => {
-            let cause = format!("its data has more than {} bytes", O::MAXIMUM_ANSWER_BYTES);
-            tell_failure(O::ID, &cause);
-            Encoded::of(&failed(question.query_failed()))
-        }
-        Err(Unwritten::Json(error)) => Err(Failure::new(Refusal::invalid_answer(), error)),
+        self.answer_from_revision(question, read, describe, failed, unavailable::<O>())
+            .await
     }
 }
 

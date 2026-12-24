@@ -1,15 +1,18 @@
 //! What the operations on a named revision have in common: the Sessions that they look at, and what they answer when the
 //! store does not.
 
+use ai_usage_contract::answer::Unwritten;
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::operation::Operation;
 use ai_usage_contract::read::{FailedRead, ReadError as ToldError, ReadErrorTag};
+use ai_usage_contract::refusal::Refusal;
 use ai_usage_contract::session::{self as contract, ExactValues};
 use ai_usage_contract::text::Instant;
 use ai_usage_domain::usage_row::SessionOrigin;
 use ai_usage_reports::scope::ReadError;
 use ai_usage_store::StoreSnapshot;
 use ai_usage_store::session_filter::{LocalTimeCell, SessionFilter};
+use serde_json::Value;
 
 use crate::operation::{Encoded, Failure};
 use crate::output::tell_failure;
@@ -27,6 +30,33 @@ impl Question {
         Self {
             fingerprint,
             revision: revision.to_owned(),
+        }
+    }
+
+    /// Writes the answer, unless it is too large. When its data alone passes the limit, the page is told that the question
+    /// failed and can ask for less. When only the whole does, the operation refuses.
+    fn encoded<O: Operation>(
+        &self,
+        answer: &O::Answer,
+        failed: fn(FailedRead) -> O::Answer,
+        unavailable: Refusal,
+    ) -> Result<Encoded<O>, Failure> {
+        // What stands around the data, whose length only depends on these two.
+        let envelope = r#"{"data":,"ok":true,"requestFingerprint":,"revision":}"#.len()
+            + Value::from(self.fingerprint.as_str()).to_string().len()
+            + Value::from(self.revision.as_str()).to_string().len();
+        match Encoded::within(answer, O::MAXIMUM_ANSWER_BYTES + envelope) {
+            Ok(encoded) if encoded.len() > O::MAXIMUM_ANSWER_BYTES => {
+                let cause = format!("its answer has {} bytes", encoded.len());
+                Err(Failure::new(unavailable, cause))
+            }
+            Ok(encoded) => Ok(encoded),
+            Err(Unwritten::TooLarge(_)) => {
+                let cause = format!("its data has more than {} bytes", O::MAXIMUM_ANSWER_BYTES);
+                tell_failure(O::ID, &cause);
+                Encoded::of(&failed(self.query_failed()))
+            }
+            Err(Unwritten::Json(error)) => Err(Failure::new(Refusal::invalid_answer(), error)),
         }
     }
 
@@ -60,20 +90,21 @@ impl Question {
 }
 
 impl Services {
-    /// Reads a revision with the time it is. Of what was read `write` makes the answer, on the thread that read it, and
-    /// `failed` makes one of why nothing was.
+    /// Reads a revision with the time it is. Of what was read `describe` makes the answer, on the thread that read it, and
+    /// `failed` makes one of why there is none. `unavailable` refuses an answer that is too large.
     pub(crate) async fn answer_from_revision<O: Operation<Answer: 'static> + 'static, T>(
         &self,
         question: Question,
         read: impl FnOnce(&StoreSnapshot, i64) -> Result<T, ReadError> + Send + 'static,
-        write: impl FnOnce(T, &Question) -> Result<Encoded<O>, Failure> + Send + 'static,
+        describe: impl FnOnce(T, &Question) -> Result<O::Answer, Failure> + Send + 'static,
         failed: fn(FailedRead) -> O::Answer,
+        unavailable: Refusal,
     ) -> Result<Encoded<O>, Failure> {
         let clock = self.clock;
         let asked = question.clone();
         let read = self.read_served(move |snapshot| {
             let read = read(snapshot, clock.now().as_millisecond())?;
-            Ok(write(read, &question))
+            Ok(describe(read, &question).and_then(|answer| question.encoded(&answer, failed, unavailable)))
         });
         match read.await? {
             Ok(answer) => answer,

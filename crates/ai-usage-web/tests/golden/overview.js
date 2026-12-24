@@ -1,10 +1,12 @@
 /**
  * Writes `overview.json`, one item per line, from the TypeScript application:
- * `bun crates/ai-usage-web/tests/golden/overview.js`.
+ * `TZ=America/New_York bun crates/ai-usage-web/tests/golden/overview.js`.
  *
  * It publishes the stores of `sessions.js` again, whose rows are in `sessions.json`, changes what some of them hold and
  * asks for their overview. The answers are written as the Rust server sends them: without the envelope of oRPC.
  */
+
+import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,6 +14,13 @@ import path from 'node:path';
 
 import { CLOCK, DAMAGES, damaged, makeSessions, publish } from './sessions.js';
 
+// SQLite counts the days in the zone that the process was started in, which a script cannot change.
+const [{ hour }] = new Database(':memory:').query("SELECT strftime('%H', 0, 'unixepoch', 'localtime') AS hour").all();
+if (hour !== '19') {
+  throw new Error(
+    'Start this with TZ=America/New_York, and with TZDIR on a system that keeps its zones in another place.',
+  );
+}
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
 const ORIGIN = 'http://127.0.0.1:3000';
@@ -82,7 +91,9 @@ const CHANGES = {
   // Members that the overview reads past, and some that it does not.
   'a label that is a number': member('sessionLabel', '7'),
   'a project that is a number': member('project', '7'),
-  'an unknown cause of no origin': row("json_set(json_remove(row_json, '$.origin'), '$.originProvenance', 'origin-lost')"),
+  'an unknown cause of no origin': row(
+    "json_set(json_remove(row_json, '$.origin'), '$.originProvenance', 'origin-lost')",
+  ),
   'an origin that is none': member('origin', "'robot'"),
   'a path that is a number': member('source.sourcePath', '7'),
   'a source without a machine': row(`json_remove(row_json, '$.source.machineId')`),
@@ -163,7 +174,10 @@ try {
   for (const [index, [change, statement]] of Object.entries(CHANGES).entries()) {
     const to = path.join(directory, `change-${index}`, 'usage-store.sqlite');
     await damaged({ from: paths.varied, row: 3, statement, to });
-    await ask('varied', change, to, [...both({ dimension: 'harness' }), ...both({ dimension: 'origin', range: RANGES[1] })]);
+    await ask('varied', change, to, [
+      ...both({ dimension: 'harness' }),
+      ...both({ dimension: 'origin', range: RANGES[1] }),
+    ]);
   }
   const changes = lines(Object.entries(CHANGES).map(([name, statement]) => ({ name, statement })));
   await Bun.write(
