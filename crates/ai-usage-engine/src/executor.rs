@@ -4,15 +4,15 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
-use ai_usage_control::command::Command;
-use ai_usage_control::output::{MachineIdentity, Output};
+use ai_usage_control::command::{Command, fresh_report_sources};
+use ai_usage_control::output::{MachineIdentity, Output, Publication};
 use ai_usage_control::status::Status;
 use futures_util::FutureExt as _;
 
 use crate::board::Board;
 use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{self, ConfigurationError};
-use crate::schedule::{Demand, Ended, Schedule, Stopped};
+use crate::schedule::{Demand, Ended, Schedule, Unanswered};
 
 pub(crate) struct Executor {
     pub(crate) board: Arc<Board>,
@@ -44,6 +44,16 @@ impl Executor {
                 let is_quota = |source: &SourceId| source.definition().group == SourceGroup::ProviderUsage;
                 self.collect(SourceId::ALL.into_iter().filter(is_quota).collect()).await
             }
+            Command::CollectFreshReport {
+                harness,
+                include_cursor,
+            } => self.collect(fresh_report_sources(*harness, *include_cursor)).await,
+            Command::Publish => {
+                self.schedule.ask(Demand::Publish).await?;
+                Ok(Output::Publication {
+                    publication: self.publication()?,
+                })
+            }
             Command::DetectAll => {
                 self.schedule.ask(Demand::DetectAll).await?;
                 Ok(Output::None)
@@ -58,6 +68,7 @@ impl Executor {
             }
             Command::SetMachineLabel { label } => {
                 let machine = configuration::write_machine_label(label)?;
+                self.schedule.ask(Demand::Publish).await?;
                 Ok(Output::Machine {
                     machine: MachineIdentity {
                         id: machine.id,
@@ -70,11 +81,9 @@ impl Executor {
                 self.run(Demand::SetEnabled(*source_id, *enabled)).await
             }
             Command::CancelDelegation { .. }
-            | Command::CollectFreshReport { .. }
             | Command::ConfirmMerge { .. }
             | Command::ImportCursor { .. }
             | Command::PreviewMerge { .. }
-            | Command::Publish
             | Command::QualifyDelegation { .. }
             | Command::QualifyReviewRouting { .. }
             | Command::RecordDelegationEvaluation { .. }
@@ -109,15 +118,24 @@ impl Executor {
             let ended = self.schedule.ask(Demand::Run(id)).await?;
             sources.extend(ended.into_iter().map(|ended| ended.entry));
         }
-        let publication = Status::current_publication(&self.board.status());
-        let publication = publication.ok_or(CommandFailure::NoPublication)?;
-        Ok(Output::Collection { publication, sources })
+        Ok(Output::Collection {
+            publication: self.publication()?,
+            sources,
+        })
+    }
+
+    /// The report that is served.
+    fn publication(&self) -> Result<Publication, CommandFailure> {
+        Status::current_publication(&self.board.status()).ok_or(CommandFailure::NoPublication)
     }
 }
 
-impl From<Stopped> for CommandFailure {
-    fn from(_: Stopped) -> Self {
-        Self::Stopping
+impl From<Unanswered> for CommandFailure {
+    fn from(unanswered: Unanswered) -> Self {
+        match unanswered {
+            Unanswered::Stopped => Self::Stopping,
+            Unanswered::NotPublished(failure) => Self::NotPublished(failure),
+        }
     }
 }
 

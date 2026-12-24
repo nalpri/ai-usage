@@ -16,7 +16,7 @@ use tokio::net::TcpStream;
 
 use super::*;
 use crate::commands::Queue;
-use crate::publication;
+use crate::publication::demand::Publications;
 use crate::schedule::state::State as ScheduleState;
 
 /// Longer than any answer takes, so that a server that says nothing fails its test.
@@ -37,7 +37,7 @@ impl Ready {
             instance_id.clone(),
             &[],
             &SourcePolicies::default(),
-            publication::initial_state(None),
+            Publications::after_a_start(),
             clock.now(),
         );
         let board = Arc::new(Board::new(clock, state.snapshot(), 5));

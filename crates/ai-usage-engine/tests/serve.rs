@@ -10,7 +10,7 @@ use ai_usage_control::event::Payload;
 use ai_usage_control::execution::Execution;
 use ai_usage_control::identity::CommandId;
 use ai_usage_control::output::Output;
-use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle};
+use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle, PublicationOutcome};
 use ai_usage_store::StoreSnapshot;
 use rustix::process::Signal;
 use serde_json::Value;
@@ -23,7 +23,7 @@ const FAILED: &str = "Usage engine failed to start or complete its command.\nusa
 const STUBBORN: &str = "trap '' TERM; leave_behind; arrive; while :; do sleep 1; done";
 
 #[tokio::test]
-async fn a_quota_is_read_stored_and_not_published() {
+async fn a_quota_is_read_and_stored_and_leads_to_no_report() {
     let machine = Machine::new(&answering());
     let engine = machine.serve().await;
     let entry = machine.ran(CODEX).await;
@@ -32,7 +32,9 @@ async fn a_quota_is_read_stored_and_not_published() {
 
     let status = machine.status().await;
     let publication = &status.source_control.publication;
-    assert_eq!((publication.revision.as_ref(), publication.dirty), (None, false));
+    // The report of the start is still the one that is served.
+    assert_eq!((publication.revision.is_some(), publication.dirty), (true, false));
+    assert_eq!(publication.last_outcome, PublicationOutcome::NotRun);
     assert_eq!((publication.requested_generation, publication.dirty_generation), (0, 0));
     assert_eq!(status.store_schema_version, Some(5));
     for entry in &status.source_control.sources {
@@ -70,19 +72,12 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
 
     let asked = machine.noted("processes").len();
     let sessions = SourceId::ClaudeSessions;
+    // How many sources the answer tells, with the report that is served.
     for (command, expected) in [
-        (Command::RunSource { source_id: CODEX }, Ok(Output::None)),
-        // Not collected yet, not made yet, not written yet, and nothing published yet.
+        (Command::RunSource { source_id: CODEX }, Ok(None)),
+        // Not collected yet, and not written yet.
         (
             Command::RunSource { source_id: sessions },
-            Err(ErrorCode::CommandFailed),
-        ),
-        (Command::Publish, Err(ErrorCode::CommandFailed)),
-        (
-            Command::CollectFreshReport {
-                harness: None,
-                include_cursor: false,
-            },
             Err(ErrorCode::CommandFailed),
         ),
         (
@@ -92,11 +87,37 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             },
             Err(ErrorCode::CommandFailed),
         ),
-        (Command::CollectFreshQuota, Err(ErrorCode::CommandFailed)),
+        (Command::Publish, Ok(Some(0))),
+        // Three harnesses and the savings, none of which is collected yet.
+        (
+            Command::CollectFreshReport {
+                harness: None,
+                include_cursor: false,
+            },
+            Ok(Some(4)),
+        ),
+        (Command::CollectFreshQuota, Ok(Some(3))),
     ] {
+        let client = &client;
+        let told = async |output: Output| {
+            let served = client.status().await.unwrap().current_publication();
+            if let Output::Publication { publication } = output {
+                assert_eq!(Some(publication), served);
+                return Some(0);
+            }
+            if let Output::Collection { publication, sources } = output {
+                assert_eq!(Some(publication), served);
+                return Some(sources.len());
+            }
+            assert_eq!(output, Output::None);
+            None
+        };
         let run = Execution::new(command.clone(), 5);
         let ended = client.complete(&run, &CancellationToken::new()).await;
-        let ended = ended.map(|completed| completed.output).map_err(|error| error.code());
+        let ended = match ended {
+            Ok(completed) => Ok(told(completed.output).await),
+            Err(error) => Err(error.code()),
+        };
         assert_eq!(ended, expected, "{command:?}");
         let completion = loop {
             let event = changes.next().await;
@@ -106,16 +127,17 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             }
         };
         assert_eq!(completion.command, command.name());
-        assert_eq!(completion.outcome.map_err(|error| error.code), expected, "{command:?}");
+        let outcome = match completion.outcome {
+            Ok(output) => Ok(told(output).await),
+            Err(error) => Err(error.code),
+        };
+        assert_eq!(outcome, expected, "{command:?}");
     }
     assert_eq!(machine.noted("processes").len(), asked + 2);
     let failure = |command: &str, reason: &str| format!("usage-engine commandFailure={command} reason={reason}\n");
     let said = [
         failure("run-source", "source-not-collected"),
-        failure("publish", "not-ported"),
-        failure("collect-fresh-report", "not-ported"),
         failure("set-source-enabled", "configuration-not-writable"),
-        failure("collect-fresh-quota", "no-publication"),
     ];
     assert_eq!(engine.stop().await, (Some(0), said.concat()));
 }

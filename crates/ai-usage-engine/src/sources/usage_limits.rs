@@ -190,6 +190,7 @@ impl UsageLimits {
             output_count: latest,
             warnings: failure.map(warning).into_iter().collect(),
             has_to_back_off: failure.is_some(),
+            has_changed: false,
         })
     }
 }
