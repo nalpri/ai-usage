@@ -3,6 +3,7 @@ dist
 .output-build
 .svelte-kit
 styled-system
+packages/api-client/generated/
 .turbo
 /target/
 # Committed: a personal ignore file often excludes it.

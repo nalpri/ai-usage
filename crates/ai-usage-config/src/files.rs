@@ -4,13 +4,16 @@
 mod installation;
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use ai_usage_domain::json_input;
+use ai_usage_platform::clock::Clock;
 use serde_json::{Map, Value};
 
 use crate::config::Config;
 use crate::error::{ConfigError, ConfigFault, Operation};
 use crate::field::{InvalidField, Parsed};
+use crate::lock::{ConfigLock, deadline, host_name};
 use crate::machine::Machine;
 use crate::paths::{PRIVATE_DIRECTORY, RuntimePaths, resolve_from, without_dots};
 use crate::private_files;
@@ -109,19 +112,67 @@ impl ConfigFiles {
     /// The identity of this machine, or `None` before the engine gave it one.
     pub fn read_machine(&self) -> Result<Option<Machine>, ConfigError> {
         let path = self.machine_file();
-        let refused = |fault| ConfigError::new(Operation::ReadMachine, &path, fault);
-        let Some(text) = private_files::read_text(&path).map_err(refused)? else {
-            return Ok(None);
-        };
-        let document = json_input::from_str(&text).map_err(|_| refused(ConfigFault::MachineNotJson))?;
-        let parsed = object(document).and_then(Machine::parse);
-        parsed.map(Some).map_err(|InvalidField(field)| {
-            refused(ConfigFault::InvalidMachine {
-                path: path.clone(),
-                field,
-            })
-        })
+        machine_at(&path).map_err(|fault| ConfigError::new(Operation::ReadMachine, &path, fault))
     }
+
+    /// The identity of this machine, which gets one when it has none. Everything the machine records from then on carries
+    /// it, so a file that holds something else is refused and never replaced.
+    ///
+    /// Processes that start together all get the same identity, whatever happens to the lock. This waits for another writer,
+    /// for 15 s at most, so it belongs on a thread that may block.
+    pub fn ensure_machine(&self, clock: &Clock) -> Result<Machine, ConfigError> {
+        let path = self.machine_file();
+        let ensured = ensure_machine_at(&path, clock, deadline());
+        ensured.map_err(|fault| ConfigError::new(Operation::WriteMachine, &path, fault))
+    }
+}
+
+fn ensure_machine_at(path: &Path, clock: &Clock, deadline: Instant) -> Result<Machine, ConfigFault> {
+    loop {
+        let lock = ConfigLock::acquire(path, clock, deadline)?;
+        if let Some(machine) = machine_at(path)? {
+            return Ok(machine);
+        }
+        match first_identity(path, &lock) {
+            // Two that start together on a stale lock can take the new one for it. Nothing was written, so this starts over.
+            Err(ConfigFault::LockLost(_)) if Instant::now() < deadline => {}
+            ensured => return ensured,
+        }
+    }
+}
+
+/// A new identity, or the one that somebody else published meanwhile: a writer that was held up for longer than its lock
+/// lasts must not take back an identity that is in use.
+fn first_identity(path: &Path, lock: &ConfigLock) -> Result<Machine, ConfigFault> {
+    let machine = Machine::new(&host_name());
+    if lock.create(&text_of(machine.document())?)? {
+        return Ok(machine);
+    }
+    machine_at(path)?.ok_or_else(|| ConfigFault::Changed {
+        path: path.to_path_buf(),
+        moment: "read",
+    })
+}
+
+fn machine_at(path: &Path) -> Result<Option<Machine>, ConfigFault> {
+    let Some(text) = private_files::read_text(path)? else {
+        return Ok(None);
+    };
+    let document = json_input::from_str(&text).map_err(|_| ConfigFault::MachineNotJson)?;
+    let parsed = object(document).and_then(Machine::parse);
+    parsed
+        .map(Some)
+        .map_err(|InvalidField(field)| ConfigFault::InvalidMachine {
+            path: path.to_path_buf(),
+            field,
+        })
+}
+
+/// The text of a file that people also edit.
+fn text_of(document: &Map<String, Value>) -> Result<String, ConfigFault> {
+    let mut text = serde_json::to_string_pretty(document).map_err(|error| ConfigFault::Io(error.into()))?;
+    text.push('\n');
+    Ok(text)
 }
 
 fn parse_config(document: Map<String, Value>, path: &Path) -> Result<Config, ConfigFault> {
@@ -149,5 +200,24 @@ fn invalid(path: &Path, InvalidField(field): InvalidField) -> ConfigFault {
     ConfigFault::Invalid {
         path: path.to_path_buf(),
         field,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn an_identity_that_somebody_published_meanwhile_is_the_one() {
+        let home = TempDir::new().unwrap();
+        let path = ConfigFiles::new(home.path(), home.path()).machine_file();
+        let lock = ConfigLock::acquire(&path, &Clock::from_environment().unwrap(), deadline()).unwrap();
+        assert_eq!(machine_at(&path).unwrap(), None);
+        let text = r#"{"id":"machine-1","label":"Desk"}"#;
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(first_identity(&path, &lock).unwrap().id, "machine-1");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
 }

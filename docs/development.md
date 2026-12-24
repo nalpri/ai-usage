@@ -210,7 +210,7 @@ when upgrading either pinned version.
 ## Rust candidate
 
 The [Rust workspace](architecture.md#rust-candidate) needs Rust 1.99.0 and a C
-compiler for SQLite and zstd. `nix develop` provides both. Elsewhere rustup reads
+compiler for SQLite, zstd and TLS. `nix develop` provides both. Elsewhere rustup reads
 `rust-toolchain.toml`. `bun run verify` needs neither: a machine without cargo can
 still work on the application.
 
@@ -220,10 +220,27 @@ bun run check:rust    # crate boundaries, rustfmt, Clippy with warnings denied
 bun run test:rust
 ```
 
+The tests below share the engine lease and one store with the TypeScript application, so
+they need its dependencies. `bun run test:rust` leaves them out and CI runs them:
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+cargo test --package ai-usage-store-writer --test typescript -- --include-ignored
+```
+
 Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in
 `tests/` is not a test to Clippy, so such a file allows `unwrap_used` itself.
 Format with `cargo fmt --all`. The pre-commit hook leaves Rust alone, because
 `rustfmt` also rewrites the unstaged modules of a staged file.
+
+Neither command starts the TypeScript application, since its packages may not be
+installed. The tests of the engine protocol against the TypeScript engine and
+client run on request, in throwaway directories. They need `bun` and the
+installed packages:
+
+```sh
+cargo test -p ai-usage-control --test live -- --ignored
+```
 
 Build the candidate into a directory of its own, always in release mode:
 

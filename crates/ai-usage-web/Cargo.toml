@@ -25,6 +25,8 @@ axum.workspace = true
 base64.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
+# Over TLS, for the one public page this server reads. No other crate may enable it: see the root manifest.
+reqwest = { workspace = true, features = ["rustls"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -32,11 +34,12 @@ tokio.workspace = true
 tokio-util.workspace = true
 tower.workspace = true
 tower-http.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 ai-usage-store-writer.workspace = true
-reqwest.workspace = true
+rusqlite.workspace = true
 tempfile.workspace = true
 
 [lints]

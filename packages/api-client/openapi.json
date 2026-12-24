@@ -1,0 +1,1320 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "AI Usage web API",
+    "description": "What the pages of the application ask its own server, on the loopback. It is not meant for other programs. A demo has no operation: each path answers 404 without a body.",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/api/v1/quota/announcements": {
+      "post": {
+        "summary": "The latest resets announced for Codex, as a public page lists them.",
+        "operationId": "quota.announcements",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetAnnouncements"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/quota/history": {
+      "post": {
+        "summary": "How full each allowance was over a period, and the latest state of each account.",
+        "operationId": "quota.history",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuotaHistoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BadRequestRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["BAD_REQUEST"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": ["object", "null"],
+            "required": ["issues"],
+            "properties": {
+              "issues": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "Count": {
+        "type": "integer",
+        "maximum": 9007199254740991,
+        "minimum": 0
+      },
+      "CrossOriginRequestRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["CrossOriginRequest"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CsrfRejectedRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["CsrfRejected"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EmptyRequest": {
+        "type": "object",
+        "description": "The request of an operation that asks for nothing: `{}`.",
+        "additionalProperties": false
+      },
+      "ForbiddenDemoRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["ForbiddenDemo"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "Instant": {
+        "type": "string",
+        "format": "iso-instant",
+        "description": "An instant that exists, in UTC with milliseconds, as `Date.toISOString` writes it.",
+        "pattern": "^(\\d{4}|[+-]\\d{6})-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+      },
+      "InternalServerErrorRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["INTERNAL_SERVER_ERROR"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "InvalidInputRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["InvalidInput"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "InvalidOriginRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["InvalidOrigin"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Issue": {
+        "type": "object",
+        "description": "One thing that is wrong with a request.",
+        "required": ["path", "message"],
+        "properties": {
+          "path": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Where it is: the member names that lead to it. Empty for the request as a whole."
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MethodNotAllowedRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["MethodNotAllowed"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MissingHostRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["MissingHost"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Name": {
+        "type": "string",
+        "description": "A text that is not blank.",
+        "pattern": "\\S"
+      },
+      "NotFoundRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["NotFound"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Percent": {
+        "type": "number",
+        "maximum": 100,
+        "minimum": 0
+      },
+      "PointBudget": {
+        "type": "integer",
+        "maximum": 5000,
+        "minimum": 2
+      },
+      "ProviderState": {
+        "type": "string",
+        "description": "What a reading is worth.",
+        "enum": [
+          "ok",
+          "partial",
+          "auth-required",
+          "unsupported",
+          "stale",
+          "error"
+        ]
+      },
+      "ProviderStatus": {
+        "type": "object",
+        "description": "The last known state of one account of a provider on one machine.",
+        "required": [
+          "generatedAt",
+          "key",
+          "label",
+          "machineId",
+          "plan",
+          "source",
+          "state",
+          "windows"
+        ],
+        "properties": {
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "When it was last confirmed."
+          },
+          "key": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The provider, followed by `:` and the account when it is known."
+          },
+          "label": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "machineId": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "machineLabel": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "plan": {
+            "type": ["string", "null"]
+          },
+          "resetCreditsAvailable": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Left out when the source says nothing of them."
+          },
+          "resetCredits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResetCredit"
+            },
+            "description": "Left out when the source gives no list."
+          },
+          "source": {
+            "$ref": "#/components/schemas/ProviderStatusSource"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ProviderState"
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaWindow"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ProviderStatusSource": {
+        "type": "string",
+        "description": "What kind of source a status rests on.",
+        "enum": ["local-history", "live-api", "manual", "unsupported"]
+      },
+      "QuotaConfidence": {
+        "type": "string",
+        "description": "How far a source is to be believed, best first.",
+        "enum": ["authoritative", "derived", "historical"]
+      },
+      "QuotaCoverage": {
+        "type": "object",
+        "description": "How well the readings of one allowance cover the period.",
+        "required": [
+          "accountScope",
+          "firstObservedAt",
+          "lastObservedAt",
+          "largestGapMs",
+          "machineId",
+          "pointCount",
+          "providerKey",
+          "sourceConfidence",
+          "sourceKey",
+          "windowId"
+        ],
+        "properties": {
+          "accountScope": {
+            "type": ["string", "null"]
+          },
+          "firstObservedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "lastObservedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "largestGapMs": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "machineId": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "pointCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "providerKey": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "sourceConfidence": {
+            "$ref": "#/components/schemas/QuotaConfidence"
+          },
+          "sourceKey": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "windowId": {
+            "$ref": "#/components/schemas/Name"
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaHistory": {
+        "type": "object",
+        "required": [
+          "coverage",
+          "generatedAt",
+          "latest",
+          "points",
+          "skipped",
+          "truncated"
+        ],
+        "properties": {
+          "coverage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaCoverage"
+            },
+            "description": "Of every point that was read, before some were left out."
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "latest": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderStatus"
+            }
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuotaHistoryPoint"
+            },
+            "description": "Oldest first."
+          },
+          "skipped": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Stored readings that could not be read."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "The period holds more points than there are here."
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaHistoryPoint": {
+        "type": "object",
+        "description": "One allowance in one reading, over the time it was seen unchanged.",
+        "required": [
+          "accountScope",
+          "blocked",
+          "firstObservedAt",
+          "group",
+          "lastObservedAt",
+          "limitSeconds",
+          "machineId",
+          "machineLabel",
+          "plan",
+          "providerKey",
+          "providerLabel",
+          "resetAt",
+          "source",
+          "usedPercent",
+          "windowId",
+          "windowLabel"
+        ],
+        "properties": {
+          "resumed": {
+            "$ref": "#/components/schemas/Resumed",
+            "description": "The first measurement after a reading without any, of the same account and source. Left out otherwise."
+          },
+          "accountScope": {
+            "type": ["string", "null"]
+          },
+          "blocked": {
+            "type": "boolean"
+          },
+          "firstObservedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastObservedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "limitSeconds": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Seconds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "machineId": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "machineLabel": {
+            "type": ["string", "null"]
+          },
+          "plan": {
+            "type": ["string", "null"]
+          },
+          "providerKey": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "providerLabel": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "resetAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/QuotaSource"
+          },
+          "usedPercent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Percent",
+                "description": "Null when the provider did not say."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "windowId": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "windowLabel": {
+            "$ref": "#/components/schemas/Name"
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaHistoryRequest": {
+        "type": "object",
+        "description": "`from` is not after `to`.",
+        "required": ["from", "to"],
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "machineId": {
+            "$ref": "#/components/schemas/Name",
+            "description": "One machine. All of them when it is left out."
+          },
+          "maximumPoints": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PointBudget",
+                "description": "1000 when it is left out or null."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "providerKey": {
+            "$ref": "#/components/schemas/Name",
+            "description": "One provider. All of them when it is left out."
+          },
+          "to": {
+            "$ref": "#/components/schemas/Instant"
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaSource": {
+        "type": "object",
+        "description": "Where a reading comes from.",
+        "required": ["confidence", "key", "mode"],
+        "properties": {
+          "confidence": {
+            "$ref": "#/components/schemas/QuotaConfidence"
+          },
+          "key": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/QuotaSourceMode"
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaSourceMode": {
+        "type": "string",
+        "description": "How a source came by a reading.",
+        "enum": ["poll", "push", "backfill"]
+      },
+      "QuotaWindow": {
+        "type": "object",
+        "description": "What a provider says of one allowance. Null is a fact it did not give, never a zero.",
+        "required": [
+          "blocked",
+          "group",
+          "id",
+          "label",
+          "limitSeconds",
+          "remainingPercent",
+          "resetsAt",
+          "scope",
+          "usedPercent"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "boolean"
+          },
+          "group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "label": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "limitSeconds": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Seconds"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "remainingPercent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Percent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resetsAt": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "An RFC 3339 instant, in the spelling of the provider."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/QuotaWindowScope"
+          },
+          "usedPercent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Percent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "QuotaWindowScope": {
+        "type": "string",
+        "description": "What a window limits.",
+        "enum": ["global", "model", "provider", "unknown"]
+      },
+      "RequestTooLargeRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["RequestTooLarge"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResetAnnouncement": {
+        "type": "object",
+        "required": ["id", "announcedAt", "kind", "url"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1
+          },
+          "announcedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ResetAnnouncementKind"
+          },
+          "url": {
+            "type": ["string", "null"],
+            "description": "The post that says so.",
+            "maxLength": 256,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResetAnnouncementKind": {
+        "type": "string",
+        "enum": ["automatic", "banked"]
+      },
+      "ResetAnnouncements": {
+        "type": "object",
+        "required": ["checkedAt", "events", "stale"],
+        "properties": {
+          "checkedAt": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "When the page was last read."
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResetAnnouncement"
+            },
+            "description": "Latest first.",
+            "maxItems": 256
+          },
+          "stale": {
+            "type": "boolean",
+            "description": "The page could not be read since."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResetCredit": {
+        "type": "object",
+        "description": "A reset that the account may still use, or has used.",
+        "required": ["expiresAt", "grantedAt", "status", "daysLeft", "title"],
+        "properties": {
+          "expiresAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grantedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResetCreditStatus"
+          },
+          "daysLeft": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResetCreditStatus": {
+        "type": "string",
+        "enum": ["available", "redeeming", "redeemed", "unknown"]
+      },
+      "ResponseTooLargeRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["ResponseTooLarge"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Resumed": {
+        "type": "boolean",
+        "enum": [true]
+      },
+      "Seconds": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      },
+      "UnavailableRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["Unavailable"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": ["object", "null"],
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "UntrustedForwardedProtocolRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["UntrustedForwardedProtocol"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UntrustedHostRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["UntrustedHost"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "null"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "responses": {
+      "Refused400": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/BadRequestRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidOriginRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/MissingHostRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "BAD_REQUEST": "#/components/schemas/BadRequestRefusal",
+                      "InvalidOrigin": "#/components/schemas/InvalidOriginRefusal",
+                      "MissingHost": "#/components/schemas/MissingHostRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused403": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/CrossOriginRequestRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CsrfRejectedRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UntrustedForwardedProtocolRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UntrustedHostRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "CrossOriginRequest": "#/components/schemas/CrossOriginRequestRefusal",
+                      "CsrfRejected": "#/components/schemas/CsrfRejectedRefusal",
+                      "UntrustedForwardedProtocol": "#/components/schemas/UntrustedForwardedProtocolRefusal",
+                      "UntrustedHost": "#/components/schemas/UntrustedHostRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused404": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NotFoundRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "NotFound": "#/components/schemas/NotFoundRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused405": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/MethodNotAllowedRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "MethodNotAllowed": "#/components/schemas/MethodNotAllowedRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused413": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/RequestTooLargeRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "RequestTooLarge": "#/components/schemas/RequestTooLargeRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused414": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/RequestTooLargeRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "RequestTooLarge": "#/components/schemas/RequestTooLargeRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused500": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                    },
+                    {
+                      "$ref": "#/components/schemas/UnavailableRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                      "Unavailable": "#/components/schemas/UnavailableRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      },
+      "Refused502": {
+        "description": "Refused.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ResponseTooLargeRefusal"
+                    }
+                  ],
+                  "discriminator": {
+                    "propertyName": "code",
+                    "mapping": {
+                      "ResponseTooLarge": "#/components/schemas/ResponseTooLargeRefusal"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  }
+}
