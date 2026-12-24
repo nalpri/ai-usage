@@ -23,6 +23,11 @@ const PROBE_MARGIN_MS = 10_000;
 /** What a probe is given to notice that the server it asks is gone. It would otherwise wait for it to the end. */
 const NOTICE_MS = 1000;
 const DETAIL_LENGTH = 2000;
+/**
+ * What is left in one replay, which has one sandbox, of the time for documents that are there to become right. Only one
+ * that never does costs some of it. A right one is waited for as long as it takes, at each start of an engine.
+ */
+const publishingTime = new WeakMap<Sandbox, number>();
 /** What the decoy prints holds both outputs of a command, each up to the limit of a step, as JSON spells them. */
 const DECOY_LIMIT_BYTES = 64 * 1024 * 1024;
 
@@ -289,7 +294,9 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         if (rendezvous === undefined) {
           return null;
         }
-        const found = [rendezvous, product, String(port), databaseIn(places), String(READY_TIMEOUT_MS)];
+        const publishMs = publishingTime.get(sandbox) ?? READY_TIMEOUT_MS;
+        const found = [rendezvous, product, port, databaseIn(places), READY_TIMEOUT_MS, publishMs].map(String);
+        const askedAt = performance.now();
         const probe = sandbox.start({
           clock,
           command: [...BUN, `${INNER.verifier}/discovery-check.ts`, ...found],
@@ -300,7 +307,11 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         if (!isDone(answered)) {
           throw probeFailed('The reader of the discovery document', answered);
         }
-        return JSON.parse(answered.stdout) as string | null;
+        const refusal = JSON.parse(answered.stdout) as string | null;
+        if (refusal !== null) {
+          publishingTime.set(sandbox, Math.max(0, publishMs - (performance.now() - askedAt)));
+        }
+        return refusal;
       };
       let result: Result | null = null;
       let discovery: string | null = null;
