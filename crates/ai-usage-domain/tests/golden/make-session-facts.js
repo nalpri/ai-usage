@@ -507,11 +507,8 @@ const aliasOf = () => {
   const pattern = pieces(5);
   // Half of them are made to fit, with another case.
   const made = pattern.replaceAll('*', () => pieces(2).replaceAll('*', 'x'));
-  const project = chance(0.6)
-    ? chance(0.5)
-      ? made.toUpperCase()
-      : made.toLowerCase()
-    : pieces(5).replaceAll('*', 'y');
+  const inOtherCase = chance(0.5) ? made.toUpperCase() : made.toLowerCase();
+  const project = chance(0.6) ? inOtherCase : pieces(5).replaceAll('*', 'y');
   return project === '' ? null : [pattern, project, aliasTakes(pattern, project)];
 };
 const aliases = [

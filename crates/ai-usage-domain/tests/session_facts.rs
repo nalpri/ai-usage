@@ -368,10 +368,10 @@ fn check_sessions(golden: &Golden) {
         let fact = CampaignFact::from(&row.present());
         (fact, row.row.date, row.row.end_date)
     });
-    assert_eq!(said(&campaigns_of(facts.collect())), said(&golden.campaigns));
+    assert_eq!(said(&campaigns_of(&facts.collect::<Vec<_>>())), said(&golden.campaigns));
 }
 
-fn campaigns_of(rows: Vec<(CampaignFact, Option<Instant>, Option<Instant>)>) -> Value {
+fn campaigns_of(rows: &[(CampaignFact, Option<Instant>, Option<Instant>)]) -> Value {
     let campaigns = match campaigns::group(rows.iter().map(|(fact, ..)| fact.clone())) {
         Ok(campaigns) => campaigns,
         Err(error) => return error.to_string().into(),
@@ -405,7 +405,7 @@ fn check_campaigns(golden: &Golden) {
             };
             (fact, row.date, row.end_date)
         });
-        assert_eq!(said(&campaigns_of(facts.collect())), said(&family.expected));
+        assert_eq!(said(&campaigns_of(&facts.collect::<Vec<_>>())), said(&family.expected));
     }
 }
 
@@ -524,7 +524,6 @@ fn sessions_are_what_the_typescript_application_makes_of_them() {
 /// earlier run again.
 #[test]
 #[ignore = "runs the TypeScript application, which needs bun and the installed packages"]
-#[expect(clippy::print_stderr, reason = "the seed is what a failure is found again with")]
 fn many_other_sessions_are_too() {
     let seed = std::env::var("SEED").unwrap_or_else(|_| std::process::id().to_string());
     eprintln!("SEED={seed}");
