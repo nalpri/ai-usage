@@ -51,6 +51,21 @@ for name in ai-usage ai-usage-engine ai-usage-mcp ai-usage-web ai-usage-seams; d
 done
 `;
 
+/**
+ * The pages take a build of the whole application, so `bun` stands in for that one command and is itself for every
+ * other. The product runs the real one in CI, before the browser suite of the static pages.
+ */
+const fakeBun = (pages: string): string => `#!/usr/bin/env bash
+set -eu
+if [ "$*" = "--no-env-file run --cwd apps/web build:static --out \${@: -1}" ]; then
+  ${pages}
+  mkdir "\${@: -1}"
+  echo '<!doctype html>' > "\${@: -1}/shell.html"
+  exit 0
+fi
+exec '${process.execPath}' "$@"
+`;
+
 /** Replaces each program just before it is copied, as another build of the same checkout could. */
 const REPLACED_BEFORE_THE_COPY = `import { mock } from 'bun:test';
 import promises from 'node:fs/promises';
@@ -70,12 +85,15 @@ const setUp = async ({
   isReplaced = false,
   checkout = repositoryRoot,
   out: chosen,
+  pages = '',
 }: {
   readonly checkout?: string;
   readonly contents?: string;
   readonly during?: string;
   readonly isReplaced?: boolean;
   readonly out?: string;
+  /** Runs before the pages are written. */
+  readonly pages?: string;
 } = {}) => {
   const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-candidate-'));
   temporaryDirectories.push(directory);
@@ -83,10 +101,12 @@ const setUp = async ({
   await mkdir(tools);
   await writeFile(path.join(tools, 'cargo'), fakeCargo(tools, contents, during));
   await chmod(path.join(tools, 'cargo'), 0o755);
+  await writeFile(path.join(tools, 'bun'), fakeBun(pages));
+  await chmod(path.join(tools, 'bun'), 0o755);
   await writeFile(path.join(tools, 'preload.ts'), isReplaced ? REPLACED_BEFORE_THE_COPY : '');
   const out = chosen ?? path.join(directory, 'candidate');
   const build = async (...options: readonly string[]) => {
-    const command = ['bun', '--preload', path.join(tools, 'preload.ts'), 'tools/build-candidate.ts'];
+    const command = [process.execPath, '--preload', path.join(tools, 'preload.ts'), 'tools/build-candidate.ts'];
     const child = Bun.spawn([...command, '--out', out, ...options], {
       cwd: checkout,
       env: fixtureEnvironment({ PATH: `${tools}:${process.env.PATH ?? ''}` }),
@@ -143,7 +163,8 @@ describe('the build of the candidate', () => {
     const { build, cargoArguments, directory, manifest, out } = await setUp();
     expect(await build()).toMatchObject({ exitCode: 0 });
 
-    expect((await readdir(out)).sort()).toEqual(['bin', 'candidate.json']);
+    expect((await readdir(out)).sort()).toEqual(['bin', 'candidate.json', 'web']);
+    expect(await readdir(path.join(out, 'web'))).toEqual(['shell.html']);
     expect((await readdir(path.join(out, 'bin'))).sort()).toEqual(PRODUCTION_PROGRAMS);
     const { commit, ...built } = (await manifest()) as Record<string, unknown>;
     expect(String(commit)).toMatch(COMMIT_OR_NULL);
@@ -159,7 +180,7 @@ describe('the build of the candidate', () => {
     const { build, cargoArguments, manifest, out } = await setUp({ contents: 'AI_USAGE_VERIFICATION_CLOCK' });
     expect(await build('--verification')).toMatchObject({ exitCode: 0 });
 
-    expect((await readdir(out)).sort()).toEqual(['bin', 'candidate.json', 'seams']);
+    expect((await readdir(out)).sort()).toEqual(['bin', 'candidate.json', 'seams', 'web']);
     expect(await manifest()).toMatchObject({
       binaries: [...PRODUCTION_PROGRAMS, 'ai-usage-seams'],
       verification: true,
@@ -199,6 +220,14 @@ describe('the build of the candidate', () => {
       expect(await readdir(directory)).toEqual(['tools']);
     },
   );
+
+  test('publishes nothing without its pages', async () => {
+    const { build, directory } = await setUp({ pages: 'exit 3' });
+    const { exitCode, stderr } = await build();
+    expect(exitCode).not.toBe(0);
+    expect(stderr).toContain('The build of the pages exited 3.');
+    expect(await readdir(directory)).toEqual(['tools']);
+  });
 
   test('inspects the bytes it publishes, not those it found', async () => {
     const { build, directory } = await setUp({ isReplaced: true });

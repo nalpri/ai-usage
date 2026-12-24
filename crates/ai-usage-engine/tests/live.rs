@@ -1,0 +1,121 @@
+//! The engine with the TypeScript programs it has to work with. They need `bun` and the installed packages, so these
+//! tests only run when they are asked for:
+//!
+//! ```text
+//! bun install --frozen-lockfile --ignore-scripts
+//! cargo test -p ai-usage-engine --test live -- --ignored
+//! ```
+#![allow(clippy::panic, clippy::unwrap_used, reason = "helpers of the tests below")]
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use ai_usage_config::catalogue::SourceId;
+use ai_usage_control::identity::TargetId;
+use serde_json::Value;
+use support::{Machine, answering};
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// Runs a TypeScript program of the repository on the machine.
+async fn run(machine: &Machine, program: &str, arguments: &[&str]) -> Output {
+    let path = std::env::var_os("PATH").unwrap();
+    let bun = std::env::split_paths(&path)
+        .map(|directory| directory.join("bun"))
+        .find(|program| program.is_file())
+        .unwrap_or_else(|| panic!("bun is not on the PATH"));
+    let mut process = machine.program(bun);
+    process
+        .arg("--no-env-file")
+        .arg(repository().join(program))
+        .args(arguments)
+        .env("NO_COLOR", "1");
+    tokio::task::spawn_blocking(move || process.output())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn text(output: &[u8]) -> &str {
+    std::str::from_utf8(output).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript client, which needs bun and the installed packages"]
+async fn the_typescript_client_drives_the_engine() {
+    let machine = Machine::new(&answering());
+    let _engine = machine.serve().await;
+    let paths = machine.paths();
+    let rendezvous = paths.rendezvous.to_str().unwrap();
+    let arguments = [rendezvous, TargetId::of(&paths).as_str()].map(str::to_owned);
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let output = run(&machine, "crates/ai-usage-engine/tests/live/client.js", &arguments).await;
+    assert!(output.status.success(), "{output:?}");
+    let understood: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(understood["status"]["readiness"], "ready");
+    assert_eq!(understood["ran"]["state"], "succeeded");
+    assert_eq!(understood["refused"]["code"], "command-failed");
+    assert_eq!(understood["again"]["admission"], "coalesced");
+    assert_eq!(understood["reused"]["error"]["code"], "command-rejected");
+    assert_eq!(understood["late"]["disposition"], "already-completed");
+    assert_eq!(understood["early"]["disposition"], "cancelled");
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript command line, which needs bun and the installed packages"]
+async fn the_typescript_command_line_reads_a_store_that_only_this_engine_opened() {
+    let machine = Machine::new(&answering());
+    std::fs::remove_file(machine.path("home/.config/ai-usage/machine.json")).unwrap();
+    let engine = machine.serve().await;
+    machine.ran(SourceId::CodexUsageLimits).await;
+    assert_eq!(engine.stop().await.0, Some(0));
+    let stored = run(&machine, "apps/cli/src/main.ts", &["quota", "--stored", "--json"]).await;
+    let shown: Value = serde_json::from_slice(&stored.stdout).unwrap_or_else(|_| panic!("{stored:?}"));
+    assert_eq!(shown["providers"][0]["windows"][0]["usedPercent"], 20, "{shown}");
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript engine and command line, which need bun and the installed packages"]
+async fn the_typescript_command_line_drives_the_engine() {
+    let machine = Machine::new("exit 3");
+    // The report that this engine cannot make yet, made by the engine that can.
+    let publish = r#"{"command":{"command":"publish"},"commandId":"command-1","protocolVersion":5}"#;
+    let published = run(&machine, "apps/usage-engine/src/main.ts", &["once", publish]).await;
+    assert!(published.status.success(), "{published:?}");
+
+    let engine = machine.serve().await;
+    let revision = machine.status().await.source_control.publication.revision;
+    assert!(revision.is_some());
+    let first = run(&machine, "apps/cli/src/main.ts", &["quota"]).await;
+    assert!(first.status.success(), "{first:?}");
+    assert!(text(&first.stdout).contains("No stored provider usage-limit observation is available."));
+    assert!(text(&first.stderr).contains("Codex"), "{first:?}");
+
+    machine.behaves(&answering());
+    let fresh = run(&machine, "apps/cli/src/main.ts", &["quota"]).await;
+    assert!(fresh.status.success(), "{fresh:?}");
+    let shown = text(&fresh.stdout);
+    assert!(
+        shown.contains("Codex subscription quota") && shown.contains("20%"),
+        "{shown}"
+    );
+    let asked = machine.noted("processes").len();
+    let stored = run(&machine, "apps/cli/src/main.ts", &["quota", "--stored", "--json"]).await;
+    let stored: Value = serde_json::from_slice(&stored.stdout).unwrap();
+    assert_eq!(stored["providers"][0]["windows"][0]["usedPercent"], 20);
+    assert_eq!(machine.noted("processes").len(), asked);
+
+    let label = run(&machine, "apps/cli/src/main.ts", &["machine", "set-label", "Desk"]).await;
+    assert!(!label.status.success(), "{label:?}");
+    assert!(machine.ran(SourceId::CodexUsageLimits).await.last_success_at.is_some());
+    // Two readings, and the same report.
+    assert_eq!(machine.status().await.source_control.publication.revision, revision);
+    assert_eq!(engine.stop().await.0, Some(0));
+}
