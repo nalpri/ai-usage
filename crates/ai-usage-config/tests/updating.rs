@@ -17,6 +17,7 @@ use std::time::Duration;
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::config::Config;
 use ai_usage_config::error::ConfigFault;
+use ai_usage_config::sections::campaign_labels::InvalidCampaignKey;
 use ai_usage_config::update::{HomeDraft, Section, UpdateError};
 use serde_json::{Value, json};
 use support::{Writers, clock, files, private_names, turn};
@@ -115,7 +116,7 @@ fn a_first_change_makes_the_file() {
 fn a_campaign_gets_a_name_another_one_and_none() {
     let home = home_with(r#"{"cursor":{"user":"u"}}"#);
     let set = |key: &str, label: Option<&str>| {
-        update(home.path(), |draft| draft.set_campaign_label(key, label)).unwrap();
+        update(home.path(), |draft| draft.set_campaign_label(key, label).unwrap()).unwrap();
         document(home.path())
     };
     set("one", Some("\u{feff} First \n"));
@@ -135,13 +136,72 @@ fn a_campaign_gets_a_name_another_one_and_none() {
     );
     assert_eq!(set("two", None), json!({ "cursor": { "user": "u" } }));
 
-    let refused = update(home.path(), |draft| draft.set_campaign_label("one", Some(" ")));
+    let refused = update(home.path(), |draft| draft.set_campaign_label("one", Some(" ")).unwrap());
     assert!(
         refused
             .unwrap_err()
             .to_string()
             .ends_with(" at campaignLabelOverrides[0].label")
     );
+    let longest = "k".repeat(64 * 1024);
+    for (key, expected) in [
+        (String::new(), Err(InvalidCampaignKey::Empty)),
+        (format!("{longest}k"), Err(InvalidCampaignKey::TooLong)),
+        (longest, Ok(())),
+    ] {
+        for label in [None, Some("One")] {
+            let told = files(home.path()).update_home(&clock(), |draft| draft.set_campaign_label(&key, label));
+            let told = told.map(drop).map_err(|error| match error {
+                UpdateError::Refused(refused) => refused,
+                UpdateError::Config(error) => unreachable!("{error}"),
+            });
+            assert_eq!(told, expected);
+        }
+    }
+}
+
+#[test]
+fn a_cut_text_that_a_change_leaves_alone_is_written_as_it_was() {
+    let home = home_with(
+        r#"{"future":{"\ud800":1,"\udc00":2},"campaignLabelOverrides":[
+            {"campaignKey":"a \ud83d","label":"Old"},{"campaignKey":"b","label":"\udc00 cut"}]}"#,
+    );
+    let source = SourceId::ALL[0];
+    let is_paused = !source.definition().is_enabled_by_default;
+    let written = update(home.path(), |draft| {
+        draft.set_source_enabled(source, is_paused);
+        // A cut text has U+FFFD wherever it is shown.
+        let key = draft.current().campaign_labels[0].campaign_key.clone();
+        assert_eq!(key, "a \u{fffd}");
+        draft.set_campaign_label(&key, Some("New")).unwrap();
+    })
+    .unwrap();
+    assert_eq!(written, files(home.path()).read_home().unwrap());
+    // What `JSON.stringify` makes of the same change in Bun, without its spaces.
+    let expected = format!(
+        r#"{{"future":{{"\ud800":1,"\udc00":2}},"campaignLabelOverrides":[{{"campaignKey":"a\ud83d","label":"New"}},{{"campaignKey":"b","label":"\udc00cut"}}],"sourcePolicies":{{"{source}":{{"enabled":{is_paused}}}}}}}"#,
+        source = source.as_str(),
+    );
+    assert_eq!(text(home.path()).replace([' ', '\n'], ""), expected);
+
+    update(home.path(), |draft| {
+        draft.set_campaign_label("a \u{fffd}", None).unwrap();
+    })
+    .unwrap();
+    assert!(!text(home.path()).contains("ud83d"));
+}
+
+#[test]
+fn skills_are_written_without_what_this_version_does_not_know() {
+    let home = home_with(r#"{"skills":{"later":1}}"#);
+    let given = json!({ "later": 1, "projectPaths": ["/work"], "projectsRootPath": "/work" });
+    update(home.path(), |draft| draft.replace(Section::Skills, given)).unwrap();
+    let expected = r#"{"skills":{"projectsRootPath":"/work","projectPaths":["/work"]}}"#;
+    assert_eq!(text(home.path()).replace([' ', '\n'], ""), expected);
+    let refused = update(home.path(), |draft| {
+        draft.replace(Section::Skills, json!({ "projectPaths": [" "] }));
+    });
+    assert!(refused.unwrap_err().to_string().ends_with(" at skills.projectPaths"));
 }
 
 #[test]
@@ -196,7 +256,7 @@ fn what_cannot_be_used_is_never_written_nor_replaced() {
         (r#"{"cursor":{"user":7,"private":1}}"#, "Invalid ai-usage config: "),
     ] {
         let home = home_with(text_there);
-        let error = update(home.path(), |draft| draft.set_campaign_label("one", None))
+        let error = update(home.path(), |draft| draft.set_campaign_label("one", None).unwrap())
             .unwrap_err()
             .to_string();
         assert!(error.contains(expected) && !error.contains("private"), "{error}");
@@ -221,8 +281,11 @@ fn a_writer_that_was_held_up_does_not_undo_the_change_of_the_one_that_took_over(
         let lock = fs::File::options().write(true).open(lock).unwrap();
         let written = lock.metadata().unwrap().modified().unwrap();
         lock.set_modified(written - Duration::from_secs(61)).unwrap();
-        update(home.path(), |draft| draft.set_campaign_label("one", Some("One"))).unwrap();
-        draft.set_campaign_label("two", Some("Two"));
+        update(home.path(), |draft| {
+            draft.set_campaign_label("one", Some("One")).unwrap();
+        })
+        .unwrap();
+        draft.set_campaign_label("two", Some("Two")).unwrap();
     });
     let Err(UpdateError::Config(refused)) = refused else {
         unreachable!("a writer without its lock wrote");

@@ -113,6 +113,8 @@ type Rename = fn(&Path, &Path) -> Result<(), Errno>;
 
 /// Writes the file beside its place and publishes it whole. The answer is `false` when `rename` found a file there.
 fn publish_by(rename: Rename, path: &Path, text: &str) -> Result<bool, ConfigFault> {
+    // Nobody could read it again. The lines of a file that people edit can take far more room than what it was read from.
+    require_readable(path, text.len())?;
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(format!(".{}.{}.tmp", std::process::id(), Uuid::new_v4()));
     let temporary = PathBuf::from(temporary);
@@ -152,17 +154,22 @@ fn open(path: &Path, flags: OFlags) -> Result<File, ConfigFault> {
     }
 }
 
+fn require_readable(path: &Path, length: usize) -> Result<(), ConfigFault> {
+    if u64::try_from(length).is_ok_and(|length| length <= MAXIMUM_BYTES) {
+        return Ok(());
+    }
+    Err(ConfigFault::TooLarge {
+        path: path.to_path_buf(),
+        maximum: MAXIMUM_BYTES,
+    })
+}
+
 fn read_bounded(path: &Path, file: File) -> Result<String, ConfigFault> {
     let mut bytes = Vec::new();
     file.take(MAXIMUM_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(ConfigFault::Io)?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAXIMUM_BYTES {
-        return Err(ConfigFault::TooLarge {
-            path: path.to_path_buf(),
-            maximum: MAXIMUM_BYTES,
-        });
-    }
+    require_readable(path, bytes.len())?;
     let text = String::from_utf8(bytes).map_err(|_| ConfigFault::NotText)?;
     Ok(match text.strip_prefix(BYTE_ORDER_MARK) {
         Some(rest) => rest.to_owned(),
@@ -256,6 +263,18 @@ mod tests {
         let refused = publish_by(|_, _| Err(Errno::IO), &directory.path().join("machine.json"), "{}");
         assert!(matches!(refused, Err(ConfigFault::Io(_))));
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_text_that_nobody_could_read_again_is_not_written() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("config.json");
+        std::fs::write(&path, "{}").unwrap();
+        let longest = usize::try_from(MAXIMUM_BYTES).unwrap();
+        let refused = replace(&path, &" ".repeat(longest + 1));
+        assert!(matches!(refused, Err(ConfigFault::TooLarge { .. })));
+        assert_eq!(read_text(&path).unwrap().as_deref(), Some("{}"));
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]

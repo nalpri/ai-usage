@@ -61,10 +61,59 @@ fn a_first_start_gives_the_machine_an_identity_that_stays() {
         (written.ino(), written.modified().unwrap())
     );
 
-    let renamed = machine.with_label("Desk");
-    files.write_machine(&renamed, &clock()).unwrap();
-    assert_eq!(files.read_machine().unwrap(), Some(renamed));
-    assert_eq!(private_names(home.path()), ["machine.json"]);
+    for is_gone in [false, true] {
+        if is_gone {
+            fs::remove_file(files.machine_file()).unwrap();
+        }
+        let renamed = files.rename_machine(&machine, "Desk", &clock()).unwrap();
+        assert_eq!((&renamed.id, renamed.label.as_str()), (&machine.id, "Desk"));
+        assert_eq!(files.read_machine().unwrap(), Some(renamed));
+        assert_eq!(private_names(home.path()), ["machine.json"]);
+    }
+}
+
+#[test]
+fn another_name_leaves_the_rest_of_the_file_as_it_is_now() {
+    let home = home_with(r#"{"id":"machine-1 \ud800","label":"cut \udc00"}"#);
+    let files = files(home.path());
+    let machine = files.read_machine().unwrap().unwrap();
+    // A later version adds a member while the engine runs.
+    fs::write(
+        files.machine_file(),
+        r#"{"later":"\udc00","id":"machine-1 \ud800","label":""}"#,
+    )
+    .unwrap();
+    let renamed = files.rename_machine(&machine, "Desk", &clock()).unwrap();
+    assert_eq!((renamed.id, renamed.label.as_str()), (machine.id, "Desk"));
+    // What `JSON.stringify({ ...JSON.parse(text), label: 'Desk' }, null, 2)` makes of it.
+    let expected = "{\n  \"later\": \"\\udc00\",\n  \"id\": \"machine-1 \\ud800\",\n  \"label\": \"Desk\"\n}\n";
+    assert_eq!(fs::read_to_string(files.machine_file()).unwrap(), expected);
+}
+
+#[test]
+fn another_name_replaces_no_other_identity_and_no_damaged_file() {
+    let home = home_with(r#"{"id":"machine-1","label":""}"#);
+    let files = files(home.path());
+    let machine = files.read_machine().unwrap().unwrap();
+    for (text, expected) in [
+        (
+            r#"{"id":"machine-2","label":"private"}"#,
+            "machine config holds another identity than the one in use: ",
+        ),
+        ("{ private", "machine config is not valid JSON"),
+        (r#"{"id":"machine-1"}"#, "Invalid machine config: "),
+        ("", "machine config is not valid JSON"),
+    ] {
+        fs::write(files.machine_file(), text).unwrap();
+        let error = files
+            .rename_machine(&machine, "Desk", &clock())
+            .unwrap_err()
+            .to_string();
+        let start = format!("writeMachineConfig {}: {expected}", files.machine_file().display());
+        assert!(error.starts_with(&start) && !error.contains("private"), "{error}");
+        assert_eq!(fs::read_to_string(files.machine_file()).unwrap(), text);
+        assert_eq!(private_names(home.path()), ["machine.json"]);
+    }
 }
 
 #[test]
@@ -77,11 +126,6 @@ fn an_identity_that_is_there_is_kept_as_it_is() {
     assert_eq!(machine.document()["later"], json!([1]));
     assert_eq!(fs::read_to_string(files.machine_file()).unwrap(), text);
     assert_eq!(mode(files.machine_file().parent().unwrap()), 0o700);
-
-    files.write_machine(&machine.with_label("Desk"), &clock()).unwrap();
-    let written = fs::read_to_string(files.machine_file()).unwrap();
-    let expected = "{\n  \"label\": \"Desk\",\n  \"id\": \"machine-1\",\n  \"later\": [\n    1\n  ]\n}\n";
-    assert_eq!(written, expected);
 }
 
 #[test]

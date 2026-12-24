@@ -19,6 +19,25 @@ pub struct CampaignLabel {
     pub label: String,
 }
 
+/// Why a campaign can have no name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum InvalidCampaignKey {
+    #[error("Invalid campaign label override: campaignKey must be a non-empty string")]
+    Empty,
+    #[error("Invalid campaign label override: campaignKey exceeds {MAXIMUM_KEY_BYTES} bytes")]
+    TooLong,
+}
+
+pub(crate) fn check_key(key: &str) -> Result<(), InvalidCampaignKey> {
+    if key.is_empty() {
+        return Err(InvalidCampaignKey::Empty);
+    }
+    if key.len() > MAXIMUM_KEY_BYTES {
+        return Err(InvalidCampaignKey::TooLong);
+    }
+    Ok(())
+}
+
 /// Exactly a key and a label in each entry, each key once, every label already trimmed.
 pub(crate) fn parse(field: &Field<'_>) -> Parsed<Vec<CampaignLabel>> {
     let mut keys = HashSet::new();
@@ -27,7 +46,7 @@ pub(crate) fn parse(field: &Field<'_>) -> Parsed<Vec<CampaignLabel>> {
         let members = entry.members()?;
         members.only(&["campaignKey", "label"])?;
         let key = members.required("campaignKey")?;
-        let campaign_key = key.text_that(|key| !key.is_empty() && key.len() <= MAXIMUM_KEY_BYTES)?;
+        let campaign_key = key.text_that(|key| check_key(key).is_ok())?;
         if !keys.insert(campaign_key.clone()) {
             return key.refused();
         }

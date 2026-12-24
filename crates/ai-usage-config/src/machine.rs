@@ -31,14 +31,6 @@ impl Machine {
         Ok(Self { id, label, document })
     }
 
-    /// The same machine under another name.
-    #[must_use]
-    pub fn with_label(mut self, label: &str) -> Self {
-        self.document.insert("label".to_owned(), Value::from(label));
-        label.clone_into(&mut self.label);
-        self
-    }
-
     /// The whole file, with the members this version does not know.
     pub fn document(&self) -> &Map<String, Value> {
         &self.document

@@ -1,11 +1,15 @@
 //! A change of the home file. Each one touches its own section, and everything beside it stays as it is, with the members
 //! this version does not know.
 
+use ai_usage_domain::json_input::ExactJson;
 use serde_json::{Map, Value, json};
 
 use crate::catalogue::SourceId;
 use crate::config::Config;
 use crate::error::ConfigError;
+use crate::files::{members_of, text_of};
+use crate::sections::campaign_labels::{InvalidCampaignKey, check_key};
+use crate::sections::skills;
 use crate::vocabulary::trimmed;
 
 const CAMPAIGN_LABELS: &str = "campaignLabelOverrides";
@@ -28,7 +32,7 @@ pub enum Section {
     ProjectAliases,
     ProjectGroups,
     Routing,
-    /// Goes through [`crate::sections::skills::parse`] first, which leaves out what this version does not know.
+    /// Is written without what this version does not know.
     Skills,
 }
 
@@ -48,17 +52,23 @@ impl Section {
 #[derive(Debug)]
 pub struct HomeDraft {
     current: Config,
+    /// The file as it was, whose cut texts are told apart in `document`.
+    exact: ExactJson,
     document: Map<String, Value>,
 }
 
 impl HomeDraft {
-    pub(crate) fn new(current: Config) -> Self {
-        let document = current.document().clone();
-        Self { current, document }
+    pub(crate) fn new(current: Config, exact: ExactJson) -> Self {
+        let document = members_of(&exact);
+        Self {
+            current,
+            exact,
+            document,
+        }
     }
 
-    pub(crate) fn into_document(self) -> Map<String, Value> {
-        self.document
+    pub(crate) fn into_text(self) -> String {
+        self.exact.spelled(&text_of(&self.document)).into_owned()
     }
 
     /// What the file says before this change.
@@ -67,23 +77,34 @@ impl HomeDraft {
     }
 
     pub fn replace(&mut self, section: Section, value: Value) {
+        let value = match section {
+            // What is refused here is refused with its place when the whole file is checked.
+            Section::Skills => skills::parse(&value).map_or(value, Value::Object),
+            Section::Delegation | Section::ProjectAliases | Section::ProjectGroups | Section::Routing => value,
+        };
         self.document.insert(section.name().to_owned(), value);
     }
 
     /// Names a campaign, or takes its name back with `None`. A name keeps its place in the list.
-    pub fn set_campaign_label(&mut self, campaign_key: &str, label: Option<&str>) {
+    pub fn set_campaign_label(&mut self, campaign_key: &str, label: Option<&str>) -> Result<(), InvalidCampaignKey> {
+        check_key(campaign_key)?;
         let mut entries = match self.document.get_mut(CAMPAIGN_LABELS).map(Value::take) {
             Some(Value::Array(entries)) => entries,
             _ => Vec::new(),
         };
-        let is_of_campaign = |entry: &Value| entry.get("campaignKey").and_then(Value::as_str) == Some(campaign_key);
+        let exact = &self.exact;
+        let is_of_campaign = |entry: &Value| {
+            let key = entry.get("campaignKey").and_then(Value::as_str);
+            key.is_some_and(|key| exact.stored(key) == campaign_key)
+        };
         match label {
             None => entries.retain(|entry| !is_of_campaign(entry)),
             Some(label) => {
-                let named = json!({ "campaignKey": campaign_key, "label": trimmed(label) });
+                let label = trimmed(label);
                 match entries.iter_mut().find(|entry| is_of_campaign(entry)) {
-                    Some(entry) => *entry = named,
-                    None => entries.push(named),
+                    // The key stays as it was written.
+                    Some(entry) => *entry = json!({ "campaignKey": entry["campaignKey"], "label": label }),
+                    None => entries.push(json!({ "campaignKey": campaign_key, "label": label })),
                 }
             }
         }
@@ -92,6 +113,7 @@ impl HomeDraft {
         } else {
             self.document.insert(CAMPAIGN_LABELS.to_owned(), Value::Array(entries));
         }
+        Ok(())
     }
 
     /// Pauses or resumes a source. Only what differs from the default of the source is written.

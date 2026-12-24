@@ -6,7 +6,8 @@ mod installation;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use ai_usage_domain::{json_input, json_output};
+use ai_usage_domain::json_input::{self, ExactJson};
+use ai_usage_domain::json_output;
 use ai_usage_platform::clock::Clock;
 use serde_json::{Map, Value};
 
@@ -80,7 +81,7 @@ impl ConfigFiles {
     /// before the new one is there, so a refusal of `change` may rest on what it saw. It must be quick: past a minute,
     /// another writer takes over and this one fails.
     ///
-    /// A file that cannot be used is refused and never replaced. This waits for another writer, for 15 s at most, so it
+    /// What `change` leaves alone is written as it was. A file that cannot be used is refused and never replaced. This waits for another writer, for 15 s at most, so it
     /// belongs on a thread that may block.
     pub fn update_home<Refusal>(
         &self,
@@ -90,10 +91,12 @@ impl ConfigFiles {
         let path = self.home_config();
         let failed = |fault| UpdateError::Config(ConfigError::new(Operation::UpdateHome, &path, fault));
         let lock = ConfigLock::acquire(&path, clock, deadline()).map_err(failed)?;
-        let mut draft = HomeDraft::new(home_at(&path).map_err(failed)?);
+        let there = private_files::read_text(&path).map_err(failed)?;
+        let mut draft = draft_of(there.as_deref().unwrap_or("{}"), &path).map_err(failed)?;
         change(&mut draft).map_err(UpdateError::Refused)?;
-        let next = parse_config(draft.into_document(), &path).map_err(failed)?;
-        lock.replace(&text_of(next.document())).map_err(failed)?;
+        let text = draft.into_text();
+        let next = home_of(&text, &path).map_err(failed)?;
+        lock.replace(&text).map_err(failed)?;
         Ok(next)
     }
 
@@ -142,20 +145,47 @@ impl ConfigFiles {
         ensured.map_err(|fault| ConfigError::new(Operation::WriteMachine, &path, fault))
     }
 
-    /// Writes the identity the engine runs under, once its label changed. Waits as [`Self::ensure_machine`] does.
-    pub fn write_machine(&self, machine: &Machine, clock: &Clock) -> Result<(), ConfigError> {
+    /// Gives another name to the machine the engine runs under, and answers what the file says now. A file that is damaged
+    /// or holds another identity by now is refused and never replaced. One that is gone is written again. Waits as
+    /// [`Self::ensure_machine`] does.
+    pub fn rename_machine(&self, machine: &Machine, label: &str, clock: &Clock) -> Result<Machine, ConfigError> {
         let path = self.machine_file();
-        ConfigLock::acquire(&path, clock, deadline())
-            .and_then(|lock| lock.replace(&text_of(machine.document())))
+        rename_machine_at(&path, machine, label, clock)
             .map_err(|fault| ConfigError::new(Operation::WriteMachine, &path, fault))
     }
 }
 
 fn home_at(path: &Path) -> Result<Config, ConfigFault> {
     match private_files::read_text(path)? {
-        Some(text) => parse_config(parse_document(&text, path)?, path),
+        Some(text) => home_of(&text, path),
         None => Ok(Config::default()),
     }
+}
+
+fn home_of(text: &str, path: &Path) -> Result<Config, ConfigFault> {
+    parse_config(parse_document(text, path)?, path)
+}
+
+fn draft_of(text: &str, path: &Path) -> Result<HomeDraft, ConfigFault> {
+    let current = home_of(text, path)?;
+    let exact = ExactJson::read(text).map_err(|_| ConfigFault::NotJson)?;
+    Ok(HomeDraft::new(current, exact))
+}
+
+fn rename_machine_at(path: &Path, machine: &Machine, label: &str, clock: &Clock) -> Result<Machine, ConfigFault> {
+    let lock = ConfigLock::acquire(path, clock, deadline())?;
+    // Without a file, the identity in use is still the one of this machine.
+    let there = private_files::read_text(path)?.unwrap_or_else(|| text_of(machine.document()));
+    if machine_of(&there, path)?.id != machine.id {
+        return Err(ConfigFault::OtherMachine(path.to_path_buf()));
+    }
+    let exact = ExactJson::read(&there).map_err(|_| ConfigFault::MachineNotJson)?;
+    let mut document = members_of(&exact);
+    document.insert("label".to_owned(), Value::from(label));
+    let text = exact.spelled(&text_of(&document)).into_owned();
+    let renamed = machine_of(&text, path)?;
+    lock.replace(&text)?;
+    Ok(renamed)
 }
 
 fn ensure_machine_at(path: &Path, clock: &Clock, deadline: Instant) -> Result<Machine, ConfigFault> {
@@ -186,21 +216,27 @@ fn first_identity(path: &Path, lock: &ConfigLock) -> Result<Machine, ConfigFault
 }
 
 fn machine_at(path: &Path) -> Result<Option<Machine>, ConfigFault> {
-    let Some(text) = private_files::read_text(path)? else {
-        return Ok(None);
-    };
-    let document = json_input::from_str(&text).map_err(|_| ConfigFault::MachineNotJson)?;
+    private_files::read_text(path)?
+        .map(|text| machine_of(&text, path))
+        .transpose()
+}
+
+fn machine_of(text: &str, path: &Path) -> Result<Machine, ConfigFault> {
+    let document = json_input::from_str(text).map_err(|_| ConfigFault::MachineNotJson)?;
     let parsed = object(document).and_then(Machine::parse);
-    parsed
-        .map(Some)
-        .map_err(|InvalidField(field)| ConfigFault::InvalidMachine {
-            path: path.to_path_buf(),
-            field,
-        })
+    parsed.map_err(|InvalidField(field)| ConfigFault::InvalidMachine {
+        path: path.to_path_buf(),
+        field,
+    })
+}
+
+/// The members of a document that is written again.
+pub(crate) fn members_of(document: &ExactJson) -> Map<String, Value> {
+    document.value().as_object().cloned().unwrap_or_default()
 }
 
 /// The text of a file that people also edit.
-fn text_of(document: &Map<String, Value>) -> String {
+pub(crate) fn text_of(document: &Map<String, Value>) -> String {
     let mut text = json_output::pretty(document);
     text.push('\n');
     text
