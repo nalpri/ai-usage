@@ -221,13 +221,14 @@ bun run check:rust    # crate boundaries, rustfmt, Clippy with warnings denied
 bun run test:rust
 ```
 
-The tests below share the engine lease and one store with the TypeScript application, so
-they need its dependencies. `bun run test:rust` leaves them out and CI runs them:
+The tests below run the TypeScript application or share a store with it, so they need its
+dependencies. `bun run test:rust` leaves them out and CI runs them:
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 cargo test --package ai-usage-store-writer --test typescript -- --include-ignored
 cargo test --package ai-usage-store-writer --test rows_typescript -- --include-ignored
+cargo test --package ai-usage-web --test compare -- --ignored
 ```
 
 The second one does random operations on random stores in both languages, and
@@ -238,6 +239,11 @@ compares every table after each. A failure prints the `SEED` to set again, and
 ```sh
 bun crates/ai-usage-store-writer/tests/typescript/rows.js golden
 ```
+
+The third one publishes synthetic stores, starts both web servers and asks each the
+same questions about reports and Sessions. `SEED` makes other stores and questions,
+`COUNT` more of them. The expected values that `test:rust` checks come from
+`crates/ai-usage-web/tests/golden/sessions.js` and `report.js` there.
 
 Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in
 `tests/` is not a test to Clippy, so such a file allows `unwrap_used` itself.

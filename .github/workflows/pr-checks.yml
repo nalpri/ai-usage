@@ -100,6 +100,9 @@ jobs:
               # The Rust crates are compared with what these say.
               packages/report-core/src/*|packages/usage-store/src/*|packages/report-data/src/*|packages/local-collectors/src/*)
                 code=true; browser=true; rust=true ;;
+              # The Rust web server has to answer as these do.
+              packages/web-contract/src/*|apps/web/src/server/*|apps/web/src/lib/server/rpc/*)
+                code=true; browser=true; rust=true ;;
               # The verification candidate draws the Quotas chart with these.
               apps/web/src/lib/features/quotas/plot.ts|apps/web/src/lib/features/quotas/analysis.ts)
                 code=true; browser=true; rust=true ;;
