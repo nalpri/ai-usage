@@ -272,6 +272,11 @@ impl Refusal {
         Self::of_listener(405, ListenerCode::MethodNotAllowed, "This operation requires POST.")
     }
 
+    /// The description of the operations is no operation.
+    pub const fn description_is_read() -> Self {
+        Self::of_listener(405, ListenerCode::MethodNotAllowed, "The description requires GET.")
+    }
+
     pub const fn body_too_large() -> Self {
         Self::of_listener(
             413,

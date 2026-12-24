@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use serde::Serialize;
 
-use super::instant::instant_ms;
+use super::instant::{instant_ms, instant_text};
 use super::observation::{QuotaConfidence, QuotaObservation, QuotaState, ResetCreditStatus};
 use super::vocabulary;
 use super::window::QuotaWindow;
@@ -57,16 +57,14 @@ impl ProviderStatus {
     ///
     /// The store merges identical consecutive readings and only moves the time of the last one, so the status is dated by
     /// `last_observed_at`: a provider that says the same every few minutes must not look as old as its first reading.
-    /// Both instants are written as `Date.toISOString` does.
     pub fn of_latest(observation: QuotaObservation, last_observed_at: &str) -> Self {
         let credits = observation.reset_credits;
-        let is_confirmed_later = instant_ms(last_observed_at) > instant_ms(&observation.observed_at);
+        let confirmed_later =
+            instant_ms(last_observed_at).filter(|confirmed| Some(*confirmed) > instant_ms(&observation.observed_at));
         Self {
-            generated_at: if is_confirmed_later {
-                last_observed_at.to_owned()
-            } else {
-                observation.observed_at
-            },
+            generated_at: confirmed_later
+                .and_then(instant_text)
+                .unwrap_or(observation.observed_at),
             key: match observation.account_scope.as_deref() {
                 None | Some("") => observation.provider_key,
                 Some(account) => format!("{}:{account}", observation.provider_key),

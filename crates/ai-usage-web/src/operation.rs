@@ -3,6 +3,7 @@
 use std::error::Error;
 use std::io::Write as _;
 
+use ai_usage_contract::answer::to_json;
 use ai_usage_contract::operation::{Access, MAXIMUM_BODY_BYTES, Operation};
 use ai_usage_contract::refusal::Refusal;
 use ai_usage_contract::request::Request as _;
@@ -14,7 +15,8 @@ use axum::response::Response;
 use futures_util::StreamExt as _;
 use serde_json::Value;
 
-use crate::listener::{Application, answered, refused, rejected};
+use crate::json_body;
+use crate::listener::{Application, answered, refused, rejected, wrong_method};
 use crate::services::Services;
 use crate::trust;
 
@@ -53,6 +55,9 @@ pub(crate) async fn serve<O: Operation>(State(application): State<Application>, 
 where
     Services: Answer<O>,
 {
+    if request.method() != Method::POST {
+        return wrong_method(&Refusal::method_not_allowed(), "POST");
+    }
     let input = match read_request::<O>(&application, request).await {
         Ok(input) => input,
         Err(Stopped::ByListener(refusal)) => return rejected(&refusal),
@@ -67,7 +72,7 @@ where
         Ok(body) => answered(body),
         Err(Failure { refusal, cause }) => {
             if let Some(cause) = cause {
-                report(O::ID, &cause.to_string());
+                report(O::ID, &told(cause.as_ref()));
             }
             refused(&refusal)
         }
@@ -81,9 +86,6 @@ enum Stopped {
 }
 
 async fn read_request<O: Operation>(application: &Application, request: Request) -> Result<O::Request, Stopped> {
-    if request.method() != Method::POST {
-        return Err(Stopped::ByListener(Refusal::method_not_allowed()));
-    }
     let headers = request.headers();
     let is_proven = match O::ACCESS {
         Access::Query => is_not_a_form(headers),
@@ -102,11 +104,10 @@ async fn read_request<O: Operation>(application: &Application, request: Request)
     if !is_json {
         return Err(Stopped::ByOperation(Refusal::malformed_body()));
     }
-    // Every member of an object keeps the last value it is given, as `JSON.parse` does.
-    let input = if body.is_empty() {
+    let input = if json_body::is_empty(&body) {
         Value::Null
     } else {
-        serde_json::from_slice(&body).map_err(|_| Stopped::ByOperation(Refusal::malformed_body()))?
+        json_body::read(&body).map_err(|_| Stopped::ByOperation(Refusal::malformed_body()))?
     };
     O::Request::decode(input).map_err(|issues| Stopped::ByOperation(Refusal::invalid_request(issues)))
 }
@@ -150,12 +151,27 @@ async fn read_body(body: Body, maximum: usize) -> Result<Bytes, Stopped> {
 }
 
 fn encode<O: Operation>(answer: &O::Answer) -> Result<Vec<u8>, Failure> {
-    let body = serde_json::to_vec(answer).map_err(|error| Failure::new(Refusal::invalid_answer(), error))?;
+    let body = to_json(answer).map_err(|error| Failure::new(Refusal::invalid_answer(), error))?;
     if body.len() > O::MAXIMUM_ANSWER_BYTES && O::MAXIMUM_ANSWER_BYTES < MAXIMUM_BODY_BYTES {
         let cause = format!("its answer has {} bytes", body.len());
         return Err(Failure::new(Refusal::invalid_answer(), cause));
     }
     Ok(body)
+}
+
+/// An error with what it comes from: the outer one alone seldom says why.
+fn told(error: &(dyn Error + 'static)) -> String {
+    let mut told = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_told = cause.to_string();
+        // Many errors repeat the one they come from.
+        if !told.ends_with(&cause_told) {
+            told = format!("{told}: {cause_told}");
+        }
+        source = cause.source();
+    }
+    told
 }
 
 /// The answer says no more than its code, so whoever runs the server finds the cause here.

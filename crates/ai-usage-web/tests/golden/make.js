@@ -144,6 +144,12 @@ const DAMAGES = {
     "UPDATE provider_quota_windows SET reset_at = '2026-07-15T13:00:00Z' WHERE reset_at IS NOT NULL",
   'a confirmation that is no instant':
     "UPDATE provider_quota_observations SET last_observed_at = 'yesterday' WHERE id = 5",
+  'a confirmation in another spelling':
+    "UPDATE provider_quota_observations SET last_observed_at = '2026-07-15T13:00:00Z' WHERE first_observed_at = '2026-07-15T11:30:00.000Z'",
+  'an account that is bytes':
+    "UPDATE provider_quota_observations SET account_scope = X'00' WHERE account_scope IS NULL AND machine_id = 'machine-two'",
+  'reset credits without an end':
+    'UPDATE provider_quota_observations SET reset_credits_json = \'{"availableCount":1,"credits":[{"expiresAt":1e999,"grantedAt":null,"status":"available"}]}\' WHERE reset_credits_json IS NOT NULL',
   'a machine without a name':
     "UPDATE provider_quota_observations SET machine_label = '' WHERE machine_label IS NOT NULL",
   'a head that names another reading': 'UPDATE provider_quota_latest_heads SET observation_id = 1',
@@ -174,6 +180,8 @@ const QUESTIONS = {
     `{${MORNING},"maximumPoints":null}`,
     `{"from":"9",${MORNING},"maximumPoints":1,"maximumPoints":3e1}`,
     `{${MORNING},"maximumPoints":2.0}`,
+    `{${MORNING},"maximumPoints":1e999,"maximumPoints":20}`,
+    `{${MORNING},"machineId":"\\ud800"}`,
     ...['1', '5001', '2.5', '"30"', 'true', '-0', '[]'].map((value) => `{${MORNING},"maximumPoints":${value}}`),
     ...['null', '""', '" "', '3', '{}'].map((value) => `{${MORNING},"machineId":${value}}`),
     `{${MORNING},"accountScope":"account-a"}`,

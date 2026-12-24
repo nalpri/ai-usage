@@ -58,6 +58,7 @@ version = "0.1.0"
 dependencies = [
  "ai-usage-domain",
  "ai-usage-skills",
+ "ryu-js",
  "serde",
  "serde_json",
  "thiserror",

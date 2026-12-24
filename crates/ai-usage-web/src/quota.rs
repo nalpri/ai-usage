@@ -34,7 +34,7 @@ impl Answer<contract::Announcements> for Services {
 
 impl Answer<contract::History> for Services {
     async fn answer(&self, request: contract::QuotaHistoryRequest) -> Result<contract::QuotaHistory, Failure> {
-        let now = self.clock.now();
+        let clock = self.clock;
         let unavailable = Refusal::of_operation::<contract::History>(
             Family::Unavailable,
             "Provider quota history is temporarily unavailable.",
@@ -51,7 +51,7 @@ impl Answer<contract::History> for Services {
                     },
                     maximum_points: request.maximum_points.unwrap_or_default().get() as usize,
                 };
-                quota_history(snapshot, question, now)
+                quota_history(snapshot, question, || clock.now())
             })
             .await?;
         answer_of(history).map_err(|member| {

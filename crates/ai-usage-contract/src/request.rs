@@ -2,13 +2,28 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
 /// A request that decodes itself, or says what is wrong with it.
 pub trait Request: Sized {
+    /// What is said of a body that is no object.
+    const NO_OBJECT: &'static str;
+
+    fn of_members(members: Map<String, Value>) -> Result<Self, Vec<Issue>>;
+
     /// Reads the JSON of a body. An empty body reads as `null`, which no request accepts.
-    fn decode(body: Value) -> Result<Self, Vec<Issue>>;
+    ///
+    /// Every request is an object. This is the one place that says so: serde would also take a list, of the values of the
+    /// members in their order.
+    fn decode(body: Value) -> Result<Self, Vec<Issue>> {
+        match body {
+            Value::Object(members) => Self::of_members(members),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+                Err(vec![Issue::of_whole(Self::NO_OBJECT)])
+            }
+        }
+    }
 }
 
 /// One thing that is wrong with a request.
@@ -35,10 +50,9 @@ impl Issue {
 pub struct EmptyRequest {}
 
 impl Request for EmptyRequest {
-    fn decode(body: Value) -> Result<Self, Vec<Issue>> {
-        let Value::Object(members) = body else {
-            return Err(vec![Issue::of_whole("Expected object")]);
-        };
+    const NO_OBJECT: &'static str = "Expected object";
+
+    fn of_members(members: Map<String, Value>) -> Result<Self, Vec<Issue>> {
         if members.is_empty() {
             return Ok(Self {});
         }
@@ -53,14 +67,8 @@ impl Request for EmptyRequest {
 }
 
 /// Reads a request whose defects are not told apart.
-pub(crate) fn decode_whole<T: DeserializeOwned>(body: Value, refusal: &str) -> Result<T, Vec<Issue>> {
-    // A list of the values of its members would do as well for serde.
-    let request = if body.is_object() {
-        serde_json::from_value(body).ok()
-    } else {
-        None
-    };
-    request.ok_or_else(|| vec![Issue::of_whole(refusal)])
+pub(crate) fn decode_whole<T: DeserializeOwned>(members: Map<String, Value>, refusal: &str) -> Result<T, Vec<Issue>> {
+    serde_json::from_value(Value::Object(members)).map_err(|_| vec![Issue::of_whole(refusal)])
 }
 
 /// Reads a member that may be left out, but is not null when it is there. Goes with `#[serde(default)]`.

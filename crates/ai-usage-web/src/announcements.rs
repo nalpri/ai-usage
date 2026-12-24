@@ -6,15 +6,19 @@ use std::time::Duration;
 
 use ai_usage_contract::quota::{ResetAnnouncement, ResetAnnouncementKind, ResetAnnouncements};
 use ai_usage_contract::text::Instant;
-use ai_usage_domain::json_input;
 use ai_usage_domain::quota::instant::{instant_ms, instant_text};
 use ai_usage_platform::clock::Clock;
 use axum::http::StatusCode;
 use axum::http::header::RETRY_AFTER;
 use futures_util::StreamExt as _;
+use jiff::Timestamp;
+use jiff::fmt::rfc2822;
+use jiff::tz::TimeZone;
 use reqwest::redirect::Policy;
 use serde_json::Value;
 use tokio::sync::{Mutex, OwnedMutexGuard};
+
+use crate::json_body;
 
 const PAGE: &str = "https://codex-reset.com/api/timeline";
 const USER_AGENT: &str = "ai-usage/0.1 (+https://github.com/nalpri/ai-usage)";
@@ -170,9 +174,7 @@ fn retry_delay_ms(retry_after: Option<&str>, now_ms: i64) -> i64 {
         Ok(seconds) => Duration::try_from_secs_f64(seconds)
             .ok()
             .and_then(|delay| i64::try_from(delay.as_millis()).ok()),
-        Err(_) => jiff::fmt::rfc2822::parse(text)
-            .ok()
-            .map(|date| date.timestamp().as_millisecond() - now_ms),
+        Err(_) => date_ms(text).map(|date| date - now_ms),
     };
     delay_ms.unwrap_or(MINUTE_MS).max(MINUTE_MS)
 }
@@ -180,10 +182,7 @@ fn retry_delay_ms(retry_after: Option<&str>, now_ms: i64) -> i64 {
 /// The announcements among the events of the page, latest first. The others are forecasts, or of a kind that is not
 /// known here.
 fn events_of(body: &[u8]) -> Result<Vec<ResetAnnouncement>, AnnouncementError> {
-    // As a browser reads it: bytes that are no character are replaced, and one bad text does not hide every event.
-    let text = String::from_utf8_lossy(body);
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let page: Value = json_input::from_str(text).map_err(|_| AnnouncementError::Unreadable)?;
+    let page = json_body::read(body).map_err(|_| AnnouncementError::Unreadable)?;
     let listed = page
         .get("events")
         .and_then(Value::as_array)
@@ -209,7 +208,7 @@ fn events_of(body: &[u8]) -> Result<Vec<ResetAnnouncement>, AnnouncementError> {
 fn announcement_of(event: &Value) -> Option<ResetAnnouncement> {
     let text = |member: &str| event.get(member).and_then(Value::as_str);
     let id = text("id").filter(|id| is_id(id))?;
-    let announced_at = Instant::parse(&instant_text(instant_ms(text("announced_at")?)?)?)?;
+    let announced_at = Instant::parse(&instant_text(date_ms(text("announced_at")?)?)?)?;
     let kind = match (text("group"), text("announcement_state")) {
         (Some("reset"), Some("announced")) => ResetAnnouncementKind::Automatic,
         (Some("credits"), _) => ResetAnnouncementKind::Banked,
@@ -221,6 +220,24 @@ fn announcement_of(event: &Value) -> Option<ResetAnnouncement> {
         kind,
         url: text("url").filter(|url| is_post(url)).map(str::to_owned),
     })
+}
+
+/// Reads a date in the forms a server may write it: ISO 8601, in the zone of this machine when it names none, and the one
+/// of the headers of HTTP. `Date.parse` reads them so, and guesses at others, which are no date here.
+fn date_ms(text: &str) -> Option<i64> {
+    instant_ms(text)
+        .or_else(|| local_ms(text, &TimeZone::system()))
+        .or_else(|| {
+            // The day of the week says nothing that the date does not.
+            let parser = rfc2822::DateTimeParser::new().relaxed_weekday(true);
+            Some(parser.parse_timestamp(text).ok()?.as_millisecond())
+        })
+}
+
+fn local_ms(text: &str, zone: &TimeZone) -> Option<i64> {
+    let as_utc = Timestamp::from_millisecond(instant_ms(&format!("{text}Z"))?).ok()?;
+    let civil = TimeZone::UTC.to_datetime(as_utc);
+    Some(zone.to_timestamp(civil).ok()?.as_millisecond())
 }
 
 fn is_id(text: &str) -> bool {
@@ -302,6 +319,34 @@ pub(crate) mod tests {
         let broken = event("cut").replace("cut", "\u{e9}").into_bytes();
         let broken: Vec<u8> = broken.into_iter().filter(|byte| *byte != 0xa9).collect();
         assert_eq!(events_of(&broken).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn dates_are_read_as_a_browser_reads_them() {
+        let at = Some(instant_ms("2026-07-15T13:00:00Z").unwrap());
+        for text in [
+            "2026-07-15T13:00:00Z",
+            "2026-07-15T15:00:00+02:00",
+            "Wed, 15 Jul 2026 13:00:00 GMT",
+            "Mon, 15 Jul 2026 13:00:00 GMT",
+            "15 Jul 2026 15:00:00 +0200",
+        ] {
+            assert_eq!(date_ms(text), at, "{text}");
+        }
+        for text in ["", "yesterday", "2026-07-15T13", "1784116800"] {
+            assert_eq!(date_ms(text), None, "{text}");
+        }
+        let paris = TimeZone::get("Europe/Paris").unwrap();
+        assert_eq!(local_ms("2026-07-15T15:00:00", &paris), at);
+        assert_eq!(local_ms("2026-07-15 15:00", &paris), at);
+        // The clocks skip this hour, and show the other one twice.
+        for (text, expected) in [
+            ("2026-03-29T02:30:00", "2026-03-29T01:30:00Z"),
+            ("2026-10-25T02:30:00", "2026-10-25T00:30:00Z"),
+        ] {
+            assert_eq!(local_ms(text, &paris), instant_ms(expected), "{text}");
+        }
+        assert_eq!(local_ms("2026-07-15T13:00:00+01:00", &paris), None);
     }
 
     #[tokio::test]

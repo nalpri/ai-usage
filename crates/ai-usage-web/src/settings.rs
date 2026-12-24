@@ -9,8 +9,8 @@ const DEFAULT_PORT: u16 = 3000;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Settings {
-    /// The usage database, which may not exist yet.
-    pub(crate) database: PathBuf,
+    /// The usage database, which may not exist yet. None in a demo, which reads nothing of the user.
+    pub(crate) database: Option<PathBuf>,
     pub(crate) port: u16,
 }
 
@@ -22,9 +22,9 @@ pub(crate) enum SettingsError {
     Home,
     #[error("Usage database path must be an absolute path.")]
     Database,
-    /// It would read the store of the user, which a demo never does.
-    #[error("This server has no demo mode: unset VITE_AI_USAGE_DEMO.")]
-    Demo,
+    /// It would read the store of the user, which whoever asks for these answers does not expect.
+    #[error("This server has no synthetic answers for end-to-end tests: unset VITE_AI_USAGE_E2E.")]
+    EndToEnd,
 }
 
 impl Settings {
@@ -33,12 +33,16 @@ impl Settings {
     }
 
     fn of(variable: impl Fn(&str) -> Option<OsString>) -> Result<Self, SettingsError> {
-        if variable("VITE_AI_USAGE_DEMO").is_some_and(|value| value == "1") {
-            return Err(SettingsError::Demo);
+        let is_set = |name: &str| variable(name).is_some_and(|value| value == "1");
+        if is_set("VITE_AI_USAGE_E2E") {
+            return Err(SettingsError::EndToEnd);
         }
         let port = variable("PORT").map_or(Ok(DEFAULT_PORT), |text| {
             text.to_str().and_then(canonical_port).ok_or(SettingsError::Port)
         })?;
+        if is_set("VITE_AI_USAGE_DEMO") {
+            return Ok(Self { database: None, port });
+        }
         let home = variable("AI_USAGE_HOME")
             .or_else(|| variable("HOME"))
             .map(PathBuf::from)
@@ -49,7 +53,10 @@ impl Settings {
             Some(database) => database,
             None => usage_store_path(&home),
         };
-        Ok(Self { database, port })
+        Ok(Self {
+            database: Some(database),
+            port,
+        })
     }
 }
 
@@ -77,15 +84,27 @@ mod tests {
         assert_eq!(
             settings(&[("HOME", "/home/a")]),
             Ok(Settings {
-                database: "/home/a/.config/ai-usage/usage-store.sqlite".into(),
+                database: Some("/home/a/.config/ai-usage/usage-store.sqlite".into()),
                 port: 3000,
             })
         );
         let named = settings(&[("HOME", "a"), ("AI_USAGE_HOME", "/b"), ("PORT", "4173")]).unwrap();
-        assert_eq!(named.database, PathBuf::from("/b/.config/ai-usage/usage-store.sqlite"));
+        assert_eq!(named.database, Some("/b/.config/ai-usage/usage-store.sqlite".into()));
         assert_eq!(named.port, 4173);
         let named = settings(&[("HOME", "/a"), ("AI_USAGE_DATABASE_PATH", "/data/store.sqlite")]).unwrap();
-        assert_eq!(named.database, PathBuf::from("/data/store.sqlite"));
+        assert_eq!(named.database, Some("/data/store.sqlite".into()));
+    }
+
+    #[test]
+    fn a_demo_has_no_store() {
+        let store = ("AI_USAGE_DATABASE_PATH", "/data/store.sqlite");
+        let demo = |value| settings(&[("HOME", "/a"), store, ("VITE_AI_USAGE_DEMO", value)]).unwrap();
+        assert_eq!(demo("1").database, None);
+        assert_eq!(demo("0").database, Some("/data/store.sqlite".into()));
+        for others in [&[store][..], &[store, ("VITE_AI_USAGE_DEMO", "1")]] {
+            let variables = [others, &[("VITE_AI_USAGE_E2E", "1")]].concat();
+            assert_eq!(settings(&variables), Err(SettingsError::EndToEnd));
+        }
     }
 
     #[test]

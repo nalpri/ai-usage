@@ -9,9 +9,13 @@
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use ai_usage_platform::clock::Clock;
+use ai_usage_reports::quota::{QuotaHistoryQuestion, quota_history};
+use ai_usage_store::StoreSnapshot;
 use ai_usage_store::json::{canonical, sha256_hex};
+use ai_usage_store::quota_read::QuotaFilter;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use reqwest::{Client, Method, RequestBuilder};
@@ -19,6 +23,8 @@ use rusqlite::Connection;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
 
 use crate::announcements::AnnouncementReader;
 use crate::announcements::tests::{page, reader};
@@ -119,7 +125,17 @@ impl Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(database, clock, announcements);
-        tokio::spawn(axum::serve(listener, application(services, port)).into_future());
+        Self::serving(listener, application(Some(services), port), port)
+    }
+
+    async fn of_demo() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        Self::serving(listener, application(None, port), port)
+    }
+
+    fn serving(listener: tokio::net::TcpListener, application: axum::Router, port: u16) -> Self {
+        tokio::spawn(axum::serve(listener, application).into_future());
         Self {
             client: Client::builder().no_proxy().build().unwrap(),
             origin: format!("http://127.0.0.1:{port}"),
@@ -238,6 +254,13 @@ async fn every_answer_carries_the_headers_of_the_application() {
             None,
             None,
         ),
+        (
+            server.post("/api/v1/openapi.json", "{}"),
+            405,
+            of_listener,
+            Some("no-store"),
+            Some("GET, HEAD"),
+        ),
     ] {
         let (answered, headers, body) = answer_of(request).await;
         assert_eq!(answered.as_u16(), status, "{body}");
@@ -323,26 +346,91 @@ async fn a_body_past_the_limit_is_refused_with_or_without_its_length() {
     let (status, ..) = answer_of(server.post(HISTORY, padded(limit))).await;
     assert_eq!(status, StatusCode::OK);
 
+    // The first is refused for its length alone. The other one ends where the limit is passed, so that nothing is left to
+    // read when the connection is closed, and the refusal arrives.
     let whole = padded(limit + 1);
-    let chunks: Vec<Result<Vec<u8>, std::io::Error>> = whole
-        .as_bytes()
-        .chunks(1 << 20)
-        .map(|chunk| Ok(chunk.to_vec()))
-        .collect();
-    let chunked = reqwest::Body::wrap_stream(futures_util::stream::iter(chunks));
-    let without_length = server
-        .request(Method::POST, HISTORY)
-        .header("content-type", "application/json")
-        .body(chunked);
-    for request in [server.post(HISTORY, whole.clone()), without_length] {
-        // The server may close the connection before it has read all of it.
-        let Ok(response) = request.send().await else {
-            continue;
-        };
-        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        let body: Value = response.json().await.unwrap();
-        assert_eq!(code_of(&body), "RequestTooLarge");
+    let announced = format!("content-length: {}\r\n\r\n", whole.len());
+    let chunked = format!("transfer-encoding: chunked\r\n\r\n{:x}\r\n{whole}\r\n", whole.len());
+    for rest in [announced, chunked] {
+        let mut connection = TcpStream::connect(server.origin.trim_start_matches("http://"))
+            .await
+            .unwrap();
+        let head = format!("POST {HISTORY} HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\n");
+        connection.write_all(head.as_bytes()).await.unwrap();
+        connection.write_all(rest.as_bytes()).await.unwrap();
+        let mut answer = vec![0; 4096];
+        let length = connection.read(&mut answer).await.unwrap();
+        let answer = String::from_utf8_lossy(&answer[..length]);
+        assert!(answer.starts_with("HTTP/1.1 413 Payload Too Large\r\n"), "{answer}");
+        assert!(answer.contains(r#""code":"RequestTooLarge""#), "{answer}");
     }
+}
+
+/// A list of the values of its members, in their order, is what serde would take for an object.
+#[tokio::test]
+async fn no_operation_takes_a_list_for_its_request() {
+    let server = Server::of(Store::new(&golden(), "accounts")).await;
+    let document = serde_json::to_value(ai_usage_contract::openapi::document()).unwrap();
+    for path in document["paths"].as_object().unwrap().keys() {
+        for list in ["[]", "[{}]", &format!("[{RANGE}]")] {
+            let (status, _, body) = answer_of(server.post(path, list)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {list}: {body}");
+            assert_eq!(body["error"]["data"]["issues"][0]["path"], json!([]), "{path} {list}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_demo_answers_no_operation() {
+    let server = Server::of_demo().await;
+    for path in [HISTORY, ANNOUNCEMENTS, "/api/v1/quota/unknown", "/api/v1", "/api/v1/"] {
+        for request in [server.post(path, RANGE), server.request(Method::GET, path)] {
+            let (status, headers, body) = answer_of(request).await;
+            assert_eq!((status, body), (StatusCode::NOT_FOUND, json!("")), "{path}");
+            assert_eq!(headers["cache-control"], "no-store", "{path}");
+            assert_eq!(headers["x-content-type-options"], "nosniff", "{path}");
+        }
+    }
+    let foreign = server.post(HISTORY, RANGE).header("sec-fetch-site", "cross-site");
+    assert_eq!(answer_of(foreign).await.0, StatusCode::FORBIDDEN);
+    let (_, _, body) = answer_of(server.post("/api/v1x", "{}")).await;
+    assert_eq!(code_of(&body), "NotFound");
+}
+
+/// An answer is dated after its reads, so none of its readings is later than itself.
+#[test]
+fn the_time_of_an_answer_is_asked_for_after_the_store_was_read() {
+    let store = Store::new(&golden(), "accounts").change("UPDATE provider_quota_latest_heads SET observation_id = 1");
+    let snapshot = StoreSnapshot::open(&store.path()).unwrap();
+    let question = QuotaHistoryQuestion {
+        from: "2026-07-15T09:00:00.000Z",
+        to: "2026-07-15T11:00:00.000Z",
+        filter: QuotaFilter::default(),
+        maximum_points: 1000,
+    };
+    let refused = quota_history(&snapshot, question, || panic!("the last read is still to come"));
+    assert!(refused.is_err());
+}
+
+/// Four reads of the store run at once. Those that nobody waits for any more make room.
+#[tokio::test]
+async fn a_read_that_nobody_waits_for_is_given_up() {
+    // It takes some ten seconds, so that this test fails, and does not hang, when no read is given up.
+    let slow = Store::new(&golden(), "accounts").change(
+        "DROP TABLE provider_quota_windows;
+         CREATE VIEW provider_quota_windows AS
+           WITH RECURSIVE counted(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM counted WHERE n < 10000000)
+           SELECT n AS observation_id, n AS provider_window_id FROM counted WHERE random() IS NULL;",
+    );
+    let server = Server::of(slow).await;
+    let abandoned = (0..4).map(|_| server.post(HISTORY, RANGE).timeout(Duration::from_millis(500)).send());
+    for left in futures_util::future::join_all(abandoned).await {
+        assert!(left.unwrap_err().is_timeout());
+    }
+    // Nothing is found, so no window is looked for.
+    let of_nobody = format!("{},\"providerKey\":\"nobody\"}}", RANGE.trim_end_matches('}'));
+    let asked = server.post(HISTORY, of_nobody).timeout(Duration::from_secs(4));
+    assert_eq!(answer_of(asked).await.0, StatusCode::OK);
 }
 
 #[tokio::test]

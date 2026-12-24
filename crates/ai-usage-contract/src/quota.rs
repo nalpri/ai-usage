@@ -2,7 +2,7 @@
 
 use ai_usage_domain::quota::history;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use utoipa::openapi::schema::{ObjectBuilder, Type};
 use utoipa::openapi::{RefOr, Schema};
 use utoipa::{PartialSchema, ToSchema};
@@ -66,11 +66,12 @@ pub struct QuotaHistoryRequest {
 }
 
 impl Request for QuotaHistoryRequest {
-    fn decode(body: Value) -> Result<Self, Vec<Issue>> {
-        const REFUSAL: &str = "Invalid provider quota history request.";
-        let request: Self = decode_whole(body, REFUSAL)?;
+    const NO_OBJECT: &'static str = "Invalid provider quota history request.";
+
+    fn of_members(members: Map<String, Value>) -> Result<Self, Vec<Issue>> {
+        let request: Self = decode_whole(members, Self::NO_OBJECT)?;
         if request.from.epoch_ms() > request.to.epoch_ms() {
-            return Err(vec![Issue::of_whole(REFUSAL)]);
+            return Err(vec![Issue::of_whole(Self::NO_OBJECT)]);
         }
         Ok(request)
     }

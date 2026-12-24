@@ -43,7 +43,11 @@ impl Drop for Running {
 impl Running {
     /// Starts a server and waits until it listens.
     fn start(home: &TempDir, port: u16) -> Self {
-        let mut running = Self(server(home, &port.to_string()).spawn().unwrap());
+        Self::spawn(server(home, &port.to_string()), port)
+    }
+
+    fn spawn(mut server: Command, port: u16) -> Self {
+        let mut running = Self(server.spawn().unwrap());
         let mut line = String::new();
         BufReader::new(running.0.stdout.take().unwrap())
             .read_line(&mut line)
@@ -147,13 +151,30 @@ fn it_stops_in_the_middle_of_a_read_that_does_not_end() {
 }
 
 #[test]
-fn it_does_not_start_in_demo_mode() {
+fn it_reads_nothing_in_a_demo_and_has_no_answers_for_end_to_end_tests() {
     let home = TempDir::new().unwrap();
-    let output = server(&home, "3000").env("VITE_AI_USAGE_DEMO", "1").output().unwrap();
+    let port = free_port();
+    let mut demo = server(&home, &port.to_string());
+    demo.env("VITE_AI_USAGE_DEMO", "1");
+    let running = Running::spawn(demo, port);
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let head = "POST /api/v1/quota/announcements HTTP/1.1\r\nhost: localhost\r\nconnection: close";
+    write!(
+        connection,
+        "{head}\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{{}}"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    connection.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 404 Not Found\r\n"), "{answer}");
+    assert!(answer.ends_with("\r\n\r\n"), "{answer}");
+    drop(running);
+
+    let output = server(&home, "3000").env("VITE_AI_USAGE_E2E", "1").output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "This server has no demo mode: unset VITE_AI_USAGE_DEMO.\n"
+        "This server has no synthetic answers for end-to-end tests: unset VITE_AI_USAGE_E2E.\n"
     );
 }
 

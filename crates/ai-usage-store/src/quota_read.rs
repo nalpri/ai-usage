@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 
-use ai_usage_domain::json_input;
 use ai_usage_domain::quota::observation as domain;
 use ai_usage_domain::quota::status::{QuotaHead, without_superseded_heads};
 use ai_usage_domain::quota::window as domain_window;
@@ -152,7 +151,7 @@ fn members_of(row: &Row<'_>) -> Result<Option<Value>, rusqlite::Error> {
     if stored == ValueRef::Null {
         return Ok(Some(members));
     }
-    let Some(summary) = text_of(stored).and_then(|text| json_input::from_str::<Value>(text).ok()) else {
+    let Some(summary) = text_of(stored).and_then(|text| serde_json::from_str::<Value>(text).ok()) else {
         return Ok(None);
     };
     if let Some(members) = members.as_object_mut() {
@@ -384,7 +383,8 @@ fn latest_rows(connection: &Connection, filter: QuotaFilter<'_>) -> Result<Vec<O
 
 /// The reading of a head, or `None` when they do not say the same.
 fn head_row(row: &Row<'_>) -> Result<Option<ObservationRow>, rusqlite::Error> {
-    if row.get_ref("id")? == ValueRef::Null {
+    let has_account_key = matches!(row.get_ref("account_scope")?, ValueRef::Null | ValueRef::Text(_));
+    if row.get_ref("id")? == ValueRef::Null || !has_account_key {
         return Ok(None);
     }
     let reading = ObservationRow::of(row)?;

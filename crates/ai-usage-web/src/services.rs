@@ -7,6 +7,7 @@ use ai_usage_contract::refusal::Refusal;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store::{StoreError, StoreSnapshot};
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 
 use crate::announcements::AnnouncementReader;
 use crate::operation::Failure;
@@ -32,7 +33,8 @@ impl Services {
     }
 
     /// Runs reads on one state of the store, away from the threads that answer requests. `refusal` is what the client is
-    /// told when the store fails; the cause goes to the output of the server.
+    /// told when the store fails; the cause goes to the output of the server. When nobody waits for the value any more, the
+    /// read is given up and leaves its turn.
     pub(crate) async fn read_store<T: Send + 'static>(
         &self,
         refusal: Refusal,
@@ -42,10 +44,14 @@ impl Services {
         let Ok(turn) = Arc::clone(&self.store_reads).acquire_owned().await else {
             return Err(Failure::from(Refusal::not_run()));
         };
+        let is_left = CancellationToken::new();
+        let _leaves = is_left.clone().drop_guard();
         let task = tokio::task::spawn_blocking(move || {
-            // The turn ends with the read, which goes on when the client leaves.
+            // The turn ends with the read.
             let _turn = turn;
-            read(&StoreSnapshot::open(&database)?)
+            let mut snapshot = StoreSnapshot::open(&database)?;
+            snapshot.interrupt_when(move || is_left.is_cancelled())?;
+            read(&snapshot)
         });
         match task.await {
             Ok(Ok(value)) => Ok(value),

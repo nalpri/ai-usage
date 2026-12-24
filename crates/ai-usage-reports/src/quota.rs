@@ -28,10 +28,11 @@ pub struct QuotaHistoryQuestion<'a> {
     pub maximum_points: usize,
 }
 
+/// `now` is read after the store, so that no reading is later than the answer.
 pub fn quota_history(
     snapshot: &StoreSnapshot,
     question: QuotaHistoryQuestion<'_>,
-    now: Timestamp,
+    now: impl FnOnce() -> Timestamp,
 ) -> Result<QuotaHistory, StoreError> {
     let QuotaHistoryQuestion {
         from,
@@ -50,7 +51,7 @@ pub fn quota_history(
     let points = sample::sample(without_expired(points, from, maximum_points), maximum_points);
     Ok(QuotaHistory {
         coverage,
-        generated_at: instant_text(now.as_millisecond()).unwrap_or_default(),
+        generated_at: instant_text(now().as_millisecond()).unwrap_or_default(),
         latest: latest
             .observations
             .into_iter()

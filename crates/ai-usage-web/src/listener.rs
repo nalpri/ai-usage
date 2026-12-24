@@ -3,16 +3,16 @@
 use std::sync::Arc;
 
 use ai_usage_contract::openapi;
-use ai_usage_contract::operation::{MAXIMUM_BODY_BYTES, path_of};
+use ai_usage_contract::operation::{MAXIMUM_BODY_BYTES, ROOT, path_of};
 use ai_usage_contract::refusal::Refusal;
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{Request, State};
+use axum::extract::Request;
 use axum::http::header::{
     ACCEPT_ENCODING, ALLOW, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE, REFERRER_POLICY, VARY,
     X_CONTENT_TYPE_OPTIONS,
 };
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{any, get};
@@ -29,17 +29,38 @@ pub(crate) struct Application {
     /// The origin of the pages of this server.
     pub(crate) origin: Arc<str>,
     pub(crate) services: Arc<Services>,
-    description: Bytes,
 }
 
-/// Everything the server answers on `127.0.0.1:<port>`.
-pub(crate) fn application(services: Services, port: u16) -> Router {
-    let application = Application {
-        origin: origin_of(port).into(),
-        services: Arc::new(services),
-        description: openapi::document().to_pretty_json().unwrap_or_default().into(),
+/// Everything the server answers on `127.0.0.1:<port>`. A demo has no services: nothing of the user can be read there, and
+/// no page of somebody else.
+pub(crate) fn application(services: Option<Services>, port: u16) -> Router {
+    let description = Bytes::from(openapi::document().to_pretty_json().unwrap_or_default());
+    let description = get(async || answered(description))
+        .fallback(async || wrong_method(&Refusal::description_is_read(), "GET, HEAD"));
+    let routes = match services {
+        Some(services) => operations(Application {
+            origin: origin_of(port).into(),
+            services: Arc::new(services),
+        }),
+        None => Router::new().fallback(refuse_in_demo),
     };
-    let mut routes = Router::new().route(openapi::PATH, get(describe));
+    routes
+        .route(openapi::PATH, description)
+        .layer(middleware::from_fn(require_trust))
+        .layer(CompressionLayer::new().compress_when(IsText))
+        .layer(middleware::from_fn(negotiate_encoding))
+        .layer(SetResponseHeaderLayer::overriding(
+            REFERRER_POLICY,
+            HeaderValue::from_static("same-origin"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+}
+
+fn operations(application: Application) -> Router {
+    let mut routes = Router::new();
     macro_rules! serve_each {
         ($($namespace:ident :: $operation:ident),+ $(,)?) => {
             $(
@@ -54,17 +75,19 @@ pub(crate) fn application(services: Services, port: u16) -> Router {
     routes
         .fallback(async || rejected(&Refusal::unknown_operation()))
         .with_state(application)
-        .layer(middleware::from_fn(require_trust))
-        .layer(CompressionLayer::new().compress_when(IsText))
-        .layer(middleware::from_fn(negotiate_encoding))
-        .layer(SetResponseHeaderLayer::overriding(
-            REFERRER_POLICY,
-            HeaderValue::from_static("same-origin"),
-        ))
-        .layer(SetResponseHeaderLayer::overriding(
-            X_CONTENT_TYPE_OPTIONS,
-            HeaderValue::from_static("nosniff"),
-        ))
+}
+
+/// No operation is there in a demo, known or not. The current application says so without a word, as for a page that does
+/// not exist. An operation with synthetic answers would get its route here.
+async fn refuse_in_demo(uri: Uri) -> Response {
+    let is_of_operations = uri
+        .path()
+        .strip_prefix(ROOT)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    if is_of_operations {
+        return (StatusCode::NOT_FOUND, [(CACHE_CONTROL, "no-store")]).into_response();
+    }
+    rejected(&Refusal::unknown_operation())
 }
 
 /// As a browser writes it: without the port that `http` implies.
@@ -73,10 +96,6 @@ fn origin_of(port: u16) -> String {
         80 => "http://127.0.0.1".to_owned(),
         _ => format!("http://127.0.0.1:{port}"),
     }
-}
-
-async fn describe(State(application): State<Application>) -> Response {
-    answered(application.description)
 }
 
 async fn require_trust(request: Request, next: Next) -> Response {
@@ -103,11 +122,15 @@ pub(crate) fn refused(refusal: &Refusal) -> Response {
 /// What never reached the operation, or came back from it and was withheld. No cache may answer with it later.
 pub(crate) fn rejected(refusal: &Refusal) -> Response {
     let mut response = encoded(refusal, "application/json;charset=utf-8");
-    let headers = response.headers_mut();
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if refusal.status() == StatusCode::METHOD_NOT_ALLOWED.as_u16() {
-        headers.insert(ALLOW, HeaderValue::from_static("POST"));
-    }
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+pub(crate) fn wrong_method(refusal: &Refusal, allowed: &'static str) -> Response {
+    let mut response = rejected(refusal);
+    response.headers_mut().insert(ALLOW, HeaderValue::from_static(allowed));
     response
 }
 

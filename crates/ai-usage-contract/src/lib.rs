@@ -18,6 +18,7 @@
 //! `packages/api-client/openapi.json` is the approved description. A test fails when it is not the one these types make,
 //! and `bun run check:api` when a page written for an earlier description could no longer use this one.
 
+pub mod answer;
 pub mod number;
 pub mod openapi;
 pub mod operation;

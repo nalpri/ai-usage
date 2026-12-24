@@ -3,9 +3,25 @@
 //!
 //! No crate depends on it. `ai-usage-contract` says what the API is, and how to add an operation to it. An operation is
 //! answered here by an `Answer` of [`Services`](services::Services), in the module of its namespace.
+//!
+//! # What differs from the TypeScript server
+//!
+//! - Every operation is a `POST` under `/api/v1`, with plain JSON both ways. An unknown path answers JSON too.
+//! - The content type of a request is `application/json`, in any case and with any parameters. The other server takes each
+//!   type that begins so (`application/json-patch+json`), refuses capitals, and reads a body without a type from its own
+//!   page. It answers 403, and not 400, to an `application/x-sveltekit-formdata` without an origin.
+//! - A `Content-Length` with leading zeros is a length. The other server refuses it with 413. A body without a length is
+//!   refused with 413 too, once it is past the limit.
+//! - JSON of more than 128 levels is no JSON: the code and the status are the same, the message is another. A number out of
+//!   the range of a double reads as null, which is refused as well, unless the member may be null.
+//! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
+//!   that sends a byte now and then can keep one.
+//! - A demo answers no operation, as there. The synthetic answers for end-to-end tests are not here: the server does not
+//!   start when it is asked for them.
 
 mod announcements;
 mod idle;
+mod json_body;
 mod listener;
 mod operation;
 mod quota;
@@ -15,6 +31,7 @@ mod settings;
 mod tests;
 mod trust;
 
+use std::io::Write as _;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -46,35 +63,35 @@ enum StartError {
     Io(#[from] std::io::Error),
 }
 
-#[expect(clippy::print_stderr, reason = "this is where the program says why it stops")]
 fn main() -> ExitCode {
     let ended = Runtime::new().map_err(StartError::from).and_then(|runtime| {
         let ended = runtime.block_on(run());
-        // A read of the store or the search for a host may still run on a thread of its own. Nothing here waits for it:
-        // it writes nothing, and it ends with the process.
+        // The search for a host may still run on a thread of its own, and a read of the store is only told to stop.
+        // Nothing here waits for them: they write nothing, and they end with the process.
         runtime.shutdown_background();
         ended
     });
     match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            // Whoever started the server may not listen any more, here and below.
+            let _is_written = writeln!(std::io::stderr(), "{error}");
             ExitCode::FAILURE
         }
     }
 }
 
-#[expect(clippy::print_stdout, reason = "whoever starts the server waits for this line")]
 async fn run() -> Result<(), StartError> {
     let clock = Clock::from_environment()?;
     let Settings { database, port } = Settings::from_environment()?;
-    let services = Services::new(database, clock, AnnouncementReader::of_public_page(clock));
+    let services = database.map(|database| Services::new(database, clock, AnnouncementReader::of_public_page(clock)));
 
     let (mut interrupted, mut terminated) = (signal(SignalKind::interrupt())?, signal(SignalKind::terminate())?);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|error| StartError::Listen { port, error })?;
-    println!("Listening on http://127.0.0.1:{port}/");
+    // Whoever starts the server waits for this line.
+    let _is_written = writeln!(std::io::stdout(), "Listening on http://127.0.0.1:{port}/");
 
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let mut until_stopped = stopped.clone();
