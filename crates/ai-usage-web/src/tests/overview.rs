@@ -100,7 +100,7 @@ async fn a_campaign_with_half_of_a_large_report_is_read_once() {
         },
         "timeline": { "dimension": "harness", "granularity": "week" },
     });
-    let (_, _, body) = answer_of(server.post(OVERVIEW, &question.to_string())).await;
+    let (_, _, body) = answer_of(server.post(OVERVIEW, question.to_string())).await;
     let longest = &body["data"]["view"]["records"]["longest"];
     assert!(longest["sessionCount"].as_u64() > Some(u64::from(COPIES)), "{body}");
     assert_eq!(*longest, body["data"]["view"]["topSessions"][0]);

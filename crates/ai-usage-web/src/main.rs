@@ -71,7 +71,7 @@ use std::time::Duration;
 use ai_usage_control::client::Client;
 use ai_usage_control::error::ControlError;
 use ai_usage_platform::clock::{Clock, ClockError};
-use jiff::tz::TimeZone;
+use ai_usage_platform::time_zone;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
@@ -152,7 +152,7 @@ async fn run() -> Result<(), StartError> {
                 Client::of_builder(reqwest::Client::builder().tls_certs_only([]), &paths)?,
                 stopping.clone(),
                 clock,
-                TimeZone::system(),
+                time_zone::of_host(),
                 AnnouncementReader::of_public_page(clock),
             )?;
             Some(if is_measured { services.measured() } else { services })
