@@ -22,7 +22,7 @@ const CACHE_KIB: i32 = -16 * 1024;
 const STEPS: i32 = 10_000;
 /// How often a database that changes while it is read is read again.
 const ATTEMPTS: usize = 3;
-/// Of the start of a database, up to the two bytes that say whether it is written through a log.
+/// Of the start of a database, up to the byte that says whether it has to be read with a log.
 const HEADER_BYTES: usize = 20;
 
 /// Why nothing was read of a database.
@@ -133,7 +133,7 @@ fn connect(path: &Path, is_at_rest: bool, cancellation: &CancellationToken) -> R
 fn is_written_through_a_log(path: &Path) -> bool {
     let mut header = [0; HEADER_BYTES];
     let read = OpenFile::open(path, u64::MAX).map(|mut opened| opened.file.read_exact(&mut header));
-    matches!(read, Ok(Ok(()))) && header.ends_with(&[2, 2])
+    matches!(read, Ok(Ok(()))) && header.ends_with(&[2])
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -230,6 +230,14 @@ mod tests {
         assert_eq!(before.len(), 1);
         assert_eq!(written.read(last).unwrap(), 1);
         assert_eq!(written.files(), before);
+
+        // Only the second of the two versions in it says how it is read.
+        let mut database = fs::read(&written.path).unwrap();
+        assert_eq!(database[HEADER_BYTES - 2..HEADER_BYTES], [2, 2]);
+        database[HEADER_BYTES - 2] = 1;
+        fs::write(&written.path, database).unwrap();
+        assert_eq!(written.read(last).unwrap(), 1);
+        assert_eq!(written.files().len(), 1);
     }
 
     #[test]
