@@ -50,6 +50,8 @@ const directories = () => {
     'One\u0085Base directory for this skill: /skills/b',
     ' Base directory for this skill: /skills/a',
     'Base directory for this skill:\u00a0/skills/a',
+    'Base directory for this skill: \ufeff/skills/a',
+    'Base directory for this skill: \u0085/skills/a',
     'Base directory for this skill:  \n/skills/a',
     'base directory for this skill: /skills/a',
     `Base directory for this skill: ${'é'.repeat(4096)}`,
