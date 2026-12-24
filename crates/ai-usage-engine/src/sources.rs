@@ -17,6 +17,7 @@ use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_control::source_control::{Availability, Progress, Reason, ReasonCode, Warning};
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::{Cause, Within};
 use ai_usage_sources::quota::{LiveQuota, QuotaHost};
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
@@ -24,6 +25,7 @@ use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::events;
 use crate::own_machine::OwnMachine;
 use crate::report;
 use crate::store::{Store, WriteError};
@@ -63,11 +65,11 @@ impl Host {
         source: SourceId,
         work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, RunFailure> {
-        self.store.write(work).await.map_err(|error| match error {
+        self.store.write(work).await.map_err(|error| match &error {
             WriteError::Closed => RunFailure::Stopped,
             WriteError::Store(_) => {
                 report::source_failed(source, error.reason());
-                RunFailure::Failed
+                RunFailure::Failed(events::of_write(&error))
             }
         })
     }
@@ -106,6 +108,8 @@ pub(crate) struct Run {
     /// Whether it is the first run of an engine that reads the source at its cadence.
     pub(crate) follows_a_stop: bool,
     pub(crate) progress: ProgressReport,
+    /// Where the parts of the run belong that the log of events tells.
+    pub(crate) within: Within,
 }
 
 impl Run {
@@ -142,6 +146,8 @@ pub(crate) struct RunReport {
     pub(crate) warnings: Vec<Warning>,
     /// The report may say something else now, so it is published. A quota reading never changes it.
     pub(crate) has_changed: bool,
+    /// Something is stored that was not, whether a report shows it or not.
+    pub(crate) has_stored: bool,
     /// What was asked did not answer. It is asked less often while that lasts.
     pub(crate) has_to_back_off: bool,
 }
@@ -150,7 +156,8 @@ pub(crate) struct RunReport {
 pub(crate) enum RunFailure {
     /// The input was there when the source was detected, and is not any more.
     InputGone,
-    Failed,
+    /// Why, for the log of events. The journal knows it already.
+    Failed(Cause),
     TimedOut,
     /// The run was cancelled.
     Stopped,

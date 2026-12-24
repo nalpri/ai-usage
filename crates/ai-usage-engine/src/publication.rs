@@ -13,11 +13,13 @@ use ai_usage_config::files::ConfigFiles;
 use ai_usage_control::identity::{Instant, PublicationRevision};
 use ai_usage_control::output::Publication;
 use ai_usage_platform::clock::Clock;
-use ai_usage_store::StoreErrorReason;
+use ai_usage_platform::event_log::{Cause, EventLog, Execution, Outcome};
+use ai_usage_store::{StoreError, StoreErrorReason};
 use ai_usage_store_writer::StoreWriter;
-use ai_usage_store_writer::served::{self, PublishError, ReportSettings, TrustedRevision};
+use ai_usage_store_writer::served::{self, PublishError, ReportSettings, RetainedRevisions, TrustedRevision};
 use jiff::Timestamp;
 
+use crate::events;
 use crate::report;
 use crate::store::{Store, WriteError};
 use demand::FirstPublication;
@@ -48,6 +50,7 @@ impl PublicationFailure {
 pub(crate) struct Publisher {
     clock: Clock,
     files: ConfigFiles,
+    log: EventLog,
     store: Store,
     /// Only the thread of the store takes it.
     trusted: Arc<Mutex<TrustedRevision>>,
@@ -56,10 +59,11 @@ pub(crate) struct Publisher {
 }
 
 impl Publisher {
-    pub(crate) fn new(clock: Clock, files: ConfigFiles, store: Store) -> Self {
+    pub(crate) fn new(clock: Clock, files: ConfigFiles, log: EventLog, store: Store) -> Self {
         Self {
             clock,
             files,
+            log,
             store,
             trusted: Arc::default(),
             has_told_size: Arc::default(),
@@ -68,7 +72,12 @@ impl Publisher {
 
     /// The publication before the engine is ready, so that whoever it answers finds the report of this version.
     pub(crate) async fn publish_first(&self) -> FirstPublication {
-        match self.publish().await {
+        let mut event = self.log.begin(events::PUBLICATION).with(events::PHASE, events::STARTUP);
+        let published = self.publish_now().await;
+        if let Ok(published) = &published {
+            events::note_publication(&mut event, published, true);
+        }
+        match conclude(event, published) {
             Ok(publication) => FirstPublication::Published(publication),
             Err(failure) => {
                 let served = self.store.write(served::current).await;
@@ -81,10 +90,26 @@ impl Publisher {
         }
     }
 
+    /// A publication that the schedule began, with its event.
+    pub(crate) async fn publish(&self, mut event: Execution) -> Result<Publication, PublicationFailure> {
+        let step = event.step(events::PUBLISH);
+        let published = self.publish_now().await;
+        step.end(match &published {
+            Ok(_) => Outcome::Success,
+            Err(_) => Outcome::Failure,
+        });
+        match &published {
+            Ok(published) => events::note_publication(&mut event, published, false),
+            Err(_) => event.note("failureKind", "publication-failed"),
+        }
+        conclude(event, published)
+    }
+
     /// Publishes with the configuration of this moment, then deletes the revisions no reader can use any more. It is not
     /// interrupted: whoever waits for it no more leaves it to its end.
-    pub(crate) async fn publish(&self) -> Result<Publication, PublicationFailure> {
+    async fn publish_now(&self) -> Result<served::Publication, Unpublished> {
         let (clock, files, trusted) = (self.clock, self.files.clone(), Arc::clone(&self.trusted));
+        let log = self.log.clone();
         let published = self.store.write(move |writer| {
             let now = clock.now();
             let read_settings = || files.read_effective().map(|config| ReportSettings::of(&config));
@@ -94,18 +119,23 @@ impl Publisher {
                 Err(PublishError::Settings(_)) => return Ok(None),
                 Err(PublishError::Store(error)) => return Err(error),
             };
-            remove_expired(writer, now);
+            let event = log.begin(events::RETENTION).with(events::PHASE, "publication");
+            events::end_retention(event, remove_expired(writer, now));
             Ok(Some(published))
         });
-        let Some(published) = published.await.map_err(|error| self.note_failure(&error))? else {
+        let published = published.await.map_err(|error| Unpublished {
+            failure: self.note_failure(&error),
+            cause: events::of_write(&error),
+        })?;
+        let published = published.ok_or_else(|| {
             report::publication_failed("configuration-refused", None);
-            return Err(PublicationFailure::Failed);
-        };
+            Unpublished {
+                failure: PublicationFailure::Failed,
+                cause: events::configuration_refused(),
+            }
+        })?;
         self.has_told_size.store(false, Ordering::Relaxed);
-        told(&published.revision, published.published_at).ok_or_else(|| {
-            report::publication_failed(StoreErrorReason::Corrupt.as_str(), None);
-            PublicationFailure::Failed
-        })
+        Ok(published)
     }
 
     /// Says why nothing was published.
@@ -128,9 +158,37 @@ impl Publisher {
 
 /// Deletes the revisions no reader can use any more, and gives back the memory that this took and a publication before
 /// it. They only take room, so nothing waits for them.
-pub(crate) fn remove_expired(writer: &mut StoreWriter, now: Timestamp) {
-    if let Err(error) = served::retain(writer, now).and_then(|_| writer.release_memory()) {
+pub(crate) fn remove_expired(writer: &mut StoreWriter, now: Timestamp) -> Result<RetainedRevisions, StoreError> {
+    let removed = served::retain(writer, now).and_then(|removed| writer.release_memory().map(|()| removed));
+    if let Err(error) = &removed {
         report::revisions_kept(error.reason());
+    }
+    removed
+}
+
+/// A publication that failed, and why, for the log of events.
+struct Unpublished {
+    failure: PublicationFailure,
+    cause: Cause,
+}
+
+/// Ends the event of a publication, and says what is served since.
+fn conclude(
+    event: Execution,
+    published: Result<served::Publication, Unpublished>,
+) -> Result<Publication, PublicationFailure> {
+    match published {
+        Ok(published) => {
+            event.end(Outcome::Success, None);
+            told(&published.revision, published.published_at).ok_or_else(|| {
+                report::publication_failed(StoreErrorReason::Corrupt.as_str(), None);
+                PublicationFailure::Failed
+            })
+        }
+        Err(Unpublished { failure, cause }) => {
+            event.end(Outcome::Failure, Some(cause));
+            Err(failure)
+        }
     }
 }
 

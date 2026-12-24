@@ -18,6 +18,8 @@ use crate::store::{Store, WriteError};
 pub(crate) enum ConfigurationError {
     #[error(transparent)]
     Refused(#[from] ConfigError),
+    #[error(transparent)]
+    NameRefused(ConfigError),
     /// What the store holds has to follow the configuration, and could not.
     #[error(transparent)]
     Store(#[from] WriteError),
@@ -96,7 +98,7 @@ impl ConfigurationWriter {
         let renamed = store.write(move |writer| match machine.rename(&label, writer, &files, &clock) {
             Ok(machine) => Ok(Ok(machine)),
             Err(NotRenamed::Store(error)) => Err(error),
-            Err(NotRenamed::Refused(refused)) => Ok(Err(ConfigurationError::Refused(refused))),
+            Err(NotRenamed::Refused(refused)) => Ok(Err(ConfigurationError::NameRefused(refused))),
             Err(NotRenamed::HalfWay) => {
                 // Before anything that waits for the store has its turn.
                 own_store.refuse_writes();
@@ -134,7 +136,10 @@ mod tests {
         fs::rename(files.machine_file(), &elsewhere).unwrap();
         symlink(&elsewhere, files.machine_file()).unwrap();
         let refused = writer.rename_machine(&machine, "Desk", &store).await;
-        assert!(matches!(refused, Err(ConfigurationError::Refused(_))), "{refused:?}");
+        assert!(
+            matches!(refused, Err(ConfigurationError::NameRefused(_))),
+            "{refused:?}"
+        );
         store.write(|_| Ok(())).await.unwrap();
 
         let kept = "CREATE TRIGGER kept BEFORE UPDATE ON usage_local_machine WHEN OLD.machine_label = 'Desk'

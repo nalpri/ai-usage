@@ -69,6 +69,13 @@ pub(crate) struct Job {
     queued_at: Timestamp,
 }
 
+impl Job {
+    /// How long it waited for its turn, in milliseconds.
+    pub(crate) fn queue_delay(self, now: Timestamp) -> u64 {
+        queue_delay(self.queued_at, now)
+    }
+}
+
 /// What became of a queued job when its turn came.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum Start {
@@ -207,7 +214,7 @@ impl State {
         }
         source.phase = JobPhase::Running { since: now };
         source.last_started_at = Some(now.into());
-        source.queue_delay_ms = Some(milliseconds(job.queued_at, now).min(LONGEST_QUEUE_DELAY));
+        source.queue_delay_ms = Some(job.queue_delay(now));
         source.reason = none();
         source.warnings = Vec::new();
         source.progress = None;
@@ -263,7 +270,7 @@ impl State {
                 let message = "The supported local input is no longer available.";
                 (LastOutcome::Skipped, told(ReasonCode::RunUnavailable, message))
             }
-            Err(RunFailure::Failed) => {
+            Err(RunFailure::Failed(_)) => {
                 let message = "The source run failed; previously stored data was preserved.";
                 (LastOutcome::Failed, told(ReasonCode::RunFailed, message))
             }
@@ -419,6 +426,11 @@ impl SourceState {
     }
 }
 
+/// How long something waited for its turn, in milliseconds, up to what a status can tell.
+pub(crate) fn queue_delay(queued_at: Timestamp, now: Timestamp) -> u64 {
+    milliseconds(queued_at, now).min(LONGEST_QUEUE_DELAY)
+}
+
 /// The time between two dates, by the clock that gave them. None passed when it was set back.
 fn milliseconds(from: Timestamp, to: Timestamp) -> u64 {
     let passed = Duration::try_from(to.duration_since(from)).unwrap_or_default();
@@ -448,6 +460,7 @@ mod tests {
     use ai_usage_control::document::Document as _;
 
     use super::*;
+    use crate::events;
     use crate::sources::RunReport;
 
     const SOURCE: SourceId = SourceId::ClaudeUsageLimits;
@@ -581,7 +594,7 @@ mod tests {
             ),
             (
                 "failed",
-                finished(&Err(RunFailure::Failed)),
+                finished(&Err(RunFailure::Failed(events::panicked()))),
                 (Scheduled, ReasonCode::RunFailed, Failed, 0, true),
             ),
             (
@@ -604,7 +617,11 @@ mod tests {
         assert_eq!(state().admit(SOURCE, at(9)), None);
         assert_eq!(queued().0.admit(SOURCE, at(9)), None);
         assert_eq!(running().admit(SOURCE, at(9)), None);
-        assert!(finished(&Err(RunFailure::Failed)).admit(SOURCE, at(9)).is_some());
+        assert!(
+            finished(&Err(RunFailure::Failed(events::panicked())))
+                .admit(SOURCE, at(9))
+                .is_some()
+        );
         let mut state = detected();
         state.set_enabled(SOURCE, false, at(9));
         assert_eq!(state.admit(SOURCE, at(9)), None);
@@ -657,6 +674,7 @@ mod tests {
             }],
             has_to_back_off: true,
             has_changed: false,
+            has_stored: false,
         };
         let mut state = finished(&Ok(report));
         assert!(state.schedule(SOURCE, at(305), at(5)));
@@ -673,7 +691,7 @@ mod tests {
         assert_eq!(state.entry(SOURCE).next_due_at, None);
         assert_eq!(state.start(job, at(305)), Start::Run);
         assert_eq!(state.entry(SOURCE).warnings, []);
-        state.finish(SOURCE, &Err(RunFailure::Failed), at(100_000));
+        state.finish(SOURCE, &Err(RunFailure::Failed(events::panicked())), at(100_000));
         let entry = state.entry(SOURCE);
         // A failure does not take the last success away, and no duration is longer than a status can tell.
         assert_eq!(entry.last_success_at, Some(at(5).into()));

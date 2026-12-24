@@ -41,6 +41,12 @@ pub fn answering() -> String {
     )
 }
 
+/// What an engine said without the copies of its events.
+pub fn own_words(said: &str) -> String {
+    let is_own = |line: &&str| !line.starts_with(r#"{"schemaVersion":2,"event":"wide-event","#);
+    said.split_inclusive('\n').filter(is_own).collect()
+}
+
 pub struct Machine {
     root: TempDir,
 }
@@ -118,11 +124,13 @@ impl Machine {
         Client::of(&self.paths()).unwrap()
     }
 
+    /// A program that takes nothing from the host: what it writes holds the name of its zone.
     pub fn program(&self, program: impl AsRef<std::ffi::OsStr>) -> Program {
         let mut program = Program::new(program);
         program
             .env_clear()
             .envs(self.environment())
+            .env("TZ", "Europe/Paris")
             .current_dir(self.root.path())
             .stdin(Stdio::null());
         program
@@ -134,14 +142,21 @@ impl Machine {
     }
 
     pub fn start_with(&self, arguments: &[&str], output: impl Into<Stdio>) -> Engine {
+        let mut engine = self.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+        engine.args(arguments).stdout(output);
+        self.start_program(engine)
+    }
+
+    /// Starts an engine, whatever program it is.
+    pub fn start_program(&self, engine: Program) -> Engine {
         let errors = std::fs::File::create(self.path("errors")).unwrap();
-        let engine = self
-            .program(env!("CARGO_BIN_EXE_ai-usage-engine"))
-            .args(arguments)
-            .stdout(output)
-            .stderr(errors)
-            .spawn()
-            .unwrap();
+        self.start_program_with(engine, errors)
+    }
+
+    /// Starts an engine whose standard error is `errors`. The file of the machine for it is empty.
+    pub fn start_program_with(&self, mut engine: Program, errors: impl Into<Stdio>) -> Engine {
+        std::fs::write(self.path("errors"), "").unwrap();
+        let engine = engine.stderr(errors).spawn().unwrap();
         Engine {
             process: engine,
             errors: self.path("errors"),
@@ -169,7 +184,11 @@ impl Machine {
     }
 
     pub async fn serve(&self) -> Engine {
-        let mut engine = self.start(&["serve", "--port", "0"]);
+        self.ready(self.start(&["serve", "--port", "0"])).await
+    }
+
+    /// The engine once it answers.
+    pub async fn ready(&self, mut engine: Engine) -> Engine {
         let deadline = Instant::now() + LONGEST;
         loop {
             if let Ok(status) = self.client().status().await
@@ -251,7 +270,11 @@ impl Engine {
         kill_process(pid, signal).unwrap();
     }
 
-    /// The code it ends with, and what it said after its start.
+    pub fn has_ended(&mut self) -> bool {
+        self.process.try_wait().unwrap().is_some()
+    }
+
+    /// The code it ends with, and what it said after its start, without the copies of its events.
     pub async fn ended(mut self) -> (Option<i32>, String) {
         let deadline = Instant::now() + LONGEST;
         loop {
@@ -269,7 +292,7 @@ impl Engine {
     }
 
     fn errors(&self) -> String {
-        let errors = std::fs::read_to_string(&self.errors).unwrap();
+        let errors = own_words(&std::fs::read_to_string(&self.errors).unwrap());
         errors.strip_prefix(NOTHING_LEFT).unwrap_or(&errors).to_owned()
     }
 }

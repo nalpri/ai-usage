@@ -7,6 +7,7 @@ use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_control::source_control::Progress;
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::Within;
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_sources::quota::QuotaHost;
 use tempfile::TempDir;
@@ -74,6 +75,7 @@ pub(super) fn run_of(source: SourceId) -> (Run, mpsc::Receiver<(SourceId, Progre
         cancellation: CancellationToken::new(),
         follows_a_stop: false,
         progress: ProgressReport { source, told },
+        within: Within::default(),
     };
     (run, progress)
 }

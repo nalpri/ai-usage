@@ -13,7 +13,7 @@ use futures_util::future::BoxFuture;
 
 use super::session_rows::{Collected, Unpublished};
 use super::{Detection, Host, Lane, Run, RunFailure, RunResult, Source};
-use crate::report;
+use crate::{events, report};
 
 const SOURCE: SourceId = SourceId::CodexSessions;
 
@@ -53,14 +53,14 @@ impl CodexSessions {
         let (read, run) = reading.await.map_err(|error| {
             if error.is_panic() {
                 report::source_failed(SOURCE, "collector-panicked");
-                return RunFailure::Failed;
+                return RunFailure::Failed(events::panicked());
             }
             RunFailure::Stopped
         })?;
         run.go_on()?;
         let collection = read.map_err(|error| {
             report::source_failed(SOURCE, error.reason());
-            RunFailure::Failed
+            RunFailure::Failed(events::of_history(&error))
         })?;
         let mut collection = collection.ok_or(RunFailure::InputGone)?;
         // They have no place in the store yet, and would stay in memory for as long as the rows are stored.
@@ -121,7 +121,8 @@ mod tests {
         // Its place is taken by something else, which is no reason to say that there is no history.
         fs::write(machine.path(".codex/sessions"), "").unwrap();
         let (run, _progress) = run_of(SOURCE);
-        assert_eq!(source.run(run).await, Err(RunFailure::Failed));
+        let result = source.run(run).await;
+        assert!(matches!(result, Err(RunFailure::Failed(_))), "{result:?}");
     }
 
     /// The history of one Session, with what `event` adds to it.

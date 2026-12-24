@@ -137,11 +137,13 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         let warnings = warnings::told(definition.label, warnings, host.clock.now());
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
         run.go_on()?;
+        let has_changed = unpublished.take();
         Ok(RunReport {
             input_count: row_count,
             output_count: row_count,
             warnings,
-            has_changed: unpublished.take(),
+            has_changed,
+            has_stored: has_changed,
             has_to_back_off: false,
         })
     }
@@ -371,7 +373,7 @@ mod tests {
         collector.connect().execute_batch(refuse).unwrap();
         let (failing, _progress) = run_of(SOURCE);
         let result = collector.store(batches(["one", "two"]), &["one"], &failing).await;
-        assert_eq!(result, Err(RunFailure::Failed));
+        assert!(matches!(result, Err(RunFailure::Failed(_))), "{result:?}");
         assert_eq!(collector.active(), [""; 0]);
     }
 }
