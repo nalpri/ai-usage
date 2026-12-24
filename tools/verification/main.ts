@@ -8,9 +8,9 @@ import { openLikeReference } from './candidate/tree';
 import { withheldIfPrivate } from './checks';
 import { rejectionsExpectedOf } from './faults/mutation';
 import { MUTATIONS } from './faults/mutations';
-import { BASELINE_PATH, emptyBaseline, loadBaseline, type Repetition, rejectBaseline } from './measure/baseline';
+import { BASELINE_PATH, emptyBaseline, loadBaseline, rejectBaseline } from './measure/baseline';
 import { measureWorkload, withWorkload, writeBaseline } from './measure/campaign';
-import { judgeMeasured, measureCandidate, workloadsForCandidate } from './measure/candidate';
+import { judgeMeasured, type MeasuredWorkload, measureCandidate, workloadsForCandidate } from './measure/candidate';
 import { judgeBaseline, loadBudgets } from './measure/judge';
 import { endure } from './measure/small-machine';
 import { WORKLOADS } from './measure/workloads';
@@ -186,9 +186,14 @@ const runCandidateMeasure = async ([directory, ...requested]: readonly string[])
   const tree = await materializeWebReference(pin, { repository: REPOSITORY });
   return await withTemporaryDirectory(async (temporaryDirectory) => {
     const { commit, implementation, sha256 } = await openLikeReference(directory, tree, temporaryDirectory);
-    const measured: Record<string, readonly Repetition[]> = {};
+    const reference = { adapter: referenceAdapter, tree };
+    const measured: Record<string, MeasuredWorkload> = {};
     for (const workload of workloads) {
-      measured[workload.id] = await measureCandidate(workload, implementation, temporaryDirectory);
+      measured[workload.id] = await measureCandidate(
+        workload,
+        { candidate: implementation, reference },
+        temporaryDirectory,
+      );
       report(`${workload.id}: measured`);
     }
     const budgets = await loadBudgets();

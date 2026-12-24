@@ -1,15 +1,20 @@
 import { describe, expect, test } from 'bun:test';
-import type { Baseline, Repetition } from './baseline';
-import { judgeMeasured, workloadsForCandidate } from './candidate';
+import type { Baseline } from './baseline';
+import { judgeMeasured, type MeasuredRun, type MeasuredWorkload, workloadsForCandidate } from './candidate';
 import type { Budgets } from './judge';
 import type { Counters } from './reading';
 
-const run = (counters: Counters): Repetition => ({
-  readings: [
-    { counters: { publications: 1, sourceRuns: 3, unsuccessfulRuns: 0, ...counters }, missing: [], phase: 'start' },
-  ],
+const SOURCES = { 'claude.usage-limits': { runs: 1, successes: 0 }, 'opencode.sessions': { runs: 2, successes: 2 } };
+const DONE: Counters = { publications: 2, quotaPublications: 1, sourceRuns: 3, unsuccessfulRuns: 1 };
+
+type Ran = Extract<MeasuredRun, { readonly readings: unknown }>;
+const run = (counters: Counters, sources: Ran['sources'] = SOURCES): Ran => ({
+  readings: [{ counters: { ...DONE, ...counters }, missing: [], phase: 'start' }],
+  sources,
 });
-const five = (repetition: Repetition): Repetition[] => Array.from({ length: 5 }, () => repetition);
+const five = <Run>(repetition: Run): Run[] => Array.from({ length: 5 }, () => repetition);
+/** Beside a run of the reference that did all it has to. */
+const beside = (...repetitions: readonly MeasuredRun[]): MeasuredWorkload => ({ reference: run({}), repetitions });
 
 const REFERENCE: Baseline = {
   host: { architecture: 'x64', cores: 1, kernel: '6', memoryGiB: 1 },
@@ -40,32 +45,73 @@ const BUDGETS: Budgets = {
   version: 1,
 };
 
+const besideReference = (...repetitions: readonly MeasuredRun[]) =>
+  judgeMeasured(BUDGETS, REFERENCE, { incremental: beside(...repetitions) }).besideReference;
+
 describe('what was measured of a candidate', () => {
   test('is held to the budgets of the workloads that ran, not to the numbers of the reference', () => {
-    const { besideReference, judgements } = judgeMeasured(BUDGETS, REFERENCE, {
-      incremental: five(run({ residentPeakBytes: 11 })),
-    });
-    expect(besideReference).toEqual([]);
-    expect(judgements.map(({ criterion: id, verdict }) => [id, verdict])).toEqual([['memory', 'exceeded']]);
+    const measured = { incremental: beside(...five(run({ residentPeakBytes: 11 }))) };
+    const judged = judgeMeasured(BUDGETS, REFERENCE, measured);
+    expect(judged.besideReference).toEqual([]);
+    expect(judged.judgements.map(({ criterion: id, verdict }) => [id, verdict])).toEqual([['memory', 'exceeded']]);
   });
 
-  test('does not look cheap for work that was left out, or for a run that failed', () => {
-    const [first, ...others] = five(run({ residentPeakBytes: 1 }));
-    const idle = run({ residentPeakBytes: 1, sourceRuns: 0 });
+  test('does not look cheap for work that was left out', () => {
+    const idle = run({ sourceRuns: 0, unsuccessfulRuns: 0 }, {});
+    expect(besideReference(run({}), idle, idle)).toEqual([
+      { code: 'measure.less-work', identity: 'incremental/start' },
+      { code: 'measure.less-work', identity: 'incremental/claude.usage-limits' },
+      { code: 'measure.less-work', identity: 'incremental/opencode.sessions' },
+    ]);
+    // As many runs, and as many that failed, but of something else.
+    const { 'claude.usage-limits': quota } = SOURCES;
     expect(
-      judgeMeasured(BUDGETS, REFERENCE, { incremental: [idle, idle, ...others.slice(1)] }).besideReference,
-    ).toEqual([{ code: 'measure.less-work', identity: 'incremental/start' }]);
-    const failed = judgeMeasured(BUDGETS, REFERENCE, {
-      incremental: [first as Repetition, { failure: 'measure.stopped' }],
+      besideReference(run({}, { 'claude.usage-limits': quota, 'codex.sessions': { runs: 2, successes: 2 } })),
+    ).toEqual([{ code: 'measure.less-work', identity: 'incremental/opencode.sessions' }]);
+    const reversed = {
+      'claude.usage-limits': { runs: 1, successes: 1 },
+      'opencode.sessions': { runs: 2, successes: 1 },
+    };
+    expect(besideReference(run({}, reversed))).toEqual([
+      { code: 'measure.failed-work', identity: 'incremental/opencode.sessions' },
+    ]);
+  });
+
+  test('publishes as often as its Sessions make necessary, and need not for a quota', () => {
+    expect(besideReference(run({ publications: 1, quotaPublications: 0 }))).toEqual([]);
+    expect(besideReference(run({ publications: 1 }))).toEqual([
+      { code: 'measure.fewer-publications', identity: 'incremental/start' },
+    ]);
+    expect(besideReference(run({ publications: 3 }))).toEqual([
+      { code: 'measure.more-publications', identity: 'incremental/start' },
+    ]);
+  });
+
+  test('is not whole with a run that failed, on either side', () => {
+    const failed = { failure: 'measure.stopped' };
+    const { besideReference: found, judgements } = judgeMeasured(BUDGETS, REFERENCE, {
+      incremental: beside(run({}), failed),
     });
-    expect(failed.besideReference).toEqual([{ code: 'measure.stopped', identity: 'incremental' }]);
-    expect(failed.judgements.map(({ verdict }) => verdict)).toEqual(['incomplete']);
+    expect(found).toEqual([{ code: 'measure.stopped', identity: 'incremental' }]);
+    expect(judgements.map(({ verdict }) => verdict)).toEqual(['incomplete']);
+    const alone = [{ code: 'measure.nothing-to-compare-with', identity: 'incremental' }];
+    for (const reference of [failed, run({}, {})]) {
+      const measured = { incremental: { reference, repetitions: [run({})] } };
+      expect(judgeMeasured(BUDGETS, REFERENCE, measured).besideReference).toEqual(alone);
+    }
+    expect(
+      judgeMeasured(BUDGETS, { ...REFERENCE, workloads: {} }, { incremental: beside(run({})) }).besideReference,
+    ).toEqual(alone);
   });
 });
 
-test('a candidate is asked nothing that only the reference understands', () => {
+test('a candidate is asked nothing that only the reference understands, or that it never does', () => {
   expect(workloadsForCandidate(['incremental']).map(({ id }) => id)).toEqual(['incremental']);
-  expect(workloadsForCandidate([]).map(({ id }) => id)).not.toContain('surfaces');
+  const every = workloadsForCandidate([]).map(({ id }) => id);
+  expect(every).toContain('publication-50000');
+  expect(every).not.toContain('publication-160000');
+  expect(every).not.toContain('surfaces');
+  expect(() => workloadsForCandidate(['publication-160000'])).toThrow('never finishes');
   expect(() => workloadsForCandidate(['surfaces'])).toThrow('only the reference understands');
   expect(() => workloadsForCandidate(['nothing'])).toThrow('no workload nothing');
 });

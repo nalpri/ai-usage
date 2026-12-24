@@ -2,13 +2,16 @@ import { mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import type { Rejection } from '../checks';
 import { concurrently } from '../concurrently';
+import { byCodeUnit } from '../digest';
 import type { Implementation } from '../packets/comparisons';
 import { VerificationRefusal } from '../refusal';
+import { overheard } from '../replay/confidential';
 import { INNER } from '../sandbox/environment';
 import { withSandbox } from '../sandbox/sandbox';
 import { type Baseline, REPETITIONS, type Repetition } from './baseline';
 import { type Budgets, compareReadings, type Judgement, judge } from './judge';
 import type { Reading } from './reading';
+import { readTimeline, type SourceRun, SUCCESS } from './timeline';
 import { AT, machineWith, prepareMachine, WORKLOADS, type Workload } from './workloads';
 
 /** As long as the reference has, in `campaign.ts`. */
@@ -19,6 +22,9 @@ const [PATIENCE_MS, LIFETIME_MS] = [600_000, 1_800_000];
  * The other workloads talk to the engine alone, whose protocol a candidate shares.
  */
 const NEEDS_THE_REFERENCE: ReadonlySet<string> = new Set(['quota-only', 'responsiveness', 'surfaces']);
+
+/** One is more than the reference can do. An engine that does nothing there would look as good as one that can. */
+const hasReference = ({ failsWith }: Workload): boolean => failsWith === undefined;
 
 /** The workloads to run on a candidate: those that are named, or every one that can be. */
 export const workloadsForCandidate = (requested: readonly string[]): readonly Workload[] => {
@@ -33,8 +39,34 @@ export const workloadsForCandidate = (requested: readonly string[]): readonly Wo
       `The workload ${impossible} asks a page or the command line in a way that only the reference understands.`,
     );
   }
-  return WORKLOADS.filter(({ id }) => (requested.length === 0 ? !NEEDS_THE_REFERENCE.has(id) : requested.includes(id)));
+  const named = WORKLOADS.filter(({ id }) =>
+    requested.length === 0 ? !NEEDS_THE_REFERENCE.has(id) : requested.includes(id),
+  );
+  const alone = named.find((workload) => !hasReference(workload));
+  if (alone !== undefined && requested.length > 0) {
+    throw new VerificationRefusal(
+      'measure.nothing-to-compare-with',
+      `The reference never finishes the workload ${alone.id}, so that nothing says what a candidate has to do in it.`,
+    );
+  }
+  return named.filter(hasReference);
 };
+
+/** How often each source ran, by its name, and how often it ended well. By the account the engine gives of itself. */
+type RunsOfSources = Readonly<Record<string, { readonly runs: number; readonly successes: number }>>;
+
+/** One run of a workload, or why there is none. */
+export type MeasuredRun =
+  | { readonly failure: string }
+  | { readonly readings: readonly Reading[]; readonly sources: RunsOfSources };
+
+const countBySource = (runs: readonly SourceRun[]): RunsOfSources =>
+  Object.fromEntries(
+    [...new Set(runs.map(({ id }) => id))].sort(byCodeUnit).map((source) => {
+      const own = runs.filter(({ id }) => id === source);
+      return [source, { runs: own.length, successes: own.filter(({ outcome }) => outcome === SUCCESS).length }];
+    }),
+  );
 
 /**
  * One workload on a machine of its own. `campaign.ts` does the same for the reference, without the libraries that native
@@ -44,7 +76,7 @@ const runOnce = async (
   { machine, memoryBytes, patienceMs = PATIENCE_MS, run }: Workload,
   { adapter, ...implementation }: Implementation,
   temporaryDirectory: string,
-): Promise<readonly Reading[]> => {
+): Promise<MeasuredRun> => {
   const options = { adapter, clock: { at: AT, mode: 'advancing' }, patienceMs } as const;
   const { home, product } = adapter.places;
   return await withSandbox(
@@ -57,23 +89,42 @@ const runOnce = async (
     },
     async (sandbox) => {
       await prepareMachine(sandbox, options, machine);
-      return await run(sandbox, options);
+      const runs: SourceRun[] = [];
+      // The readings tell how many runs there were and not of what, and those of the reference are kept as they are.
+      const heard = overheard(sandbox, ({ ending, exitCode, stdout }, { command }) => {
+        const isWhole = ending === 'exited' && exitCode === 0;
+        if (isWhole && command.some((part) => part.endsWith('/watch-engine.ts'))) {
+          runs.push(...readTimeline(stdout).runs);
+        }
+      });
+      const readings = await run(heard, options);
+      return { readings, sources: countBySource(runs) };
     },
   );
 };
 
-/** As many runs as the reference has, one at a time unless the workload mostly waits. One that fails is kept as one. */
-export const measureCandidate = (
+export interface MeasuredWorkload {
+  /** Only for what its sources did, which the recorded runs do not say. Its numbers are the recorded ones. */
+  readonly reference: MeasuredRun;
+  readonly repetitions: readonly MeasuredRun[];
+}
+
+/**
+ * As many runs of the candidate as the reference has, and one of the reference: one at a time, unless the workload
+ * mostly waits. One that fails is kept as one.
+ */
+export const measureCandidate = async (
   workload: Workload,
-  candidate: Implementation,
+  { candidate, reference }: { readonly candidate: Implementation; readonly reference: Implementation },
   temporaryDirectory: string,
-): Promise<Repetition[]> =>
-  concurrently(
-    Array.from({ length: REPETITIONS }, () => workload),
-    workload.isWaiting === true ? REPETITIONS : 1,
-    async (each): Promise<Repetition> => {
+): Promise<MeasuredWorkload> => {
+  const implementations = [reference, ...Array.from({ length: REPETITIONS }, () => candidate)];
+  const [ofReference, ...repetitions] = await concurrently(
+    implementations,
+    workload.isWaiting === true ? implementations.length : 1,
+    async (implementation): Promise<MeasuredRun> => {
       try {
-        return { readings: await runOnce(each, candidate, temporaryDirectory) };
+        return await runOnce(workload, implementation, temporaryDirectory);
       } catch (error) {
         if (!(error instanceof VerificationRefusal)) {
           throw error;
@@ -82,9 +133,11 @@ export const measureCandidate = (
       }
     },
   );
+  return { reference: ofReference as MeasuredRun, repetitions };
+};
 
 /** The runs of each workload, by its name. */
-export type Measured = Readonly<Record<string, readonly Repetition[]>>;
+export type Measured = Readonly<Record<string, MeasuredWorkload>>;
 
 export interface MeasuredCandidate {
   /** Work it leaves out, or does where no budget of the engine would show it. */
@@ -92,31 +145,66 @@ export interface MeasuredCandidate {
   readonly judgements: readonly Judgement[];
 }
 
-const rejectionsOf = (workload: string, reference: Repetition | undefined, candidate: Repetition): Rejection[] => {
+/** Reports that something else than a quota made necessary. Whether a quota alone is worth one, a port may decide. */
+const ownPublications = ({ counters: { publications = 0, quotaPublications = 0 } }: Reading): number =>
+  publications - quotaPublications;
+
+const fewerPublications = (reference: readonly Reading[], candidate: readonly Reading[]): Rejection[] =>
+  reference.flatMap((expected) => {
+    const observed = candidate.find(({ phase }) => phase === expected.phase);
+    return observed !== undefined && ownPublications(observed) < ownPublications(expected)
+      ? [{ code: 'measure.fewer-publications', identity: expected.phase }]
+      : [];
+  });
+
+/** A source that ran less often than in the reference, or ended well less often, whatever ran in its place. */
+const lessOfSources = (reference: RunsOfSources, candidate: RunsOfSources): Rejection[] =>
+  Object.entries(reference).flatMap(([source, expected]) => {
+    const { runs, successes } = candidate[source] ?? { runs: 0, successes: 0 };
+    if (runs < expected.runs) {
+      return [{ code: 'measure.less-work', identity: source }];
+    }
+    return successes < expected.successes ? [{ code: 'measure.failed-work', identity: source }] : [];
+  });
+
+/** Whether the events of its engine were all read, and tell of any run. Otherwise nothing would be held against it. */
+const tellsItsSources = (run: MeasuredRun): run is Extract<MeasuredRun, { readonly sources: unknown }> =>
+  'sources' in run && Object.keys(run.sources).length > 0 && run.readings.every(({ missing }) => missing.length === 0);
+
+const rejectionsOf = (
+  recorded: Repetition | undefined,
+  reference: MeasuredRun,
+  candidate: MeasuredRun,
+): Rejection[] => {
   if ('failure' in candidate) {
-    return [{ code: candidate.failure, identity: workload }];
+    return [{ code: candidate.failure }];
   }
-  // One workload is more than the reference can do. Nothing stands beside a candidate that can.
-  return reference === undefined || 'failure' in reference
-    ? []
-    : compareReadings(reference.readings, candidate.readings).map(({ code, identity }) => ({
-        code,
-        identity: `${workload}/${identity}`,
-      }));
+  if (recorded === undefined || 'failure' in recorded || !tellsItsSources(reference)) {
+    return [{ code: 'measure.nothing-to-compare-with' }];
+  }
+  return [
+    ...compareReadings(recorded.readings, candidate.readings),
+    ...fewerPublications(recorded.readings, candidate.readings),
+    ...lessOfSources(reference.sources, candidate.sources),
+  ];
 };
 
 /** What was measured of a candidate against the budgets, and run by run beside what the reference did. */
-export const judgeMeasured = (budgets: Budgets, reference: Baseline, measured: Measured): MeasuredCandidate => {
-  const found = Object.entries(measured).flatMap(([id, repetitions]) =>
-    repetitions.flatMap((repetition, index) =>
-      rejectionsOf(id, reference.workloads[id]?.repetitions[index] as Repetition | undefined, repetition),
-    ),
+export const judgeMeasured = (budgets: Budgets, baseline: Baseline, measured: Measured): MeasuredCandidate => {
+  const found = Object.entries(measured).flatMap(([id, { reference, repetitions }]) =>
+    repetitions.flatMap((repetition, index) => {
+      const recorded = baseline.workloads[id]?.repetitions[index] as Repetition | undefined;
+      return rejectionsOf(recorded, reference, repetition).map(({ code, identity }) => ({
+        code,
+        identity: identity === undefined ? id : `${id}/${identity}`,
+      }));
+    }),
   );
   return {
     besideReference: [...new Map(found.map((each) => [`${each.code} ${each.identity}`, each])).values()],
     judgements: budgets.criteria.flatMap((criterion) => {
-      const repetitions = measured[criterion.workload];
-      return repetitions === undefined ? [] : [judge(criterion, repetitions)];
+      const ofWorkload = measured[criterion.workload];
+      return ofWorkload === undefined ? [] : [judge(criterion, ofWorkload.repetitions)];
     }),
   };
 };
