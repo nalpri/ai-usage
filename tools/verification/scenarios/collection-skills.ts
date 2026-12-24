@@ -187,12 +187,11 @@ const [GROWING_START, GROWING_END] = ((): readonly [string, string] => {
   ];
 })();
 
-const CUT_LIST = skillList(secondOf(startOf(DAMAGED), 7), [LISTED_ALPHA]).slice(0, -1);
 const damaged = (at: string): string[] => [
   command('no instant', 'call_undated', `cat ${ALPHA} ${BETA}`),
   skillList('no instant', [LISTED_ALPHA]),
   command(secondOf(at, 6), 'call_cut', `cat ${ALPHA}`).slice(0, -1),
-  CUT_LIST,
+  skillList(secondOf(at, 7), [LISTED_ALPHA]).slice(0, -1),
   command(secondOf(at, 8), 'call_whole', `cat ${ALPHA}`),
 ];
 
@@ -213,8 +212,7 @@ const mentioning = (at: string): string[] => {
   ];
 };
 
-const requested = (number: number): JsonValue & object =>
-  claudeRequest(sessionId(number), startOf(number), 'Synthetic');
+const requested = (number: number) => claudeRequest(sessionId(number), startOf(number), 'Synthetic');
 const calling = (number: number, second: number): ClaudeCall => ({
   at: secondOf(startOf(number), second),
   id: `${number}-${second}`,
@@ -311,7 +309,6 @@ const TAKEN_UP_AT = startOf(TWO_FILES).replace('T09', 'T19');
 const GROWN: Fixture['files'] = {
   ...appended(transcript(WAITING, WAITING_END)),
   ...appended(fileOf(GROWING, GROWING_END)),
-  ...appended(fileOf(DAMAGED, linesOf([CUT_LIST]))),
   ...archived(ARCHIVE),
   ...nameless(MOST + 1),
   ...fileOf(
@@ -320,6 +317,7 @@ const GROWN: Fixture['files'] = {
       session(
         TWO_FILES,
         (at) => [
+          skillList(secondOf(at, 4), [LISTED_ALPHA]).slice(0, -1),
           skillList(secondOf(at, 4), [
             '- alpha: Moved meanwhile. (file: /opt/moved/SKILL.md)',
             `- tools:beta: New meanwhile. (file: ${BETA})`,
@@ -538,7 +536,7 @@ export const collectionSkills: Scenario = {
       // Of the damaged Session: a list and a call without a date, and one of each that is cut. A call without a date
       // counts for each Skill that it reads. Of the rollout without a Session: all that is taken from it, and that there
       // is more. Until the archive is whole, it may hold a list and a call. The growing rollout ends in half a call at
-      // first, which counts for a call too, and the damaged one gets another list that is cut.
+      // first, which counts for a call too. The Session that is taken up again begins with a list that is cut.
       expected: {
         first: {
           lists: { cut: 0, left: 2 + MOST + 1 },
