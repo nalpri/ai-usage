@@ -1,7 +1,8 @@
 import { announcements, history } from '@ai-usage/api-client/quota';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { WebContractClient } from '@ai-usage/web-contract';
-import { isPublicErrorFamily, PublicErrorData } from '@ai-usage/web-contract/errors';
+import { PublicErrorData } from '@ai-usage/web-contract/errors';
+import { rpcErrorFamilies } from '@ai-usage/web-contract/rpc-error-families';
 import { type ClientLink, createORPCClient, type InferClientContext, ORPCError } from '@orpc/client';
 import { createORPCSvelteQueryUtils } from '@orpc/svelte-query';
 import { isSuccess } from 'effect/Result';
@@ -42,19 +43,19 @@ const served = {
 
 const decodePublicErrorData = decodeOwned(PublicErrorData);
 
-/** The errors of the contract, which pages tell apart from a failure on the way. */
-const isPublic = ({ code, data }: Failure): boolean =>
-  isPublicErrorFamily(code) && isSuccess(decodePublicErrorData(data));
+/** An error that this procedure declares. Pages show its words, and tell any other as a failure of the server. */
+const isDeclared = (path: readonly string[], { code, data }: Omit<Failure, 'message'>): boolean =>
+  (rpcErrorFamilies[path.join('/')] ?? []).includes(code) && isSuccess(decodePublicErrorData(data));
 
 /** What the current client rejects with, for the same thing seen by the pages. */
-const rejectionOf = (failure: Failure, status: number | null): Error => {
+const rejectionOf = (path: readonly string[], failure: Failure, status: number | null): Error => {
   if (status === null) {
     return new TypeError('Failed to fetch', { cause: failure });
   }
   const { code, data, message } = failure;
   return new ORPCError(code, {
     data,
-    defined: isPublic(failure),
+    defined: isDeclared(path, failure),
     message,
     // An answer of another shape may come with a status that is none of an error.
     ...(status < 400 ? {} : { status }),
@@ -81,10 +82,12 @@ const linkOf = (headers: CallOptions['headers']): ClientLink<InferClientContext<
     signal?.throwIfAborted();
     const operation = operationAt(path);
     if (operation === undefined) {
-      throw new ORPCError('Unavailable', {
-        data: { reason: 'operation-not-served' },
-        defined: true,
+      const missing = { code: 'Unavailable', data: { reason: 'operation-not-served' } };
+      throw new ORPCError(missing.code, {
+        data: missing.data,
+        defined: isDeclared(path, missing),
         message: `This server does not answer ${path.join('.')} yet.`,
+        status: 501,
       });
     }
     const called = await operation(input, {
@@ -94,7 +97,7 @@ const linkOf = (headers: CallOptions['headers']): ClientLink<InferClientContext<
     if (called.ok) {
       return called.value;
     }
-    throw rejectionOf(called.error, called.status);
+    throw rejectionOf(path, called.error, called.status);
   },
 });
 
