@@ -113,10 +113,12 @@ fn stores_hold_what_the_typescript_store_would_hold() {
 /// Counts what the operations did, to see that every rule was met.
 fn count(met: &mut BTreeMap<String, u64>, answer: &Value) {
     for (name, value) in answer.as_object().into_iter().flatten() {
-        let (name, times) = match value {
-            Value::String(message) => (message.as_str(), 1),
-            Value::Bool(is_so) => (name.as_str(), u64::from(*is_so)),
-            other => (name.as_str(), other.as_u64().unwrap()),
+        let (name, times) = if let Some(message) = value.as_str() {
+            (message, 1)
+        } else if let Some(is_so) = value.as_bool() {
+            (name.as_str(), u64::from(is_so))
+        } else {
+            (name.as_str(), value.as_u64().unwrap())
         };
         *met.entry(name.to_owned()).or_default() += times;
     }

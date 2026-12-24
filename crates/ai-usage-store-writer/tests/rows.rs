@@ -140,7 +140,9 @@ fn sequences_leave_the_tables_that_the_typescript_store_left() {
                     }
                     _ => {
                         let rows = rows.get(table).cloned().unwrap_or_default().join("\n");
-                        json!(hex::encode(Sha256::digest(rows))[..16])
+                        let mut digest = hex::encode(Sha256::digest(rows));
+                        digest.truncate(16);
+                        json!(digest)
                     }
                 };
                 assert_eq!(&found, expected, "{table} after {at}");

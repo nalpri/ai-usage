@@ -14,7 +14,6 @@ use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::rows::import::import_batch;
 use ai_usage_store_writer::rows::relabel::update_machine_label;
 use ai_usage_store_writer::rows::retire::retire_sessions;
-use jiff::Timestamp;
 use rows_steps::{clock, collected};
 use rusqlite::{Connection, ErrorCode};
 use serde_json::json;
@@ -87,11 +86,12 @@ fn killed_process() {
         return;
     };
     let store = Path::new(&store);
-    let first = pass_of(store) + 1;
+    let mut pass = pass_of(store);
     let mut writer = StoreWriter::open(store, &clock()).unwrap();
     let sessions = sessions();
-    for pass in first.. {
-        let now = Timestamp::now();
+    loop {
+        pass += 1;
+        let now = clock().now();
         let rows = rows(pass);
         println!("\n{} {}", OPERATIONS[0], pass - 1);
         import_batch(&mut writer, &machine(pass - 1), rows, now).unwrap();
@@ -107,11 +107,11 @@ fn times_of(store: &Path) -> [Duration; 3] {
     let mut writer = StoreWriter::open(store, &clock()).unwrap();
     let rows = rows(1);
     let begun = Instant::now();
-    import_batch(&mut writer, &machine(0), rows, Timestamp::now()).unwrap();
+    import_batch(&mut writer, &machine(0), rows, clock().now()).unwrap();
     let imported = begun.elapsed();
-    update_machine_label(&mut writer, &machine(1), Timestamp::now()).unwrap();
+    update_machine_label(&mut writer, &machine(1), clock().now()).unwrap();
     let relabelled = begun.elapsed();
-    retire_sessions(&mut writer, &machine(1), "codex", &sessions(), Timestamp::now()).unwrap();
+    retire_sessions(&mut writer, &machine(1), "codex", &sessions(), clock().now()).unwrap();
     [imported, relabelled - imported, begun.elapsed() - relabelled]
 }
 
