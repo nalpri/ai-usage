@@ -118,11 +118,13 @@ impl Machine {
         Client::of(&self.paths()).unwrap()
     }
 
+    /// A program that takes nothing from the host: what it writes holds the name of its zone.
     pub fn program(&self, program: impl AsRef<std::ffi::OsStr>) -> Program {
         let mut program = Program::new(program);
         program
             .env_clear()
             .envs(self.environment())
+            .env("TZ", "Europe/Paris")
             .current_dir(self.root.path())
             .stdin(Stdio::null());
         program
