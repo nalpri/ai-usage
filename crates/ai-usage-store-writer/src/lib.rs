@@ -7,7 +7,6 @@
 mod backup;
 mod fleet_order;
 mod lease;
-mod machine;
 mod migration;
 mod private_store;
 mod projection;
@@ -18,5 +17,4 @@ mod writer;
 
 pub use backup::{BackupKind, BackupManifest, StoreBackup, back_up};
 pub use lease::{LeaseError, LeaseInspection, LeaseRequest, LeaseState, WriterLease, inspect_lease};
-pub use machine::record_local_machine;
 pub use writer::StoreWriter;

@@ -6,13 +6,14 @@ mod older_stores;
 mod rows_steps;
 
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 use ai_usage_domain::stored_row::RowMachine;
 use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
 use ai_usage_store::StoreErrorReason;
 use ai_usage_store_writer::StoreWriter;
-use ai_usage_store_writer::rows::import::{RowImport, import_batch};
+use ai_usage_store_writer::rows::import::{RowImport, import_batch, import_collection};
 use ai_usage_store_writer::rows::relabel::update_machine_label;
 use ai_usage_store_writer::rows::retire::{Retired, retire_sessions};
 use jiff::Timestamp;
@@ -359,24 +360,35 @@ fn a_name_of_a_machine_that_is_no_text_leaves_the_others_in_order() {
     assert_eq!(store.read::<String>(shown), ["Attic", "Desk"]);
 }
 
-/// The readers of the two counters only ask whether each is the one they know. `rows_typescript.rs` publishes both stores.
 #[test]
-fn a_pass_stores_the_same_rows_in_one_batch_or_in_many() {
+fn a_collection_is_the_same_in_one_batch_or_in_many() {
     let rows: Vec<UsageRow> = (0..9).map(|place| session(&place.to_string(), place)).collect();
     let (mut whole, mut parts) = (Store::new(), Store::new());
-    whole.import(&rows, MORNING);
-    for batch in rows.chunks(2) {
-        parts.import(batch, MORNING);
-    }
-    assert_eq!((whole.generation(), parts.generation()), (1, 5));
-    let machines = "SELECT value FROM usage_store_metadata WHERE key = 'machine_fleet_generation'";
-    assert_eq!(
-        (whole.read::<i64>(machines), parts.read::<i64>(machines)),
-        (vec![1], vec![5])
-    );
-    for table in ["usage_rows", "usage_machine_fleet_order"] {
+    let expected = whole.import(&rows, MORNING);
+    let batches = rows
+        .chunks(2)
+        .map(|batch| ControlFlow::<(), _>::Continue(batch.to_vec()));
+    let import = import_collection(&mut parts.writer, &desk(), batches, instant(MORNING)).unwrap();
+    assert_eq!(import, ControlFlow::Continue(expected));
+    for table in ["usage_rows", "usage_machine_fleet_order", "usage_store_metadata"] {
         assert_eq!(whole.rows(table), parts.rows(table));
     }
+}
+
+#[test]
+fn a_collection_that_is_given_up_leaves_the_store_as_it_was() {
+    let mut store = Store::new();
+    store.import(&[session("one", 1)], MORNING);
+    let tables = ["usage_rows", "usage_machine_fleet_order", "usage_store_metadata"];
+    let before = tables.map(|table| store.rows(table));
+    let batches = [
+        ControlFlow::Continue(vec![session("one", 2), session("two", 2)]),
+        ControlFlow::Break("told to stop"),
+        ControlFlow::Continue(vec![session("three", 2)]),
+    ];
+    let import = import_collection(&mut store.writer, &desk(), batches, instant(MORNING)).unwrap();
+    assert_eq!(import, ControlFlow::Break("told to stop"));
+    assert_eq!(tables.map(|table| store.rows(table)), before);
 }
 
 #[test]

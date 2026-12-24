@@ -16,7 +16,7 @@ use std::time::Duration;
 use ai_usage_config::private_files::ensure_private_directory;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavior, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest as _, Sha256};
@@ -30,8 +30,13 @@ const BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// The start of 2100. From 2038 on a zone changes each year by the same rule.
 const LAST_CHANGE_OF_A_ZONE: i64 = 4_102_444_800;
 
+/// Says that a database is such a cache: `aiuc`. Its path is a setting, and may be the one of the store or of a database
+/// of another program.
+const OWNER: i64 = 0x6169_7563;
 /// Of the table. What an entry holds has a version of its own, in its [`Method`].
-const LAYOUT: u32 = 2;
+const LAYOUT: i64 = 2;
+/// What a database says that nobody wrote to yet, as its owner and as its layout.
+const NOTHING: i64 = 0;
 
 pub(crate) struct FileCache<Reading> {
     connection: Option<Connection>,
@@ -109,6 +114,8 @@ enum CacheError {
     Io(#[from] io::Error),
     #[error("the cache is a link, or has another name")]
     Unsafe,
+    #[error("the database holds something else")]
+    Foreign,
 }
 
 impl<Reading: DeserializeOwned + Serialize> FileCache<Reading> {
@@ -200,34 +207,51 @@ impl<Reading: DeserializeOwned + Serialize> FileCache<Reading> {
 
 fn connect(path: &Path) -> Result<Connection, CacheError> {
     ensure_private_directory(path.parent().ok_or(CacheError::Unsafe)?)?;
-    make_private(path)?;
-    let connection = Connection::open_with_flags(
+    make_unless_there(path)?;
+    let mut connection = Connection::open_with_flags(
         database_path(path)?,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
-    let found: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if found != LAYOUT {
-        connection.execute_batch(&format!(
-            "BEGIN IMMEDIATE;
-             DROP TABLE IF EXISTS readings;
-             CREATE TABLE readings (
-                 path TEXT PRIMARY KEY NOT NULL,
-                 seal BLOB NOT NULL,
-                 reading BLOB NOT NULL
-             ) STRICT;
-             PRAGMA user_version = {LAYOUT};
-             COMMIT;"
-        ))?;
+    let layout = layout_of(&connection)?;
+    // SQLite gives its journal the mode of the database, so the database has to have it before it is written to.
+    std::fs::set_permissions(path, Permissions::from_mode(0o600))?;
+    if layout != LAYOUT {
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Somebody else may have come first.
+        if layout_of(&transaction)? != LAYOUT {
+            transaction.execute_batch(&format!(
+                "DROP TABLE IF EXISTS readings;
+                 CREATE TABLE readings (
+                     path TEXT PRIMARY KEY NOT NULL,
+                     seal BLOB NOT NULL,
+                     reading BLOB NOT NULL
+                 ) STRICT;
+                 PRAGMA application_id = {OWNER};
+                 PRAGMA user_version = {LAYOUT};"
+            ))?;
+        }
+        transaction.commit()?;
     }
     Ok(connection)
 }
 
-/// SQLite gives its journal the mode of the database, so the database has to have it before.
-fn make_private(path: &Path) -> Result<(), CacheError> {
+/// The layout of a cache, or [`NOTHING`] when the database is empty. Any other database is refused.
+fn layout_of(connection: &Connection) -> Result<i64, CacheError> {
+    // One statement, so that nobody writes between two answers.
+    let query = "SELECT application_id, user_version, EXISTS (SELECT 1 FROM sqlite_schema)
+                 FROM pragma_application_id, pragma_user_version";
+    match connection.query_row(query, (), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))? {
+        (OWNER, layout, _) => Ok(layout),
+        (NOTHING, NOTHING, false) => Ok(NOTHING),
+        _ => Err(CacheError::Foreign),
+    }
+}
+
+fn make_unless_there(path: &Path) -> Result<(), CacheError> {
     match path.symlink_metadata() {
         Ok(metadata) if !metadata.is_file() || metadata.nlink() != 1 => Err(CacheError::Unsafe),
-        Ok(_) => Ok(std::fs::set_permissions(path, Permissions::from_mode(0o600))?),
+        Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
             Ok(())
@@ -401,6 +425,61 @@ mod tests {
         older.save();
         assert_eq!(newer.get(path, STAMP), None);
         assert_eq!((newer.trouble(), older.trouble()), (None, None));
+    }
+
+    #[test]
+    fn a_database_of_somebody_else_is_left_as_it_is() {
+        let table =
+            "CREATE TABLE readings (path TEXT PRIMARY KEY, seal, reading); INSERT INTO readings VALUES ('/a', 1, 2);";
+        for theirs in [
+            "CREATE TABLE usage_rows (row_key TEXT)".to_owned(),
+            // The same names, and what this program would take for its own, or for an older one.
+            format!("{table} PRAGMA user_version = {LAYOUT}"),
+            format!("{table} PRAGMA user_version = 5"),
+            table.to_owned(),
+            format!("{table} PRAGMA application_id = 7; PRAGMA user_version = {LAYOUT}"),
+            // It has no table yet.
+            "PRAGMA application_id = 7".to_owned(),
+            "PRAGMA user_version = 5".to_owned(),
+            format!("PRAGMA journal_mode = WAL; {table}"),
+        ] {
+            let kept = Kept {
+                place: TempDir::new().unwrap(),
+            };
+            let path = kept.place.path().join("cache.sqlite");
+            Connection::open(&path).unwrap().execute_batch(&theirs).unwrap();
+            std::fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let mut cache = kept.open(1, LIMITS, "Europe/Paris");
+            assert_eq!(cache.trouble(), Some(CacheTrouble::Unreadable), "{theirs}");
+            cache.keep(Path::new("/two"), STAMP, &"what was read".to_owned());
+            cache.finish(|_| true);
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{theirs}");
+            assert_eq!(mode_of(&path), 0o640, "{theirs}");
+            assert_eq!(std::fs::read_dir(kept.place.path()).unwrap().count(), 1, "{theirs}");
+        }
+    }
+
+    #[test]
+    fn an_empty_database_and_an_own_one_are_made_private() {
+        let kept = Kept::new();
+        let path = kept.place.path().join("cache.sqlite");
+        for is_emptied in [false, true] {
+            if is_emptied {
+                std::fs::write(&path, "").unwrap();
+            }
+            std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+            let mut cache = kept.open(1, LIMITS, "Europe/Paris");
+            assert_eq!(cache.get(Path::new("/one"), STAMP).is_none(), is_emptied);
+            cache.keep(Path::new("/one"), STAMP, &"again".to_owned());
+            cache.save();
+            assert_eq!(cache.trouble(), None);
+            assert_eq!(mode_of(&path), 0o600);
+        }
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        path.metadata().unwrap().permissions().mode() & 0o777
     }
 
     #[test]
