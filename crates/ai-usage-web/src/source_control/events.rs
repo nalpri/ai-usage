@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::json;
 use tokio::sync::mpsc::error::SendError;
 use tokio::sync::mpsc::{self, Sender};
-use tokio::time::{MissedTickBehavior, interval, sleep};
+use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
 
 use super::{Unfit, unfit};
 
@@ -96,7 +96,7 @@ async fn follow(
         engine.status().await
     };
     let mut probe = pin!(ask());
-    let mut heartbeat = interval(pace.heartbeat);
+    let mut heartbeat = interval_at(Instant::now() + pace.heartbeat, pace.heartbeat);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     // The changes go on through an engine that starts again, which looks like none for a second or two. So the stream
     // ends when a second probe in a row finds none, with no status in between.

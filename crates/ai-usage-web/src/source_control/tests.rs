@@ -72,6 +72,10 @@ struct Script {
     statuses: Arc<Mutex<VecDeque<Option<Value>>>>,
     events: Arc<Mutex<Option<Vec<Value>>>>,
     refusal: Option<&'static str>,
+    /// The path after which another engine is there, at the same port.
+    ends_after: Arc<Mutex<Option<&'static str>>>,
+    instance: Arc<Mutex<&'static str>>,
+    port: u16,
     commands: Arc<Mutex<Vec<Value>>>,
     rendezvous: PathBuf,
 }
@@ -92,16 +96,13 @@ impl Engine {
             statuses: Arc::new(Mutex::new(statuses.into_iter().collect())),
             events: Arc::new(Mutex::new(events)),
             refusal,
+            ends_after: Arc::default(),
+            instance: Arc::new(Mutex::new(INSTANCE)),
+            port: listener.local_addr().unwrap().port(),
             commands: Arc::default(),
             rendezvous: directory.path().join("rendezvous.json"),
         };
-        let rendezvous = Rendezvous {
-            instance_id: InstanceId::parse(INSTANCE).unwrap(),
-            port: listener.local_addr().unwrap().port(),
-            target: documents::target(),
-            token: Token::random(),
-        };
-        documents::write_private(&script.rendezvous, &rendezvous.document());
+        script.publish();
         let router = Router::new().fallback(play).with_state(script.clone());
         tokio::spawn(axum::serve(listener, router).into_future());
         Self {
@@ -127,9 +128,31 @@ fn hang_up() -> Response {
     respond(200, "application/json", axum::body::Body::from_stream(broken))
 }
 
+impl Script {
+    fn publish(&self) {
+        let rendezvous = Rendezvous {
+            instance_id: InstanceId::parse(&self.instance.lock().unwrap()).unwrap(),
+            port: self.port,
+            target: documents::target(),
+            token: Token::random(),
+        };
+        documents::write_private(&self.rendezvous, &rendezvous.document());
+    }
+
+    fn end_after(&self, path: &str) {
+        let mut ends_after = self.ends_after.lock().unwrap();
+        if ends_after.is_some_and(|last| last == path) {
+            *ends_after = None;
+            *self.instance.lock().unwrap() = NEXT_INSTANCE;
+            self.publish();
+        }
+    }
+}
+
 async fn play(State(script): State<Script>, request: Request) -> Response {
     let document = |document: &Value| respond(200, "application/json", document.to_string());
-    match request.uri().path() {
+    let path = request.uri().path().to_owned();
+    match path.as_str() {
         "/v1/status" => {
             let mut statuses = script.statuses.lock().unwrap();
             let status = if statuses.len() > 1 {
@@ -137,6 +160,8 @@ async fn play(State(script): State<Script>, request: Request) -> Response {
             } else {
                 statuses[0].clone()
             };
+            drop(statuses);
+            script.end_after(&path);
             status.map_or_else(hang_up, |status| document(&status))
         }
         "/v1/commands" => {
@@ -144,6 +169,8 @@ async fn play(State(script): State<Script>, request: Request) -> Response {
             let asked: Value = serde_json::from_slice(&body).unwrap();
             script.commands.lock().unwrap().push(asked["command"].clone());
             let mut answer = documents::accepted(asked["commandId"].as_str().unwrap());
+            answer["instanceId"] = json!(*script.instance.lock().unwrap());
+            script.end_after(&path);
             if let Some(code) = script.refusal {
                 let members = answer.as_object_mut().unwrap();
                 members.remove("admission");
@@ -304,7 +331,6 @@ async fn a_request_that_is_no_command_never_reaches_the_engine() {
 #[tokio::test]
 async fn a_command_that_did_not_go_through_says_why_in_fixed_words() {
     let unavailable = "The usage engine is unavailable.";
-    let changed = "The usage engine returned an invalid response.";
     let incompatible = "The usage engine is incompatible with this web application.";
     let busy = "The usage engine is busy.";
     let other = |member, value| vec![Some(with(live(0), member, value))];
@@ -329,15 +355,7 @@ async fn a_command_that_did_not_go_through_says_why_in_fixed_words() {
             incompatible,
         ),
         (vec![Some(live(0))], Some("engine-busy"), 1, 409, "engine-busy", busy),
-        // Another engine came in between, or this one failed.
-        (
-            vec![Some(live(0)), Some(live_as(NEXT_INSTANCE, 0))],
-            None,
-            1,
-            409,
-            "invalid-response",
-            changed,
-        ),
+        // The engine failed in between.
         (
             vec![Some(live(0)), Some(degraded())],
             None,
@@ -353,6 +371,19 @@ async fn a_command_that_did_not_go_through_says_why_in_fixed_words() {
         let error = json!({"message": message, "reason": reason, "tag": "SourceControlCommandError"});
         assert_eq!(body, json!({"error": error, "ok": false}));
         assert_eq!(engine.commands().len(), commands);
+    }
+}
+
+/// What the page would be told belongs to no engine that it knows.
+#[tokio::test]
+async fn a_command_is_not_done_when_another_engine_comes_in_between() {
+    for last in ["/v1/status", "/v1/commands"] {
+        let engine = Engine::start([Some(live(0)), Some(live_as(NEXT_INSTANCE, 0))]).await;
+        *engine.script.ends_after.lock().unwrap() = Some(last);
+        let (status, _, body) = sent(&server(&engine).await, r#"{"command":"run-all"}"#).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{last}: {body}");
+        assert_eq!(body["error"]["reason"], "invalid-response", "{last}");
+        assert_eq!(engine.commands().len(), 1);
     }
 }
 
@@ -401,7 +432,7 @@ const QUIET: Pace = Pace {
 };
 const PROBING: Pace = Pace {
     heartbeat: NEVER,
-    probe: Duration::from_millis(20),
+    probe: Duration::from_millis(100),
 };
 
 #[tokio::test]
@@ -460,18 +491,21 @@ async fn a_page_that_finds_no_engine_is_told_so_and_the_stream_ends() {
     assert_eq!(told(of(engine.client(), QUIET)).await, [snapshot(&other), ending]);
 }
 
-/// The first two answers are for the page and for the events, which then say nothing.
+/// The first answer is for the page, the second for the events, which then say nothing, and the others for the probes.
 #[tokio::test]
 async fn one_probe_without_an_engine_is_forgiven_and_two_in_a_row_are_not() {
-    let first = status_event("event-1", 1, &live(0));
-    let statuses = [Some(live(0)), Some(live(0)), None, Some(live(1)), None, None];
-    let engine = Engine::telling(statuses, Some(vec![first]), None).await;
+    let events = status_event("event-1", 1, &live(1));
+    // The third one was made before the event that the page has already.
+    let statuses = [Some(0), Some(1), Some(0), None, Some(2), None, Some(3), None, None];
+    let engine = Engine::telling(statuses.map(|status| status.map(live)), Some(vec![events]), None).await;
     assert_eq!(
         told(of(engine.client(), PROBING)).await,
         [
             snapshot(&live(0)),
             state("live", &format!("{INSTANCE}:control:0")),
             snapshot(&live(1)),
+            snapshot(&live(2)),
+            snapshot(&live(3)),
             state("disconnected", "usage-engine:control-error"),
         ]
     );
