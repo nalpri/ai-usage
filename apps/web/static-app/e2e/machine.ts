@@ -16,6 +16,8 @@ export type EngineKind = (typeof ENGINES)[number];
 
 /** Longer than a program should ever need, so that one that hangs fails its test. */
 const LONGEST_MS = 20_000;
+/** The web server then ends itself, and says that it ended well, with whatever is still open. */
+const WEB_DRAIN_MS = 2000;
 const REPOSITORY = path.resolve(import.meta.dirname, '../../../..');
 /** It notes what it is asked, and does what `behaviour` says in its home. */
 const CLIENT = path.join(REPOSITORY, 'crates/ai-usage-sources/tests/clients/client');
@@ -57,17 +59,21 @@ const answering = (usedPercent: number): string => {
 };
 
 /** Ends a program as its user does. It fails when the program ended before, or does not end well by itself. */
-const stop = async (name: string, program: ChildProcess): Promise<void> => {
+const stop = async (name: 'engine' | 'web', program: ChildProcess): Promise<void> => {
   if (program.exitCode !== null || program.signalCode !== null) {
     throw new Error(`The ${name} ended by itself: ${program.signalCode ?? program.exitCode}.`);
   }
   const ended = once(program, 'exit');
+  const begun = performance.now();
   program.kill('SIGTERM');
   const late = setTimeout(() => program.kill('SIGKILL'), LONGEST_MS);
   await ended;
   clearTimeout(late);
   if (program.exitCode !== 0) {
     throw new Error(`The ${name} did not end well: ${program.signalCode ?? program.exitCode}.`);
+  }
+  if (name === 'web' && performance.now() - begun >= WEB_DRAIN_MS) {
+    throw new Error('The web server ended with something still open.');
   }
 };
 

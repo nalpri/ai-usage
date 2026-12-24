@@ -73,7 +73,9 @@ const readsWhenAsked = async (machine: Machine, page: Page, usedPercent: number)
   await openSources(page);
   const starts = await machine.codexStarts();
   await machine.codexUses(usedPercent);
+  const answered = page.waitForResponse((response) => response.url().endsWith('/api/source-control/command'));
   await press(page, 'Run now', 'Enter');
+  expect((await answered).status()).toBe(200);
   await expect.poll(() => machine.codexStarts()).toBe(starts + 1);
   await page.goBack();
   await readsWeekly(page, usedPercent);
