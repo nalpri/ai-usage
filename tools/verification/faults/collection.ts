@@ -147,4 +147,17 @@ export const COLLECTION_MUTATIONS: readonly Mutation[] = [
     },
     scenario: collectionClaudeHistories,
   },
+  {
+    // Records are bounded by their bytes. A letter may take two.
+    fault: {
+      file: 'packages/local-machine/src/local-history.ts',
+      from: 'maxLineBytes: number): BoundedLineEmitter => {',
+      kind: 'source',
+      to: 'maxLineBytes: number): BoundedLineEmitter => {\n  const Buffer = { byteLength: (text: string, _encoding: string): number => text.length };',
+    },
+    id: 'transcript-is-measured-in-letters',
+    invariants: ['each-call-counts-once', 'what-was-left-out-is-said'],
+    parity: { 'parity.result': ['first', 'unchanged'], 'parity.stored': STORED },
+    scenario: collectionClaudeHistories,
+  },
 ];

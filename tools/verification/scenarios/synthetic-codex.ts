@@ -53,7 +53,8 @@ export const tokenCount = (at: string, total: CodexUsage, bytes?: number): strin
   if (bytes === undefined) {
     return rolloutLine(at, 'event_msg', counted);
   }
-  const padded = (padding: string) => rolloutLine(at, 'event_msg', { ...counted, padding });
+  // One of its letters takes two bytes, so it has fewer letters than bytes.
+  const padded = (padding: string) => rolloutLine(at, 'event_msg', { ...counted, padding: `é${padding}` });
   return padded('x'.repeat(bytes - Buffer.byteLength(padded(''), 'utf8')));
 };
 

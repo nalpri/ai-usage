@@ -69,7 +69,7 @@ const reportServedIn = (observation: Observation, action: string): string => {
   const revision = servedRevision(observation, action);
   return JSON.stringify(
     tables
-      .filter((table) => table.startsWith('served_report_'))
+      .filter((table) => table.startsWith('served_'))
       .map((table) =>
         rowsOf(observation, action, table)
           .filter((row) => row.revision === revision)

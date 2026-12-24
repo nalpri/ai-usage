@@ -98,8 +98,9 @@ export const claudeLaunch = (session: string, call: ClaudeCall, agent: string, i
 
 /** The record with a field that nobody reads, so long that its line has exactly `bytes` bytes without its end. */
 export const paddedTo = (record: Fields, bytes: number): Fields => {
-  const { length } = JSON.stringify({ ...record, image: '' });
-  return { ...record, image: 'A'.repeat(bytes - length) };
+  // One of its letters takes two bytes, so it has fewer letters than bytes.
+  const padded = (padding: string): Fields => ({ ...record, image: `é${padding}` });
+  return padded('A'.repeat(bytes - Buffer.byteLength(JSON.stringify(padded('')), 'utf8')));
 };
 
 /** What Claude Code keeps beside the transcript of a sub-agent: which request started it. */
