@@ -50,7 +50,7 @@ const openStandIn = async (
   const built = path.join(temporaryDirectory, 'built');
   await buildStandIn(tree, built);
   await alter(built);
-  return openCandidate(built, tree.bun, path.join(temporaryDirectory, 'candidate'));
+  return openCandidate(built, tree, path.join(temporaryDirectory, 'candidate'));
 };
 
 const standInPasses: Check = {
@@ -259,7 +259,7 @@ const loadsNativePrograms: Check = {
   id: 'H8.loads-native-programs',
   kind: 'requirement',
   run: async (context) => {
-    const { bun } = await context.webTree();
+    const tree = await context.webTree();
     const directory = path.join(context.temporaryDirectory, 'candidate');
     await mkdir(path.join(directory, 'bin'), { recursive: true });
     // A program of the host that the sandbox does not need, so that nothing else brings its libraries along.
@@ -272,7 +272,7 @@ const loadsNativePrograms: Check = {
       path.join(directory, 'candidate.json'),
       JSON.stringify({ binaries: ['ai-usage'], commit: null, profile: 'release', verification: true, version: 1 }),
     );
-    const { implementation } = await openCandidate(directory, bun, path.join(context.temporaryDirectory, 'copy'));
+    const { implementation } = await openCandidate(directory, tree, path.join(context.temporaryDirectory, 'copy'));
     const { exitCode, stdout } = await withSandbox(
       {
         ...implementation,
@@ -303,13 +303,19 @@ const refusesInvalidRequests: Check = {
     };
     const record = { binaries: [], commit: null, profile: 'release', verification: false, version: 1 };
     let opened = 0;
+    const reference = { bun: '/nowhere/bun', directory: '/nowhere' };
     const opening = (directory: string) => {
       opened += 1;
-      return refusalOf(() => openCandidate(directory, '/nowhere/bun', path.join(temporaryDirectory, `copy-${opened}`)));
+      return refusalOf(() => openCandidate(directory, reference, path.join(temporaryDirectory, `copy-${opened}`)));
     };
     const withLink = async (): Promise<string> => {
       const directory = await candidateWith('linked', JSON.stringify({ ...record, verification: true }));
       await symlink(path.join(repository, 'package.json'), path.join(directory, 'web'));
+      return directory;
+    };
+    const withConfiguration = async (): Promise<string> => {
+      const directory = await candidateWith('configured', JSON.stringify({ ...record, verification: true }));
+      await writeFile(path.join(directory, 'ai-usage.config.json'), '{}');
       return directory;
     };
     const requesting = (...options: string[]) => refusalOf(() => requestedOf(options, repository));
@@ -333,6 +339,11 @@ const refusesInvalidRequests: Check = {
         expected: { code: 'candidate.unexpected-entry' },
         fault: 'link to a file outside the candidate',
         observed: await opening(await withLink()),
+      },
+      {
+        expected: { code: 'candidate.brings-configuration' },
+        fault: 'configuration of its own',
+        observed: await opening(await withConfiguration()),
       },
       {
         expected: { code: 'candidate.keep-not-fresh' },

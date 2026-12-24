@@ -15,11 +15,11 @@ const EXECUTABLE = 0o755;
 /** Where the stand-in keeps the application it is made of. */
 export const APPLICATION = 'application';
 const APPLICATIONS = ['apps/cli', 'apps/mcp', 'apps/usage-engine', 'apps/web'];
-/** A port reads the configuration of an installation as data. The one of the product itself stays a module here. */
+/** A port reads the configuration of an installation as data, and no module. */
 const READS_DATA = {
   file: 'packages/local-machine/src/machine-config.ts',
   from: "path.join(cwd, 'ai-usage.config.ts');",
-  to: "[path.join(cwd, 'ai-usage.config.json')].find((file) => fs.existsSync(file)) ?? path.join(cwd, 'ai-usage.config.ts');",
+  to: "path.join(cwd, 'ai-usage.config.json');",
 };
 /** Where its programs find its own packages, which are links to `packages/` in the reference. */
 export const RUN_PACKAGES = `${APPLICATION}/node_modules/@ai-usage`;
@@ -102,8 +102,6 @@ export const buildStandIn = async (reference: ProductTree, directory: string): P
     await copyFile(path.join(import.meta.dir, file), path.join(directory, 'stand-in', file));
   }
   await copyFile(path.join(import.meta.dir, 'plot.js'), path.join(directory, 'seams', 'plot.js'));
-  // An installation is configured by the file beside its programs.
-  await copyFile(path.join(reference.directory, 'ai-usage.config.ts'), path.join(directory, 'ai-usage.config.ts'));
   await writeFile(
     path.join(directory, 'candidate.json'),
     `${JSON.stringify({

@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'n
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { digestTree } from '../digest';
+import type { ProductTree } from '../sandbox/namespace';
 import { quotaProviderPoll } from '../scenarios/quota-provider-poll';
 import { SCENARIOS } from '../scenarios/scenarios';
 import { storeMissing } from '../scenarios/store-missing';
@@ -13,14 +14,22 @@ import { copySnapshot } from './snapshot';
 import { openCandidate } from './tree';
 
 const RECORD = { binaries: ['ai-usage'], commit: null, profile: 'release', verification: true, version: 1 };
-const BUN = process.execPath;
+const CONFIGURATION = { cursor: { clusterGapMs: 300_000 } };
 
 let directory: string;
 let repository: string;
+/** What it is compared with. */
+let reference: ProductTree;
 beforeEach(async () => {
   directory = await mkdtemp(path.join(tmpdir(), 'candidate-'));
   repository = path.join(directory, 'repository');
   await mkdir(repository);
+  reference = { bun: process.execPath, directory: path.join(directory, 'reference') };
+  await mkdir(reference.directory);
+  await writeFile(
+    path.join(reference.directory, 'ai-usage.config.ts'),
+    `const config: object = ${JSON.stringify(CONFIGURATION)};\nexport default config;\n`,
+  );
 });
 afterEach(async () => {
   await rm(directory, { force: true, recursive: true });
@@ -79,7 +88,7 @@ let copies = 0;
 /** Opens it in a new directory each time. */
 const open = (candidate: string) => {
   copies += 1;
-  return openCandidate(candidate, BUN, path.join(directory, `copy-${copies}`));
+  return openCandidate(candidate, reference, path.join(directory, `copy-${copies}`));
 };
 
 describe('a candidate', () => {
@@ -111,7 +120,27 @@ describe('a candidate', () => {
     await writeFile(program, 'newer');
     expect(implementation.tree.directory).toBe(copy);
     expect(await readFile(path.join(copy, 'bin', 'ai-usage'), 'utf8')).toBe('first');
+    // The configuration of the installation is no part of what was built.
+    await rm(path.join(copy, 'ai-usage.config.json'));
     expect((await digestTree(copy)).sha256).toBe(sha256);
+  });
+
+  test('is configured like the reference, in the file a port reads', async () => {
+    const { directory: copy } = await open(await candidateWith());
+    expect(JSON.parse(await readFile(path.join(copy, 'ai-usage.config.json'), 'utf8'))).toEqual(CONFIGURATION);
+    expect(await Bun.file(path.join(copy, 'ai-usage.config.ts')).exists()).toBe(false);
+    expect(await Bun.file(path.join(reference.directory, 'ai-usage.config.json')).exists()).toBe(false);
+  });
+
+  test('is not configured by its build, nor judged without a configuration', async () => {
+    const candidate = await candidateWith();
+    for (const file of ['ai-usage.config.json', 'ai-usage.config.ts']) {
+      await writeFile(path.join(candidate, file), '{}');
+      await expect(open(candidate)).rejects.toThrow(`brings ${file}`);
+      await rm(path.join(candidate, file));
+    }
+    await writeFile(path.join(reference.directory, 'ai-usage.config.ts'), 'export default { cursor: { gap: 1 } };');
+    await expect(open(candidate)).rejects.toThrow('could not be exported');
   });
 });
 

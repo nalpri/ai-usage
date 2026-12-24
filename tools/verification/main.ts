@@ -196,7 +196,7 @@ const runCandidate = async (options: readonly string[]): Promise<Outcome> => {
   const tree = await materializeWebReference(pin, { repository: REPOSITORY });
   const approvals = await loadApprovals();
   return await withTemporaryDirectory(async (temporaryDirectory) => {
-    const candidate = await openCandidate(directory, tree.bun, path.join(temporaryDirectory, 'candidate'));
+    const candidate = await openCandidate(directory, tree, path.join(temporaryDirectory, 'candidate'));
     if (keep !== undefined) {
       await makeKept(keep, verificationCacheRoot());
     }
