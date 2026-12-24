@@ -80,6 +80,8 @@ pub(crate) enum Collecting {
 /// What a client may ask for. A run that changes what is stored is over once that is published.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Demand {
+    /// Tells how a source stands, and runs nothing.
+    Look(SourceId),
     Publish,
     Run(SourceId),
     RunAllEnabled,
@@ -250,6 +252,13 @@ fn join(waiting: &mut Vec<Waiter>) -> oneshot::Receiver<Result<Ended, Publicatio
     joined
 }
 
+/// The answer to whoever has nothing to wait for.
+fn answered(ended: Ended) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
+    let (waiter, waiting) = oneshot::channel();
+    drop(waiter.send(Ok(ended)));
+    waiting
+}
+
 #[derive(Default)]
 struct LaneState {
     is_running: bool,
@@ -401,7 +410,11 @@ impl Scheduler {
         let has_to_look = |source| match demand {
             Demand::Run(_) => is_on_demand,
             Demand::SetEnabled(_, true) => is_on_demand && self.state.entry(source).policy == Policy::Disabled,
-            Demand::SetEnabled(_, false) | Demand::Publish | Demand::RunAllEnabled | Demand::DetectAll => false,
+            Demand::SetEnabled(_, false)
+            | Demand::Look(_)
+            | Demand::Publish
+            | Demand::RunAllEnabled
+            | Demand::DetectAll => false,
         };
         if let Demand::Run(source) | Demand::SetEnabled(source, _) = demand
             && has_to_look(source)
@@ -410,6 +423,7 @@ impl Scheduler {
         }
         let runs = match demand {
             Demand::Publish => Vec::new(),
+            Demand::Look(source) => vec![self.look(source).await],
             Demand::Run(source) if self.state.is_eligible(source) => vec![self.demand(source)],
             Demand::Run(source) => vec![self.refuse(source)],
             Demand::RunAllEnabled if !is_on_demand => {
@@ -447,7 +461,7 @@ impl Scheduler {
         self.tell();
         let publication = match demand {
             Demand::Publish | Demand::SetEnabled(..) => Some(self.demand_publication()),
-            Demand::Run(_) | Demand::RunAllEnabled | Demand::DetectAll => None,
+            Demand::Look(_) | Demand::Run(_) | Demand::RunAllEnabled | Demand::DetectAll => None,
         };
         // Whoever asked may have given up.
         drop(answer.send(Asked { runs, publication }));
@@ -463,7 +477,6 @@ impl Scheduler {
 
     /// Answers at once for a source that must not run.
     fn refuse(&self, source: SourceId) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
-        let (waiter, waiting) = oneshot::channel();
         let entry = self.state.entry(source);
         let uncollected = Some(match entry.policy {
             _ if self.collecting == Collecting::OnDemand => Uncollected::NotAdmitted,
@@ -471,8 +484,21 @@ impl Scheduler {
             Policy::Enabled if entry.availability != Availability::Detected => Uncollected::NotDetected,
             Policy::Enabled => Uncollected::NotAdmitted,
         });
-        drop(waiter.send(Ok(Ended { entry, uncollected })));
-        waiting
+        answered(Ended { entry, uncollected })
+    }
+
+    /// An engine that looks for an input on demand does so here too. It notes nothing, for the run looks again.
+    async fn look(&mut self, source: SourceId) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
+        let mut entry = self.state.entry(source);
+        if self.collecting == Collecting::OnDemand
+            && let Some(detection) = self.find(source).await
+        {
+            entry.availability = detection.availability;
+        }
+        answered(Ended {
+            entry,
+            uncollected: None,
+        })
     }
 
     /// Publishes as soon as what was queued before is done.
@@ -519,6 +545,7 @@ impl Scheduler {
         let Some(job) = self.state.admit(source, self.clock.now()) else {
             return false;
         };
+        self.tell();
         self.timers.remove(&source);
         self.queue(job, trigger, due);
         true
@@ -816,25 +843,27 @@ impl Scheduler {
         }
     }
 
-    /// Looks for the input of a source, and queues the source when it has one. It does nothing once the engine stops.
-    async fn detect(&mut self, id: SourceId, trigger: Trigger) {
-        let Some(source) = self.source(id).cloned() else {
-            return;
-        };
+    /// Looks for the input of a source. It finds nothing out once the engine stops.
+    async fn find(&mut self, id: SourceId) -> Option<Detection> {
+        let source = Arc::clone(self.source(id)?);
         let detecting = tokio::task::spawn_blocking(move || source.detect());
-        let detection = tokio::select! {
+        tokio::select! {
             biased;
-            () = self.stopping.cancelled() => return,
-            detected = detecting => detected.unwrap_or_else(|_| {
+            () = self.stopping.cancelled() => None,
+            detected = detecting => Some(detected.unwrap_or_else(|_| {
                 report::source_failed(id, "detection-panicked");
                 Detection::of(false)
-            }),
+            })),
+        }
+    }
+
+    /// Looks for the input of a source, and queues the source when it has one.
+    async fn detect(&mut self, id: SourceId, trigger: Trigger) {
+        let Some(detection) = self.find(id).await else {
+            return;
         };
         self.state.detect(id, &detection, self.clock.now());
-        // Those of the start are told together.
-        if self.told_generation.is_some() {
-            self.tell();
-        }
+        self.tell();
         if detection.is_detected() {
             self.admit(id, trigger, None);
         } else {

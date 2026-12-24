@@ -3,10 +3,11 @@
 //!
 //! A source that gets a module of its own leaves this one.
 
+use std::io;
+use std::path::Path;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
-use ai_usage_config::error::ConfigError;
 use ai_usage_control::source_control::{Availability, Reason, ReasonCode};
 use futures_util::future::BoxFuture;
 
@@ -65,19 +66,40 @@ fn program(host: &Host, name: &str, missing: &str) -> Detection {
     }
 }
 
+/// Its database is there, or an export of its usage: where the configuration says, or one that the application keeps.
 pub(super) fn cursor(host: &Host) -> Detection {
-    has_used_cursor(host).map_or_else(|_| Detection::with(Availability::Misconfigured), found)
+    let has_kept_one = has_export(&host.files.resolve(".ai-usage/cursor-exports"));
+    let (Ok(settings), Ok(has_kept_one)) = (host.files.read_effective(), has_kept_one) else {
+        return Detection::with(Availability::Misconfigured);
+    };
+    let settings = settings.cursor.unwrap_or_default();
+    let directory = settings.usage_export_dir.filter(|directory| !directory.is_empty());
+    let mut configured = settings.usage_export_paths.into_iter().flatten().chain(directory);
+    let is_there = host.has_any([|paths| paths.cursor.state])
+        || configured.any(|path| host.files.resolve(&path).exists())
+        || has_kept_one;
+    found(is_there)
 }
 
-/// Its database is there, or an export of its usage: where the configuration says, or one that the application keeps.
-fn has_used_cursor(host: &Host) -> Result<bool, ConfigError> {
-    let settings = host.files.read_effective()?.cursor.unwrap_or_default();
-    let configured = settings.usage_export_paths.into_iter().flatten();
-    let mut configured = configured.chain(settings.usage_export_dir);
-    let kept = host.files.resolve(".ai-usage/cursor-exports");
-    Ok(host.has_any([|paths| paths.cursor.state])
-        || configured.any(|path| host.files.resolve(&path).exists())
-        || kept.read_dir().is_ok_and(|mut exports| exports.next().is_some()))
+/// Whether the application keeps an export in its `directory`, which it makes for the first one. An import that was killed
+/// leaves another file there.
+fn has_export(directory: &Path) -> io::Result<bool> {
+    let kept = match directory.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        kept => kept?,
+    };
+    // The application makes no link.
+    if !kept.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    for entry in directory.read_dir()? {
+        let name = entry?.file_name();
+        let extension = name.as_encoded_bytes().last_chunk::<4>();
+        if extension.is_some_and(|extension| extension.eq_ignore_ascii_case(b".csv")) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn rtk(host: &Host) -> Detection {
@@ -111,7 +133,7 @@ pub(super) fn jira_issues(host: &Host) -> Detection {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::path::Path;
 
     use serde_json::json;
@@ -138,7 +160,7 @@ mod tests {
                 SourceId::CursorSessions,
                 ".config/Cursor/User/globalStorage/state.vscdb",
             ),
-            (SourceId::CursorSessions, ".ai-usage/cursor-exports/usage.csv"),
+            (SourceId::CursorSessions, ".ai-usage/cursor-exports/usage.CSV"),
             (SourceId::CursorSessions, "exports/usage.csv"),
             (SourceId::CursorSessions, "one.csv"),
             (SourceId::RtkSavings, ".local/share/rtk/history.db"),
@@ -156,8 +178,8 @@ mod tests {
             let host = machine.with_programs("programs");
             let exports = json!({ "cursor": { "usageExportDir": "exports", "usageExportPaths": ["one.csv"] } });
             fs::write(host.files.installation_config(), exports.to_string()).unwrap();
-            // The application may have made it for exports that never came.
-            fs::create_dir_all(machine.path(".ai-usage/cursor-exports")).unwrap();
+            // An import was killed.
+            write(&machine.path(".ai-usage/cursor-exports/.cursor-1-one.tmp"));
             assert_eq!(availability(&host, id), Availability::NotDetected, "{id}");
             write(&machine.path(input));
             assert_eq!(availability(&host, id), Availability::Unsupported, "{input}");
@@ -165,10 +187,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exports_that_the_configuration_hides_are_not_said_to_be_missing() {
+    async fn exports_that_cannot_be_looked_for_are_not_said_to_be_missing() {
+        type Hide = fn(&Path);
+        let hidden: [(&str, Hide); 5] = [
+            ("ai-usage.config.json", |path| fs::write(path, "{").unwrap()),
+            (".ai-usage/cursor-exports", |path| {
+                write(&path.join("usage.csv"));
+                fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+            }),
+            (".ai-usage/cursor-exports", |path| symlink("nowhere", path).unwrap()),
+            (".ai-usage/cursor-exports", write),
+            (".ai-usage", write),
+        ];
+        for (name, hide) in hidden {
+            let machine = Fixture::new().await;
+            let path = machine.host.files.resolve(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            hide(&path);
+            let found = availability(&machine.host, SourceId::CursorSessions);
+            if path.is_dir() {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            assert_eq!(found, Availability::Misconfigured, "{name}");
+        }
+    }
+
+    /// The directory that the empty name stands for is there.
+    #[tokio::test]
+    async fn an_empty_name_is_no_directory_of_exports() {
         let machine = Fixture::new().await;
-        fs::write(machine.host.files.installation_config(), "{").unwrap();
-        let expected = Availability::Misconfigured;
+        fs::write(
+            machine.host.files.installation_config(),
+            json!({ "cursor": { "usageExportDir": "" } }).to_string(),
+        )
+        .unwrap();
+        let expected = Availability::NotDetected;
         assert_eq!(availability(&machine.host, SourceId::CursorSessions), expected);
     }
 
