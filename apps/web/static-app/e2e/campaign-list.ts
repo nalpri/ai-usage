@@ -22,7 +22,7 @@ export const titlesFromStartToEnd = (list: Locator): Promise<string[]> =>
         titles.set(card.dataset.campaignKey, card.querySelector(':scope > span')?.textContent ?? '');
       }
       isAtEnd = element.scrollTop + element.clientHeight >= element.scrollHeight - 1;
-      element.scrollBy({ behavior: 'instant', top: element.clientHeight / 2 });
+      element.scrollBy({ behavior: 'instant', top: element.clientHeight * 0.8 });
       await drawn();
     }
     return [...titles.values()];

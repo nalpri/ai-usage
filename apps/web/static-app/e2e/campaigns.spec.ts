@@ -283,6 +283,8 @@ test('the list of thousands goes to its end, in order, with few of them in the p
   await expect(cards(page).last()).toContainText(`Routine ${ROUTINE_CAMPAIGNS}`);
   expect(await cards(page).count()).toBeLessThan(60);
 
+  // A higher window has fewer places to stop at.
+  await page.setViewportSize({ height: 6000, width: 1280 });
   expect(await titlesFromStartToEnd(list)).toEqual([
     'Rebuild the parser',
     'The spring release',
