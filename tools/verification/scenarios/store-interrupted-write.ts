@@ -142,8 +142,11 @@ export const storeInterruptedWrite: Scenario = {
     await play('restart', once(4, { command: 'publish' }), instant(3));
     await play('import', importing(5), instant(4));
     await play('import-again', importing(6), instant(5));
+    // An engine that starts publishes what a quota reading left unpublished. With nothing left, the next publication is
+    // that of the collection, and it is the one that is killed.
+    await play('settle', once(7, { command: 'publish' }), instant(6));
     await write(claudeTranscript(SECOND));
-    await play('publish-interrupted', { ...collecting(7), interruptedAt: 'publication' }, instant(6));
-    await play('publish-again', once(8, { command: 'publish' }), instant(7));
+    await play('publish-interrupted', { ...collecting(8), interruptedAt: 'publication' }, instant(7));
+    await play('publish-again', once(9, { command: 'publish' }), instant(8));
   },
 };

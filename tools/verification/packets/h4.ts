@@ -12,7 +12,7 @@ import { SCENARIOS } from '../scenarios/scenarios';
 import { storeInterruptedWrite } from '../scenarios/store-interrupted-write';
 import { storeMissing } from '../scenarios/store-missing';
 import { loadApprovals } from '../traceability/approvals';
-import { type Coverage, type CoverageInput, closeCoverage } from '../traceability/closure';
+import { type Coverage, type CoverageInput, closeCoverage, unsoundExpectations } from '../traceability/closure';
 import { loadObligations, type Obligations } from '../traceability/obligations';
 import { proveScenario, sealProof } from '../traceability/proof';
 import { comparingCheck, detectsMutations, runBesideReference } from './comparisons';
@@ -63,7 +63,12 @@ const closedCoverage = comparingCheck({
     const proofs = pairs.map(({ scenario, ...pair }) => proveScenario(scenario, context.identity, pair));
     // The reference is compared with itself, so nothing that was decided for a port may excuse a difference here.
     const coverage = closeCoverage({ ...input, approvals: [], proofs });
-    const rejections = [...(await rejectSourceless(input.obligations, context)), ...coverage.rejections];
+    const rejections = [
+      ...(await rejectSourceless(input.obligations, context)),
+      ...coverage.rejections,
+      // What was decided for a port must be sound all the same.
+      ...(await unsoundExpectations(input)),
+    ];
     return rejections.length === 0
       ? passed('coverage.closed', {
           counts: coverage.counts as unknown as JsonValue,

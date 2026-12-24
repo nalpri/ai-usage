@@ -1,3 +1,4 @@
+import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
 import { storeInterruptedWrite } from '../scenarios/store-interrupted-write';
 import { storeMissing } from '../scenarios/store-missing';
 import type { Mutation } from './mutation';
@@ -116,5 +117,34 @@ visitPublicationPhase('after-pointer');`,
     invariants: ['effects', 'public-files'],
     parity: { 'parity.files': ['delegations'] },
     scenario: storeMissing,
+  },
+  {
+    fault: {
+      action: 'feed',
+      kind: 'excess',
+      program: `require('node:fs').writeFileSync(
+        process.env.HOME + '/.config/ai-usage/usage-store.sqlite-wal', 'x', { mode: 0o600 });`,
+    },
+    id: 'reader-leaves-a-log-beside-no-store',
+    invariants: ['effects', 'public-files'],
+    parity: { 'parity.files': ['feed'] },
+    scenario: storeMissing,
+  },
+  {
+    fault: {
+      action: 'feed',
+      kind: 'excess',
+      // It says nothing new, so that what the store holds stays the same. Only its files tell.
+      program: `const { Database } = require('bun:sqlite');
+        const store = new Database(process.env.HOME + '/.config/ai-usage/usage-store.sqlite');
+        const { user_version } = store.query('PRAGMA user_version').get();
+        store.run('PRAGMA user_version = ' + user_version);
+        store.run('PRAGMA wal_checkpoint(TRUNCATE)');
+        store.close();`,
+    },
+    id: 'reader-folds-the-log-into-the-store',
+    invariants: ['public-files'],
+    parity: { 'parity.files': ['feed'] },
+    scenario: quotaTwoAccounts,
   },
 ];
