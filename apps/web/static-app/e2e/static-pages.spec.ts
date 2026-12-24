@@ -132,6 +132,18 @@ test('an address is read as the application reads it, or refused when it cannot 
   await expect(page.getByText('This address cannot be read.')).toBeVisible();
 });
 
+test('a fragment that cannot be read does not stop the application', async ({ page }) => {
+  const seen = troubles(page);
+  await page.goto('/quotas?provider=claude#%ff');
+  await expect(page.getByRole('heading', { name: 'Claude Code Weekly' })).toBeVisible();
+  await expect(page).toHaveURL('/quotas?provider=claude');
+  await page.evaluate(() => document.body.setAttribute('data-first-document', ''));
+  await page.getByRole('link', { name: 'Sources', exact: true }).first().click();
+  await expect(page.getByRole('heading', { name: 'Sources', exact: true })).toBeVisible();
+  await expect(page.locator('body[data-first-document]')).toHaveCount(1);
+  expect(seen).toEqual([]);
+});
+
 test('a page leaves its closing slash and keeps its selection', async ({ page }) => {
   const response = await page.goto('/quotas/?provider=claude');
   expect(response?.request().redirectedFrom()).not.toBeNull();

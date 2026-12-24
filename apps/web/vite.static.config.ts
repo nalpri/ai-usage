@@ -17,11 +17,25 @@ const CURRENT_CLIENT = path.join(import.meta.dirname, 'src/lib/rpc/client.ts');
 const CLIENT_IMPORT = /(?:^|\/)client(?:\.ts)?$/u;
 const STATIC_CLIENT = path.join(import.meta.dirname, 'static-app/rpc-client.ts');
 
+/**
+ * A page that the browser starts by itself reads the fragment of its address, and one that cannot be decoded stops the
+ * router. A page that comes rendered from the server does not read it. Such a fragment names nothing, so it is left out.
+ */
+const FRAGMENT_GUARD = `<script>
+      try {
+        decodeURIComponent(location.hash);
+      } catch {
+        history.replaceState(history.state, '', location.pathname + location.search);
+      }
+    </script>
+    `;
+
 /** The document of the current application without the nonce, which SvelteKit refuses in a page that it writes once. */
 const documentTemplate = (): string => {
   const template = path.join(INTERMEDIATE_DIRECTORY, 'app.html');
+  const current = readFileSync('src/app.html', 'utf8').replaceAll(' nonce="%sveltekit.nonce%"', '');
   mkdirSync(INTERMEDIATE_DIRECTORY, { recursive: true });
-  writeFileSync(template, readFileSync('src/app.html', 'utf8').replaceAll(' nonce="%sveltekit.nonce%"', ''));
+  writeFileSync(template, current.replace('%sveltekit.head%', `${FRAGMENT_GUARD}%sveltekit.head%`));
   return template;
 };
 
