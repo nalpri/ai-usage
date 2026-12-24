@@ -1,0 +1,28 @@
+[package]
+name = "ai-usage-platform"
+description = "The host: clock, environment, private files, child processes and log lines."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The stated clock and the interruption points of the verification harness. No default feature and no dependency may
+# enable it: tools/build-candidate.ts --verification does.
+verification = []
+
+[dependencies]
+jiff.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

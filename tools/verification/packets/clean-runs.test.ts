@@ -32,7 +32,7 @@ const counted = () => {
 };
 
 describe('a clean run', () => {
-  test('is performed once for one scenario, place and tree', async () => {
+  test('is performed once for one scenario, place, time zone and tree', async () => {
     const { perform, runs } = counted();
     const [tree, scenario] = [treeOf('one'), scenarioNamed('a')];
     const at = { adapter: referenceAdapter, tree };
@@ -43,9 +43,10 @@ describe('a clean run', () => {
     expect(again).toBe(first);
     await shareCleanRun({ adapter: relocatedAdapter, tree }, scenario, perform);
     await shareCleanRun(at, scenarioNamed('a'), perform);
+    await shareCleanRun({ ...at, timeZone: 'Europe/Paris' }, scenario, perform);
     // The same files with one of them replaced.
     await shareCleanRun({ adapter: referenceAdapter, tree: { ...tree, replacements: { a: '' } } }, scenario, perform);
-    expect(runs()).toBe(4);
+    expect(runs()).toBe(5);
   });
 
   test('is never one of an implementation with a fault', async () => {

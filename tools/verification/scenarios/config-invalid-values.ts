@@ -22,7 +22,9 @@ const PRIVATE = 'synthetic-private-value';
 const INVALID: Readonly<Record<string, { readonly home?: string; readonly installation?: JsonValue }>> = {
   'home-value': { home: JSON.stringify({ projectGroups: PRIVATE }) },
   'not-json': { home: `{ "github": ${PRIVATE}` },
-  'only-for-the-home': { installation: { ...NAMED, sourcePolicies: { 'codex.sessions': { enabled: false } } } },
+  'only-for-the-home': {
+    installation: { ...NAMED, cursor: { user: PRIVATE }, sourcePolicies: { 'codex.sessions': { enabled: false } } },
+  },
   value: { installation: { ...NAMED, cursor: { clusterGapMs: -1, user: PRIVATE } } },
 };
 const NAMES = Object.keys(INVALID);

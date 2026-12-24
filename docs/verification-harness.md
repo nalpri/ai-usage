@@ -97,6 +97,12 @@ than forbidden.
 - Closing the sandbox ends every process in it. It fails if one survives or a
   file remains. The sandbox also ends when its runner dies. A check given up at
   its deadline loses its sandboxes before its files are touched.
+- One replay of a scenario has two minutes. One that hangs is given up by the
+  name of its scenario, once its sandbox is closed. A check that compares
+  implementations declares how many replays it makes, and its deadline follows
+  that number, so a new scenario never uses up the time of the others. The check
+  of one scenario and those of H2 have two minutes for all they do, as any other
+  check: there the check is given up, by its own name.
 
 Two things are not hidden. The product can read the host path of each mount in
 `/proc/self/mountinfo`. It can also fill the disk of the temporary directory
@@ -205,10 +211,11 @@ chart. `sandbox/reference-seams.ts` calls them directly.
 Time is frozen during an action. The reference orders revisions of one instant
 by their random identifiers and keeps three, so a scenario must not let two
 publications of one instant compete for the last place. Where an action does,
-the *earlier revisions* are declared undecided after it: they are then not
-compared. The one that is served still is, with all that belongs to it. A
-scenario may also declare one column undecided, such as the digest of an
-identity that is drawn at random.
+the *earlier revisions* are declared undecided after it. Only which of them
+stands in that last place is then left out: how many are kept, their instants
+and whether each has all its rows stay compared, and so does everything in the
+others. A scenario may also declare one column undecided, such as the digest of
+an identity that is drawn at random.
 
 The web server is the production build. It is built once per cache at a fixed
 path, without network access, the operator's home or a process that outlives
