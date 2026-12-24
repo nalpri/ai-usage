@@ -1,4 +1,6 @@
-//! The rows of one batch of a collector: new, changed, or seen again.
+//! The rows of a collector: new, changed, or seen again.
+
+use std::ops::ControlFlow;
 
 use ai_usage_domain::quota::instant::instant_ms;
 use ai_usage_domain::stored_row::{RowMachine, RowStatus, StoredRow};
@@ -30,22 +32,44 @@ pub struct RowImport {
     pub is_fleet_changed: bool,
 }
 
-/// Stores a batch in one transaction: all of it, or nothing. A batch that is imported again changes nothing but when its
+/// Stores the rows of a collection in one transaction: all of them, or nothing. A report would otherwise tell of a part
+/// of the collection after an engine that was killed. A collection that is imported again changes nothing but when its
 /// rows and savings were last seen.
 ///
-/// A batch is short, since nothing else writes the store until it ends. The collectors give at most 500 rows at once, each
-/// Session one time. Of two rows of one Session the later one stays. A row without counters never replaces one that has some.
+/// The rows come in batches, so that they are never in memory at once. A batch that is a `Break` gives the collection up:
+/// nothing of it is stored, and the answer is why.
+///
+/// A collector gives each Session one time. Of two rows of one Session the later one stays. A row without counters never
+/// replaces one that has some.
+pub fn import_collection<Reason>(
+    writer: &mut StoreWriter,
+    machine: &RowMachine,
+    batches: impl IntoIterator<Item = ControlFlow<Reason, Vec<UsageRow>>>,
+    imported_at: Timestamp,
+) -> Result<ControlFlow<Reason, RowImport>, StoreError> {
+    writer.transaction_unless_given_up(IMPORT, |transaction| {
+        let mut import = Import::begin(transaction, machine, imported_at)?;
+        for batch in batches {
+            match batch {
+                ControlFlow::Continue(rows) => import.write(rows)?,
+                ControlFlow::Break(reason) => return Ok(ControlFlow::Break(reason)),
+            }
+        }
+        import.finish().map(ControlFlow::Continue)
+    })
+}
+
+/// Stores a collection of one batch.
 pub fn import_batch(
     writer: &mut StoreWriter,
     machine: &RowMachine,
     rows: Vec<UsageRow>,
     imported_at: Timestamp,
 ) -> Result<RowImport, StoreError> {
-    // The digests are made before the store is locked.
-    let rows: Result<Vec<_>, _> = rows.into_iter().map(|row| Incoming::of(row, machine)).collect();
-    let rows = rows.map_err(|failure| StoreError::writing(IMPORT, writer.path(), failure))?;
     writer.transaction(IMPORT, |transaction| {
-        write_rows(transaction, machine, &rows, imported_at)
+        let mut import = Import::begin(transaction, machine, imported_at)?;
+        import.write(rows)?;
+        import.finish()
     })
 }
 
@@ -77,71 +101,101 @@ struct Known {
     last_seen_at: Option<String>,
 }
 
-fn write_rows(
-    store: &Connection,
-    machine: &RowMachine,
-    rows: &[Incoming],
-    imported_at: Timestamp,
-) -> Result<RowImport, StoreFailure> {
-    if machine.id.is_empty() {
-        return Err(invalid_input("Machine identity must be non-empty."));
+/// A collection on its way into the store.
+struct Import<'a> {
+    store: &'a Connection,
+    machine: &'a RowMachine,
+    now: String,
+    /// Of the clock.
+    hour: i64,
+    done: RowImport,
+    is_report_changed: bool,
+}
+
+impl<'a> Import<'a> {
+    fn begin(store: &'a Connection, machine: &'a RowMachine, imported_at: Timestamp) -> Result<Self, StoreFailure> {
+        if machine.id.is_empty() {
+            return Err(invalid_input("Machine identity must be non-empty."));
+        }
+        Ok(Self {
+            store,
+            machine,
+            now: format!("{imported_at:.3}"),
+            hour: imported_at.as_millisecond().div_euclid(HEARTBEAT_MS),
+            done: RowImport::default(),
+            is_report_changed: false,
+        })
     }
-    let now = format!("{imported_at:.3}");
-    let hour = imported_at.as_millisecond().div_euclid(HEARTBEAT_MS);
-    let mut import = RowImport::default();
-    let mut is_report_changed = false;
-    for Incoming { row, savings } in rows {
+
+    fn write(&mut self, rows: Vec<UsageRow>) -> Result<(), StoreFailure> {
+        rows.into_iter().try_for_each(|row| self.write_row(row))
+    }
+
+    fn write_row(&mut self, row: UsageRow) -> Result<(), StoreFailure> {
+        let Incoming { row, savings } = &Incoming::of(row, self.machine)?;
+        let Self {
+            store,
+            machine,
+            now,
+            hour,
+            done,
+            is_report_changed,
+        } = self;
         let known = find(store, row, machine)?;
         let is_unmeasured = row.row().usage_unavailable == Some(true);
         match known {
             None => {
-                insert(store, row, machine, &now)?;
-                import.inserted += 1;
-                import.is_fleet_changed = true;
-                is_report_changed = true;
+                insert(store, row, machine, now)?;
+                done.inserted += 1;
+                done.is_fleet_changed = true;
+                *is_report_changed = true;
             }
             Some(known) if is_unmeasured && known.is_measured => {
-                import.unchanged += 1;
-                continue;
+                done.unchanged += 1;
+                return Ok(());
             }
             Some(known) => {
                 let is_same = known.is_current && known.content_hash.as_deref() == Some(row.content_hash());
                 let seen_at = known.last_seen_at.as_deref();
                 let is_due = seen_at
                     .and_then(instant_ms)
-                    .is_none_or(|seen| hour > seen.div_euclid(HEARTBEAT_MS));
+                    .is_none_or(|seen| *hour > seen.div_euclid(HEARTBEAT_MS));
                 let is_fleet_changed = is_due
                     || !(known.is_current && known.is_named && known.is_same_day && known.is_same_machine)
-                    || !(is_same || seen_at == Some(&now));
+                    || !(is_same || seen_at == Some(now));
                 if !(is_same && known.is_named) {
-                    update(store, row, machine, &now)?;
+                    update(store, row, machine, now)?;
                 } else if is_fleet_changed {
-                    touch(store, row, machine, &now)?;
+                    touch(store, row, machine, now)?;
                 }
                 if is_same {
-                    import.unchanged += 1;
+                    done.unchanged += 1;
                 } else {
-                    import.updated += 1;
+                    done.updated += 1;
                     if let Some(replaced) = &known.content_hash {
-                        coverage::keep(store, row, replaced, &now)?;
+                        coverage::keep(store, row, replaced, now)?;
                     }
                 }
-                import.is_fleet_changed |= is_fleet_changed;
-                is_report_changed |= !is_same;
+                done.is_fleet_changed |= is_fleet_changed;
+                *is_report_changed |= !is_same;
             }
         }
         if let Some(savings) = savings {
-            is_report_changed |= savings::keep(store, row.row_key(), savings, &now)? != Kept::Unchanged;
+            *is_report_changed |= savings::keep(store, row.row_key(), savings, now)? != Kept::Unchanged;
         }
+        Ok(())
     }
-    if is_report_changed {
-        advance_generation(store)?;
+
+    fn finish(self) -> Result<RowImport, StoreFailure> {
+        if self.is_report_changed {
+            advance_generation(self.store)?;
+        }
+        if self.done.is_fleet_changed {
+            keep_fleet_order(self.store, &self.machine.id)?;
+            advance_fleet_generation(self.store)?;
+        }
+        Ok(self.done)
     }
-    if import.is_fleet_changed {
-        keep_fleet_order(store, &machine.id)?;
-        advance_fleet_generation(store)?;
-    }
-    Ok(import)
 }
 
 fn find(store: &Connection, row: &StoredRow, machine: &RowMachine) -> Result<Option<Known>, rusqlite::Error> {

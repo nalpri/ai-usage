@@ -14,7 +14,9 @@ use ai_usage_control::error::{ErrorCode, ErrorPayload};
 use ai_usage_control::identity::{CommandId, Instant};
 use ai_usage_control::output::Output;
 use ai_usage_control::source_control::LARGEST_QUEUE;
+use ai_usage_control::status::{DegradedReason, Readiness};
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::Cause;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -91,18 +93,21 @@ pub(crate) struct Turn {
 pub(crate) enum CommandFailure {
     /// The command belongs to a part that this engine does not have yet.
     NotPorted,
-    ConfigurationNotWritable,
-    ConfigurationRefused,
+    ConfigurationRefused(Cause),
     /// The sources were read, and there is no published report to answer with.
     NoPublication,
     /// The report could not be published. Readers still get the one before.
     NotPublished(PublicationFailure),
+    /// The store refused what was to be written.
+    NotStored(Cause),
     /// The source that was asked for did not run, or its run failed.
     SourceNotCollected(Uncollected),
     /// The run of one or more of all sources failed.
     SourcesNotCollected,
     Stopping,
     Panicked,
+    /// The store and the configuration do not agree, and the engine could not put that right.
+    Inconsistent,
 }
 
 impl CommandFailure {
@@ -110,13 +115,14 @@ impl CommandFailure {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::NotPorted => "not-ported",
-            Self::ConfigurationNotWritable => "configuration-not-writable",
-            Self::ConfigurationRefused => "configuration-refused",
+            Self::ConfigurationRefused(_) => "configuration-refused",
             Self::NoPublication => "no-publication",
             Self::NotPublished(_) => "not-published",
+            Self::NotStored(_) => "not-stored",
             Self::SourceNotCollected(_) | Self::SourcesNotCollected => "source-not-collected",
             Self::Stopping => "stopping",
             Self::Panicked => "panicked",
+            Self::Inconsistent => "inconsistent",
         }
     }
 
@@ -125,13 +131,14 @@ impl CommandFailure {
         match self {
             Self::NotPublished(failure) => failure.told().unwrap_or("The usage engine publication failed."),
             Self::NotPorted
-            | Self::ConfigurationNotWritable
-            | Self::ConfigurationRefused
+            | Self::ConfigurationRefused(_)
             | Self::NoPublication
+            | Self::NotStored(_)
             | Self::SourceNotCollected(_)
             | Self::SourcesNotCollected
             | Self::Stopping
-            | Self::Panicked => NOT_COMPLETED,
+            | Self::Panicked
+            | Self::Inconsistent => NOT_COMPLETED,
         }
     }
 }
@@ -156,7 +163,10 @@ impl Commands {
     pub(crate) async fn run(&self, request: CommandRequest) -> Result<Completion, ErrorPayload> {
         let (waiting, ended) = oneshot::channel();
         self.take(request, Some(waiting))?;
-        ended.await.map_err(|_| aborted(NOT_COMPLETED))
+        let ended = ended.await.map_err(|_| aborted(NOT_COMPLETED));
+        // The end is told under the lock, and so is what follows from it for the engine.
+        drop(self.table());
+        ended
     }
 
     fn take(
@@ -272,6 +282,8 @@ impl Commands {
 
     /// Tells how the command of a turn ended. One that was cancelled has failed, whatever it did meanwhile. `tell` gets
     /// the same before anybody else does.
+    ///
+    /// After one that left the store and the configuration in disagreement no other command begins, in either queue.
     pub(crate) fn finish(
         &self,
         queue: Queue,
@@ -282,6 +294,7 @@ impl Commands {
         // Under the lock, or a cancellation that comes now would be promised and not kept.
         let mut table = self.table();
         let is_cancelled = turn.cancellation.is_cancelled();
+        let needs_recovery = outcome == Err(CommandFailure::Inconsistent);
         tell(if is_cancelled {
             Some(CommandFailure::Stopping)
         } else {
@@ -300,6 +313,15 @@ impl Commands {
         };
         table.lane(queue).active = None;
         self.end(&mut table, turn.command.name(), turn.command_id, outcome);
+        if needs_recovery {
+            self.board.is_now(degraded());
+            let message = "The usage engine requires restart recovery before another command can run.";
+            let refused = ErrorPayload {
+                code: ErrorCode::EngineBusy,
+                message: message.to_owned(),
+            };
+            self.empty(&mut table, &refused);
+        }
         self.has_ended.notify_waiters();
     }
 
@@ -314,19 +336,21 @@ impl Commands {
         }
     }
 
+    /// Ends the commands that wait.
+    fn empty(&self, table: &mut Table, error: &ErrorPayload) {
+        for queue in [Queue::Ordinary, Queue::Overtaking] {
+            while let Some(queued) = table.lane(queue).queue.pop_front() {
+                self.end(table, queued.command.name(), queued.command_id, Err(error.clone()));
+            }
+        }
+    }
+
     /// Takes no more commands. Those that wait have failed, and so has a running one that can be stopped.
     pub(crate) fn close(&self) {
         let mut table = self.table();
         table.is_closed = true;
+        self.empty(&mut table, &aborted(NOT_COMPLETED));
         for queue in [Queue::Ordinary, Queue::Overtaking] {
-            while let Some(queued) = table.lane(queue).queue.pop_front() {
-                self.end(
-                    &mut table,
-                    queued.command.name(),
-                    queued.command_id,
-                    Err(aborted(NOT_COMPLETED)),
-                );
-            }
             if let Some(active) = &table.lane(queue).active
                 && can_be_stopped(active.command.name())
             {
@@ -420,6 +444,15 @@ impl Table {
             Queue::Ordinary
         }
     }
+}
+
+/// The next start reconciles the store with the configuration.
+fn degraded() -> Readiness {
+    let message = "A usage mutation could not be reconciled; restart recovery is required.";
+    Readiness::Degraded(DegradedReason {
+        code: "mutation-consistency-unknown".to_owned(),
+        message: Some(message.to_owned()),
+    })
 }
 
 fn aborted(message: &str) -> ErrorPayload {
@@ -575,6 +608,90 @@ mod tests {
         assert_eq!(completions(&commands), [Some("aborted".to_owned())]);
     }
 
+    fn rename() -> Command {
+        Command::SetMachineLabel {
+            label: "Desk".to_owned(),
+        }
+    }
+
+    /// The other queue may take its next command at any moment, so there is none between the failure and what follows.
+    #[tokio::test]
+    async fn nothing_begins_after_a_command_that_needs_recovery() {
+        let commands = commands();
+        // Two sources were disabled while a command collected them, and the second one still waits.
+        admit(&commands, "run", Command::RunAllEnabled).unwrap();
+        let running = commands.next(Queue::Ordinary).await.unwrap();
+        for (name, source) in [
+            ("first", SourceId::ClaudeSessions),
+            ("second", SourceId::ClaudeUsageLimits),
+        ] {
+            admit(&commands, name, disable(source)).unwrap();
+        }
+        let disabling = commands.next(Queue::Overtaking).await.unwrap();
+        commands.finish(Queue::Ordinary, running, Ok(Output::None), |_| ());
+        admit(&commands, "label", rename()).unwrap();
+        admit(&commands, "publish", Command::Publish).unwrap();
+        let renaming = commands.next(Queue::Ordinary).await.unwrap();
+        let mut told = commands.board.follow(None).unwrap().next;
+
+        commands.finish(Queue::Ordinary, renaming, Err(CommandFailure::Inconsistent), |_| ());
+        for queue in [Queue::Ordinary, Queue::Overtaking] {
+            let mut next = std::pin::pin!(commands.next(queue));
+            assert!(futures_util::poll!(next.as_mut()).is_pending(), "{queue:?}");
+        }
+        assert_eq!(admit(&commands, "later", RUN), Err(ErrorCode::EngineBusy));
+        let events = std::iter::from_fn(|| told.try_recv().ok()).map(|frame| {
+            let event: serde_json::Value = serde_json::from_str(frame.split_once("data: ").unwrap().1).unwrap();
+            let completion = &event["completion"];
+            let words = [
+                &event["event"],
+                &event["status"]["readiness"],
+                &completion["commandId"],
+                &completion["error"]["code"],
+            ];
+            words
+                .into_iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        assert_eq!(
+            events.collect::<Vec<_>>(),
+            [
+                "command-completed label command-failed",
+                "status degraded",
+                "command-completed publish engine-busy",
+                "command-completed second engine-busy",
+            ]
+        );
+        // The one that had begun goes on to its end.
+        commands.finish(Queue::Overtaking, disabling, Ok(Output::None), |_| ());
+        commands.settled().await;
+    }
+
+    /// The engine is not ready any more after some of them, and that is told under the same lock as the end.
+    #[test]
+    fn whoever_waited_for_a_command_sees_what_follows_from_its_end() {
+        let runtime = || tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let commands = commands();
+        let request = CommandRequest {
+            command: rename(),
+            command_id: id("label"),
+        };
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| runtime().block_on(commands.run(request)));
+            let Turn {
+                command, command_id, ..
+            } = runtime().block_on(commands.next(Queue::Ordinary)).unwrap();
+            let mut table = commands.table();
+            commands.end(&mut table, command.name(), command_id, Ok(Output::None));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(!waiting.is_finished());
+            drop(table);
+            assert!(waiting.join().unwrap().is_ok());
+        });
+    }
+
     #[test]
     fn only_so_many_commands_wait() {
         let commands = commands();
@@ -605,11 +722,8 @@ mod tests {
     #[tokio::test]
     async fn a_command_that_runs_is_cancelled_when_it_can_be_stopped() {
         let commands = commands();
-        let label = Command::SetMachineLabel {
-            label: "Desk".to_owned(),
-        };
         admit(&commands, "run", RUN).unwrap();
-        admit(&commands, "label", label).unwrap();
+        admit(&commands, "label", rename()).unwrap();
         let running = commands.next(Queue::Ordinary).await.unwrap();
         assert_eq!(commands.cancel(&id("run")), Cancellation::Cancelling);
         assert!(running.cancellation.is_cancelled());

@@ -44,7 +44,7 @@ async fn a_quota_is_read_and_stored_and_leads_to_no_report() {
     for entry in &status.source_control.sources {
         let expected = if entry.id == CODEX {
             Availability::Detected
-        } else if entry.id.definition().group == SourceGroup::ProviderUsage {
+        } else if entry.id == SourceId::CodexSessions || entry.id.definition().group == SourceGroup::ProviderUsage {
             Availability::NotDetected
         } else {
             Availability::Unsupported
@@ -79,15 +79,9 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     // How many sources the answer tells, with the report that is served.
     for (command, expected) in [
         (Command::RunSource { source_id: CODEX }, Ok(None)),
-        // Not collected yet, and not written yet.
+        // Not collected yet.
         (
             Command::RunSource { source_id: sessions },
-            Err(ErrorCode::CommandFailed),
-        ),
-        (
-            Command::SetMachineLabel {
-                label: "Another name".into(),
-            },
             Err(ErrorCode::CommandFailed),
         ),
         (Command::Publish, Ok(Some(0))),
@@ -140,7 +134,6 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     let failure = |command: &str, reason: &str| format!("usage-engine commandFailure={command} reason={reason}\n");
     let said = [
         failure("run-source", "source-not-collected"),
-        failure("set-machine-label", "configuration-not-writable"),
         failure("collect-fresh-report", "not-ported"),
     ];
     assert_eq!(engine.stop().await, (Some(0), said.concat()));
