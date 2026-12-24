@@ -11,10 +11,13 @@ publish.workspace = true
 ai-usage-config.workspace = true
 ai-usage-domain.workspace = true
 ai-usage-platform.workspace = true
-futures-util.workspace = true
+hex.workspace = true
+jiff.workspace = true
 reqwest.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -22,6 +25,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+futures-util.workspace = true
 tempfile.workspace = true
 
 [lints]
