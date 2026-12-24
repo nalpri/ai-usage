@@ -4,6 +4,7 @@ import { byCodeUnit, canonicalJson, digestJson, type JsonValue } from '../digest
 import { VerificationRefusal } from '../refusal';
 import { type Clock, INNER, INTERRUPTED_LOG, TRANSPILER_CACHE } from '../sandbox/environment';
 import { decodeFixture, type Fixture } from '../sandbox/fixture';
+import type { HostTools } from '../sandbox/host-tools';
 import type { ProductTree } from '../sandbox/namespace';
 import { type Sandbox, withSandbox } from '../sandbox/sandbox';
 import { captureTree } from '../sandbox/world';
@@ -21,7 +22,7 @@ import { listenFor } from './confidential';
 import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { type FileIdentities, nameFileIdentities } from './file-identity';
-import { fileRecords, isStorePrivate } from './files';
+import { type ChangedFiles, type FileRecord, fileRecords, isStorePrivate, sortedByPlace } from './files';
 import { configurationFiles, INSTALLATION } from './installation';
 import { createLabeller, identifiersIn } from './opaque';
 import { atPlaces, fileBelowWork, labelPlaces } from './places';
@@ -65,6 +66,8 @@ export interface Scenario {
   /** The points at which it kills the application. */
   readonly interruptions?: readonly InterruptionPoint[];
   readonly perform: (player: Player) => Promise<void>;
+  /** Facts that only a port is held to: what was decided to differ. The reference itself misses each of them. */
+  readonly portCases?: readonly Case[];
   /**
    * What an action leaves to chance, by design of the reference, and is then not compared: a `table`, one
    * `table.column`, such as the digest of what is drawn at random, or `EARLIER_REVISIONS`.
@@ -74,6 +77,8 @@ export interface Scenario {
 
 export interface ReplayOptions {
   readonly adapter: Adapter;
+  /** Those of the host, unless the implementation needs a sandbox that holds more. */
+  readonly hostTools?: HostTools;
   /** Host directory created for this replay alone. */
   readonly root: string;
   readonly timeoutMs?: number;
@@ -101,6 +106,7 @@ const withReplayMask = async <Value>(work: () => Promise<Value>): Promise<Value>
     }
   }
 };
+
 const STORE_TIMEOUT_MS = 30_000;
 const STORE_LIMIT_BYTES = 256 * 1024 * 1024;
 
@@ -181,6 +187,43 @@ export const assertInterruptible = (
   }
 };
 
+/** Commands that never start an engine, and options that keep any command from it. */
+const READING_COMMANDS: ReadonlySet<string> = new Set(['delegation', 'machine', 'work']);
+const READING_OPTIONS = ['--history', '--stored'];
+
+const onlyReads = ([command = '', ...rest]: readonly string[]): boolean =>
+  READING_COMMANDS.has(command) || READING_OPTIONS.some((option) => command === option || rest.includes(option));
+
+/**
+ * An engine writes the store, and so does the seam that hands it quota events. A command may start an engine of its own,
+ * unless it finds one or only reads what is stored. Everything else only ever reads.
+ */
+const mayWrite = (action: Action): boolean => {
+  switch (action.kind) {
+    case 'cli':
+      return !(action.besideEngine === true || onlyReads(action.arguments));
+    case 'engine-http':
+    case 'engine-once':
+    case 'import-quota':
+      return true;
+    case 'steps':
+      return action.besideEngine === true || partsOf(action).some(mayWrite);
+    case 'web':
+      return action.besideEngine === true;
+    default:
+      return false;
+  }
+};
+
+/** The files of the store count where nobody may have written them, or where they are left without a database. */
+export const filesToTell = (
+  action: Action,
+  hasStored: boolean,
+  { files, ofReader, orphans }: ChangedFiles,
+): FileRecord[] =>
+  // A store that holds something else afterwards is told by what it holds.
+  sortedByPlace([...files, ...(mayWrite(action) || hasStored || orphans.length > 0 ? orphans : ofReader)]);
+
 interface Recording {
   readonly actions: readonly Seen[];
   readonly declared: ReadonlySet<string>;
@@ -256,8 +299,8 @@ const record = async (
       const after = await look();
       const touched = [...sources].filter((file) => before.modified.get(file) !== after.modified.get(file));
       const states = { after: after.manifest, before: before.manifest, touched };
-      const { files, mayHaveStored } = await fileRecords(work, states, places);
-      const latest = mayHaveStored ? await readStore(sandbox, places, after.identities) : stored;
+      const changed = await fileRecords(work, states, places);
+      const latest = changed.touchesStore ? await readStore(sandbox, places, after.identities) : stored;
       const hasStored = canonicalJson(latest) !== canonicalJson(stored);
       const { exists, integrity = null, userVersion = null } = latest;
       actions.push({
@@ -266,7 +309,7 @@ const record = async (
           ...(await listening.betrayed(work, states, places)),
           calls: conversationsOf(sandbox.calls().slice(callsBefore)),
           clock,
-          files,
+          files: filesToTell(action, hasStored, changed),
           leftRunning,
           name,
           result: outcome,
@@ -325,8 +368,9 @@ const performReplay = async (scenario: Scenario, options: ReplayOptions): Promis
   for (const point of scenario.interruptions ?? []) {
     tree = await withInterruption(tree, options.adapter.interruptions[point]);
   }
-  const { timeoutMs = REPLAY_TIMEOUT_MS } = options;
-  const recording = await withSandbox({ fixture, layout: places, root: options.root, tree }, async (sandbox) => {
+  const { hostTools, root, timeoutMs = REPLAY_TIMEOUT_MS } = options;
+  const sandboxed = { fixture, layout: places, root, tree, ...(hostTools === undefined ? {} : { hostTools }) };
+  const recording = await withSandbox(sandboxed, async (sandbox) => {
     const recorded = await withDeadline(record(sandbox, scenario, options), timeoutMs, EXPIRED);
     if (recorded === EXPIRED) {
       throw new VerificationRefusal('harness.replay-timeout', `${scenario.id} did not end in ${timeoutMs / 1000} s.`);

@@ -24,6 +24,7 @@ bun run verification reference   # rebuild the reference, or verify the cached c
 bun run verification verify      # run every packet in dependency order
 bun run verification status      # what the committed receipts still prove
 bun run verification control     # list the deliberate faults, or show how one is rejected
+bun run verification candidate <directory> [<scenario>...] [--keep <directory>]   # judge a port
 ```
 
 A complete run takes a few minutes. `verify --fast` leaves out the checks that
@@ -38,7 +39,7 @@ that plan 163 was written from, because the harness checks that descent.
 | Exit code | Meaning |
 | ---: | --- |
 | 0 | Every requirement of the invoked scope passed |
-| 1 | A requirement failed, or a deliberate fault went undetected. For `control <fault>`, the fault was rejected, as a faulty port would be |
+| 1 | A requirement failed, a candidate failed a scenario, or a deliberate fault went undetected. For `control <fault>`, the fault was rejected, as a faulty port would be |
 | 2 | The harness reached no verdict: bad input, missing capability or crash |
 
 ## Reference and inventory
@@ -247,18 +248,44 @@ name:
 | `assigned-places` | Other directories and ports given by the harness | Which of them a value points to |
 | `row-order` | Another order of stored rows | Every row, repeated ones included |
 | `tool-start-order` | Another order between two started tools | The requests to each one, their order and their parameters |
-| `store-layout` | Other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order |
+| `store-layout` | Other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order. What a reader does to the files, see [Readers](#readers) |
 | `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
 | `file-identities` | Another device and inode for a file whose identity the store keeps | Which file it is. A pair of numbers that no file has stays as it is |
-| `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, and whether `engine/rendezvous.json` or the writer's lock is left behind, and whether only their owner can open the caches. Two runs of one implementation must also change the same private files |
+| `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, whether `engine/rendezvous.json` or the writer's lock is left behind, an `engine/` that others can open, and whether only their owner can open the caches. Two runs of one implementation must also change the same private files |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
 | `process-numbers` | Another process number for a tool the application started, under `pid` and after `pid=` in a text | Which tool it was, by its name and first argument. A number that no tool had stays as it is |
-| `json-spelling` | Spaces, key order and `1.0` for `1` | Absent, null, empty and zero values. A duplicate key or an integer a JavaScript number would round is kept beside the value |
+| `procedure-question` | A procedure asked at the address of a candidate, with the input alone | The input to the letter, a key sent twice and an integer no JavaScript number holds included, the headers and the size in bytes, so that a limit is met by the same one |
+| `procedure-answer` | A result without its envelope | The result, the status and the headers |
+| `procedure-refusal` | A refusal of a procedure in the shape of a candidate, without the word of the contract library on whether the contract declares it | Code, message, data and status |
+| `unavailable-procedure` | The same for a procedure that is unavailable and gives no data | That the procedure was reached. `Unavailable` without data and with status 500 is a refusal made before one |
+| `request-refusal` | A refusal made before a request reaches its procedure, in the same shape as any other | Code, message and status. Which of the two kinds of refusal it is |
+| `procedure-method` | `POST` where the reference reads with `GET` | That the other method is refused, with the header and the message that name the right one |
+| `json-spelling` | Spaces, key order and `1.0` for `1` | Absent, null, empty and zero values. An empty text in JSON, `""`, from no output at all. A duplicate key or an integer a JavaScript number would round is kept beside the value |
 
 Each rule lives in one module and comes with inputs that show a variation it
 permits and a real difference just beside it. A rule that hides too much fails
-the harness. An implementation is never excused from a whole endpoint or table.
+the harness. The six rules about a `procedure` or a `request` apply to a candidate
+alone, and only to the procedures under `/rpc`. An implementation is never excused from a whole endpoint or table.
+
+### Readers
+
+Only an engine writes the store. The seam that imports quota events does too, and
+so may a command that starts an engine of its own. Anything else reads: the page
+server alone, a command beside an engine, one with `--stored` or `--history`, and
+`work`, `machine` and `delegation`. Several steps are held to it if each of them
+reads and no engine is beside them. After a reader that changed nothing the store says,
+the files of the store are looked at:
+
+- a reader may leave `usage-store.sqlite-shm` and an *empty* `usage-store.sqlite-wal`
+  beside the database. The readers of the reference do, because SQLite makes them
+  for whoever opens such a database. A reader that leaves neither is as good;
+- it may not change one byte of the database, nor of a log that holds writes, nor
+  fold that log into the database.
+
+After any action at all, a log or an index beside a database that is not there is
+a change of files. All of these fail the comparison of files, the shared case
+`public-files` and the cases about effects.
 
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one
@@ -300,9 +327,9 @@ directions:
   old one leaves an approval that describes nothing. Both are rejected.
 
 Approvals apply to a port alone. The reference is always compared with itself
-without them. A fact that a scenario states cannot be approved away. Where the
-reference itself is wrong, the scenario needs a case that only a port is held
-to. No case is of that kind yet.
+without them. A fact that a scenario states cannot be approved away. Where a
+port must do otherwise than the reference, the scenario has a case that only a
+port is held to. See [Decided differences](#decided-differences).
 
 The join knows that a scenario asked for an operation. That a case looks at the
 right part of the answer is for a reviewer to say. For collection sources, a
@@ -312,6 +339,122 @@ the reference: an operation that only a port exposes is not seen here.
 The register covers what the harness plans to hold a port to, not what it holds
 it to today. Its pending rows belong to the packets that port the operation.
 Code of the reference is retired only once none is left for it.
+
+## Candidate
+
+A *candidate* is a directory of native programs, built with the seams of the
+harness:
+
+| Path | What it is |
+| --- | --- |
+| `candidate.json` | `version` 1, `commit`, `profile`, `verification` and the names of its `binaries` |
+| `bin/ai-usage` | The command line |
+| `bin/ai-usage-engine` | `serve --port <port>` and `once <request>`, with both interruption points built in |
+| `bin/ai-usage-web` | The page server, on the `PORT` it is given |
+| `bin/ai-usage-seams` | `import-quota`, which reads and prints what `sandbox/reference-seams.ts` does |
+| `seams/plot.js` | The drawing of the Quotas chart, run by Bun |
+| `bin/ai-usage-mcp` | The server of tools, on standard input and output |
+| `web` | The static pages. No scenario looks at them yet |
+
+It holds plain files and directories alone, at most 1 GiB in 50,000 entries and
+256 MiB in one file. A link, a pipe or a socket is refused, wherever it leads.
+The harness copies the candidate once into a private directory, and digests,
+reads and runs that copy. What becomes of the original meanwhile does not matter.
+
+`bun run verification candidate <directory>` replays every scenario, or those
+named, once on the reference and twice on the candidate. It prints one verdict per
+scenario, the first differences and every case they belong to. A candidate whose
+two runs differ fails: there is nothing to compare in what it does once.
+
+- An answer that a scenario cannot read fails that scenario. So does a server that
+  never listens, a store that is none afterwards, and a run without an end: the
+  reference was observed by the same means just before. A scenario that could not
+  be judged for another reason is `invalid`. Neither hides what the others found.
+- A candidate passes when every scenario asked for passes, once and with all its
+  cases. A scenario that is asked for twice is refused. What it is held to is
+  checked first, over every scenario there is: an approval of an action that no
+  scenario performs, or a decision that no case states, gives no verdict at all.
+- `--keep` leaves all that was observed on both sides in a new directory that only
+  its owner can open. It may not exist yet, nor be in the repository, the candidate
+  or the cache where the harness keeps the reference.
+- A program that is absent fails the scenarios that start it. `notJudged` names
+  the agreed parts that are absent, whether or not a scenario starts them, and the
+  decisions that no scenario holds yet. A verdict says nothing of either.
+- `commit` is what the build says of itself: the digest printed beside it is what
+  was judged. `interpreted` names the programs that are scripts. The harness does
+  not refuse them, because the stand-in is made of some.
+- Evidence that names a private path is withheld from the report. It is shown where
+  standard error is a terminal, and never sent to a log. `--keep` has all of it.
+
+Nothing of a candidate runs outside a sandbox. It gets the same one as the
+reference, and in addition the shared libraries its programs name. They are found
+by reading the headers of the programs, because the usual tools run the loader
+that a program chooses. Only a library installed by the system is mounted, from
+`/nix/store`, `/lib` or `/usr/lib`, and only under the plain spelling of its path. A
+program that needs another one does not start, and says which one it misses.
+
+A command that runs beside an engine finds the address of one that answers
+nothing. The harness counts the connections and looks at the file of the address
+before and after: a command that replaces, edits or removes it, or that opens its
+directory to others, has had an effect.
+
+An engine that serves is found by the document it publishes. The harness reads
+`engine/rendezvous.json` while the engine runs, as a client of the reference does:
+its five fields, the target, the port, the version of the protocol, and that only
+its owner can open the file and its directory. What a client would refuse it for
+is told as `discovery` beside the server.
+
+A candidate answers a procedure at `POST /api/v1/<namespace>/<procedure>`, with
+plain JSON in both directions and one shape of refusal:
+`{"error":{"code","message","data"}}`, with `null` for `data` where there is none. The adapter writes each question in those
+words and each answer in the words of the reference, by the rules of the table
+above. A refusal in any other shape is reported as it is. A body that is no JSON
+is sent as it is. Requests outside the procedures are sent unchanged.
+
+Some questions and answers have no counterpart. A scenario with one of them is
+`invalid` for every candidate:
+
+- a body with another envelope than `{"json": <input>}`;
+- a read without `data`. The reference refuses it, and an empty input is another
+  question. A candidate has no way yet to be asked for nothing;
+- an address within three bytes of the limit of 16 KiB: that of a candidate is
+  that much longer, and would be refused where the other one is not;
+- an answer of the reference with `meta`, which spells values that JSON has not.
+
+### Decided differences
+
+A decision may show at more places than anyone could list: a report that is not
+published moves every later revision of a scenario. Such a decision is written
+in [`approved-behaviours.ts`](../tools/verification/traceability/approved-behaviours.ts)
+as the least change of the reference that makes it. A candidate is compared
+with the reference so changed. Everything stays compared exactly, and nothing is
+set aside for the decision. A case that only a port is held to states it. The
+pinned reference misses that case, and so does a port that ignores the decision.
+
+| Decision | Where it is held |
+| --- | --- |
+| A quota reading alone publishes no report. The next publication carries it, and an engine that starts publishes once | `quota.provider-poll/reading-publishes-no-report`, and the comparison of every scenario |
+| Above 50,000 Sessions a publication fails once with a clear error and is not tried again for ever | Not held yet. 50,001 Sessions are too heavy for a scenario: the packet that ports the publication owes it, beside the workload `publication-160000` |
+
+A scenario must state facts that hold with and without these decisions. One whose
+facts are untrue of the reference so changed is `invalid` for a candidate, with
+the code `candidate.unfounded-case`. After a quota reading, let an engine publish
+before the action that is looked at, and give each publication an instant of its
+own.
+
+### The stand-in
+
+No port is needed to show that this works. The *stand-in* is a candidate made of
+the reference: small programs start its entry points, and a server written apart
+from the adapter puts the transport of a candidate in front of its pages. Its
+packages are files, where an installation of the reference has links. Every
+scenario must pass on it. Seven faults that only a candidate can have, a missing
+program, answers that no scenario can read, a command that never does the same
+twice, a page server that never listens, a store that is destroyed and invalid
+requests must each be rejected as expected.
+
+The performance workloads do not run on a candidate yet. Two of them ask the
+reference in its own words, and the baseline rests on the text of all of them.
 
 ## Measurement
 
@@ -496,7 +639,8 @@ Two rules prevent that:
   guard <commit>` refuses a commit that changes both the harness and the
   product. It names the files. Documentation, repository tools and the JSON, lock
   and Markdown files at the root may go with either. The tools that start the
-  product belong to the product;
+  product belong to the product. So do `tools/build-candidate.ts`, which builds what
+  is judged, and `tools/check-rust-*.ts`, which checks what a port claims;
 - the reviewed revision judges. The guard reads the candidate as Git objects and
   runs none of its files. It must be started from a checkout of the revision the
   candidate is based on, and it refuses to run from altered files. CI does this

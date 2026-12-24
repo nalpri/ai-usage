@@ -173,8 +173,15 @@ export interface Effects {
 
 export const NO_EFFECTS: Effects = { calls: 0, files: [], leftRunning: 0, stored: 'unchanged' };
 
+/** What an action did to the address of an engine it was run beside, unless it left that alone. */
+const effectOnEngine = (result: JsonValue): Readonly<Record<string, JsonValue>> => {
+  const engineAddress = valueAt(result, ['engineAddress']);
+  return engineAddress === undefined || engineAddress === 'untouched' ? {} : { engineAddress };
+};
+
 /** What an action changed outside itself, the application's log aside. */
-export const effectsOf = ({ calls, files, leftRunning, stored }: ActionRecord): Effects => ({
+export const effectsOf = ({ calls, files, leftRunning, result, stored }: ActionRecord): Effects => ({
+  ...effectOnEngine(result),
   calls: calls.length,
   files: files.filter((file) => !isLog(file)).map(({ change, path }) => ({ change, path })),
   leftRunning,

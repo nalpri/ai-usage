@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Check, Rejection } from './checks';
+import type { Check, Diagnose, Rejection } from './checks';
 import { digestJson, sha256 } from './digest';
 import { withLease } from './lease';
 import { materializeReference } from './reference/materialize';
@@ -41,7 +41,7 @@ export interface VerifyRequest {
   /** Leaves out the checks that take long or depend on real time. What it finds is no receipt. */
   readonly isFast: boolean;
   readonly onCheck: (result: CheckResult) => void;
-  readonly onDiagnostic: (detail: string) => void;
+  readonly onDiagnostic: Diagnose;
   /** What an interrupted run left and why it is not taken over. */
   readonly onRejected: (rejection: Rejection) => void;
   readonly record: boolean;

@@ -73,14 +73,14 @@ describe('a check that reaches no verdict', () => {
     expect(details.join('\n')).toContain('private-name');
   });
 
-  test('withholds a refusal message that may not be published, and shows it on the terminal', async () => {
-    const details: string[] = [];
+  test('withholds a refusal message that may not be published, and shows it on a terminal alone', async () => {
+    const details: { readonly detail: string; readonly isPrivate: boolean }[] = [];
     const message = '"/home/someone/x" leaves the fixture root.';
     const refused = checkRunning(() => Promise.reject(new VerificationRefusal('fixture.path-escape', message)));
-    const report = await runCheck(refused, context, (detail) => details.push(detail));
+    const report = await runCheck(refused, context, (detail, isPrivate = false) => details.push({ detail, isPrivate }));
     expect(report).toMatchObject({ reason: 'fixture.path-escape', verdict: 'invalid' });
     expect(JSON.stringify(report)).not.toContain('someone');
-    expect(details.join()).toContain('someone');
+    expect(details).toEqual([{ detail: expect.stringContaining('someone'), isPrivate: true }]);
   });
 
   test('is given up, without a verdict, once its time is over', async () => {

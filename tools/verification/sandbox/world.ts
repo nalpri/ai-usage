@@ -15,6 +15,9 @@ export interface World {
 
 export const WORLD_DIRECTORIES = ['effects', 'tools', 'work'] as const;
 const OWNER_ONLY = 0o700;
+/** Read of one directory at once. A file can say that it is larger than any disk. */
+const MOST_READ_BYTES = 512 * 1024 * 1024;
+export const UNREAD = 'unread';
 
 export const createWorld = async (root: string): Promise<World> => {
   await mkdir(root, { mode: OWNER_ONLY });
@@ -64,14 +67,23 @@ export const writeFixture = async (
 /** Path, kind, mode and content of everything below a directory: the ground truth for "nothing was written". */
 export type Manifest = ReadonlyMap<string, string>;
 
-const describeEntry = async (directory: string, { kind, mode, path: relativePath }: TreeEntry): Promise<string> => {
+const describeEntry = async (
+  directory: string,
+  { kind, mode, path: relativePath, size }: TreeEntry,
+  room: { bytes: number },
+): Promise<string> => {
   const absolutePath = path.join(directory, relativePath);
   if (kind === 'symlink') {
     return `symlink ${await readlink(absolutePath)}`;
   }
-  return kind === 'file'
-    ? `file ${mode.toString(8)} ${sha256(await readFile(absolutePath))}`
-    : `${kind} ${mode.toString(8)}`;
+  if (kind !== 'file') {
+    return `${kind} ${mode.toString(8)}`;
+  }
+  if (size > room.bytes) {
+    return `file ${mode.toString(8)} ${UNREAD} ${size}`;
+  }
+  room.bytes -= size;
+  return `file ${mode.toString(8)} ${sha256(await readFile(absolutePath))}`;
 };
 
 export interface CapturedTree {
@@ -86,12 +98,14 @@ export interface CapturedTree {
 export const captureTree = async (
   directory: string,
   skip?: (relativePath: string) => boolean,
+  mostBytes: number = MOST_READ_BYTES,
 ): Promise<CapturedTree> => {
+  const room = { bytes: mostBytes };
   const manifest = new Map<string, string>();
   const modified = new Map<string, number>();
   const identities = new Map<string, string>();
   for (const entry of await walkTree(directory, skip)) {
-    manifest.set(entry.path, await describeEntry(directory, entry));
+    manifest.set(entry.path, await describeEntry(directory, entry, room));
     modified.set(entry.path, entry.modifiedMs);
     identities.set(entry.identity, entry.path);
   }
@@ -105,12 +119,15 @@ export interface FileChange {
   readonly path: string;
 }
 
+/** What a file held that nobody read. It is never said to have stayed the same. */
+const isUnread = (entry: string | undefined): boolean => entry?.split(' ')[2] === UNREAD;
+
 export const manifestChanges = (before: Manifest, after: Manifest): FileChange[] => {
   const paths = [...new Set([...before.keys(), ...after.keys()])].sort();
   return paths.flatMap((entry): FileChange[] => {
     const previous = before.get(entry);
     const current = after.get(entry);
-    if (previous === current) {
+    if (previous === current && !isUnread(current)) {
       return [];
     }
     if (previous === undefined) {

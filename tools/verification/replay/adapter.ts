@@ -2,12 +2,13 @@ import path from 'node:path';
 import type { JsonValue } from '../digest';
 import { VerificationRefusal } from '../refusal';
 import { type Clock, DEFAULT_LAYOUT, INNER, INTERRUPTED_LOG, type Layout } from '../sandbox/environment';
-import type { Sandbox, StepResult } from '../sandbox/sandbox';
+import type { RunningStep, Sandbox, StepResult } from '../sandbox/sandbox';
 import type { HttpRequest, InterruptionPoint, ProductAction } from './action';
 import type { Alteration, Interruption } from './alterations';
 import { comparedHeaders } from './headers';
 import { asModule, type ConfigurationFile } from './installation';
 import { framed, unframed } from './procedures';
+import type { Response } from './rest';
 import { performSteps } from './steps';
 import { withoutTelemetry } from './telemetry';
 import { converse } from './tool-server';
@@ -21,7 +22,11 @@ const PROBE_TIMEOUT_MS = 5 * READY_TIMEOUT_MS;
 const SERVER_TIMEOUT_MS = 2 * ACTION_TIMEOUT_MS;
 /** What a probe that starts the application itself needs beyond the time it gives it. */
 const PROBE_MARGIN_MS = 10_000;
+/** What a probe is given to notice that the server it asks is gone. It would otherwise wait for it to the end. */
+const NOTICE_MS = 1000;
 const DETAIL_LENGTH = 2000;
+/** What the decoy prints holds both outputs of a command, each up to the limit of a step, as JSON spells them. */
+const DECOY_LIMIT_BYTES = 64 * 1024 * 1024;
 
 const ENGINE_HEADERS = { authorization: 'Bearer {token}', 'x-ai-usage-protocol-version': '5' };
 
@@ -86,11 +91,6 @@ const probeFailed = (what: string, { ending, exitCode, stderr }: StepResult): Ve
     detail: `${ending} ${exitCode}\n${stderr.slice(-DETAIL_LENGTH)}`,
   });
 
-/** One response as `http-client.ts` prints it, or why there is none. */
-type Response =
-  | { readonly failure: string }
-  | { readonly body: string; readonly headers: Readonly<Record<string, JsonValue>>; readonly status: number };
-
 /** One server of an implementation: how it is started, where it answers and what says that it has nothing left to do. */
 export interface ServerPlan {
   readonly command: readonly string[];
@@ -103,7 +103,29 @@ export interface ServerPlan {
   readonly rendezvous?: string;
 }
 
-const BUN = [INNER.bun, '--no-env-file'];
+/** How requests written in the words of the reference reach an implementation, and how its answers come back. */
+export interface Transport {
+  readonly request: (request: HttpRequest) => HttpRequest;
+  readonly response: (asked: HttpRequest, response: Response) => Response;
+}
+
+/** What sets one implementation apart from another: the programs it is made of and how its pages are asked. */
+export interface Programs {
+  readonly commandLine: readonly string[];
+  readonly configuration: Adapter['configuration'];
+  readonly engine: readonly string[];
+  readonly importQuota: readonly string[];
+  readonly interruptions: Adapter['interruptions'];
+  /** Whose fault it is when one of the two seams gives no answer. */
+  readonly ownerOfSeams: 'harness' | 'implementation';
+  readonly plot: readonly string[];
+  /** The server of tools that an assistant starts and talks to. */
+  readonly tools: readonly string[];
+  readonly transport: Transport;
+  readonly web: readonly string[];
+}
+
+export const BUN = [INNER.bun, '--no-env-file'];
 
 /**
  * What the production launcher sets: where the log goes, as the checkout is read-only here, and the installation both
@@ -114,13 +136,11 @@ const environmentOf = ({ logs, product }: Places, installation = product) => ({
   AI_USAGE_ROOT_DIR: installation,
 });
 
-const engineCommand = ({ product }: Places): string[] => [...BUN, `${product}/apps/usage-engine/src/main.ts`];
-
 const databaseIn = ({ home }: Places): string => path.posix.join(home, '.config', 'ai-usage', 'usage-store.sqlite');
 
-const serversOf = (places: Places): Adapter['servers'] => ({
+const serversOf = (places: Places, { engine, web }: Pick<Programs, 'engine' | 'web'>): Adapter['servers'] => ({
   engine: {
-    command: [...engineCommand(places), 'serve', '--port', String(places.enginePort)],
+    command: [...engine, 'serve', '--port', String(places.enginePort)],
     env: environmentOf(places),
     events: { headers: { ...ENGINE_HEADERS, accept: 'text/event-stream' }, path: '/v1/events' },
     idle: ENGINE_IDLE,
@@ -128,7 +148,7 @@ const serversOf = (places: Places): Adapter['servers'] => ({
     rendezvous: path.posix.join(path.posix.dirname(databaseIn(places)), 'engine', 'rendezvous.json'),
   },
   web: {
-    command: [...BUN, `${places.product}/apps/web/start.mjs`],
+    command: web,
     cwd: places.product,
     env: { ...environmentOf(places), NODE_ENV: 'production', PORT: String(places.webPort) },
     port: places.webPort,
@@ -193,24 +213,49 @@ const INTERRUPTIONS: Adapter['interruptions'] = {
   }),
 };
 
-/** The TypeScript application, invoked the way its own scripts invoke it, at the places it is given. */
-export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
-  configuration: asModule,
+/** What a seam printed, or how it failed to. Its own failures it prints itself. What it says beside them is seen. */
+const describeSeam = (result: StepResult): JsonValue => {
+  const { ending, exitCode } = result;
+  const printed = readWire(result.stdout);
+  const stderr = withoutTelemetry(result.stderr).trim();
+  if (ending !== 'exited' || exitCode !== 0 || typeof printed === 'string') {
+    return { failure: `The process ended with ${ending} ${exitCode}.`, stderr, stdout: printed };
+  }
+  return stderr === '' ? printed : { printed, stderr };
+};
+
+const isOverBefore = (step: RunningStep, moment: Promise<unknown>): Promise<boolean> =>
+  Promise.race([step.finished.then(() => true), moment.then(() => false)]);
+
+/** How a probe ended. One whose server is gone has the time to tell what it was answered before, and no more. */
+const endOf = async (probe: RunningStep, server: Promise<unknown>): Promise<StepResult> => {
+  if (!((await isOverBefore(probe, server)) || (await isOverBefore(probe, Bun.sleep(NOTICE_MS))))) {
+    await probe.signal('SIGTERM').catch(() => undefined);
+  }
+  return await probe.finished;
+};
+
+/** One implementation at the places it is given. Whatever it is made of, it is started, asked and described alike. */
+export const adapterOf = (id: string, places: Places, programs: Programs): Adapter => ({
+  configuration: programs.configuration,
   id,
-  interruptions: INTERRUPTIONS,
+  interruptions: programs.interruptions,
   perform: async (sandbox, action, moment) => {
     const { clock, installation, timeZone } = moment;
-    const { enginePort, product } = places;
+    const { enginePort } = places;
+    const { ownerOfSeams, transport } = programs;
     const environment = { ...environmentOf(places, installation), TZ: timeZone };
     const run = (
       command: readonly string[],
       {
         env = {},
         input,
+        outputLimitBytes,
         timeoutMs = ACTION_TIMEOUT_MS,
       }: {
         readonly env?: Readonly<Record<string, string>>;
         readonly input?: JsonValue | undefined;
+        readonly outputLimitBytes?: number;
         readonly timeoutMs?: number;
       } = {},
     ): Promise<StepResult> =>
@@ -218,6 +263,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
         clock,
         command,
         env: { ...environment, ...env },
+        ...(outputLimitBytes === undefined ? {} : { outputLimitBytes }),
         ...(input === undefined ? {} : { stdin: JSON.stringify(input) }),
         timeoutMs,
       });
@@ -241,26 +287,59 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
         hasEnded = true;
       });
       const ask = async (requests: readonly HttpRequest[]): Promise<JsonValue> => {
-        const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests } as unknown as JsonValue;
-        const probe = await run([...BUN, `${INNER.verifier}/http-client.ts`], {
-          input: plan,
+        const plan = { ...reached, readyTimeoutMs: READY_TIMEOUT_MS, requests: requests.map(transport.request) };
+        const probe = sandbox.start({
+          clock,
+          command: [...BUN, `${INNER.verifier}/http-client.ts`],
+          env: environment,
+          stdin: JSON.stringify(plan),
           timeoutMs: PROBE_TIMEOUT_MS,
         });
-        if (!isDone(probe)) {
-          throw probeFailed('The HTTP client', probe);
+        const answered = await endOf(probe, finished);
+        if (!isDone(answered)) {
+          throw probeFailed('The HTTP client', answered);
         }
-        return (JSON.parse(probe.stdout) as Response[]).map((response) =>
-          'failure' in response
+        const responses = JSON.parse(answered.stdout) as readonly Response[];
+        return requests.map((asked, index) => {
+          const response = transport.response(asked, responses[index] as Response);
+          return 'failure' in response
             ? response
             : {
                 body: readWire(response.body),
                 headers: comparedHeaders(response.headers),
                 status: response.status,
-              },
-        );
+              };
+        });
+      };
+      /** Why no client would trust the document of an engine. A server that is asked at a known port has none. */
+      const refusedFor = async ({ port, rendezvous }: typeof reached): Promise<string | null> => {
+        if (rendezvous === undefined) {
+          return null;
+        }
+        const found = [
+          rendezvous,
+          environment.AI_USAGE_ROOT_DIR,
+          String(port),
+          databaseIn(places),
+          String(READY_TIMEOUT_MS),
+        ];
+        const probe = sandbox.start({
+          clock,
+          command: [...BUN, `${INNER.verifier}/discovery-check.ts`, ...found],
+          env: environment,
+          timeoutMs: PROBE_TIMEOUT_MS,
+        });
+        const answered = await endOf(probe, finished);
+        if (!isDone(answered)) {
+          throw probeFailed('The reader of the discovery document', answered);
+        }
+        return JSON.parse(answered.stdout) as string | null;
       };
       let result: Result | null = null;
+      let discovery: string | null = null;
       try {
+        discovery = await refusedFor(reached);
+        // It is asked all the same: what is wrong with the document is told, and everything else is still compared.
         result = await during(ask);
       } catch (error) {
         // A server that ended by itself is a fact about the application. Any other failure is the harness's own.
@@ -271,35 +350,43 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
         await running.signal(ending.signal).catch(() => undefined);
         await finished;
       }
-      return { result, server: describeServer(await finished) };
+      const server = describeServer(await finished);
+      return { result, server: discovery === null ? server : { ...server, discovery } };
     };
 
     const database = databaseIn(places);
-    const { engine: engineServer, web: webServer } = serversOf(places);
-    const seam = async (operation: string, input: JsonValue): Promise<JsonValue> => {
-      const seams = [...BUN, `${INNER.verifier}/reference-seams.ts`, product, operation];
-      const result = await run(seams, { input });
-      if (!isDone(result)) {
+    const { engine: engineServer, web: webServer } = serversOf(places, programs);
+    const seam = async (command: readonly string[], input: JsonValue): Promise<JsonValue> => {
+      const result = await run(command, { input });
+      if (ownerOfSeams === 'harness' && !isDone(result)) {
         throw probeFailed('The caller of the reference', result);
       }
-      return JSON.parse(result.stdout) as JsonValue;
+      return describeSeam(result);
     };
 
     switch (action.kind) {
       case 'cli': {
-        const command = [...BUN, `${product}/apps/cli/src/main.ts`, ...action.arguments];
+        const command = [...programs.commandLine, ...action.arguments];
         if (action.besideEngine === undefined) {
           return describeProcess(await run(command, { input: action.input }));
         }
-        const decoy = [`${INNER.verifier}/engine-decoy.ts`, product, String(enginePort), database];
+        const decoy = [
+          `${INNER.verifier}/engine-decoy.ts`,
+          environment.AI_USAGE_ROOT_DIR,
+          String(enginePort),
+          database,
+        ];
         // It ends the command itself, so that one which hangs is the application's failure and not its own.
-        const limits = { timeoutMs: ACTION_TIMEOUT_MS + PROBE_MARGIN_MS };
+        const limits = { outputLimitBytes: DECOY_LIMIT_BYTES, timeoutMs: ACTION_TIMEOUT_MS + PROBE_MARGIN_MS };
         const probe = await run([...BUN, ...decoy, String(ACTION_TIMEOUT_MS), ...command], limits);
         if (!isDone(probe)) {
           throw probeFailed('The stand-in for the engine', probe);
         }
-        const { connections, ...result } = JSON.parse(probe.stdout) as Ended & { readonly connections: number };
-        return { ...describeProcess(result), engineConnections: connections };
+        const { connections, engineAddress, ...result } = JSON.parse(probe.stdout) as Ended & {
+          readonly connections: number;
+          readonly engineAddress: string;
+        };
+        return { ...describeProcess(result), engineAddress, engineConnections: connections };
       }
       case 'engine-once': {
         const { interruptedAt, request } = action;
@@ -307,7 +394,7 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
           [INTERRUPTION_VARIABLE]: interruptedAt ?? '',
           ...KILLED.env,
         };
-        const command = [...engineCommand(places), 'once', request];
+        const command = [...programs.engine, 'once', request];
         return interruptedAt === undefined
           ? describeProcess(await run(command))
           : describeInterrupted(await run(command, { env }));
@@ -338,19 +425,49 @@ export const typeScriptAdapter = (id: string, places: Places): Adapter => ({
       case 'steps':
         return performSteps(action, {
           beside: (during) => serve(engineServer, during, action.engineIsKilled === true ? KILLED : TOLD_TO_END),
-          perform: (step) => typeScriptAdapter(id, places).perform(sandbox, step, moment),
+          perform: (step) => adapterOf(id, places, programs).perform(sandbox, step, moment),
         });
       case 'mcp':
-        return converse([...BUN, `${product}/apps/mcp/src/main.ts`], action, run);
+        return converse(programs.tools, action, run);
       case 'import-quota':
-        return seam('import-quota', { dbPath: database, importedAt: action.importedAt, items: action.events });
+        return seam(programs.importQuota, {
+          dbPath: database,
+          importedAt: action.importedAt,
+          items: action.events,
+        });
       default:
-        return seam('plot', { partial: action.partial, points: action.points, window: action.window });
+        return seam(programs.plot, { partial: action.partial, points: action.points, window: action.window });
     }
   },
   places,
-  servers: serversOf(places),
+  servers: serversOf(places, programs),
 });
+
+const referenceSeam = (product: string, operation: string): string[] => [
+  ...BUN,
+  `${INNER.verifier}/reference-seams.ts`,
+  product,
+  operation,
+];
+
+const AS_IT_IS: Transport = { request: (request) => request, response: (_asked, response) => response };
+
+/** The TypeScript application, invoked the way its own scripts invoke it. */
+export const typeScriptAdapter = (id: string, places: Places, transport = AS_IT_IS): Adapter => {
+  const { product } = places;
+  return adapterOf(id, places, {
+    commandLine: [...BUN, `${product}/apps/cli/src/main.ts`],
+    configuration: asModule,
+    engine: [...BUN, `${product}/apps/usage-engine/src/main.ts`],
+    importQuota: referenceSeam(product, 'import-quota'),
+    interruptions: INTERRUPTIONS,
+    ownerOfSeams: 'harness',
+    plot: referenceSeam(product, 'plot'),
+    tools: [...BUN, `${product}/apps/mcp/src/main.ts`],
+    transport,
+    web: [...BUN, `${product}/apps/web/start.mjs`],
+  });
+};
 
 export const referenceAdapter = typeScriptAdapter('reference', {
   ...DEFAULT_LAYOUT,
