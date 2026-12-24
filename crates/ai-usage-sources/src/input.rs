@@ -65,23 +65,6 @@ impl HistoryFault {
 }
 
 impl HistoryError {
-    /// A closed word, for a log that holds no path.
-    pub fn reason(&self) -> &'static str {
-        match self.fault {
-            HistoryFault::Archive(_) => "history-archive-damaged",
-            HistoryFault::Cancelled => "collection-cancelled",
-            HistoryFault::Changed => "history-replaced",
-            HistoryFault::Database(_) => "history-database-unreadable",
-            HistoryFault::Io(_) => "history-unreadable",
-            HistoryFault::NotADirectory | HistoryFault::NotAFile => "history-of-another-kind",
-            HistoryFault::NotUtf8 => "history-not-text",
-            HistoryFault::TooLarge(_) => "history-too-large",
-            HistoryFault::TooDeep(_) => "history-too-deep",
-            HistoryFault::TextOrder(_) => "text-order",
-            HistoryFault::TooManyFiles(_) => "history-too-many-files",
-        }
-    }
-
     /// What the log of events calls the step that failed, when the histories could not be listed.
     pub fn listing_step(&self) -> &'static str {
         match self.fault {

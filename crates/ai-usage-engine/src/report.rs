@@ -12,7 +12,6 @@ use std::{fmt, thread};
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::CommandName;
 use ai_usage_platform::event_log::Console;
-use ai_usage_store::StoreErrorReason;
 use tokio_util::sync::CancellationToken;
 
 /// The lines that may wait for whoever reads standard error.
@@ -292,25 +291,23 @@ pub(crate) fn events_failed() {
     line("usage-engine controlFailure=event-stream");
 }
 
-/// A run of a source failed, or the look for its input. `failure` is a closed word. A provider that gives no answer fails
-/// no run: the status tells it as a warning.
-pub(crate) fn source_failed(source: SourceId, failure: &str) {
-    line(format_args!("usage-engine sourceFailure={source} reason={failure}"));
+/// A defect of this engine ended a run of a source, or the look for its input. `part` is a closed word. A run that failed
+/// for another reason says why in its event.
+pub(crate) fn source_panicked(source: SourceId, part: &str) {
+    line(format_args!("usage-engine sourceFailure={source} reason={part}"));
 }
 
-/// `reason` is a closed word. `detail` says it to the operator, and holds nothing that was stored.
-pub(crate) fn publication_failed(reason: &str, detail: Option<&str>) {
-    match detail {
-        Some(detail) => line(format_args!(
-            "usage-engine publicationFailure={reason} detail={detail:?}"
-        )),
-        None => line(format_args!("usage-engine publicationFailure={reason}")),
-    }
+/// The store has more Sessions than a report may. `reason` is a closed word. `detail` says it to the operator, and holds
+/// nothing that was stored.
+pub(crate) fn publication_too_large(reason: &str, detail: &str) {
+    line(format_args!(
+        "usage-engine publicationFailure={reason} detail={detail:?}"
+    ));
 }
 
-/// The revisions that no reader can use any more were not deleted. The next publication deletes them.
-pub(crate) fn revisions_kept(reason: StoreErrorReason) {
-    line(format_args!("usage-engine retentionFailure={}", reason.as_str()));
+/// A defect of this engine ended a publication. One that failed for another reason says why in its event.
+pub(crate) fn publication_panicked() {
+    line("usage-engine publicationFailure=panicked");
 }
 
 /// A source was not read at its cadence, so many times in a row.
@@ -320,7 +317,8 @@ pub(crate) fn source_missed(source: SourceId, miss: Miss, cadences: u64) {
     ));
 }
 
-/// `reason` is a closed word.
+/// The command belongs to a part that this engine does not have yet, or a defect of this engine ended it. `reason` is a
+/// closed word. Why any other one failed is in its event.
 pub(crate) fn command_failed(command: CommandName, reason: &str) {
     line(format_args!("usage-engine commandFailure={command} reason={reason}"));
 }

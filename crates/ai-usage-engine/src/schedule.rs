@@ -704,7 +704,7 @@ impl Scheduler {
         self.runs.spawn(async move {
             let published = AssertUnwindSafe(publication).catch_unwind().await;
             let result = published.unwrap_or_else(|_| {
-                report::publication_failed("panicked", None);
+                report::publication_panicked();
                 Err(PublicationFailure::Failed)
             });
             EndedWork::Publication { attempt, result }
@@ -754,7 +754,7 @@ impl Scheduler {
             };
             let result = match ended {
                 Ok(ended) => ended.unwrap_or_else(|_| {
-                    report::source_failed(id, "panicked");
+                    report::source_panicked(id, "panicked");
                     Err(RunFailure::Failed(events::panicked()))
                 }),
                 Err(failure) => {
@@ -899,7 +899,7 @@ impl Scheduler {
             biased;
             () = self.stopping.cancelled() => None,
             detected = detecting => Some(detected.unwrap_or_else(|_| {
-                report::source_failed(id, "detection-panicked");
+                report::source_panicked(id, "detection-panicked");
                 Detection::of(false)
             })),
         }

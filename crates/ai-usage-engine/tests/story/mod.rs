@@ -21,6 +21,7 @@ use crate::support::{Engine, Machine};
 
 const CONFIGURATION: &str = "home/.config/ai-usage/config.json";
 const CODEX: SourceId = SourceId::CodexUsageLimits;
+const DESKTOP: SourceId = SourceId::ClaudeDesktopSessions;
 
 fn enable(enabled: bool) -> Command {
     Command::SetSourceEnabled {
@@ -39,11 +40,21 @@ async fn ask(machine: &Machine, command: Command) -> Result<(), ErrorCode> {
     ended.map(|_| ()).map_err(|error| error.code())
 }
 
-/// What happens to an engine that has just started on a machine whose Codex answers. It is stopped during a reading.
+/// Puts a file in the place of the registry of Claude Desktop, so that every run of that source fails.
+pub fn spoil_registry(machine: &Machine) {
+    let registry = machine.path("home/.config/Claude/claude-code-sessions");
+    std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    std::fs::write(registry, "").unwrap();
+}
+
+/// What happens to an engine that has just started on a machine whose Codex answers, with a registry that is spoilt. It is
+/// stopped during a reading.
 pub async fn tell(machine: &Machine, engine: Engine) {
     let failed = Err(ErrorCode::CommandFailed);
     machine.ran(CODEX).await;
     machine.ran(SourceId::ExecutorsCapabilities).await;
+    machine.ran(DESKTOP).await;
+    assert_eq!(ask(machine, read(DESKTOP)).await, failed);
     assert_eq!(ask(machine, enable(false)).await, Ok(()));
     assert_eq!(ask(machine, Command::Publish).await, Ok(()));
     assert_eq!(ask(machine, read(CODEX)).await, failed);

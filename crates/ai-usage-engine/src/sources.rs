@@ -33,7 +33,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::events;
 use crate::own_machine::OwnMachine;
-use crate::report;
 use crate::store::{Store, WriteError};
 use claude_sessions::ClaudeSessions;
 use codex_sessions::CodexSessions;
@@ -99,15 +98,11 @@ impl Host {
 
     async fn write<T: Send + 'static>(
         &self,
-        source: SourceId,
         work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, RunFailure> {
         self.store.write(work).await.map_err(|error| match &error {
             WriteError::Closed => RunFailure::Stopped,
-            WriteError::Store(_) => {
-                report::source_failed(source, error.reason());
-                RunFailure::Failed(events::of_write(&error))
-            }
+            WriteError::Store(_) => RunFailure::Failed(events::of_write(&error)),
         })
     }
 }

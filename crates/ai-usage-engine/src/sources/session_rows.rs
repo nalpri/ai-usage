@@ -87,16 +87,13 @@ pub(super) async fn read_beside<Found: Send + 'static>(
     let reading = tokio::task::spawn_blocking(move || read(&cancellation));
     let read = reading.await.map_err(|error| {
         if error.is_panic() {
-            report::source_failed(source, "collector-panicked");
+            report::source_panicked(source, "collector-panicked");
             return RunFailure::Failed(events::panicked());
         }
         RunFailure::Stopped
     })?;
     run.go_on()?;
-    read.map_err(|error| {
-        report::source_failed(source, error.reason());
-        RunFailure::Failed(events::of_history(&error))
-    })
+    read.map_err(|error| RunFailure::Failed(events::of_history(&error)))
 }
 
 /// Reads the histories of a harness with `read`, on a thread that may wait, and stores what it gives. It gives nothing when
@@ -144,7 +141,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         tell(ProgressPhase::Importing, 0, None);
         let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
         let import = move |writer: &mut StoreWriter| self.import(writer, (&sharing, &noting), &cancellation);
-        let imported = match host.write(source, import).await? {
+        let imported = match host.write(import).await? {
             ControlFlow::Continue(imported) => imported,
             ControlFlow::Break(stopped) => return Err(stopped),
         };
@@ -167,7 +164,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             });
             Ok(Some(retired))
         };
-        let retired = host.write(source, retire).await?.ok_or(RunFailure::Stopped)?;
+        let retired = host.write(retire).await?.ok_or(RunFailure::Stopped)?;
         if retired.retired > 0 {
             let sessions = if retired.retired == 1 { "session" } else { "sessions" };
             let message = format!(
@@ -176,7 +173,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             );
             tell(ProgressPhase::Importing, stored, Some(message));
         }
-        let launches_refused = store_launches(source, host, run, harness_key, launches).await?;
+        let launches_refused = store_launches(host, run, harness_key, launches).await?;
         let refused = |operation, sessions: u64| {
             (sessions > 0).then(|| CollectionWarning {
                 operation,
@@ -251,7 +248,6 @@ impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
 /// Stores the launches, and gives the number of Sessions whose launches were refused. A run that is stopped in between left
 /// a part of them, and the next one stores them all again.
 async fn store_launches(
-    source: SourceId,
     host: &Arc<Host>,
     run: &Run,
     harness_key: &'static str,
@@ -270,7 +266,7 @@ async fn store_launches(
         let record = move |writer: &mut StoreWriter| {
             record_launches(writer, &sharing.machine.of_rows().id, harness_key, &batch, observed_at)
         };
-        refused += count(host.write(source, record).await?);
+        refused += count(host.write(record).await?);
     }
 }
 

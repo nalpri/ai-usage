@@ -38,7 +38,7 @@ impl DesktopSessions {
             let machine_id = machine_id.clone();
             move |writer: &mut StoreWriter| begin_sweep(writer, &machine_id, collected_at)
         };
-        self.host.write(SOURCE, begin).await?;
+        self.host.write(begin).await?;
         let read = {
             let (source, machine_id) = (Arc::clone(&self), machine_id.clone());
             move |cancellation: &_| {
@@ -74,7 +74,7 @@ impl DesktopSessions {
             });
             Ok(Some(()))
         };
-        self.host.write(SOURCE, import).await?.ok_or(RunFailure::Stopped)?;
+        self.host.write(import).await?.ok_or(RunFailure::Stopped)?;
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
         run.go_on()?;
         let has_other_titles = self.unpublished.take().has_other_sessions;

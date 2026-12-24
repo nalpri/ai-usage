@@ -382,12 +382,17 @@ So does the collection of a report on a machine with a history that the engine d
 not collect yet. Its source is `unsupported` then, and `not-detected` where there is
 nothing to collect.
 
+Why any other command, publication or run of a source failed is in the
+[log of events](architecture.md#reading-the-logs), as with the TypeScript engine.
+
 When the quota of a provider is old, the state of its source on `/sources` says whether the provider gave an
 answer that can be used. The journal of the engine says the rest:
 
 | Line on standard error | What happened |
 | --- | --- |
-| `usage-engine sourceFailure=<source> reason=<word>` | A run of any source failed: a history cannot be read, the store cannot be written, or a client says of itself what cannot be stored. A quota that cannot be stored is a warning of its source instead, like every other answer that cannot be used. |
+| `usage-engine sourceFailure=<source> reason=<word>` | A defect of the engine ended a run of any source, or the look for its input: the word ends in `panicked`. |
+| `usage-engine commandFailure=<command> reason=panicked`, `usage-engine publicationFailure=panicked` | A defect of the engine ended a command, or a publication. |
+| `usage-engine publicationFailure=invalid-input detail=<text>` | The store has more Sessions than a report may. The text says how many. |
 | `usage-engine sourceMissed=<source> reason=engine-stopped cadences=<n>` | No engine ran when `n` readings were due, or the source was disabled then. |
 | `… reason=machine-asleep …` | The machine was suspended for most of the delay. |
 | `… reason=lane-busy …` | Another provider, or an installed client, was still being asked. |

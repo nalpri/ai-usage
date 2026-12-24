@@ -29,6 +29,7 @@ fn machine() -> Machine {
         stores.released_ones().last().unwrap(),
         &machine.path("store/usage.sqlite"),
     );
+    story::spoil_registry(&machine);
     machine
 }
 

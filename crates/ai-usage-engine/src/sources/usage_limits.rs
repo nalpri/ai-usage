@@ -156,7 +156,7 @@ impl UsageLimits {
             }
             Ok(ControlFlow::Continue(now))
         };
-        self.host.write(self.source(), look).await
+        self.host.write(look).await
     }
 
     fn key(&self) -> QuotaSourceKey {
@@ -196,7 +196,7 @@ impl UsageLimits {
             }
             Ok((last, has_stored, is_refused, latest_observations(writer, &key)?))
         };
-        let (last, has_stored, is_refused, latest) = self.host.write(self.source(), store).await?;
+        let (last, has_stored, is_refused, latest) = self.host.write(store).await?;
         if is_refused {
             failure = Some(QuotaErrorReason::MalformedResult);
         }

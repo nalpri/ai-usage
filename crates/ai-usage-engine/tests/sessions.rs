@@ -728,8 +728,7 @@ async fn an_engine_that_cannot_put_a_name_back_writes_nothing_any_more() {
     let publish = Execution::new(Command::Publish, 5);
     let refused = client.complete(&publish, &CancellationToken::new()).await;
     assert_eq!(refused.unwrap_err().code(), ErrorCode::EngineUnavailable);
-    let expected = "usage-engine commandFailure=set-machine-label reason=inconsistent
-usage-engine cleanupFailure=runtime
+    let expected = "usage-engine cleanupFailure=runtime
 Usage engine failed to start or complete its command.
 usage-engine startupFailureKind=startup-failure
 ";
@@ -760,6 +759,5 @@ async fn a_machine_keeps_its_name_when_the_configuration_refuses_another_one() {
     assert!(ended.is_err());
     machine.ask(Command::Publish).await;
     assert_eq!(machine.served(), [served("one", "Machine one", 100)]);
-    let expected = "usage-engine commandFailure=set-machine-label reason=configuration-refused\n";
-    assert_eq!(engine.stop().await, (Some(0), expected.to_owned()));
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
