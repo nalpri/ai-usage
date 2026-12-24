@@ -10,7 +10,7 @@ pub(super) struct Kin<'a> {
     pub(super) id: &'a str,
     /// Said by its own records.
     pub(super) parent: Option<&'a str>,
-    /// It says that it started them.
+    /// It says that it started them. Each is named once.
     pub(super) children: &'a [String],
     /// Only the files beside its transcript say so. The copy of a Session has copies of them.
     pub(super) children_beside: &'a [String],
@@ -111,16 +111,13 @@ impl Lineage {
     }
 }
 
-/// The Sessions that say they started another one, each once.
+/// The Sessions that say they started another one. None is in it twice, for each names a child once.
 #[derive(Default)]
 struct Said<'a>(HashMap<&'a str, Vec<&'a str>>);
 
 impl<'a> Said<'a> {
     fn add(&mut self, child: &'a str, parent: &'a str) {
-        let parents = self.0.entry(child).or_default();
-        if !parents.contains(&parent) {
-            parents.push(parent);
-        }
+        self.0.entry(child).or_default().push(parent);
     }
 
     fn of(&self, child: &str) -> &[&'a str] {
@@ -186,5 +183,21 @@ mod tests {
             .map(|(index, id)| session(id, ids.get(index + 1).map(String::as_str), &[]))
             .collect();
         assert_eq!(Lineage::of(&sessions), Lineage::default());
+    }
+
+    #[test]
+    fn many_parents_are_as_wrong_as_two() {
+        let ids: Vec<String> = (0..50_000).map(|index| format!("session {index}")).collect();
+        let child = ["child".to_owned()];
+        let mut sessions: Vec<Kin<'_>> = ids.iter().map(|id| session(id, None, &child)).collect();
+        sessions.push(session("child", ids.last().map(String::as_str), &[]));
+        let start = std::time::Instant::now();
+        let found = Lineage::of(&sessions);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!((found.conflicting, found.found_parents.len()), (1, 0));
     }
 }
