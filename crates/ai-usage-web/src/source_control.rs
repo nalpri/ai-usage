@@ -303,4 +303,4 @@ fn message_of(code: ErrorCode) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

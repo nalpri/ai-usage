@@ -6,6 +6,7 @@ use std::sync::Arc;
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_control::command::{Command, fresh_report_sources};
 use ai_usage_control::output::{MachineIdentity, Output, Publication};
+use ai_usage_control::source_control::SourceEntry;
 use ai_usage_control::status::Status;
 use ai_usage_platform::event_log::{EventLog, Note};
 use futures_util::FutureExt as _;
@@ -60,12 +61,26 @@ impl Executor {
         match command {
             Command::CollectFreshQuota => {
                 let is_quota = |source: &SourceId| source.definition().group == SourceGroup::ProviderUsage;
-                self.collect(SourceId::ALL.into_iter().filter(is_quota).collect()).await
+                let quotas = SourceId::ALL.into_iter().filter(is_quota).collect();
+                Ok(Output::Collection {
+                    sources: self.collect(quotas).await?,
+                    // Quotas are read from the store, so it does not matter how old the report is.
+                    publication: self.publication()?,
+                })
             }
             Command::CollectFreshReport {
                 harness,
                 include_cursor,
-            } => self.collect(fresh_report_sources(*harness, *include_cursor)).await,
+            } => {
+                let sources = self.collect(fresh_report_sources(*harness, *include_cursor)).await?;
+                // Whoever waits for a run waits for the report of what that changed. What the store had before may be in no
+                // report either, because its publication failed. Then the one that is served is not the one asked for.
+                self.schedule.ask(Demand::PublishOwed).await?;
+                Ok(Output::Collection {
+                    publication: self.publication()?,
+                    sources,
+                })
+            }
             Command::Publish => {
                 self.schedule.ask(Demand::Publish).await?;
                 Ok(Output::Publication {
@@ -127,11 +142,10 @@ impl Executor {
         }
     }
 
-    /// Reads the sources one after the other. One that cannot be read, or fails, is told in the output and does not keep
-    /// the others from being read. The answer names the report that is served, so without one the command fails, whatever
-    /// was stored. It fails as well when this engine leaves out one of the sources: a report without it is not the one that
-    /// was asked for. Nothing is read then, unless the input of that source came meanwhile.
-    async fn collect(&self, ids: Vec<SourceId>) -> Outcome {
+    /// Reads the sources one after the other, and says how each one is then. One that cannot be read, or fails, does not
+    /// keep the others from being read. The command fails when this engine leaves out one of the sources: a report without
+    /// it is not the one that was asked for. Nothing is read then, unless the input of that source came meanwhile.
+    async fn collect(&self, ids: Vec<SourceId>) -> Result<Vec<SourceEntry>, CommandFailure> {
         for id in &ids {
             let found = self.schedule.ask(Demand::Look(*id)).await?;
             if found.iter().any(|found| is_left_out(&found.entry)) {
@@ -146,13 +160,10 @@ impl Executor {
                 return Err(CommandFailure::NotPorted);
             }
         }
-        Ok(Output::Collection {
-            publication: self.publication()?,
-            sources,
-        })
+        Ok(sources)
     }
 
-    /// The report that is served.
+    /// The report that is served. Without one the command fails, whatever was stored.
     fn publication(&self) -> Result<Publication, CommandFailure> {
         Status::current_publication(&self.board.status()).ok_or(CommandFailure::NoPublication)
     }

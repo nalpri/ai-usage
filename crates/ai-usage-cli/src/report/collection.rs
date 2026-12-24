@@ -1,11 +1,30 @@
-//! What the engine answers when it was asked to read the histories for a report.
+//! The histories that the engine reads for a report, and what it answers.
 
-use ai_usage_control::command::{Harness, fresh_report_sources};
+use ai_usage_control::command::{Command, Harness, fresh_report_sources};
 use ai_usage_control::output::Output;
+use ai_usage_reports::report;
 use serde_json::{Value, json};
 
-use super::Published;
+use crate::arguments::{ArgumentError, value_of};
+use crate::error::CliError;
+use crate::program::Program;
 use crate::warnings;
+
+/// The histories that a person asks for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Selection {
+    /// `None` for all of them.
+    pub(crate) harness: Option<Harness>,
+    pub(crate) has_cursor: bool,
+}
+
+/// What was published for this report, and what its sources said.
+#[derive(Default)]
+pub(crate) struct Published {
+    /// `None` for the revision that is current.
+    pub(crate) revision: Option<String>,
+    pub(crate) warnings: Vec<Value>,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum CollectionError {
@@ -15,16 +34,52 @@ pub(crate) enum CollectionError {
     OtherSources,
 }
 
+/// Every history there is.
+impl Default for Selection {
+    fn default() -> Self {
+        Self {
+            harness: None,
+            has_cursor: true,
+        }
+    }
+}
+
+impl Selection {
+    /// The value of an option that names a harness.
+    pub(crate) fn harness_of(option: &str, next: Option<&str>) -> Result<Harness, ArgumentError> {
+        let written = value_of(option, next)?.to_lowercase();
+        Harness::parse(&written)
+            .ok_or_else(|| ArgumentError(format!("{option} expects one of: claude|codex|opencode|cursor")))
+    }
+}
+
+impl From<Selection> for report::Selection {
+    fn from(Selection { harness, has_cursor }: Selection) -> Self {
+        Self {
+            harness: harness.map(Harness::as_str),
+            has_cursor,
+        }
+    }
+}
+
+impl Program<'_> {
+    /// Has the engine read these histories and publish a report.
+    pub(crate) async fn collect(&self, selection: Selection) -> Result<Published, CliError> {
+        let command = Command::CollectFreshReport {
+            harness: selection.harness,
+            include_cursor: selection.has_cursor,
+        };
+        let output = self.engine().run(command, self.cancelled).await?;
+        Ok(published(output, selection)?)
+    }
+}
+
 /// The revision that was published after it, with what went wrong with each source.
-pub(super) fn published(
-    output: Output,
-    harness: Option<Harness>,
-    has_cursor: bool,
-) -> Result<Published, CollectionError> {
+fn published(output: Output, selection: Selection) -> Result<Published, CollectionError> {
     let Output::Collection { publication, sources } = output else {
         return Err(CollectionError::InvalidResult);
     };
-    let asked = fresh_report_sources(harness, has_cursor);
+    let asked = fresh_report_sources(selection.harness, selection.has_cursor);
     if !sources.iter().map(|source| source.id).eq(asked) {
         return Err(CollectionError::OtherSources);
     }
