@@ -66,6 +66,7 @@ mod session;
 mod settings;
 mod source_control;
 mod store_readers;
+mod sync;
 #[cfg(test)]
 mod tests;
 mod trust;
@@ -86,7 +87,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
 use crate::announcements::AnnouncementReader;
-use crate::idle::{IDLE, IdleListener};
+use crate::idle::{ClientConnection, IDLE, IdleListener};
 use crate::output::{tell_listening, tell_no_pages};
 use crate::pages::{Pages, PagesError};
 use crate::services::Services;
@@ -175,8 +176,12 @@ async fn run() -> Result<(), StartError> {
     tell_listening(port)?;
 
     let listener = IdleListener { limit: IDLE, listener };
-    let server = axum::serve(listener, listener::application(services, pages, port))
-        .with_graceful_shutdown(stopping.clone().cancelled_owned());
+    let application = listener::application(services, pages, port);
+    let server = axum::serve(
+        listener,
+        application.into_make_service_with_connect_info::<ClientConnection>(),
+    )
+    .with_graceful_shutdown(stopping.clone().cancelled_owned());
     let mut server = std::pin::pin!(server.into_future());
     tokio::select! {
         ended = &mut server => return Ok(ended?),

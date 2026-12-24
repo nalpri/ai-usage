@@ -16,6 +16,7 @@ import { overviewConversations } from './overview.js';
 import { randomOf } from './random.js';
 import { reportConversations } from './report.js';
 import { sessionConversations } from './session.js';
+import { syncConversations } from './sync.js';
 
 /** The conversations about each kind of operation. */
 const CONVERSATIONS = [
@@ -24,6 +25,7 @@ const CONVERSATIONS = [
   overviewConversations,
   activityConversations,
   breakdownConversations,
+  syncConversations,
 ];
 
 const HALF_OF_A_PAIR = '"\\ud800"';
