@@ -45,11 +45,16 @@ pub(crate) struct Settings {
     pub(crate) port: u16,
 }
 
-/// Serves until `stopping`. An engine that failed to start has given everything back when this returns.
+/// Serves until `stopping`. An engine that failed to start has given everything back when this returns, and one that was
+/// told to stop has not failed, however far it came.
 pub(crate) async fn serve(settings: Settings, stopping: CancellationToken) -> Result<(), StartupFailure> {
     // A lease that is dropped is given back. This one is not: when the engine is forced to end, or leaves something
     // behind, its lock stays. The next start sees from it that this process is gone, and recovers what it left.
-    let lease = ManuallyDrop::new(acquire_lease(&settings).await?);
+    let lease = match acquire_lease(&settings).await {
+        Ok(lease) => ManuallyDrop::new(lease),
+        Err(_) if stopping.is_cancelled() => return Ok(()),
+        Err(failure) => return Err(failure),
+    };
     let (served, left) = hold_store(&settings, lease.database().to_owned(), &stopping).await;
     let is_given_back = match left {
         Left::Nothing => ManuallyDrop::into_inner(lease).release().is_ok(),
@@ -60,7 +65,7 @@ pub(crate) async fn serve(settings: Settings, stopping: CancellationToken) -> Re
         report::cleanup_failed(Cleanup::Runtime);
         return served.and(Err(StartupFailure::Unnamed));
     }
-    served
+    if stopping.is_cancelled() { Ok(()) } else { served }
 }
 
 /// What an engine that ended could not take away.
@@ -283,4 +288,52 @@ fn of_store(phase: Phase, error: &WriteError) -> StartupFailure {
         WriteError::Closed => None,
     };
     StartupFailure::In { phase, reason }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_engine_that_is_told_to_stop_while_it_starts_has_not_failed() {
+        let root = tempfile::tempdir().unwrap();
+        let place = root.path().canonicalize().unwrap();
+        private_directory::ensure(&place).unwrap();
+        let variable = |name: &str| {
+            let name = match name {
+                "AI_USAGE_DATABASE_PATH" => "store/usage.sqlite",
+                "AI_USAGE_ENGINE_STATE_DIR" => "state",
+                "AI_USAGE_HOME" => "home",
+                "AI_USAGE_ROOT_DIR" => "installation",
+                "AI_USAGE_TEMP_ROOT" => "temporary",
+                _ => return None,
+            };
+            Some(place.join(name).into_os_string())
+        };
+        let environment = ai_usage_config::paths::Environment {
+            variable: &variable,
+            system_home: None,
+            working_directory: Some(place.clone()),
+        };
+        let paths = RuntimePaths::resolve(&environment, None).unwrap();
+        let settings = || Settings {
+            clock: Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap()),
+            environment: Environment::default(),
+            instance_id: InstanceId::random(),
+            paths: paths.clone(),
+            port: 0,
+        };
+        let stopping = CancellationToken::new();
+        // This home has no identity, which fails the start of an engine that goes on.
+        let failure = StartupFailure::In {
+            phase: Phase::ConfigValidation,
+            reason: None,
+        };
+        assert_eq!(serve(settings(), stopping.clone()).await, Err(failure));
+        stopping.cancel();
+        assert_eq!(serve(settings(), stopping).await, Ok(()));
+        let left = std::fs::read_dir(place.join("store")).unwrap();
+        let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["usage.sqlite"]);
+    }
 }
