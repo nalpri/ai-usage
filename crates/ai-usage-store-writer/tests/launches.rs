@@ -24,6 +24,8 @@ struct Pass {
     harness_key: String,
     observed_at: Timestamp,
     evidence: Vec<LaunchEvidence>,
+    /// What somebody else did to the store before the pass.
+    before: Option<String>,
     rejected: usize,
     tables: BTreeMap<String, Vec<Vec<Value>>>,
 }
@@ -67,6 +69,7 @@ fn compare(passes: &str) {
     let passes: Vec<Pass> = serde_json::from_str(passes).unwrap();
     assert!(passes.iter().any(|pass| pass.rejected > 0));
     for (index, pass) in passes.iter().enumerate() {
+        store.execute_batch(pass.before.as_deref().unwrap_or_default()).unwrap();
         let refused = record_launches(
             &mut writer,
             &pass.machine_id,

@@ -14,7 +14,7 @@ use crate::StoreWriter;
 const RECORD: &str = "importSessionLaunchEvidence";
 /// Sessions that one transaction may have. What a pass found comes in as many transactions as it takes.
 pub const MAX_SESSIONS: usize = 512;
-/// How a launch is known: by a call in a transcript of Claude Code. Nothing else tells of one, so it never changes.
+/// How a launch is known: by a call in a transcript of Claude Code. Nothing else tells of one.
 const EVIDENCE: &str = "claude-tool-call";
 
 /// Records what is known of the launches of these Sessions, in one transaction. What is known already is not written again.
@@ -85,9 +85,11 @@ fn record_launch(
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT DO UPDATE SET
                kind = excluded.kind,
+               evidence = excluded.evidence,
                child_source_session_id = COALESCE(excluded.child_source_session_id, child_source_session_id),
                occurred_at = excluded.occurred_at
              WHERE kind IS NOT excluded.kind
+               OR evidence IS NOT excluded.evidence
                OR child_source_session_id IS NOT COALESCE(excluded.child_source_session_id, child_source_session_id)
                OR occurred_at IS NOT excluded.occurred_at",
         )?

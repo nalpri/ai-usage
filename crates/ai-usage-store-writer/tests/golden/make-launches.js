@@ -60,6 +60,8 @@ const NAMED = [null, 'agent-one', 'agent-two', null].map((child_session_id) => (
     },
   ],
 }));
+/** The same launch again, after somebody changed a column that every pass has the same value for. */
+const CORRECTED = { ...NAMED[0], before: "UPDATE session_launch_edges SET evidence = 'elsewhere'" };
 const evidenceOf = ({ parent_session_id, is_complete, launches }) => ({
   complete: is_complete,
   edges: launches.map(({ key, kind, at, child_session_id }) => ({
@@ -87,8 +89,13 @@ try {
     harness_key: pick(['claude', 'claude', 'codex']),
     evidence: several(4, session),
   }));
-  for (const [pass, passed] of [...inputs, ...NAMED].entries()) {
+  for (const [pass, passed] of [...inputs, ...NAMED, CORRECTED].entries()) {
     const input = { ...passed, observed_at: new Date(Date.UTC(2026, 6, 15, 10, pass)).toISOString() };
+    if (input.before) {
+      const store = new Database(dbPath);
+      store.run(input.before);
+      store.close(true);
+    }
     const { rejected } = await runPromise(
       importSessionLaunchEvidence({
         dbPath,
