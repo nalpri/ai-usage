@@ -181,7 +181,7 @@ implementation has at the same place, because digests of its path are stored.
 | `store.refused-versions` | A store of a later or an earlier version, one without a table, one with a broken page and a file that is no store. Everybody who meets one says why, no provider is asked, and what is there stays as it is |
 | `collection.claude-histories` | Forked, resumed, damaged, growing and emptied transcripts, and sub-agents that only a file beside them names. Each call counts once, and what cannot be read is said, retires no Session and is read again later. The same histories collected again write nothing |
 | `collection.codex-histories` | Rollouts that are copied, compressed, damaged, taken up again and still written, with records as long as they can be and letters that a reader meets in two parts. Each answer counts once, and so does a summary. What changes while the source is disabled is read once it is enabled again |
-| `collection.opencode-histories` | The two databases of OpenCode, in both of its layouts, one of them migrated. One is there alone and whole. OpenCode is closed, writes twice into one log, was killed or lets nobody read. A database is emptied beside its log, cut, of another program, gone and back. Each call counts once, and one that OpenCode handed to Claude Code is not counted here. What cannot be read is said and retires no Session. The databases stay as they are, and so does what OpenCode has begun to write. For what lies beside them, see [Readers](#readers) |
+| `collection.opencode-histories` | The two databases of OpenCode, in both of its layouts, one of them migrated. One is there alone and whole. OpenCode is closed, writes its log again from the start, was killed or lets nobody read. A database is emptied beside its log, cut, of another program, gone and back. Each call counts once, and one that OpenCode handed to Claude Code is not counted here. What cannot be read is said and retires no Session. The databases stay as they are, and so does what OpenCode has begun to write. For what lies beside them, see [Readers](#readers) |
 
 Every scenario runs twice and the two observations must be equal. The checks of
 one verification share the first of these runs: it is also the one that other
@@ -336,7 +336,7 @@ directory of another program as it was. For that it fails, in
 `collection.opencode-histories`:
 
 - the case `public-files`;
-- the comparison of files after `alone`, `closed`, `let go` and `emptied`;
+- the comparison of files after `alone`, `closed`, `let go`, `emptied` and `enable`;
 - the comparison of results after `emptied`. The reference took the log away, so it
   says that the files changed while it read. Such a port says that the database has
   no table that it knows.

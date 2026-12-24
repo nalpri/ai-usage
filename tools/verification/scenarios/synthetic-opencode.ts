@@ -33,12 +33,13 @@ const literal = (value: number | string | null): string =>
 const insert = (table: string, row: Readonly<Record<string, number | string | null>>): string =>
   `INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.values(row).map(literal).join(', ')});`;
 
+/** What is left out here is not said in the database either. An answer that failed counts no tokens at all. */
 export interface OpenCodeCall {
-  /** What OpenCode says that it cost. Left out, it does not say. */
+  /** What OpenCode says that it cost. */
   readonly cost?: number;
-  readonly input: number;
+  readonly input?: number;
   readonly model?: string;
-  readonly output: number;
+  readonly output?: number;
   readonly provider?: string;
   readonly read?: number;
   readonly reasoning?: number;
@@ -53,6 +54,8 @@ interface Session {
   readonly at: string;
   readonly directory: string;
   readonly id: string;
+  /** Whether OpenCode counted the lines that changed. */
+  readonly isMeasured: boolean;
   readonly parent?: string;
   readonly title: string;
 }
@@ -70,29 +73,33 @@ export interface OpenCodeLayout {
   readonly session: (session: Session) => string;
 }
 
-const saidOf = (at: string, { cost, input, output, read = 0, reasoning = 0, seconds = 5, write = 0 }: OpenCodeCall) => {
+/** JSON leaves out what is undefined. */
+const saidOf = (at: string, { cost, input, output, read, reasoning, seconds = 5, write }: OpenCodeCall) => {
   const created = Date.parse(at);
+  const cache = read === undefined && write === undefined ? undefined : { read, write };
   return {
-    ...(cost === undefined ? {} : { cost }),
-    time: { ...(seconds === null ? {} : { completed: created + seconds * 1000 }), created },
-    tokens: { cache: { read, write }, input, output, reasoning },
+    cost,
+    time: { completed: seconds === null ? undefined : created + seconds * 1000, created },
+    tokens: input === undefined ? undefined : { cache, input, output, reasoning },
   };
 };
 
 const named = ({ model = 'claude-sonnet-4-5', provider = 'anthropic' }: OpenCodeCall) => ({ model, provider });
 
-const TOOL = { name: 'read', state: { status: 'completed' }, tool: 'read', type: 'tool' };
-const toolsOf = ({ tools = 0 }: OpenCodeCall) => Array.from({ length: tools }, () => TOOL);
+/** The layouts name the tool in fields of their own. */
+const FIRST_TOOL = { state: { status: 'completed' }, tool: 'read', type: 'tool' };
+const LATER_TOOL = { name: 'read', state: { status: 'completed' }, type: 'tool' };
+const times = <Tool>({ tools = 0 }: OpenCodeCall, tool: Tool): Tool[] => Array.from({ length: tools }, () => tool);
 
 const CUT = '{"role":"assistant","tokens":{"inp';
 
 /** What both layouts say of a Session. */
-const sessionOf = ({ at, directory, id, parent, title }: Session) => ({
+const sessionOf = ({ at, directory, id, isMeasured, parent, title }: Session) => ({
   directory,
   id,
   parent_id: parent ?? null,
-  summary_additions: 3,
-  summary_deletions: 1,
+  summary_additions: isMeasured ? 3 : null,
+  summary_deletions: isMeasured ? 1 : null,
   time_created: Date.parse(at),
   time_updated: Date.parse(at),
   title,
@@ -123,7 +130,7 @@ const firstRecord: OpenCodeLayout['record'] = (session, at, role, call) => {
   const { model, provider } = named(call);
   return [
     firstMessage(session, at, JSON.stringify({ ...saidOf(at, call), modelID: model, providerID: provider, role })),
-    ...toolsOf(call).map((tool, index) => firstPart(session, at, tool, index)),
+    ...times(call, FIRST_TOOL).map((tool, index) => firstPart(session, at, tool, index)),
   ].join('\n');
 };
 
@@ -152,7 +159,8 @@ const laterMessage = (session: string, at: string, type: string, data: string): 
 
 const laterRecord: OpenCodeLayout['record'] = (session, at, type, call) => {
   const { model, provider } = named(call);
-  const said = { ...saidOf(at, call), content: toolsOf(call), model: { id: model, providerID: provider } };
+  const content = [{ text: 'Done', type: 'text' }, ...times(call, LATER_TOOL)];
+  const said = { ...saidOf(at, call), content, model: { id: model, providerID: provider } };
   return laterMessage(session, at, type, JSON.stringify(said));
 };
 

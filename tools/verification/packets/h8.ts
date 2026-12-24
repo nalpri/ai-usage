@@ -7,6 +7,7 @@ import { type Check, type CheckContext, failed, judgeChallenges, passed, refusal
 import type { JsonValue } from '../digest';
 import {
   CANDIDATE_MUTATIONS,
+  OPENCODE_EMPTIED,
   OPENCODE_ENDED,
   SILENT_SERVER,
   STORE_DESTROYED,
@@ -257,9 +258,14 @@ const judgesEachScenarioAlone: Check = {
         fault: 'collection that ends the program whose database it reads',
         observed: await rejectionsWith('ended', [OPENCODE_ENDED], [collectionOpencodeHistories]),
       },
+      {
+        expected: [{ code: 'fail', identity: collectionOpencodeHistories.id }, { code: 'replay.program-not-started' }],
+        fault: 'collection that empties the database it reads',
+        observed: await rejectionsWith('emptied', [OPENCODE_EMPTIED], [collectionOpencodeHistories]),
+      },
     ]);
   },
-  timeoutMs: timeoutFor(9 * RUNS_PER_JUDGEMENT),
+  timeoutMs: timeoutFor(10 * RUNS_PER_JUDGEMENT),
 };
 
 const loadsNativePrograms: Check = {

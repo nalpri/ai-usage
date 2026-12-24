@@ -434,7 +434,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 162,
+      "covered": 161,
       "pending": 0
     },
     "cli.command": {
@@ -903,6 +903,7 @@
           "absent": ["collection.opencode-histories/source-states"],
           "degraded": [
             "collection.opencode-histories/what-was-left-out-is-said",
+            "collection.opencode-histories/log-of-a-running-opencode",
             "collection.opencode-histories/locked-database-is-read-later",
             "collection.opencode-histories/session-no-longer-there",
             "collection.opencode-histories/session-that-is-damaged-later"
@@ -917,9 +918,7 @@
             "collection.opencode-histories/later-layout",
             "collection.opencode-histories/migrated-database",
             "collection.opencode-histories/who-and-where",
-            "collection.opencode-histories/log-of-a-running-opencode",
             "collection.opencode-histories/log-of-a-killed-opencode",
-            "collection.opencode-histories/log-that-grows",
             "collection.opencode-histories/engine-that-serves"
           ],
           "resumed": ["collection.opencode-histories/new-while-disabled"]

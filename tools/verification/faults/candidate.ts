@@ -74,6 +74,13 @@ export const OPENCODE_ENDED: Alteration = {
       }`,
 };
 
+/** What OpenCode writes next to such a database cannot be written. */
+export const OPENCODE_EMPTIED: Alteration = {
+  file: runFile('packages/local-machine/src/local-history.ts'),
+  from: "db.exec('PRAGMA cache_size = -65536');",
+  to: "db.exec('PRAGMA cache_size = -65536'); if (dbPath.endsWith('/opencode.db')) { fs.truncateSync(dbPath, 0); }",
+};
+
 /** Faults that only a candidate can have: in how it is asked and built, and in what was decided for it. */
 export const CANDIDATE_MUTATIONS: readonly Mutation[] = [
   {
