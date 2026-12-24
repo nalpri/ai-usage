@@ -39,9 +39,13 @@ describe('a challenge', () => {
     expect(
       judgeChallenges([
         { expected, fault: 'seen', observed: [expected] },
-        { expected, fault: 'missed', observed: [] },
+        { expected, fault: 'missed', observed: [], places: { somewhere: '/a' } },
       ]),
-    ).toMatchObject({ evidence: { fault: 'missed' }, reason: 'challenge.not-detected', verdict: 'fail' });
+    ).toMatchObject({
+      evidence: { fault: 'missed', places: { somewhere: '/a' } },
+      reason: 'challenge.not-detected',
+      verdict: 'fail',
+    });
     expect(judgeChallenges([])).toMatchObject({ reason: 'challenge.no-fault-injected', verdict: 'fail' });
   });
 

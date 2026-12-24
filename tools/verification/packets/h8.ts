@@ -18,7 +18,7 @@ import type { ReferenceTree } from '../reference/materialize';
 import { VerificationRefusal } from '../refusal';
 import { recordOf, valueAt } from '../replay/action';
 import { type Alteration, withAlteration } from '../replay/alterations';
-import { compareObservations, rejectionsOf } from '../replay/comparison';
+import { compareObservations, placesOf, rejectionsOf } from '../replay/comparison';
 import { withFault } from '../replay/faults';
 import { missedCases } from '../replay/judge';
 import { CANDIDATE_PROGRAMS, candidateAdapter } from '../replay/native-adapter';
@@ -92,10 +92,12 @@ const detectsCandidateMutations = comparingCheck({
     return judgeChallenges(
       pairs.map(({ candidate, reference, scenario }, index) => {
         const mutation = CANDIDATE_MUTATIONS[index] as Mutation;
+        const discrepancies = compareObservations(scenario, reference, candidate);
         return {
           expected: rejectionsExpectedOf(mutation),
           fault: mutation.id,
-          observed: rejectionsOf(compareObservations(scenario, reference, candidate)),
+          observed: rejectionsOf(discrepancies),
+          places: placesOf(discrepancies),
         };
       }),
     );

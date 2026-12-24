@@ -1,0 +1,36 @@
+#!/bin/sh
+# Stands for an installed client. It notes how it was started and what it is asked, then does what the test wrote in
+# its home. The PATH it gets leads to nothing else, so the test says where the tools of a script are.
+
+echo $$ >> "$HOME/processes"
+. "$HOME/tools"
+printf '%s\n' "$@" > "$HOME/arguments"
+env > "$HOME/environment"
+pwd -P > "$HOME/directory"
+
+# Reads one request, and the id that Claude Code would answer with.
+ask() {
+  IFS= read -r request || return 1
+  printf '%s\n' "$request" >> "$HOME/requests"
+  id=${request#*'"request_id":"'}
+  id=${id%%'"'*}
+}
+
+# Answers one line.
+say() { printf '%s\n' "$1"; }
+
+# Answers a request as Claude Code does: its id, `success` or `error`, and what was asked for.
+answer() {
+  say "{\"type\":\"control_response\",\"response\":{\"subtype\":\"$2\",\"request_id\":\"$1\",\"response\":$3}}"
+}
+
+# Tells the test that it came this far.
+arrive() { echo > "$HOME/arrived"; }
+
+# A descendant that ignores polite requests and holds the output of the client.
+leave_behind() {
+  (trap '' TERM; while :; do sleep 1; done) &
+  echo $! >> "$HOME/processes"
+}
+
+. "$HOME/behaviour"

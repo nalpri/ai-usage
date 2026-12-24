@@ -1,0 +1,626 @@
+[
+  {
+    "home": "{}",
+    "value": "{}"
+  },
+  {
+    "home": "[]",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "7",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "null",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "\"config\"",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "true",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: ai-usage config is not valid JSON"
+  },
+  {
+    "home": " {} ",
+    "value": "{}"
+  },
+  {
+    "home": "﻿{}",
+    "value": "{}"
+  },
+  {
+    "home": "{\"sourcePolicies\": fixturetoken}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: ai-usage config is not valid JSON"
+  },
+  {
+    "home": "{\"a\": 1, \"a\": 2, \"b\": 3}",
+    "value": "{\"a\":2,\"b\":3}"
+  },
+  {
+    "home": "{\"cursor\": {\"__proto__\": {\"usageExportDir\": 7}}}",
+    "value": "{\"cursor\":{\"__proto__\":{\"usageExportDir\":7}}}"
+  },
+  {
+    "home": "{\"cursor\": {\"clusterGapMs\": 1e300}}",
+    "value": "{\"cursor\":{\"clusterGapMs\":1e+300}}"
+  },
+  {
+    "home": "{\"cursor\": {\"clusterGapMs\": 1.0}}",
+    "value": "{\"cursor\":{\"clusterGapMs\":1}}"
+  },
+  {
+    "home": "{\"cursor\": {\"reconcileWindowMs\": 9007199254740993}}",
+    "value": "{\"cursor\":{\"reconcileWindowMs\":9007199254740992}}"
+  },
+  {
+    "home": "{\"cursor\": {\"maxSessionSpanMs\": -0}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"machine-corpus:codex:root-a\",\"label\":\"Corpus campaign\"}],\"cursor\":{\"clusterGapMs\":1800000,\"maxSessionSpanMs\":14400000,\"reconcileWindowMs\":600000,\"usageExportDir\":\"/work/example/cursor-exports\",\"usageExportPaths\":[\"/work/example/cursor-usage.csv\"],\"user\":\"corpus-user@example.test\"},\"delegation\":{\"defaults\":{\"maxAttempts\":2,\"reservePercent\":25},\"models\":[{\"declaredAt\":\"2026-12-01T08:00:00Z\",\"id\":\"opus\",\"provider\":\"anthropic\"}],\"preferences\":{\"harnesses\":[\"claude-code\"],\"nearResetMinutes\":45},\"routes\":[{\"accountScope\":\"personal\",\"context\":\"personal\",\"harness\":\"claude-code\"}],\"rules\":[{\"effect\":\"forbid\",\"id\":\"no-work-on-personal\",\"match\":{\"githubOwner\":\"corpus-org\"}}]},\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"}],\"enabled\":true,\"hostAliases\":{\"github-alias.example.test\":\"github.com\"},\"sharedBranches\":[\"release\"]},\"jira\":{\"enabled\":true,\"handedOffStatuses\":[\"In Review\"],\"site\":\"corpus.example.test\"},\"projectAliases\":[{\"match\":[\"/work/example/project*\"],\"name\":\"project\"}],\"projectGroups\":[{\"id\":\"corpus\",\"name\":\"Group corpus\",\"sources\":[{\"machineId\":\"machine-corpus\",\"sourcePath\":\"/work/example/project\"}]}],\"routing\":{\"executors\":[{\"accountScope\":\"personal\",\"harness\":\"claude-code\"}],\"reviewTargets\":[{\"checkoutPath\":\"/work/example/project/\",\"label\":\"main\"}]},\"skills\":{\"ignoredTargetFindings\":[\"claude:duplicate-skill\"],\"projectPaths\":[\"/work/example/project\"],\"projectsRootPath\":\"/work/example\",\"sourceRepoPath\":\"/work/example/skills\"},\"sourcePolicies\":{\"codex.sessions\":{\"enabled\":false}}}",
+    "value": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"machine-corpus:codex:root-a\",\"label\":\"Corpus campaign\"}],\"cursor\":{\"clusterGapMs\":1800000,\"maxSessionSpanMs\":14400000,\"reconcileWindowMs\":600000,\"usageExportDir\":\"/work/example/cursor-exports\",\"usageExportPaths\":[\"/work/example/cursor-usage.csv\"],\"user\":\"corpus-user@example.test\"},\"delegation\":{\"defaults\":{\"maxAttempts\":2,\"reservePercent\":25},\"models\":[{\"declaredAt\":\"2026-12-01T08:00:00Z\",\"id\":\"opus\",\"provider\":\"anthropic\"}],\"preferences\":{\"harnesses\":[\"claude-code\"],\"nearResetMinutes\":45},\"routes\":[{\"accountScope\":\"personal\",\"context\":\"personal\",\"harness\":\"claude-code\"}],\"rules\":[{\"effect\":\"forbid\",\"id\":\"no-work-on-personal\",\"match\":{\"githubOwner\":\"corpus-org\"}}]},\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"}],\"enabled\":true,\"hostAliases\":{\"github-alias.example.test\":\"github.com\"},\"sharedBranches\":[\"release\"]},\"jira\":{\"enabled\":true,\"handedOffStatuses\":[\"In Review\"],\"site\":\"corpus.example.test\"},\"projectAliases\":[{\"match\":[\"/work/example/project*\"],\"name\":\"project\"}],\"projectGroups\":[{\"id\":\"corpus\",\"name\":\"Group corpus\",\"sources\":[{\"machineId\":\"machine-corpus\",\"sourcePath\":\"/work/example/project\"}]}],\"routing\":{\"executors\":[{\"accountScope\":\"personal\",\"harness\":\"claude-code\"}],\"reviewTargets\":[{\"checkoutPath\":\"/work/example/project/\",\"label\":\"main\"}]},\"skills\":{\"ignoredTargetFindings\":[\"claude:duplicate-skill\"],\"projectPaths\":[\"/work/example/project\"],\"projectsRootPath\":\"/work/example\",\"sourceRepoPath\":\"/work/example/skills\"},\"sourcePolicies\":{\"codex.sessions\":{\"enabled\":false}}}"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":null}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":7}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[]}",
+    "value": "{\"campaignLabelOverrides\":[]}"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":{}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"cursor\":null}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"cursor\":7}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"cursor\":[]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"cursor\":{}}",
+    "value": "{\"cursor\":{}}"
+  },
+  {
+    "home": "{\"delegation\":null}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"delegation\":7}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"delegation\":[]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"delegation\":{}}",
+    "value": "{\"delegation\":{}}"
+  },
+  {
+    "home": "{\"github\":null}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":7}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":[]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{}}",
+    "value": "{\"github\":{}}"
+  },
+  {
+    "home": "{\"jira\":null}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"jira\":7}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"jira\":[]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"jira\":{}}",
+    "value": "{\"jira\":{}}"
+  },
+  {
+    "home": "{\"projectAliases\":null}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectAliases\":7}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectAliases\":[]}",
+    "value": "{\"projectAliases\":[]}"
+  },
+  {
+    "home": "{\"projectAliases\":{}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":null}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":7}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":[]}",
+    "value": "{\"projectGroups\":[]}"
+  },
+  {
+    "home": "{\"projectGroups\":{}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"routing\":null}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"routing\":7}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"routing\":[]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"routing\":{}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"skills\":null}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"skills\":7}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"skills\":[]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"skills\":{}}",
+    "value": "{\"skills\":{}}"
+  },
+  {
+    "home": "{\"sourcePolicies\":null}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"sourcePolicies\":7}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"sourcePolicies\":[]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"sourcePolicies\":{}}",
+    "value": "{\"sourcePolicies\":{}}"
+  },
+  {
+    "home": "{\"cursor\":{\"user\":\"fixture-user\",\"zzCursorExtra\":{\"nested\":true}},\"projectAliases\":[{\"match\":[\"/work/alpha\"],\"name\":\"alpha\",\"zzAliasExtra\":1}],\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"project\":\"a\",\"zzSelectorExtra\":1}],\"zzGroupExtra\":1}],\"skills\":{\"sourceRepoPath\":\"/work/skills\",\"zzSkillsExtra\":1},\"zzTopExtra\":[\"kept\"]}",
+    "value": "{\"cursor\":{\"user\":\"fixture-user\",\"zzCursorExtra\":{\"nested\":true}},\"projectAliases\":[{\"match\":[\"/work/alpha\"],\"name\":\"alpha\",\"zzAliasExtra\":1}],\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"project\":\"a\",\"zzSelectorExtra\":1}],\"zzGroupExtra\":1}],\"skills\":{\"sourceRepoPath\":\"/work/skills\",\"zzSkillsExtra\":1},\"zzTopExtra\":[\"kept\"]}"
+  },
+  {
+    "home": "{\"cursor\":{\"clusterGapMs\":1.5}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"cursor\":{\"clusterGapMs\":\"1\"}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"cursor\":{\"clusterGapMs\":-1}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"cursor\":{\"clusterGapMs\":0}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"cursor\":{\"usageExportDir\":1}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"cursor\":{\"usageExportDir\":\"\"}}",
+    "value": "{\"cursor\":{\"usageExportDir\":\"\"}}"
+  },
+  {
+    "home": "{\"cursor\":{\"usageExportPaths\":[1]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"cursor\":{\"usageExportPaths\":\"one\"}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"cursor\":{\"user\":null}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectAliases\":[{\"match\":\"one\",\"name\":\"one\"}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectAliases\":[{\"match\":[],\"name\":\"\"}]}",
+    "value": "{\"projectAliases\":[{\"match\":[],\"name\":\"\"}]}"
+  },
+  {
+    "home": "{\"projectAliases\":[{\"name\":\"one\"}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectAliases\":[[\"one\"]]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectAliases\":[null]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[]}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{}]}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"project\":\"\"}]}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"project\":null,\"sourcePath\":\"/a\"}]}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":[{\"id\":\"\",\"name\":\"Group \",\"sources\":[{\"project\":\"a\"}]}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":[{\"id\":\"one\",\"sources\":[{\"project\":\"a\"}]}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"project\":\"a\"}]},{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"project\":\"b\"}]}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"project\":\"a\"}]},{\"id\":\"two\",\"name\":\"Group two\",\"sources\":[{\"project\":\"A\"}]}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"project\":\"a\"}]},{\"id\":\"two\",\"name\":\"Group two\",\"sources\":[{\"sourcePath\":\"/a\"}]}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"machineId\":\"a\",\"project\":\"a\"}]},{\"id\":\"two\",\"name\":\"Group two\",\"sources\":[{\"machineId\":\"b\",\"project\":\"a\"}]}]}",
+    "value": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"machineId\":\"a\",\"project\":\"a\"}]},{\"id\":\"two\",\"name\":\"Group two\",\"sources\":[{\"machineId\":\"b\",\"project\":\"a\"}]}]}"
+  },
+  {
+    "home": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"project\":\"a\"},{\"project\":\"a\"}]}]}",
+    "value": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"project\":\"a\"},{\"project\":\"a\"}]}]}"
+  },
+  {
+    "home": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"gitRemote\":\"g\"}]},{\"id\":\"two\",\"name\":\"Group two\",\"sources\":[{\"gitRemote\":\"G\"}]}]}",
+    "value": "{\"projectGroups\":[{\"id\":\"one\",\"name\":\"Group one\",\"sources\":[{\"gitRemote\":\"g\"}]},{\"id\":\"two\",\"name\":\"Group two\",\"sources\":[{\"gitRemote\":\"G\"}]}]}"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"A name\"}]}",
+    "value": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"A name\"}]}"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"campaignKey\":\"key-1\",\"label\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}",
+    "value": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"campaignKey\":\"key-1\",\"label\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"}]}",
+    "value": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\"}]}"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\"}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\" a\"}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"a﻿\"}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"a\"}]}",
+    "value": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"a\"}]}"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\" \"}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"\"}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":null}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"key-0\",\"label\":\"A name\"},{\"campaignKey\":\"key-0\",\"label\":\"A name\"}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"\",\"label\":\"a\"}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\" \",\"label\":\"a\"}]}",
+    "value": "{\"campaignLabelOverrides\":[{\"campaignKey\":\" \",\"label\":\"a\"}]}"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"a\",\"label\":\"a\",\"more\":1}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"campaignLabelOverrides\":[{\"campaignKey\":\"a\"}]}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"sourcePolicies\":{\"cursor.commit-attribution\":{\"enabled\":true}}}",
+    "value": "{\"sourcePolicies\":{\"cursor.commit-attribution\":{\"enabled\":true}}}"
+  },
+  {
+    "home": "{\"sourcePolicies\":{\"cursor.sqlite\":{\"enabled\":false}}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"sourcePolicies\":{\"codex.sessions\":{\"enabled\":\"no\"}}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"sourcePolicies\":{\"codex.sessions\":{\"enabled\":true,\"more\":1}}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"sourcePolicies\":{\"codex.sessions\":{}}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"routing\":{\"executors\":[{\"authorization\":\"maybe\",\"harness\":\"claude-code\"}]}}",
+    "value": "{\"routing\":{\"executors\":[{\"authorization\":\"maybe\",\"harness\":\"claude-code\"}]}}"
+  },
+  {
+    "home": "{\"routing\":{\"executors\":[7,null],\"reviewTargets\":[null]}}",
+    "value": "{\"routing\":{\"executors\":[7,null],\"reviewTargets\":[null]}}"
+  },
+  {
+    "home": "{\"routing\":{\"executors\":\"all\"}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"routing\":{\"executors\":[],\"reviewTargets\":null}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"routing\":{\"executors\":[],\"more\":[]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"routing\":{\"reviewTargets\":[]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"delegation\":{\"rules\":[{\"effect\":\"maybe\",\"id\":\"r1\",\"match\":{}}]}}",
+    "value": "{\"delegation\":{\"rules\":[{\"effect\":\"maybe\",\"id\":\"r1\",\"match\":{}}]}}"
+  },
+  {
+    "home": "{\"delegation\":{\"rules\":\"none\"}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"delegation\":{\"defaults\":[]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"delegation\":{\"defaults\":null}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"delegation\":{\"models\":{}}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"delegation\":{\"more\":[]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"enabled\":\"yes\"}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"enabled\":true,\"more\":1}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\",\"more\":1}]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"ghe.example.test\",\"owner\":\"fixture-owner\"}]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"accounts\":[{\"ghUser\":\"   \",\"host\":\"github.com\",\"owner\":\"fixture-owner\"}]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"accounts\":[{\"ghUser\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"}]}}",
+    "value": "{\"github\":{\"accounts\":[{\"ghUser\":\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"}]}}"
+  },
+  {
+    "home": "{\"github\":{\"accounts\":[{\"ghUser\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"}]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture/project\"}]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"-a\"}]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"A-1\"}]}}",
+    "value": "{\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"A-1\"}]}}"
+  },
+  {
+    "home": "{\"github\":{\"accounts\":[{\"ghUser\":\"a\",\"host\":\"github.com\"}]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"}]}}",
+    "value": "{\"github\":{\"accounts\":[{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"},{\"ghUser\":\"fixture-user\",\"host\":\"github.com\",\"owner\":\"fixture-owner\"}]}}"
+  },
+  {
+    "home": "{\"github\":{\"hostAliases\":[\"github.com\"]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"hostAliases\":{\"github-perso.com\":\"https://github.com\"}}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"hostAliases\":{\"https://github.com\":\"github.com\"}}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"hostAliases\":{\"GitHub\":\"K.com\"}}}",
+    "value": "{\"github\":{\"hostAliases\":{\"GitHub\":\"K.com\"}}}"
+  },
+  {
+    "home": "{\"github\":{\"hostAliases\":{\"K.com\":\"github.com\"}}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"hostAliases\":{\"a.com\":\"github.com\\n\"}}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"hostAliases\":{\"alias-0.example.test\":\"github.com\",\"alias-1.example.test\":\"github.com\",\"alias-2.example.test\":\"github.com\",\"alias-3.example.test\":\"github.com\",\"alias-4.example.test\":\"github.com\",\"alias-5.example.test\":\"github.com\",\"alias-6.example.test\":\"github.com\",\"alias-7.example.test\":\"github.com\",\"alias-8.example.test\":\"github.com\",\"alias-9.example.test\":\"github.com\",\"alias-10.example.test\":\"github.com\",\"alias-11.example.test\":\"github.com\",\"alias-12.example.test\":\"github.com\",\"alias-13.example.test\":\"github.com\",\"alias-14.example.test\":\"github.com\",\"alias-15.example.test\":\"github.com\",\"alias-16.example.test\":\"github.com\",\"alias-17.example.test\":\"github.com\",\"alias-18.example.test\":\"github.com\",\"alias-19.example.test\":\"github.com\",\"alias-20.example.test\":\"github.com\",\"alias-21.example.test\":\"github.com\",\"alias-22.example.test\":\"github.com\",\"alias-23.example.test\":\"github.com\",\"alias-24.example.test\":\"github.com\",\"alias-25.example.test\":\"github.com\",\"alias-26.example.test\":\"github.com\",\"alias-27.example.test\":\"github.com\",\"alias-28.example.test\":\"github.com\",\"alias-29.example.test\":\"github.com\",\"alias-30.example.test\":\"github.com\",\"alias-31.example.test\":\"github.com\"}}}",
+    "value": "{\"github\":{\"hostAliases\":{\"alias-0.example.test\":\"github.com\",\"alias-1.example.test\":\"github.com\",\"alias-2.example.test\":\"github.com\",\"alias-3.example.test\":\"github.com\",\"alias-4.example.test\":\"github.com\",\"alias-5.example.test\":\"github.com\",\"alias-6.example.test\":\"github.com\",\"alias-7.example.test\":\"github.com\",\"alias-8.example.test\":\"github.com\",\"alias-9.example.test\":\"github.com\",\"alias-10.example.test\":\"github.com\",\"alias-11.example.test\":\"github.com\",\"alias-12.example.test\":\"github.com\",\"alias-13.example.test\":\"github.com\",\"alias-14.example.test\":\"github.com\",\"alias-15.example.test\":\"github.com\",\"alias-16.example.test\":\"github.com\",\"alias-17.example.test\":\"github.com\",\"alias-18.example.test\":\"github.com\",\"alias-19.example.test\":\"github.com\",\"alias-20.example.test\":\"github.com\",\"alias-21.example.test\":\"github.com\",\"alias-22.example.test\":\"github.com\",\"alias-23.example.test\":\"github.com\",\"alias-24.example.test\":\"github.com\",\"alias-25.example.test\":\"github.com\",\"alias-26.example.test\":\"github.com\",\"alias-27.example.test\":\"github.com\",\"alias-28.example.test\":\"github.com\",\"alias-29.example.test\":\"github.com\",\"alias-30.example.test\":\"github.com\",\"alias-31.example.test\":\"github.com\"}}}"
+  },
+  {
+    "home": "{\"github\":{\"hostAliases\":{\"alias-0.example.test\":\"github.com\",\"alias-1.example.test\":\"github.com\",\"alias-2.example.test\":\"github.com\",\"alias-3.example.test\":\"github.com\",\"alias-4.example.test\":\"github.com\",\"alias-5.example.test\":\"github.com\",\"alias-6.example.test\":\"github.com\",\"alias-7.example.test\":\"github.com\",\"alias-8.example.test\":\"github.com\",\"alias-9.example.test\":\"github.com\",\"alias-10.example.test\":\"github.com\",\"alias-11.example.test\":\"github.com\",\"alias-12.example.test\":\"github.com\",\"alias-13.example.test\":\"github.com\",\"alias-14.example.test\":\"github.com\",\"alias-15.example.test\":\"github.com\",\"alias-16.example.test\":\"github.com\",\"alias-17.example.test\":\"github.com\",\"alias-18.example.test\":\"github.com\",\"alias-19.example.test\":\"github.com\",\"alias-20.example.test\":\"github.com\",\"alias-21.example.test\":\"github.com\",\"alias-22.example.test\":\"github.com\",\"alias-23.example.test\":\"github.com\",\"alias-24.example.test\":\"github.com\",\"alias-25.example.test\":\"github.com\",\"alias-26.example.test\":\"github.com\",\"alias-27.example.test\":\"github.com\",\"alias-28.example.test\":\"github.com\",\"alias-29.example.test\":\"github.com\",\"alias-30.example.test\":\"github.com\",\"alias-31.example.test\":\"github.com\",\"alias-32.example.test\":\"github.com\"}}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"sharedBranches\":[\"branch-0\",\"branch-1\",\"branch-2\",\"branch-3\",\"branch-4\",\"branch-5\",\"branch-6\",\"branch-7\",\"branch-8\",\"branch-9\",\"branch-10\",\"branch-11\",\"branch-12\",\"branch-13\",\"branch-14\",\"branch-15\",\"branch-16\",\"branch-17\",\"branch-18\",\"branch-19\",\"branch-20\",\"branch-21\",\"branch-22\",\"branch-23\",\"branch-24\",\"branch-25\",\"branch-26\",\"branch-27\",\"branch-28\",\"branch-29\",\"branch-30\",\"branch-31\"]}}",
+    "value": "{\"github\":{\"sharedBranches\":[\"branch-0\",\"branch-1\",\"branch-2\",\"branch-3\",\"branch-4\",\"branch-5\",\"branch-6\",\"branch-7\",\"branch-8\",\"branch-9\",\"branch-10\",\"branch-11\",\"branch-12\",\"branch-13\",\"branch-14\",\"branch-15\",\"branch-16\",\"branch-17\",\"branch-18\",\"branch-19\",\"branch-20\",\"branch-21\",\"branch-22\",\"branch-23\",\"branch-24\",\"branch-25\",\"branch-26\",\"branch-27\",\"branch-28\",\"branch-29\",\"branch-30\",\"branch-31\"]}}"
+  },
+  {
+    "home": "{\"github\":{\"sharedBranches\":[\"branch-0\",\"branch-1\",\"branch-2\",\"branch-3\",\"branch-4\",\"branch-5\",\"branch-6\",\"branch-7\",\"branch-8\",\"branch-9\",\"branch-10\",\"branch-11\",\"branch-12\",\"branch-13\",\"branch-14\",\"branch-15\",\"branch-16\",\"branch-17\",\"branch-18\",\"branch-19\",\"branch-20\",\"branch-21\",\"branch-22\",\"branch-23\",\"branch-24\",\"branch-25\",\"branch-26\",\"branch-27\",\"branch-28\",\"branch-29\",\"branch-30\",\"branch-31\",\"branch-32\"]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"sharedBranches\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}}",
+    "value": "{\"github\":{\"sharedBranches\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}}"
+  },
+  {
+    "home": "{\"github\":{\"sharedBranches\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"sharedBranches\":[\" \"]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"github\":{\"sharedBranches\":\"release\"}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"jira\":{\"enabled\":true,\"token\":\"never\"}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"jira\":{\"site\":\"https://example.atlassian.net\"}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"jira\":{\"site\":\"not a host\"}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"jira\":{\"site\":\"nodot\"}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"jira\":{\"site\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.eeeeeeeeeeee\"}}",
+    "value": "{\"jira\":{\"site\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.eeeeeeeeeeee\"}}"
+  },
+  {
+    "home": "{\"jira\":{\"site\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.eeeeeeeeeeeee\"}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"jira\":{\"handedOffStatuses\":[\"To Review (IT)\"]}}",
+    "value": "{\"jira\":{\"handedOffStatuses\":[\"To Review (IT)\"]}}"
+  },
+  {
+    "home": "{\"jira\":{\"handedOffStatuses\":[\"status-0\",\"status-1\",\"status-2\",\"status-3\",\"status-4\",\"status-5\",\"status-6\",\"status-7\",\"status-8\",\"status-9\",\"status-10\",\"status-11\",\"status-12\",\"status-13\",\"status-14\",\"status-15\",\"status-16\",\"status-17\",\"status-18\",\"status-19\",\"status-20\",\"status-21\",\"status-22\",\"status-23\",\"status-24\",\"status-25\",\"status-26\",\"status-27\",\"status-28\",\"status-29\",\"status-30\",\"status-31\",\"status-32\"]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"jira\":{\"handedOffStatuses\":[\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"jira\":{\"handedOffStatuses\":[\"\"]}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"skills\":{\"projectsRootPath\":\"\"}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  },
+  {
+    "home": "{\"skills\":{\"targets\":{\"codex\":{\"enabled\":true,\"kind\":\"native\",\"path\":\"/work/skills\",\"scope\":\"system\"}}}}",
+    "value": "{\"skills\":{\"targets\":{\"codex\":{\"enabled\":true,\"kind\":\"native\",\"path\":\"/work/skills\",\"scope\":\"system\"}}}}"
+  },
+  {
+    "home": "{\"skills\":{\"targets\":{\"Codex\":{\"enabled\":true,\"kind\":\"native\",\"path\":\"/work/skills\",\"scope\":\"system\"}}}}",
+    "refusal": "readAiUsageConfig <home>/.config/ai-usage/config.json: Invalid ai-usage config: <home>/.config/ai-usage/config.json"
+  }
+]

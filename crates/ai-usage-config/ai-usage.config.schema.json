@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ai-usage.config.json",
+  "description": "What an installation of ai-usage is configured to do. A setting here wins over the same one in ~/.config/ai-usage/config.json. A relative path in cursor starts at the directory of this file. No path expands ~.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "description": "Where an editor finds this schema. It configures nothing.", "type": "string" },
+    "cursor": {
+      "description": "Usage exports of Cursor, added to the home settings one by one.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "clusterGapMs": {
+          "description": "Longer than this between two usage events starts another Session. 300000 when absent.",
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "maxSessionSpanMs": {
+          "description": "What one local Composer session may span at most. 3600000 when absent.",
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "reconcileWindowMs": {
+          "description": "How far apart an exported Session and its local Composer session may start. 180000 when absent.",
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "usageExportDir": { "description": "A directory of CSV exports of the Cursor dashboard.", "type": "string" },
+        "usageExportPaths": {
+          "description": "CSV exports of the Cursor dashboard.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "user": { "description": "Whose usage counts in the export of a team.", "type": "string" }
+      }
+    },
+    "projectAliases": {
+      "description": "Names given to projects.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["match", "name"],
+        "properties": {
+          "match": { "description": "What the project of a Session matches.", "type": "array", "items": { "type": "string" } },
+          "name": { "type": "string" }
+        }
+      }
+    },
+    "projectGroups": {
+      "description": "Projects put together from several places. No two groups may share a source.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "sources"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "sources": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "description": "Every member that is there has to match.",
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "properties": {
+                "gitRemote": { "type": "string", "minLength": 1 },
+                "machineId": { "type": "string", "minLength": 1 },
+                "project": { "type": "string", "minLength": 1 },
+                "sourcePath": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "skills": {
+      "description": "Where Skills are kept and linked, as absolute paths. Targets and connectors are added to those of the home settings.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectors": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["consumesTargets", "enabled"],
+            "properties": {
+              "consumesTargets": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$" }
+              },
+              "enabled": { "type": "boolean" }
+            }
+          }
+        },
+        "ignoredTargetFindings": { "type": "array", "items": { "type": "string" } },
+        "projectPaths": { "type": "array", "items": { "type": "string", "pattern": "\\S" } },
+        "projectsRootPath": { "type": "string", "pattern": "\\S" },
+        "sourceRepoPath": { "type": "string", "pattern": "\\S" },
+        "targets": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["enabled", "kind", "path", "scope"],
+            "properties": {
+              "enabled": { "type": "boolean" },
+              "kind": { "enum": ["standard-interop", "native", "custom"] },
+              "path": { "type": "string", "pattern": "\\S" },
+              "scope": { "enum": ["system", "project"] }
+            }
+          }
+        },
+        "tokenThresholds": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["referenceFile", "skillMd", "totalSkill"],
+          "properties": {
+            "referenceFile": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["high", "warn"],
+              "properties": {
+                "high": { "type": "number", "exclusiveMinimum": 0 },
+                "warn": { "type": "number", "exclusiveMinimum": 0 }
+              }
+            },
+            "skillMd": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["high", "warn"],
+              "properties": {
+                "high": { "type": "number", "exclusiveMinimum": 0 },
+                "warn": { "type": "number", "exclusiveMinimum": 0 }
+              }
+            },
+            "totalSkill": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["high", "warn"],
+              "properties": {
+                "high": { "type": "number", "exclusiveMinimum": 0 },
+                "warn": { "type": "number", "exclusiveMinimum": 0 }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "cursor": {
+        "clusterGapMs": 300000,
+        "maxSessionSpanMs": 3600000,
+        "reconcileWindowMs": 180000,
+        "usageExportDir": "./.ai-usage/cursor-exports",
+        "usageExportPaths": ["./exports/usage.csv"],
+        "user": "somebody@example.test"
+      },
+      "projectAliases": [{ "match": ["/work/example"], "name": "Example" }],
+      "projectGroups": [
+        {
+          "id": "example",
+          "name": "Example",
+          "sources": [
+            {
+              "gitRemote": "github.com/example/example",
+              "machineId": "example-machine",
+              "project": "example",
+              "sourcePath": "/work/example"
+            }
+          ]
+        }
+      ],
+      "skills": {
+        "connectors": { "example": { "consumesTargets": ["codex"], "enabled": true } },
+        "ignoredTargetFindings": ["codex:duplicate-skill"],
+        "projectPaths": ["/work/example"],
+        "projectsRootPath": "/work",
+        "sourceRepoPath": "/work/skills",
+        "targets": {
+          "codex": { "enabled": true, "kind": "native", "path": "/home/example/.codex/skills", "scope": "system" }
+        },
+        "tokenThresholds": {
+          "referenceFile": { "high": 2000, "warn": 1000 },
+          "skillMd": { "high": 2000, "warn": 1000 },
+          "totalSkill": { "high": 4000, "warn": 2000 }
+        }
+      }
+    }
+  ]
+}
