@@ -17,7 +17,7 @@ const WARNINGS = new Map([
 const WARNING = /^\[wide-event:file\] (?<text>.+) dropped=(?<dropped>\d+) failed=(?<failed>\d+)$/;
 /** The last line of a process that lost anything. What the console lost has nothing to do with a file. */
 const SUMMARY =
-  /^\[wide-event\] delivery summary file\(dropped=(?<dropped>\d+),failed=(?<failed>\d+),circuit=(?<circuit>\S+)\) console\(dropped=0,failed=0\)$/;
+  /^\[wide-event\] delivery summary file\(dropped=(?<dropped>\d+),failed=(?<failed>\d+),circuit=(?<circuit>closed|half-open|open)\) console\(dropped=0,failed=0\)$/;
 
 interface Loss {
   readonly dropped: number;
@@ -43,39 +43,49 @@ const readSaid = (line: string): Said | undefined => {
   return warning === undefined || what === undefined ? undefined : { ...readLoss(warning), what };
 };
 
-/**
- * Without what a slow write alone explains: itself, one failure, and the records dropped until the log writes again. A
- * number that says more than that tells of another loss, and its line is kept. So is all that names no slow write.
- */
+/** What a log has said of itself so far. Its numbers only ever grow. */
+interface Log extends Loss {
+  readonly hasEnded: boolean;
+  readonly isSuspended: boolean;
+  readonly slowWrites: number;
+}
+
+/** Whether the slow writes alone explain a line: one failure each, and the records dropped until the log writes again. */
+const isExplained = ({ dropped, failed, what }: Said, log: Log): boolean => {
+  const isCounted = failed === log.slowWrites;
+  if (log.hasEnded || dropped < log.dropped || failed < log.failed) {
+    return false;
+  }
+  switch (what) {
+    case 'slow-write':
+      return !log.isSuspended && dropped === log.dropped && isCounted;
+    case 'ended':
+      return !log.isSuspended && dropped === log.dropped && isCounted && log.slowWrites > 0;
+    case 'resumed':
+      return log.isSuspended && isCounted;
+    default:
+      // The write that was given up counts as failed once it is over, and may still go on here.
+      return log.isSuspended && (isCounted || failed === log.slowWrites - 1);
+  }
+};
+
+const after = ({ dropped, failed, what }: Said, { isSuspended, slowWrites }: Log): Log => ({
+  dropped,
+  failed,
+  hasEnded: what === 'ended' || what === 'ended-suspended',
+  isSuspended: what === 'slow-write' || (isSuspended && what !== 'resumed'),
+  slowWrites: slowWrites + (what === 'slow-write' ? 1 : 0),
+});
+
+/** A line that says more than the slow writes explain tells of another loss, and is kept. So is all beside them. */
 const withoutSlowWrites = (lines: readonly string[]): readonly string[] => {
-  /** All that is lost by the slow writes so far. While the log is suspended more is dropped, and nothing more fails. */
-  let lost: Loss = { dropped: 0, failed: 0 };
-  let isSuspended = false;
-  const isExplained = ({ dropped, failed, what }: Said): boolean => {
-    switch (what) {
-      case 'slow-write':
-        return !isSuspended && dropped === lost.dropped && failed === lost.failed;
-      case 'ended':
-        return !isSuspended && failed > 0 && dropped === lost.dropped && failed === lost.failed;
-      case 'resumed':
-        return isSuspended && dropped >= lost.dropped && failed === lost.failed;
-      default:
-        // The write that was given up counts as failed once it is over, and may still go on here.
-        return isSuspended && dropped >= lost.dropped && (failed === lost.failed || failed === lost.failed - 1);
-    }
-  };
+  let log: Log = { dropped: 0, failed: 0, hasEnded: false, isSuspended: false, slowWrites: 0 };
   return lines.filter((line) => {
     const said = readSaid(line);
-    if (said === undefined || !isExplained(said)) {
+    if (said === undefined || !isExplained(said, log)) {
       return true;
     }
-    if (said.what === 'slow-write') {
-      isSuspended = true;
-      lost = { dropped: said.dropped, failed: said.failed + 1 };
-    } else {
-      isSuspended &&= said.what !== 'resumed';
-      lost = { dropped: said.dropped, failed: lost.failed };
-    }
+    log = after(said, log);
     return false;
   });
 };

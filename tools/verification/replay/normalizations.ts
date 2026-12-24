@@ -321,6 +321,10 @@ export const NORMALIZATIONS: readonly Normalization[] = [
         'Refused.',
         '',
       ].join('\n'),
+      'a log that takes a failure back': [...SLOW_LOG, lostByLog(6, 0, 'open'), 'Refused.', ''].join('\n'),
+      'a log that ends twice': [...SLOW_LOG, lostByLog(6, 1, 'open'), lostByLog(70, 1, 'open'), 'Refused.', ''].join(
+        '\n',
+      ),
       'a log that failed beside a slow write': ['Refused.', ...SLOW_LOG, FAILED_LOG, lostByLog(6, 2, 'open'), ''].join(
         '\n',
       ),
@@ -337,7 +341,7 @@ export const NORMALIZATIONS: readonly Normalization[] = [
     normalize: withoutTelemetry,
     permitted: {
       'a log on a busy machine': [...SLOW_LOG, 'Refused.', lostByLog(6, 1, 'open'), ''].join('\n'),
-      'a log that ends before the slow write does': [...SLOW_LOG, 'Refused.', lostByLog(7, 0, 'open'), ''].join('\n'),
+      'a log that ends before the slow write does': [SLOW_LOG[0], 'Refused.', lostByLog(7, 0, 'open'), ''].join('\n'),
       'a log that writes again': [...SLOW_LOG, LOG_RESUMED, 'Refused.', lostByLog(6, 1, 'closed'), ''].join('\n'),
       'one line of telemetry': `${TELEMETRY}\nRefused.\n`,
     },
