@@ -6,6 +6,7 @@
 mod arguments;
 mod engine;
 mod error;
+mod machine;
 mod output;
 mod program;
 mod quota;

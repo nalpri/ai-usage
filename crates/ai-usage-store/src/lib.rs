@@ -10,6 +10,7 @@
 //! and of the support are made through it.
 
 mod error;
+pub mod local_machine;
 mod local_time;
 pub mod private_files;
 pub mod quota_observation;

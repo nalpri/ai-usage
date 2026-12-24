@@ -37,6 +37,7 @@ impl Program<'_> {
     pub(crate) async fn run(&self, arguments: &[String], output: &Output, errors: &Output) -> Result<u8, CliError> {
         match Command::parse(arguments)? {
             Command::Help => output.tell(format!("{HELP}\n")).await,
+            Command::Machine(arguments) => self.machine(arguments, output).await?,
             Command::NotPorted(family) => return Ok(refuse(family, errors).await),
             Command::Quota(arguments) => self.quota(arguments, output, errors).await?,
             Command::Report(arguments) => match self.report(arguments, output, errors).await {

@@ -1,5 +1,6 @@
 //! What the person asked for.
 
+use crate::machine::arguments::MachineArguments;
 use crate::quota::arguments::QuotaArguments;
 use crate::report::arguments::ReportArguments;
 
@@ -9,19 +10,12 @@ use crate::report::arguments::ReportArguments;
 pub(crate) struct ArgumentError(pub(crate) String);
 
 /// The command families that this program does not have yet. Each port takes its line away.
-const NOT_PORTED: [&str; 7] = [
-    "snapshot",
-    "merge",
-    "machine",
-    "projects",
-    "cursor",
-    "work",
-    "delegation",
-];
+const NOT_PORTED: [&str; 6] = ["snapshot", "merge", "projects", "cursor", "work", "delegation"];
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {
     Help,
+    Machine(MachineArguments),
     /// One of [`NOT_PORTED`].
     NotPorted(&'static str),
     Quota(QuotaArguments),
@@ -42,6 +36,9 @@ impl Command {
         if named == "quota" {
             return QuotaArguments::parse(options).map(Self::Quota);
         }
+        if named == "machine" {
+            return MachineArguments::parse(options).map(Self::Machine);
+        }
         if let Some(family) = NOT_PORTED.into_iter().find(|family| *family == named) {
             return Ok(Self::NotPorted(family));
         }
@@ -49,6 +46,12 @@ impl Command {
         let options = if named == "report" { options } else { arguments };
         ReportArguments::parse(options).map(Self::Report)
     }
+}
+
+/// What follows an option that needs a value.
+pub(crate) fn value_of<'a>(option: &str, next: Option<&'a str>) -> Result<&'a str, ArgumentError> {
+    next.filter(|value| !value.is_empty() && !value.starts_with("--"))
+        .ok_or_else(|| ArgumentError(format!("{option} expects a value")))
 }
 
 #[cfg(test)]
@@ -78,7 +81,6 @@ mod tests {
         for (line, family) in [
             ("snapshot --out file.json", "snapshot"),
             ("merge", "merge"),
-            ("machine set-label Desk", "machine"),
             ("projects list --paths", "projects"),
             ("cursor import file.csv", "cursor"),
             ("work context --checkout .", "work"),

@@ -9,6 +9,7 @@ use ai_usage_store::{StoreError, StoreFailure};
 
 use crate::arguments::ArgumentError;
 use crate::engine::EngineError;
+use crate::machine::MachineError;
 use crate::quota::refresh::RefreshError;
 use crate::report::arguments::NoSuchDay;
 use crate::report::collection::CollectionError;
@@ -28,6 +29,8 @@ pub(crate) enum CliError {
     /// The person stopped the program, and knows it.
     #[error("The command was interrupted.")]
     Interrupted,
+    #[error(transparent)]
+    Machine(#[from] MachineError),
     #[error("AI_USAGE_LOG_DIR must be unset or an absolute path.")]
     LogDirectory,
     #[error(transparent)]

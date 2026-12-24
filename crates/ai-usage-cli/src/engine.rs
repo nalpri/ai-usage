@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use ai_usage_config::paths::RuntimePaths;
 use ai_usage_control::client::Client;
 use ai_usage_control::command::{Command, fresh_report_sources};
+use ai_usage_control::document::Document as _;
 use ai_usage_control::error::{ControlError, ErrorCode, Refusal};
 use ai_usage_control::execution::Execution;
 use ai_usage_control::identity::TargetId;
@@ -82,6 +83,8 @@ impl Engine<'_> {
         if let Some(client) = self.running().await?
             && let Some(status) = ready_status(&client, cancelled).await?
         {
+            // A command that the protocol cannot carry is told as in an engine started for it.
+            command.to_json().map_err(|_| EngineError::Unavailable)?;
             let lacks_source = lacks_source(&status, &command);
             // Another engine that takes its place now gets no request: it was not asked whether it is ready.
             let execution = Execution::new(command, STORE_SCHEMA_VERSION);

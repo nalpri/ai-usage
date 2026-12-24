@@ -325,6 +325,49 @@ fn both_collect_through_the_same_engine() {
     drop(serving);
 }
 
+/// A name that no command may carry is refused by the programs themselves, in each way to the engine.
+#[test]
+#[ignore = "starts the TypeScript engine, which needs bun and the installed packages"]
+fn both_name_the_machine_through_the_same_engine() {
+    let machine = Machine::new();
+    machine.engine(&format!("{} \"$0\" \"$@\"\n", typescript_engine()));
+    let too_long = format!("machine set-label {}", "x".repeat(600));
+    let name = |what: &str| {
+        for (line, name) in [
+            ("machine", None),
+            ("machine set-label Büro", Some("Büro")),
+            ("machine", Some("Büro")),
+            ("machine set-label -x", Some("-x")),
+            (&too_long, None),
+            ("machine", Some("-x")),
+        ] {
+            let both = Both {
+                machine: &machine,
+                line,
+            };
+            let answers = both.answers(|command| {
+                command.env("AI_USAGE_ROOT_DIR", machine.at("installation"));
+            });
+            assert_eq!(
+                answers[0].code,
+                Some(i32::from(line == too_long)),
+                "{what}: {answers:?}"
+            );
+            if let Some(name) = name {
+                assert!(
+                    answers[0].stdout.starts_with(&format!("Machine: {name}\nID: ")),
+                    "{what}"
+                );
+            }
+            assert_same(&format!("{line}, {what}"), answers);
+        }
+    };
+    name("an engine for the command");
+    let serving = serve(&machine);
+    name("an engine that runs");
+    drop(serving);
+}
+
 /// An engine that does not outlive its test.
 struct Serving(Child);
 

@@ -4,7 +4,7 @@ use ai_usage_control::command::Harness;
 use ai_usage_domain::instant::Instant;
 use ai_usage_reports::report::{ReportQuery, ReportSort};
 
-use crate::arguments::ArgumentError;
+use crate::arguments::{ArgumentError, value_of};
 
 const MS_PER_HOUR: f64 = 3_600_000.0;
 /// The furthest a JavaScript date goes from 1970, both ways.
@@ -143,12 +143,6 @@ impl Length {
         let start = (start.abs() <= LATEST_MS).then_some(start as i64);
         start.and_then(Instant::from_ms).ok_or(NoSuchDay)
     }
-}
-
-/// What follows an option that needs a value.
-fn value_of<'a>(option: &str, next: Option<&'a str>) -> Result<&'a str, ArgumentError> {
-    next.filter(|value| !value.is_empty() && !value.starts_with("--"))
-        .ok_or_else(|| ArgumentError(format!("{option} expects a value")))
 }
 
 /// A number that JavaScript would write as it is written here.
