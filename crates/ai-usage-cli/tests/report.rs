@@ -164,7 +164,7 @@ fn the_engine_beside_this_program_refuses_a_report_so_that_it_is_understood() {
     machine.install_engine();
     assert_eq!(machine.run("report --json").code, Some(0));
 
-    let history = machine.at("home/.local/share/opencode/opencode.db");
+    let history = machine.at("home/.config/Cursor/User/globalStorage/state.vscdb");
     create_dir_all(history.parent().unwrap()).unwrap();
     write(&history, "").unwrap();
     let refused = machine.run("report --json");
