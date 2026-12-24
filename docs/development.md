@@ -380,7 +380,7 @@ answer that can be used. The journal of the engine says the rest:
 
 | Line on standard error | What happened |
 | --- | --- |
-| `usage-engine sourceFailure=<source> reason=<word>` | A run of any source failed: a history cannot be read, the store refused the result, or a client says of itself what cannot be stored. |
+| `usage-engine sourceFailure=<source> reason=<word>` | A run of any source failed: a history cannot be read, the store cannot be written, or a client says of itself what cannot be stored. |
 | `usage-engine sourceMissed=<source> reason=engine-stopped cadences=<n>` | No engine ran when `n` readings were due, or the source was disabled then. |
 | `… reason=machine-asleep …` | The machine was suspended for most of the delay. |
 | `… reason=lane-busy …` | Another provider, or an installed client, was still being asked. |
@@ -438,13 +438,13 @@ checkout, with a script in the place of the Codex client:
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
 ```
 
-The scenarios about campaigns hold for the application in use too. After
-`bun run build`, this opens them there. It tells whether an expectation is the
+The scenarios about the Overview, the Observatory and campaigns hold for the
+application in use too. After `bun run build`, this opens them there. It tells whether an expectation is the
 application's or only that of its port:
 
 ```sh
 AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
-  bun run --cwd apps/web test:e2e-static campaigns
+  bun run --cwd apps/web test:e2e-static campaigns observatory overview
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

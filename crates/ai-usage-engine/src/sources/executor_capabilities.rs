@@ -50,6 +50,8 @@ impl ExecutorCapabilities {
                 RunFailure::Failed(events::observation_refused())
             }
         })?;
+        // It may have been stopped while the last client was ended, whose answer was there already.
+        run.go_on()?;
         let input_count = u64::try_from(observations.len()).unwrap_or(u64::MAX);
         run.progress.tell(Progress {
             completed: Some(0),
@@ -107,6 +109,9 @@ impl Source for ExecutorCapabilities {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::time::Duration;
+
     use ai_usage_domain::executor::{AuthState, ExecutorHarness};
     use jiff::Timestamp;
 
@@ -161,6 +166,41 @@ mod tests {
         let (run, _progress) = run_of(SOURCE);
         run.cancellation.cancel();
         assert_eq!(source.run(run).await, Err(RunFailure::Stopped));
+    }
+
+    #[tokio::test]
+    async fn a_run_that_is_stopped_while_its_last_client_ends_stores_nothing() {
+        let machine = Fixture::new().await;
+        std::fs::create_dir(machine.path("programs")).unwrap();
+        let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ai-usage-sources/tests/clients/client");
+        std::os::unix::fs::symlink(client.canonicalize().unwrap(), machine.path("programs/codex")).unwrap();
+        let tools = std::env::var("PATH").unwrap();
+        std::fs::write(machine.path("tools"), format!("PATH='{tools}'\n")).unwrap();
+        // The app server answers everything, says that it was told to end, and goes on.
+        let behaviour = r#"case "$1" in
+            --version) say 1.2.3 ;;
+            app-server) trap arrive TERM; ask; say '{"id":1,"result":{}}'; ask; ask; say '{"id":2,"result":{"account":null}}'; stay ;;
+        esac"#;
+        std::fs::write(machine.path("behaviour"), behaviour).unwrap();
+        let mut host = machine.with_programs("programs");
+        let programs = Arc::get_mut(&mut host).unwrap();
+        programs.quota.environment = programs.quota.environment.clone().with("HOME", machine.path(""));
+        let source = Arc::new(ExecutorCapabilities::new(host));
+        let (run, mut progress) = run_of(SOURCE);
+        let cancellation = run.cancellation.clone();
+        let stop = async {
+            while !machine.path("arrived").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            cancellation.cancel();
+        };
+        let running = tokio::time::timeout(Duration::from_secs(60), async {
+            tokio::join!(biased; stop, source.run(run)).1
+        });
+        assert_eq!(running.await.unwrap(), Err(RunFailure::Stopped));
+        let (_, reading) = progress.try_recv().unwrap();
+        assert_eq!(reading.phase, ProgressPhase::Reading);
+        assert!(progress.try_recv().is_err());
     }
 
     fn with_a_client(machine: &Fixture) {

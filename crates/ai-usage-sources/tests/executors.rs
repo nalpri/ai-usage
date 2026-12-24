@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use ai_usage_domain::executor::ExecutorObservation;
 use ai_usage_platform::clock::Clock;
@@ -28,6 +28,9 @@ struct Case {
     behaviour: String,
     calls: Vec<String>,
     clients: Vec<String>,
+    /// The clients whose file is another one than the stand-in.
+    #[serde(default)]
+    files: BTreeMap<String, String>,
     name: String,
     /// `None` when the observations are not to be stored.
     observations: Option<Vec<Value>>,
@@ -45,14 +48,18 @@ impl Machine {
         for directory in ["bin", "home"] {
             std::fs::create_dir(machine.path(directory)).unwrap();
         }
-        let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clients/client");
         for name in clients {
-            symlink(&client, machine.path("bin").join(name)).unwrap();
+            machine.install(name, "client");
         }
         std::fs::write(machine.path("home/behaviour"), behaviour).unwrap();
         let tools = std::env::var("PATH").unwrap();
         std::fs::write(machine.path("home/tools"), format!("PATH='{tools}'\n")).unwrap();
         machine
+    }
+
+    fn install(&self, name: &str, file: &str) {
+        let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clients");
+        symlink(files.join(file), self.path("bin").join(name)).unwrap();
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -109,6 +116,10 @@ fn written(seen: &ExecutorObservation, root: &Path) -> Value {
 
 async fn compare(case: Case) {
     let machine = Machine::new(&case.clients, &case.behaviour);
+    for (name, file) in &case.files {
+        std::fs::remove_file(machine.path("bin").join(name)).unwrap();
+        machine.install(name, file);
+    }
     let environment = machine.environment(&case.variables);
     let has_client = case
         .clients
@@ -161,7 +172,9 @@ async fn a_cancelled_observation_ends_its_client() {
         let cancellation = CancellationToken::new();
         let clock = Clock::frozen(NOW.parse().unwrap());
         let cancel = async {
+            let deadline = Instant::now() + Duration::from_secs(60);
             while !machine.path("home/arrived").exists() {
+                assert!(Instant::now() < deadline, "{call} was never asked");
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             cancellation.cancel();
@@ -177,20 +190,48 @@ async fn a_cancelled_observation_ends_its_client() {
 /// As long as the TypeScript application waits for each answer, and no longer.
 #[tokio::test]
 async fn a_client_has_five_seconds_for_an_answer() {
-    let machine = Machine::new(
-        &["codex".to_owned()],
-        "case \"$1\" in app-server) stay ;; *) say 1.2 ;; esac",
-    );
+    // It counts the seconds that it is waited for. A machine that is slow lets it count fewer.
+    let counts = r#"while :; do echo >> "$HOME/seconds"; sleep 1; done"#;
+    let behaviour = format!("case \"$1\" in app-server) {counts} ;; *) say 1.2 ;; esac");
+    let machine = Machine::new(&["codex".to_owned()], &behaviour);
     let environment = machine.environment(&BTreeMap::new());
     let clock = Clock::frozen(NOW.parse().unwrap());
     let started = Instant::now();
     let seen = observe(&environment, "machine-one", &clock, &CancellationToken::new()).await;
     assert!(seen.is_ok(), "{seen:?}");
-    let took = started.elapsed();
+    assert!(started.elapsed() >= Duration::from_secs(5), "{:?}", started.elapsed());
+    let seconds = machine.noted("seconds").len();
+    assert!(seconds <= 7, "{seconds}");
+}
+
+/// The date is the one at which the client was looked for, before it was asked anything.
+#[tokio::test]
+async fn each_observation_has_the_date_at_which_it_began() {
+    let names = ["claude", "codex"].map(str::to_owned);
+    let behaviour = r#"case "$1" in --version) echo > "$HOME/$(basename "$0")"; sleep 0.5 ;; esac"#;
+    let machine = Machine::new(&names, behaviour);
+    let environment = machine.environment(&BTreeMap::new());
+    let seen = observe(
+        &environment,
+        "machine-one",
+        &Clock::from_environment().unwrap(),
+        &CancellationToken::new(),
+    )
+    .await;
+    let dates = seen.unwrap().into_iter().map(|seen| seen.observed_at.ms());
+    let asked = names.map(|name| {
+        let file = std::fs::metadata(machine.path("home").join(name)).unwrap();
+        let asked_at = file.modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
+        i64::try_from(asked_at.as_millis()).unwrap()
+    });
+    let began: Vec<i64> = dates.collect();
+    // The date of a file can be some milliseconds late.
+    let is_before = |date: i64, asked_at: i64| date < asked_at + 100;
     assert!(
-        (Duration::from_secs(5)..Duration::from_secs(12)).contains(&took),
-        "{took:?}"
+        is_before(began[0], asked[0]) && is_before(began[1], asked[1]),
+        "{began:?} {asked:?}"
     );
+    assert!(began[1] > asked[0], "{began:?} {asked:?}");
 }
 
 #[tokio::test]

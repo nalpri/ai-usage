@@ -282,6 +282,20 @@ test('the list of thousands goes to its end, in order, with few of them in the p
   ]);
 });
 
+test('a reload gives back the place in the page, which the list leaves its length', async ({ page }) => {
+  await page.setViewportSize({ height: 1000, width: 1600 });
+  await open(page);
+  await expect(agents(page)).toContainText('End of campaign · 4 sessions');
+  const place = (): Promise<number> => page.evaluate(() => scrollY);
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  await expect.poll(place).toBeGreaterThan(0);
+  const left = await place();
+  await page.reload();
+  await answersReader(page);
+  await expect(agents(page)).toContainText('End of campaign · 4 sessions');
+  await expect.poll(place).toBe(left);
+});
+
 test('a list that was read far comes back whole after a reload, with the campaign that is open', async ({ page }) => {
   // Not the first of the list, which the page opens by itself.
   await open(page, `/campaigns?range=all&selectedCampaign=${encodeURIComponent(RELEASE)}`);

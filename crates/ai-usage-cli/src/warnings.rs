@@ -1,5 +1,7 @@
 //! What a person has to know of sources that were asked and did not answer well.
 
+use std::borrow::Cow;
+
 use ai_usage_control::source_control::{LastOutcome, Policy, ReasonCode, SourceEntry};
 use ai_usage_reports::report::Warning;
 
@@ -45,23 +47,26 @@ pub(crate) fn messages_of(source: &SourceEntry) -> Vec<&str> {
 }
 
 /// One line for each warning of a report, whether it was published or is of a source that was just read.
-pub(crate) fn lines_of(warnings: &[Warning]) -> Vec<String> {
-    let line = |warning: &Warning| match warning.harness.as_str() {
-        "" => warning.message.clone(),
-        harness => format!("{harness}: {}", warning.message),
-    };
-    warnings.iter().map(line).collect()
+pub(crate) fn lines_of<'a>(warnings: impl Iterator<Item = &'a Warning>) -> impl Iterator<Item = Cow<'a, str>> {
+    warnings.map(|warning| match warning.harness.as_str() {
+        "" => Cow::Borrowed(warning.message.as_str()),
+        harness => Cow::Owned(format!("{harness}: {}", warning.message)),
+    })
 }
 
 /// The text for standard error, or nothing.
-pub(crate) fn render(warnings: &[String], colours: Colours) -> String {
-    if warnings.is_empty() {
-        return String::new();
+pub(crate) fn render(warnings: impl IntoIterator<Item: AsRef<str>>, colours: Colours) -> String {
+    let mut lines = String::new();
+    for warning in warnings {
+        lines.push_str(if lines.is_empty() { "  ! " } else { "\n  ! " });
+        lines.push_str(warning.as_ref());
     }
-    let lines: Vec<String> = warnings.iter().map(|warning| format!("  ! {warning}")).collect();
+    if lines.is_empty() {
+        return lines;
+    }
     format!(
         "\n{}\n{}\n",
         colours.paint(Style::BoldYellow, "Warnings:"),
-        colours.paint(Style::Yellow, &lines.join("\n"))
+        colours.paint(Style::Yellow, &lines)
     )
 }

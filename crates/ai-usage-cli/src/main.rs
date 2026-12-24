@@ -6,10 +6,14 @@
 mod arguments;
 mod engine;
 mod error;
+mod machine;
+mod merge;
 mod output;
 mod program;
+mod projects;
 mod quota;
 mod report;
+mod snapshot_file;
 mod stream;
 mod style;
 #[cfg(test)]

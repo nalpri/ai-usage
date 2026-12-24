@@ -322,7 +322,7 @@ impl Engine {
         self.ended().await
     }
 
-    fn errors(&self) -> String {
+    pub fn errors(&self) -> String {
         let errors = own_words(&std::fs::read_to_string(&self.errors).unwrap());
         errors.strip_prefix(NOTHING_LEFT).unwrap_or(&errors).to_owned()
     }
