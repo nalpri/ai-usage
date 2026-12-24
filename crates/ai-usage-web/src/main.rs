@@ -33,7 +33,7 @@
 //! - With `AI_USAGE_PERF` the size of what the pages carry of the answers is always zero, for they are files and carry none.
 //!   A demo measures nothing.
 //! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
-//!   that sends a byte now and then can keep one.
+//!   that sends a byte now and then can keep one. One that waits for the engine to change something stays open.
 //! - The pages are files, the same document for each, with a policy that names its inline scripts by their hash instead of
 //!   a nonce. They are found in `web` beside the directory of the program. Without it the server is the API only, and says
 //!   so on its error output.
@@ -194,7 +194,8 @@ async fn run() -> Result<(), StartError> {
     Ok(server.await?)
 }
 
-/// Ends the process with the requests that are left. They write nothing.
+/// Ends the process with the requests that are left. None of them writes by itself. What the engine was told to do for one
+/// is not taken back, so it does it, as it does when the other server ends.
 #[expect(clippy::exit, reason = "whatever main waits for may not end")]
 fn end_after_drain() {
     thread::sleep(DRAIN);

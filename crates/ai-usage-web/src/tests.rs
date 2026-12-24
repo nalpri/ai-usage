@@ -263,6 +263,15 @@ impl Server {
 
     /// The same, which keeps a connection that is idle for this long.
     async fn of_engine_for(idle: Duration, engine: Engine, stopping: CancellationToken) -> Self {
+        Self::beside(idle, engine, stopping, "http://127.0.0.1:1/").await
+    }
+
+    /// A server that keeps a connection that is idle for this long, and has its announcements from this page.
+    async fn of_feed_for(idle: Duration, feed: &str) -> Self {
+        Self::beside(idle, no_engine(), CancellationToken::new(), feed).await
+    }
+
+    async fn beside(idle: Duration, engine: Engine, stopping: CancellationToken, feed: &str) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
@@ -272,7 +281,7 @@ impl Server {
             stopping,
             Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
             TimeZone::UTC,
-            reader("http://127.0.0.1:1/", || 0),
+            reader(feed, || 0),
         )
         .unwrap();
         Self::serving_for(idle, listener, application(Some(services), None, port), port)

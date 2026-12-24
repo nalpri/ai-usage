@@ -17,6 +17,8 @@ use futures_util::{StreamExt as _, stream};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
@@ -109,6 +111,9 @@ struct Engine {
     ended: watch::Sender<Option<Value>>,
     /// The method and the path of each request that is none of a status or of events, with its command.
     asked: watch::Sender<Vec<(Method, String, Value)>>,
+    /// The command that is under way, and the one that was taken back.
+    under_way: watch::Sender<Option<String>>,
+    taken_back: watch::Sender<Option<String>>,
 }
 
 impl Engine {
@@ -122,6 +127,8 @@ impl Engine {
             end,
             ended: watch::Sender::default(),
             asked: watch::Sender::default(),
+            under_way: watch::Sender::default(),
+            taken_back: watch::Sender::default(),
         }
     }
 
@@ -133,7 +140,7 @@ impl Engine {
     /// A server of pages beside this engine.
     async fn server(&self) -> (Server, TempDir) {
         let directory = private_directory();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let rendezvous = Rendezvous {
             instance_id: InstanceId::parse(INSTANCE).unwrap(),
             port: listener.local_addr().unwrap().port(),
@@ -175,12 +182,19 @@ async fn play(State(engine): State<Engine>, request: Request) -> Response {
     let command = body["command"].clone();
     engine
         .asked
-        .send_modify(|asked| asked.push((method.clone(), path, command)));
+        .send_modify(|asked| asked.push((method.clone(), path.clone(), command)));
     if method == Method::DELETE {
-        return respond(500, "text/plain", "");
+        let command_id = path.trim_start_matches("/v1/commands/").to_owned();
+        let mut answer = accepted(&command_id);
+        let members = answer.as_object_mut().unwrap();
+        members.retain(|name, _| ["commandId", "instanceId", "protocolVersion"].contains(&name.as_str()));
+        members.insert("disposition".to_owned(), json!("cancelled"));
+        engine.taken_back.send_replace(Some(command_id));
+        return document(&answer);
     }
-    sleep(engine.busy).await;
     let command_id = body["commandId"].as_str().unwrap();
+    engine.under_way.send_replace(Some(command_id.to_owned()));
+    sleep(engine.busy).await;
     let mut answer = accepted(command_id);
     if let Some(code) = engine.refusal {
         let members = answer.as_object_mut().unwrap();
@@ -284,15 +298,44 @@ async fn a_name_comes_from_an_engine_that_is_busy_for_longer_than_a_connection_m
 async fn a_name_that_nobody_waits_for_is_taken_back() {
     let engine = Engine::ending(None);
     let (server, _directory) = engine.server().await;
-    let mut asked = engine.asked.subscribe();
     let page = tokio::spawn(renaming(&server, &json!({ "label": "Study desk" })).send());
-    let mut is_asked = async |method: Method| {
-        let asked = asked.wait_for(|asked| asked.last().is_some_and(|(last, ..)| *last == method));
-        timeout(Duration::from_secs(20), asked).await.unwrap().unwrap();
+    let known = async |command: &watch::Sender<Option<String>>| {
+        let mut command = command.subscribe();
+        let known = timeout(Duration::from_secs(20), command.wait_for(Option::is_some)).await;
+        known.unwrap().unwrap().clone()
     };
-    is_asked(Method::POST).await;
+    let under_way = known(&engine.under_way).await;
     page.abort();
-    is_asked(Method::DELETE).await;
+    assert_eq!(known(&engine.taken_back).await, under_way);
+}
+
+#[tokio::test]
+async fn only_a_whole_rename_is_waited_for_on_a_connection_that_is_idle() {
+    // Longer than it takes to see that a connection stays open, and shorter than any other limit of the server.
+    const LATER: Duration = Duration::from_secs(3);
+    let engine = Engine::ending(named("machine-one", "Study desk"));
+    let (server, _directory) = engine.server().await;
+    let address = server.origin.trim_start_matches("http://");
+    let mut connection = TcpStream::connect(address).await.unwrap();
+    let half = format!(
+        "POST {LABEL} HTTP/1.1\r\nhost: {address}\r\norigin: {}\r\ncontent-type: application/json\r\n\
+         content-length: 22\r\n\r\n{{\"label\":",
+        server.origin
+    );
+    connection.write_all(half.as_bytes()).await.unwrap();
+    let mut said = Vec::new();
+    // The close of a connection with bytes left to read is a reset.
+    let _closed = timeout(LATER, connection.read_to_end(&mut said))
+        .await
+        .expect("half a rename keeps it open");
+    assert!(said.starts_with(b"HTTP/1.1 400 "));
+    assert_eq!(engine.asked(), []);
+
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let feed = format!("http://{}/", silent.local_addr().unwrap());
+    let server = Server::of_feed_for(SHORT, &feed).await;
+    let late = timeout(LATER, server.post("/api/v1/quota/announcements", "{}").send()).await;
+    assert!(late.expect("a question keeps it open").is_err());
 }
 
 #[tokio::test]
