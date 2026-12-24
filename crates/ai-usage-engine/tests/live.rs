@@ -219,16 +219,26 @@ fn told_by(mut events: Vec<Value>) -> Vec<String> {
     told
 }
 
+/// The members of an event in their order, and which program wrote it. No instance has the id of another one.
+fn frame(event: &Value) -> (Vec<&String>, Value) {
+    let mut resource = event["resource"].clone();
+    assert!(resource["instanceId"].take().is_string());
+    let same = serde_json::json!([event["schemaVersion"], event["event"], resource]);
+    (event.as_object().unwrap().keys().collect(), same)
+}
+
 #[tokio::test]
 #[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
 async fn both_engines_tell_the_same_events() {
     let stores = OlderStores::load();
     let machine = || {
         let machine = Machine::new(&answering());
-        stores.build(
-            stores.released_ones().last().unwrap(),
-            &machine.path("store/usage.sqlite"),
-        );
+        let store = machine.path("store/usage.sqlite");
+        stores.build(stores.released_ones().last().unwrap(), &store);
+        // Half a character takes more bytes in a report of the TypeScript engine.
+        let statement = r"UPDATE usage_rows SET row_json = replace(row_json, '\ud83d', '')";
+        let changed = rusqlite::Connection::open(store).unwrap().execute(statement, []);
+        assert_ne!(changed.unwrap(), 0);
         machine
     };
     let reference = machine();
@@ -238,10 +248,30 @@ async fn both_engines_tell_the_same_events() {
     let found = machine();
     let engine = found.serve().await;
     story::tell(&found, engine).await;
-    let (expected, found) = (told_by(story::events(&reference)), told_by(story::events(&found)));
-    assert_eq!(expected.len(), 13);
+    let (expected, found) = (story::events(&reference), story::events(&found));
+    for kind in ["migration", "source.run", "engine.command"] {
+        let of_kind = |events: &[Value]| events.iter().position(|event| event["boundary"] == kind).unwrap();
+        assert_eq!(frame(&found[of_kind(&found)]), frame(&expected[of_kind(&expected)]));
+    }
+    let (expected, found) = (told_by(expected), told_by(found));
+    assert_eq!(expected.len(), 12, "one for each command, and the stop");
     for (found, expected) in found.iter().zip(&expected) {
         assert_eq!(found, expected);
     }
     assert_eq!(found.len(), expected.len());
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_tell_the_same_of_a_single_command() {
+    for behaviour in [answering(), "exit 3".to_owned()] {
+        let ask = r#"{"command":{"command":"run-source","sourceId":"codex.usage-limits"},"commandId":"one","protocolVersion":5}"#;
+        let reference = Machine::new(&behaviour);
+        let output = run(&reference, "apps/usage-engine/src/main.ts", &["once", ask]).await;
+        let found = Machine::new(&behaviour);
+        assert_eq!(found.run(&["once", ask]).await.status.code(), output.status.code());
+        let told = told_by(story::events(&found));
+        assert_eq!(told, told_by(story::events(&reference)));
+        assert!(told.concat().contains("source.run"), "{told:?}");
+    }
 }

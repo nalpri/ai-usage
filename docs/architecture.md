@@ -331,7 +331,9 @@ coalesced source changes to a publication. Failure records use a closed set
 of tags, codes and operations. Raw messages, paths, prompts and SQL stay out.
 Log delivery diagnostics avoid recursion. CLI events stay in files so
 structured output remains usable. [Environment variables](development.md#environment-variables)
-control presentation and file locations.
+control presentation and file locations. The Rust engine writes the same
+records to the same files for what it does, but no copy to standard error,
+which it keeps for its journal.
 
 ### Reading the logs
 
