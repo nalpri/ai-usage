@@ -11,6 +11,7 @@ import { REFUSAL_MUTATIONS } from './refusal';
 import { REFUSED_STORE_MUTATIONS } from './refused-stores';
 import { REPORT_MUTATIONS } from './report';
 import { SESSION_MUTATIONS } from './report-sessions';
+import { SKILL_MUTATIONS } from './skills';
 import { STORE_MUTATIONS } from './store';
 
 /** Every way in which an implementation is made to do otherwise than the reference. */
@@ -26,6 +27,7 @@ export const MUTATIONS: readonly Mutation[] = [
   ...COLLECTION_MUTATIONS,
   ...CODEX_MUTATIONS,
   ...OPENCODE_MUTATIONS,
+  ...SKILL_MUTATIONS,
   ...SESSION_MUTATIONS,
   ...REFUSED_STORE_MUTATIONS,
 ];

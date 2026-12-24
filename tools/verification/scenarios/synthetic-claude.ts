@@ -116,24 +116,50 @@ export const claudeFile = (name: string, content: string, modifiedAt: string): F
 export const claudeLines = (records: readonly Fields[]): string =>
   records.map((record) => `${JSON.stringify(record)}\n`).join('');
 
-/** An answer that uses a skill, and what the use returned. */
-export const claudeSkill = (session: string, call: ClaudeCall, skill: string): Fields[] => {
+/** One use of a Skill. `id` names it. */
+export interface ClaudeSkillUse {
+  readonly args?: string;
+  readonly id: string;
+  readonly skill: string;
+}
+
+/** An answer that uses a Skill. */
+export const claudeSkillCall = (session: string, call: ClaudeCall, { id, ...input }: ClaudeSkillUse): Fields => {
   const answer = claudeAnswer(session, call);
-  return [
-    {
-      ...answer,
-      message: {
-        ...(answer.message as Fields),
-        content: [{ id: `toolu_${skill}`, input: { skill }, name: 'Skill', type: 'tool_use' }],
-      },
+  return {
+    ...answer,
+    message: {
+      ...(answer.message as Fields),
+      content: [{ id: `toolu_${id}`, input, name: 'Skill', type: 'tool_use' }],
     },
-    claudeRequest(session, call.at, '', {
-      message: { content: [{ content: 'Done', tool_use_id: `toolu_${skill}`, type: 'tool_result' }], role: 'user' },
-      toolUseResult: { commandName: skill, success: true },
-      uuid: `${session}-${skill}-result`,
-    }),
-  ];
+  };
 };
+
+/** What the use returned: `result` is what Claude Code keeps of it beside what the model is told. */
+export const claudeSkillResult = (session: string, at: string, id: string, result: JsonValue): Fields =>
+  claudeRequest(session, at, '', {
+    message: { content: [{ content: 'Done', tool_use_id: `toolu_${id}`, type: 'tool_result' }], role: 'user' },
+    toolUseResult: result,
+    uuid: `${session}-${id}-result`,
+  });
+
+/** What the model is given of the Skill, which begins with the directory it is in. */
+export const claudeSkillText = (session: string, at: string, id: string, directory: string): Fields =>
+  claudeRequest(session, at, '', {
+    isMeta: true,
+    message: {
+      content: [{ text: `Base directory for this skill: ${directory}\n\n# Synthetic Skill`, type: 'text' }],
+      role: 'user',
+    },
+    sourceToolUseID: `toolu_${id}`,
+    uuid: `${session}-${id}-text`,
+  });
+
+/** An answer that uses a skill, and what the use returned. */
+export const claudeSkill = (session: string, call: ClaudeCall, skill: string): Fields[] => [
+  claudeSkillCall(session, call, { id: skill, skill }),
+  claudeSkillResult(session, call.at, skill, { commandName: skill, success: true }),
+];
 
 /** What stays of a Session that was opened and closed without a request. */
 export const openedAndClosed = (session: string, closedAt: string): Fields[] => [

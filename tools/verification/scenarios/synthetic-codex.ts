@@ -84,3 +84,54 @@ export const linesOf = (lines: readonly string[]): string => lines.map((line) =>
 export const rolloutFile = (path: string, content: string, modifiedAt: string): Files => ({
   [path]: { content, modifiedAt },
 });
+
+/** One record of the conversation. Codex names its type first, and what it is of next. */
+const responseItem = (at: string, type: string, item: { readonly [key: string]: JsonValue }): string =>
+  rolloutLine(at, 'response_item', { type, ...item });
+
+/** A message, as the model is given it. */
+export const message = (at: string, role: string, text: string): string =>
+  responseItem(at, 'message', { role, content: [{ type: 'input_text', text }] });
+
+/** The list of Skills that Codex puts before the model, in a message of the developer. */
+export const skillList = (at: string, skills: readonly string[]): string =>
+  message(
+    at,
+    'developer',
+    [
+      '## Skills',
+      'Sets of instructions to follow.',
+      '### Available skills',
+      ...skills,
+      '### How to use skills',
+      '- example: Shows how an entry of the list looks. (file: /opt/skills/example/SKILL.md)',
+    ].join('\n'),
+  );
+
+const toolCall = (at: string, call: string, name: string, given: JsonValue): string =>
+  responseItem(at, 'function_call', { name, arguments: JSON.stringify(given), call_id: call });
+
+/** A command that the model runs with the tool that Codex has for it. `call` names the call. */
+export const command = (at: string, call: string, cmd: string): string =>
+  toolCall(at, call, 'exec_command', { cmd, workdir: '/work/repository' });
+
+/** The same with the tool of older models, which takes the words of a program. No shell reads them. */
+export const wordedCommand = (at: string, call: string, words: readonly string[]): string =>
+  toolCall(at, call, 'shell', { command: words });
+
+/** What the model gives to a tool that takes any text. */
+export const toolInput = (at: string, call: string, name: string, input: string): string =>
+  responseItem(at, 'custom_tool_call', { call_id: call, name, input });
+
+/** A command in JavaScript, as newer models write it. */
+export const scriptedCommand = (at: string, call: string, cmd: string): string =>
+  toolInput(
+    at,
+    call,
+    'exec',
+    `const done = await tools.exec_command({ cmd: ${JSON.stringify(cmd)}, workdir: "/work/repository" });\ntext(done.output);`,
+  );
+
+/** What the model is given of a call. */
+export const toolOutput = (at: string, call: string, output: string): string =>
+  responseItem(at, 'function_call_output', { call_id: call, output });
