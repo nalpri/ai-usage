@@ -10,6 +10,7 @@ use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
 use ai_usage_domain::instant::Instant;
+use ai_usage_domain::json_input;
 use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::stored_row::{RowMachine, RowStatus, StoredRow};
 use ai_usage_sources::codex_sessions::{Budget, CodexCollection, CodexPlaces, collect};
@@ -210,6 +211,11 @@ fn insert(database: &Connection, statement: &str, rows: &[Vec<Value>]) {
     }
 }
 
+/// JavaScript cuts a text inside a character, and writes the half that is left as U+FFFD into a file. So it is read here.
+fn golden_in(text: &str) -> Golden {
+    json_input::from_str(text).unwrap()
+}
+
 /// Twice: from the files, then from the cache.
 fn compare(golden: &Golden) -> Vec<String> {
     let mut differences = Vec::new();
@@ -230,7 +236,7 @@ fn compare(golden: &Golden) -> Vec<String> {
 
 #[test]
 fn the_histories_that_are_kept_are_collected_as_the_typescript_application_does() {
-    let golden: Golden = serde_json::from_str(include_str!("golden/codex-sessions.json")).unwrap();
+    let golden = golden_in(include_str!("golden/codex-sessions.json"));
     let differences = compare(&golden);
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
@@ -250,7 +256,7 @@ fn other_histories_are_collected_as_the_typescript_application_does() {
         .status()
         .unwrap();
     assert!(made.success());
-    let golden: Golden = serde_json::from_str(&fs::read_to_string(&written).unwrap()).unwrap();
+    let golden = golden_in(&fs::read_to_string(&written).unwrap());
     let differences = compare(&golden);
     let count = differences.len();
     let first = differences.into_iter().take(5).collect::<Vec<_>>().join("\n");
