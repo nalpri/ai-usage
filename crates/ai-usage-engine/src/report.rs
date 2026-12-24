@@ -4,12 +4,14 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use std::{fmt, thread};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::CommandName;
+use ai_usage_platform::event_log::Console;
 use ai_usage_store::StoreErrorReason;
 use tokio_util::sync::CancellationToken;
 
@@ -17,6 +19,10 @@ use tokio_util::sync::CancellationToken;
 const WAITING: usize = 256;
 /// How long the end of the process waits for its last lines to be read.
 const LAST_LINES: Duration = Duration::from_secs(1);
+/// The same once somebody asked twice for the end: enough for whoever reads to get the line that says so.
+const LAST_LINE: Duration = Duration::from_millis(200);
+/// How long a pipe that does not block is left alone when it is full.
+const LOOK_AGAIN: Duration = Duration::from_millis(10);
 
 /// How long the answer may still wait for its reader once the engine was told to stop.
 const LAST_READER: Duration = Duration::from_secs(5);
@@ -128,14 +134,24 @@ impl fmt::Display for Cleanup {
 /// Written by a thread of its own. Whoever started the engine may read nothing, and nothing the engine does may wait for
 /// that: a line that finds no room is dropped.
 struct Journal {
+    /// How many events could not be written.
+    failed: AtomicU64,
     /// The first one is being written.
-    lines: Mutex<VecDeque<String>>,
+    lines: Mutex<VecDeque<Line>>,
     has_changed: Condvar,
+}
+
+/// One or more lines that belong together, with their end.
+#[derive(Clone)]
+struct Line {
+    is_event: bool,
+    text: String,
 }
 
 impl Journal {
     fn writing_to(output: impl Write + Send + 'static) -> Arc<Self> {
         let journal = Arc::new(Self {
+            failed: AtomicU64::new(0),
             lines: Mutex::default(),
             has_changed: Condvar::new(),
         });
@@ -151,14 +167,25 @@ impl Journal {
 
     fn write(&self, mut output: impl Write) {
         let mut lines = self.lines();
+        // A part of the last line is there, without its end.
+        let mut is_broken = false;
         loop {
-            let Some(line) = lines.front().cloned() else {
+            let Some(Line { is_event, text }) = lines.front().cloned() else {
                 lines = self.has_changed.wait(lines).unwrap_or_else(PoisonError::into_inner);
                 continue;
             };
             drop(lines);
+            let text = if is_broken { format!("\n{text}") } else { text };
             // An engine whose standard error is closed goes on.
-            let _written = output.write_all(line.as_bytes());
+            let written = put(&mut output, text.as_bytes());
+            is_broken = match written {
+                Ok(()) => false,
+                Err(0) => is_broken,
+                Err(_) => true,
+            };
+            if written.is_err() && is_event {
+                self.failed.fetch_add(1, Ordering::Relaxed);
+            }
             lines = self.lines();
             lines.pop_front();
             self.has_changed.notify_all();
@@ -166,7 +193,7 @@ impl Journal {
     }
 
     /// Answers with `false` when there is no room for the line.
-    fn add(&self, line: String) -> bool {
+    fn add(&self, line: Line) -> bool {
         let mut lines = self.lines();
         let has_room = lines.len() < WAITING;
         if has_room {
@@ -176,27 +203,68 @@ impl Journal {
         has_room
     }
 
-    fn finish(&self) {
-        let is_waiting = |lines: &mut VecDeque<String>| !lines.is_empty();
-        drop(
-            self.has_changed
-                .wait_timeout_while(self.lines(), LAST_LINES, is_waiting),
-        );
+    fn finish(&self, patience: Duration) {
+        let is_waiting = |lines: &mut VecDeque<Line>| !lines.is_empty();
+        drop(self.has_changed.wait_timeout_while(self.lines(), patience, is_waiting));
     }
 
-    fn lines(&self) -> MutexGuard<'_, VecDeque<String>> {
+    fn lines(&self) -> MutexGuard<'_, VecDeque<Line>> {
         self.lines.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
+/// Writes all of a text, or answers with how much of it is there. A pipe that does not block takes a part, and the rest once
+/// somebody has read.
+fn put(output: &mut impl Write, text: &[u8]) -> Result<(), usize> {
+    let mut written = 0;
+    while let Some(rest) = text.get(written..).filter(|rest| !rest.is_empty()) {
+        match output.write(rest) {
+            Ok(0) => return Err(written),
+            Ok(more) => written += more,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(LOOK_AGAIN),
+            Err(_) => return Err(written),
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn line(text: impl fmt::Display) {
     // A line that is lost is no reason to say more.
-    let _has_room = JOURNAL.add(format!("{text}\n"));
+    let _has_room = JOURNAL.add(Line {
+        is_event: false,
+        text: format!("{text}\n"),
+    });
 }
 
 /// Waits a moment for what was said to be written, before the process ends.
 pub(crate) fn finish() {
-    JOURNAL.finish();
+    JOURNAL.finish(LAST_LINES);
+}
+
+/// The same for somebody who does not want to wait.
+pub(crate) fn finish_at_once() {
+    JOURNAL.finish(LAST_LINE);
+}
+
+/// Where the log of events is copied.
+pub(crate) struct StandardError;
+
+impl Console for StandardError {
+    fn copy(&self, lines: &str) -> bool {
+        JOURNAL.add(Line {
+            is_event: true,
+            text: format!("{lines}\n"),
+        })
+    }
+
+    fn say(&self, text: &str) {
+        line(text);
+    }
+
+    fn failed(&self) -> u64 {
+        JOURNAL.failed.load(Ordering::Relaxed)
+    }
 }
 
 /// Writes the document that whoever started the engine asked for. They may take as long as they like to read it, until
@@ -251,11 +319,6 @@ pub(crate) fn source_missed(source: SourceId, miss: Miss, cadences: u64) {
     ));
 }
 
-/// Copies what the log of events says. Answers with `false` when the lines find no room.
-pub(crate) fn copied(lines: &str) -> bool {
-    JOURNAL.add(format!("{lines}\n"))
-}
-
 /// `reason` is a closed word.
 pub(crate) fn command_failed(command: CommandName, reason: &str) {
     line(format_args!("usage-engine commandFailure={command} reason={reason}"));
@@ -285,6 +348,58 @@ mod tests {
         }
     }
 
+    fn event(text: &str) -> Line {
+        Line {
+            is_event: true,
+            text: text.to_owned(),
+        }
+    }
+
+    /// Takes so many bytes at each call, or fails.
+    struct Broken {
+        answers: std::vec::IntoIter<Result<usize, io::ErrorKind>>,
+        said: mpsc::Sender<Vec<u8>>,
+    }
+
+    impl Write for Broken {
+        fn write(&mut self, text: &[u8]) -> io::Result<usize> {
+            let taken = self.answers.next().unwrap_or(Ok(text.len()))?.min(text.len());
+            self.said.send(text[..taken].to_vec()).unwrap();
+            Ok(taken)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_line_that_was_written_in_part_breaks_no_other() {
+        use io::ErrorKind::{BrokenPipe, Interrupted, StorageFull, WouldBlock};
+        for (answers, expected, failed) in [
+            // Somebody reads the rest later.
+            (
+                vec![Ok(2), Err(WouldBlock), Err(Interrupted), Ok(1)],
+                "first\nsecond\nthird\n",
+                0,
+            ),
+            (vec![Err(BrokenPipe)], "second\nthird\n", 1),
+            (vec![Ok(2), Err(StorageFull)], "fi\nsecond\nthird\n", 1),
+            (vec![Ok(2), Err(StorageFull), Err(StorageFull)], "fi\nthird\n", 2),
+        ] {
+            let (said, heard) = mpsc::channel();
+            let answers = answers.into_iter();
+            let journal = Journal::writing_to(Broken { answers, said });
+            for line in ["first\n", "second\n", "third\n"] {
+                assert!(journal.add(event(line)));
+            }
+            journal.finish(LAST_LINES);
+            let heard: Vec<u8> = heard.try_iter().flatten().collect();
+            assert_eq!(String::from_utf8(heard).unwrap(), expected);
+            assert_eq!(journal.failed.load(Ordering::Relaxed), failed);
+        }
+    }
+
     #[test]
     fn an_output_that_nobody_reads_holds_nothing_up() {
         let (release, held) = mpsc::channel();
@@ -292,16 +407,16 @@ mod tests {
         let journal = Journal::writing_to(Unread { held, said });
         let line = |index: usize| format!("line {index}");
         for index in 0..10_000 {
-            assert_eq!(journal.add(line(index)), index < WAITING);
+            assert_eq!(journal.add(event(&line(index))), index < WAITING);
         }
         // The end of the process does not wait for ever either.
-        journal.finish();
+        journal.finish(LAST_LINE);
         assert_eq!(journal.lines().len(), WAITING);
         assert!(heard.try_recv().is_err());
 
         // Whoever reads it then gets the first ones.
         drop(release);
-        journal.finish();
+        journal.finish(LAST_LINES);
         assert!(heard.try_iter().eq((0..WAITING).map(line)));
     }
 
@@ -309,8 +424,8 @@ mod tests {
     fn the_last_line_is_written_before_the_end() {
         let (mut read, write) = io::pipe().unwrap();
         let journal = Journal::writing_to(write);
-        assert!(journal.add("the last line".to_owned()));
-        journal.finish();
+        assert!(journal.add(event("the last line")));
+        journal.finish(LAST_LINES);
         assert!(journal.lines().is_empty());
         let mut said = [0; 13];
         io::Read::read_exact(&mut read, &mut said).unwrap();

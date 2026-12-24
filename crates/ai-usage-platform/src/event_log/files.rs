@@ -227,7 +227,9 @@ fn ends_a_line(file: &File, size: u64) -> io::Result<bool> {
 
 /// The right to write, which ends when this is dropped.
 struct Lock {
-    file: File,
+    /// While it is open, no other file gets its number.
+    _file: File,
+    marks: Marks,
     path: PathBuf,
 }
 
@@ -238,27 +240,32 @@ impl Lock {
         loop {
             let made = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path);
             match made {
-                Ok(file) => {
-                    let mut lock = Self { file, path };
-                    writeln!(lock.file, "{}\n{}", std::process::id(), clock.now().as_millisecond())?;
-                    return Ok(lock);
+                Ok(mut file) => {
+                    let written = writeln!(file, "{}\n{}", std::process::id(), clock.now().as_millisecond());
+                    let marks = Marks::of(&file.metadata()?);
+                    let lock = Self {
+                        _file: file,
+                        marks,
+                        path,
+                    };
+                    // One that cannot say whose it is goes away again.
+                    return written.map(|()| lock).map_err(AppendError::from);
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
             }
-            if remove_stale(&path, clock.now())? {
-                continue;
+            if !remove_stale(&path, clock.now())? {
+                std::thread::sleep(LOCK_LOOK);
             }
-            if since.elapsed() >= patience {
+            if since.elapsed() > patience {
                 return Err(AppendError::Locked);
             }
-            std::thread::sleep(LOCK_LOOK);
         }
     }
 
-    /// Whoever takes this lock for a stale one replaces it.
+    /// Whoever takes this lock for a stale one replaces it, or writes its own name there.
     fn is_ours(&self) -> bool {
-        self.file.metadata().is_ok_and(|own| is_still(&self.path, &own))
+        self.marks.are_still_at(&self.path)
     }
 }
 
@@ -270,11 +277,26 @@ impl Drop for Lock {
     }
 }
 
-/// Whether the file at a place is still the one that was looked at. A new one may have got its number, so its age counts
-/// as well.
-fn is_still(path: &Path, looked_at: &Metadata) -> bool {
-    let marks = |file: &Metadata| (file.dev(), file.ino(), file.mtime(), file.mtime_nsec());
-    std::fs::symlink_metadata(path).is_ok_and(|now| marks(&now) == marks(looked_at))
+/// What tells a file from the one that takes its place. A new one may have got its number, so its age counts as well.
+#[derive(Eq, PartialEq)]
+struct Marks {
+    device: u64,
+    number: u64,
+    written_at: (i64, i64),
+}
+
+impl Marks {
+    fn of(file: &Metadata) -> Self {
+        Self {
+            device: file.dev(),
+            number: file.ino(),
+            written_at: (file.mtime(), file.mtime_nsec()),
+        }
+    }
+
+    fn are_still_at(&self, path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|now| Self::of(&now) == *self)
+    }
 }
 
 /// Removes a lock that was left by a program that is gone. What is no file of its own is refused.
@@ -293,7 +315,7 @@ fn remove_stale(path: &Path, now: Timestamp) -> io::Result<bool> {
         return Ok(false);
     }
     // Another program may have been faster, and hold a new one there.
-    Ok(is_still(path, &metadata) && std::fs::remove_file(path).is_ok())
+    Ok(Marks::of(&metadata).are_still_at(path) && std::fs::remove_file(path).is_ok())
 }
 
 /// The program that a lock names. One that cannot be read names nobody.
@@ -326,7 +348,7 @@ mod tests {
     fn files_in(directory: &Path) -> Files {
         let clock = Clock::frozen("2026-12-24T23:59:59.999Z".parse().unwrap());
         Files {
-            lock_patience: Duration::ZERO,
+            lock_patience: Duration::from_millis(300),
             ..Files::in_directory(directory, clock)
         }
     }
@@ -534,5 +556,15 @@ mod tests {
         assert!(!lock.is_ours());
         drop(lock);
         assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+
+        // Or they write their name into the same file.
+        std::fs::remove_file(&path).unwrap();
+        let lock = Lock::take(directory.path(), clock, Duration::ZERO).unwrap();
+        let theirs = File::options().write(true).open(&path).unwrap();
+        let later = theirs.metadata().unwrap().modified().unwrap() + Duration::from_secs(1);
+        theirs.set_modified(later).unwrap();
+        assert!(!lock.is_ours());
+        drop(lock);
+        assert!(path.exists());
     }
 }

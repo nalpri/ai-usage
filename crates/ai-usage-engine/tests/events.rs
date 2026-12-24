@@ -19,7 +19,7 @@ use ai_usage_control::execution::Execution;
 use ai_usage_platform::clock::Clock;
 use older_stores::OlderStores;
 use rustix::process::Signal;
-use support::{Engine, Machine, answering};
+use support::{Engine, LONGEST, Machine, answering};
 use tokio_util::sync::CancellationToken;
 
 fn machine() -> Machine {
@@ -119,6 +119,14 @@ async fn an_engine_that_cannot_write_its_log_does_everything_else() {
     }
 }
 
+async fn until(is_so: impl Fn() -> bool) {
+    let deadline = Instant::now() + LONGEST;
+    while !is_so() {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// Another program holds the log for longer than an engine for one command takes.
 #[tokio::test]
 async fn an_engine_waits_for_its_last_events() {
@@ -127,13 +135,14 @@ async fn an_engine_waits_for_its_last_events() {
     let lock = machine.path("logs/wide-events.lock");
     std::fs::write(&lock, format!("{}\n0\n", std::process::id())).unwrap();
     let publish = r#"{"command":{"command":"publish"},"commandId":"one","protocolVersion":5}"#;
-    let once = ["once", publish];
-    let giving_back = async {
-        tokio::time::sleep(Duration::from_millis(800)).await;
-        std::fs::remove_file(&lock).unwrap();
-    };
-    let (output, ()) = tokio::join!(machine.run(&once), giving_back);
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let answer = machine.path("answer");
+    let mut engine = machine.start_with(&["once", publish], std::fs::File::create(&answer).unwrap());
+    // It has done everything else once its answer is there.
+    until(|| std::fs::read(&answer).unwrap().ends_with(b"\n")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!engine.has_ended());
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(engine.ended().await.0, Some(0));
     let events = story::events(&machine);
     assert_eq!(events.last().unwrap()["boundary"], "engine.command");
 }
@@ -157,14 +166,34 @@ async fn a_second_signal_ends_an_engine_that_waits_for_its_log() {
     let rendezvous = machine.paths().rendezvous;
     engine.signal(Signal::TERM);
     // What the engine takes away at its very end.
-    while rendezvous.exists() {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    until(|| !rendezvous.exists()).await;
     let since = Instant::now();
     tokio::time::sleep(Duration::from_millis(100)).await;
     engine.signal(Signal::TERM);
     assert_eq!(engine.ended().await.0, Some(143));
     assert!(since.elapsed() < Duration::from_secs(1), "{:?}", since.elapsed());
+}
+
+#[tokio::test]
+async fn a_second_signal_ends_an_engine_whose_standard_error_nobody_reads() {
+    let machine = machine();
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let mut engine = machine.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+    engine.args(["serve", "--port", "0"]).stdout(Stdio::null());
+    let engine = machine.start_program_with(engine, writer.try_clone().unwrap());
+    let full = std::thread::spawn(move || drop(writer.write_all(&vec![b'.'; 1 << 24])));
+    let engine = machine.ready(engine).await;
+    machine.ran(SourceId::CodexUsageLimits).await;
+    let rendezvous = machine.paths().rendezvous;
+    engine.signal(Signal::TERM);
+    until(|| !rendezvous.exists()).await;
+    let since = Instant::now();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    engine.signal(Signal::TERM);
+    assert_eq!(engine.ended().await.0, Some(143));
+    assert!(since.elapsed() < Duration::from_millis(900), "{:?}", since.elapsed());
+    drop(reader);
+    full.join().unwrap();
 }
 
 /// The largest file that a process may have is often set by whoever starts it. A write past it raises a signal that ends
@@ -306,18 +335,24 @@ async fn a_stored_reading_that_nobody_can_read_counts_for_nothing() {
 #[tokio::test]
 async fn an_engine_that_is_killed_leaves_whole_lines() {
     let machine = machine();
+    let bytes = || {
+        let names = machine.names_in("logs").into_iter();
+        let files = names.filter(|name| name.ends_with(".ndjson"));
+        let sizes = files.map(|name| std::fs::metadata(machine.path("logs").join(name)).unwrap().len());
+        sizes.sum::<u64>()
+    };
     let mut written = 0;
     for round in 0..8 {
         let engine = machine.start(&["serve", "--port", "0"]);
-        tokio::time::sleep(Duration::from_millis(40 * round)).await;
+        // Before it writes anything, or as soon as so many bytes are there.
+        let enough = bytes() + 200 * round;
+        until(|| bytes() >= enough).await;
         engine.signal(Signal::KILL);
         engine.ended().await;
-        // It may have been killed before it wrote any.
         let events = story::events(&machine).len();
-        assert!(events >= written);
+        assert!(events >= written + usize::from(round > 0));
         written = events;
         // Nobody else is there to hold it. A lock that is left behind would count for half a minute.
         drop(std::fs::remove_file(machine.path("logs/wide-events.lock")));
     }
-    assert_ne!(written, 0);
 }

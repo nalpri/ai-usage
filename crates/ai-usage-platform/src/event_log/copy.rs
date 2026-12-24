@@ -2,11 +2,12 @@
 //! `packages/effect-runtime/src/node/console-sink.ts`, byte for byte.
 
 use std::fmt::{self, Write as _};
+use std::time::Duration;
 
 use serde_json::Value;
 
 use super::text::is_blank;
-use super::{Event, Note, Notes, Outcome, Service};
+use super::{Event, Note, Notes, Outcome, Service, milliseconds};
 
 const RED: &str = "\u{1b}[31m";
 const YELLOW: &str = "\u{1b}[33m";
@@ -103,10 +104,10 @@ fn pretty(event: &Event<'_>, level: Level) -> String {
     // `2026-12-24T04:14:40.179Z`, without its day.
     let time = event.emitted_at.split_once('T').map_or("", |(_, time)| time);
     let mut lines = vec![format!(
-        "{time}  {}  {}  {:.1}ms  event={:.8}",
+        "{time}  {}  {}  {}ms  event={:.8}",
         symbol(event.outcome),
         event.boundary,
-        milliseconds(event.duration_ms),
+        tenths(event.duration_ms),
         event.event_id,
     )];
     if is_debug || has_gone_wrong || !is_told_by_its_step(event) {
@@ -157,8 +158,12 @@ fn is_told_by_its_step(event: &Event<'_>) -> bool {
         && milliseconds(step.duration_ms) >= milliseconds(event.duration_ms) * 0.9
 }
 
-fn milliseconds(duration: std::time::Duration) -> f64 {
-    duration.as_secs_f64() * 1000.0
+/// Milliseconds with one digit, as `toFixed` writes them: up from the middle between two. A quarter is the only fraction
+/// for which that is another digit than the even one.
+fn tenths(duration: Duration) -> String {
+    let exact = milliseconds(duration);
+    let is_rounded_up = exact.fract() == 0.25;
+    format!("{:.1}", if is_rounded_up { exact + 0.05 } else { exact })
 }
 
 fn symbol(outcome: Outcome) -> String {
@@ -197,11 +202,11 @@ impl Tree<'_> {
             self.left = left;
             let is_last = index + 1 == shown.len();
             let mut line = format!(
-                "{indent}{} {} {} {:.1}ms",
+                "{indent}{} {} {} {}ms",
                 if is_last { "└─" } else { "├─" },
                 symbol(step.outcome),
                 step.name,
-                milliseconds(step.duration_ms),
+                tenths(step.duration_ms),
             );
             if !step.annotations.is_empty() {
                 let _written = write!(line, "  {}", Fields(&step.annotations, self.level));
@@ -273,21 +278,19 @@ fn cut(text: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::event_log::{Cause, Origin};
 
     const SPAN: &str = "0123456789abcdef";
     const TRACE: &str = "0123456789abcdef0123456789abcdef";
 
-    fn step(name: &'static str, outcome: Outcome, milliseconds: u64, children: Vec<Service>) -> Service {
+    fn step(name: &'static str, outcome: Outcome, milliseconds: f64, children: Vec<Service>) -> Service {
         Service {
             name,
             trace_id: TRACE.to_owned(),
             span_id: SPAN.to_owned(),
             outcome,
-            duration_ms: Duration::from_millis(milliseconds),
+            duration_ms: Duration::from_secs_f64(milliseconds / 1000.0),
             annotations: Notes::default(),
             children,
         }
@@ -297,7 +300,7 @@ mod tests {
         Notes(notes.into_iter().collect())
     }
 
-    /// The events of `tests/golden/make-copies.js`.
+    /// The events of `tests/golden/make-events.js`.
     fn events<'a>(resource: &'a Origin, annotations: &'a [Notes; 5]) -> Vec<Event<'a>> {
         use Outcome::{Degraded, Failure, Interrupted, Success, TimedOut};
         let [nothing, startup, run, warned, many] = annotations;
@@ -317,34 +320,44 @@ mod tests {
             annotations,
             services,
         };
-        let publication = |took| {
-            let services = vec![step("publication.publish", Success, took, vec![])];
-            event("publication", Success, 100_000, nothing, services)
+        let publication = |microseconds, step_took| {
+            let services = vec![step("publication.publish", Success, step_took, vec![])];
+            event("publication", Success, microseconds, nothing, services)
         };
-        let mut read = step("quota.refresh", Success, 6, vec![]);
+        let mut read = step("quota.refresh", Success, 6.0, vec![]);
         read.annotations = notes([("claudeCodeVersion", Note::text("2.1.0"))]);
         let parts = vec![
-            step("quota.refresh", Success, 1, vec![]),
-            step("quota.refresh", Degraded, 2, vec![step("last", TimedOut, 1, vec![])]),
-            step("quota.refresh", Interrupted, 3, vec![]),
+            step("quota.refresh", Success, 1.0, vec![]),
+            step(
+                "quota.refresh",
+                Degraded,
+                2.0,
+                vec![step("last", TimedOut, 1.0, vec![])],
+            ),
+            step("quota.refresh", Interrupted, 3.0, vec![]),
         ];
         let steps = vec![
-            step("one", Success, 1, vec![]),
-            step("two", Success, 7, parts),
-            step("three", Failure, 1, vec![]),
+            step("one", Success, 1.0, vec![]),
+            step("two", Success, 7.0, parts),
+            step("three", Failure, 1.0, vec![]),
         ];
         let refused = Cause::new("UsageStoreError").with_code("busy");
-        let each = (0..40).map(|_| step("each", Failure, 1, vec![])).collect();
+        let each = (0..40).map(|_| step("each", Failure, 1.0, vec![])).collect();
         vec![
             event("migration", Success, 12_500, startup, vec![]),
-            publication(90),
-            publication(89),
+            publication(100_000, 90.0),
+            publication(100_000, 89.0),
+            publication(1_600, 1.44),
+            publication(1_250, 0.75),
+            publication(1_350, 1.15),
+            publication(4_250, 0.25),
+            publication(1_024_250, 1.05),
             event(
                 "source.run",
                 Success,
                 8_000,
                 run,
-                vec![step("source.execute", Success, 7, vec![read])],
+                vec![step("source.execute", Success, 7.0, vec![read])],
             ),
             event("source.run", Degraded, 8_000, warned, steps),
             Event {
@@ -360,7 +373,7 @@ mod tests {
                 Failure,
                 3_000,
                 nothing,
-                vec![step("all", Failure, 1, each)],
+                vec![step("all", Failure, 1.0, each)],
             ),
         ]
     }

@@ -157,8 +157,11 @@ impl Notes {
         self.0.is_empty()
     }
 
-    fn are_cut(&self) -> bool {
-        self.0.iter().any(|(_, note)| note.is_cut())
+    /// Says when something of them is cut.
+    fn end(&mut self) {
+        if self.0.iter().any(|(_, note)| note.is_cut()) {
+            self.add("observabilityTruncated", true.into());
+        }
     }
 }
 
@@ -262,9 +265,7 @@ impl Drop for Execution {
         let id = Uuid::new_v4();
         let trace_id = Uuid::new_v4().simple().to_string();
         let services = self.steps.ended(&trace_id);
-        if self.notes.are_cut() || services.iter().any(Service::is_cut) {
-            self.notes.add("observabilityTruncated", true.into());
-        }
+        self.notes.end();
         let event = Event {
             schema_version: 2,
             event: "wide-event",
@@ -331,6 +332,7 @@ impl Step {
 
 impl Drop for Step {
     fn drop(&mut self) {
+        self.notes.end();
         let ended = EndedStep {
             outcome: self.outcome.unwrap_or_else(unended),
             took: self.since.elapsed(),
@@ -464,15 +466,14 @@ struct Service {
     children: Vec<Self>,
 }
 
-impl Service {
-    fn is_cut(&self) -> bool {
-        self.annotations.are_cut() || self.children.iter().any(Self::is_cut)
-    }
+fn in_milliseconds<S: Serializer>(duration: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_f64(milliseconds(*duration))
 }
 
-fn in_milliseconds<S: Serializer>(duration: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
+/// The one number of a duration, wherever it is told.
+fn milliseconds(duration: Duration) -> f64 {
     let whole = Duration::from_secs(duration.as_secs()).as_secs_f64() * 1000.0;
-    serializer.serialize_f64(whole + f64::from(duration.subsec_nanos()) / 1_000_000.0)
+    whole + f64::from(duration.subsec_nanos()) / 1_000_000.0
 }
 
 /// Why events are lost.
@@ -510,22 +511,33 @@ struct Losses {
     failed: u64,
 }
 
-/// What a program says on standard error.
+/// Where a program says something while it works, such as its standard error. Nothing here waits.
+pub trait Console: Send + Sync {
+    /// Takes the lines of an event, and answers with `false` when there is no room for them.
+    fn copy(&self, lines: &str) -> bool;
+
+    /// Takes a line about the log.
+    fn say(&self, line: &str);
+
+    /// How many events it took and could not write.
+    fn failed(&self) -> u64;
+}
+
 struct Journal {
-    /// Takes one or more lines. It answers at once, and with `false` when it has no room for them.
-    say: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    console: Box<dyn Console>,
     dropped: AtomicU64,
 }
 
 impl Journal {
     fn add(&self, copy: &str) {
-        if !(self.say)(copy) {
+        if !self.console.copy(copy) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     fn tell_of(&self, reason: LossReason, Losses { dropped, failed }: Losses) {
-        (self.say)(&format!("[wide-event:file] {reason} dropped={dropped} failed={failed}"));
+        let line = format!("[wide-event:file] {reason} dropped={dropped} failed={failed}");
+        self.console.say(&line);
     }
 }
 
@@ -553,17 +565,17 @@ impl EventLog {
         Self(None)
     }
 
-    /// Writes to files in `directory`, which is made with the first event, and copies to the journal. `say` puts lines
-    /// there. It never waits, and answers with `false` when it has no room for them. It also gets what is lost.
+    /// Writes to files in `directory`, which is made with the first event, and copies to the console. It is also told what
+    /// is lost.
     pub fn start(
         directory: Option<PathBuf>,
         copying: Option<Copying>,
         origin: Origin,
         clock: Clock,
-        say: impl Fn(&str) -> bool + Send + Sync + 'static,
+        console: impl Console + 'static,
     ) -> Self {
         let journal = Arc::new(Journal {
-            say: Box::new(say),
+            console: Box::new(console),
             dropped: AtomicU64::new(0),
         });
         if directory.is_none() {
@@ -612,16 +624,23 @@ impl EventLog {
             return;
         };
         let losses = log.files.as_ref().map(|writing| writing.finish(LAST_EVENTS));
-        let unsaid = log.journal.dropped.load(Ordering::Relaxed);
-        if unsaid == 0 && losses.unwrap_or_default() == Losses::default() {
+        let unsaid = Losses {
+            dropped: log.journal.dropped.load(Ordering::Relaxed),
+            failed: log.journal.console.failed(),
+        };
+        if [losses.unwrap_or_default(), unsaid] == [Losses::default(); 2] {
             return;
         }
         let Losses { dropped, failed } = losses.unwrap_or_default();
         // The TypeScript programs stop writing for a while after a write that hung, which they call an open circuit.
         let circuit = if losses.is_some() { ",circuit=closed" } else { "" };
-        (log.journal.say)(&format!(
+        let Losses {
+            dropped: unsaid,
+            failed: unwritten,
+        } = unsaid;
+        log.journal.console.say(&format!(
             "[wide-event] delivery summary file(dropped={dropped},failed={failed}{circuit}) \
-             console(dropped={unsaid},failed=0)"
+             console(dropped={unsaid},failed={unwritten})"
         ));
     }
 }
@@ -724,10 +743,24 @@ mod tests {
 
     use super::*;
 
+    impl<Say: Fn(&str) -> bool + Send + Sync> Console for Say {
+        fn copy(&self, lines: &str) -> bool {
+            self(lines)
+        }
+
+        fn say(&self, line: &str) {
+            self(line);
+        }
+
+        fn failed(&self) -> u64 {
+            0
+        }
+    }
+
     fn log_in(directory: &std::path::Path) -> EventLog {
         let clock = Clock::frozen("2026-12-24T04:14:40.179Z".parse().unwrap());
         let origin = Origin::new("engine", "10000000-0000-4000-8000-000000000001", None);
-        EventLog::start(Some(directory.to_owned()), None, origin, clock, |lines| {
+        EventLog::start(Some(directory.to_owned()), None, origin, clock, |lines: &str| {
             panic!("{lines}")
         })
     }
@@ -876,14 +909,14 @@ mod tests {
             .end(Outcome::Success, None);
 
         let events = events(&log, directory.path());
-        assert_eq!(
-            events[0]["annotations"],
-            json!({"whole": whole, "observabilityTruncated": true})
-        );
+        assert_eq!(events[0]["annotations"], json!({"whole": whole}));
         let step = &events[0]["services"][0];
         assert_eq!(step["annotations"], json!({"whole": 1}));
         let part = &step["children"][0]["annotations"];
-        assert_eq!(part, &json!({"claudeCodeVersion": whole}));
+        assert_eq!(
+            part,
+            &json!({"claudeCodeVersion": whole, "observabilityTruncated": true})
+        );
         assert_eq!(
             events[1]["annotations"],
             json!({"warningCodes": many[..LONGEST_LIST], "observabilityTruncated": true})
@@ -897,7 +930,7 @@ mod tests {
         let start = |place: Option<PathBuf>| {
             let (tell, origin) = (tell.clone(), Origin::new("engine", "one", Some("test")));
             let clock = Clock::frozen(Timestamp::UNIX_EPOCH);
-            EventLog::start(place, None, origin, clock, move |lines| {
+            EventLog::start(place, None, origin, clock, move |lines: &str| {
                 tell.send(lines.to_owned()).is_ok()
             })
         };
@@ -966,7 +999,7 @@ mod tests {
             let (tell, origin) = (tell.clone(), Origin::new("engine", "one", Some("test")));
             let clock = Clock::frozen(Timestamp::UNIX_EPOCH);
             let room = Mutex::new(most);
-            EventLog::start(place, Some(copying), origin, clock, move |lines| {
+            EventLog::start(place, Some(copying), origin, clock, move |lines: &str| {
                 let mut room = room.lock().unwrap();
                 let has_room = *room > 0;
                 if has_room {

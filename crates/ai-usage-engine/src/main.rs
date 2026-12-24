@@ -53,12 +53,16 @@ const THREADS: usize = 2;
 const LAST_THREADS: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
-    let code = run().unwrap_or_else(|failure| {
-        report::line(failure);
-        ExitCode::FAILURE
-    });
-    report::finish();
-    code
+    run().unwrap_or_else(|failure| {
+        let code = failed(failure);
+        report::finish();
+        code
+    })
+}
+
+fn failed(failure: StartupFailure) -> ExitCode {
+    report::line(failure);
+    ExitCode::FAILURE
 }
 
 fn run() -> Result<ExitCode, StartupFailure> {
@@ -79,7 +83,7 @@ fn serve(port: u16, copying: Copying) -> Result<ExitCode, StartupFailure> {
     let log = settings.log.clone();
     until_stopped(None, async |stopping, _| {
         let ended = engine::serve(settings, port, stopping).await;
-        written(log).await;
+        aside(move || log.finish()).await;
         ended.map(|()| ExitCode::SUCCESS)
     })
 }
@@ -92,7 +96,7 @@ fn once(request: CommandRequest, copying: Copying) -> Result<ExitCode, StartupFa
     let log = settings.log.clone();
     until_stopped(Some(parent), async |stopping, stopped_by| {
         let ended = engine::once(settings, request, stopping).await;
-        written(log).await;
+        aside(move || log.finish()).await;
         Ok(match ended? {
             Some(true) => ExitCode::SUCCESS,
             Some(false) => ExitCode::FAILURE,
@@ -102,18 +106,21 @@ fn once(request: CommandRequest, copying: Copying) -> Result<ExitCode, StartupFa
     })
 }
 
-/// Waits a moment for the last events. The thread is none of the runtime, which would wait for it as well when a second
-/// signal ends the program.
-async fn written(log: EventLog) {
+/// Waits for something that takes a moment, and hears a second signal meanwhile. The thread is none of the runtime, which
+/// would wait for it as well when that signal ends the program.
+async fn aside(wait: impl Fn() + Clone + Send + 'static) {
     let (tell, told) = tokio::sync::oneshot::channel();
-    let finishing = std::thread::Builder::new().spawn(move || {
-        log.finish();
+    let waiting = wait.clone();
+    let waiting = std::thread::Builder::new().spawn(move || {
+        waiting();
         // Nobody listens after a second signal.
         let _is_told = tell.send(());
     });
-    if finishing.is_ok() {
+    match waiting {
         // It only ends without a word when the thread did.
-        let _is_written = told.await;
+        Ok(_) => drop(told.await),
+        // The machine has no thread left. What has to be done is worth more than the signal.
+        Err(_) => wait(),
     }
 }
 
@@ -131,13 +138,25 @@ fn until_stopped(
         let signals = Signals::listen().map_err(|_| StartupFailure::Unnamed)?;
         let stopping = CancellationToken::new();
         let stopped_by = Cell::new(None);
-        tokio::select! {
-            ended = Box::pin(work(stopping.clone(), &stopped_by)) => ended,
-            code = signals.watch(parent, stopping, &stopped_by) => Ok(ExitCode::from(code)),
-        }
+        let work = work(stopping.clone(), &stopped_by);
+        let to_its_last_word = async {
+            let code = work.await.unwrap_or_else(failed);
+            aside(report::finish).await;
+            code
+        };
+        Ok(tokio::select! {
+            code = Box::pin(to_its_last_word) => (code, false),
+            code = signals.watch(parent, stopping, &stopped_by) => (ExitCode::from(code), true),
+        })
     });
-    runtime.shutdown_timeout(LAST_THREADS);
-    ended
+    let (code, is_forced) = ended?;
+    if is_forced {
+        runtime.shutdown_background();
+    } else {
+        runtime.shutdown_timeout(LAST_THREADS);
+    }
+    report::finish_at_once();
+    Ok(code)
 }
 
 fn check() -> Result<ExitCode, StartupFailure> {
@@ -206,7 +225,7 @@ fn event_log(clock: Clock, copying: Copying, instance_id: &InstanceId) -> EventL
     let directory = log_settings::directory(std::env::var_os(log_settings::DIRECTORY), program.as_deref());
     let mode = std::env::var("NODE_ENV").ok();
     let origin = Origin::new("engine", instance_id.as_str(), mode.as_deref());
-    EventLog::start(directory, Some(copying), origin, clock, report::copied)
+    EventLog::start(directory, Some(copying), origin, clock, report::StandardError)
 }
 
 fn clock() -> Result<Clock, StartupFailure> {

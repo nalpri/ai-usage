@@ -99,6 +99,176 @@
   "event": {
    "schemaVersion": 2,
    "event": "wide-event",
+   "boundary": "publication",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "success",
+   "durationMs": 1.6,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {},
+   "services": [
+    {
+     "name": "publication.publish",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 1.44
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  1.6ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 1.4ms",
+  "debug": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  1.6ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 1.4ms\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "publication",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "success",
+   "durationMs": 1.25,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {},
+   "services": [
+    {
+     "name": "publication.publish",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 0.75
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  1.3ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 0.8ms",
+  "debug": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  1.3ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 0.8ms\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "publication",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "success",
+   "durationMs": 1.35,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {},
+   "services": [
+    {
+     "name": "publication.publish",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 1.15
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  1.4ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 1.1ms",
+  "debug": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  1.4ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 1.1ms\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "publication",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "success",
+   "durationMs": 4.25,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {},
+   "services": [
+    {
+     "name": "publication.publish",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 0.25
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  4.3ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 0.3ms",
+  "debug": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  4.3ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 0.3ms\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "publication",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "success",
+   "durationMs": 1024.25,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "engine"
+   },
+   "annotations": {},
+   "services": [
+    {
+     "name": "publication.publish",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 1.05
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  1024.3ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 1.1ms",
+  "debug": "04:14:40.179Z  \u001b[32m✓\u001b[0m  publication  1024.3ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m publication.publish 1.1ms\nresource engine/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
    "boundary": "source.run",
    "emittedAt": "2026-12-24T04:14:40.179Z",
    "eventId": "7ed8d83d-708d-4000-8000-000000000001",
