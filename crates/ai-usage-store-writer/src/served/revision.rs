@@ -1,12 +1,14 @@
 //! What the store says of a revision, and whether the revision is all there.
 
 use ai_usage_domain::json_input;
+use ai_usage_domain::quota::instant::instant_ms;
 use ai_usage_store::{StoreErrorReason, StoreFailure};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::digest::CaptureDigest;
+use super::readable::{require_projected_columns, require_readable};
 use super::{MAX_CAPTURE_BYTES, MAX_PROJECTION_BYTES};
 
 /// Tells the projections of two versions of the code apart. A revision of another one is assembled again.
@@ -48,6 +50,7 @@ pub(super) struct Record {
     pub(super) row_count: u64,
     pub(super) rows_bytes: u64,
     capture_fingerprint: String,
+    generated_at: String,
     projection_schema_version: i64,
     segment_count: u64,
     filter_key_count: u64,
@@ -59,7 +62,7 @@ const COLUMNS: &str = "revisions.revision, revisions.capture_fingerprint, revisi
     revisions.config_fingerprint, revisions.usage_store_generation, revisions.machine_fleet_generation,
     revisions.projection_schema_version, revisions.published_at, revisions.expires_at, revisions.row_count,
     revisions.segment_count, revisions.filter_key_count, revisions.rows_bytes, revisions.support_bytes,
-    revisions.projection_bytes";
+    revisions.projection_bytes, revisions.generated_at";
 
 impl Record {
     fn of(row: &Row<'_>) -> Result<Self, rusqlite::Error> {
@@ -81,6 +84,7 @@ impl Record {
             rows_bytes: row.get(12)?,
             support_bytes: row.get(13)?,
             projection_bytes: row.get(14)?,
+            generated_at: row.get(15)?,
         })
     }
 
@@ -120,11 +124,14 @@ impl Record {
             ));
         }
         let is_told_apart = Uuid::parse_str(&self.revision).is_ok_and(|parsed| parsed.to_string() == self.revision);
-        if !is_told_apart || self.expires_at < self.published_at {
+        let is_dated = instant_ms(&self.generated_at).is_some();
+        if !is_told_apart || !is_dated || self.expires_at < self.published_at {
             return Err(StoreFailure::corrupt("Served report revision metadata is invalid"));
         }
         self.require_whole(store)?;
-        self.require_unaltered(store)
+        self.require_unaltered(store)?;
+        require_projected_columns(store, &self.revision)?;
+        require_readable(store, &self.revision)
     }
 
     /// Refuses a revision that lacks a part of what its row promises, or holds more than one may.

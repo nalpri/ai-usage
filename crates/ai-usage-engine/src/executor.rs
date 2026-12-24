@@ -6,6 +6,7 @@ use std::sync::Arc;
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_control::command::{Command, fresh_report_sources};
 use ai_usage_control::output::{MachineIdentity, Output, Publication};
+use ai_usage_control::source_control::Availability;
 use ai_usage_control::status::Status;
 use futures_util::FutureExt as _;
 
@@ -109,8 +110,19 @@ impl Executor {
 
     /// Reads the sources one after the other. One that cannot be read, or fails, is told in the output and does not keep
     /// the others from being read. The answer names the report that is served, so without one the command fails, whatever
-    /// was stored.
+    /// was stored. It fails as well when this engine does not have one of the sources: a report without it is not the one
+    /// that was asked for.
     async fn collect(&self, ids: Vec<SourceId>) -> Outcome {
+        let snapshot = self.board.status().source_control;
+        let here = snapshot.sources.iter();
+        let is_missing = |id: &SourceId| {
+            !here
+                .clone()
+                .any(|source| source.id == *id && source.availability != Availability::Unsupported)
+        };
+        if ids.iter().any(is_missing) {
+            return Err(CommandFailure::NotPorted);
+        }
         let mut sources = Vec::with_capacity(ids.len());
         for id in ids {
             let ended = self.schedule.ask(Demand::Run(id)).await?;

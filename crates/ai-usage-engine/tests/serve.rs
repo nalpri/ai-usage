@@ -85,13 +85,13 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             Err(ErrorCode::CommandFailed),
         ),
         (Command::Publish, Ok(Some(0))),
-        // Three harnesses and the savings, none of which is collected yet.
+        // Three harnesses and the savings, none of which this engine has yet.
         (
             Command::CollectFreshReport {
                 harness: None,
                 include_cursor: false,
             },
-            Ok(Some(4)),
+            Err(ErrorCode::CommandFailed),
         ),
         (Command::CollectFreshQuota, Ok(Some(3))),
     ] {
@@ -131,8 +131,12 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         assert_eq!(outcome, expected, "{command:?}");
     }
     assert_eq!(machine.noted("processes").len(), asked + 2);
-    let said = "usage-engine commandFailure=run-source reason=source-not-collected\n";
-    assert_eq!(engine.stop().await, (Some(0), said.to_owned()));
+    let failure = |command: &str, reason: &str| format!("usage-engine commandFailure={command} reason={reason}\n");
+    let said = [
+        failure("run-source", "source-not-collected"),
+        failure("collect-fresh-report", "not-ported"),
+    ];
+    assert_eq!(engine.stop().await, (Some(0), said.concat()));
 }
 
 #[tokio::test]

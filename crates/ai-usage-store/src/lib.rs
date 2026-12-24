@@ -11,6 +11,7 @@ pub mod private_files;
 pub mod quota_observation;
 pub mod quota_read;
 pub mod schema;
+pub mod session_row;
 mod snapshot;
 pub mod text_order;
 pub mod usage_row;

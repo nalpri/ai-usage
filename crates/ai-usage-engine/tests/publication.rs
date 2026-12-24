@@ -5,16 +5,20 @@
 mod older_stores;
 mod support;
 
+use ai_usage_control::PROTOCOL_VERSION;
 use ai_usage_control::command::Command;
 use ai_usage_control::execution::Execution;
 use ai_usage_control::source_control::PublicationOutcome;
 use ai_usage_store::StoreSnapshot;
 use older_stores::OlderStores;
 use rusqlite::Connection;
+use serde_json::{Value, json};
 use support::{Machine, answering};
 use tokio_util::sync::CancellationToken;
 
 const STORE: &str = "store/usage.sqlite";
+const FAILURE: &str = "usage-engine publicationFailure=invalid-input detail=\"The store has more than the 50000 Sessions \
+                       a report can have\"\n";
 
 /// What readers look for: the current revision when it is complete and of the version of the projection they know.
 fn served(machine: &Machine) -> Option<(String, u64)> {
@@ -88,9 +92,22 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
     let changed = "UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'";
     assert_eq!(store.execute(changed, []).unwrap(), 1);
 
+    // An engine for one command tries at its start and again for the command, and says why once.
+    let request = json!({
+        "command": {"command": "publish"}, "commandId": "command-1", "protocolVersion": PROTOCOL_VERSION,
+    });
+    let once = machine.run(&["once", &request.to_string()]).await;
+    let said = String::from_utf8(once.stderr).unwrap();
+    assert_eq!(said.matches(FAILURE).count(), 1, "{said}");
+    let answer: Value = serde_json::from_slice(&once.stdout).unwrap();
+    let reason = &answer["status"]["sourceControl"]["publication"]["lastFailure"];
+    assert!(reason.as_str().unwrap().contains("50,000 Sessions"), "{answer}");
+    assert_eq!(&answer["completion"]["error"]["message"], reason);
+
     let engine = machine.serve().await;
     let publication = machine.status().await.source_control.publication;
     assert_eq!(publication.last_outcome, PublicationOutcome::Failed);
+    assert!(publication.last_failure.unwrap().contains("50,000 Sessions"));
     assert!(publication.pending_demand);
     assert_eq!(publication.revision.unwrap().as_str(), before.0);
     // An engine that tries again would have done it by now.
@@ -105,6 +122,7 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
     assert!(ended.is_ok(), "{ended:?}");
     let publication = machine.status().await.source_control.publication;
     assert_eq!(publication.last_outcome, PublicationOutcome::Success);
+    assert_eq!(publication.last_failure, None);
     assert!(!publication.pending_demand);
     let after = served(&machine).unwrap();
     assert_eq!(
@@ -114,7 +132,5 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
 
     let (code, said) = engine.stop().await;
     assert_eq!(code, Some(0));
-    let failure = "usage-engine publicationFailure=invalid-input detail=\"The store has more than the 50000 Sessions \
-                   a report can have\"\n";
-    assert_eq!(said, failure);
+    assert_eq!(said, FAILURE);
 }
