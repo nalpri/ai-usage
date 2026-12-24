@@ -117,6 +117,9 @@ fn sentence(label: &str, warning: &CollectionWarning) -> Option<String> {
                 rejected?
             )
         }
+        "skillObservationTruncated" => {
+            format!("{label} read only part of the skill observations; their count is a lower bound.")
+        }
         "skillObservationValidation" => format!(
             "{label} rejected {} malformed skill observation record(s); usage is unaffected.",
             rejected?

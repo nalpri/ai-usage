@@ -31,9 +31,9 @@ export const answer = (id, parent, seconds, message = {}, more = {}) => ({
   ...more,
 });
 
-const uses = (name, id, input = {}) => ({ type: 'tool_use', id, name, input });
-const calls = (id, parent, seconds, ...blocks) => answer(id, parent, seconds, { content: blocks });
-const result = (id, parent, seconds, call, content = 'done', { outcome, ...more } = {}) => ({
+export const uses = (name, id, input = {}) => ({ type: 'tool_use', id, name, input });
+export const calls = (id, parent, seconds, ...blocks) => answer(id, parent, seconds, { content: blocks });
+export const result = (id, parent, seconds, call, content = 'done', { outcome, ...more } = {}) => ({
   type: 'user',
   uuid: id,
   parentUuid: parent,
@@ -49,13 +49,13 @@ const ended = (parent, seconds, durationMs) => ({
   timestamp: at(seconds),
   durationMs,
 });
-const many = (count, make) => Array.from({ length: count }, (_, index) => make(index));
-const lines = (records) => records.map((record) => `${JSON.stringify(record)}\n`).join('');
+export const many = (count, make) => Array.from({ length: count }, (_, index) => make(index));
+export const lines = (records) => records.map((record) => `${JSON.stringify(record)}\n`).join('');
 /**
  * A transcript is made of parts, each with how often it comes. `{n}` in a part is the number of the time, from 0 on, and
  * `{p}` the one before.
  */
-const transcript = (records, more = {}) => ({ name: 'session', parts: [[1, lines(records)]], ...more });
+export const transcript = (records, more = {}) => ({ name: 'session', parts: [[1, lines(records)]], ...more });
 /** The parts of a record in which the text `@` is that many letters. */
 const long = (record, letters) => {
   const [before, after] = lines([record]).split('"@"');
@@ -121,7 +121,7 @@ const origin = (more = {}) =>
     ...record,
     ...more,
   }));
-const own = (record) => ({ ...record, sessionId: 'session' });
+export const own = (record) => ({ ...record, sessionId: 'session' });
 const snapshot = { type: 'file-history-snapshot', timestamp: at(2) };
 const continuation = [own(ask('q', 10)), own(answer('a', 'q', 11))];
 const copies = () => [

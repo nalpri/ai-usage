@@ -147,7 +147,7 @@ impl RtkSource {
             let stored = store_savings(writer, &savings, now, go_on)?;
             if let ControlFlow::Continue(import) = stored {
                 noting.note(Changes {
-                    has_other_sessions: import.is_report_changed,
+                    has_other_facts: import.is_report_changed,
                     has_other_machine: false,
                 });
             }
@@ -161,7 +161,7 @@ impl RtkSource {
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
         run.go_on()?;
         let Changes {
-            has_other_sessions: has_changed,
+            has_other_facts: has_changed,
             has_other_machine: _,
         } = self.unpublished.take();
         Ok(RunReport {

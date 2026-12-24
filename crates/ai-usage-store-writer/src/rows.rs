@@ -44,7 +44,7 @@ fn name_of(machine: &RowMachine) -> &str {
 }
 
 /// Tells the readers that a report made now differs from the last one.
-fn advance_generation(store: &Connection) -> Result<(), rusqlite::Error> {
+pub(crate) fn advance_generation(store: &Connection) -> Result<(), rusqlite::Error> {
     advance(store, "generation")
 }
 

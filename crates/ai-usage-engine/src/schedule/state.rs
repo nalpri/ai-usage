@@ -253,11 +253,11 @@ impl State {
         let has_changed = result.as_ref().is_ok_and(|report| report.has_changed);
         let mut request = has_changed.then(|| self.publications.note_change());
         // A machine that was seen in another hour has no other Sessions.
-        let has_other_sessions = result
+        let has_other_facts = result
             .as_ref()
             .is_ok_and(|report| report.has_changed && report.has_stored)
             && matches!(id.definition().group, SourceGroup::Sessions { .. });
-        let needs_savings = has_other_sessions && self.is_eligible(SourceId::RtkSavings);
+        let needs_savings = has_other_facts && self.is_eligible(SourceId::RtkSavings);
         if needs_savings {
             self.publications.require_savings();
         }

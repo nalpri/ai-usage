@@ -8,7 +8,7 @@
 //! One that cannot be read is told, unless it is as it was when it was read: what is kept of it counts then. The Sessions
 //! that no other database has keep the rows they have. Another one that has them decides alone, and can retire them.
 //!
-//! What it says of Skills has no place in the store yet, so it is not read.
+//! What it says of Skills is not read yet.
 
 mod fields;
 mod layout;

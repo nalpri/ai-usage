@@ -19,6 +19,7 @@ use super::names::{Name, Names};
 use super::record::{Content, Event, RecordReader};
 use super::rounds::{self, Counted};
 use super::sidecars::{Sidecars, is_agent};
+use super::skills::{SkillReader, Skills};
 use super::workplace::Workplace;
 
 /// The later records of a transcript are only counted, and the Session is a lower bound.
@@ -79,6 +80,7 @@ pub struct Transcript {
     /// There were more records than are read.
     pub is_cut: bool,
     pub unknown_types: UnknownTypes,
+    pub skills: Skills,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -164,11 +166,14 @@ impl Tokens {
 pub(super) struct TranscriptReader<'a> {
     records: RecordReader<'a>,
     unreadable_lines: u64,
+    /// The records so far, whose Session they are of or not.
+    record_count: usize,
     /// The start of the file may repeat the Session that this one goes on from.
     is_in_copy: bool,
     /// The copy had a date, so the file is no empty one.
     has_dated_copy: bool,
     own: OwnRecords,
+    skills: SkillReader,
 }
 
 /// What the Session wrote itself.
@@ -202,9 +207,11 @@ impl<'a> TranscriptReader<'a> {
                 names: Names::default(),
             },
             unreadable_lines: 0,
+            record_count: 0,
             is_in_copy: true,
             has_dated_copy: false,
             own: OwnRecords::default(),
+            skills: SkillReader::default(),
         }
     }
 
@@ -216,11 +223,14 @@ impl<'a> TranscriptReader<'a> {
             self.unreadable_lines += 1;
             return;
         };
+        let index = self.record_count;
+        self.record_count += 1;
         if self.is_in_copy {
             match self.copied(&record) {
                 Copied::Yes => {
                     self.has_dated_copy |= self.own.has_dates || self.date(&record).is_some();
                     self.own = OwnRecords::default();
+                    self.skills = SkillReader::default();
                     // Only the records that are given up had them.
                     self.records.names = Names::default();
                     return;
@@ -232,6 +242,8 @@ impl<'a> TranscriptReader<'a> {
         self.own.count += 1;
         if self.own.count <= MAX_RECORDS {
             self.add(&record, line);
+            let RecordReader { session_id, zone, .. } = self.records;
+            self.skills.visit(&record, index, session_id, zone);
         } else if self.is_in_copy {
             self.own.has_dates |= self.date(&record).is_some();
         }
@@ -281,6 +293,7 @@ impl<'a> TranscriptReader<'a> {
             unreadable_lines,
             has_dated_copy,
             mut own,
+            skills,
             ..
         } = self;
         let omitted = own.count.saturating_sub(MAX_RECORDS) as u64;
@@ -291,6 +304,7 @@ impl<'a> TranscriptReader<'a> {
             refused_usages: 0,
             is_cut: omitted > 0,
             unknown_types: std::mem::take(&mut own.unknown_types),
+            skills: skills.finish(omitted > 0),
         };
         // Whatever could not be read may be an answer, and then the Session is not without usage.
         let is_whole = unreadable_lines == 0 && oversized_lines == 0 && omitted == 0 && own.unplaced == 0;
