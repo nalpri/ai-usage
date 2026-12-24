@@ -12,6 +12,9 @@ use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use crate::{backup, migration, private_store};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// A report is written row by row, so its pages can leave the memory before the end. With half of this, some are written
+/// twice.
+const PAGE_CACHE_KIB: i64 = 16_384;
 const OPEN: &str = "openUsageStoreWriter";
 const QUIESCE: &str = "quiesceUsageStoreForShutdown";
 
@@ -88,6 +91,14 @@ impl StoreWriter {
         work(&self.connection).map_err(|failure| StoreError::writing(operation, &self.path, failure))
     }
 
+    /// Gives back the memory of the pages that were read and written. SQLite keeps as many as the largest transaction
+    /// used, and a store that is open for days seldom has one as large.
+    pub fn release_memory(&mut self) -> Result<(), StoreError> {
+        self.outside_a_transaction("releaseMemory", |connection| {
+            Ok(connection.execute_batch("PRAGMA shrink_memory")?)
+        })
+    }
+
     /// Closes the store as one file without a write-ahead log, which a copy or a backup of the host can take whole.
     pub fn quiesce(self) -> Result<(), StoreError> {
         let Self { connection, path } = self;
@@ -130,6 +141,7 @@ fn connect(path: &Path) -> Result<Connection, rusqlite::Error> {
     // collected again; an operator's command of the last moments is lost (ADR 0094).
     connection.pragma_update(None, "synchronous", "NORMAL")?;
     use_memory_for_sorts(&connection)?;
+    connection.pragma_update(None, "cache_size", -PAGE_CACHE_KIB)?;
     connection.pragma_update(None, "foreign_keys", true)?;
     Ok(connection)
 }

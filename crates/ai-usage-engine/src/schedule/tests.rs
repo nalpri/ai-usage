@@ -6,30 +6,31 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ai_usage_config::sections::source_policies::SourcePolicies;
 use ai_usage_control::identity::InstanceId;
-use ai_usage_control::source_control::{Availability, Lifecycle, ProgressPhase};
+use ai_usage_control::source_control::{Availability, Lifecycle, ProgressPhase, PublicationState};
 use futures_util::future::BoxFuture;
 use tokio::sync::Semaphore;
 
 use super::*;
-use crate::publication;
+use crate::publication::demand::Publications;
+use crate::publication::demand::tests::publication;
 use crate::sources::RunReport;
 
 const CADENCE: Duration = Duration::from_secs(300);
 /// More than a run needs, and less than anything that is waited for.
-const MOMENT: Duration = Duration::from_millis(1);
+pub(super) const MOMENT: Duration = Duration::from_millis(1);
 
 type Behaviour = Box<dyn Fn(Run) -> BoxFuture<'static, RunResult> + Send + Sync>;
 
-struct Fake {
-    id: SourceId,
+pub(super) struct Fake {
+    pub(super) id: SourceId,
     lane: Lane,
-    is_there: AtomicBool,
+    pub(super) is_there: AtomicBool,
     started: AtomicUsize,
     behaviour: Behaviour,
 }
 
 impl Fake {
-    fn new(
+    pub(super) fn new(
         id: SourceId,
         lane: Lane,
         behaviour: impl Fn(Run) -> BoxFuture<'static, RunResult> + Send + Sync + 'static,
@@ -43,7 +44,7 @@ impl Fake {
         })
     }
 
-    fn started(&self) -> usize {
+    pub(super) fn started(&self) -> usize {
         self.started.load(Ordering::SeqCst)
     }
 }
@@ -91,32 +92,92 @@ fn held(id: SourceId, lane: Lane, permits: &Arc<Semaphore>) -> Arc<Fake> {
     })
 }
 
-struct Scheduled {
-    schedule: Schedule,
-    serving: JoinHandle<()>,
-    stopping: CancellationToken,
-    told: Arc<Mutex<Vec<Snapshot>>>,
+/// Publications that end as a test says.
+pub(super) struct Reports {
+    /// When each began.
+    pub(super) began: Mutex<Vec<Instant>>,
+    /// How the next ones end. After those they succeed.
+    pub(super) results: Mutex<VecDeque<Result<(), PublicationFailure>>>,
+    /// One permit for each.
+    pub(super) permits: Semaphore,
+}
+
+impl Reports {
+    pub(super) fn new(results: impl IntoIterator<Item = Result<(), PublicationFailure>>) -> Self {
+        Self {
+            began: Mutex::default(),
+            results: Mutex::new(results.into_iter().collect()),
+            permits: Semaphore::new(1_000),
+        }
+    }
+
+    async fn publish(&self) -> Result<Publication, PublicationFailure> {
+        self.began.lock().unwrap().push(Instant::now());
+        self.permits.acquire().await.unwrap().forget();
+        let result = self.results.lock().unwrap().pop_front();
+        result.unwrap_or(Ok(())).map(|()| publication())
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.began.lock().unwrap().len()
+    }
+}
+
+/// How a schedule starts, when it is not as in the engine.
+pub(super) struct Start {
+    pub(super) collecting: Collecting,
+    /// Every state takes so long to be told.
+    pub(super) delay: Duration,
+    pub(super) publications: Publications,
+    pub(super) reports: Arc<Reports>,
+}
+
+impl Default for Start {
+    fn default() -> Self {
+        Self {
+            collecting: Collecting::AtItsCadence,
+            delay: Duration::ZERO,
+            publications: Publications::after_a_start(),
+            reports: Arc::new(Reports::new([])),
+        }
+    }
+}
+
+pub(super) struct Scheduled {
+    pub(super) schedule: Schedule,
+    pub(super) serving: JoinHandle<()>,
+    pub(super) stopping: CancellationToken,
+    pub(super) told: Arc<Mutex<Vec<Snapshot>>>,
     slept: Arc<Mutex<Duration>>,
 }
 
 impl Scheduled {
     async fn new(sources: Vec<Arc<Fake>>) -> Self {
-        Self::collecting(Collecting::AtItsCadence, sources).await
+        Self::start(Start::default(), sources).await
     }
 
     async fn collecting(collecting: Collecting, sources: Vec<Arc<Fake>>) -> Self {
-        Self::telling_after(Duration::ZERO, collecting, sources).await
+        let start = Start {
+            collecting,
+            ..Start::default()
+        };
+        Self::start(start, sources).await
     }
 
-    /// Every state takes `delay` to be told.
-    async fn telling_after(delay: Duration, collecting: Collecting, sources: Vec<Arc<Fake>>) -> Self {
+    pub(super) async fn start(start: Start, sources: Vec<Arc<Fake>>) -> Self {
+        let Start {
+            collecting,
+            delay,
+            publications,
+            reports,
+        } = start;
         let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
         let ported: Vec<SourceId> = sources.iter().map(|source| source.id).collect();
         let state = State::new(
             InstanceId::parse("engine-one").unwrap(),
             &ported,
             &SourcePolicies::default(),
-            publication::initial_state(None),
+            publications,
             clock.now(),
         );
         let told = Arc::new(Mutex::new(Vec::new()));
@@ -125,6 +186,10 @@ impl Scheduled {
         let (schedule, serving) = Schedule::start(Setup {
             clock,
             collecting,
+            publish: Box::new(move || {
+                let reports = Arc::clone(&reports);
+                Box::pin(async move { reports.publish().await })
+            }),
             slept: Box::new({
                 let slept = Arc::clone(&slept);
                 move || *slept.lock().unwrap()
@@ -150,12 +215,20 @@ impl Scheduled {
         }
     }
 
+    pub(super) fn publication(&self) -> PublicationState {
+        self.told.lock().unwrap().last().unwrap().publication.clone()
+    }
+
+    pub(super) fn generations(&self) -> Vec<u64> {
+        self.told.lock().unwrap().iter().map(|told| told.generation).collect()
+    }
+
     fn entry(&self, id: SourceId) -> SourceEntry {
         let told = self.told.lock().unwrap();
         entry_in(told.last().unwrap(), id).clone()
     }
 
-    async fn ask(&self, demand: Demand) -> Vec<Ended> {
+    pub(super) async fn ask(&self, demand: Demand) -> Vec<Ended> {
         self.schedule.ask(demand).await.unwrap()
     }
 }
@@ -164,7 +237,7 @@ fn entry_in(snapshot: &Snapshot, id: SourceId) -> &SourceEntry {
     snapshot.sources.iter().find(|entry| entry.id == id).unwrap()
 }
 
-async fn pass(time: Duration) {
+pub(super) async fn pass(time: Duration) {
     tokio::time::sleep(time).await;
 }
 
@@ -480,6 +553,8 @@ async fn an_engine_for_one_command_reads_what_it_is_asked_for_and_nothing_else()
     let ended = scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap();
     assert_eq!((ended.has_run, ended.entry.next_due_at), (true, None));
     pass(2 * CADENCE).await;
+    // It was found, queued, begun and ended, and each of these is told.
+    assert_eq!(scheduled.generations(), [0, 1, 2, 3, 4]);
     assert_eq!((quota.started(), sessions.started()), (1, 0));
 
     // Each demand looks for the input again.
@@ -500,8 +575,12 @@ async fn an_engine_for_one_command_reads_what_it_is_asked_for_and_nothing_else()
 async fn whoever_is_answered_finds_it_in_the_status() {
     let quota = answering(|| Ok(RunReport::default()));
     quota.is_there.store(false, Ordering::SeqCst);
-    let delay = Duration::from_millis(50);
-    let scheduled = Scheduled::telling_after(delay, Collecting::OnDemand, vec![Arc::clone(&quota)]).await;
+    let start = Start {
+        collecting: Collecting::OnDemand,
+        delay: Duration::from_millis(50),
+        ..Start::default()
+    };
+    let scheduled = Scheduled::start(start, vec![Arc::clone(&quota)]).await;
 
     assert!(!scheduled.ask(Demand::Run(quota.id)).await.pop().unwrap().has_run);
     assert_eq!(scheduled.entry(quota.id).availability, Availability::NotDetected);

@@ -3,10 +3,24 @@
  * It needs the dependencies of the application, and works on the paths it is given.
  */
 import path from 'node:path';
+import { fill, publish } from './reports.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
 const say = (answer) => process.stdout.write(`${JSON.stringify(answer)}\n`);
+
+/** From now on it is `now` for everything that asks. */
+const stopClockAt = (now) => {
+  const RealDate = Date;
+  globalThis.Date = class extends RealDate {
+    constructor(...given) {
+      super(...(given.length === 0 ? [now] : given));
+    }
+    static now() {
+      return RealDate.parse(now);
+    }
+  };
+};
 
 const operations = {
   /** Takes the lease and keeps it until the input ends. */
@@ -35,15 +49,7 @@ const operations = {
   },
   /** Opens stores to write them, which migrates them, at an instant of the test. */
   migrate: async ({ dbPaths, now }) => {
-    const RealDate = Date;
-    globalThis.Date = class extends RealDate {
-      constructor(...given) {
-        super(...(given.length === 0 ? [now] : given));
-      }
-      static now() {
-        return RealDate.parse(now);
-      }
-    };
+    stopClockAt(now);
     const { initializeUsageStore } = await load('packages/usage-store/src/testing.ts');
     const { runPromise } = await load('node_modules/effect/dist/Effect.js');
     for (const dbPath of dbPaths) {
@@ -57,6 +63,13 @@ const operations = {
     const { runPromise } = await load('node_modules/effect/dist/Effect.js');
     const importedAt = new Date(batch.importedAt);
     say(await runPromise(importProviderQuotaBatch({ ...batch, dbPath, importedAt })));
+  },
+  /** Makes a store with Sessions of every kind. */
+  fill: async (asked) => say(await fill(asked)),
+  /** Publishes the report of a store, at an instant of the test. */
+  publish: async (asked) => {
+    stopClockAt(asked.now);
+    say(await publish(asked));
   },
 };
 

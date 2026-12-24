@@ -8,12 +8,13 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+ai-usage-config.workspace = true
 ai-usage-domain.workspace = true
 ai-usage-platform.workspace = true
 ai-usage-store.workspace = true
 hex.workspace = true
 jiff.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["fallible_uint"] }
 rustix = { workspace = true, features = ["system"] }
 serde.workspace = true
 serde_json.workspace = true

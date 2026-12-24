@@ -6,6 +6,10 @@ use jiff::tz::{Offset, TimeZone, TimeZoneDatabase};
 use crate::instant::Instant;
 use crate::text::trimmed;
 
+/// The names that the TypeScript application has another one for when a host is set to them, with that one. Made by
+/// `tests/golden/make-renamed-zones.js`.
+const RENAMED: &str = include_str!("time_zone/renamed.txt");
+
 #[derive(Clone, Debug)]
 pub struct ReportTimeZone {
     name: String,
@@ -49,6 +53,18 @@ impl ReportTimeZone {
         let zone = TimeZoneDatabase::bundled().get(name).map_err(|_| unknown())?;
         let name = zone.iana_name().ok_or_else(unknown)?.to_owned();
         Ok(Self { name, zone })
+    }
+
+    /// The zone that a host is set to, or UTC when that one has no name. Where the names of a zone changed, a report has the
+    /// present one.
+    pub fn of_host(host: &TimeZone) -> Self {
+        let name = host.iana_name().unwrap_or("UTC");
+        let mut renamed = RENAMED.lines().filter_map(|line| line.split_once(' '));
+        let present = renamed.find(|(old, _)| *old == name);
+        Self::parse(present.map_or(name, |(_, present)| present)).unwrap_or_else(|_| Self {
+            name: "UTC".to_owned(),
+            zone: TimeZone::UTC,
+        })
     }
 
     /// The name as the time zone database writes it.
@@ -106,4 +122,30 @@ fn offset_of(name: &str) -> Option<(String, Offset)> {
     let offset = Offset::from_seconds(if sign == '-' { -seconds } else { seconds }).ok()?;
     let sign = if seconds == 0 { '+' } else { sign };
     Some((format!("{sign}{hours}:{minutes}"), offset))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test fails on what it did not expect")]
+
+    use super::*;
+
+    #[test]
+    fn a_host_has_the_present_name_of_its_zone() {
+        let bundled = TimeZoneDatabase::bundled();
+        let of_host = |name: &str| ReportTimeZone::of_host(&bundled.get(name).unwrap());
+        assert_eq!(of_host("Europe/Paris").name(), "Europe/Paris");
+        assert_eq!(of_host("Asia/Calcutta").name(), "Asia/Kolkata");
+        assert_eq!(of_host("Etc/GMT").name(), "UTC");
+        assert_eq!(of_host("Etc/GMT+5").name(), "Etc/GMT+5");
+        assert_eq!(ReportTimeZone::of_host(&TimeZone::unknown()).name(), "UTC");
+        assert_eq!(
+            ReportTimeZone::of_host(&TimeZone::fixed(Offset::constant(3))).name(),
+            "UTC"
+        );
+        for line in RENAMED.lines() {
+            let (old, present) = line.split_once(' ').unwrap();
+            assert_eq!(ReportTimeZone::parse(present).unwrap().name(), present, "{old}");
+        }
+    }
 }

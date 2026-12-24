@@ -86,7 +86,7 @@ pub fn latest_observations(
     filter: QuotaFilter<'_>,
     zone: &TimeZone,
 ) -> Result<QuotaReadings, StoreError> {
-    latest(LATEST, snapshot, filter, zone)
+    snapshot.read(LATEST, |connection| latest_observations_in(connection, filter, zone))
 }
 
 /// The last reading of each account on this machine, which has this identity.
@@ -99,24 +99,24 @@ pub fn latest_observations_here(
         machine_id: Some(machine_id),
         provider_key: None,
     };
-    latest(LATEST_HERE, snapshot, filter, zone)
+    snapshot.read(LATEST_HERE, |connection| {
+        latest_observations_in(connection, filter, zone)
+    })
 }
 
-fn latest(
-    operation: &'static str,
-    snapshot: &StoreSnapshot,
+/// As [`latest_observations`], for whoever is in a transaction already.
+pub fn latest_observations_in(
+    connection: &Connection,
     filter: QuotaFilter<'_>,
     zone: &TimeZone,
-) -> Result<QuotaReadings, StoreError> {
-    snapshot.read(operation, |connection| {
-        let rows = without_superseded_heads(latest_rows(connection, filter)?, zone, |row| QuotaHead {
-            account_scope: row.account_scope.as_deref(),
-            last_observed_at: &row.last_observed_at,
-            machine_id: &row.machine_id,
-            provider_key: &row.provider_key,
-        });
-        readings_of(connection, rows, false)
-    })
+) -> Result<QuotaReadings, StoreFailure> {
+    let rows = without_superseded_heads(latest_rows(connection, filter)?, zone, |row| QuotaHead {
+        account_scope: row.account_scope.as_deref(),
+        last_observed_at: &row.last_observed_at,
+        machine_id: &row.machine_id,
+        provider_key: &row.provider_key,
+    });
+    readings_of(connection, rows, false)
 }
 
 /// A stored reading, before its windows are read and the whole is checked.

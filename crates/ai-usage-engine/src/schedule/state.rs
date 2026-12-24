@@ -1,4 +1,5 @@
-//! What the schedule knows of each source, and the only ways in which that changes. It holds no timer and starts nothing.
+//! What the schedule knows of each source and of the publications, and the only ways in which that changes. It holds no
+//! timer and starts nothing.
 //!
 //! The policy of a source, its detection, how its last run ended and what it does now are apart, because each changes on
 //! its own: a source can be running and disabled, or detected and failing.
@@ -8,12 +9,15 @@ use std::time::Duration;
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::sections::source_policies::SourcePolicies;
 use ai_usage_control::identity::{InstanceId, Instant};
+use ai_usage_control::output::Publication;
 use ai_usage_control::source_control::{
-    Availability, LONGEST_QUEUE_DELAY, LastOutcome, Lifecycle, Policy, Progress, PublicationState, Reason, ReasonCode,
-    Snapshot, SourceEntry, Warning,
+    Availability, LONGEST_QUEUE_DELAY, LastOutcome, Lifecycle, Policy, Progress, Reason, ReasonCode, Snapshot,
+    SourceEntry, Warning,
 };
 use jiff::Timestamp;
 
+use crate::publication::PublicationFailure;
+use crate::publication::demand::{Attempt, Next, Publications};
 use crate::sources::{Detection, RunFailure, RunResult};
 
 /// The longest run that a status can tell, in milliseconds.
@@ -23,7 +27,7 @@ pub(crate) struct State {
     generated_at: Timestamp,
     generation: u64,
     instance_id: InstanceId,
-    publication: PublicationState,
+    publications: Publications,
     queue_depth: u64,
     sources: Vec<SourceState>,
 }
@@ -81,7 +85,7 @@ impl State {
         instance_id: InstanceId,
         ported: &[SourceId],
         policies: &SourcePolicies,
-        publication: PublicationState,
+        publications: Publications,
         now: Timestamp,
     ) -> Self {
         let source = |id: SourceId| {
@@ -119,7 +123,7 @@ impl State {
             generated_at: now,
             generation: 0,
             instance_id,
-            publication,
+            publications,
             queue_depth: 0,
             sources: SourceId::ALL.into_iter().map(source).collect(),
         }
@@ -131,7 +135,7 @@ impl State {
             generated_at: self.generated_at.into(),
             generation: self.generation,
             instance_id: self.instance_id.clone(),
-            publication: self.publication.clone(),
+            publication: self.publications.state().clone(),
             queue_depth: self.queue_depth,
             running_count: u64::try_from(self.sources.iter().filter(is_running).count()).unwrap_or(u64::MAX),
             sources: self.sources.iter().map(SourceState::entry).collect(),
@@ -226,7 +230,11 @@ impl State {
         }
     }
 
-    pub(crate) fn finish(&mut self, id: SourceId, result: &RunResult, now: Timestamp) {
+    /// Notes how a run ended. When it changed what is stored, that asks for a publication: the number of the request is
+    /// returned.
+    pub(crate) fn finish(&mut self, id: SourceId, result: &RunResult, now: Timestamp) -> Option<u64> {
+        let has_changed = result.as_ref().is_ok_and(|report| report.has_changed);
+        let request = has_changed.then(|| self.publications.note_change());
         let source = self.source_mut(id);
         if let JobPhase::Running { since } = source.phase {
             source.duration_ms = Some(milliseconds(since, now).min(LONGEST_RUN));
@@ -269,6 +277,7 @@ impl State {
             }
         };
         self.changed(now);
+        request
     }
 
     /// Says when the source is due next. `false` when it is not to be collected by itself.
@@ -299,6 +308,54 @@ impl State {
         }
         self.changed(now);
         true
+    }
+
+    pub(crate) fn publications(&self) -> &Publications {
+        &self.publications
+    }
+
+    /// Somebody asks for a publication. Returns the number of the request.
+    pub(crate) fn note_request(&mut self, now: Timestamp) -> u64 {
+        let request = self.publications.note_request();
+        self.changed(now);
+        request
+    }
+
+    /// Queues a publication, unless there is one or none is owed.
+    pub(crate) fn admit_publication(&mut self, now: Timestamp) -> bool {
+        let is_queued = self.publications.queue();
+        if is_queued {
+            self.queue_depth += 1;
+            self.changed(now);
+        }
+        is_queued
+    }
+
+    pub(crate) fn start_publication(&mut self, now: Timestamp) -> Attempt {
+        self.queue_depth = self.queue_depth.saturating_sub(1);
+        let attempt = self.publications.start(now);
+        self.changed(now);
+        attempt
+    }
+
+    /// Takes the queued publication back, because the engine stops.
+    pub(crate) fn withdraw_publication(&mut self, now: Timestamp) {
+        if self.publications.state().queued {
+            self.queue_depth = self.queue_depth.saturating_sub(1);
+            self.publications.withdraw();
+            self.changed(now);
+        }
+    }
+
+    pub(crate) fn finish_publication(
+        &mut self,
+        attempt: Attempt,
+        result: &Result<Publication, PublicationFailure>,
+        now: Timestamp,
+    ) -> Next {
+        let next = self.publications.finish(attempt, result, now);
+        self.changed(now);
+        next
     }
 
     fn changed(&mut self, now: Timestamp) {
@@ -391,7 +448,6 @@ mod tests {
     use ai_usage_control::document::Document as _;
 
     use super::*;
-    use crate::publication;
     use crate::sources::RunReport;
 
     const SOURCE: SourceId = SourceId::ClaudeUsageLimits;
@@ -405,7 +461,7 @@ mod tests {
             InstanceId::parse("engine-one").unwrap(),
             &[SOURCE],
             &SourcePolicies::default(),
-            publication::initial_state(None),
+            Publications::after_a_start(),
             at(0),
         )
     }
@@ -600,6 +656,7 @@ mod tests {
                 message: Some("No answer.".to_owned()),
             }],
             has_to_back_off: true,
+            has_changed: false,
         };
         let mut state = finished(&Ok(report));
         assert!(state.schedule(SOURCE, at(305), at(5)));

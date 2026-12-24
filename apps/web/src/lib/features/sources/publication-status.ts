@@ -46,6 +46,9 @@ export const publicationStatus = (publication: SourcePublicationView): string =>
     if (publication.queued) {
       return 'The last publish failed; a retry is queued.';
     }
+    if (publication.lastFailure !== undefined) {
+      return `The last publish failed. ${publication.lastFailure}`;
+    }
     return 'The last publish failed. Run all enabled to retry publishing the collected data.';
   }
   if (publication.running) {
