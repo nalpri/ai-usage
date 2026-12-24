@@ -128,11 +128,17 @@
         "collection.rtk-savings/directories-above-and-below",
         "collection.rtk-savings/shortest-session",
         "collection.rtk-savings/sessions-of-the-same-length",
+        "collection.rtk-savings/sessions-that-overlap",
+        "collection.rtk-savings/dates-as-they-are-written",
+        "collection.rtk-savings/directories-as-they-are-spelled",
+        "collection.rtk-savings/many-commands-that-are-alike",
+        "collection.rtk-savings/shorter-session-that-comes-later",
+        "collection.rtk-savings/session-that-is-retired",
         "collection.rtk-savings/counts-that-are-none"
       ],
       "packet": "C1",
       "source": "packages/local-collectors/src/rtk-enrichment.ts",
-      "statement": "What RTK saved with a command counts in the shortest Session of its place and time, and in no other one"
+      "statement": "In one collection, what RTK saved with a command counts in the shortest Session of its place and time, and in no other one"
     },
     "report.unchanged-capture-renews-only-its-term": {
       "evidence": [
@@ -457,7 +463,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 204,
+      "covered": 213,
       "pending": 0
     },
     "cli.command": {
@@ -1005,6 +1011,8 @@
           "healthy": [
             "collection.rtk-savings/source-states",
             "collection.rtk-savings/commands-of-a-session",
+            "collection.rtk-savings/savings-that-change-in-part",
+            "collection.rtk-savings/savings-as-they-are-printed",
             "collection.rtk-savings/log-of-a-running-rtk",
             "collection.rtk-savings/session-that-goes-on",
             "collection.rtk-savings/database-at-another-place",
@@ -2038,6 +2046,8 @@
           "definition": ["quota.window-coverage/parity/publish"],
           "rows": [
             "collection.rtk-savings/commands-of-a-session",
+            "collection.rtk-savings/savings-that-change-in-part",
+            "collection.rtk-savings/savings-are-read-back",
             "collection.rtk-savings/savings-that-stay"
           ]
         },

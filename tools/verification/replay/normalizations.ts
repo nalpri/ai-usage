@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { canonicalJson, digestJson, type JsonValue } from '../digest';
+import { canonicalJson, digestJson, type JsonValue, sha256 } from '../digest';
 import { hostToolEnvironment, requireCommand } from '../run-command';
 import type { ToolCall } from '../sandbox/call-log';
 import { captureManifest } from '../sandbox/world';
@@ -100,6 +100,13 @@ const STORE = [
   'CREATE TABLE facts (id INTEGER PRIMARY KEY, name TEXT, value_json TEXT)',
   `INSERT INTO facts VALUES (1, 'a', NULL), (2, 'b', '{"a":1,"b":2}')`,
   `PRAGMA user_version = ${STORE_VERSION}`,
+];
+
+/** What RTK saved in a Session: the hash is the one of the members in this order. */
+const storeOfSavings = (payload: string): readonly string[] => [
+  ...STORE,
+  'CREATE TABLE usage_row_enrichments (content_hash TEXT, payload_json TEXT)',
+  `INSERT INTO usage_row_enrichments VALUES ('${sha256('{"commands":2,"saved":30}')}', '${payload}')`,
 ];
 
 /** The store that some statements make, as SQL reads it. */
@@ -402,6 +409,15 @@ export const NORMALIZATIONS: readonly Normalization[] = [
     permitted: {
       'other order and spelling': [...STORE, `UPDATE facts SET value_json = '{ "b": 2.0, "a": 1 }' WHERE id = 2`],
     },
+  })),
+  normalization<readonly string[]>('stored-savings', 'replay/store-content.ts', (scratch) => ({
+    from: storeOfSavings('{"commands":2,"saved":30}'),
+    near: {
+      'other savings': storeOfSavings('{"commands":2,"saved":31}'),
+      'the same savings in another order than their hash': storeOfSavings('{"saved":30,"commands":2}'),
+    },
+    normalize: (statements) => readStoreMadeBy(scratch, statements),
+    permitted: { 'another spelling in the same order': storeOfSavings('{ "commands": 2.0, "saved": 30 }') },
   })),
   normalization('file-identities', 'replay/file-identity.ts', () => {
     const stored = (inode: number, read: number, device = 65_024) => ({ dev: device, ino: inode, offset: read });
