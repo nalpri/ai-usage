@@ -10,6 +10,7 @@
 import { Database } from 'bun:sqlite';
 
 import { activityConversations } from './activity.js';
+import { breakdownConversations } from './breakdown.js';
 import { differences } from './differences.js';
 import { overviewConversations } from './overview.js';
 import { randomOf } from './random.js';
@@ -17,9 +18,15 @@ import { reportConversations } from './report.js';
 import { sessionConversations } from './session.js';
 
 /** The conversations about each kind of operation. */
-const CONVERSATIONS = [reportConversations, sessionConversations, overviewConversations, activityConversations];
+const CONVERSATIONS = [
+  reportConversations,
+  sessionConversations,
+  overviewConversations,
+  activityConversations,
+  breakdownConversations,
+];
 
-const SESSION_FINGERPRINT = /^session-query-v1:[\da-f]{16}$/u;
+const HALF_OF_A_PAIR = '"\\ud800"';
 const OMITTED_MACHINES = {
   'report.focusedSupport': '$.data.machineFreshness.omittedMachines',
   'report.revisionBootstrap': '$.bootstrap.machineFreshness.omittedMachines',
@@ -31,11 +38,10 @@ const OMITTED_MACHINES = {
  */
 const KNOWN = [
   {
-    isSeen: ({ body, operation }, { path, reference, candidate }) =>
-      operation === 'session.page' &&
-      body.includes('"\\ud800"') &&
+    isSeen: ({ replacedFingerprint }, { path, candidate }) =>
       ['$.requestFingerprint', '$.data.requestFingerprint'].includes(path) &&
-      [reference, candidate].every((value) => typeof value === 'string' && SESSION_FINGERPRINT.test(value)),
+      typeof candidate === 'string' &&
+      candidate === replacedFingerprint,
     name: 'a fingerprint of half of a surrogate pair: serde_json cannot hold one and U+FFFD takes its place',
   },
   {
@@ -107,7 +113,18 @@ const tell = (question, found) => {
   }
 };
 
-const compared = async (question) => {
+/** The fingerprint of the same question to the TypeScript application with U+FFFD in place of half of a surrogate pair. */
+const replacedFingerprintOf = async ({ body, operation }) => {
+  if (!body.includes(HALF_OF_A_PAIR)) {
+    return;
+  }
+  const replaced = { body: body.replace(HALF_OF_A_PAIR, '"\\ufffd"'), operation };
+  const { value } = await answerOf(origins[0], replaced);
+  return value.requestFingerprint;
+};
+
+const compared = async (asked) => {
+  const question = { ...asked, replacedFingerprint: await replacedFingerprintOf(asked) };
   const [reference, candidate] = await Promise.all(origins.map((origin) => answerOf(origin, question)));
   const all = differences(
     { ...reference.value, 'HTTP status': reference.status },

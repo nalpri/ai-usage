@@ -9,7 +9,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { inOrpc } from './orpc.js';
+import { inOrpc, withoutOrpc } from './orpc.js';
 import { CLOCK, DAMAGES, damaged, makeSessions, publish } from './sessions.js';
 import { throwUnlessInNewYork } from './zone.js';
 
@@ -23,6 +23,9 @@ const MAXIMUM_WRITTEN_BYTES = 9000;
 /** The Session that is changed. */
 const ROW = 3;
 
+/** Begins a statement of SQLite that names a table with the numbers from 1. */
+export const numbers = (last) =>
+  `WITH RECURSIVE numbers(number) AS (SELECT 1 UNION ALL SELECT number + 1 FROM numbers WHERE number < ${last})`;
 export const row = (change) => `UPDATE served_report_rows SET row_json = ${change} WHERE ordinal = ${ROW}`;
 export const member = (name, value) => row(`json_set(row_json, '$.${name}', ${value})`);
 export const everyTime = (time) =>
@@ -51,10 +54,7 @@ const answered = async (operation, dbPath, asked) => {
   process.env.AI_USAGE_DATABASE_PATH = dbPath;
   const body = JSON.stringify(asked);
   const response = await handleWebRpcRequest(inOrpc(ORIGIN, operation, body));
-  const { json: value } = await response.json();
-  const answer = response.ok
-    ? value
-    : { error: { code: value.code, message: value.message, data: value.data ?? null } };
+  const answer = await withoutOrpc(response);
   const canonical = canonicalJson(answer);
   return {
     question: body,

@@ -43,10 +43,7 @@ impl<O: Operation> Encoded<O> {
                 .map_err(|error| Failure::new(Refusal::invalid_answer(), error));
         }
         Self::within(answer, MAXIMUM_BODY_BYTES).map_err(|error| match error {
-            Unwritten::TooLarge(_) => Failure {
-                refused_by: Stopped::ByListener(Refusal::answer_too_large()),
-                cause: Some(error.into()),
-            },
+            Unwritten::TooLarge(_) => Failure::too_large_to_send(error),
             Unwritten::Json(error) => Failure::new(Refusal::invalid_answer(), error),
         })
     }
@@ -75,6 +72,14 @@ impl Failure {
     pub(crate) fn new(refusal: Refusal, cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
         Self {
             refused_by: Stopped::ByOperation(refusal),
+            cause: Some(cause.into()),
+        }
+    }
+
+    /// For an answer past [`MAXIMUM_BODY_BYTES`], whatever its operation allows.
+    pub(crate) fn too_large_to_send(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
+        Self {
+            refused_by: Stopped::ByListener(Refusal::answer_too_large()),
             cause: Some(cause.into()),
         }
     }

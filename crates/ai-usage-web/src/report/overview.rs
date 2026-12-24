@@ -3,14 +3,13 @@
 use std::collections::BTreeMap;
 
 use ai_usage_contract::choice::Is;
-use ai_usage_contract::number::{Amount, Count, Finite};
+use ai_usage_contract::number::Finite;
 use ai_usage_contract::operation::Operation;
 use ai_usage_contract::refusal::{Family, Refusal};
 use ai_usage_contract::report as contract;
 use ai_usage_contract::session as session_contract;
 use ai_usage_contract::text::Instant;
 use ai_usage_domain::instant::Instant as StoredInstant;
-use ai_usage_domain::provenance::{ApiPrice, ApiPriceState};
 use ai_usage_domain::usage_row::OriginProvenance;
 use ai_usage_reports::overview::{
     Axis, CalendarDay, CalendarHeatmap, ExecutiveGroup, Granularity, Overview, OverviewItem, OverviewQuery,
@@ -18,10 +17,11 @@ use ai_usage_reports::overview::{
     TimelineSeries, overview,
 };
 use ai_usage_reports::scope::ReportScope;
-use ai_usage_store::report_overview::sums::TimelineDimension;
 
+use super::figures::{
+    Described, Unanswerable, all, amount, count, dimension_of, part_of, price, some_of, tokens, told,
+};
 use crate::operation::{Answer, Encoded, Failure};
-use crate::output::tell_failure;
 use crate::question::{Question, filter_of};
 use crate::services::Services;
 use crate::session::row_of;
@@ -77,47 +77,20 @@ fn described(
     options: contract::TimelineOptions,
     question: &Question,
 ) -> Result<contract::OverviewResult, Failure> {
-    match overview_of(read, options, question) {
-        Ok(data) => Ok(contract::OverviewResult::Read(contract::ReadOverview {
+    let read_overview = |data| {
+        contract::OverviewResult::Read(contract::ReadOverview {
             data: Box::new(data),
             ok: Is,
             request_fingerprint: question.fingerprint.clone(),
             revision: question.revision.clone(),
-        })),
-        Err(Unanswerable::OutOfBounds) => {
-            tell_failure(Id::ID, "a sum of the report is out of its bounds");
-            Ok(contract::OverviewResult::Failed(question.query_failed()))
-        }
-        Err(Unanswerable::Undescribed(failure)) => Err(failure),
-    }
-}
-
-/// Why what was read makes no answer.
-enum Unanswerable {
-    /// Numbers that the API does not allow, alone or together, which rows that are valid one by one can still add up to.
-    OutOfBounds,
-    /// A defect of this program.
-    Undescribed(Failure),
-}
-
-impl From<Failure> for Unanswerable {
-    fn from(failure: Failure) -> Self {
-        Self::Undescribed(failure)
-    }
-}
-
-type Described<T> = Result<T, Unanswerable>;
-
-const fn dimension_of(dimension: contract::ReportDimension) -> TimelineDimension {
-    match dimension {
-        contract::ReportDimension::Campaign => TimelineDimension::Campaign,
-        contract::ReportDimension::Harness => TimelineDimension::Harness,
-        contract::ReportDimension::Machine => TimelineDimension::Machine,
-        contract::ReportDimension::Model => TimelineDimension::Model,
-        contract::ReportDimension::Origin => TimelineDimension::Origin,
-        contract::ReportDimension::Provider => TimelineDimension::Provider,
-        contract::ReportDimension::Project => TimelineDimension::Project,
-    }
+        })
+    };
+    told::<Id, _>(
+        overview_of(read, options, question),
+        question,
+        read_overview,
+        contract::OverviewResult::Failed,
+    )
 }
 
 const fn granularity_of(granularity: contract::TimelineGranularity) -> Granularity {
@@ -128,57 +101,8 @@ const fn granularity_of(granularity: contract::TimelineGranularity) -> Granulari
     }
 }
 
-fn amount(value: f64) -> Described<Amount> {
-    Amount::new(value).ok_or(Unanswerable::OutOfBounds)
-}
-
-fn count(value: u64) -> Described<Count> {
-    Count::new(value).ok_or(Unanswerable::OutOfBounds)
-}
-
-/// A count of some of these Sessions. The two are counted apart, and those of a damaged store do not fit together.
-fn part_of(some: u64, all: u64) -> Described<Count> {
-    if some > all {
-        return Err(Unanswerable::OutOfBounds);
-    }
-    count(some)
-}
-
-fn some_of(some: Option<u64>, all: u64) -> Described<Option<Count>> {
-    some.map(|some| part_of(some, all)).transpose()
-}
-
-/// A count of tokens, which is summed as a double.
-fn tokens(value: f64) -> Described<Count> {
-    if !(value.is_finite() && value >= 0.0 && value.fract() == 0.0) {
-        return Err(Unanswerable::OutOfBounds);
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a whole number, and a count refuses one that is too great"
-    )]
-    count(value as u64)
-}
-
 fn instant(at: StoredInstant) -> Described<Instant> {
     Instant::parse(&at.to_string()).ok_or(Unanswerable::OutOfBounds)
-}
-
-fn price(price: ApiPrice) -> Described<session_contract::PriceMeasurement> {
-    Ok(session_contract::PriceMeasurement {
-        known_cost: amount(price.known_cost)?,
-        state: match price.state {
-            ApiPriceState::Measured => session_contract::PriceState::Measured,
-            ApiPriceState::PartiallyMeasured => session_contract::PriceState::PartiallyMeasured,
-            ApiPriceState::Zero => session_contract::PriceState::Zero,
-        },
-        unpriced_fresh_tokens: count(price.unpriced_fresh_tokens)?,
-    })
-}
-
-fn all<T, Told>(values: impl IntoIterator<Item = T>, told: impl Fn(T) -> Described<Told>) -> Described<Vec<Told>> {
-    values.into_iter().map(told).collect()
 }
 
 fn overview_of(
@@ -557,6 +481,8 @@ fn axis_of(axis: Axis) -> Described<(contract::AxisDomain, Vec<contract::AxisTic
 #[cfg(test)]
 mod tests {
     use ai_usage_contract::answer::to_json;
+    use ai_usage_contract::number::{Amount, Count};
+    use ai_usage_domain::provenance::ApiPrice;
 
     use super::*;
 
