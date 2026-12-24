@@ -389,3 +389,84 @@ fn text_of(message: &Value) -> Cow<'_, str> {
 fn count(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that stops says where")]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const AT: i64 = 1_798_081_200_000;
+
+    fn call(id: usize, skills: std::ops::Range<usize>) -> Value {
+        let documents: Vec<String> = skills.map(|index| format!("/skills/s{index}/SKILL.md")).collect();
+        json!({
+            "type": "function_call",
+            "name": "exec_command",
+            "call_id": format!("c{id}"),
+            "arguments": json!({ "cmd": format!("cat {}", documents.join(" ")) }).to_string(),
+        })
+    }
+
+    fn list(count: usize) -> Value {
+        let entries: Vec<String> = (0..count).map(|index| format!("- s{index}: One of many.")).collect();
+        json!({ "content": format!("{HEADING}\n{}", entries.join("\n")) })
+    }
+
+    fn read(calls: &[Value], list: &Value, session_id: Option<&str>) -> SessionSkills {
+        let at = Instant::from_ms(AT);
+        assert!(at.is_some());
+        let mut reader = SkillReader::default();
+        for call in calls {
+            reader.visit_call(call, at);
+        }
+        reader.visit_list(list, at);
+        reader.finish(session_id, None)
+    }
+
+    #[test]
+    fn as_many_skills_of_a_file_are_kept_as_may_be_and_more_are_told() {
+        for count in [MAX_OBSERVATIONS, MAX_OBSERVATIONS + 1] {
+            let is_cut = count > MAX_OBSERVATIONS;
+            let of_one_each = (0..count).map(|index| call(index, index..index + 1)).collect();
+            let ways = [
+                vec![call(0, 0..count)],
+                vec![call(0, 0..count - 96), call(1, count - 96..count)],
+                of_one_each,
+            ];
+            for calls in ways {
+                let told = read(&calls, &list(count), Some("one"));
+                let nothing_else = Missed { rejected: 0, is_cut };
+                assert_eq!((told.invocations, told.exposures), (nothing_else, nothing_else));
+                assert_eq!(told.reads.len(), MAX_OBSERVATIONS);
+                assert_eq!(told.observations("one").count(), 2 * MAX_OBSERVATIONS);
+            }
+
+            // None of them can be stored without a Session, and all that were found are told.
+            let told = read(&[call(0, 0..count)], &list(count), None);
+            let all = Missed {
+                rejected: super::count(count),
+                is_cut,
+            };
+            assert_eq!((told.invocations, told.exposures), (all, all));
+            assert_eq!(told.observations("one").count(), 0);
+        }
+    }
+
+    /// The parts of a list are kept once, however many Sessions have it.
+    #[test]
+    fn sessions_with_the_same_list_share_it() {
+        let mut lists = SharedLists::default();
+        let mut one = read(&[], &list(3), Some("one"));
+        let mut two = read(&[], &list(3), Some("two"));
+        let mut other = read(&[], &list(4), Some("other"));
+        for skills in [&mut one, &mut two, &mut other] {
+            skills.share(&mut lists);
+        }
+        let [one, two, other] = [one, two, other].map(|skills| skills.offered.unwrap().skills);
+        assert!(Arc::ptr_eq(&one, &two));
+        assert_eq!(other.len(), 4);
+        assert_eq!(lists.0.len(), 2);
+    }
+}
