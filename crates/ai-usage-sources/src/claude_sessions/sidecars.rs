@@ -67,8 +67,10 @@ impl SidecarFiles {
     /// `transcript` is the path of a file whose name ends in `.jsonl`.
     pub(super) fn beside(transcript: &Path, order: &TextOrder) -> Self {
         let directory = transcript.with_extension("").join("subagents");
-        // What cannot be looked at may be there.
-        if matches!(directory.try_exists(), Ok(false)) {
+        // What cannot be looked at may be there. Nothing is in a file.
+        if let Err(error) = directory.metadata()
+            && matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+        {
             return Self::default();
         }
         let mut found = Self::default();
@@ -151,7 +153,9 @@ impl SidecarFile {
         let said = object_in(&text_of(&self.path, MAX_FILE_BYTES).ok()?)?;
         Some(Sidecar {
             agent: self.agent.clone(),
-            call: label(&said, "toolUseId"),
+            call: label(&said, "toolUseId")
+                .filter(|label| !label.is_broken)
+                .map(|label| label.text),
             workflow_run: self.workflow_run.clone(),
         })
     }
@@ -187,4 +191,25 @@ fn entries_of(directory: &Path, order: &TextOrder) -> io::Result<Vec<(String, Me
 fn is_safe_id(id: &str, most_bytes: usize) -> bool {
     let is_inside = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-');
     id.len() <= most_bytes && id.starts_with(|first: char| first.is_ascii_alphanumeric()) && id.bytes().all(is_inside)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test that stops says where")]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn nothing_is_beside_a_transcript_when_a_file_is_in_the_place_of_the_directory() {
+        let directory = TempDir::new().unwrap();
+        let transcript = directory.path().join("session.jsonl");
+        let order = TextOrder::new().unwrap();
+        let unreadable = || SidecarFiles::beside(&transcript, &order).read().unreadable;
+        assert_eq!(unreadable(), 0);
+        fs::write(directory.path().join("session"), "").unwrap();
+        assert_eq!(unreadable(), 0);
+    }
 }

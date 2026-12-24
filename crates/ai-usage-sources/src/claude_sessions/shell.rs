@@ -267,6 +267,8 @@ struct Parser {
     word: String,
     /// There is a word, which may still be empty.
     is_in_word: bool,
+    /// Its first `=` was read, so what comes next is no name of a variable.
+    is_past_name: bool,
     /// Something before its first `=` was quoted, so the word is no assignment.
     is_quoted_name: bool,
     has_expansion: bool,
@@ -289,7 +291,7 @@ impl Parser {
                 if character == '\'' {
                     quote = None;
                 } else {
-                    self.word.push(character);
+                    self.push(character);
                 }
                 continue;
             }
@@ -306,7 +308,7 @@ impl Parser {
                 if character == '"' {
                     quote = None;
                 } else {
-                    self.word.push(character);
+                    self.push(character);
                 }
                 continue;
             }
@@ -330,7 +332,7 @@ impl Parser {
                 ' ' | '\t' => self.end_word(),
                 _ => {
                     self.has_expansion |= matches!(character, '*' | '?' | '[' | ']');
-                    self.word.push(character);
+                    self.push(character);
                     self.is_in_word = true;
                 }
             }
@@ -355,12 +357,17 @@ impl Parser {
         if quote == Some(Quote::Double) && !matches!(character, '$' | '`' | '"' | '\\') {
             self.word.push('\\');
         }
-        self.word.push(character);
+        self.push(character);
         self.is_in_word = true;
     }
 
     fn quote_name(&mut self) {
-        self.is_quoted_name |= !self.word.contains('=');
+        self.is_quoted_name |= !self.is_past_name;
+    }
+
+    fn push(&mut self, character: char) {
+        self.is_past_name |= character == '=';
+        self.word.push(character);
     }
 
     fn redirect(&mut self, character: char, rest: &mut std::str::Chars<'_>) -> Option<()> {
@@ -412,6 +419,7 @@ impl Parser {
             },
         });
         self.is_in_word = false;
+        self.is_past_name = false;
         self.is_quoted_name = false;
     }
 
@@ -425,5 +433,21 @@ impl Parser {
         let has_expansion = std::mem::take(&mut self.has_expansion);
         self.commands.push(Command::new(words, !has_expansion, end));
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::codex_command;
+
+    /// Looking through the whole word at each quote would take minutes.
+    #[test]
+    fn a_long_name_with_many_quotes_is_read_at_once() {
+        let command = format!("{}{}=1 codex exec a", "a".repeat(1024 * 1024), "''".repeat(500_000));
+        let start = Instant::now();
+        assert!(codex_command(&command).is_none());
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
     }
 }

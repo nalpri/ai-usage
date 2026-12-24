@@ -103,10 +103,17 @@ pub(super) enum LaunchKind {
     Workflow,
     /// For an agent that runs already.
     Message {
-        to: Option<Name>,
+        to: Option<Recipient>,
     },
     /// A command, and what it says of Codex if it runs it.
     Command(Option<CodexCommand>),
+}
+
+/// Whom a message is for.
+pub(super) struct Recipient {
+    pub(super) name: Name,
+    /// The name was too long, and was cut inside a character. It is then the name of nobody.
+    pub(super) is_broken: bool,
 }
 
 pub(super) struct PullRequest {
@@ -244,7 +251,10 @@ impl RecordReader<'_> {
             "SendMessage" => {
                 let to = input.and_then(|input| label(input, "to"));
                 LaunchKind::Message {
-                    to: to.map(|to| self.names.name(&to)),
+                    to: to.map(|to| Recipient {
+                        name: self.names.name(&to.text),
+                        is_broken: to.is_broken,
+                    }),
                 }
             }
             "Bash" => {
@@ -312,9 +322,19 @@ pub(super) const fn total(tokens: &TokenCounts) -> u64 {
 }
 
 /// A text that names something, without the blanks around it and not longer than a label.
-pub(super) fn label(record: &Value, member: &str) -> Option<String> {
-    let label = trimmed(text(record, member)?);
-    (!label.is_empty()).then(|| cut(label, MAX_LABEL_UNITS).into_owned())
+pub(super) fn label(record: &Value, member: &str) -> Option<Label> {
+    let whole = trimmed(text(record, member)?);
+    let text = cut(whole, MAX_LABEL_UNITS);
+    (!whole.is_empty()).then(|| Label {
+        is_broken: !whole.starts_with(text.as_ref()),
+        text: text.into_owned(),
+    })
+}
+
+pub(super) struct Label {
+    pub(super) text: String,
+    /// It ends with the half of a character.
+    pub(super) is_broken: bool,
 }
 
 /// The thread that Codex says it runs, in the first line of a result that says so.

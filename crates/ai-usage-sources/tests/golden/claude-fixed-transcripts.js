@@ -130,6 +130,10 @@ const copies = () => [
   // What follows the first own record is no copy, whatever it says.
   transcript([continuation[0], ...origin({ sessionId: 'old' }), continuation[1]]),
   transcript([snapshot, { type: 'launched' }, ...continuation]),
+  // They say nothing of the Session that they are of, so the copy may begin after them.
+  ...['file-history-delta', 'file-history-snapshot', 'launched', 'started', 'mode'].map((type) =>
+    transcript([{ type, timestamp: at(0) }, ...origin({ sessionId: 'old' }), ...continuation]),
+  ),
   transcript(origin({ sessionId: 'old' })),
   transcript(origin({ sessionId: 'old', timestamp: undefined })),
   transcript([...origin({ sessionId: 'old' }), { type: 'mode' }, { type: 'brand-new' }]),
@@ -529,6 +533,8 @@ const workplaces = () => {
       'https://a/b#c',
       'https://',
       `https://a/${'x'.repeat(2050)}`,
+      // As long as an address may be, once it is written out.
+      `https://a/é${'x'.repeat(2032)}`,
       'https://A:443/é b/../c?',
     ].map((url) => of(link(1, url))),
     of(...many(20, (index) => link(20 - index, page(index)))),
@@ -537,6 +543,19 @@ const workplaces = () => {
     transcript([ask('q', 0), link(1, page(1), { sessionId: 'agent-1' })], { name: 'agent-1' }),
     of(link(1, page(1)), mode(2, { isSidechain: true }), link(3, page(1), { prNumber: 9 }), link(4, page(2))),
   ];
+};
+
+/** Every type that Claude Code gives its records, and one that it does not. */
+const types = () => {
+  const known = [
+    ...['user', 'assistant', 'system', 'ai-title', 'pr-link', 'mode', 'last-prompt', 'bridge-session'],
+    ...['permission-mode', 'agent-name', 'api-request', 'api-request-blob', 'api-request-shape'],
+    ...['artifact-autoreact-ledger', 'artifact-comment-monitor', 'atis-latch', 'attachment', 'cost-state'],
+    ...['custom-title', 'data-flow-incomplete', 'data-flow-records', 'denial-counts', 'derived-from', 'failed'],
+    ...['file-history-delta', 'file-history-snapshot', 'fork-context-ref', 'frame-link', 'launched'],
+    ...['queue-operation', 'relocated', 'result', 'session-owner', 'started', 'tools-used', 'worktree-state'],
+  ];
+  return [transcript([ask('q', 0), ...[...known, 'started2'].map((type) => ({ type, timestamp: at(1) }))])];
 };
 
 const launches = () => {
@@ -554,6 +573,24 @@ const launches = () => {
         beside('two', { toolUseId: 't1' }),
       ],
     }),
+    // Many launches of the same agent, whose id is too long to be kept with them.
+    transcript([
+      ask('q', 0),
+      calls('a', 'q', 1, ...many(3, (index) => uses('Agent', `t${index}`)), uses('Agent', 'x'.repeat(600))),
+      ...many(3, (index) =>
+        result(`r${index}`, 'a', 2, `t${index}`, 'done', { outcome: { agentId: 'y'.repeat(600) } }),
+      ),
+      result('s', 'a', 3, 'x'.repeat(600), 'done', { outcome: { agentId: 'one' } }),
+    ]),
+    // The name is cut inside a character, and is then the one of nobody.
+    ...[254, 255].map((length) =>
+      transcript([ask('q', 0), calls('a', 'q', 1, to(`${'x'.repeat(length)}😀`), to('one'))]),
+    ),
+    ...[254, 255].map((length) =>
+      transcript([ask('q', 0), calls('a', 'q', 1, uses('Agent', `${'x'.repeat(length)}😀`))], {
+        beside: [beside('one', { toolUseId: `${'x'.repeat(length)}😀` })],
+      }),
+    ),
     // Nothing is missing, so the evidence is complete. A name is an agent too, for all that is known.
     transcript([
       ask('q', 0),
@@ -640,8 +677,19 @@ const launches = () => {
   ];
 };
 
+/** All that `codex exec` takes, with a value or without. */
+const OPTIONS = [
+  ...['-c', '--config', '-m', '--model', '-s', '--sandbox', '-p', '--profile', '-C', '--cd', '-i', '--image', '-o'],
+  ...['--output-last-message', '--output-schema', '--color', '--add-dir', '--enable', '--disable', '--local-provider'],
+].flatMap((option) => [`${option} value`, `${option}=value`]);
+const FLAGS = [
+  ...['--json', '--full-auto', '--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check', '--ephemeral'],
+  ...['--oss', '--last', '--all'],
+];
+
 /** `THREAD` is another one for each command. */
 const COMMANDS = [
+  ...['printf a', 'grep a b', 'false', 'true', 'cat a'].map((last) => `codex exec resume THREAD a; ${last}`),
   'codex exec "Review it"',
   "codex exec 'a' 2>&1",
   'codex exec a > log 2>&1',
@@ -758,11 +806,10 @@ const codex = () => {
     // Another thread than the one that was asked for.
     [(thread) => `session id: ${thread.replace('0000', '1111')}`, { is_error: true }],
   ];
-  const everyCommand = parts(COMMANDS, 30).flatMap((commands) =>
-    told.map(([output, more]) =>
-      transcript([ask('q', 0), ...commands.flatMap((command, index) => ran(command, index, output, more))]),
-    ),
-  );
+  const all = (commands, [output, more]) =>
+    transcript([ask('q', 0), ...commands.flatMap((command, index) => ran(command, index, output, more))]);
+  const everyCommand = parts(COMMANDS, 30).flatMap((commands) => told.map((outcome) => all(commands, outcome)));
+  const everyOption = [...OPTIONS, ...FLAGS].map((option) => `codex exec ${option} resume THREAD a`);
   const outputs = [
     (thread) => `\r\n  session id:${thread}  \r\n`,
     (thread) => `the session id: ${thread}`,
@@ -787,10 +834,14 @@ const codex = () => {
   const again2 = (seconds, content) => result(`r${seconds}`, 'a2', seconds, 't2', content);
   return [
     ...everyCommand,
+    ...parts(everyOption, 30).map((commands) => all(commands, [() => 'done', {}])),
     transcript([ask('q', 0), ...outputs.flatMap((output, index) => ran('codex exec a', index, output))]),
     // The first thread that is named, however often the result comes. A result before its call is none.
     transcript([ask('q', 0), call, again(3, 'none'), first, again(5, `session id: ${threadId(2)}`)]),
     transcript([ask('q', 0), call, again(0, `session id: ${threadId(2)}`)]),
+    // At the time of the call it is one.
+    transcript([ask('q', 0), call, again(1, `session id: ${threadId(2)}`)]),
+    transcript([ask('q', 0), ran('codex exec resume THREAD a', 1, () => 'x')[0], again(1, 'x')]),
     transcript([
       ask('q', 0),
       resumed,
@@ -858,6 +909,8 @@ const budgets = () => {
 };
 
 const oversized = () => [
+  // A line of 2 MiB is read.
+  { name: 'session', parts: [[1, lines([ask('q', 0)])], ...long(answer('a', 'q', 1, { content: '@' }), 2 ** 21)] },
   transcript([ask('q', 0), answer('a', 'q', 1), ask('p', 2, 'x'.repeat(2000))], { recordBytes: 1000 }),
   transcript([ask('p', 2, 'x'.repeat(2000)), { type: 'mode', timestamp: at(0) }], { recordBytes: 1000 }),
 ];
@@ -873,6 +926,7 @@ export const fixedTranscripts = () => [
   ...dates(),
   ...names(),
   ...workplaces(),
+  ...types(),
   ...launches(),
   ...codex(),
   ...budgets(),

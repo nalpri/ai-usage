@@ -116,6 +116,7 @@ fn first_difference(place: &str, expected: &Value, found: &Value) -> Option<Stri
 /// JavaScript cuts a text inside a character, and writes the half that is left as U+FFFD into a file. So it is read here.
 fn differences(golden: &str) -> Vec<String> {
     let golden: Vec<Golden> = json_input::from_str(golden).unwrap();
+    assert!(!golden.is_empty(), "nothing was compared");
     let transcripts = golden.iter().enumerate();
     let differences = transcripts.filter_map(|(index, golden)| Some((index, golden.difference()?)));
     differences

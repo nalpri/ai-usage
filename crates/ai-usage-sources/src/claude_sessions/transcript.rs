@@ -227,6 +227,8 @@ impl<'a> TranscriptReader<'a> {
                 Copied::Yes => {
                     self.has_dated_copy |= self.own.has_dates || self.date(&record).is_some();
                     self.own = OwnRecords::default();
+                    // Only the records that are given up had them.
+                    self.records.names = Names::default();
                     return;
                 }
                 Copied::Unsaid => {}
@@ -374,10 +376,10 @@ impl<'a> TranscriptReader<'a> {
             is_partial: counted.is_partial || launches.are_codex_threads_cut || omitted > 0,
             workplace: Workplace::of(&own.events, is_agent_file, &names, order),
             is_lineage_incomplete: launches.is_incomplete,
-            launches: launches.evidence(id, unread),
+            launches: launches.evidence(id, unread, &names),
+            children: launches.children(),
+            children_beside: launches.children_beside(),
             codex_threads: launches.codex_threads,
-            children: launches.children,
-            children_beside: launches.children_beside,
         }));
         transcript
     }
@@ -442,6 +444,39 @@ mod tests {
         let found = session(&[REQUEST, ANSWER, end], &TimeZone::UTC);
         assert_eq!((found.active_ms, found.is_partial), (None, true));
         assert_eq!(found.tokens.counts().output, 2);
+    }
+
+    #[test]
+    fn a_copy_that_is_given_up_leaves_no_text() {
+        let zone = TimeZone::UTC;
+        let mut reader = TranscriptReader::new("session", &zone);
+        reader.visit(r#"{"type":"file-history-snapshot","timestamp":"2026-08-20T10:00:00Z","cwd":"/a"}"#);
+        let is_empty = |names: &mut Names| names.name("next") == Names::default().name("first");
+        assert!(!is_empty(&mut reader.records.names));
+        reader.visit(r#"{"type":"mode","sessionId":"other"}"#);
+        assert!(is_empty(&mut reader.records.names));
+    }
+
+    /// The largest number stands for all that no counter holds, and no stored row may have it. The golden transcripts have
+    /// the rounded sum in its place.
+    #[test]
+    fn answers_past_all_counters_make_no_small_number() {
+        let most = ANSWER.replace("\"input_tokens\":1", "\"input_tokens\":9007199254740989");
+        let answers: Vec<String> = (0..2049)
+            .map(|index| most.replace("\"id\":\"m\"", &format!("\"id\":\"m{index}\"")))
+            .collect();
+        let lines: Vec<&str> = answers.iter().map(String::as_str).collect();
+        let found = read(&lines, &TimeZone::UTC);
+        assert_eq!(found.refused_usages, 2048);
+        let Outcome::Session(session) = found.outcome else {
+            panic!("no Session");
+        };
+        let segment = session.segments.first().unwrap();
+        assert_eq!((segment.tok_in, segment.tok_out), (u64::MAX, 4098));
+        assert_eq!(
+            (segment.tokens().fresh(), segment.tokens().total()),
+            (u64::MAX, u64::MAX)
+        );
     }
 
     /// JSON can say it, and the golden transcripts cannot.

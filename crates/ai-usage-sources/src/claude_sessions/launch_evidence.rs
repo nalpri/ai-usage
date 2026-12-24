@@ -40,22 +40,28 @@ pub enum LaunchKind {
 }
 
 impl LaunchEvidence {
-    /// The calls have distinct ids.
-    pub(super) fn new(session_id: &str, calls: impl IntoIterator<Item = Launch>, is_complete: bool) -> Self {
-        let mut evidence = Self {
+    pub(super) fn new(session_id: &str, is_complete: bool) -> Self {
+        Self {
             parent_session_id: session_id.to_owned(),
             is_complete,
             launches: Vec::new(),
-        };
-        for launch in calls {
-            let ids = [Some(session_id), Some(&launch.key), launch.child_session_id.as_deref()];
-            if ids.into_iter().flatten().all(is_id) {
-                evidence.launches.push(launch);
-            } else {
-                evidence.is_complete = false;
-            }
         }
-        evidence
+    }
+
+    /// Each call has another id. One that is no id is left out, before it is copied: many calls may have started the same
+    /// Session, and its id may be as long as a record.
+    pub(super) fn add(&mut self, key: &str, kind: LaunchKind, at: Instant, child: Option<&str>) {
+        let ids = [Some(self.parent_session_id.as_str()), Some(key), child];
+        if !ids.into_iter().flatten().all(is_id) {
+            self.is_complete = false;
+            return;
+        }
+        self.launches.push(Launch {
+            key: key.to_owned(),
+            kind,
+            at,
+            child_session_id: child.map(str::to_owned),
+        });
     }
 }
 
