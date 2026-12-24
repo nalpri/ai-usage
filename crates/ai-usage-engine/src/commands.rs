@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use crate::board::Board;
 use crate::publication::PublicationFailure;
 use crate::report;
+use crate::schedule::Uncollected;
 
 const KNOWN: usize = 256;
 const CANCELLED_BEFORE: usize = 256;
@@ -81,7 +82,7 @@ struct Known {
 pub(crate) struct Turn {
     pub(crate) cancellation: CancellationToken,
     pub(crate) command: Command,
-    command_id: CommandId,
+    pub(crate) command_id: CommandId,
 }
 
 /// Why a command did not do what was asked. A client only learns that it failed, because every client shows a message of
@@ -96,22 +97,24 @@ pub(crate) enum CommandFailure {
     NoPublication,
     /// The report could not be published. Readers still get the one before.
     NotPublished(PublicationFailure),
-    /// A source did not run, or its run failed.
-    SourceNotCollected,
+    /// The source that was asked for did not run, or its run failed.
+    SourceNotCollected(Uncollected),
+    /// The run of one or more of all sources failed.
+    SourcesNotCollected,
     Stopping,
     Panicked,
 }
 
 impl CommandFailure {
     /// A closed word, for the journal.
-    fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::NotPorted => "not-ported",
             Self::ConfigurationNotWritable => "configuration-not-writable",
             Self::ConfigurationRefused => "configuration-refused",
             Self::NoPublication => "no-publication",
             Self::NotPublished(_) => "not-published",
-            Self::SourceNotCollected => "source-not-collected",
+            Self::SourceNotCollected(_) | Self::SourcesNotCollected => "source-not-collected",
             Self::Stopping => "stopping",
             Self::Panicked => "panicked",
         }
@@ -125,7 +128,8 @@ impl CommandFailure {
             | Self::ConfigurationNotWritable
             | Self::ConfigurationRefused
             | Self::NoPublication
-            | Self::SourceNotCollected
+            | Self::SourceNotCollected(_)
+            | Self::SourcesNotCollected
             | Self::Stopping
             | Self::Panicked => NOT_COMPLETED,
         }

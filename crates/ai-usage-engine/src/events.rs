@@ -1,0 +1,229 @@
+//! What the engine says of itself in the log of events: one event for the store it opens, for what it deletes, for each
+//! run of a source, each publication and each command. The names and the words are those of the TypeScript engine, so
+//! that whoever reads the log needs not know which engine wrote it.
+
+use ai_usage_control::identity::Instant;
+use ai_usage_control::output::Output;
+use ai_usage_control::source_control::{LastOutcome, ReasonCode, Warning};
+use ai_usage_platform::event_log::{Cause, Execution, Note, Outcome};
+use ai_usage_store::StoreError;
+use ai_usage_store_writer::served::{Publication, PublicationOutcome, RetainedRevisions};
+
+use crate::commands::CommandFailure;
+use crate::schedule::Uncollected;
+use crate::sources::{RunFailure, RunResult};
+use crate::store::WriteError;
+
+pub(crate) const COMMAND: &str = "engine.command";
+pub(crate) const MIGRATION: &str = "migration";
+pub(crate) const PUBLICATION: &str = "publication";
+pub(crate) const RETENTION: &str = "retention";
+pub(crate) const SOURCE_RUN: &str = "source.run";
+
+/// The parts of a run and of a publication.
+pub(crate) const EXECUTE: &str = "source.execute";
+pub(crate) const PUBLISH: &str = "publication.publish";
+pub(crate) const REFRESH_QUOTA: &str = "quota.refresh";
+
+/// What did it, when it is not named by a command.
+pub(crate) const PHASE: &str = "phase";
+pub(crate) const STARTUP: &str = "startup";
+
+/// The tag of an error that has no kind of its own.
+const ERROR: &str = "Error";
+
+/// Why a source runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Trigger {
+    Cadence,
+    Detection,
+    /// Somebody asked for it.
+    Manual,
+}
+
+impl Trigger {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cadence => "cadence",
+            Self::Detection => "detection",
+            Self::Manual => "manual",
+        }
+    }
+}
+
+pub(crate) const fn panicked() -> Cause {
+    Cause::new(ERROR).with_code("panicked")
+}
+
+pub(crate) fn of_write(error: &WriteError) -> Cause {
+    match error {
+        WriteError::Store(error) => of_store(error),
+        WriteError::Closed => Cause::new("UsageStoreError").with_code(error.reason()),
+    }
+}
+
+fn of_store(error: &StoreError) -> Cause {
+    Cause::new("UsageStoreError")
+        .with_code(error.reason().as_str())
+        .with_operation(error.operation())
+}
+
+/// The configuration that a report needs cannot be read.
+pub(crate) const fn configuration_refused() -> Cause {
+    Cause::new("LocalHistoryError").with_operation("readAiUsageConfig")
+}
+
+/// Ends an execution that did all it was to do, or failed.
+pub(crate) fn end(event: Execution, failure: Option<Cause>) {
+    let outcome = if failure.is_some() {
+        Outcome::Failure
+    } else {
+        Outcome::Success
+    };
+    event.end(outcome, failure);
+}
+
+/// `observations` are the quota readings that were deleted. What only takes room stops no start.
+pub(crate) fn end_startup_retention(
+    mut event: Execution,
+    served: Result<RetainedRevisions, StoreError>,
+    observations: Result<usize, &StoreError>,
+) {
+    if let Ok(deleted) = observations {
+        event.note("quotaObservationsDeleted", u64::try_from(deleted).unwrap_or(u64::MAX));
+    }
+    if let Ok(served) = served {
+        event.note("servedBytesDeleted", served.deleted_bytes);
+        event.note("servedRevisionsDeleted", served.deleted);
+        event.note("servedRowsDeleted", served.deleted_rows);
+    }
+    match (observations, served) {
+        (Err(error), _) => event.end(Outcome::Failure, Some(of_store(error))),
+        (Ok(_), Err(error)) => event.end(Outcome::Degraded, Some(of_store(&error))),
+        (Ok(_), Ok(_)) => event.end(Outcome::Success, None),
+    }
+}
+
+pub(crate) fn end_retention(mut event: Execution, served: Result<RetainedRevisions, StoreError>) {
+    if let Ok(served) = served {
+        event.note("deletedBytes", served.deleted_bytes);
+        event.note("deletedRevisions", served.deleted);
+        event.note("deletedRows", served.deleted_rows);
+        event.note("expiredRevisions", served.expired);
+    }
+    end(event, served.err().as_ref().map(of_store));
+}
+
+/// Only those that follow the start say when they published: that one is as old as the engine.
+pub(crate) fn note_publication(event: &mut Execution, publication: &Publication, is_first: bool) {
+    let Publication {
+        revision,
+        published_at,
+        row_count,
+        rows_bytes,
+        outcome,
+        previous,
+        desktop_titles_skipped,
+    } = publication;
+    event.note("changed", *outcome == PublicationOutcome::New);
+    if !is_first {
+        event.note("publishedAt", Note::code(Instant::from(*published_at).as_str()));
+    }
+    event.note("revision", Note::code(revision));
+    if *desktop_titles_skipped > 0 {
+        event.note("claudeDesktopTitlesSkipped", *desktop_titles_skipped);
+    }
+    event.note("renewed", *outcome == PublicationOutcome::Renewed);
+    event.note("rowCount", *row_count);
+    event.note("rowsBytes", *rows_bytes);
+    if let Some((previous_count, previous_bytes)) = previous {
+        event.note("rowCountDelta", change(*previous_count, *row_count));
+        event.note("rowsBytesDelta", change(*previous_bytes, *rows_bytes));
+    }
+}
+
+fn change(from: u64, to: u64) -> i64 {
+    let size = i64::try_from(from.abs_diff(to)).unwrap_or(i64::MAX);
+    if to < from { -size } else { size }
+}
+
+/// `data_generation` is the number of the change that the run made for the report, if it made one.
+pub(crate) fn end_run(mut event: Execution, result: &RunResult, data_generation: Option<u64>) {
+    let mut note_end = |has_stored: bool, outcome: LastOutcome| {
+        event.note("changed", has_stored);
+        event.note("domainOutcome", outcome.as_str());
+        event.note("servedProjectionChanged", data_generation.is_some());
+    };
+    let (outcome, cause) = match result {
+        Ok(report) if report.warnings.is_empty() => {
+            note_end(report.has_stored, LastOutcome::Success);
+            note_counts(&mut event, report.input_count, report.output_count, &[]);
+            (Outcome::Success, None)
+        }
+        Ok(report) => {
+            note_end(report.has_stored, LastOutcome::Warning);
+            note_counts(&mut event, report.input_count, report.output_count, &report.warnings);
+            (Outcome::Degraded, None)
+        }
+        Err(RunFailure::InputGone) => {
+            note_end(false, LastOutcome::Skipped);
+            event.note("unavailableCode", ReasonCode::RunUnavailable.as_str());
+            note_counts(&mut event, 0, 0, &[]);
+            (Outcome::Degraded, None)
+        }
+        Err(RunFailure::Failed(cause)) => {
+            note_end(false, LastOutcome::Failed);
+            event.note("failureKind", "source-run-error");
+            (Outcome::Failure, Some(*cause))
+        }
+        Err(RunFailure::TimedOut) => {
+            note_end(false, LastOutcome::TimedOut);
+            event.note("failureKind", "source-timeout");
+            (Outcome::TimedOut, None)
+        }
+        // It has nothing to say of what it did not end.
+        Err(RunFailure::Stopped) => (Outcome::Interrupted, None),
+    };
+    if let Some(generation) = data_generation {
+        event.note("publicationDataGeneration", generation);
+    }
+    event.end(outcome, cause);
+}
+
+fn note_counts(event: &mut Execution, inputs: u64, outputs: u64, warnings: &[Warning]) {
+    event.note("inputCount", inputs);
+    event.note("outputCount", outputs);
+    event.note("warningsCount", u64::try_from(warnings.len()).unwrap_or(u64::MAX));
+    if !warnings.is_empty() {
+        let codes = warnings.iter().map(|warning| warning.code.as_str());
+        event.note("warningCodes", Note::codes(codes));
+    }
+}
+
+pub(crate) fn end_command(event: Execution, outcome: &Result<Output, CommandFailure>) {
+    end(event, outcome.as_ref().err().copied().map(of_command));
+}
+
+fn of_command(failure: CommandFailure) -> Cause {
+    let refused = |code| Cause::new("UsageEngineCommandError").with_code(code);
+    match failure {
+        CommandFailure::NotPorted | CommandFailure::ConfigurationNotWritable => refused(failure.as_str()),
+        CommandFailure::ConfigurationRefused => {
+            Cause::new("SourceControlCommandError").with_code("policy-write-failed")
+        }
+        CommandFailure::SourceNotCollected(uncollected) => {
+            Cause::new("UsageEngineSoftSourceError").with_code(match uncollected {
+                Uncollected::Disabled => "disabled",
+                Uncollected::NotDetected => "not-detected",
+                Uncollected::NotAdmitted => "not-admitted",
+                Uncollected::Failed => "failed",
+                Uncollected::TimedOut => "timed-out",
+            })
+        }
+        CommandFailure::NoPublication | CommandFailure::NotPublished(_) | CommandFailure::SourcesNotCollected => {
+            Cause::new(ERROR)
+        }
+        CommandFailure::Stopping => Cause::new("AbortError"),
+        CommandFailure::Panicked => panicked(),
+    }
+}

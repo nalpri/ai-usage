@@ -10,6 +10,7 @@ use std::{fmt, thread};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::CommandName;
+use ai_usage_platform::event_log::{LossReason, Losses};
 use ai_usage_store::StoreErrorReason;
 use tokio_util::sync::CancellationToken;
 
@@ -245,6 +246,16 @@ pub(crate) fn source_missed(source: SourceId, miss: Miss, cadences: u64) {
     line(format_args!(
         "usage-engine sourceMissed={source} reason={miss} cadences={cadences}"
     ));
+}
+
+/// The log of events is not whole. Without a reason it is told at the end, with all that was lost.
+pub(crate) fn events_lost(reason: Option<LossReason>, Losses { dropped, failed }: Losses) {
+    match reason {
+        Some(reason) => line(format_args!(
+            "usage-engine logFailure={reason} dropped={dropped} failed={failed}"
+        )),
+        None => line(format_args!("usage-engine logLosses dropped={dropped} failed={failed}")),
+    }
 }
 
 /// `reason` is a closed word.

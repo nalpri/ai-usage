@@ -10,6 +10,7 @@ mod commands;
 mod configuration;
 mod control;
 mod engine;
+mod events;
 mod executor;
 mod log_settings;
 mod maintenance;
@@ -33,6 +34,7 @@ use ai_usage_config::paths::{RuntimePaths, resolve_from};
 use ai_usage_control::envelope::CommandRequest;
 use ai_usage_control::identity::InstanceId;
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::{EventLog, Origin};
 use ai_usage_platform::process::environment::Environment;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -73,10 +75,13 @@ fn run() -> Result<ExitCode, StartupFailure> {
 
 fn serve(port: u16) -> Result<ExitCode, StartupFailure> {
     let settings = settings()?;
-    until_stopped(None, async |stopping, _| {
+    let log = settings.log.clone();
+    let ended = until_stopped(None, async |stopping, _| {
         engine::serve(settings, port, stopping).await?;
         Ok(ExitCode::SUCCESS)
-    })
+    });
+    log.finish();
+    ended
 }
 
 fn once(request: CommandRequest) -> Result<ExitCode, StartupFailure> {
@@ -84,7 +89,8 @@ fn once(request: CommandRequest) -> Result<ExitCode, StartupFailure> {
         .map_err(|_| StartupFailure::Unnamed)?
         .ok_or(StartupFailure::Unnamed)?;
     let settings = settings()?;
-    until_stopped(Some(parent), async |stopping, stopped_by| {
+    let log = settings.log.clone();
+    let ended = until_stopped(Some(parent), async |stopping, stopped_by| {
         let has_succeeded = engine::once(settings, request, stopping).await?;
         Ok(match has_succeeded {
             Some(true) => ExitCode::SUCCESS,
@@ -92,7 +98,9 @@ fn once(request: CommandRequest) -> Result<ExitCode, StartupFailure> {
             // Whoever started it is told that a signal ended it.
             None => stopped_by.get().map_or(ExitCode::FAILURE, ExitCode::from),
         })
-    })
+    });
+    log.finish();
+    ended
 }
 
 /// Runs what a signal stops, and the end of `parent` too. The second signal ends the process, whatever is still being done.
@@ -168,12 +176,23 @@ fn settings() -> Result<Settings, StartupFailure> {
             .ok_or(StartupFailure::Unnamed)?,
         None => InstanceId::random(),
     };
+    let (clock, paths) = (clock()?, paths()?);
     Ok(Settings {
-        clock: clock()?,
+        clock,
         environment: Environment::of_this_process(),
+        log: event_log(clock, &instance_id),
         instance_id,
-        paths: paths()?,
+        paths,
     })
+}
+
+/// Starts the log of what this engine does.
+fn event_log(clock: Clock, instance_id: &InstanceId) -> EventLog {
+    let program = std::env::current_exe().ok();
+    let directory = log_settings::directory(std::env::var_os(log_settings::DIRECTORY), program.as_deref());
+    let mode = std::env::var("NODE_ENV").ok();
+    let origin = Origin::new("engine", instance_id.as_str(), mode.as_deref());
+    EventLog::start(directory, origin, clock, report::events_lost)
 }
 
 fn clock() -> Result<Clock, StartupFailure> {

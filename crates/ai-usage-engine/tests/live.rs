@@ -7,6 +7,9 @@
 //! ```
 #![allow(clippy::panic, clippy::unwrap_used, reason = "helpers of the tests below")]
 
+#[path = "../../ai-usage-store-writer/tests/older_stores/mod.rs"]
+mod older_stores;
+mod story;
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -14,6 +17,7 @@ use std::process::Output;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::identity::TargetId;
+use older_stores::OlderStores;
 use serde_json::Value;
 use support::{Machine, answering};
 
@@ -24,8 +28,8 @@ fn repository() -> PathBuf {
         .unwrap()
 }
 
-/// Runs a TypeScript program of the repository on the machine.
-async fn run(machine: &Machine, program: &str, arguments: &[&str]) -> Output {
+/// A TypeScript program of the repository, for the machine.
+fn typescript(machine: &Machine, program: &str, arguments: &[&str]) -> std::process::Command {
     let path = std::env::var_os("PATH").unwrap();
     let bun = std::env::split_paths(&path)
         .map(|directory| directory.join("bun"))
@@ -37,6 +41,11 @@ async fn run(machine: &Machine, program: &str, arguments: &[&str]) -> Output {
         .arg(repository().join(program))
         .args(arguments)
         .env("NO_COLOR", "1");
+    process
+}
+
+async fn run(machine: &Machine, program: &str, arguments: &[&str]) -> Output {
+    let mut process = typescript(machine, program, arguments);
     tokio::task::spawn_blocking(move || process.output())
         .await
         .unwrap()
@@ -163,4 +172,76 @@ async fn the_typescript_command_line_drives_the_engine() {
     // Two readings, and the same report.
     assert_eq!(machine.status().await.source_control.publication.revision, revision);
     assert_eq!(engine.stop().await.0, Some(0));
+}
+
+/// What an engine told, one text for the start and the first command, one for each other command, and one for the stop.
+///
+/// It leaves out what only one engine does: the parts of the TypeScript engine that this one does not have, and the
+/// publications that follow a quota reading there. So the numbers of the changes and of the requests differ, and how
+/// many revisions there are to delete. A publication and a run that a command asks for go on together, so their order
+/// is not compared.
+fn told_by(mut events: Vec<Value>) -> Vec<String> {
+    const ONLY_THERE: [&str; 10] = [
+        "dataTarget",
+        "deletedBytes",
+        "deletedRevisions",
+        "deletedRows",
+        "expiredRevisions",
+        "previousPublishedGeneration",
+        "publicationDataGeneration",
+        "requestTarget",
+        "servedProjectionChanged",
+        "skillObservationsDeleted",
+    ];
+    events.retain(|event| {
+        event["boundary"] != "work.branches" && event["annotations"]["sourceId"] != "executors.capabilities"
+    });
+    let mut told = Vec::new();
+    for events in events.split_inclusive_mut(|event| event["boundary"] == "engine.command") {
+        let asks_for_one = events.last().is_some_and(|event| {
+            let command = event["annotations"]["command"].as_str();
+            matches!(command, Some("publish" | "set-source-enabled"))
+        });
+        let mut lines = Vec::new();
+        for event in events {
+            let of_a_publication = event["boundary"] == "publication" || event["boundary"] == "retention";
+            if of_a_publication && event["annotations"]["phase"] != "startup" && !asks_for_one {
+                continue;
+            }
+            let notes = event["annotations"].as_object_mut().unwrap();
+            notes.retain(|name, _| !ONLY_THERE.contains(&name.as_str()));
+            lines.push(story::summary(event));
+        }
+        lines.sort();
+        lines.dedup();
+        told.push(lines.join("\n"));
+    }
+    told
+}
+
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_tell_the_same_events() {
+    let stores = OlderStores::load();
+    let machine = || {
+        let machine = Machine::new(&answering());
+        stores.build(
+            stores.released_ones().last().unwrap(),
+            &machine.path("store/usage.sqlite"),
+        );
+        machine
+    };
+    let reference = machine();
+    let engine = typescript(&reference, "apps/usage-engine/src/main.ts", &["serve", "--port", "0"]);
+    let engine = reference.ready(reference.start_program(engine)).await;
+    story::tell(&reference, engine).await;
+    let found = machine();
+    let engine = found.serve().await;
+    story::tell(&found, engine).await;
+    let (expected, found) = (told_by(story::events(&reference)), told_by(story::events(&found)));
+    assert_eq!(expected.len(), 13);
+    for (found, expected) in found.iter().zip(&expected) {
+        assert_eq!(found, expected);
+    }
+    assert_eq!(found.len(), expected.len());
 }

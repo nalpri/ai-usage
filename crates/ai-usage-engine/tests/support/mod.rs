@@ -134,14 +134,15 @@ impl Machine {
     }
 
     pub fn start_with(&self, arguments: &[&str], output: impl Into<Stdio>) -> Engine {
+        let mut engine = self.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+        engine.args(arguments).stdout(output);
+        self.start_program(engine)
+    }
+
+    /// Starts an engine, whatever program it is.
+    pub fn start_program(&self, mut engine: Program) -> Engine {
         let errors = std::fs::File::create(self.path("errors")).unwrap();
-        let engine = self
-            .program(env!("CARGO_BIN_EXE_ai-usage-engine"))
-            .args(arguments)
-            .stdout(output)
-            .stderr(errors)
-            .spawn()
-            .unwrap();
+        let engine = engine.stderr(errors).spawn().unwrap();
         Engine {
             process: engine,
             errors: self.path("errors"),
@@ -169,7 +170,11 @@ impl Machine {
     }
 
     pub async fn serve(&self) -> Engine {
-        let mut engine = self.start(&["serve", "--port", "0"]);
+        self.ready(self.start(&["serve", "--port", "0"])).await
+    }
+
+    /// The engine once it answers.
+    pub async fn ready(&self, mut engine: Engine) -> Engine {
         let deadline = Instant::now() + LONGEST;
         loop {
             if let Ok(status) = self.client().status().await
