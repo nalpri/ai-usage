@@ -1,6 +1,9 @@
 import { CLI_MUTATIONS } from './cli';
 import { CODEX_MUTATIONS } from './codex';
 import { COLLECTION_MUTATIONS } from './collection';
+import { CONFIG_MUTATIONS } from './config';
+import { DELEGATION_MUTATIONS } from './delegation';
+import { MCP_MUTATIONS } from './mcp';
 import type { Mutation } from './mutation';
 import { QUOTA_MUTATIONS } from './quota';
 import { REFUSAL_MUTATIONS } from './refusal';
@@ -16,6 +19,9 @@ export const MUTATIONS: readonly Mutation[] = [
   ...REFUSAL_MUTATIONS,
   ...STORE_MUTATIONS,
   ...CLI_MUTATIONS,
+  ...CONFIG_MUTATIONS,
+  ...MCP_MUTATIONS,
+  ...DELEGATION_MUTATIONS,
   ...COLLECTION_MUTATIONS,
   ...CODEX_MUTATIONS,
   ...SESSION_MUTATIONS,
