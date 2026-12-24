@@ -10,7 +10,7 @@
 use std::fs::DirBuilder;
 use std::os::unix::fs::{DirBuilderExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command as Program, Stdio};
+use std::process::{Child, Command as Program, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use ai_usage_config::catalogue::SourceId;
@@ -142,6 +142,22 @@ impl Machine {
             process: engine,
             errors: self.path("errors"),
         }
+    }
+
+    /// Runs the engine to its end, and gives what it said.
+    pub async fn run(&self, arguments: &[&str]) -> Output {
+        let mut engine = self.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+        engine.args(arguments);
+        let running = tokio::task::spawn_blocking(move || engine.output());
+        tokio::time::timeout(LONGEST, running).await.unwrap().unwrap().unwrap()
+    }
+
+    /// The names in the directory of the store.
+    pub fn stored(&self) -> Vec<String> {
+        let entries = std::fs::read_dir(self.path("store")).into_iter().flatten().flatten();
+        let mut names: Vec<_> = entries.map(|entry| entry.file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
     }
 
     pub async fn serve(&self) -> Engine {
