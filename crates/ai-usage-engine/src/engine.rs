@@ -301,8 +301,6 @@ async fn be_found(
 /// What collects, and what runs commands.
 struct Runtime {
     board: Arc<Board>,
-    /// Ends what the schedule does by itself.
-    closing: CancellationToken,
     commands: Arc<Commands>,
     executing: [JoinHandle<()>; 2],
     /// Ends the schedule.
@@ -389,11 +387,11 @@ impl Runtime {
         let schema_version = u64::try_from(USAGE_STORE_SCHEMA_VERSION).map_err(|_| StartupFailure::Unnamed)?;
         let board = Arc::new(Board::new(*clock, state.snapshot(), schema_version));
         let commands = Arc::new(Commands::new(Arc::clone(&board), *clock));
-        let (closing, halting) = (CancellationToken::new(), CancellationToken::new());
+        let halting = CancellationToken::new();
         let told = Arc::clone(&board);
         let starting = Schedule::start(Setup {
             clock: *clock,
-            closing: closing.clone(),
+            closing: commands.closing(),
             collecting,
             log: log.clone(),
             publish: Box::new(move |event| {
@@ -431,7 +429,6 @@ impl Runtime {
         board.is_now(Readiness::Ready);
         Ok(Self {
             board,
-            closing,
             commands,
             executing,
             halting,
@@ -439,14 +436,13 @@ impl Runtime {
         })
     }
 
-    /// Takes no more commands and stops the sources. Returns once the commands that ran were told to have ended, unless one
+    /// Takes no more commands, starts nothing by itself any more, and stops the sources. Returns once the commands that ran were told to have ended, unless one
     /// of them does not end.
     ///
     /// One that has changed something may still wait for a source, or for the report that shows the change. So the sources
     /// are stopped after it, but not for ever.
     async fn settle(&self) {
         self.commands.close();
-        self.closing.cancel();
         drop(tokio::time::timeout(SETTLING, self.commands.settled()).await);
         self.halting.cancel();
         drop(tokio::time::timeout(SETTLING, self.commands.settled()).await);
