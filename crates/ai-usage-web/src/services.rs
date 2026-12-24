@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ai_usage_config::files::ConfigFiles;
 use ai_usage_contract::refusal::Refusal;
 use ai_usage_control::client::Client;
 use ai_usage_platform::clock::Clock;
@@ -26,6 +27,7 @@ const PROBE: Duration = Duration::from_secs(5);
 pub(crate) struct Services {
     pub(crate) announcements: AnnouncementReader,
     pub(crate) clock: Clock,
+    pub(crate) configuration: ConfigFiles,
     pub(crate) sessions: Arc<SessionLists>,
     pub(crate) engine: Client,
     pub(crate) follower: Arc<Follower>,
@@ -42,6 +44,7 @@ pub(crate) struct Services {
 impl Services {
     pub(crate) fn new(
         database: PathBuf,
+        configuration: ConfigFiles,
         engine: Client,
         stopping: CancellationToken,
         clock: Clock,
@@ -51,6 +54,7 @@ impl Services {
         Self {
             announcements,
             clock,
+            configuration,
             sessions: Arc::default(),
             follower: Arc::new(Follower::new(engine.clone(), PROBE)),
             engine,

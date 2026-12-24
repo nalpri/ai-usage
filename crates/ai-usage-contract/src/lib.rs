@@ -19,6 +19,7 @@
 //! and `bun run check:api` when a page written for an earlier description could no longer use this one.
 
 pub mod answer;
+pub mod campaign;
 pub mod choice;
 pub mod number;
 pub mod openapi;
@@ -36,6 +37,7 @@ pub mod text;
 macro_rules! for_each_operation {
     ($visit:ident) => {
         $visit! {
+            campaign::LabelOverrides,
             quota::Announcements,
             quota::History,
             report::RevisionBootstrap,
