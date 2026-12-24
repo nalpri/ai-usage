@@ -8,7 +8,7 @@ const STORE = 'packages/usage-store/src/claude-desktop-session-store.ts';
 /** Every action from which on the store holds Sessions of Claude Desktop. What is stored wrong stays wrong. */
 const STORED = [
   ...['first', 'unchanged', 'later', 'disable', 'disabled', 'enable', 'emptied'],
-  ...['whole', 'turn back', 'too many'],
+  ...['whole', 'turn back', 'most', 'too many'],
 ];
 /** The actions that read the file with a suggestion. */
 const READ = ['first', 'unchanged', 'later', 'enable', 'whole', 'turn back'];
@@ -36,7 +36,7 @@ export const DESKTOP_MUTATIONS: readonly Mutation[] = [
     },
     id: 'files-are-read-in-the-order-of-their-bytes',
     invariants: ['sessions-that-are-known'],
-    parity: { 'parity.stored': ['too many'] },
+    parity: { 'parity.result': ['too many'], 'parity.stored': ['too many'] },
     scenario: collectionDesktopRegistry,
   },
   {
@@ -60,6 +60,7 @@ export const DESKTOP_MUTATIONS: readonly Mutation[] = [
     },
     id: 'session-with-a-member-of-another-shape-is-lost',
     invariants: [
+      'known-session-of-an-unknown-shape',
       'member-of-an-unknown-shape',
       'number-that-counts-nothing',
       'sessions-that-are-known',
@@ -76,9 +77,9 @@ export const DESKTOP_MUTATIONS: readonly Mutation[] = [
       kind: 'source',
       to: '    if (rejectedFormat > counts.rejected) {',
     },
-    id: 'record-without-an-identity-is-not-said',
+    id: 'refused-record-is-not-said',
     invariants: ['what-was-left-out-is-said'],
-    parity: { 'parity.result': ['first', 'unchanged', 'later', 'enable', 'too many'] },
+    parity: { 'parity.result': ['first', 'unchanged', 'later', 'enable', 'most', 'too many'] },
     scenario: collectionDesktopRegistry,
   },
   {
@@ -90,7 +91,7 @@ export const DESKTOP_MUTATIONS: readonly Mutation[] = [
     },
     id: 'half-of-a-letter-is-kept',
     invariants: ['long-texts-are-cut'],
-    parity: { 'parity.stored': since('first') },
+    parity: { 'parity.stored': ['first', 'unchanged'] },
     scenario: collectionDesktopRegistry,
   },
   {
@@ -113,7 +114,7 @@ export const DESKTOP_MUTATIONS: readonly Mutation[] = [
       to: '  candidate !== null && reference !== null ? candidate : null;',
     },
     id: 'message-before-a-turn-answers-it',
-    invariants: ['message-that-is-no-answer', 'what-became-of-each-turn'],
+    invariants: ['what-became-of-each-turn', 'which-turn-a-message-answers'],
     parity: { 'parity.stored': since('first') },
     scenario: collectionDesktopRegistry,
   },
@@ -125,8 +126,8 @@ export const DESKTOP_MUTATIONS: readonly Mutation[] = [
       to: '  const existing = own.find((row) => row.declarationKey === key && row.supersededAt === null);',
     },
     id: 'turn-that-comes-back-begins-anew',
-    invariants: ['what-became-of-each-turn'],
-    parity: { 'parity.stored': since('turn back') },
+    invariants: ['what-became-of-each-turn', 'which-turn-a-message-answers'],
+    parity: { 'parity.stored': since('whole') },
     scenario: collectionDesktopRegistry,
   },
   {
@@ -137,7 +138,7 @@ export const DESKTOP_MUTATIONS: readonly Mutation[] = [
       to: 'supersededAt: null, supersededByKey: null };',
     },
     id: 'later-turn-does-not-end-the-one-before',
-    invariants: ['message-that-is-no-answer', 'what-became-of-each-turn'],
+    invariants: ['what-became-of-each-turn', 'which-turn-a-message-answers'],
     parity: { 'parity.stored': since('later') },
     scenario: collectionDesktopRegistry,
   },
@@ -149,8 +150,8 @@ export const DESKTOP_MUTATIONS: readonly Mutation[] = [
       to: '',
     },
     id: 'file-of-the-same-date-is-the-same',
-    invariants: ['file-that-was-written-again', 'title-in-the-report'],
-    parity: { 'parity.result': since('whole'), 'parity.stored': since('whole') },
+    invariants: ['file-that-was-written-again', 'title-from-an-unknown-shape', 'title-in-the-report'],
+    parity: { 'parity.result': since('whole'), 'parity.stored': since('later') },
     scenario: collectionDesktopRegistry,
   },
   {
@@ -162,10 +163,7 @@ export const DESKTOP_MUTATIONS: readonly Mutation[] = [
     },
     id: 'report-keeps-the-name-it-had',
     invariants: ['title-from-an-unknown-shape', 'title-in-the-report', 'turn-makes-no-other-report'],
-    parity: {
-      'parity.result': ['first', 'unchanged', 'later', 'enable', 'whole', 'too many'],
-      'parity.stored': since('first'),
-    },
+    parity: { 'parity.result': ['first', 'unchanged', 'later', 'enable', 'whole'], 'parity.stored': since('first') },
     scenario: collectionDesktopRegistry,
   },
   {
@@ -177,7 +175,7 @@ export const DESKTOP_MUTATIONS: readonly Mutation[] = [
     },
     id: 'unchanged-registry-makes-the-report-stale',
     invariants: ['turn-makes-no-other-report', 'unchanged-registry-says-nothing-new'],
-    parity: { 'parity.result': ['unchanged', 'turn back'], 'parity.stored': since('unchanged') },
+    parity: { 'parity.result': ['unchanged', 'turn back', 'most', 'too many'], 'parity.stored': since('unchanged') },
     scenario: collectionDesktopRegistry,
   },
   {
@@ -189,7 +187,7 @@ export const DESKTOP_MUTATIONS: readonly Mutation[] = [
     },
     id: 'session-out-of-the-registry-is-forgotten',
     invariants: ['sessions-that-are-known', 'title-from-an-unknown-shape', 'title-in-the-report'],
-    parity: { 'parity.result': ['emptied'], 'parity.stored': since('emptied') },
+    parity: { 'parity.result': ['emptied', 'most', 'too many'], 'parity.stored': since('emptied') },
     scenario: collectionDesktopRegistry,
   },
 ];

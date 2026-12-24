@@ -134,6 +134,21 @@ const BY_HAND = [
   UNUSUAL.slice(1),
 ].join(',');
 
+/**
+ * Half a turn, a number that is not exact any more, a date before all dates, and words that nobody knows. The last of its
+ * branches is none, and would not be kept.
+ */
+const COUNTS: Members = {
+  cliSessionId: COUNTED,
+  completedTurns: 1.75,
+  interruptedAwaitingPerson: {},
+  latestUserFrameAt: -1,
+  prs: [{ host: 'github.com', prNumber: 9_007_199_254_740_994, repo: 'synthetic/repository', state: 'OPEN' }],
+  resolvedBackgroundTaskSuggestions: { 'task-4': 'later' },
+  writtenBranches: [...Array.from({ length: 64 }, (_, index) => `branch-${index}`), 7],
+  ...turn({ detail: 'x', status: 'thinking' }),
+};
+
 export const FIRST: Fixture['files'] = {
   ...written(
     // With the mark that some editors put at the beginning, which is three bytes long.
@@ -177,41 +192,42 @@ export const FIRST: Fixture['files'] = {
       resolvedBackgroundTaskSuggestions: Object.fromEntries(
         Array.from({ length: 65 }, (_, index) => [`task-${165 - index}`, 'dismissed']),
       ),
+      backgroundTaskSuggestions: Array.from({ length: 65 }, (_, index) => ({ id: `open-${index}`, title: 'Weed' })),
       writtenBranches: Array.from({ length: 65 }, (_, index) => `branch-${index}`),
       ...turn({ detail: 'd'.repeat(513), needs: BLANK, status: 'completed' }),
     }),
     13,
   ),
-  // Four of its members have another shape. A name that is too long is one, since half of it would name another branch.
+  // Five of its members have another shape. A name that is too long is one, since half of it would name another branch.
   ...file(
     session('odd', {
       branch: 'b'.repeat(257),
       effort: 7,
       model: {},
+      completedTurns: -1,
+      backgroundTaskSuggestions: [{ id: 'task-6', prompt: PROMPT, title: 'Dig' }],
       prs: 'none',
       ...turn({ detail: 'x', status: 'blocked' }),
     }),
     14,
   ),
-  // Half a turn, a number that is not exact any more, a date before all dates, and words that nobody knows.
+  ...file(session('counts', COUNTS), 14),
   ...file(
-    session('counts', {
-      cliSessionId: COUNTED,
-      completedTurns: 1.75,
-      interruptedAwaitingPerson: {},
-      latestUserFrameAt: -1,
-      prs: [{ host: 'github.com', prNumber: 9_007_199_254_740_994, repo: 'synthetic/repository', state: 'OPEN' }],
-      resolvedBackgroundTaskSuggestions: { 'task-4': 'later' },
-      ...turn({ detail: 'x', status: 'thinking' }),
+    session('titled', {
+      cliSessionId: TITLED,
+      title: 'Not used',
+      ...turn({ detail: 'Sows.', id: 'turn-x', status: 'blocked' }),
     }),
     14,
+    'second-account/organization',
   ),
-  ...file(session('titled', { cliSessionId: TITLED, title: 'Not used' }), 14),
   ...file(session('nameless', { cwd: ' ' }), 15),
-  ...file(session('untitled', { backgroundTaskSuggestions: [{ id: 'task-5', title: ' ' }] }), 15),
-  ...written('{"sessionId":', day(16), 'account/organization/local_cut.json'),
+  // The whole record is refused for the title of its suggestion.
+  ...file(session('untitled', { backgroundTaskSuggestions: [{ id: 'task-5', prompt: PROMPT, title: ' ' }] }), 15),
+  ...written(`{"prompt":"${PROMPT}","sessionId":`, day(16), 'account/organization/local_cut.json'),
+  // It has no more letters than a file may have bytes, but one of them takes two.
   ...written(
-    JSON.stringify(session('large')).padEnd(LARGEST_FILE + 1),
+    JSON.stringify(session('large', { title: 'é' })).padEnd(LARGEST_FILE),
     day(17),
     'account/organization/local_large.json',
   ),
@@ -252,7 +268,22 @@ export const SECOND: Fixture['files'] = {
     33,
     'account/second',
   ),
-  ...file(session('nameless'), 32),
+  // The person wrote at the very moment of this turn. That answers the one before.
+  ...file(
+    session('titled', {
+      cliSessionId: TITLED,
+      lastActivityAt: at(34),
+      latestUserFrameAt: at(34),
+      title: 'Not used',
+      ...turn({ detail: 'Sowed.', id: 'turn-y', status: 'completed' }),
+    }),
+    34,
+    'second-account/organization',
+  ),
+  // One of its members has another shape now. What is no longer read of it is not kept, but its turn is.
+  ...file(session('long', { effort: 7 }), 32),
+  // Only a letter of its title is another one. The file has the place, the size and the date from before.
+  ...file(session('counts', { ...COUNTS, title: 'About Counts' }), 14),
   // It says nothing of its last turn any more.
   ...file(session('child', { lastActivityAt: at(33) }), 33),
 };
@@ -270,6 +301,7 @@ export const WHILE_DISABLED: Fixture['files'] = {
     45,
   ),
   ...file(session('new', turn({ detail: 'Done.', status: 'completed' })), 40),
+  ...file(session('nameless'), 42),
   // One Session in two places. The one that is read last counts, whatever its date.
   ...file(session('twice', { title: 'Here' }), 41),
   ...file(session('twice', { title: 'There' }), 40, 'account/second'),
@@ -280,21 +312,32 @@ const UNCUT: Members = { ...ASKING, sideSessionNotes: [] };
 
 /** Nothing in these files is left out, and none of their Sessions is new. */
 export const WHOLE: Fixture['files'] = {
-  // The same turn in other words, after another message of the person.
+  // The same turn in other words and with another end, after another message of the person.
   ...file(
     session('asking', {
       ...UNCUT,
       lastActivityAt: at(50),
       latestUserFrameAt: at(55),
-      ...turn({ detail: 'Took the second one.', id: 'turn-2', status: 'completed' }),
+      ...turn({ detail: 'Took the second one.', id: 'turn-2', status: 'review_ready' }),
     }),
     56,
+  ),
+  // It asks again for its first turn. The person had written only after the second one, which that answers.
+  ...file(
+    session('titled', {
+      cliSessionId: TITLED,
+      lastActivityAt: at(52),
+      latestUserFrameAt: at(51),
+      title: 'Not used',
+      ...turn({ detail: 'Sows.', id: 'turn-x', status: 'blocked' }),
+    }),
+    52,
   ),
   // It was only written again.
   ...file(session('child', { lastActivityAt: at(33) }), 52),
   // Claude Code goes on under another identity, and the file is in another place. It has the date from before.
   ...file(
-    session('named', { cliSessionId: 'cli-moved', priorCliSessionIds: [CLAUDE], title: 'The last parser' }),
+    session('named', { cliSessionId: 'cli-moved', priorCliSessionIds: ['cli-old', CLAUDE], title: 'The last parser' }),
     33,
     'account/third',
   ),
@@ -311,15 +354,12 @@ export const TURN_BACK: Fixture['files'] = file(
   60,
 );
 
-/**
- * So many that they are not all looked at, in two directories. The last two are Sessions: `Z` for a reader, and `a` in
- * the order of the bytes. One is a directory.
- */
+/** As many as are looked at, in two directories. The last one is a Session, and one is a directory. */
 export const MOST_FILES = 2000;
-export const TOO_MANY: Fixture['files'] = Object.assign(
+export const MOST: Fixture['files'] = Object.assign(
   written('no Session', day(50), 'account/organization/local_directory.json/notes.txt'),
-  file(session('a'), 50, 'account/second'),
-  file(session('Z'), 50, 'account/second'),
+  // A title that is blank names nobody, though this Session of Claude Code was active last here.
+  file(session('a', { cliSessionId: CLAUDE, lastActivityAt: at(70), title: ' ' }), 50, 'account/second'),
   ...Array.from({ length: MOST_FILES - 2 }, (_, index) =>
     written(
       '[]',
@@ -328,3 +368,6 @@ export const TOO_MANY: Fixture['files'] = Object.assign(
     ),
   ),
 );
+
+/** One more, which nobody looks at. It is the last one for a reader, but not in the order of the bytes. */
+export const ONE_MORE = file(session('Z'), 50, 'account/second');

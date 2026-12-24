@@ -11,15 +11,16 @@ import {
   COUNTED,
   day,
   FIRST,
+  MOST,
   MOST_FILES,
   NO_BLANK,
   NOTES,
   OLDEST_NOTE,
+  ONE_MORE,
   PROMPT,
   REGISTRY,
   SECOND,
   TITLED,
-  TOO_MANY,
   TURN_BACK,
   WHILE_DISABLED,
   WHOLE,
@@ -34,7 +35,7 @@ const pass = (number: number): string => new Date(Date.UTC(2026, 6, 15, 10, numb
 /** Every action that looks at the registry, or would, in the order they happen. */
 const LOOKS = [
   ...['absent', 'no directory', 'first', 'unchanged', 'later', 'disabled'],
-  ...['enable', 'emptied', 'whole', 'turn back', 'too many'],
+  ...['enable', 'emptied', 'whole', 'turn back', 'most', 'too many'],
 ];
 const byLook = <Value>(tell: (action: string) => Value) => Object.fromEntries(LOOKS.map((name) => [name, tell(name)]));
 
@@ -42,6 +43,11 @@ const SESSIONS = 'claude_desktop_sessions';
 const TURNS = 'claude_desktop_turn_declarations';
 
 const jsonOf = (value: JsonValue | undefined): JsonValue => valueAt(value ?? null, ['json']) ?? null;
+/** One member of each item of a list. */
+const membersOf = (list: JsonValue | undefined, member: string): JsonValue => {
+  const items = jsonOf(list);
+  return Array.isArray(items) ? items.map((item) => valueAt(item, [member]) ?? null) : null;
+};
 const nameOf = (identity: JsonValue | undefined): string => String(identity).replace('local_', '');
 /** The Sessions as an action left them, by the names of this scenario. */
 const storedIn = (observation: Observation, action: string): Readonly<Record<string, Row>> =>
@@ -68,6 +74,16 @@ const turnsIn = (observation: Observation, action: string, name: string): Row[] 
       ]),
     );
 
+/** When a turn was told, answered and ended, by the minute. */
+const answered = (key: string, declared: number, replied: number | null, superseded: number | null): Row => ({
+  declaration_key: key,
+  declared_at: day(declared),
+  replied_at: replied === null ? null : day(replied),
+  superseded_at: superseded === null ? null : day(superseded),
+});
+const answersIn = (observation: Observation, action: string, name: string): Row[] =>
+  turnsIn(observation, action, name).map((row) => pick(row, Object.keys(answered('', 0, null, null))));
+
 /** The name that the report has for a Session of Claude Code. */
 const nameInReport = (observation: Observation, action: string, claudeSession: string): JsonValue => {
   const revision = servedRevision(observation, action);
@@ -84,11 +100,11 @@ const state = (outcome: string, more: Row = {}): Row => ({
   sessions: '<absent>',
   ...more,
 });
-const leftOut = (rejected: number): string[] => [
+const leftOut = ({ clamped, rejected }: Readonly<Record<'clamped' | 'rejected', number>>): string[] => [
   'claudeDesktopSessions.oversized: 1',
   'claudeDesktopSessions.invalidJson: 1',
   'claudeDesktopSessions.unreadable: 1',
-  'claudeDesktopSessions.clamped: 2',
+  `claudeDesktopSessions.clamped: ${clamped}`,
   `claudeDesktopSessions.rejectedFormat: ${rejected}`,
 ];
 /** What is stored of a look: how many files it saw and read, and how whole it was. */
@@ -305,12 +321,14 @@ export const collectionDesktopRegistry: Scenario = {
         last_turn_report: 'r'.repeat(1000),
         needs_action: null,
         status_detail: 'd'.repeat(512),
+        openSuggestions: Array.from({ length: 64 }, (_, index) => `open-${index}`),
         suggestions: Array.from({ length: 64 }, (_, index) => `task-${102 + index}`),
         title: 'é'.repeat(255),
         written_branches_json: { json: Array.from({ length: 64 }, (_, index) => `branch-${index}`) },
       },
       id: caseId('long-texts-are-cut'),
       project: (observation) => ({
+        openSuggestions: membersOf(storedIn(observation, 'first').long?.open_suggestions_json, 'id'),
         ...said(observation, 'first', 'long', [
           'archived',
           'branch',
@@ -333,7 +351,7 @@ export const collectionDesktopRegistry: Scenario = {
         format: 'unsupported',
         status_category: null,
         title: 'About odd',
-        unsupported_reason: 'Unsupported field shape: branch, prs, effort (+1).',
+        unsupported_reason: 'Unsupported field shape: branch, completedTurns, prs (+2).',
       },
       id: caseId('member-of-an-unknown-shape'),
       project: (observation) =>
@@ -356,7 +374,7 @@ export const collectionDesktopRegistry: Scenario = {
         latest_user_frame_at: null,
         resolved_suggestions_json: { json: {} },
         status_category: null,
-        unsupported_reason: 'Unsupported field shape: interruptedAwaitingPerson, completedTurns, prs[0].prNumber (+3).',
+        unsupported_reason: 'Unsupported field shape: interruptedAwaitingPerson, completedTurns, prs[0].prNumber (+4).',
       },
       id: caseId('number-that-counts-nothing'),
       project: (observation) =>
@@ -387,35 +405,31 @@ export const collectionDesktopRegistry: Scenario = {
         title_source: 'unknown',
       },
       id: caseId('shapes-that-are-read'),
-      project: (observation) => {
-        const pullRequests = jsonOf(storedIn(observation, 'first').hand?.declared_pull_requests_json);
-        return {
-          ...said(observation, 'first', 'hand', [
-            'completed_turns',
-            'created_at',
-            'cwd',
-            'last_activity_at',
-            'latest_user_frame_at',
-            'open_suggestions_json',
-            'resolved_suggestions_json',
-            'title',
-            'title_source',
-          ]),
-          pullRequests: Array.isArray(pullRequests)
-            ? pullRequests.map((one) => valueAt(one, ['number']) ?? null)
-            : null,
-        };
-      },
+      project: (observation) => ({
+        ...said(observation, 'first', 'hand', [
+          'completed_turns',
+          'created_at',
+          'cwd',
+          'last_activity_at',
+          'latest_user_frame_at',
+          'open_suggestions_json',
+          'resolved_suggestions_json',
+          'title',
+          'title_source',
+        ]),
+        pullRequests: membersOf(storedIn(observation, 'first').hand?.declared_pull_requests_json, 'number'),
+      }),
     },
     {
       // One that is no longer there may only be out of the registry. Of too many files the last ones are not read.
       expected: {
         ...byLook(() => [...KNOWN, 'nameless', 'new', 'twice'].sort()),
         absent: [],
-        disabled: [...KNOWN, 'nameless'].sort(),
+        disabled: KNOWN,
         first: KNOWN,
-        later: [...KNOWN, 'nameless'].sort(),
+        later: KNOWN,
         'no directory': [],
+        most: [...KNOWN, 'a', 'nameless', 'new', 'twice'].sort(),
         'too many': [...KNOWN, 'a', 'nameless', 'new', 'twice'].sort(),
         unchanged: KNOWN,
       },
@@ -439,11 +453,15 @@ export const collectionDesktopRegistry: Scenario = {
           turnOf('turn-2', {
             detail: 'Took the second one.',
             repliedAt: day(45),
+            status: 'review_ready',
             supersededAt: day(60),
             supersededBy: 'turn-1',
           }),
         ],
-        whole: [ANSWERED, turnOf('turn-2', { detail: 'Took the second one.', repliedAt: day(45) })],
+        whole: [
+          ANSWERED,
+          turnOf('turn-2', { detail: 'Took the second one.', repliedAt: day(45), status: 'review_ready' }),
+        ],
       },
       id: caseId('what-became-of-each-turn'),
       project: (observation) =>
@@ -455,16 +473,19 @@ export const collectionDesktopRegistry: Scenario = {
         ),
     },
     {
-      // One at the moment of a turn does not answer it, and one that comes after the next turn answers that one.
-      expected: [
-        { declaration_key: 'turn-a', declared_at: day(10), replied_at: null, superseded_at: day(31) },
-        { declaration_key: 'turn-b', declared_at: day(31), replied_at: day(33), superseded_at: null },
-      ],
-      id: caseId('message-that-is-no-answer'),
-      project: (observation) =>
-        turnsIn(observation, 'later', 'named').map((row) =>
-          pick(row, ['declaration_key', 'declared_at', 'replied_at', 'superseded_at']),
-        ),
+      // One at the moment of a turn answers the turn before it, if there is any, and a later one the turn itself. When a
+      // turn comes back, a message from before that still answers the one that it ends.
+      expected: {
+        named: [answered('turn-a', 10, null, 31), answered('turn-b', 31, 33, null)],
+        titled: [answered('turn-x', 10, 34, 34), answered('turn-y', 34, null, null)],
+        titledAgain: [answered('turn-x', 10, 34, null), answered('turn-y', 34, 51, 52)],
+      },
+      id: caseId('which-turn-a-message-answers'),
+      project: (observation) => ({
+        named: answersIn(observation, 'later', 'named'),
+        titled: answersIn(observation, 'later', 'titled'),
+        titledAgain: answersIn(observation, 'whole', 'titled'),
+      }),
     },
     {
       expected: { file_modified_at: day(40), organization_directory: 'second', title: 'There' },
@@ -480,7 +501,7 @@ export const collectionDesktopRegistry: Scenario = {
           file_modified_at: day(33),
           file_path: `${REGISTRY}/account/third/local_named.json`,
           organization_directory: 'third',
-          prior_cli_session_ids_json: { json: [CLAUDE] },
+          prior_cli_session_ids_json: { json: ['cli-old', CLAUDE] },
           title: 'The last parser',
         },
         touched: { file_modified_at: day(52), last_imported_at: pass(10) },
@@ -527,6 +548,32 @@ export const collectionDesktopRegistry: Scenario = {
         ]),
     },
     {
+      // The other shape comes with a later look, as after an update of Desktop.
+      expected: {
+        archived: 0,
+        file_modified_at: day(32),
+        format: 'unsupported',
+        last_turn_report: null,
+        status_category: null,
+        title: 'About long',
+        turns: [{ status_category: 'completed', superseded_at: null }],
+        unsupported_reason: 'Unsupported field shape: effort.',
+      },
+      id: caseId('known-session-of-an-unknown-shape'),
+      project: (observation) => ({
+        ...said(observation, 'later', 'long', [
+          'archived',
+          'file_modified_at',
+          'format',
+          'last_turn_report',
+          'status_category',
+          'title',
+          'unsupported_reason',
+        ]),
+        turns: turnsIn(observation, 'later', 'long').map((row) => pick(row, ['status_category', 'superseded_at'])),
+      }),
+    },
+    {
       // Without an identity a turn is known by what it says, and stays when the Session says nothing any more.
       expected: { now: { status_category: null }, turns: [{ declaration_key: READY, superseded_at: null }] },
       id: caseId('turn-that-is-no-longer-told'),
@@ -542,6 +589,7 @@ export const collectionDesktopRegistry: Scenario = {
         absent: 'claude 60000000',
         first: 'The parser',
         'no directory': 'claude 60000000',
+        most: 'The last parser',
         'too many': 'The last parser',
         'turn back': 'The last parser',
         unchanged: 'The parser',
@@ -552,7 +600,14 @@ export const collectionDesktopRegistry: Scenario = {
     },
     {
       // The record has members of another shape. It is known all the same whom it names.
-      expected: { ...byLook(() => 'About counts'), absent: 'claude 70000000', 'no directory': 'claude 70000000' },
+      // Only its title changes, in a file of the same place, size and date.
+      expected: {
+        ...byLook(() => 'About Counts'),
+        absent: 'claude 70000000',
+        first: 'About counts',
+        'no directory': 'claude 70000000',
+        unchanged: 'About counts',
+      },
       id: caseId('title-from-an-unknown-shape'),
       project: (observation) => byLook((action) => nameInReport(observation, action, COUNTED)),
     },
@@ -568,12 +623,13 @@ export const collectionDesktopRegistry: Scenario = {
         emptied: state('success', { sessions: 0 }),
         enable: state('warning', { sessions: 12 }),
         first: state('warning', { sessions: 8 }),
-        later: state('warning', { sessions: 9 }),
+        later: state('warning', { sessions: 8 }),
+        most: state('warning', { sessions: 1 }),
         'no directory': state('failed', { reason: 'run-failed' }),
         'too many': state('warning', { sessions: 1 }),
-        'turn back': state('success', { sessions: 3 }),
+        'turn back': state('success', { sessions: 4 }),
         unchanged: state('warning', { sessions: 8 }),
-        whole: state('success', { sessions: 3 }),
+        whole: state('success', { sessions: 4 }),
       },
       id: caseId('source-states'),
       project: (observation) => byLook((action) => sourceStateIn(observation, action, SOURCE, ALL_SOURCES)),
@@ -581,15 +637,16 @@ export const collectionDesktopRegistry: Scenario = {
     {
       expected: {
         ...byLook(() => []),
-        enable: leftOut(1),
-        first: leftOut(2),
-        later: leftOut(1),
+        enable: leftOut({ clamped: 1, rejected: 1 }),
+        first: leftOut({ clamped: 2, rejected: 2 }),
+        later: leftOut({ clamped: 1, rejected: 2 }),
+        most: ['claudeDesktopSessions.notRegularFile: 1', `claudeDesktopSessions.rejectedFormat: ${MOST_FILES - 2}`],
         'too many': [
           'claudeDesktopSessions.truncated: no number',
           'claudeDesktopSessions.notRegularFile: 1',
           `claudeDesktopSessions.rejectedFormat: ${MOST_FILES - 2}`,
         ],
-        unchanged: leftOut(2),
+        unchanged: leftOut({ clamped: 2, rejected: 2 }),
       },
       id: caseId('what-was-left-out-is-said'),
       project: (observation) => byLook((action) => warningsIn(observation, action, SOURCE, ALL_SOURCES)),
@@ -598,16 +655,17 @@ export const collectionDesktopRegistry: Scenario = {
       // A look that failed is known not to be whole, and one that never began leaves what the last one said.
       expected: {
         absent: null,
-        disabled: coverage([13, 7], { rejected: 4, unsupported: 2 }),
+        disabled: coverage([13, 5], { rejected: 5, unsupported: 3 }),
         emptied: coverage([0, 0]),
-        enable: coverage([16, 10], { rejected: 4, unsupported: 2 }),
+        enable: coverage([16, 9], { rejected: 4, unsupported: 3 }),
         first: coverage([13, 6], { rejected: 5, unsupported: 2 }),
-        later: coverage([13, 7], { rejected: 4, unsupported: 2 }),
+        later: coverage([13, 5], { rejected: 5, unsupported: 3 }),
+        most: coverage([MOST_FILES, 1], { rejected: MOST_FILES - 1 }),
         'no directory': coverage([0, 0], { truncated: 1 }),
         'too many': coverage([MOST_FILES, 1], { rejected: MOST_FILES - 1, truncated: 1 }),
-        'turn back': coverage([3, 3]),
+        'turn back': coverage([4, 4]),
         unchanged: coverage([13, 6], { rejected: 5, unsupported: 2 }),
-        whole: coverage([3, 3]),
+        whole: coverage([4, 4]),
       },
       id: caseId('how-much-was-read'),
       project: (observation) =>
@@ -715,7 +773,9 @@ export const collectionDesktopRegistry: Scenario = {
     await write(TURN_BACK);
     await look('turn back');
     await remove(Object.keys(WHOLE));
-    await write(TOO_MANY);
+    await write(MOST);
+    await look('most');
+    await write(ONE_MORE);
     await look('too many');
   },
 };
