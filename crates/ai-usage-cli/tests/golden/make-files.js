@@ -212,6 +212,9 @@ const FILES = {
   'no list.json': desk({ rows: {} }),
   'a warning without words.json': desk({ warnings: [{ harness: 'codex' }] }),
   'a provider that is none.json': desk({ datasets: { providerStatus: null } }),
+  'a provider in a state nobody knows.json': desk({
+    datasets: { providerStatus: status(1, [provider('codex', 2), provider('claude', 2, { state: 'unheard of' })]) },
+  }),
   'states of a moment that is none.json': desk({
     datasets: { providerStatus: { ...status(1, []), generatedAt: 'now' } },
   }),
