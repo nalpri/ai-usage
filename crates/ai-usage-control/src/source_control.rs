@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::bounds::{self, LARGEST_INTEGER, PORTABLE_ROWS};
 use crate::document::Document;
 use crate::error::ContractError;
-use crate::identity::{Instant, PublicationRevision};
+use crate::identity::{Instant, InstanceId, PublicationRevision};
 use crate::reading::{Field, Read, count, each, flag, hold, read, shaped, text, within_size, word};
 use crate::vocabulary::vocabulary;
 
@@ -184,7 +184,7 @@ pub struct SourceEntry {
 }
 
 impl SourceEntry {
-    pub(crate) fn read(field: &Field<'_>) -> Read<Self> {
+    pub(crate) fn read_field(field: &Field<'_>) -> Read<Self> {
         const MEMBERS: [&str; 18] = [
             "availability",
             "cadenceMs",
@@ -264,7 +264,7 @@ fn cadence_ms(source: SourceId) -> u64 {
 impl Document for SourceEntry {
     fn read(value: &Value) -> Result<Self, ContractError> {
         within_size(value, bounds::SOURCE_ENTRY, "Source control entry")?;
-        read(value, "Source control entry is invalid", Self::read)
+        read(value, "Source control entry is invalid", Self::read_field)
     }
 }
 
@@ -438,7 +438,7 @@ impl PublicationState {
 pub struct Snapshot {
     pub generated_at: Instant,
     pub generation: u64,
-    pub instance_id: String,
+    pub instance_id: InstanceId,
     pub publication: PublicationState,
     pub queue_depth: u64,
     pub running_count: u64,
@@ -447,7 +447,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    fn read(field: &Field<'_>) -> Read<Self> {
+    fn read_field(field: &Field<'_>) -> Read<Self> {
         const MEMBERS: [&str; 7] = [
             "generatedAt",
             "generation",
@@ -461,11 +461,11 @@ impl Snapshot {
         let snapshot = Self {
             generated_at: members.required("generatedAt", shaped)?,
             generation: members.required("generation", count(0, LARGEST_INTEGER))?,
-            instance_id: members.required("instanceId", text(160))?,
+            instance_id: members.required("instanceId", shaped)?,
             publication: members.required("publication", PublicationState::read)?,
             queue_depth: members.required("queueDepth", count(0, LARGEST_QUEUE))?,
             running_count: members.required("runningCount", count(0, MOST_RUNNING))?,
-            sources: members.required("sources", each(SourceId::ALL.len(), SourceEntry::read))?,
+            sources: members.required("sources", each(SourceId::ALL.len(), SourceEntry::read_field))?,
         };
         let having = |lifecycles: &[Lifecycle]| {
             let entries = snapshot.sources.iter();
@@ -509,7 +509,7 @@ pub(crate) fn as_count(length: usize) -> u64 {
 impl Document for Snapshot {
     fn read(value: &Value) -> Result<Self, ContractError> {
         within_size(value, bounds::SNAPSHOT, "Source control snapshot")?;
-        read(value, "Source control snapshot is invalid", Self::read)
+        read(value, "Source control snapshot is invalid", Self::read_field)
     }
 }
 
@@ -517,7 +517,7 @@ impl Document for Snapshot {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportPublished {
-    pub instance_id: String,
+    pub instance_id: InstanceId,
     pub published_at: Instant,
     pub revision: PublicationRevision,
     /// The generation of the snapshot that shows it.
@@ -530,7 +530,7 @@ impl Document for ReportPublished {
         read(value, "Report publication event is invalid", |field| {
             let members = field.members(&["instanceId", "publishedAt", "revision", "sourceControlGeneration"])?;
             Ok(Self {
-                instance_id: members.required("instanceId", text(160))?,
+                instance_id: members.required("instanceId", shaped)?,
                 published_at: members.required("publishedAt", shaped)?,
                 revision: members.required("revision", shaped)?,
                 source_control_generation: members.required("sourceControlGeneration", count(0, LARGEST_INTEGER))?,

@@ -210,6 +210,17 @@ pub(crate) fn written(maximum: usize) -> impl Fn(&Field<'_>) -> Read<String> {
     }
 }
 
+/// A text that is not empty, of at most `maximum` UTF-16 units.
+pub(crate) fn phrase(maximum: usize) -> impl Fn(&Field<'_>) -> Read<String> {
+    move |field| {
+        let text = field.text()?;
+        if text.is_empty() || units(text) > maximum {
+            return field.refused(format!("Expected a text of 1 to {maximum} characters"));
+        }
+        Ok(text.to_owned())
+    }
+}
+
 pub(crate) fn word<T: Word>(field: &Field<'_>) -> Read<T> {
     match T::from_text(field.text()?) {
         Some(word) => Ok(word),
@@ -305,10 +316,10 @@ pub(crate) fn size_of(value: &impl Serialize) -> usize {
 }
 
 /// Reads a document. `subject` names it in the refusal.
-pub(crate) fn read<T>(
-    value: &Value,
+pub(crate) fn read<'a, T>(
+    value: &'a Value,
     subject: &str,
-    read: impl FnOnce(&Field<'_>) -> Read<T>,
+    read: impl FnOnce(&Field<'a>) -> Read<T>,
 ) -> Result<T, ContractError> {
     read(&Field::root(value)).map_err(|fault| ContractError::within(subject, &fault))
 }

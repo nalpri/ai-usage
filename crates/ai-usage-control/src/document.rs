@@ -1,5 +1,6 @@
 //! What every document of the protocol can do.
 
+use ai_usage_domain::json_input;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -10,6 +11,12 @@ use crate::error::ContractError;
 pub trait Document: Serialize + Sized {
     /// Reads a document, and refuses one with too much in it, with an unknown member or that contradicts itself.
     fn read(value: &Value) -> Result<Self, ContractError>;
+
+    fn from_json(text: &str) -> Result<Self, ContractError> {
+        // The error of the parser quotes the text, so it goes no further.
+        let value = json_input::from_str(text).map_err(|_| ContractError::invalid("Expected a JSON document."))?;
+        Self::read(&value)
+    }
 
     /// The JSON of this document. It fails where the other side would refuse to read it, so that what is wrong is found
     /// by who wrote it.

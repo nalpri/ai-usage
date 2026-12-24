@@ -8,12 +8,18 @@
 
 pub mod bounds;
 pub mod command;
+pub mod completion;
 pub mod document;
+pub mod envelope;
 pub mod error;
+pub mod event;
 pub mod identity;
 mod javascript;
+pub mod output;
 mod reading;
+pub mod routing;
 pub mod source_control;
+pub mod status;
 mod vocabulary;
 pub mod work_thread;
 

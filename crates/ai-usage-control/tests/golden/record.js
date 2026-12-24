@@ -44,9 +44,15 @@ const sorted = (_key, value) =>
     ? value
     : Object.fromEntries(Object.entries(value).toSorted(([left], [right]) => (left < right ? -1 : 1)));
 
+/** Every unit of a character: one outside the first 65,536 has two. */
+const escaped = (character) =>
+  Array.from({ length: character.length }, (_, unit) => character.charCodeAt(unit))
+    .map((unit) => `\\u${unit.toString(16).padStart(4, '0')}`)
+    .join('');
+
 const textOf = (value) =>
   JSON.stringify(value, sorted)
-    .replace(NOT_ASCII, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    .replace(NOT_ASCII, escaped)
     .replace(RUN, (run, letter) => `<${letter}*${run.length / letter.length}>`);
 
 const commonLength = (left, right) => {
