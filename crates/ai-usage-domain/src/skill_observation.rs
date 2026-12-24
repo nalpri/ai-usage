@@ -285,4 +285,23 @@ mod tests {
             }
         }
     }
+
+    /// What the store gets in the end is compared with the TypeScript application in `ai-usage-store-writer`.
+    #[test]
+    fn a_long_pass_holds_little_and_still_knows_at_the_end_what_it_dropped() {
+        let mut gathering = SkillGathering::of_at_most(2, SIGHTING.at);
+        for key in ["1", "2", "3", "4", "5"] {
+            gathering.add(Sighting { key, ..SIGHTING }.observation().unwrap());
+        }
+        assert_eq!(gathering.evidence.observations.len(), 2);
+        let offered = Sighting {
+            tier: Tier::Exposed,
+            ..SIGHTING
+        };
+        gathering.add(offered.observation().unwrap());
+        let evidence = gathering.finish(Missed::default(), Missed::default());
+        let tiers: Vec<Tier> = evidence.observations.iter().map(|found| found.tier).collect();
+        assert_eq!(tiers, [Tier::Declared, Tier::Declared]);
+        assert_eq!((evidence.invocations.is_cut, evidence.exposures.is_cut), (true, true));
+    }
 }
