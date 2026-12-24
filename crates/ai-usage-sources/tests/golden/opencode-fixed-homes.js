@@ -544,6 +544,10 @@ const NO_DATABASES = {
     { path: LIVE, text: '' },
     { path: `${LIVE}-wal`, text: 'what is left' },
   ],
+  'a file of one byte with a log': [
+    { path: LIVE, text: '\0' },
+    { path: `${LIVE}-wal`, text: 'what is left' },
+  ],
   'an empty file with an empty log': [
     { path: LIVE, text: '' },
     { path: `${LIVE}-wal`, text: '' },

@@ -18,8 +18,9 @@ use crate::input::{HistoryFault, OpenFile, Stamp, database_path};
 
 /// OpenCode never holds its database for long.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
-/// How long ago something was written that is not being written any more.
-const SETTLED_AFTER_MS: i64 = 2000;
+/// How long ago something was written that is not being written any more. A writer may be held up between its log and the
+/// index of it.
+const SETTLED_AFTER_MS: i64 = 60_000;
 /// Pages that SQLite keeps, as it counts them: a negative number is one of KiB.
 const CACHE_KIB: i32 = -16 * 1024;
 /// Instructions of SQLite between two looks at the cancellation.
@@ -73,14 +74,10 @@ impl Files {
     /// Neither may be a link, which would lead to the database of somebody else.
     pub(super) fn of(path: &Path) -> Result<Self, Unread> {
         let database = Stamp::of(path).ok_or(HistoryFault::NotAFile)?;
-        let path = with_suffix(path, "-wal");
-        let log = Stamp::of(&path);
-        if log.is_none() && !is_missing(&path)? {
-            return Err(HistoryFault::NotAFile.into());
-        }
-        let log = log.filter(|log| log.size > 0);
-        // SQLite takes such a log for a remnant and deletes it, and it may be all that is left of the Sessions.
-        if database.size == 0 && log.is_some() {
+        let log = beside(path, "-wal")?.filter(|log| log.size > 0);
+        // SQLite takes such a log for a remnant and deletes it, and it may be all that is left of the Sessions. A database of
+        // one byte is empty to it: SQLite writes that byte itself where a file may not be empty.
+        if database.size <= 1 && log.is_some() {
             return Err(Unread::Emptied);
         }
         Ok(Self { database, log })
@@ -98,10 +95,14 @@ impl Files {
 
 /// Gives `look` a view of the database that does not change, and that a cancellation ends in the middle of a statement.
 ///
-/// No file is made, and none is written to. SQLite needs a log and an index of it beside a database that is written
+/// The database and its log are never written to. SQLite needs a log and an index of it beside a database that is written
 /// through a log, and makes them when OpenCode took them away. So it is told that such a database does not change. Should
 /// OpenCode start meanwhile and write to it all the same, nothing of what was read counts, and it is read again: then
 /// the log is there.
+///
+/// In every other case SQLite does what it does for any reader: it makes the index of a log that has none, or makes it
+/// again when it does not fit. Beside a database that was closed and has a journal, though an empty one, it makes an empty
+/// log too.
 ///
 /// Who else reads one meanwhile waits. The locks of a file belong to the whole process, and end when any part of it closes
 /// the file, as is done here to look at the header. The program could write into the middle of the other reading then.
@@ -117,7 +118,7 @@ pub(super) fn read<Reading>(
     for _ in 0..ATTEMPTS {
         let files = Files::of(&path)?;
         // A journal is what a crash left of a change that SQLite has to take back first. It says so when it is asked.
-        let has_journal = !is_missing(&with_suffix(&path, "-journal"))?;
+        let has_journal = beside(&path, "-journal")?.is_some();
         let is_at_rest = files.log.is_none() && !has_journal && is_written_through_a_log(&path);
         let read = connect(&path, is_at_rest, cancellation).and_then(|mut connection| {
             let transaction = connection.transaction()?;
@@ -126,7 +127,7 @@ pub(super) fn read<Reading>(
         if cancellation.is_cancelled() {
             return Err(Unread::Cancelled);
         }
-        if !is_at_rest || Stamp::of(&path) == Some(files.database) {
+        if !is_at_rest || (Stamp::of(&path) == Some(files.database) && beside(&path, "-journal")?.is_none()) {
             return read;
         }
     }
@@ -163,10 +164,12 @@ fn is_written_through_a_log(path: &Path) -> bool {
     matches!(read, Ok(Ok(()))) && header.ends_with(&[2])
 }
 
-fn is_missing(path: &Path) -> Result<bool, HistoryFault> {
+/// The file that SQLite looks for beside a database. Anything else of that name could hold it up for ever.
+fn beside(path: &Path, suffix: &str) -> Result<Option<Stamp>, HistoryFault> {
+    let path = with_suffix(path, suffix);
     match path.symlink_metadata() {
-        Ok(_) => Ok(false),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
+        Ok(_) => Stamp::of(&path).map(Some).ok_or(HistoryFault::NotAFile),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         // It may well be there.
         Err(error) => Err(error.into()),
     }
@@ -424,15 +427,17 @@ mod tests {
     #[test]
     fn a_log_that_outlived_its_database_is_left_alone() {
         for ending in ["-wal", "-journal"] {
-            for beside in ["", "what is left of the Sessions"] {
-                let written = Written::new();
-                fs::write(&written.path, "").unwrap();
-                fs::write(with_suffix(&written.path, ending), beside).unwrap();
-                let before = written.files();
-                let read = written.read(last_or_error);
-                let is_refused = ending == "-wal" && !beside.is_empty();
-                assert_eq!(matches!(read, Err(Unread::Emptied)), is_refused, "{read:?}");
-                assert_eq!(written.files(), before);
+            for left in ["", "what is left of the Sessions"] {
+                for database in ["", "\0"] {
+                    let written = Written::new();
+                    fs::write(&written.path, database).unwrap();
+                    fs::write(with_suffix(&written.path, ending), left).unwrap();
+                    let before = written.files();
+                    let read = written.read(last_or_error);
+                    let is_refused = ending == "-wal" && !left.is_empty();
+                    assert_eq!(matches!(read, Err(Unread::Emptied)), is_refused, "{read:?}");
+                    assert_eq!(written.files(), before);
+                }
             }
         }
     }
@@ -463,6 +468,33 @@ mod tests {
             assert!(matches!(read, Err(Unread::Closed(_))), "{versions:?} {read:?}");
             assert_eq!(written.files(), before);
         }
+    }
+
+    /// SQLite would wait for somebody to write to it.
+    #[test]
+    fn what_is_no_file_is_not_opened_beside_a_database() {
+        for (ending, mode) in [("-wal", "WAL"), ("-journal", "WAL"), ("-journal", "DELETE")] {
+            let written = Written::new();
+            let writer = Connection::open(&written.path).unwrap();
+            writer.pragma_update(None, "journal_mode", mode).unwrap();
+            writer.close().unwrap();
+            let pipe = with_suffix(&written.path, ending);
+            rustix::fs::mkfifoat(rustix::fs::CWD, &pipe, rustix::fs::Mode::RWXU).unwrap();
+            let read = written.read(last);
+            assert!(matches!(read, Err(Unread::Unfit(HistoryFault::NotAFile))), "{read:?}");
+        }
+    }
+
+    #[test]
+    fn a_journal_that_comes_while_it_is_read_is_looked_at() {
+        let written = Written::new();
+        let looks = Cell::new(0);
+        let read = written.read(|connection| {
+            looks.set(looks.get() + 1);
+            fs::write(with_suffix(&written.path, "-journal"), "").unwrap();
+            last(connection)
+        });
+        assert_eq!((read.unwrap(), looks.get()), (1, 2));
     }
 
     #[test]

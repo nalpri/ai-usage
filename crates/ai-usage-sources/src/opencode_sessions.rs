@@ -295,6 +295,9 @@ fn reading_of(
     // Under the stamps from before it was read, so one that OpenCode writes to meanwhile is read again the next time.
     if files.are_settled(now) {
         cache.keep(path, database, &read);
+    } else {
+        // The older reading would count again if the clock went back.
+        cache.finish(|kept| kept == path);
     }
     Ok(read.reading)
 }
@@ -352,6 +355,13 @@ mod tests {
 
         fn collected(&self) -> OpencodeCollection {
             self.collect(&CancellationToken::new()).unwrap()
+        }
+
+        fn kept_readings(&self) -> i64 {
+            let cache = Connection::open(&self.places.cache).unwrap();
+            cache
+                .query_row("SELECT count(*) FROM readings", (), |row| row.get(0))
+                .unwrap()
         }
 
         fn operations(&self) -> Vec<&'static str> {
@@ -493,9 +503,11 @@ mod tests {
             writer.execute_batch(statement).unwrap();
             let Files { database, log } = Files::of(kept.path).unwrap();
             let written = log.map_or(database.modified, |log| log.modified) / 1_000_000;
-            for (after, is_read) in [(0, true), (1999, true), (2000, true), (2000, false), (0, false)] {
+            for (after, is_read) in [(0, true), (59_999, true), (60_000, true), (60_000, false), (0, false)] {
                 let now = Instant::from_ms(written + after).unwrap();
                 assert_eq!(kept.is_read(now, || {}), is_read, "{statement}, after {after} ms");
+                // Not even what was read of it before.
+                assert_eq!(home.kept_readings(), i64::from(after == 60_000 || !is_read));
             }
         }
     }
