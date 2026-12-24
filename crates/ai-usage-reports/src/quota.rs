@@ -1,6 +1,8 @@
-//! The quota history: what the providers said of their allowances over a period, and what they said last.
+//! The quotas: what the providers said of their allowances over a period, and what they said last.
 
+pub mod current;
 mod sample;
+pub mod trend;
 
 use std::collections::HashSet;
 
@@ -114,7 +116,7 @@ fn points_of(observations: Vec<StoredObservation>) -> Vec<QuotaHistoryPoint> {
 }
 
 /// The share that is used, else what the remaining one leaves. A window that was not measured has none: it is not empty.
-fn used_percent(window: &QuotaWindow) -> Option<f64> {
+pub fn used_percent(window: &QuotaWindow) -> Option<f64> {
     window
         .used_percent
         .or_else(|| window.remaining_percent.map(|remaining| (100.0 - remaining).max(0.0)))

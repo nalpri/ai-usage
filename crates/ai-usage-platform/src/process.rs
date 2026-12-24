@@ -4,18 +4,21 @@
 //! else. It leads a process group of its own, and the whole group ends with it: whoever waits for a child here gets it
 //! back stopped and reaped, and a caller that goes away without waiting leaves a killed group. A descendant that opens a
 //! session of its own leaves the group and is out of reach.
+//! ([`session`] is for a child that gets one from here, and leads the group in it.)
 //!
 //! The other side of a group of its own is that Ctrl-C in a terminal does not reach it. A program that is ended by a
 //! signal runs none of this either, so it has to take `SIGINT` and `SIGTERM`, cancel what it waits for and then end.
 //!
-//! [`bounded`] runs a program to its end and reads its output. [`interactive`] talks with one in lines. [`owner`] tells
-//! whether the process that left a file is still there.
+//! [`bounded`] runs a program to its end and reads its output. [`interactive`] talks with one in lines. Both are made of a
+//! [`group`], for a caller that has something else to do with its child. [`owner`] tells whether the process that left a
+//! file is still there.
 
 pub mod bounded;
 pub mod environment;
-mod group;
+pub mod group;
 pub mod interactive;
 pub mod owner;
+pub mod session;
 
 use std::path::PathBuf;
 
