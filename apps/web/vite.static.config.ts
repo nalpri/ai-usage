@@ -1,0 +1,57 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { sveltekit } from '@sveltejs/kit/vite';
+import { defineConfig, type Plugin } from 'vite';
+import { staticShellAdapter } from './static-app/shell-adapter.ts';
+import { resolveSvelteKitVersionName } from './sveltekit-output-paths.ts';
+import { webClientModuleManifest } from './vite-client-module-manifest.ts';
+
+/**
+ * The same application as files, for the Rust web server: no server render, and the generated API in the place of the
+ * RPC of the TypeScript server. `vite.config.ts` stays the build that is in use. It shares no output with this one.
+ */
+const INTERMEDIATE_DIRECTORY = '.svelte-kit/static';
+
+const CURRENT_CLIENT = path.join(import.meta.dirname, 'src/lib/rpc/client.ts');
+/** Enough to leave every other import alone. What it resolves to decides. */
+const CLIENT_IMPORT = /(?:^|\/)client(?:\.ts)?$/u;
+const STATIC_CLIENT = path.join(import.meta.dirname, 'static-app/rpc-client.ts');
+
+/** The document of the current application without the nonce, which SvelteKit refuses in a page that it writes once. */
+const documentTemplate = (): string => {
+  const template = path.join(INTERMEDIATE_DIRECTORY, 'app.html');
+  mkdirSync(INTERMEDIATE_DIRECTORY, { recursive: true });
+  writeFileSync(template, readFileSync('src/app.html', 'utf8').replaceAll(' nonce="%sveltekit.nonce%"', ''));
+  return template;
+};
+
+const generatedApiClient = (): Plugin => ({
+  enforce: 'pre',
+  name: 'ai-usage-generated-api-client',
+  resolveId: {
+    filter: { id: CLIENT_IMPORT },
+    async handler(source, importer, options) {
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      return resolved?.id === CURRENT_CLIENT ? STATIC_CLIENT : resolved;
+    },
+  },
+});
+
+export default defineConfig({
+  cacheDir: `${INTERMEDIATE_DIRECTORY}/vite`,
+  plugins: [
+    generatedApiClient(),
+    sveltekit({
+      adapter: staticShellAdapter({ out: '.output-build/static' }),
+      files: {
+        appTemplate: documentTemplate(),
+        // There is no such file: the hooks of the TypeScript server are not part of these pages.
+        hooks: { server: 'static-app/hooks.server' },
+        routes: 'static-app/routes',
+      },
+      outDir: INTERMEDIATE_DIRECTORY,
+      version: { name: resolveSvelteKitVersionName(), pollInterval: 0 },
+    }),
+    webClientModuleManifest({ manifestFile: `${INTERMEDIATE_DIRECTORY}/private/client-modules.json` }),
+  ],
+});

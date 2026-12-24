@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    ".svelte-kit/check/types/**/$types.d.ts",
+    "src/app.d.ts",
+    "static-app/**/*.svelte",
+    "static-app/**/*.ts",
+    "vite.static.config.ts"
+  ]
+}

@@ -1,0 +1,93 @@
+import { readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { Adapter } from '@sveltejs/kit';
+import { contentSecurityPolicyDirectives } from '../sveltekit-content-security-policy.ts';
+
+/**
+ * Writes the application as files that any server of this machine can give, for the Rust one:
+ *
+ * - `client/`: every file a page may ask for, under the path it is asked at, with its Brotli and gzip forms beside it;
+ * - `shell.html`: the one document, which every page starts from;
+ * - `shell.json`: what the server must know of it ({@link ShellDescription}).
+ */
+
+/** Read by `crates/ai-usage-web/src/pages.rs`. */
+export interface ShellDescription {
+  /** The header that the document goes with. It names the inline scripts of that very document by their hash. */
+  readonly contentSecurityPolicy: string;
+  /** The paths that are documents, `/sessions/{rowId}` for instance. */
+  readonly documentRoutes: readonly string[];
+}
+
+const PARAMETER_PATTERN = /^\[(\w+)\]$/u;
+const LITERAL_PATTERN = /^[\w-]+$/u;
+
+export interface RouteSegment {
+  readonly content: string;
+  readonly dynamic: boolean;
+}
+
+/** The path of a page as the server writes it. */
+export const documentRoute = (segments: readonly RouteSegment[]): string =>
+  `/${segments
+    .map(({ content, dynamic }) => {
+      const name = dynamic ? PARAMETER_PATTERN.exec(content)?.[1] : undefined;
+      if (name !== undefined) {
+        return `{${name}}`;
+      }
+      if (dynamic || !LITERAL_PATTERN.test(content)) {
+        throw new Error(`The Rust web server has no form for the route segment ${content}.`);
+      }
+      return content;
+    })
+    .join('/')}`;
+
+const headerOf = (scriptHashes: readonly string[]): string =>
+  Object.entries(contentSecurityPolicyDirectives)
+    .map(([name, sources]) => {
+      const hashes = name === 'script-src' ? scriptHashes.map((hash) => `sha256-${hash}`) : [];
+      return [name, ...[...sources, ...hashes].map((source) => `'${source}'`)].join(' ');
+    })
+    .join('; ');
+
+/** A file has no nonce of its own for each answer, so the policy names its inline scripts by what they contain. */
+export const contentSecurityPolicyOf = (html: string): string => {
+  const scripts: string[] = [];
+  let isInline = false;
+  new HTMLRewriter()
+    .on('script', {
+      element: (script) => {
+        isInline = !script.hasAttribute('src');
+        if (isInline) {
+          scripts.push('');
+        }
+      },
+      text: ({ text }) => {
+        if (isInline) {
+          scripts.push(`${scripts.pop() ?? ''}${text}`);
+        }
+      },
+    })
+    .transform(html);
+  const hashes = scripts.map((script) => new Bun.CryptoHasher('sha256').update(script).digest('base64'));
+  return headerOf(hashes);
+};
+
+export const staticShellAdapter = ({ out }: { readonly out: string }): Adapter => ({
+  adapt: async (builder) => {
+    const shell = path.join(out, 'shell.html');
+    builder.rimraf(out);
+    builder.writeClient(path.join(out, 'client'));
+    await builder.generateFallback(shell);
+    await builder.compress(out);
+    const description: ShellDescription = {
+      contentSecurityPolicy: contentSecurityPolicyOf(await readFile(shell, 'utf8')),
+      documentRoutes: builder.routes
+        .filter(({ page }) => page.methods.length > 0)
+        .map(({ segments }) => documentRoute(segments))
+        .sort(),
+    };
+    await writeFile(path.join(out, 'shell.json'), `${JSON.stringify(description, null, 2)}\n`);
+  },
+  name: 'ai-usage-static-shell',
+});
