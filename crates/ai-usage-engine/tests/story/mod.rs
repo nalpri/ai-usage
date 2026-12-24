@@ -43,6 +43,7 @@ async fn ask(machine: &Machine, command: Command) -> Result<(), ErrorCode> {
 pub async fn tell(machine: &Machine, engine: Engine) {
     let failed = Err(ErrorCode::CommandFailed);
     machine.ran(CODEX).await;
+    machine.ran(SourceId::ExecutorsCapabilities).await;
     assert_eq!(ask(machine, enable(false)).await, Ok(()));
     assert_eq!(ask(machine, Command::Publish).await, Ok(()));
     assert_eq!(ask(machine, read(CODEX)).await, failed);

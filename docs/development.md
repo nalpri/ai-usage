@@ -244,6 +244,14 @@ compares every table after each. A failure prints the `SEED` to set again, and
 bun crates/ai-usage-store-writer/tests/typescript/rows.js golden
 ```
 
+After a change to `work-thread-branches.ts` there, or to what it uses of the other
+`work-thread-*.ts`, write the cases of its rules again and compare random stores:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/branches.js golden
+cargo test --package ai-usage-store-writer --test branches -- --include-ignored
+```
+
 After a change to `session-launch-edge-store.ts` there:
 
 ```sh
@@ -251,9 +259,9 @@ bun crates/ai-usage-store-writer/tests/golden/make-launches.js
 cargo test --package ai-usage-store-writer --test launches -- --include-ignored
 ```
 
-The third one publishes synthetic stores, starts both web servers and asks each the
-same questions about reports and Sessions. `SEED` makes other stores and questions,
-`COUNT` more of them. The expected values that `test:rust` checks come from
+The one of `ai-usage-web` publishes synthetic stores, starts both web servers and asks
+each the same questions about reports and Sessions. `SEED` makes other stores and
+questions, `COUNT` more of them. The expected values that `test:rust` checks come from
 `crates/ai-usage-web/tests/golden/sessions.js` and `report.js` there.
 
 Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in
@@ -323,6 +331,16 @@ cargo test -p ai-usage-sources --test claude_sessions -- --include-ignored
 The engine keeps what it read of each transcript, with its price. After a change of what is read, or of the prices in
 `ai-usage-domain`, raise `CACHE_VERSION` in `claude_sessions.rs`. A test fails until that is done for the prices.
 
+What the installed clients say of themselves (`packages/local-collectors/src/executor-observations.ts`) is
+asked of stand-ins, and stored by both applications (`packages/usage-store/src/executor-observation-store.ts`).
+`SEED` chooses other observations to store:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-executors.js
+bun crates/ai-usage-store-writer/tests/golden/make-executors.js
+cargo test -p ai-usage-sources -p ai-usage-store-writer --test executors -- --include-ignored
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 
@@ -356,14 +374,15 @@ So does the collection of a report on a machine with a history that the engine d
 not collect yet. Its source is `unsupported` then, and `not-detected` where there is
 nothing to collect.
 
-When the quota of a provider is old, the journal of the engine says why:
+When the quota of a provider is old, the state of its source on `/sources` says whether the provider gave an
+answer that can be used. The journal of the engine says the rest:
 
 | Line on standard error | What happened |
 | --- | --- |
-| `usage-engine sourceFailure=<source> reason=<word>` | The provider was asked. It gave no answer that can be used, or the store refused it. |
+| `usage-engine sourceFailure=<source> reason=<word>` | A run of any source failed: a history cannot be read, the store cannot be written, or a client says of itself what cannot be stored. A quota that cannot be stored is a warning of its source instead, like every other answer that cannot be used. |
 | `usage-engine sourceMissed=<source> reason=engine-stopped cadences=<n>` | No engine ran when `n` readings were due, or the source was disabled then. |
 | `… reason=machine-asleep …` | The machine was suspended for most of the delay. |
-| `… reason=lane-busy …` | Another provider was still being asked. |
+| `… reason=lane-busy …` | Another provider, or an installed client, was still being asked. |
 | `… reason=engine-held-up …` | The engine came late for another reason. |
 
 Missed readings are not repeated. One reading follows soon after.
@@ -418,13 +437,13 @@ checkout, with a script in the place of the Codex client:
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
 ```
 
-The scenarios about the Overview, the Observatory and campaigns hold for the
-application in use too. After `bun run build`, this opens them there. It tells whether an expectation is the
-application's or only that of its port:
+The scenarios about the Overview, the Observatory, campaigns, the machines and what
+the server refuses hold for the application in use too. After `bun run build`, this
+opens them there. It tells whether an expectation is the application's or only that of its port:
 
 ```sh
 AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
-  bun run --cwd apps/web test:e2e-static campaigns observatory overview
+  bun run --cwd apps/web test:e2e-static campaigns observatory overview refused sync
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

@@ -5,6 +5,7 @@
 
 mod claude_sessions;
 mod codex_sessions;
+mod executor_capabilities;
 #[cfg(test)]
 mod fixture;
 mod not_ported;
@@ -36,6 +37,7 @@ use crate::report;
 use crate::store::{Store, WriteError};
 use claude_sessions::ClaudeSessions;
 use codex_sessions::CodexSessions;
+use executor_capabilities::ExecutorCapabilities;
 use not_ported::NotPorted;
 use opencode_sessions::OpencodeSessions;
 use rtk_savings::RtkSource;
@@ -65,10 +67,10 @@ fn source(id: SourceId, host: Arc<Host>) -> Arc<dyn Source> {
         SourceId::CodexUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Codex, host)),
         SourceId::ClaudeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Claude, host)),
         SourceId::OpencodeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::OpenCode, host)),
+        SourceId::ExecutorsCapabilities => return Arc::new(ExecutorCapabilities::new(host)),
         SourceId::RtkSavings => return Arc::new(RtkSource::new(host)),
         SourceId::CursorSessions => not_ported::cursor,
         SourceId::ClaudeDesktopSessions => not_ported::claude_desktop,
-        SourceId::ExecutorsCapabilities => not_ported::executors,
         SourceId::CheckoutsStatus => not_ported::checkouts,
         SourceId::GithubPullRequests => not_ported::pull_requests,
         SourceId::JiraIssues => not_ported::jira_issues,
@@ -142,7 +144,8 @@ pub(crate) trait Source: Send + Sync {
 /// Sources of one lane run one after the other, and the lanes run beside each other.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Lane {
-    /// Asks a provider, and waits for it most of the time. A long scan does not keep it from being asked in time.
+    /// Asks a provider or an installed client, and waits for it most of the time. A long scan does not keep it from being
+    /// asked in time.
     Provider,
     /// Reads histories. One is enough for the disk, the processor and the memory.
     Heavy,

@@ -1,0 +1,390 @@
+//! What this machine can run a review or a delegated task with. Each client that could is asked for its version, and for
+//! who is signed in to it, with commands of its own that open no session and send nothing to a model.
+//!
+//! No credential is read here. An account becomes a digest, and the evidence of an observation is made of exit codes and
+//! of words of this program. Two texts are kept as a client writes them, as in the reference: its version, and the word
+//! for the way somebody signed in. An address in one of them is stored with it.
+
+use std::ffi::OsStr;
+use std::fmt;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use ai_usage_domain::executor::{
+    AuthState, ExecutorHarness, ExecutorObservation, MAX_AUTH_METHOD, MAX_TEXT, ObservationOutcome,
+    claude_account_identity,
+};
+use ai_usage_domain::json_input::from_str;
+use ai_usage_domain::quota::codex::account_identity;
+use ai_usage_domain::text::{cut, trimmed};
+use ai_usage_platform::clock::Clock;
+use ai_usage_platform::process::bounded::{Completed, ProcessLimits, run};
+use ai_usage_platform::process::environment::Environment;
+use ai_usage_platform::process::{ProcessCommand, ProcessError};
+use regex::Regex;
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+use crate::codex_app_server::{self, CodexAccount, CodexAppServer};
+use crate::pattern::pattern;
+use crate::quota::{account_scope, claude};
+
+/// For each question.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+const MAXIMUM_OUTPUT_BYTES: usize = 64 * 1024;
+
+static VERSION: LazyLock<Regex> = LazyLock::new(|| pattern(r"\d\.\d"));
+
+/// Why there is no observation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ExecutorError {
+    #[error("the observation of the clients was cancelled")]
+    Cancelled,
+    /// A client named its version with a control character in it, or the machine has no name that can be stored.
+    #[error("the observation of a client cannot be stored")]
+    Unsound,
+}
+
+/// Whether a client is there that a review could run with.
+pub fn is_any_installed(environment: &Environment) -> bool {
+    let mut installations = ExecutorHarness::ALL.map(Installation::of).into_iter();
+    installations.any(|installation| environment.find(installation.program).is_some())
+}
+
+/// Asks each client in turn, installed or not: that one is missing is an observation too.
+///
+/// A client gets the home it signs in from, and no other secret of this process. Nothing of it is left when this returns.
+pub async fn observe(
+    environment: &Environment,
+    machine_id: &str,
+    clock: &Clock,
+    cancellation: &CancellationToken,
+) -> Result<Vec<ExecutorObservation>, ExecutorError> {
+    let mut observations = Vec::new();
+    for harness in ExecutorHarness::ALL {
+        let observed_at = clock.now().into();
+        let seen = look_at(harness, environment, cancellation).await?;
+        let observation = ExecutorObservation {
+            account_fingerprint: seen.sign_in.account.map(|identity| account_scope(&identity)),
+            auth_evidence: cut(&seen.sign_in.evidence, MAX_TEXT).into_owned(),
+            auth_method: seen.sign_in.method,
+            auth_state: seen.sign_in.state,
+            binary_path: seen.path,
+            harness,
+            machine_id: machine_id.to_owned(),
+            observed_at,
+            outcome: seen.sign_in.outcome,
+            version: seen.version,
+        };
+        if !observation.is_sound() {
+            return Err(ExecutorError::Unsound);
+        }
+        observations.push(observation);
+    }
+    Ok(observations)
+}
+
+/// How a client is found, and where it signs in from.
+struct Installation {
+    /// Its name on the `PATH`, unless the variable names another one.
+    program: &'static str,
+    executable_variable: &'static str,
+    home_variable: &'static str,
+}
+
+impl Installation {
+    const fn of(harness: ExecutorHarness) -> Self {
+        match harness {
+            ExecutorHarness::ClaudeCode => Self {
+                program: "claude",
+                executable_variable: claude::EXECUTABLE_VARIABLE,
+                home_variable: "CLAUDE_CONFIG_DIR",
+            },
+            ExecutorHarness::Codex => Self {
+                program: "codex",
+                executable_variable: codex_app_server::EXECUTABLE_VARIABLE,
+                home_variable: codex_app_server::HOME_VARIABLE,
+            },
+        }
+    }
+}
+
+/// What was found out about a client.
+struct Seen {
+    path: Option<String>,
+    version: Option<String>,
+    sign_in: SignIn,
+}
+
+struct SignIn {
+    /// The text that names the account. It is personal.
+    account: Option<String>,
+    evidence: String,
+    method: Option<String>,
+    outcome: ObservationOutcome,
+    state: AuthState,
+}
+
+impl SignIn {
+    /// Nothing is known of who is signed in.
+    const fn unknown(outcome: ObservationOutcome, evidence: String) -> Self {
+        Self {
+            account: None,
+            evidence,
+            method: None,
+            outcome,
+            state: AuthState::Unknown,
+        }
+    }
+}
+
+/// The client cannot be run here.
+fn unavailable(evidence: String) -> Seen {
+    Seen {
+        path: None,
+        version: None,
+        sign_in: SignIn::unknown(ObservationOutcome::Unavailable, evidence),
+    }
+}
+
+async fn look_at(
+    harness: ExecutorHarness,
+    environment: &Environment,
+    cancellation: &CancellationToken,
+) -> Result<Seen, ExecutorError> {
+    let installation = Installation::of(harness);
+    let program = environment.get(installation.executable_variable);
+    let program = program.unwrap_or(OsStr::new(installation.program));
+    let name = program.to_string_lossy();
+    let path = if name.starts_with('/') {
+        Some(name.clone().into_owned())
+    } else if name.contains('/') {
+        let variable = installation.executable_variable;
+        return Ok(unavailable(format!(
+            "{variable} must be an absolute path or a bare command name; got \"{name}\""
+        )));
+    } else {
+        let found = environment.find(program);
+        found.map(|path| path.to_string_lossy().into_owned())
+    };
+    if path.is_none() {
+        return Ok(unavailable(format!("{name} binary not found on PATH")));
+    }
+    let mut bounded = environment.bounded();
+    if let Some(home) = environment
+        .get(installation.home_variable)
+        .filter(|home| !home.is_empty())
+    {
+        bounded = bounded.with(installation.home_variable, home);
+    }
+    let client = Client {
+        program,
+        environment,
+        bounded,
+        cancellation,
+    };
+    let version = match client.version().await? {
+        Ok(version) => Ok(version),
+        Err(Unanswered::Unavailable) => {
+            return Ok(unavailable(format!(
+                "{name} --version unavailable to the bounded runner"
+            )));
+        }
+        Err(unanswered) => Err(unanswered),
+    };
+    let mut sign_in = match harness {
+        ExecutorHarness::ClaudeCode => client.claude_sign_in().await?,
+        ExecutorHarness::Codex => client.codex_sign_in().await?,
+    };
+    if sign_in.outcome == ObservationOutcome::Unavailable {
+        return Ok(unavailable(format!("{} to the bounded runner", sign_in.evidence)));
+    }
+    if let Err(unanswered) = &version {
+        sign_in.outcome = unanswered.outcome();
+        sign_in.evidence = format!("{name} --version {unanswered}; {}", sign_in.evidence);
+    }
+    Ok(Seen {
+        path,
+        version: version.ok(),
+        sign_in,
+    })
+}
+
+/// Why a client did not say what it was asked, in the words of the evidence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Unanswered {
+    Failed,
+    NoVersion { exit_code: i32 },
+    OutputLimit,
+    TimedOut,
+    Unavailable,
+}
+
+impl fmt::Display for Unanswered {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Failed => formatter.write_str("failed"),
+            Self::NoVersion { exit_code } => write!(formatter, "exit {exit_code} without a version"),
+            Self::OutputLimit => formatter.write_str("output-limit"),
+            Self::TimedOut => formatter.write_str("timed-out"),
+            Self::Unavailable => formatter.write_str("unavailable"),
+        }
+    }
+}
+
+impl Unanswered {
+    const fn outcome(self) -> ObservationOutcome {
+        match self {
+            Self::Failed | Self::NoVersion { .. } | Self::OutputLimit => ObservationOutcome::Invalid,
+            Self::TimedOut => ObservationOutcome::Timeout,
+            Self::Unavailable => ObservationOutcome::Unavailable,
+        }
+    }
+}
+
+/// An installed client, as a review would start it.
+struct Client<'observation> {
+    program: &'observation OsStr,
+    environment: &'observation Environment,
+    /// The part of the environment that the client gets.
+    bounded: Environment,
+    cancellation: &'observation CancellationToken,
+}
+
+impl Client<'_> {
+    /// Runs one command of the client. It is looked for each time, for it can be replaced or removed at any moment.
+    async fn ask(&self, arguments: &[&str]) -> Result<Result<Completed<()>, Unanswered>, ExecutorError> {
+        let Some(program) = self.environment.find(self.program) else {
+            return Ok(Err(Unanswered::Unavailable));
+        };
+        let command = ProcessCommand {
+            program,
+            arguments: arguments.iter().map(|argument| (*argument).to_owned()).collect(),
+            directory: None,
+            environment: self.bounded.clone(),
+        };
+        let limits = ProcessLimits {
+            output_bytes: MAXIMUM_OUTPUT_BYTES,
+            time: ANSWERS_WITHIN,
+        };
+        let unanswered = match run(&command, limits, self.cancellation, |_| None).await {
+            Ok(completed) => return Ok(Ok(completed)),
+            Err(ProcessError::Cancelled) => return Err(ExecutorError::Cancelled),
+            Err(ProcessError::Unavailable) => Unanswered::Unavailable,
+            Err(ProcessError::TimedOut) => Unanswered::TimedOut,
+            Err(ProcessError::OutputLimit) => Unanswered::OutputLimit,
+            Err(
+                ProcessError::Refused
+                | ProcessError::Signalled
+                | ProcessError::OutputHeld
+                | ProcessError::Undecodable
+                | ProcessError::Closed,
+            ) => Unanswered::Failed,
+        };
+        Ok(Err(unanswered))
+    }
+
+    async fn version(&self) -> Result<Result<String, Unanswered>, ExecutorError> {
+        let answer = self.ask(&["--version"]).await?;
+        Ok(answer.and_then(|Completed { exit_code, output, .. }| {
+            let line = output.split('\n').map(trimmed).find(|line| !line.is_empty());
+            line.filter(|line| exit_code == 0 && VERSION.is_match(line))
+                .map(|line| cut(line, MAX_TEXT).into_owned())
+                .ok_or(Unanswered::NoVersion { exit_code })
+        }))
+    }
+
+    /// `claude auth status` answers with JSON. An older client does not know the command, and then nobody can tell who is
+    /// signed in: its credentials are not read instead.
+    async fn claude_sign_in(&self) -> Result<SignIn, ExecutorError> {
+        let Completed { exit_code, output, .. } = match self.ask(&["auth", "status"]).await? {
+            Ok(completed) => completed,
+            Err(unanswered) => {
+                let evidence = format!("claude auth status {unanswered}");
+                return Ok(SignIn::unknown(unanswered.outcome(), evidence));
+            }
+        };
+        let output = output.strip_prefix('\u{feff}').unwrap_or(&output);
+        let status: Value = from_str(output).unwrap_or_default();
+        let Some(is_signed_in) = status.get("loggedIn").and_then(Value::as_bool) else {
+            let evidence = if exit_code == 0 {
+                "claude auth status exit 0 without a loggedIn field".to_owned()
+            } else {
+                format!("no non-interactive auth status command (claude auth status exit {exit_code})")
+            };
+            return Ok(SignIn::unknown(ObservationOutcome::Observed, evidence));
+        };
+        let method = status.get("authMethod").and_then(Value::as_str).and_then(method_in);
+        let named = method.as_ref().map(|method| format!(" authMethod={method}"));
+        Ok(SignIn {
+            account: is_signed_in.then(|| claude_account_identity(&status)).flatten(),
+            evidence: format!(
+                "claude auth status exit {exit_code} loggedIn={is_signed_in}{}",
+                named.unwrap_or_default()
+            ),
+            method,
+            outcome: ObservationOutcome::Observed,
+            state: if is_signed_in {
+                AuthState::LoggedIn
+            } else {
+                AuthState::LoggedOut
+            },
+        })
+    }
+
+    /// The exit code of `codex login status` says whether somebody is signed in, and the app server says who.
+    async fn codex_sign_in(&self) -> Result<SignIn, ExecutorError> {
+        let signed_out = |evidence: String| SignIn {
+            state: AuthState::LoggedOut,
+            ..SignIn::unknown(ObservationOutcome::Observed, evidence)
+        };
+        match self.ask(&["login", "status"]).await? {
+            Ok(Completed { exit_code: 0, .. }) => {}
+            Ok(Completed { exit_code, .. }) => {
+                return Ok(signed_out(format!("codex login status exit {exit_code}")));
+            }
+            Err(unanswered) => {
+                let evidence = format!("codex login status {unanswered}");
+                return Ok(SignIn::unknown(unanswered.outcome(), evidence));
+            }
+        }
+        let account = match CodexAppServer::start(self.environment, ANSWERS_WITHIN) {
+            Ok(mut server) => {
+                let account = self.cancellation.run_until_cancelled(server.read_account()).await;
+                server.stop().await;
+                account.ok_or(ExecutorError::Cancelled)?
+            }
+            Err(error) => Err(error),
+        };
+        let signed_in = |method: Option<&str>, evidence: &str| SignIn {
+            method: method.map(str::to_owned),
+            state: AuthState::LoggedIn,
+            ..SignIn::unknown(ObservationOutcome::Observed, evidence.to_owned())
+        };
+        Ok(match account {
+            Ok(CodexAccount::Nobody) => signed_out("Codex app-server account/read: signed out".to_owned()),
+            Ok(CodexAccount::WithoutSubscription { has_key }) => signed_in(
+                has_key.then_some("api-key"),
+                "Codex account/read: subscription authentication not established",
+            ),
+            Ok(CodexAccount::Subscription { account, limits }) => SignIn {
+                account: account_identity(&account, &limits),
+                ..signed_in(
+                    Some("chatgpt"),
+                    "Codex app-server account/read and account/rateLimits/read: ChatGPT",
+                )
+            },
+            Err(_) => SignIn::unknown(
+                ObservationOutcome::Invalid,
+                "Codex app-server account identity unavailable".to_owned(),
+            ),
+        })
+    }
+}
+
+/// A sign-in method as Claude Code names it, when it is a short word that can be shown.
+fn method_in(text: &str) -> Option<String> {
+    let method = cut(trimmed(text), MAX_AUTH_METHOD);
+    let can_be_shown = !method.is_empty() && method.chars().all(|character| (' '..='~').contains(&character));
+    can_be_shown.then(|| method.into_owned())
+}

@@ -13,7 +13,7 @@ pub mod history;
 pub mod instant;
 pub mod observation;
 pub mod opencode;
-mod payload;
+pub(crate) mod payload;
 pub mod reading;
 pub mod status;
 pub mod window;
