@@ -1,6 +1,7 @@
 //! `quota`: what is left of the subscriptions.
 
 pub(crate) mod arguments;
+mod events;
 pub(crate) mod refresh;
 mod severity;
 mod table;
@@ -19,6 +20,7 @@ use crate::program::Program;
 use crate::style::Colours;
 use crate::warnings;
 use arguments::{QuotaArguments, Range, View};
+use events::Shown;
 
 const MS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 
@@ -32,9 +34,28 @@ impl Program<'_> {
         let colours = Colours {
             are_shown: colours.unwrap_or(self.is_terminal),
         };
-        match view {
+        let event = events::begin(&self.log);
+        let shown = self.show_view(view, colours, output, errors).await;
+        events::end(event, view, shown.as_ref());
+        shown.map(drop)
+    }
+
+    async fn show_view(
+        &self,
+        view: View,
+        colours: Colours,
+        output: &Output,
+        errors: &Output,
+    ) -> Result<Shown, CliError> {
+        Ok(match view {
             View::Trend(range) => {
-                output.tell(self.trend(range, colours).await? + "\n").await;
+                let trend = self.trend(range).await?;
+                let text = trend::render(&trend, range, &self.zone, &TextOrder::new()?, colours);
+                output.tell(text + "\n").await;
+                Shown::Trend {
+                    points: trend.points.len(),
+                    is_partial: trend.is_partial,
+                }
             }
             View::Current {
                 is_json,
@@ -43,7 +64,9 @@ impl Program<'_> {
                 let current = self.current_quotas().await;
                 // Nothing was ever read here. That is no failure.
                 let providers = when_missing(current, Vec::new())?;
+                let readings = providers.len();
                 self.show(providers, is_json, colours, output).await?;
+                Shown::Stored { readings }
             }
             View::Current {
                 is_json,
@@ -51,22 +74,22 @@ impl Program<'_> {
             } => {
                 let sources = refresh::refresh(&self.engine(), self.cancelled).await?;
                 let providers = self.current_quotas().await?;
+                let readings = providers.len();
                 self.show(providers, is_json, colours, output).await?;
                 // The stored readings are still an answer, but nobody may take them for what the providers just said. When
                 // this cannot be written, the exit code has to say it.
                 let warnings = warnings::render(&warnings::of_sources(&sources), colours);
                 errors.deliver(warnings).await.map_err(OutputError::from)?;
+                Shown::Refreshed { readings, sources }
             }
-        }
-        Ok(())
+        })
     }
 
-    async fn trend(&self, range: Range, colours: Colours) -> Result<String, CliError> {
+    async fn trend(&self, range: Range) -> Result<QuotaTrend, CliError> {
         let to = self.clock.now().as_millisecond();
         let [from, to] = [to - range.days() * MS_PER_DAY, to].map(|at| instant_text(at).unwrap_or_default());
         let read = self.read_store(move |snapshot| quota_trend(snapshot, &from, &to)).await;
-        let trend = when_missing(read, QuotaTrend::default())?;
-        Ok(trend::render(&trend, range, &self.zone, &TextOrder::new()?, colours))
+        when_missing(read, QuotaTrend::default())
     }
 
     async fn current_quotas(&self) -> Result<Vec<ProviderStatus>, CliError> {

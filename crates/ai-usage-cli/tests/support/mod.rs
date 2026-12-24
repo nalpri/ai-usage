@@ -134,6 +134,15 @@ impl Machine {
 
     /// Makes a store with one old reading of one provider.
     pub fn fill(&self) {
+        self.store_of(vec![reading()]);
+    }
+
+    /// Makes a store without any reading.
+    pub fn found(&self) {
+        self.store_of(Vec::new());
+    }
+
+    fn store_of(&self, readings: Vec<Value>) {
         let clock = Clock::frozen(GENERATED_AT.parse().unwrap());
         let mut writer = StoreWriter::open(&self.at("store/usage.sqlite"), &clock).unwrap();
         writer
@@ -147,10 +156,13 @@ impl Machine {
             })
             .unwrap();
         let batch = QuotaBatch {
-            items: vec![QuotaItem {
-                observation: reading(),
-                source_event_key: None,
-            }],
+            items: readings
+                .into_iter()
+                .map(|observation| QuotaItem {
+                    observation,
+                    source_event_key: None,
+                })
+                .collect(),
             cursors: Vec::new(),
             imported_at: GENERATED_AT.parse().unwrap(),
         };
@@ -158,7 +170,13 @@ impl Machine {
         writer.quiesce().unwrap();
     }
 
-    /// Every file and its bytes, without the program and without what a reader leaves beside a store.
+    fn is_of_program(&self, path: &Path) -> bool {
+        ["installation", "logs"]
+            .into_iter()
+            .any(|place| path.starts_with(self.at(place)))
+    }
+
+    /// Every file and its bytes, without the program, its log and what a reader leaves beside a store.
     pub fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = BTreeMap::new();
         let mut left = vec![self.root.path().to_owned()];
@@ -167,7 +185,7 @@ impl Machine {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
                     left.push(path);
-                } else if !path.starts_with(self.at("installation")) && !is_left_by_reader(&path) {
+                } else if !self.is_of_program(&path) && !is_left_by_reader(&path) {
                     files.insert(path.clone(), std::fs::read(path).unwrap());
                 }
             }

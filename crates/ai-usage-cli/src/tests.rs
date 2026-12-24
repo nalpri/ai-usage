@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use ai_usage_config::paths::RuntimePaths;
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::EventLog;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
 use jiff::Timestamp;
@@ -142,6 +143,7 @@ fn an_interrupted_read_says_nothing() {
         clock: Clock::frozen(Timestamp::UNIX_EPOCH),
         engine: PathBuf::from("/dev/null/no-engine"),
         is_terminal: false,
+        log: EventLog::none(),
         paths: paths_in(home.path()),
         zone: TimeZone::UTC,
     };
@@ -179,6 +181,7 @@ fn stored_quotas_are_shown_as_the_reference_shows_them() {
             // Nothing here may start an engine.
             engine: PathBuf::from("/dev/null/no-engine"),
             is_terminal: false,
+            log: EventLog::none(),
             paths: paths_in(home),
             zone: TimeZone::get(&answer.zone).unwrap(),
         };

@@ -146,6 +146,14 @@ const eventOf = async (databasePath, sources) => {
   return { annotations, boundary, error, outcome, services };
 };
 
+/** Takes what the command says, and tells it that somebody has read it. */
+const unheard = (_text, ...others) => {
+  const isRead = others.at(-1);
+  if (typeof isRead === 'function') {
+    isRead();
+  }
+  return true;
+};
 const [write, writeError] = [process.stdout.write, process.stderr.write];
 try {
   const databases = new Map([
@@ -153,8 +161,8 @@ try {
     [true, await databaseOf([STORED])],
   ]);
   const recorded = [];
-  process.stdout.write = () => true;
-  process.stderr.write = () => true;
+  process.stdout.write = unheard;
+  process.stderr.write = unheard;
   for (const [changes, isStored] of CASES) {
     recorded.push({ changes, event: await eventOf(databases.get(isStored), sourcesOf(changes)), isStored });
   }
