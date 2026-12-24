@@ -4,7 +4,7 @@ import { chmod, link, mkdir, mkdtemp, realpath, rename, rm, symlink, unlink, wri
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { hostToolEnvironment, runCommand } from '../run-command';
-import { type Look, lookAt, settledRefusal } from './discovery';
+import { type Found, type Look, lookAt, settledRefusal } from './discovery';
 
 const PORT = 4180;
 const INSTALLATION = '/product';
@@ -35,13 +35,17 @@ afterEach(() => rm(root, { force: true, recursive: true }));
 const publish = (content: unknown, mode = 0o600) =>
   writeFile(document, typeof content === 'string' ? content : JSON.stringify(content), { mode });
 
-const check = async (timeoutMs = 5000, publishMs = timeoutMs) => {
+const find = async (timeoutMs = 5000, publishMs = timeoutMs): Promise<Found | string> => {
   const script = path.join(import.meta.dir, 'discovery-check.ts');
   const { exitCode, stdout } = await runCommand(
     [process.execPath, script, document, INSTALLATION, String(PORT), database, String(timeoutMs), String(publishMs)],
     { cwd: root, env: hostToolEnvironment() },
   );
-  return exitCode === 0 ? (JSON.parse(stdout) as string | null) : `exited ${exitCode}`;
+  return exitCode === 0 ? (JSON.parse(stdout) as Found) : `exited ${exitCode}`;
+};
+const check = async (timeoutMs?: number) => {
+  const found = await find(timeoutMs);
+  return typeof found === 'string' ? found : found.refusal;
 };
 
 test('a document that a client of the engine takes is waited for and accepted', async () => {
@@ -62,14 +66,27 @@ test('a document that is still being published is waited for, however slow the e
   expect(await checked).toBeNull();
 });
 
+test('a directory that its owner has yet to open to itself is waited for', async () => {
+  const directory = path.dirname(document);
+  await chmod(directory, 0o600);
+  const checked = check();
+  await Bun.sleep(1000);
+  await chmod(directory, 0o700);
+  await publish(right);
+  expect(await checked).toBeNull();
+  await chmod(directory, 0o600);
+  expect(await check(600)).toBe('unreadable');
+  await chmod(directory, 0o700);
+});
+
 /** What comes of these readings, the last one for ever, and when. The clock moves with each pause, and as a look says. */
-const waitedFor = async (
+const settle = async (
   looks: readonly (Look & { readonly takes?: number })[],
   { appearMs = 20_000, publishMs = 20_000 } = {},
 ) => {
   let at = 0;
   let turn = 0;
-  const refusal = await settledRefusal(
+  const settled = await settledRefusal(
     () => {
       const reading = looks[Math.min(turn, looks.length - 1)] as (typeof looks)[number];
       turn += 1;
@@ -86,6 +103,10 @@ const waitedFor = async (
       publishMs,
     },
   );
+  return { at, ...settled };
+};
+const waitedFor = async (...given: Parameters<typeof settle>) => {
+  const { at, refusal } = await settle(...given);
   return { at, refusal };
 };
 const again = (look: Look, times: number): Look[] => Array.from({ length: times }, () => look);
@@ -116,7 +137,7 @@ test('a document is wrong once it stayed so, and not because one look took long'
 });
 
 test('a document on its way is waited for as long as there is time for it, and one that is absent separately', async () => {
-  for (const refusal of ['never-published', 'not-json']) {
+  for (const refusal of ['never-published', 'not-json', 'unreadable']) {
     const onTheWay = { refusal, state: 'one' };
     expect((await waitedFor([...again(onTheWay, 1900), RIGHT])).refusal).toBeNull();
     expect(await waitedFor([onTheWay])).toEqual({ at: 20_010, refusal });
@@ -128,6 +149,26 @@ test('a document on its way is waited for as long as there is time for it, and o
   expect((await waitedFor([...again(absent, 1900), RIGHT], { publishMs: 0 })).refusal).toBeNull();
   expect(await waitedFor([absent])).toEqual({ at: 20_010, refusal: 'missing' });
   expect(await waitedFor([{ refusal: null, state: null }])).toEqual({ at: 20_010, refusal: 'never-published' });
+});
+
+test('a document that takes the place of one that was taken away has the time of any other', async () => {
+  const old = again({ refusal: 'wrong-port', state: 'old' }, 10);
+  const absent = again({ refusal: 'missing', state: null }, 40);
+  expect(await waitedFor([...old, ...absent, RIGHT], { publishMs: 0 })).toEqual({ at: 500, refusal: null });
+  // One that comes and goes is not waited for without an end.
+  const comesAndGoes = Array.from({ length: 5000 }, () => [...old, ...absent]).flat();
+  expect(await waitedFor(comesAndGoes, { publishMs: 0 })).toEqual({ at: 20_100, refusal: 'missing' });
+});
+
+test('the time that a document was there is told without the time it took to appear', async () => {
+  const absent = again({ refusal: 'missing', state: null }, 1990);
+  const wrong = { refusal: 'wrong-port', state: 'one' };
+  expect(await settle([...absent, wrong])).toEqual({ at: 20_160, refusal: 'wrong-port', thereMs: 260 });
+  expect(await settle([...again(wrong, 10), ...again({ refusal: 'missing', state: null }, 10), wrong])).toEqual({
+    at: 460,
+    refusal: 'wrong-port',
+    thereMs: 360,
+  });
 });
 
 const lookOnce = (readText?: Parameters<typeof lookAt>[1]) =>
@@ -143,6 +184,37 @@ test('a document that is replaced while it is read is no reading', async () => {
     return file.readFile('utf8');
   });
   expect(replaced).toEqual({ refusal: null, state: null });
+});
+
+test('a document that is there at neither end of a reading is no reading', async () => {
+  expect(await lookOnce()).toEqual({ refusal: 'missing', state: null });
+  await publish(right);
+  const removed = await lookOnce(async (file) => {
+    await unlink(document);
+    return file.readFile('utf8');
+  });
+  expect(removed).toEqual({ refusal: null, state: null });
+});
+
+test('an engine can be asked when its document holds a token, whatever else is wrong with it', async () => {
+  const { token: _, ...withoutToken } = right;
+  const askable: Readonly<Record<string, boolean>> = {
+    [JSON.stringify(right)]: true,
+    [JSON.stringify({ ...right, port: PORT + 1 })]: true,
+    [JSON.stringify({ ...right, more: 1 })]: true,
+    [JSON.stringify(withoutToken)]: false,
+    [JSON.stringify({ ...right, token: { toString: null } })]: false,
+    [JSON.stringify({ ...right, token: 'short' })]: false,
+    [JSON.stringify(right).slice(0, -1)]: false,
+    null: false,
+  };
+  for (const [content, canBeAsked] of Object.entries(askable)) {
+    await publish(content);
+    expect(await find(300)).toMatchObject({ canBeAsked });
+  }
+  await rm(document);
+  await mkdir(document);
+  expect(await find(300)).toMatchObject({ canBeAsked: false, refusal: 'not-a-file' });
 });
 
 test('what is written beside a document does not change it', async () => {
