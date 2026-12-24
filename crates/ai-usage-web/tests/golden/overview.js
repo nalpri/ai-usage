@@ -6,21 +6,15 @@
  * asks for their overview. The answers are written as the Rust server sends them: without the envelope of oRPC.
  */
 
-import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { CLOCK, DAMAGES, damaged, makeSessions, publish } from './sessions.js';
+import { throwUnlessInNewYork } from './zone.js';
 
-// SQLite counts the days in the zone that the process was started in, which a script cannot change.
-const [{ hour }] = new Database(':memory:').query("SELECT strftime('%H', 0, 'unixepoch', 'localtime') AS hour").all();
-if (hour !== '19') {
-  throw new Error(
-    'Start this with TZ=America/New_York, and with TZDIR on a system that keeps its zones in another place.',
-  );
-}
+throwUnlessInNewYork();
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
 const ORIGIN = 'http://127.0.0.1:3000';
