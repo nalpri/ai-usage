@@ -322,6 +322,12 @@ async fn a_date_without_an_offset_is_one_of_the_machine() {
     machine.codex_wrote("one", &local(history("one", "/work/parser", 100)));
     machine.claude_wrote("two.jsonl", &local(transcript("two", 200)));
     answer(&machine.opencode(), "three", 300, &json!("2026-05-01T10:00:00"));
+    // What is read of a database that was just written is not kept.
+    let database = fs::File::options()
+        .write(true)
+        .open(machine.path("home/.local/share/opencode/opencode.db"));
+    let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_777_629_600);
+    database.unwrap().set_modified(long_ago).unwrap();
     for (zone, start) in [
         ("Asia/Tokyo", "2026-05-01T01:00:00.000Z"),
         ("Europe/Paris", "2026-05-01T08:00:00.000Z"),
