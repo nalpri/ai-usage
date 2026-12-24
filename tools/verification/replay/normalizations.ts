@@ -481,6 +481,7 @@ export const NORMALIZATIONS: readonly Normalization[] = [
         'another digest of the file': { ...shown, documentDigest: 'c'.repeat(64) },
         'no proof': { ...shown, confirmationToken: null },
         'the same text in another place': { ...shown, message: `v1.${'c'.repeat(64)}` },
+        'the mark itself': { ...shown, confirmationToken: { proofOf: 'preview' } },
         'the text of the mark': { ...shown, confirmationToken: '{"proofOf":"preview"}' },
       },
       normalize: namePreviewProofs,

@@ -4,8 +4,11 @@ const FIELD = 'confirmationToken';
 /** What a server takes for one. Any other text is refused before anything is compared with it. */
 const PROOF = /^v1\.[0-9a-f]{64}$/;
 
-/** No answer has an object there, so that nothing an application says can read like it. */
 const ITS_OWN = { proofOf: 'preview' };
+
+/** What is compared of a token. Whatever is none is set apart, so that nothing an application says can read like the mark. */
+const comparedProof = (token: JsonValue): JsonValue =>
+  typeof token === 'string' && PROOF.test(token) ? ITS_OWN : { said: token };
 
 /**
  * An answer with a mark in place of the token that proves what a preview showed. An implementation takes it from its
@@ -22,7 +25,7 @@ export const namePreviewProofs = (value: JsonValue): JsonValue => {
   return Object.fromEntries(
     Object.entries(value).map(([key, entry]) => [
       key,
-      key === FIELD && typeof entry === 'string' && PROOF.test(entry) ? ITS_OWN : namePreviewProofs(entry as JsonValue),
+      key === FIELD ? comparedProof(entry as JsonValue) : namePreviewProofs(entry as JsonValue),
     ]),
   );
 };
