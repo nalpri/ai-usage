@@ -1,0 +1,201 @@
+//! JSON as `JSON.stringify` writes it: `20` and `0.000001` where serde writes `20.0` and `1e-6`.
+//!
+//! The TypeScript application measures its limits in bytes and makes its digests of such texts, so another spelling of the
+//! same value is another size and another digest.
+
+use std::io;
+
+use serde::Serialize;
+use serde_json::ser::Formatter;
+use serde_json::{Number, Serializer, Value};
+
+use crate::json_input::is_out_of_range;
+
+/// The text of a value that came from outside: what `JSON.stringify` makes of what `JSON.parse` read. Integer keys come
+/// first and ascending, a whole number that no double holds becomes the nearest one, and a number out of range is
+/// `null`.
+pub fn stringify(value: &Value) -> String {
+    let mut text = String::new();
+    push_value(&mut text, value);
+    text
+}
+
+/// The bytes of a document of this program, its members in the order they are declared in. A [`Value`] that came from
+/// outside belongs in [`stringify`], which knows a number out of range.
+pub fn to_vec<T: Serialize + ?Sized>(document: &T) -> Result<Vec<u8>, serde_json::Error> {
+    let mut bytes = Vec::new();
+    document.serialize(&mut Serializer::with_formatter(&mut bytes, Numbers))?;
+    Ok(bytes)
+}
+
+fn push_value(text: &mut String, value: &Value) {
+    match value {
+        Value::Null => text.push_str("null"),
+        Value::Bool(true) => text.push_str("true"),
+        Value::Bool(false) => text.push_str("false"),
+        Value::Number(number) => push_number(text, number),
+        Value::String(string) => push_string(text, string),
+        Value::Array(items) => {
+            text.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    text.push(',');
+                }
+                push_value(text, item);
+            }
+            text.push(']');
+        }
+        Value::Object(_) if is_out_of_range(value) => text.push_str("null"),
+        Value::Object(members) => {
+            let mut members: Vec<(&String, &Value)> = members.iter().collect();
+            // The sort is stable, so the other names stay in the order they were written in.
+            members.sort_by_key(|(name, _)| index_of(name).unwrap_or(u32::MAX));
+            text.push('{');
+            for (index, (name, member)) in members.into_iter().enumerate() {
+                if index > 0 {
+                    text.push(',');
+                }
+                push_string(text, name);
+                text.push(':');
+                push_value(text, member);
+            }
+            text.push('}');
+        }
+    }
+}
+
+fn push_number(text: &mut String, number: &Number) {
+    match number.as_f64() {
+        Some(double) if double.is_finite() => text.push_str(ryu_js::Buffer::new().format_finite(double)),
+        _ => text.push_str("null"),
+    }
+}
+
+fn push_string(text: &mut String, string: &str) {
+    text.push('"');
+    for character in string.chars() {
+        match character {
+            '"' => text.push_str("\\\""),
+            '\\' => text.push_str("\\\\"),
+            '\u{8}' => text.push_str("\\b"),
+            '\u{c}' => text.push_str("\\f"),
+            '\n' => text.push_str("\\n"),
+            '\r' => text.push_str("\\r"),
+            '\t' => text.push_str("\\t"),
+            control if control < ' ' => text.push_str(&format!("\\u{:04x}", u32::from(control))),
+            other => text.push(other),
+        }
+    }
+    text.push('"');
+}
+
+/// The integer a name stands for, when JavaScript orders it as one.
+fn index_of(name: &str) -> Option<u32> {
+    let is_plain = name == "0" || (!name.starts_with('0') && name.bytes().all(|byte| byte.is_ascii_digit()));
+    let index = if is_plain { name.parse().ok() } else { None };
+    index.filter(|index| *index != u32::MAX)
+}
+
+struct Numbers;
+
+impl Formatter for Numbers {
+    fn write_f64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: f64) -> io::Result<()> {
+        // Serde has already written `null` for one that is not finite.
+        writer.write_all(ryu_js::Buffer::new().format_finite(value).as_bytes())
+    }
+
+    fn write_f32<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: f32) -> io::Result<()> {
+        self.write_f64(writer, f64::from(value))
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "JavaScript holds the nearest double")]
+    fn write_u64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: u64) -> io::Result<()> {
+        self.write_f64(writer, value as f64)
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "JavaScript holds the nearest double")]
+    fn write_u128<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: u128) -> io::Result<()> {
+        self.write_f64(writer, value as f64)
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "JavaScript holds the nearest double")]
+    fn write_i128<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: i128) -> io::Result<()> {
+        self.write_f64(writer, value as f64)
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "JavaScript holds the nearest double")]
+    fn write_i64<W: ?Sized + io::Write>(&mut self, writer: &mut W, value: i64) -> io::Result<()> {
+        self.write_f64(writer, value as f64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{stringify, to_vec};
+    use crate::json_input;
+
+    /// What `JSON.stringify(JSON.parse(text))` answers in Bun.
+    const WRITTEN: [(&str, &str); 25] = [
+        (
+            r#"[{"ai-usage: number out of range":null}]"#,
+            r#"[{"ai-usage: number out of range":null}]"#,
+        ),
+        ("20.0", "20"),
+        ("1e3", "1000"),
+        ("-0", "0"),
+        ("-0.0", "0"),
+        ("12.50", "12.5"),
+        ("33.333333333333336", "33.333333333333336"),
+        ("1e-6", "0.000001"),
+        ("1e-7", "1e-7"),
+        ("1e20", "100000000000000000000"),
+        ("1e21", "1e+21"),
+        ("9007199254740991", "9007199254740991"),
+        ("9007199254740993", "9007199254740992"),
+        ("-9007199254740993", "-9007199254740992"),
+        ("18446744073709551615", "18446744073709552000"),
+        ("123456789012345678901234567890", "1.2345678901234568e+29"),
+        ("5e-324", "5e-324"),
+        ("1e-400", "0"),
+        ("1e400", "null"),
+        ("[1,-1e400,[]]", "[1,null,[]]"),
+        (r#"{"a":1e400,"b":{}}"#, r#"{"a":null,"b":{}}"#),
+        (
+            r#"{"b":1,"10":2,"a":3,"9":4,"01":5,"4294967295":6,"4294967294":7}"#,
+            r#"{"9":4,"10":2,"4294967294":7,"b":1,"a":3,"01":5,"4294967295":6}"#,
+        ),
+        (r#"{"a":1,"b":2,"a":3}"#, r#"{"a":3,"b":2}"#),
+        (
+            r#""\u0000\u0008\u001f\u007f\u2028\/\"\\""#,
+            "\"\\u0000\\b\\u001f\u{7f}\u{2028}/\\\"\\\\\"",
+        ),
+        (r#""\t\n\f\r\u00e9\ud83d\ude00""#, r#""\t\n\f\ré😀""#),
+    ];
+
+    #[test]
+    fn what_was_read_is_written_as_javascript_writes_it() {
+        for (text, written) in WRITTEN {
+            let value: Value = json_input::from_str(text).unwrap();
+            assert_eq!(stringify(&value), written, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_document_has_the_same_numbers_and_texts() {
+        for (text, written) in WRITTEN {
+            let value: Value = json_input::from_str(text).unwrap();
+            // Both are for a value from outside only.
+            let is_told_apart = text.contains("e400") || text.contains("4294967295");
+            if !is_told_apart {
+                assert_eq!(to_vec(&value).unwrap(), written.as_bytes(), "{text}");
+            }
+        }
+        assert_eq!(to_vec(&[0.1_f32]).unwrap(), b"[0.10000000149011612]");
+        assert_eq!(to_vec(&[f64::NAN, f64::INFINITY]).unwrap(), b"[null,null]");
+        assert_eq!(to_vec(&10_u128.pow(21)).unwrap(), b"1e+21");
+        assert_eq!(to_vec(&-(1_i128 << 126)).unwrap(), b"-8.507059173023462e+37");
+        assert_eq!(to_vec(&json!({ "b": 1, "a": 2.0 })).unwrap(), br#"{"b":1,"a":2}"#);
+    }
+}
