@@ -96,6 +96,8 @@ export class Machine {
       AI_USAGE_TEMP_ROOT: at('temporary'),
       CODEX_HOME: at('home/.codex'),
       HOME: at('home'),
+      // The TypeScript engine tells every step of a run otherwise.
+      LOG_LEVEL: 'error',
       PATH: at('programs'),
       PORT: String(port),
       TMPDIR: at('temporary'),
