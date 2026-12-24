@@ -1,7 +1,7 @@
 //! How the web server, the CLI and the MCP server talk to the engine of this machine.
 //!
-//! The rendezvous file is read again for each request, so a client follows an engine that was started again. To give up
-//! on a request is to drop its future.
+//! The rendezvous file is read again for each request, so a client follows an engine that was started again. A client of
+//! one engine keeps to that one. To give up on a request is to drop its future.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -58,9 +58,17 @@ impl Default for Timing {
 #[derive(Clone, Debug)]
 pub struct Client {
     http: reqwest::Client,
-    rendezvous: PathBuf,
-    target: TargetId,
+    address: Address,
     timing: Timing,
+}
+
+/// Where a client learns how to reach the engine.
+#[derive(Clone, Debug)]
+enum Address {
+    /// From the file, for each request.
+    File { path: PathBuf, target: TargetId },
+    /// It was told once.
+    Engine(Rendezvous),
 }
 
 struct Exchange<'a> {
@@ -81,14 +89,31 @@ impl Client {
     /// it makes a client, and fails where there are none. The engine needs no certificate, and only the program can say so
     /// on its builder.
     pub fn of_builder(builder: ClientBuilder, paths: &RuntimePaths) -> Result<Self, ControlError> {
-        Self::built(builder, &paths.rendezvous, TargetId::of(paths))
+        Self::at(
+            builder,
+            Address::File {
+                path: paths.rendezvous.clone(),
+                target: TargetId::of(paths),
+            },
+        )
     }
 
     pub fn new(rendezvous: &Path, target: TargetId) -> Result<Self, ControlError> {
-        Self::built(reqwest::Client::builder(), rendezvous, target)
+        Self::at(
+            reqwest::Client::builder(),
+            Address::File {
+                path: rendezvous.to_path_buf(),
+                target,
+            },
+        )
     }
 
-    fn built(builder: ClientBuilder, rendezvous: &Path, target: TargetId) -> Result<Self, ControlError> {
+    /// A client of this one engine. When another one takes its place, a request fails and does not reach that one.
+    pub fn of_engine(rendezvous: Rendezvous) -> Result<Self, ControlError> {
+        Self::at(reqwest::Client::builder(), Address::Engine(rendezvous))
+    }
+
+    fn at(builder: ClientBuilder, address: Address) -> Result<Self, ControlError> {
         // The token goes to this machine only: no proxy of the environment sees it, and no answer sends it elsewhere.
         // A connection serves one request, since the next one may find another engine behind the same port.
         let http = builder
@@ -99,8 +124,7 @@ impl Client {
             .map_err(|_| ControlError::known(ErrorCode::TransportFailed, Operation::Status))?;
         Ok(Self {
             http,
-            rendezvous: rendezvous.to_path_buf(),
-            target,
+            address,
             timing: Timing::default(),
         })
     }
@@ -291,7 +315,10 @@ impl Client {
     }
 
     async fn rendezvous(&self, operation: Operation, deadline: Instant) -> Result<Rendezvous, ControlError> {
-        let (path, target) = (self.rendezvous.clone(), self.target.clone());
+        let (path, target) = match &self.address {
+            Address::Engine(rendezvous) => return Ok(rendezvous.clone()),
+            Address::File { path, target } => (path.clone(), target.clone()),
+        };
         // It may wait for an engine that is just writing the file.
         let loading = tokio::task::spawn_blocking(move || Rendezvous::load(&path, &target));
         let loaded = async {

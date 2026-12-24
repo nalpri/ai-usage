@@ -29,12 +29,16 @@ dependencies = [
  "ai-usage-store",
  "ai-usage-store-writer",
  "ai-usage-work",
+ "indexmap",
  "jiff",
+ "rustix",
+ "ryu-js",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
