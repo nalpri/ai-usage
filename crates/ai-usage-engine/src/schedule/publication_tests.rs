@@ -171,35 +171,52 @@ async fn a_report_that_is_too_large_is_tried_again_when_something_changed() {
     assert_eq!(reports.count(), 1);
 }
 
-/// Whoever wants a report of all that is stored.
+/// Whoever wants a report of all that there is.
 #[tokio::test(start_paused = true)]
-async fn what_is_in_no_report_is_published_for_whoever_wants_it_unless_that_is_in_vain() {
-    let (too_large, failed) = (PublicationFailure::TooLarge, PublicationFailure::Failed);
-    for (failure, results, expected, began) in [
-        // It is known how it would end.
-        (Some(too_large), vec![], Err(Unanswered::NotPublished(too_large)), 0),
-        // The reason may be gone, and it need not be.
-        (Some(failed), vec![], Ok(()), 1),
-        (
-            Some(failed),
-            vec![Err(failed)],
-            Err(Unanswered::NotPublished(failed)),
-            1,
-        ),
-        // The report has everything.
-        (None, vec![], Ok(()), 0),
-    ] {
-        let reports = reports(results);
-        let first = failure.map(|failure| FirstPublication::Failed { failure, served: None });
-        let start = Start {
-            publications: first.map_or_else(Publications::after_a_start, Publications::new),
-            reports: Arc::clone(&reports),
-            ..Start::default()
-        };
-        let scheduled = Scheduled::start(start, Vec::new()).await;
-        let asked = scheduled.schedule.ask(Demand::PublishOwed).await;
-        assert_eq!((asked.map(|_| ()), reports.count()), (expected, began), "{failure:?}");
-    }
+async fn what_is_in_no_report_is_published_for_whoever_wants_it() {
+    let failure = PublicationFailure::TooLarge;
+    let refused = Unanswered::NotPublished(failure);
+    let reports = reports([Err(failure), Ok(()), Err(failure), Ok(())]);
+    let start = Start {
+        publications: Publications::new(FirstPublication::Failed { failure, served: None }),
+        reports: Arc::clone(&reports),
+        ..Start::default()
+    };
+    let scheduled = Scheduled::start(start, Vec::new()).await;
+    let ask = async |demand| scheduled.schedule.ask(demand).await.map(|_| ());
+    // The one at the start failed, and so may the next one.
+    assert_eq!(ask(Demand::PublishOwed).await, Err(refused));
+    assert_eq!((ask(Demand::PublishOwed).await, reports.count()), (Ok(()), 2));
+    // The report has everything.
+    assert_eq!((ask(Demand::PublishOwed).await, reports.count()), (Ok(()), 2));
+    // Something was named, and the report still has the old name.
+    assert_eq!(ask(Demand::Publish).await, Err(refused));
+    assert!(!scheduled.publication().dirty);
+    assert_eq!((ask(Demand::PublishOwed).await, reports.count()), (Ok(()), 4));
+}
+
+#[tokio::test(start_paused = true)]
+async fn nobody_has_a_second_report_made_of_what_the_one_that_is_being_made_has() {
+    let reports = reports([]);
+    reports.permits.forget_permits(1_000);
+    let scheduled = publishing(&reports, Vec::new()).await;
+    let ask = |demand| scheduled.schedule.ask(demand);
+    let (first, second, ()) = tokio::join!(
+        ask(Demand::Publish),
+        async {
+            pass(Duration::from_secs(1)).await;
+            assert!(scheduled.publication().running);
+            ask(Demand::PublishOwed).await
+        },
+        async {
+            pass(Duration::from_secs(2)).await;
+            // A second one would end as well, and be counted.
+            reports.permits.add_permits(2);
+        }
+    );
+    assert!(first.is_ok() && second.is_ok());
+    pass(Duration::from_secs(60)).await;
+    assert_eq!(reports.count(), 1);
 }
 
 #[tokio::test(start_paused = true)]

@@ -215,6 +215,36 @@ async fn sessions_are_collected_and_published() {
     assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
 
+/// The store has the new name already. Whoever wants a report of now is not given the one with the old name.
+#[tokio::test]
+async fn a_report_with_the_name_from_before_is_not_a_fresh_one() {
+    let machine = Machine::new(&answering());
+    machine.codex_wrote("one", &history("one", "/work/parser", 100));
+    let engine = machine.serve().await;
+    let fresh = Command::CollectFreshReport {
+        harness: None,
+        include_cursor: false,
+    };
+    machine.ask(fresh.clone()).await;
+    let run = |script| {
+        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        store.execute_batch(script).unwrap();
+    };
+    run("CREATE TRIGGER kept BEFORE INSERT ON served_report_revisions BEGIN SELECT RAISE(ABORT, 'kept'); END");
+    for command in [rename("Desk"), fresh.clone(), fresh.clone()] {
+        let request = Execution::new(command, 5);
+        let ended = machine.client().complete(&request, &CancellationToken::new()).await;
+        assert_eq!(ended.unwrap_err().code(), ErrorCode::CommandFailed);
+    }
+    let publication = machine.status().await.source_control.publication;
+    assert!(publication.pending_demand);
+    assert_eq!(machine.served(), [served("one", "Machine one", 100)]);
+    run("DROP TRIGGER kept");
+    machine.ask(fresh).await;
+    assert_eq!(machine.served(), [served("one", "Desk", 100)]);
+    assert_eq!(engine.stop().await.0, Some(0));
+}
+
 /// Claude Code has a file for each Session, and one for each agent that a Session started.
 #[tokio::test]
 async fn the_sessions_of_claude_code_outlive_its_transcripts() {

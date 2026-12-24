@@ -34,11 +34,12 @@ async fn ask(machine: &Machine, command: Command) -> Result<Output, ErrorCode> {
     ended.map(|completed| completed.output).map_err(|error| error.code())
 }
 
-/// Has an engine do nothing but this command. Returns its answer and what it said.
+/// Has an engine do nothing but this command, which fails. Returns its answer and what it said.
 async fn once(machine: &Machine, command: &Value) -> (Value, String) {
     let request = json!({ "command": command, "commandId": "command-1", "protocolVersion": PROTOCOL_VERSION });
     let ran = machine.run(&["once", &request.to_string()]).await;
     let said = String::from_utf8(ran.stderr).unwrap();
+    assert_eq!(ran.status.code(), Some(1), "{said}");
     (serde_json::from_slice(&ran.stdout).unwrap(), said)
 }
 
@@ -195,8 +196,8 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
     store
         .execute("DELETE FROM usage_rows WHERE row_key LIKE 'copy-%'", [])
         .unwrap();
+    assert_eq!(store.execute(changed, []).unwrap(), 1);
     drop(store);
-    assert!(ask(&machine, Command::Publish).await.is_ok());
     let Ok(Output::Collection { publication: fresh, .. }) = ask(&machine, FRESH_REPORT).await else {
         panic!("no report");
     };

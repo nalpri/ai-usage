@@ -83,7 +83,7 @@ pub(crate) enum Demand {
     /// Looks whether this engine leaves out the input of a source, and runs nothing.
     Look(SourceId),
     Publish,
-    /// Publishes, unless the report has all that is stored. It fails at once when it is known that this would.
+    /// Publishes, unless the report has every change and answers every request.
     PublishOwed,
     Run(SourceId),
     RunAllEnabled,
@@ -476,13 +476,8 @@ impl Scheduler {
             Demand::Publish | Demand::SetEnabled(..) => Some(self.demand_publication()),
             Demand::PublishOwed => match self.state.publications().owed() {
                 Owed::Nothing => None,
+                Owed::Running(request) => Some(self.await_publication(request)),
                 Owed::Publication => Some(self.demand_publication()),
-                Owed::InVain(failure) => {
-                    let (waiter, waiting) = oneshot::channel();
-                    // Whoever asked may have given up.
-                    let _is_told = waiter.send(Err(failure));
-                    Some(waiting)
-                }
             },
             Demand::Look(_) | Demand::Run(_) | Demand::RunAllEnabled | Demand::DetectAll => None,
         };
@@ -542,6 +537,11 @@ impl Scheduler {
         } else {
             self.queue_publication(0);
         }
+        self.await_publication(request)
+    }
+
+    /// The end of the publication that answers this request.
+    fn await_publication(&mut self, request: u64) -> oneshot::Receiver<Published> {
         let (waiter, waiting) = oneshot::channel();
         self.awaiting.push(AwaitsPublication {
             request,

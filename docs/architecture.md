@@ -323,8 +323,10 @@ well, because a report or a file without a source looks like a whole one. An
 engine that keeps running goes by its last look: a history that came since then
 is missed until it looks again, as by the TypeScript engine. When the report
 cannot be published, also for Sessions that were stored before, the engine keeps
-serving the last one, and a command that asks for a fresh one fails with the
-reason.
+serving the last one, and a command that asks for a fresh one fails. An engine
+that was started for this command tells the reason. With one that keeps running
+the message is `Usage engine command failed.`, as for every command that fails
+there, and the reason is in its status.
 
 The harness states the time and stops the candidate in the middle of a write.
 That code is behind the `verification` feature of `ai-usage-platform`. The build
