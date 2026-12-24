@@ -10,7 +10,7 @@ use ai_usage_domain::launch_evidence::{LaunchEvidence, LaunchKind, MAX_LAUNCHES}
 use ai_usage_domain::text_order::TextOrder;
 
 use super::names::{Name, Names};
-use super::record::{Content, Event, LaunchCall, LaunchKind as Call, Recipient, ToolResult};
+use super::record::{Content, Event, LaunchCall, LaunchKind as Call, ToolResult};
 use super::shell::{CodexCommand, ResumedThread};
 use super::sidecars::{Sidecar, Sidecars, agent_session_id};
 
@@ -19,8 +19,8 @@ const MAX_CHILDREN: usize = 512;
 
 /// What a transcript and the files beside it say of other Sessions.
 pub(super) struct Launches {
-    /// The Sessions that it started or wrote to. One whose name was cut inside a character counts, and is nobody.
-    found: Vec<Option<String>>,
+    /// The Sessions that it started or wrote to.
+    found: Vec<Child>,
     /// The places of those that a launch names.
     spawned: Vec<usize>,
     /// The places of those that only the files beside the transcript name. A copy of a Session has copies of them, so they
@@ -34,6 +34,12 @@ pub(super) struct Launches {
     /// The calls that have no id, so nothing can say what became of them.
     calls_without_id: u64,
     calls: Vec<Started>,
+}
+
+struct Child {
+    session_id: String,
+    /// Its name has half of a character. It counts, and no launch can be kept of it.
+    is_broken: bool,
 }
 
 struct Started {
@@ -70,16 +76,7 @@ impl Launches {
                     children.has_lost_results |= child.is_none();
                     (child, LaunchKind::Spawn)
                 }
-                Call::Message { to } => {
-                    let child = to.as_ref().map(|Recipient { name, is_broken }| {
-                        if *is_broken {
-                            children.add_broken(*name)
-                        } else {
-                            children.add_named(*name, names)
-                        }
-                    });
-                    (child, LaunchKind::Message)
-                }
+                Call::Message { to } => (to.map(|name| children.add_named(name, names)), LaunchKind::Message),
             };
             if launches.len() >= MAX_LAUNCHES {
                 omitted_calls += 1;
@@ -107,10 +104,7 @@ impl Launches {
         let beside: HashSet<String> = sidecars.read.iter().map(Sidecar::session_id).collect();
         let named: HashSet<usize> = spawned.iter().copied().collect();
         let places = children.found.iter().enumerate();
-        let only_beside = places.filter(|(place, id)| {
-            let is_beside = id.as_ref().is_some_and(|id| beside.contains(id));
-            is_beside && !named.contains(place)
-        });
+        let only_beside = places.filter(|(place, child)| beside.contains(&child.session_id) && !named.contains(place));
         Self {
             beside: only_beside.map(|(place, _)| place).collect(),
             found: children.found,
@@ -130,9 +124,12 @@ impl Launches {
         for call in &self.calls {
             // Of one that is past the limit nothing is known, not even that its name is broken.
             match call.child.and_then(|place| self.found.get(place)) {
-                Some(None) => evidence.is_complete = false,
-                Some(Some(child)) => evidence.add(names.text(call.key), call.kind, call.at, Some(child)),
-                None => evidence.add(names.text(call.key), call.kind, call.at, None),
+                _ if call.key.is_broken => evidence.is_complete = false,
+                Some(child) if child.is_broken => evidence.is_complete = false,
+                child => {
+                    let child = child.map(|child| child.session_id.as_str());
+                    evidence.add(names.text(call.key), call.kind, call.at, child);
+                }
             }
         }
         evidence
@@ -151,7 +148,7 @@ impl Launches {
     fn at(&self, places: &[usize]) -> Vec<String> {
         places
             .iter()
-            .filter_map(|place| self.found.get(*place)?.clone())
+            .filter_map(|place| Some(self.found.get(*place)?.session_id.clone()))
             .collect()
     }
 }
@@ -288,13 +285,10 @@ fn distinct<T: Clone + Eq + Hash>(items: impl IntoIterator<Item = T>) -> Vec<T> 
 /// The Sessions of the agents, each once.
 #[derive(Default)]
 struct Children {
-    /// `None` for one whose name was cut inside a character.
-    found: Vec<Option<String>>,
+    found: Vec<Child>,
     places: HashMap<String, usize>,
     /// The same by the names of the agents: many launches may have the same one, and it may be long.
     known: HashMap<Name, usize>,
-    /// The ones with a cut name. What is left of it may be the whole name of another one.
-    broken: HashMap<Name, usize>,
     /// A call started an agent, and nothing says which one.
     has_lost_results: bool,
 }
@@ -306,24 +300,26 @@ impl Children {
         if let Some(place) = self.places.get(&id) {
             return *place;
         }
-        let place = self.found.len();
-        self.found.push(Some(id.clone()));
+        let place = self.push(id.clone(), false);
         self.places.insert(id, place);
         place
     }
 
-    fn add_broken(&mut self, agent: Name) -> usize {
-        *self.broken.entry(agent).or_insert_with(|| {
-            self.found.push(None);
-            self.found.len() - 1
-        })
+    fn push(&mut self, session_id: String, is_broken: bool) -> usize {
+        self.found.push(Child { session_id, is_broken });
+        self.found.len() - 1
     }
 
     fn add_named(&mut self, agent: Name, names: &Names) -> usize {
         if let Some(place) = self.known.get(&agent) {
             return *place;
         }
-        let place = self.add(names.text(agent));
+        // What is left of a broken name may be the whole name of another one.
+        let place = if agent.is_broken {
+            self.push(agent_session_id(names.text(agent)), true)
+        } else {
+            self.add(names.text(agent))
+        };
         self.known.insert(agent, place);
         place
     }

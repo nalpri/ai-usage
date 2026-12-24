@@ -587,6 +587,18 @@ const launches = () => {
     ...[254, 255].map((length) =>
       transcript([ask('q', 0), calls('a', 'q', 1, to(`${'x'.repeat(length)}😀`), to('one'))]),
     ),
+    // So is one that was written broken: whom a message is for, a call and an agent. A whole one may look the same.
+    ...['a\ud800', '\udc00 b', 'a\ufffd'].map((name) =>
+      transcript([ask('q', 0), calls('a', 'q', 1, to(name), to('one'))]),
+    ),
+    ...['a\ud800', 'a\ufffd'].map((name) =>
+      transcript([
+        ask('q', 0),
+        calls('a', 'q', 1, uses('Agent', name), uses('Agent', 't')),
+        result('r', 'a', 2, name, 'done', { outcome: { agentId: 'one' } }),
+        result('s', 'a', 3, 't', 'done', { outcome: { agentId: name } }),
+      ]),
+    ),
     // What is left of it may be the whole name of another one.
     transcript([ask('q', 0), calls('a', 'q', 1, uses('Agent', `${'x'.repeat(255)}\u{fffd}`))], {
       beside: [beside('one', { toolUseId: `${'x'.repeat(255)}😀` })],

@@ -55,7 +55,7 @@ use crate::warning::CollectionWarning;
 /// Of what [`CachedTranscript`] holds and of how it is read. Another number makes the next collection read every file.
 ///
 /// What is kept has its price, so another price needs another number too.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 /// Little enough for one transaction of the store.
 const ROWS_IN_A_BATCH: usize = 500;
 
@@ -510,7 +510,7 @@ mod tests {
         assert_eq!(
             known,
             (
-                1,
+                2,
                 "24654db296d9c1ef060b1c5697f52dd6fe0f2f61c076cdd160b34df4bd7d0b25".to_owned()
             ),
             "raise CACHE_VERSION, then write it here with the digest of the prices"
