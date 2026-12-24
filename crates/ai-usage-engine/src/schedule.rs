@@ -164,6 +164,8 @@ pub(crate) type Publish = Box<dyn Fn(Execution) -> BoxFuture<'static, Result<Pub
 /// What a schedule starts with.
 pub(crate) struct Setup {
     pub(crate) clock: Clock,
+    /// From then on nothing is read at its cadence. What was queued before and what is asked for still runs.
+    pub(crate) closing: CancellationToken,
     pub(crate) collecting: Collecting,
     pub(crate) log: EventLog,
     pub(crate) publish: Publish,
@@ -188,6 +190,7 @@ impl Schedule {
         let mut scheduler = Scheduler {
             awaiting: Vec::new(),
             clock: setup.clock,
+            closing: setup.closing,
             collecting: setup.collecting,
             failures: BTreeMap::new(),
             first: BTreeSet::new(),
@@ -360,6 +363,7 @@ struct AwaitsPublication {
 struct Scheduler {
     awaiting: Vec<AwaitsPublication>,
     clock: Clock,
+    closing: CancellationToken,
     collecting: Collecting,
     /// How many times in a row each source got no answer.
     failures: BTreeMap<SourceId, u32>,
@@ -403,6 +407,7 @@ impl Scheduler {
             tokio::select! {
                 biased;
                 () = self.stopping.cancelled() => break,
+                () = self.closing.cancelled(), if !self.timers.is_empty() => self.timers.clear(),
                 () = tokio::time::sleep_until(next_look.unwrap_or_else(Instant::now)), if next_look.is_some() => {
                     self.admit_due();
                 }
@@ -800,7 +805,7 @@ impl Scheduler {
     }
 
     fn schedule_next(&mut self, source: SourceId, result: &RunResult, now: Timestamp) {
-        if self.collecting == Collecting::OnDemand {
+        if self.collecting == Collecting::OnDemand || self.closing.is_cancelled() {
             return;
         }
         let due_in = self.next_delay(source, result);

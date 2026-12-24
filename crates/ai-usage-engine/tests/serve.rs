@@ -385,6 +385,38 @@ async fn a_command_that_a_stop_ends_is_told_so() {
     assert_eq!(stopped, (Some(0), String::new()));
 }
 
+/// The engine waits for a command that changed something, and that one for a source. Neither waits for ever.
+#[tokio::test]
+async fn a_source_that_does_not_end_keeps_no_engine() {
+    let machine = Machine::new(STUBBORN);
+    let engine = machine.serve().await;
+    machine.has("home/arrived").await;
+    let enabling = Command::SetSourceEnabled {
+        enabled: true,
+        source_id: CODEX,
+    };
+    let client = machine.client();
+    let mut changes = client.changes();
+    assert!(matches!(changes.next().await.unwrap().payload, Payload::Status(_)));
+    let admitted = client.execute(&enabling, &CommandId::random()).await;
+    assert!(admitted.is_ok_and(|result| result.admission.is_ok()));
+    // It has changed the configuration, and waits for the source.
+    machine.has("home/.config/ai-usage/config.json").await;
+    let told = Instant::now();
+    engine.signal(Signal::TERM);
+    // Whoever asked for it is told so before the engine is gone.
+    let ended = loop {
+        if let Payload::CommandCompleted(completion) = changes.next().await.unwrap().payload {
+            break completion.outcome.map_err(|error| error.code);
+        }
+    };
+    assert_eq!(ended, Err(ErrorCode::CommandFailed));
+    let said = "usage-engine commandFailure=set-source-enabled reason=stopping\n";
+    assert_eq!(engine.ended().await, (Some(0), said.to_owned()));
+    assert!(told.elapsed() < LONGEST / 2, "{:?}", told.elapsed());
+    machine.has_no_client_left().await;
+}
+
 #[tokio::test]
 async fn a_setting_that_no_engine_takes_is_refused_before_anything_is_made() {
     let machine = Machine::new("");

@@ -43,7 +43,8 @@ use crate::{events, log_settings, private_directory, publication, recovery, sour
 const QUOTA_HELPERS: &str = "quota-helpers";
 /// How long what blocks on the disk may go on once the engine was told to stop. SQLite undoes what is not done then.
 const GIVING_UP: Duration = Duration::from_secs(20);
-/// How long the commands may take to end when the engine stops: longer than the source they wait for.
+/// How long the commands may take to end when the engine stops, with the sources, and then once more without them: longer
+/// than a source takes to end.
 const SETTLING: Duration = Duration::from_secs(15);
 
 /// What an engine is started with.
@@ -220,6 +221,7 @@ async fn hold_store<Done>(
     let (done, left) = match Runtime::start(settings, collecting, &store, stopping).await {
         Ok(runtime) => {
             let (done, left) = work(&runtime).await;
+            runtime.settle().await;
             // What still runs then can still write.
             let is_over = tokio::time::timeout(GIVING_UP, runtime.stop()).await.is_ok();
             (done, if is_over { left } else { Left::Work })
@@ -301,6 +303,7 @@ struct Runtime {
     board: Arc<Board>,
     commands: Arc<Commands>,
     executing: [JoinHandle<()>; 2],
+    /// Ends the schedule.
     halting: CancellationToken,
     scheduling: JoinHandle<()>,
 }
@@ -388,6 +391,7 @@ impl Runtime {
         let told = Arc::clone(&board);
         let starting = Schedule::start(Setup {
             clock: *clock,
+            closing: commands.closing(),
             collecting,
             log: log.clone(),
             publish: Box::new(move |event| {
@@ -432,17 +436,20 @@ impl Runtime {
         })
     }
 
-    /// Stops the sources and takes no more commands. Returns once those that ran were told to have ended, unless one of
-    /// them does not end.
+    /// Takes no more commands, starts nothing by itself any more, and stops the sources. Returns once the commands that ran were told to have ended, unless one
+    /// of them does not end.
+    ///
+    /// One that has changed something may still wait for a source, or for the report that shows the change. So the sources
+    /// are stopped after it, but not for ever.
     async fn settle(&self) {
         self.commands.close();
+        drop(tokio::time::timeout(SETTLING, self.commands.settled()).await);
         self.halting.cancel();
         drop(tokio::time::timeout(SETTLING, self.commands.settled()).await);
     }
 
     /// Waits for the programs the sources started, and for the commands that cannot be stopped.
     async fn stop(self) {
-        self.settle().await;
         let [ordinary, overtaking] = self.executing;
         // None of them fails: what a command or a source does wrong ends with it.
         drop(tokio::join!(self.scheduling, ordinary, overtaking));
