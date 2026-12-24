@@ -239,6 +239,7 @@ jobs:
           cargo test --locked --package ai-usage-store-writer --test branches -- --ignored
           HOMES=100 cargo test --locked --package ai-usage-sources --test codex_sessions -- --ignored
           HOMES=100 cargo test --locked --package ai-usage-sources --test opencode_sessions -- --ignored
+          REGISTRIES=100 cargo test --locked --package ai-usage-engine --test desktop_registries -- --ignored
 
   # Builds the production candidate, and opens its pages in a browser through its
   # own web server. The pages are those of the application, so a change of either
