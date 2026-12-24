@@ -2,8 +2,11 @@
 //! `packages/local-collectors/src/collectors/opencode.ts` and of what it reads with.
 //!
 //! OpenCode keeps all its Sessions in one database, and those of its stable release may be in a second one. Every
-//! collection gives every Session: a database that did not change since the last one is not opened, for what was read of it
-//! is kept in a cache. One that cannot be read is told, and its Sessions keep the rows they have.
+//! collection gives every Session. What was read of a database is kept in a cache, and one that did not change since is not
+//! opened, unless it was read within a minute of its last writing: a commit may be missing then, so it is read again.
+//!
+//! One that cannot be read is told, unless it is as it was when it was read: what is kept of it counts then. The Sessions
+//! that no other database has keep the rows they have. Another one that has them decides alone, and can retire them.
 //!
 //! What it says of Skills has no place in the store yet, so it is not read.
 
