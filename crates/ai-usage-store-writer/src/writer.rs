@@ -1,5 +1,7 @@
 //! The connection that changes a store.
 
+use std::convert::Infallible;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -70,12 +72,31 @@ impl StoreWriter {
         operation: &'static str,
         write: impl FnOnce(&Transaction<'_>) -> Result<T, StoreFailure>,
     ) -> Result<T, StoreError> {
+        let written = self.transaction_unless_given_up(operation, |transaction| {
+            write(transaction).map(ControlFlow::<Infallible, T>::Continue)
+        })?;
+        match written {
+            ControlFlow::Continue(value) => Ok(value),
+            ControlFlow::Break(never) => match never {},
+        }
+    }
+
+    /// A [`Self::transaction`] that `write` can end without a failure, and then nothing of it is stored.
+    pub(crate) fn transaction_unless_given_up<T, Reason>(
+        &mut self,
+        operation: &'static str,
+        write: impl FnOnce(&Transaction<'_>) -> Result<ControlFlow<Reason, T>, StoreFailure>,
+    ) -> Result<ControlFlow<Reason, T>, StoreError> {
         let Self { connection, path } = self;
         let attempt = || {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let value = write(&transaction)?;
-            transaction.commit()?;
-            Ok(value)
+            let written = write(&transaction)?;
+            if written.is_continue() {
+                transaction.commit()?;
+            } else {
+                transaction.rollback()?;
+            }
+            Ok(written)
         };
         attempt().map_err(|failure: StoreFailure| StoreError::writing(operation, path, failure))
     }

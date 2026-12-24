@@ -145,9 +145,9 @@ impl ConfigFiles {
         ensured.map_err(|fault| ConfigError::new(Operation::WriteMachine, &path, fault))
     }
 
-    /// Gives another name to the machine the engine runs under, and answers what the file says now. A file that is damaged
-    /// or holds another identity by now is refused and never replaced. One that is gone is written again. Waits as
-    /// [`Self::ensure_machine`] does.
+    /// Gives another name to the machine the engine runs under, and answers what the file says now. What this version does
+    /// not know is kept in a file of this machine. One that is gone or damaged, or holds another identity by now, is
+    /// written again with the identity in use. Waits as [`Self::ensure_machine`] does.
     pub fn rename_machine(&self, machine: &Machine, label: &str, clock: &Clock) -> Result<Machine, ConfigError> {
         let path = self.machine_file();
         rename_machine_at(&path, machine, label, clock)
@@ -174,35 +174,16 @@ fn draft_of(text: &str, path: &Path) -> Result<HomeDraft, ConfigFault> {
 
 fn rename_machine_at(path: &Path, machine: &Machine, label: &str, clock: &Clock) -> Result<Machine, ConfigFault> {
     let lock = ConfigLock::acquire(path, clock, deadline())?;
-    let there = private_files::read_text(path)?;
-    write_label(path, &lock, there.as_deref(), machine, label)
-}
-
-fn write_label(
-    path: &Path,
-    lock: &ConfigLock,
-    there: Option<&str>,
-    machine: &Machine,
-    label: &str,
-) -> Result<Machine, ConfigFault> {
-    // Without a file, the identity in use is still the one of this machine.
-    let in_use = text_of(machine.document());
-    let current = there.unwrap_or(&in_use);
-    if machine_of(current, path)?.id != machine.id {
-        return Err(ConfigFault::OtherMachine(path.to_path_buf()));
-    }
-    let exact = ExactJson::read(current).map_err(|_| ConfigFault::MachineNotJson)?;
+    let is_of_this_machine = |text: &String| machine_of(text, path).is_ok_and(|there| there.id == machine.id);
+    // What cannot be read is replaced too, unless it is no private file.
+    let there = private_files::read_text(path).ok().flatten().filter(is_of_this_machine);
+    let current = there.unwrap_or_else(|| text_of(machine.document()));
+    let exact = ExactJson::read(&current).map_err(|_| ConfigFault::MachineNotJson)?;
     let mut document = members_of(&exact);
     document.insert("label".to_owned(), exact.adopted(Value::from(label)));
     let text = exact.spelled(&text_of(&document)).into_owned();
     let renamed = machine_of(&text, path)?;
-    if there.is_some() {
-        lock.replace(&text)?;
-    } else if !lock.create(&text)? {
-        // Somebody published an identity since: it is the one of this machine now.
-        let published = private_files::read_text(path)?;
-        return write_label(path, lock, published.as_deref(), machine, label);
-    }
+    lock.replace(&text)?;
     Ok(renamed)
 }
 
@@ -303,17 +284,5 @@ mod tests {
         let text = r#"{"id":"machine-1","label":"Desk"}"#;
         std::fs::write(&path, text).unwrap();
         assert_eq!(first_identity(&path, &lock).unwrap().id, "machine-1");
-        // The engine that renames has lost its file, and another writer made one.
-        let in_use = Machine::new("Engine");
-        let refused = write_label(&path, &lock, None, &in_use, "Desk").unwrap_err();
-        assert!(matches!(refused, ConfigFault::OtherMachine(_)), "{refused}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-        // The same identity takes the name.
-        let same = machine_at(&path).unwrap().unwrap();
-        assert_eq!(
-            write_label(&path, &lock, None, &same, "Office").unwrap().label,
-            "Office"
-        );
-        assert_eq!(machine_at(&path).unwrap().unwrap().label, "Office");
     }
 }

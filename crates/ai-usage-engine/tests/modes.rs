@@ -63,12 +63,18 @@ async fn one_command_runs_and_leaves_nothing_but_what_it_stored() {
     assert!(!machine.path("state/rendezvous.json").exists());
 
     let renaming = json!({ "command": "set-machine-label", "label": "Another name" });
-    let failed = machine.run(&["once", &request(&renaming)]).await;
+    let renamed = machine.run(&["once", &request(&renaming)]).await;
+    assert_eq!(renamed.status.code(), Some(0), "{renamed:?}");
+    let label = &document(&renamed)["completion"]["output"]["machine"]["label"];
+    assert_eq!(label, "Another name");
+
+    let refused = json!({ "command": "run-source", "sourceId": "claude.sessions" });
+    let failed = machine.run(&["once", &request(&refused)]).await;
     assert_eq!(failed.status.code(), Some(1), "{failed:?}");
     let outcome = document(&failed);
     assert_eq!(outcome["completion"]["state"], "failed");
     assert_eq!(outcome["completion"]["error"]["code"], "command-failed");
-    let expected = "usage-engine commandFailure=set-machine-label reason=configuration-not-writable\n";
+    let expected = "usage-engine commandFailure=run-source reason=source-not-collected\n";
     assert!(errors(&failed).contains(expected), "{failed:?}");
 
     let engine = machine.serve().await;

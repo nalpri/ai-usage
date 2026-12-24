@@ -8,6 +8,7 @@
 mod rows_steps;
 
 use std::io::{BufRead as _, BufReader, Read as _};
+use std::ops::ControlFlow;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant};
 use ai_usage_domain::stored_row::RowMachine;
 use ai_usage_domain::usage_row::UsageRow;
 use ai_usage_store_writer::StoreWriter;
-use ai_usage_store_writer::rows::import::import_batch;
+use ai_usage_store_writer::rows::import::import_collection;
 use ai_usage_store_writer::rows::relabel::update_machine_label;
 use ai_usage_store_writer::rows::retire::retire_sessions;
 use rows_steps::{clock, collected};
@@ -27,13 +28,17 @@ use tempfile::TempDir;
 
 /// Tells this test program to be the process that is killed.
 const STORE: &str = "STORE_WRITER_TEST_ROWS_KILLED";
+/// Makes that process stop in the middle of its first collection.
+const HOLDS: &str = "STORE_WRITER_TEST_ROWS_HOLDS";
 const SESSIONS: i64 = 120;
+const ROWS_IN_A_BATCH: usize = 20;
 const KILLS: u32 = 60;
 const SIGKILL: i32 = 9;
 /// How long one process may take to reach the operation that it is killed in.
 const PATIENCE: Duration = Duration::from_secs(60);
 /// What the process says before each of its operations, with the pass that is stored by then.
 const OPERATIONS: [&str; 3] = ["import after", "relabel after", "retire after"];
+const HOLDING: &str = "holding after";
 
 fn rows(pass: i64) -> Vec<UsageRow> {
     (0..SESSIONS)
@@ -48,6 +53,17 @@ fn rows(pass: i64) -> Vec<UsageRow> {
             }))
         })
         .collect()
+}
+
+/// Stores a pass in batches. `before` is told how many of them were written.
+fn import(writer: &mut StoreWriter, pass: i64, label: i64, before: impl Fn(usize)) {
+    let rows = rows(pass);
+    let batches = rows.chunks(ROWS_IN_A_BATCH).enumerate().map(|(written, batch)| {
+        before(written);
+        ControlFlow::<(), _>::Continue(batch.to_vec())
+    });
+    let stored = import_collection(writer, &machine(label), batches, clock().now()).unwrap();
+    assert!(stored.is_continue());
 }
 
 fn sessions() -> Vec<String> {
@@ -92,7 +108,7 @@ fn pass_of(store: &Path) -> i64 {
     pass
 }
 
-/// Does its work only in the process that [`a_kill_leaves_a_whole_batch_or_none`] starts.
+/// Does its work only in the process that [`Storing`] starts.
 #[test]
 fn killed_process() {
     let Some(store) = std::env::var_os(STORE) else {
@@ -102,12 +118,17 @@ fn killed_process() {
     let mut pass = pass_of(store);
     let mut writer = StoreWriter::open(store, &clock()).unwrap();
     let sessions = sessions();
+    let holds = std::env::var_os(HOLDS).is_some();
     loop {
         pass += 1;
         let now = clock().now();
-        let rows = rows(pass);
         println!("\n{} {}", OPERATIONS[0], pass - 1);
-        import_batch(&mut writer, &machine(pass - 1), rows, now).unwrap();
+        import(&mut writer, pass, pass - 1, |written| {
+            if holds && written == 3 {
+                println!("\n{HOLDING} {}", pass - 1);
+                std::thread::sleep(PATIENCE);
+            }
+        });
         println!("\n{} {pass}", OPERATIONS[1]);
         update_machine_label(&mut writer, &machine(pass), now).unwrap();
         println!("\n{} {pass}", OPERATIONS[2]);
@@ -119,10 +140,9 @@ fn killed_process() {
 fn times_of(store: &Path) -> [Duration; 3] {
     let mut writer = StoreWriter::open(store, &clock()).unwrap();
     // The process changes rows that are there already.
-    import_batch(&mut writer, &machine(0), rows(1), clock().now()).unwrap();
-    let rows = rows(2);
+    import(&mut writer, 1, 0, |_| {});
     let begun = Instant::now();
-    import_batch(&mut writer, &machine(0), rows, clock().now()).unwrap();
+    import(&mut writer, 2, 0, |_| {});
     let imported = begun.elapsed();
     update_machine_label(&mut writer, &machine(1), clock().now()).unwrap();
     let relabelled = begun.elapsed();
@@ -148,9 +168,17 @@ impl Drop for Storing {
 
 impl Storing {
     fn start(store: &Path) -> Self {
-        let mut process = Command::new(std::env::current_exe().unwrap())
+        Self::run(Command::new(std::env::current_exe().unwrap()).env(STORE, store))
+    }
+
+    fn start_and_hold(store: &Path) -> Self {
+        let mut process = Command::new(std::env::current_exe().unwrap());
+        Self::run(process.env(STORE, store).env(HOLDS, "1"))
+    }
+
+    fn run(command: &mut Command) -> Self {
+        let mut process = command
             .args(["--exact", "killed_process", "--nocapture"])
-            .env(STORE, store)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -220,7 +248,20 @@ impl Storing {
 }
 
 #[test]
-fn a_kill_leaves_a_whole_batch_or_none() {
+fn a_kill_between_two_batches_leaves_nothing_of_the_collection() {
+    let directory = TempDir::new().unwrap();
+    let store = directory.path().join("usage-store.sqlite");
+    let mut writer = StoreWriter::open(&store, &clock()).unwrap();
+    import(&mut writer, 1, 1, |_| {});
+    drop(writer);
+    let mut storing = Storing::start_and_hold(&store);
+    assert_eq!(storing.comes_to(HOLDING), 1);
+    storing.kill();
+    assert_eq!(pass_of(&store), 1);
+}
+
+#[test]
+fn a_kill_leaves_a_whole_collection_or_none() {
     let directory = TempDir::new().unwrap();
     let store = directory.path().join("usage-store.sqlite");
     drop(StoreWriter::open(&store, &clock()).unwrap());

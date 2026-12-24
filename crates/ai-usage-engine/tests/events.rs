@@ -283,6 +283,36 @@ async fn standard_error_gets_the_lines_of_the_log() {
 }
 
 #[tokio::test]
+async fn a_collection_of_histories_is_told_with_its_failure() {
+    const SESSIONS: SourceId = SourceId::CodexSessions;
+    let machine = Machine::new(&answering());
+    let sessions = machine.path("home/.codex/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let engine = machine.serve().await;
+    machine.ran(SESSIONS).await;
+    std::fs::remove_dir(&sessions).unwrap();
+    std::fs::write(&sessions, "").unwrap();
+    let again = Execution::new(Command::RunSource { source_id: SESSIONS }, 5);
+    let ended = machine.client().complete(&again, &CancellationToken::new()).await;
+    assert!(ended.is_err());
+    engine.stop().await;
+    let events = story::events(&machine).into_iter();
+    let told = events.filter(|event| event["annotations"]["sourceId"] == "codex.sessions");
+    let told: Vec<_> = told
+        .map(|event| {
+            let notes = &event["annotations"];
+            (
+                event["outcome"].to_string(),
+                notes["domainOutcome"].to_string(),
+                notes["changed"].to_string(),
+            )
+        })
+        .collect();
+    let of = |outcome: &str, domain: &str| (format!("{outcome:?}"), format!("{domain:?}"), "false".to_owned());
+    assert_eq!(told, [of("success", "success"), of("failure", "failed")]);
+}
+
+#[tokio::test]
 async fn nobody_has_to_read_standard_error() {
     let machine = machine();
     for (runs, is_closed) in [(1, true), (2, false)] {
