@@ -69,6 +69,7 @@ export const DELEGATION_MUTATIONS: readonly Mutation[] = [
     scenario: delegationJobs,
   },
   {
+    // It fails late, once the review is over: what is asked next would otherwise meet it running or not, by chance.
     fault: {
       file: COMMANDS,
       from: '      return renderDelegationJob(await readJobView(dependencies, command.args.jobId), command.args.json);',
@@ -76,13 +77,14 @@ export const DELEGATION_MUTATIONS: readonly Mutation[] = [
       to: `      {
         const view = await readJobView(dependencies, command.args.jobId);
         if (view.reservation.held) {
+          await new Promise((resolve) => setTimeout(resolve, 5000));
           throw new CliDelegationError('store-missing', 'The job is busy.');
         }
         return renderDelegationJob(view, command.args.json);
       }`,
     },
     id: 'status-fails-while-a-review-runs',
-    invariants: ['endings', 'one-key-one-job', 'result', 'three-separate-facts'],
+    invariants: ['endings', 'result', 'three-separate-facts'],
     parity: { 'parity.result': ['reviewed'] },
     scenario: delegationJobs,
   },
