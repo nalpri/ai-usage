@@ -176,6 +176,10 @@ const OBSERVATIONS = [
   credits(1, [credit({ status: 'lost' })]),
   credits(1, [credit({ surprise: 1 })]),
   credits(1, [credit({ expiresAt: '2026-08-01T00:00:00Z' })]),
+  // An observation may be from before the year 0, and a credit may not: its instants have at most 24 characters.
+  observation({ observedAt: '-000001-07-15T10:00:00.000Z' }),
+  credits(1, [credit({ expiresAt: '-000001-07-15T10:00:00.000Z' })]),
+  credits(1, [credit({ grantedAt: '-000001-07-15T10:00:00.000Z' })]),
   credits(1, [without('grantedAt', credit())]),
   credits(
     64,

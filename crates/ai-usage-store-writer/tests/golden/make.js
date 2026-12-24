@@ -190,6 +190,11 @@ const QUOTA_STEPS = [
   ]),
   respelled('first_observed_at', 'never'),
   importing([reading('16T10:31', 40, { accountScope: 'account-d' })]),
+  // The last day that has a spelling of four digits.
+  importing([
+    reading('16T10:31', 40, { accountScope: 'account-e', observedAt: '9999-12-31T10:00:00.000Z' }),
+    reading('16T10:31', 40, { accountScope: 'account-e', observedAt: '9999-12-31T10:01:00.000Z' }),
+  ]),
 ];
 
 const QUOTA_TABLES = {

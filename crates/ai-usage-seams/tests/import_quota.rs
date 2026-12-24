@@ -100,6 +100,43 @@ fn a_text_cut_inside_a_character_is_stored_with_the_replacement_character() {
     assert_eq!(stored, (b"pro \xef\xbf\xbd".to_vec(), b"\xef\xbf\xbd".to_vec()));
 }
 
+/// The words and the empty store of the reference.
+#[test]
+fn a_number_out_of_range_refuses_the_batch() {
+    let directory = TempDir::new().unwrap();
+    let store = directory.path().join("usage-store.sqlite");
+    for (member, others) in [
+        (r#""limitSeconds":1e400"#, r#""usedPercent":20"#),
+        (r#""usedPercent":-1e400"#, r#""limitSeconds":null"#),
+    ] {
+        let mut out_of_range = observation();
+        out_of_range["windows"] = json!(["WINDOW"]);
+        let window = format!(
+            r#"{{"blocked":false,"group":null,"id":"weekly","label":"7d","remainingPercent":null,"resetsAt":null,"scope":"global",{member},{others}}}"#
+        );
+        let items = json!([{ "observation": observation() }, { "observation": out_of_range }]);
+        let input = json!({ "dbPath": store, "importedAt": "2026-07-15T12:00:00.000Z", "items": items })
+            .to_string()
+            .replace(r#""WINDOW""#, &window);
+        let output = call(&["import-quota"], &input);
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "{{\"failure\":\"UsageStoreError: importProviderQuotaBatch {}: Provider quota observation failed strict \
+                 validation\"}}\n",
+                store.display()
+            )
+        );
+    }
+    let stored: i64 = StoreSnapshot::open(&store)
+        .unwrap()
+        .read("count", |connection| {
+            Ok(connection.query_row("SELECT COUNT(*) FROM provider_quota_observations", [], |row| row.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(stored, 0);
+}
+
 #[test]
 fn a_seam_that_cannot_be_reached_answers_nothing() {
     for (arguments, input, code) in [
