@@ -9,7 +9,8 @@
     "./report": "./generated/report.ts",
     "./session": "./generated/session.ts",
     "./schemas": "./generated/schemas.ts",
-    "./sync": "./generated/sync.ts"
+    "./sync": "./generated/sync.ts",
+    "./workThreads": "./generated/workThreads.ts"
   },
   "scripts": {
     "build": "bun run generate",

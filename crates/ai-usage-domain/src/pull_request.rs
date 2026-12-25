@@ -8,7 +8,7 @@ use url::Url;
 
 use crate::instant::Instant;
 use crate::text::{is_longer, trimmed};
-use crate::work_link::is_pull_request_key;
+use crate::work_link::PullRequestKey;
 
 /// The only host that pull requests are looked at on.
 pub const GITHUB: &str = "github.com";
@@ -63,12 +63,12 @@ impl PullRequestLink {
 
     /// From the key of a link of a task: `host/owner/name#number`. A task may name what is no pull request of GitHub.
     pub fn of_key(key: &str) -> Option<Self> {
-        if !is_pull_request_key(key) {
-            return None;
-        }
-        let (path, number) = key.rsplit_once('#')?;
-        let (host, repository) = path.split_once('/')?;
-        Some(Self::listed(host, repository, number.parse().ok()?))
+        let PullRequestKey {
+            host,
+            repository,
+            number,
+        } = PullRequestKey::parse(key)?;
+        Some(Self::listed(host, repository, number))
     }
 
     /// From an address that a Session recorded: `https://host/owner/name/pull/number`, and nothing after it.

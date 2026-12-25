@@ -13,6 +13,7 @@ import {
   choice,
   flagged,
   integer,
+  later,
   literal,
   type Mismatch,
   none,
@@ -214,6 +215,23 @@ describe('a check of a list', () => {
     expect(check(['one', 'two'])).toBeNull();
     expect(check(['one', 'two', 'three'])).toEqual({ expected: 'a list of at most 2 items', path: '' });
     expect(array(text())([])).toBeNull();
+  });
+});
+
+describe('a check of a type inside itself', () => {
+  interface Node {
+    readonly children: readonly Node[];
+    readonly name: string;
+  }
+  const checkNode: Check<Node> = object<Node>({ children: array(later(() => checkNode)), name: text() });
+
+  test('goes down to the last one', () => {
+    const leaf = { children: [], name: 'leaf' };
+    expect(checkNode({ children: [leaf, { children: [leaf], name: 'inner' }], name: 'root' })).toBeNull();
+    expect(checkNode({ children: [leaf, { children: [{ ...leaf, name: 1 }], name: 'inner' }], name: 'root' })).toEqual({
+      expected: 'a text',
+      path: '.children[1].children[0].name',
+    });
   });
 });
 

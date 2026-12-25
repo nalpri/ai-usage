@@ -7,9 +7,10 @@ import { runPromise } from 'effect/Effect';
 import { staticQuotaReadings } from './quota-fixture';
 import { publishReport, staticSessions } from './report-fixture';
 import { webCommand } from './web-program';
+import { storeTasks } from './work-fixture';
 
 /**
- * A web server and its pages, over a synthetic store in a home made for the run: quotas, and a report of 5,000 Sessions.
+ * A web server and its pages, over a synthetic store in a home made for the run: quotas, a report of 5,000 Sessions, and tasks.
  * The server has the clock of the machine, so everything is dated from the start of the run. Nothing else is in that
  * home, and nothing else is started.
  */
@@ -45,6 +46,7 @@ try {
     }),
   );
   await publishReport({ dbPath, now, revision: 'revision-one', sessions: staticSessions(now) });
+  await storeTasks(dbPath, now);
 
   const server = Bun.spawn([...webCommand()], {
     cwd: home,

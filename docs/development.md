@@ -491,13 +491,13 @@ checkout, with a script in the place of the Codex client:
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
 ```
 
-The scenarios about the Overview, the Observatory, campaigns, the machines and what
-the server refuses hold for the application in use too. After `bun run build`, this
+The scenarios about the Overview, the Observatory, campaigns, tasks, the machines and
+what the server refuses hold for the application in use too. After `bun run build`, this
 opens them there. It tells whether an expectation is the application's or only that of its port:
 
 ```sh
 AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
-  bun run --cwd apps/web test:e2e-static campaigns observatory overview refused sync
+  bun run --cwd apps/web test:e2e-static campaigns observatory overview refused sync e2e/work
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

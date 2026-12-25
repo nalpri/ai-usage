@@ -101,6 +101,19 @@ describe('two descriptions', () => {
     expect(between(named, { answer: text })).toEqual([]);
   });
 
+  test('say once what differs in an object with a list of others like it', () => {
+    const answer = (members: Readonly<Record<string, unknown>>) => ({
+      answer: { $ref: '#/components/schemas/Node' },
+      schemas: {
+        Node: objectOf({ children: { items: { $ref: '#/components/schemas/Node' }, type: 'array' }, ...members }),
+      },
+    });
+    expect(between(answer({ one: text }), answer({ one: text }))).toEqual([]);
+    expect(between(answer({ one: text }), answer({ one: count }))).toEqual([
+      '/api/v1/thing/ask answer.one: number is not accepted, text is',
+    ]);
+  });
+
   test('say where a new member stands', () => {
     const answer = (members: Readonly<Record<string, unknown>>) => ({
       answer: objectOf({ points: { items: objectOf(members), type: 'array' } }),

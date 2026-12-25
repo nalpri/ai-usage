@@ -6,7 +6,7 @@ import {
   ReportBootstrapUnavailableError,
   ReportReadUnavailableError,
 } from '#lib/features/report/core/report-errors.ts';
-import { createLimitedWebRpcClient, UnreachableServerError } from './rpc-client.ts';
+import { createLimitedWebRpcClient, UnreachableServerError, UnreadableAnswerError } from './rpc-client.ts';
 
 /**
  * How long an address waits for its answers before its page is shown. The server of the application in use waits for them
@@ -25,7 +25,10 @@ export const openingRpcClient = (...limits: readonly AbortSignal[]): WebContract
   );
 
 const UNAVAILABLE = 503;
-/** What an operation that a server does not have is told with: a 404 would be shown as an address without a page. */
+/**
+ * What an answer that this page cannot read is told with, and an operation that a server does not have: a 404 would be
+ * shown as an address without a page.
+ */
 const OF_ANOTHER_SERVER = 502;
 
 /** How the page of the address tells that a read of the server failed. Whatever else is thrown is a failure of this page. */
@@ -35,6 +38,9 @@ const failedReading = (cause: unknown): { readonly message: string; readonly sta
   }
   if (cause instanceof UnreachableServerError) {
     return { message: cause.failure.message, status: UNAVAILABLE };
+  }
+  if (cause instanceof UnreadableAnswerError) {
+    return { message: cause.message, status: OF_ANOTHER_SERVER };
   }
   // These come with an answer, and are thrown by who reads it.
   if (
