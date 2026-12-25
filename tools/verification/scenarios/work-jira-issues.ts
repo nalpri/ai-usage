@@ -8,17 +8,17 @@ import { machineFiles } from './synthetic';
 import { changesOf, configured, mine, readingJira, upTo } from './synthetic-jira';
 import { followedIn, WITHOUT_A_HOME, waitsIn } from './work-followed';
 import { prepared } from './work-stores';
-import { LATER_TICKETS, TICKETS } from './work-tickets';
+import { LATER_TICKETS, NOT_THERE_LATER, TICKETS } from './work-tickets';
 
 const caseId = (name: string): string => `work.jira-issues/${name}`;
 const { toldFrom } = followedIn('work-tickets');
 
 const shop = (...numbers: readonly number[]): string[] => numbers.map((number) => `SHOP-${number}`);
-/** Those of the tasks. */
-const OF_TASKS = shop(1, 5, 6, ...upTo(11, 9), ...upTo(24, 5));
+/** Those of the tasks, the one that was linked last first. */
+const OF_TASKS = shop(32, 1, 5, 6, ...upTo(11, 9), ...upTo(24, 5), 31);
 /**
  * Those of the tasks, those that the branches of followed requests name, the one seen last first, that of Claude Desktop, and
- * then ours. SHOP-91 is named by a request that is one too many to be read. The last five are left to the next run.
+ * then ours. SHOP-91 is named by a request that is one too many to be read. The last seven are left to the next run.
  */
 const FOLLOWED = [...OF_TASKS, ...shop(90, 8, 7, 9, 10, 20, 21, 40)];
 const [LOOKED_AT, LEFT] = [FOLLOWED.slice(0, 20), FOLLOWED.slice(20)];
@@ -38,10 +38,10 @@ export const workJiraIssues: Scenario = {
     ...sharedCases('work.jira-issues'),
     {
       expected: {
-        first: { changes: [], seen: shop(1, 5, 6, 7, 8, ...upTo(11, 9), ...upTo(24, 5), 90).join(' '), sites: 0 },
+        first: { changes: [], seen: shop(1, 5, 6, ...upTo(11, 9), ...upTo(24, 5), 31, 32, 90).join(' '), sites: 0 },
         later: {
           changes: [changesOf([...LEFT, ...LOOKED_AT], 7)],
-          seen: shop(9, 10, 12, 14, 18, 20, 21, 40).join(' '),
+          seen: shop(...upTo(7, 4), 12, 14, 18, 20, 21, 40).join(' '),
           sites: 0,
         },
       },
@@ -49,8 +49,12 @@ export const workJiraIssues: Scenario = {
       project: eachAsked,
     },
     {
-      // What the run before left to do is done before what changed since.
-      expected: { first: LOOKED_AT.join(' '), later: [...LEFT, ...shop(12, 14, 18)].join(' ') },
+      // What the run before left to do is done before what changed since. Of one there was a look of this moment already,
+      // and it stays.
+      expected: {
+        first: [...shop(31), ...LOOKED_AT.filter((key) => key !== 'SHOP-31')].join(' '),
+        later: [...LEFT, ...shop(12, 14, 18)].join(' '),
+      },
       id: caseId('in-which-order'),
       project: (observation) =>
         Object.fromEntries(
@@ -78,6 +82,8 @@ export const workJiraIssues: Scenario = {
         'Waits, and was never seen': [WAITS, FOLLOWS],
         'Waits, and was seen at that moment': [FOLLOWS, FOLLOWS],
         'Waits, and was seen at the moment of the change': [FOLLOWS, FOLLOWS],
+        // What Jira says now is not stored, so nothing ends with it.
+        'Waits, and was seen at the moment of the look': [WAITS, WAITS],
         'Waits, and was seen before': [FOLLOWS, FOLLOWS],
         'Waits, and was seen before that alone': [WAITS, WAITS],
       },
@@ -90,7 +96,7 @@ export const workJiraIssues: Scenario = {
           changedTo('Waits for what changes at this moment', 28, { updated: '15T10:05' }),
           changedTo('Waits, and had another status five looks ago', 19, { seen: '13T12:00' }),
           changedTo('Waits, and had another status in between', 17, { before: 'n'.repeat(96) }),
-          changedTo('Waits, and was seen at that moment', 25, { seen: '13T09:00' }),
+          changedTo('Waits, and was seen at that moment', 25, { after: 'in progress', seen: '13T09:00' }),
           changedTo('Waits, and was seen at the moment of the change', 27, { seen: '14T18:30' }),
           changedTo('Waits, and was seen before', 11),
         ],
@@ -99,7 +105,8 @@ export const workJiraIssues: Scenario = {
             '(Jira status In Progress -> To Do; source updated at 2026-07-15T10:05:00.001Z; ' +
             'previous observed at 2026-07-14T09:00:00.000Z)',
           changedTo('Waits, and was never seen', 12, {
-            after: 'Done',
+            // So many units are told, whatever their bytes.
+            after: '\u0436'.repeat(96),
             before: 'To Do',
             seen: '15T10:05',
             updated: '15T10:07',
@@ -129,8 +136,8 @@ export const workJiraIssues: Scenario = {
     },
     {
       expected: {
-        first: ran('10:05:00', { absent: 1, left: 5, looked: 20, omitted: true, unproven: 7 }),
-        later: ran('10:10:00', { looked: 8, omitted: true, unproven: 1 }),
+        first: ran('10:05:00', { absent: 1, left: 7, looked: 20, omitted: true, unproven: 8 }),
+        later: ran('10:10:00', { absent: 1, looked: 10, omitted: true, unproven: 1 }),
       },
       id: caseId('what-a-run-says'),
       project: eachSaid,
@@ -144,12 +151,13 @@ export const workJiraIssues: Scenario = {
     version: 1,
   },
   id: 'work.jira-issues',
-  perform: async ({ play, write }) => {
+  perform: async ({ play, remove, write }) => {
     const run = (name: string, number: number): Promise<unknown> =>
       play(name, asking(number, { command: 'run-source', sourceId: SOURCE }), pass(number));
     await play('histories', collecting(0, 'claude'), pass(0));
     await run('first', 1);
     await write(LATER_TICKETS);
+    await remove(NOT_THERE_LATER);
     await run('later', 2);
   },
 };

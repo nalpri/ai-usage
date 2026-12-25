@@ -12,6 +12,7 @@ import { collectionCursorExports } from './collection-cursor-exports';
 import { collectionCursorHistories } from './collection-cursor-histories';
 import { collectionDesktopRegistry } from './collection-desktop-registry';
 import { collectionJiraIssues } from './collection-jira-issues';
+import { collectionJiraIssuesKilled } from './collection-jira-issues-killed';
 import {
   collectionJiraIssuesRefused,
   collectionJiraIssuesTooSlow,
@@ -89,6 +90,7 @@ export const SCENARIOS: readonly Scenario[] = [
   collectionPullRequestsWithoutGh,
   collectionJiraIssues,
   collectionJiraIssuesRefused,
+  collectionJiraIssuesKilled,
   collectionJiraIssuesTooSlow,
   collectionJiraIssuesWithoutAcli,
   collectionRtkSavings,

@@ -19,6 +19,7 @@ import { pick, type Row } from './projections';
 import { eachOnce } from './pull-request-looks';
 import { sharedCases } from './shared-cases';
 import { machineFiles } from './synthetic';
+import { NO_BLANK } from './synthetic-desktop';
 import {
   ADDRESSES,
   AGAIN,
@@ -94,7 +95,7 @@ const shapeless = (...numbers: readonly number[]): Row =>
 
 /** Those of Claude Desktop by the branches of its Sessions from the newest one on, and then the ones that are ours. */
 const NAMED = ['TEND-1', 'TEND-2', 'BEDS-2', 'TEND-3', 'TEND-4', 'TEND-5'];
-const OURS = ['BEDS-6', 'TEND-7', 'BEDS-8', 'TEND-6'];
+const OURS = ['BEDS-6', 'TEND-7', 'BEDS-8', 'BEDS-7', 'TEND-6'];
 /** Those that nobody has looked at yet come before those of which nobody knows more after a look. */
 const UNSEEN = [...upTo(24, 3).map(tend), 'R2D-5', ...OURS];
 const MISSED = upTo(12, 11).map(tend);
@@ -134,14 +135,14 @@ export const collectionJiraIssues: Scenario = {
           'BEDS-2': shown('BEDS-2', { status: 'Erledigt', status_category: 'done' }),
           'BEDS-6': shown('BEDS-6', { assignee_label: 'someone', status: null, status_category: null, summary: null }),
           'BEDS-8': shown('BEDS-8', { status: 'Waiting', status_category: 'unknown' }),
-          'R2D-5': shown('R2D-5'),
+          'R2D-5': shown('R2D-5', { status: 'Fertig', status_category: 'done' }),
           'TEND-1': shown('TEND-1', {
             assignee_label: 'Synthetic Gardener',
             comment_count: 3,
             comments_json: {
               json: [
                 note('502', '08:00:01.000', '@Helper is it done?', 'helper'),
-                note('501', '08:00:00.250', 'The first bed'),
+                note('501', '08:00:00.250', 'The first bed is'),
                 note('comment-2', '07:00:00.000', 'As a text alone', 'helper'),
               ],
             },
@@ -150,14 +151,14 @@ export const collectionJiraIssues: Scenario = {
             status: 'In Bearbeitung',
             status_category: 'in-progress',
             updated_at: '2026-07-14T18:30:00.250Z',
-            url: 'https://jira.example.com/garden/browse/TEND-1',
+            url: 'http://jira.example.com:8080/garden/browse/TEND-1',
           }),
           'TEND-2': shown('TEND-2', {
             assignee_label: 'helper',
             comment_count: 2,
             comments_json: {
               json: [
-                note('comment-0', '08:00:00.000', '', 'n'.repeat(64)),
+                note('comment-0', '08:00:00.000', '', `${'\u0436'.repeat(63)}\ud83c`),
                 // Cut in the middle of its last letter.
                 note('last', '08:00:00.000', `${'b'.repeat(278)} \ud83c`, 'someone'),
               ],
@@ -176,7 +177,8 @@ export const collectionJiraIssues: Scenario = {
             comment_count: 40,
             comments_json: {
               json: [
-                ...['one', 'another', 'last'].map((id) => note(id, '08:00:19.000', id)),
+                ...['one', 'another'].map((id) => note(id, '08:00:19.000', id)),
+                note('one', '08:00:19.000', 'once more'),
                 ...upTo(2, 7)
                   .reverse()
                   .map((index) => note(`${index}`, `08:00:${10 + index}.000`, `Note ${index}`)),
@@ -186,16 +188,24 @@ export const collectionJiraIssues: Scenario = {
             status_category: 'in-progress',
             updated_at: null,
           }),
-          'TEND-5': shown('TEND-5', { summary: 's'.repeat(256), url: `${SITE}/TEND-5` }),
+          'TEND-5': shown('TEND-5', {
+            assignee_label: 'Alias',
+            summary: 's'.repeat(256),
+            url: `${SITE}/TEND-5`,
+          }),
           'TEND-6': shown('TEND-6', {
-            status: 'N'.repeat(256),
+            status: `${'N'.repeat(255)}\ufffd`,
             status_category: 'unknown',
             url: `${SITE}/TEND-6`,
           }),
           'TEND-7': shown('TEND-7', {
-            comment_count: 6,
+            comment_count: 10,
             comments_json: {
               json: [
+                note('list', '08:00:19.000', upTo(16, 10).reverse().join(' ')),
+                note('sign', '08:00:18.000', '\u{1f331}'),
+                note('blanks', '08:00:17.000', `One bed${NO_BLANK}and another`, 'n'.repeat(63)),
+                note('letters', '08:00:16.000', `${'\u0434'.repeat(200)} and more`, 'Helper'),
                 note('blank', '08:00:15.000', ''),
                 note('odd', '08:00:14.000', upTo(0, 9).join(' ')),
                 note('cut', '08:00:13.000', `${'c'.repeat(279)} `),
@@ -220,7 +230,7 @@ export const collectionJiraIssues: Scenario = {
           'TEND-1': { handed_off: 1, status: 'IN REVIEW', status_category: 'in-progress', url: null },
           'TEND-10': { handed_off: 1, status: 'Waiting ', status_category: 'unknown', url: null },
           'TEND-20': { handed_off: null, status: 'Waiting for others', status_category: 'unknown', url: null },
-          'TEND-6': { handed_off: null, status: 'To Do', status_category: 'todo', url: null },
+          'TEND-6': { handed_off: 1, status: 'ÜBERGEBEN', status_category: 'todo', url: null },
         },
       },
       id: caseId('what-jira-says'),
@@ -241,7 +251,7 @@ export const collectionJiraIssues: Scenario = {
       expected: {
         first: { 'TEND-11': NOT_FOUND, ...FAILED, ...shapeless(20, 21, 22) },
         later: { ...FAILED, ...shapeless(21, 22, 24, 25, 26) },
-        rest: { ...FAILED, ...shapeless(20, 21, 22, 24, 25, 26) },
+        rest: { ...FAILED, ...shapeless(20, 21, 22, 24, 25, 26), 'BEDS-7': OTHER_SHAPE },
         told: [{ ...shown('', UNTOLD), outcome_message: null }],
       },
       id: caseId('what-cannot-be-told'),
@@ -286,7 +296,7 @@ export const collectionJiraIssues: Scenario = {
         // Two minutes have not gone by.
         rest: {
           changes: [],
-          seen: ['BEDS-6', 'BEDS-8', 'R2D-5', ...[6, 7, ...upTo(12, 11), 24, 25, 26].map(tend)].join(' '),
+          seen: ['BEDS-6', 'BEDS-7', 'BEDS-8', 'R2D-5', ...[6, 7, ...upTo(12, 11), 24, 25, 26].map(tend)].join(' '),
           sites: 1,
         },
         later: {
@@ -335,7 +345,7 @@ export const collectionJiraIssues: Scenario = {
           checkpoint(
             '10:10:00.123',
             [...UNSEEN, ...MISSED, ...NAMED, 'TEND-11', 'TEND-23', 'TEND-9'],
-            [...upTo(24, 3).map(tend), ...MISSED],
+            [...upTo(24, 3).map(tend), 'BEDS-7', ...MISSED],
           ),
         ],
         later: [
@@ -357,9 +367,9 @@ export const collectionJiraIssues: Scenario = {
     },
     {
       expected: {
-        first: ours('10:10:00.123', ['BEDS-6', 'BEDS-8', 'TEND-1', 'TEND-6', 'TEND-7', 'TEND-9']),
+        first: ours('10:10:00.123', ['BEDS-6', 'BEDS-7', 'BEDS-8', 'TEND-1', 'TEND-6', 'TEND-7', 'TEND-9']),
         later: {
-          ...ours('10:12:00.122', ['BEDS-8', 'TEND-7', 'TEND-9'], 'no longer ours'),
+          ...ours('10:12:00.122', ['BEDS-7', 'BEDS-8', 'TEND-7', 'TEND-9'], 'no longer ours'),
           ...ours('10:12:00.123', ['BEDS-6', 'TEND-1', 'TEND-6']),
           'jira:default/TEND-10': 'ours, seen 10:12:00.123 to 10:12:00.123',
         },
@@ -382,8 +392,8 @@ export const collectionJiraIssues: Scenario = {
     {
       expected: {
         nothing: ran('10:00:00', {}),
-        first: ran('10:10:00', { absent: 1, left: 19, looked: 20, missed: 11 }),
-        rest: ran('10:12:00', { left: 14, looked: 19, missed: 14 }),
+        first: ran('10:10:00', { absent: 1, left: 20, looked: 20, missed: 11 }),
+        rest: ran('10:12:00', { left: 15, looked: 20, missed: 15 }),
         later: ran('10:12:00', { left: 13, looked: 17, missed: 13 }),
         again: ran('10:12:00', { left: 12, looked: 13, missed: 12 }),
         'switched off': {

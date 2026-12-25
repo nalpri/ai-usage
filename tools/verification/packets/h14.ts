@@ -1,5 +1,6 @@
 import { JIRA_MUTATIONS } from '../faults/jira';
 import { collectionJiraIssues } from '../scenarios/collection-jira-issues';
+import { collectionJiraIssuesKilled } from '../scenarios/collection-jira-issues-killed';
 import {
   collectionJiraIssuesRefused,
   collectionJiraIssuesTooSlow,
@@ -13,6 +14,7 @@ import { scenarioCheck } from './scenario-check';
 const SCENARIOS_OF_JIRA = [
   collectionJiraIssues,
   collectionJiraIssuesRefused,
+  collectionJiraIssuesKilled,
   collectionJiraIssuesTooSlow,
   collectionJiraIssuesWithoutAcli,
   workJiraIssues,

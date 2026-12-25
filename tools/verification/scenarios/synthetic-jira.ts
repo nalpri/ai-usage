@@ -1,7 +1,7 @@
 import type { JsonValue } from '../digest';
 import type { ScriptedAnswer, ToolBehaviour } from '../sandbox/fake-tools';
 import type { Fixture } from '../sandbox/fixture';
-import { at, file, session } from './synthetic-desktop';
+import { at, file, NO_BLANK, session } from './synthetic-desktop';
 import { configuration } from './synthetic-github';
 
 /** So much is read of an answer, and not a byte more. */
@@ -95,13 +95,18 @@ export const readingJira = (more: readonly ScriptedAnswer[] = []): ToolBehaviour
     told({ asked: ['workitem', 'search'], code: 1, stdoutOf: '/work/jira/changed-refused.json' }),
     told({ asked: ['workitem', 'search'], stdoutOf: '/work/jira/changed.json' }),
     told({ asked: ['workitem', 'search'], stdout: '[]\n' }),
+    told({ asked: ['workitem', 'view'], endsCaller: true, stdoutOf: '/work/jira/ending' }),
     told({ asked: ['workitem', 'view'], code: 1, stdoutOf: '/work/jira/refused.json' }),
-    refused('TEND-12', { errorMessages: [], status: 500 }),
+    refused('TEND-12', { errorMessages: [], response: { httpStatus: '500' } }),
     refused('TEND-13', { errorMessages: ['Refused'] }),
     refused('TEND-14', '<html>', 2),
-    refused('TEND-15', { error: { statusCode: '429' }, status: 'late' }),
+    refused('TEND-15', { code: 1, error: { statusCode: '429' }, status: 'late' }),
     // Something ends it before it is done.
     told({ asked: ['view', 'TEND-16'], endsBy: 'SIGTERM', stdout: '{' }),
+    // They need the site as well, for which another one asks before they answer.
+    ...['TEND-10', 'TEND-23'].map((key) =>
+      told({ afterMs: 3000, asked: ['view', key], onceDone: ['auth', 'status'], stdoutOf: `/work/jira/${key}.json` }),
+    ),
     told({ asked: ['workitem', 'view'], stdoutOf: '/work/jira/<argument after view>.json' }),
     told({ asked: ['workitem', 'view'], code: 1, stderr: 'Error: not found\n', stdout: JSON.stringify(NOT_THERE) }),
     told({ asked: ['auth', 'status'], stdoutOf: '/work/jira/site' }),
@@ -151,6 +156,10 @@ export const BRANCHES: Files = {
         'TEND-91-dig',
         'T-92',
         'dig/TEND-93x',
+        'dig/TEND-93_beds',
+        // Digits and letters that no key has.
+        'TEND-\u0663',
+        'MY_BEDS-9',
       ],
     }),
     5,
@@ -160,6 +169,8 @@ export const BRANCHES: Files = {
 
 /** As many units of JavaScript as are kept, of which the last letter has two. The first one has two bytes. */
 const LONG_SUMMARY = `é${'s'.repeat(254)}\u{1f331} and more`;
+/** The same of a name, of which nearly every letter has two bytes. */
+const LONG_NAME = `${'\u0436'.repeat(63)}\u{1f331} and more`;
 const SITE = '✓ Authenticated\n  Site: Synthetic-Gardens.atlassian.net\n  Email: gardener@example.com\n  Token: ****\n';
 const padded = (files: Files, bytes: number): Files =>
   Object.fromEntries(
@@ -182,7 +193,7 @@ const second = (index: number): string => `2026-07-13T08:00:${10 + index}.000+00
 
 export const FIRST: Files = {
   // One is found twice, one is of Desktop as well, and one has the number of another project.
-  ...mine(envelope(['BEDS-6', 'TEND-1', 'TEND-7', 'BEDS-8', 'BEDS-8', 'TEND-6', 'TEND-9'])),
+  ...mine(envelope(['BEDS-6', 'TEND-1', 'TEND-7', 'BEDS-8', 'BEDS-8', 'BEDS-7', 'TEND-6', 'TEND-9'])),
   // What changed is looked at before what nobody has looked at yet.
   ...changed(envelope(['TEND-9', 'TEND-3'])),
   ...said('site', SITE),
@@ -192,7 +203,17 @@ export const FIRST: Files = {
       assignee: { displayName: 'Synthetic Gardener', emailAddress: GARDENER },
       comment: {
         comments: [
-          comment('501', '2026-07-13T10:00:00.250+0200', written(paragraph(text('The  first'), text('\nbed\t')))),
+          comment(
+            '501',
+            '2026-07-13T10:00:00.250+0200',
+            written(
+              paragraph(text('The  first'), text('\nbed\t'), {
+                attrs: { text: 'is not' },
+                text: 'is',
+                type: 'mention',
+              }),
+            ),
+          ),
           comment(
             502,
             '2026-07-13T08:00:01.000+0000',
@@ -206,11 +227,12 @@ export const FIRST: Files = {
       parent: { key: 'TEND-100' },
       sprint: [{ name: 'Spring' }, { name: 'Summer' }],
       status: { name: 'In Bearbeitung', statusCategory: { key: 'indeterminate', name: 'Done' } },
-      updated: '2026-07-14T20:30:00.250+0200',
+      // Behind the time of the store, and not by whole hours.
+      updated: '2026-07-14T13:00:00.250-0530',
     },
     // The address of the answer comes before another one that is given beside it.
     {
-      ...shownAt('https://jira.example.com/garden/rest/api/3/issue/10001?expand=names#top'),
+      ...shownAt('http://jira.example.com:8080/garden/rest/api/3/issue/10001?expand=names#top'),
       url: 'https://other.example.com/browse/TEND-1',
     },
   ),
@@ -218,7 +240,7 @@ export const FIRST: Files = {
   ...said('TEND-2.json', {
     assignee: HELPER,
     comments: [
-      { author: { name: 'n'.repeat(70) }, body: null, createdAt: '2026-07-13T08:00:00Z' },
+      { author: { name: LONG_NAME }, body: null, createdAt: '2026-07-13T08:00:00Z' },
       { author: null, body: `${'b'.repeat(278)} \u{1f331}`, createdAt: '2026-07-13T08:00:00Z', id: 'last' },
     ],
     key: ' tend-2 ',
@@ -245,7 +267,12 @@ export const FIRST: Files = {
       comment: {
         comments: [
           ...upTo(0, 9).map((index) => comment(`${index}`, second(index), `Note ${index}`)),
-          ...['one', 'another', 'last'].map((id) => comment(id, second(9), id)),
+          // Nor does the name of another one make it that one.
+          ...[
+            ['one', 'one'],
+            ['another', 'another'],
+            ['one', 'once more'],
+          ].map(([id = '', words = '']) => comment(id, second(9), words)),
         ],
         total: 40,
       },
@@ -253,14 +280,23 @@ export const FIRST: Files = {
       sprint: { goal: 'None', name: null },
       status: { name: 'Later', statusCategory: { key: 'constructor', name: 'IN PROGRESS' } },
       updated: '',
+      updatedAt: '2026-07-14T18:30:00Z',
     },
-    shownAt('https://api.atlassian.com/ex/jira/rest/api/3/issue/10001'),
+    // The other address is not asked for.
+    {
+      ...shownAt('https://api.atlassian.com/ex/jira/rest/api/3/issue/10001'),
+      url: 'https://jira.example.com/browse/TEND-4',
+    },
   ),
   // The address of a server that no person can open. The site is asked for once, whoever needs it.
-  ...ticket('TEND-5', { summary: 's'.repeat(256) }, shownAt('https://jira-prod.atl-paas.net/rest/api/3/issue/10001')),
+  ...ticket(
+    'TEND-5',
+    { assignee: { emailAddress: HELPER, name: 'Alias' }, summary: 's'.repeat(256) },
+    shownAt('https://jira-prod.atl-paas.net/rest/api/3/issue/10001'),
+  ),
   ...ticket(
     'TEND-6',
-    { status: { name: 'N'.repeat(257), statusCategory: { key: 'undefined', name: 'Done' } } },
+    { status: { name: `${'N'.repeat(255)}\u{1f331}`, statusCategory: { key: 'undefined', name: 'Done' } } },
     shownAt('https://jira-other.atl-paas.net/rest/api/3/issue/10001'),
   ),
   // More than is read of one: twenty parts within each other, two thousand of them, also when the last one is a word, and
@@ -280,8 +316,20 @@ export const FIRST: Files = {
           written(null, ...upTo(0, 990).map(() => ({ type: 'rule' })), ...upTo(0, 20).map((index) => text(`${index}`))),
         ),
         comment('blank', second(5), written(text(' '.repeat(290)), text('too late'))),
+        // A sign of two units counts as two.
+        comment('sign', second(8), written(text(`${' '.repeat(277)}\u{1f331}`), text('too late'))),
+        // A list of lists has its words at odd levels.
+        comment('list', second(9), [nested(25)]),
         comment('cut', second(3), written(text(`${'c'.repeat(279)} more`))),
         comment('long', second(0), written(...upTo(0, 100).map((index) => text(`word ${index}`)))),
+        // More bytes than units are kept, and then another paragraph.
+        comment('letters', second(6), written(paragraph(text('\u0434'.repeat(200))), paragraph(text('and more'))), {
+          displayName: `Helper @ the garden, ${HELPER}`,
+        }),
+        // Two of these are blanks and one is none, of which other languages say the opposite.
+        comment('blanks', second(7), `One\u00a0 bed${NO_BLANK}and\ufeffanother`, {
+          displayName: `${'n'.repeat(63)} and more`,
+        }),
       ],
       total: -1,
     },
@@ -289,7 +337,7 @@ export const FIRST: Files = {
   }),
   ...ticket(
     'BEDS-6',
-    { assignee: { displayName: '  ' }, status: null, summary: null },
+    { assignee: { displayName: '  ', name: 'Not asked' }, status: null, summary: null },
     shownAt('ftp://jira.example.com/browse/BEDS-6'),
   ),
   ...ticket(
@@ -297,8 +345,10 @@ export const FIRST: Files = {
     { parent: { key: 'TEND-0' }, status: { name: 'Waiting', statusCategory: null } },
     { url: 'https://jira.example.com/issues/BEDS-8' },
   ),
+  // It cannot be read either, and later nobody names it any more.
+  ...ticket('BEDS-7', {}, { key: 'TEND-7' }),
   ...padded(ticket('TEND-9', { summary: 'Über TEND-9' }), READ),
-  ...ticket('R2D-5'),
+  ...ticket('R2D-5', { status: { name: 'Fertig', statusCategory: { name: 'Done' } } }),
   // Longer by one byte, and not by one letter.
   ...padded(ticket('TEND-17', { summary: 'Über TEND-17' }), READ + 1),
   ...spoilt(ticket('TEND-18')),
@@ -318,12 +368,17 @@ export const FIRST: Files = {
  * configuration has for what was handed over is spelled in another way.
  */
 export const LATER: Files = {
-  ...configured({ handedOffStatuses: ['In Review', ' waiting '] }),
+  ...configured({ handedOffStatuses: ['In Review', ' waiting ', 'Übergeben'] }),
   ...mine(listed(['TEND-1', 'TEND-10', 'BEDS-6', 'TEND-6'])),
   ...changed({ issues: listed(['TEND-6', 'TEND-1']) }),
   ...ticket('TEND-1', { status: { name: 'IN REVIEW', statusCategory: { key: 'indeterminate' } } }),
-  ...ticket('TEND-10', { status: 'Waiting ' }),
-  ...ticket('TEND-6', {}, shownAt('https://jira-other.atl-paas.net/rest/api/3/issue/10001')),
+  // Its address needs the site as well, which was not told, and nobody asks again.
+  ...ticket('TEND-10', { status: 'Waiting ' }, shownAt('https://jira-other.atl-paas.net/rest/api/3/issue/10001')),
+  ...ticket(
+    'TEND-6',
+    { status: { name: 'ÜBERGEBEN', statusCategory: { name: 'To do' } } },
+    shownAt('https://jira-other.atl-paas.net/rest/api/3/issue/10001'),
+  ),
   // It can be read by now.
   ...ticket('TEND-20', { status: 'Waiting for others' }),
 };
@@ -350,7 +405,7 @@ export const SEARCH_REFUSED: Files = {
 export const FOREIGN: Files = { ...mine(envelope(['TEND-1', 'TEND-3'], 3)), ...changed(listed(['TEND-1', 'BEDS-9'])) };
 export const CHANGES_REFUSED: Files = {
   ...mine(listed(['TEND-1', 'TEND-3', 'BEDS-5'])),
-  ...said('changed-refused.json', { error: { statusCode: 403 } }),
+  ...said('changed-refused.json', { response: { code: 403 } }),
 };
 /** A key as nobody writes it, and one change fewer than there are. */
 export const IN_PART: Files = { ...mine(listed(['TEND-1', 'tend-3'])), ...changed(envelope(['BEDS-1'], 2)) };
@@ -360,16 +415,26 @@ export const SIGNED_OUT: Files = {
   ...changed(listed(['BEDS-1', 'TEND-1', 'TEND-2', 'TEND-3', 'BEDS-5'])),
   ...said('refused.json', refusal(401)),
 };
-export const OFFLINE: Files = said('offline', '');
-/** A search that says more than is read, by one byte. */
-export const TOO_MUCH: Files = padded(mine(listed(['TEND-7'])), READ + 1);
+/** One changed, and the engine is ended while it asks for it. */
+export const ENDING: Files = { ...changed(listed(['TEND-1'])), ...said('ending', '') };
+export const OFFLINE: Files = said('offline', '\n');
+/** A search that says more than is read, by one byte. A second ticket cannot be read from now on. */
+export const TOO_MUCH: Files = {
+  ...padded(mine(listed(['TEND-7'])), READ + 1),
+  ...ticket('BEDS-1', {}, { key: 'BEDS-2' }),
+};
 /** One of them was ours before, and is again. */
 export const FEW = ['TEND-4', ...upTo(100, 48).map(tend)];
-/** One fewer than a search can give, and a change of what can be no ticket. */
+/** The first part of them has one that changed. */
+export const CHANGED_IN_PART = told({
+  asked: ['--jql', changesOf(['BEDS-1', 'TEND-2', 'TEND-1', ...FEW].slice(0, 40), 326)],
+  stdout: JSON.stringify(listed(['TEND-1'])),
+});
+/** One fewer than a search can give, and changes of what nobody asked about, and of what can be no ticket. */
 export const ALMOST_FULL: Files = { ...mine(listed(FEW)), ...changed(listed(['BEDS-1', 'TEND-0'])) };
-/** As many as it can give, and one more. */
-export const FULL: Files = mine(listed(upTo(250, 50).map(tend)));
-export const MORE_THAN_FULL: Files = mine(listed(upTo(200, 51).map(tend)));
+/** As many as it can give, and one more. One of them is given twice, and counts for two all the same. */
+export const FULL: Files = mine(listed([250, ...upTo(250, 49)].map(tend)));
+export const MORE_THAN_FULL: Files = mine(listed([200, ...upTo(200, 50)].map(tend)));
 export const NOTHING_OF_OURS: Files = { ...mine([]), ...changed([]) };
 
 /** So many branches of a Session are kept, and so many tickets are followed. */
@@ -385,7 +450,7 @@ export const MANY: Files = {
       return file(session(`many-${index}`, { lastActivityAt: at(50 - index), writtenBranches: keys }), 50);
     }),
   ),
-  ...said('mine-refused.json', refusal('404')),
+  ...said('mine-refused.json', { errorMessages: ['Refused'], httpStatus: '404' }),
   ...ticket('TEND-1003'),
 };
 /** The third question for changes is refused, after which there is no other one. The search is ended before it is done. */
@@ -432,9 +497,25 @@ export const slowJira: ToolBehaviour = {
     told({ afterMs: 3500, asked: ['view', 'TEND-1'], stdoutOf: '/work/jira/TEND-1.json' }),
     told({ asked: ['view', 'TEND-3'], stdoutOf: '/work/jira/TEND-3-later.json' }),
     told({ afterMs: 15_000, asked: ['view', 'TEND-3'], stdoutOf: '/work/jira/TEND-3.json' }),
-    told({ afterMs: 3000, asked: ['view', 'TEND-17'], code: 1, stdout: JSON.stringify(refusal(403)) }),
-    told({ afterMs: 7000, asked: ['view', 'TEND-18'], stdoutOf: '/work/jira/TEND-18.json' }),
-    told({ afterMs: 7000, asked: ['view', 'TEND-19'], stdoutOf: '/work/jira/TEND-19.json' }),
+    // It is refused once two others are on their way, and these are told once it is over. All three start at once, so
+    // three seconds are enough for it to be there before they answer, and too few for them to be ended.
+    told({
+      asked: ['view', 'TEND-17'],
+      code: 1,
+      onceAsked: [
+        ['view', 'TEND-18'],
+        ['view', 'TEND-19'],
+      ],
+      stdout: JSON.stringify(refusal(403)),
+    }),
+    ...['TEND-18', 'TEND-19'].map((key) =>
+      told({
+        afterMs: 3000,
+        asked: ['view', key],
+        onceDone: ['view', 'TEND-17'],
+        stdoutOf: `/work/jira/${key}.json`,
+      }),
+    ),
     told({ asked: ['workitem', 'view'], stdoutOf: '/work/jira/<argument after view>.json' }),
   ],
   kind: 'script',

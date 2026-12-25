@@ -18,6 +18,7 @@ import { sharedCases } from './shared-cases';
 import { machineFiles } from './synthetic';
 import {
   ALMOST_FULL,
+  CHANGED_IN_PART,
   CHANGES_REFUSED,
   changesOf,
   ENDED,
@@ -51,7 +52,7 @@ const time = (clock: string): string => `2026-07-15T${clock}Z`;
 const DESKTOP = 'claude.desktop-sessions';
 
 const LOOKED = [
-  ...['first', 'search refused', 'foreign', 'changes refused', 'in part', 'signed out', 'offline', 'at once again'],
+  ...['first', 'search refused', 'foreign', 'changes refused', 'in part', 'signed out', 'offline', 'soon again'],
   ...['nearly six hours', 'six hours', 'full', 'set back', 'many', 'many in part'],
 ];
 
@@ -71,20 +72,22 @@ const behindTheMissedOne = (keys: readonly string[]): string[] => [MISSED, ...ke
 const STILL = FOUND.filter((key) => key !== 'TEND-4');
 /** One that changed comes first, then those that were seen once, and at last the one that was missed. */
 const ENDED_FIRST = ['BEDS-1', 'TEND-1', 'TEND-3', 'BEDS-5', MISSED];
+/** From the search on that says too much, there is a second one. */
+const BOTH_MISSED = ['BEDS-1', MISSED];
 /** What six hours leave: those that nobody looked at, those that failed before, and those that are ours by now. */
-const LEFT_ALONE = FEW.slice(40);
-const OURS_BY_NOW = upTo(200, 50).map(tend);
-const AFTER_SIX_HOURS = [...LEFT_ALONE, MISSED, 'TEND-1', 'BEDS-1', ...OURS_BY_NOW];
+const LEFT_ALONE = FEW.slice(39);
+const OURS_BY_NOW = upTo(200, 49).map(tend);
+const AFTER_SIX_HOURS = [...LEFT_ALONE, ...BOTH_MISSED, 'TEND-1', ...OURS_BY_NOW];
 /** Those that failed come later. */
-const NEXT = [...LEFT_ALONE, ...OURS_BY_NOW].slice(0, 20);
+const NEXT = [...LEFT_ALONE, 'TEND-1', ...OURS_BY_NOW].slice(0, 20);
 /** The tickets of a question that is asked in parts. */
 const AT_ONCE = 40;
 const inParts = (keys: readonly string[], minutes: number): string[] =>
   Array.from({ length: Math.ceil(keys.length / AT_ONCE) }, (_, index) =>
     changesOf(keys.slice(index * AT_ONCE, (index + 1) * AT_ONCE), minutes),
   );
-/** Five hundred are followed: first the one that is missed, and then those of the branches. */
-const FOLLOWED = [MISSED, ...MANY_KEYS.slice(0, 499)];
+/** Five hundred are followed: first those that are missed, and then those of the branches. */
+const FOLLOWED = [...BOTH_MISSED, ...MANY_KEYS.slice(0, 498)];
 
 const looked = (changes: readonly string[], seen: readonly string[], sites = 0): Row => ({
   changes: [...changes],
@@ -121,22 +124,26 @@ export const collectionJiraIssuesRefused: Scenario = {
     {
       expected: {
         first: looked([], ['BEDS-1', 'BEDS-5', ...upTo(1, 4).map(tend)]),
-        'search refused': looked([changesOf(FOUND, 7)], ['TEND-2', 'TEND-3']),
-        foreign: looked([changesOf(behindTheMissedOne(FOUND), 8)], [MISSED]),
+        // Nothing is left, so changes are asked for again, however soon.
+        'search refused': looked([changesOf(FOUND, 3)], ['TEND-2', 'TEND-3']),
+        foreign: looked([changesOf(behindTheMissedOne(FOUND), 12)], [MISSED]),
         // Nobody knows what changed since the last question that was answered.
-        'changes refused': looked([changesOf(behindTheMissedOne(STILL), 18)], [MISSED]),
-        'in part': looked([changesOf(behindTheMissedOne(STILL), 22)], [MISSED]),
-        'signed out': looked([changesOf(behindTheMissedOne(STILL), 27)], ['BEDS-1', 'TEND-1', 'TEND-3']),
+        'changes refused': looked([changesOf(behindTheMissedOne(STILL), 22)], [MISSED]),
+        'in part': looked([changesOf(behindTheMissedOne(STILL), 26)], [MISSED]),
+        'signed out': looked([changesOf(behindTheMissedOne(STILL), 31)], ['BEDS-1', 'TEND-1', 'TEND-3']),
         offline: looked([changesOf(ENDED_FIRST, 7)], ['BEDS-1', 'TEND-1', 'TEND-3']),
-        'at once again': looked([changesOf(ENDED_FIRST, 7)], ['BEDS-1', 'BEDS-5', 'TEND-1', 'TEND-2', 'TEND-3']),
-        // The first part tells of others than were asked about, and then no other part is asked for.
-        'nearly six hours': looked(
-          [changesOf([MISSED, 'TEND-1', 'BEDS-1', ...FEW].slice(0, AT_ONCE), 327)],
-          FEW.slice(0, 20),
-        ),
+        'soon again': looked([changesOf(ENDED_FIRST, 8)], ['BEDS-1', 'BEDS-5', 'TEND-1', 'TEND-2', 'TEND-3']),
+        // The second part tells of others than were asked about. What the first one found is looked at all the same.
+        'nearly six hours': looked(inParts([...BOTH_MISSED, 'TEND-1', ...FEW], 326).sort(), [
+          'TEND-1',
+          ...FEW.slice(0, 19),
+        ]),
         // All of ours are looked for, and nothing else is asked.
-        'six hours': looked([], FEW.slice(20, 40)),
-        full: looked([changesOf(AFTER_SIX_HOURS.slice(0, AT_ONCE), 7)], NEXT),
+        'six hours': looked([], FEW.slice(19, 39)),
+        full: looked(
+          [changesOf(AFTER_SIX_HOURS.slice(0, AT_ONCE), 7)],
+          ['TEND-1', ...NEXT.filter((key) => key !== 'TEND-1')],
+        ),
         'set back': looked([], ['BEDS-1', 'TEND-1', 'TEND-2']),
         many: looked(inParts(FOLLOWED, 9).sort(), MANY_KEYS.slice(0, 20)),
         // The third part is refused, and the others are not asked for.
@@ -150,14 +157,12 @@ export const collectionJiraIssuesRefused: Scenario = {
         first: FOUND.join(' '),
         'search refused': 'TEND-2 TEND-3',
         ...Object.fromEntries(['foreign', 'changes refused', 'in part'].map((action) => [action, MISSED])),
-        ...Object.fromEntries(
-          ['signed out', 'offline', 'at once again'].map((action) => [action, ENDED_FIRST.join(' ')]),
-        ),
-        'nearly six hours': FEW.slice(0, 20).join(' '),
-        'six hours': FEW.slice(20, 40).join(' '),
+        ...Object.fromEntries(['signed out', 'offline', 'soon again'].map((action) => [action, ENDED_FIRST.join(' ')])),
+        'nearly six hours': ['TEND-1', ...FEW.slice(0, 19)].join(' '),
+        'six hours': FEW.slice(19, 39).join(' '),
         full: NEXT.join(' '),
-        // One more was looked at, of which a look at this instant is stored already.
-        'set back': 'TEND-1 BEDS-1',
+        // Of the two others there are five later looks, so this one is not kept.
+        'set back': 'BEDS-1',
         many: MANY_KEYS.slice(0, 20).join(' '),
         'many in part': MANY_KEYS.slice(20, 40).join(' '),
       },
@@ -176,19 +181,19 @@ export const collectionJiraIssuesRefused: Scenario = {
       expected: {
         first: checkpoint('10:00:00.000', '10:00:00.000', 6, 0),
         ...Object.fromEntries(
-          ['search refused', 'foreign'].map((action) => [action, checkpoint('10:05:00.000', '10:00:00.000', 6, 1)]),
+          ['search refused', 'foreign'].map((action) => [action, checkpoint('10:01:00.000', '10:00:00.000', 6, 1)]),
         ),
         ...Object.fromEntries(
-          ['changes refused', 'in part'].map((action) => [action, checkpoint('10:05:00.000', '10:00:00.000', 5, 1)]),
+          ['changes refused', 'in part'].map((action) => [action, checkpoint('10:01:00.000', '10:00:00.000', 5, 1)]),
         ),
         ...Object.fromEntries(
           ['signed out', 'offline'].map((action) => [action, checkpoint('10:30:00.000', '10:00:00.000', 5, 5)]),
         ),
-        'at once again': checkpoint('10:35:00.000', '10:00:00.000', 5, 1),
-        'nearly six hours': checkpoint('10:35:00.000', '10:00:00.000', 52, 32),
-        'six hours': checkpoint('16:00:00.000', '16:00:00.000', 102, 82),
-        full: checkpoint('16:00:00.000', '16:00:00.000', 152, 112),
-        'set back': checkpoint('09:59:00.000', '09:59:00.000', 3, 1),
+        'soon again': checkpoint('10:36:00.000', '10:00:00.000', 5, 2),
+        'nearly six hours': checkpoint('10:36:00.000', '10:00:00.000', 52, 32),
+        'six hours': checkpoint('16:00:00.000', '16:00:00.000', 101, 81),
+        full: checkpoint('16:00:00.000', '16:00:00.000', 150, 110),
+        'set back': checkpoint('09:59:00.000', '09:59:00.000', 3, 2),
         many: checkpoint('10:06:00.000', '09:59:00.000', 500, 480),
         'many in part': checkpoint('10:06:00.000', '09:59:00.000', 500, 460),
       },
@@ -226,8 +231,8 @@ export const collectionJiraIssuesRefused: Scenario = {
         ),
         'nearly six hours': { last: 'jira:default/TEND-147', ours: 49 },
         'set back': { last: null, ours: 0 },
-        'six hours': { last: 'jira:default/TEND-249', ours: 99 },
-        full: { last: 'jira:default/TEND-299', ours: 149 },
+        'six hours': { last: 'jira:default/TEND-248', ours: 98 },
+        full: { last: 'jira:default/TEND-298', ours: 147 },
       },
       id: caseId('which-are-ours'),
       project: (observation) => ({
@@ -247,20 +252,21 @@ export const collectionJiraIssuesRefused: Scenario = {
     },
     {
       expected: {
-        // Of the two looks at 10:35 the first one stays, and what was seen when the clock was set back is the oldest.
+        // What was seen when the clock was set back is the oldest.
         'BEDS-1': [
-          '09:59:00.000 observed',
+          '09:59:00.000 invalid',
           '10:00:00.000 observed',
           '10:30:00.000 unauthenticated',
           '10:35:00.000 network',
+          '10:36:00.000 invalid',
         ],
         'TEND-2': [
           '10:00:00.000 observed',
-          '10:10:30.000 invalid',
           '10:20:00.001 invalid',
           '10:25:00.000 invalid',
           '10:30:00.000 unauthenticated',
           '10:35:00.000 network',
+          '10:36:00.000 invalid',
         ],
       },
       id: caseId('how-many-looks-are-kept'),
@@ -277,7 +283,7 @@ export const collectionJiraIssuesRefused: Scenario = {
     {
       expected: {
         first: ran('10:00:00', { looked: 6 }),
-        'search refused': ran('10:05:00', {
+        'search refused': ran('10:01:00', {
           left: 1,
           looked: 2,
           missed: 1,
@@ -308,27 +314,27 @@ export const collectionJiraIssuesRefused: Scenario = {
           missed: 5,
           problems: { 'discovery-network': NETWORK, 'changes-network': NETWORK },
         }),
-        'at once again': ran('10:35:00', {
-          left: 1,
+        'soon again': ran('10:36:00', {
+          left: 2,
           looked: 5,
-          missed: 1,
+          missed: 2,
           problems: { 'discovery-invalid': 'acli discovery output-limit' },
         }),
         'nearly six hours': ran('15:59:59', {
-          absent: 19,
+          absent: 18,
           left: 32,
           looked: 20,
           problems: { 'changes-invalid': 'acli returned an unexpected issue search shape' },
         }),
-        'six hours': ran('16:00:00', { absent: 20, left: 82, looked: 20, omitted: true }),
+        'six hours': ran('16:00:00', { absent: 20, left: 81, looked: 20, omitted: true }),
         full: ran('16:05:00', {
-          absent: 20,
-          left: 112,
+          absent: 19,
+          left: 110,
           looked: 20,
           omitted: true,
           problems: { 'changes-invalid': 'acli returned an unexpected issue search shape' },
         }),
-        'set back': ran('09:59:00', { left: 1, looked: 3, missed: 1 }),
+        'set back': ran('09:59:00', { left: 2, looked: 3, missed: 2 }),
         many: ran('10:06:00', {
           absent: 19,
           left: 480,
@@ -352,7 +358,7 @@ export const collectionJiraIssuesRefused: Scenario = {
   fixture: {
     files: { ...machineFiles, ...KNOWN },
     id: REFUSED,
-    tools: { acli: readingJira(REFUSED_AMONG_MANY) },
+    tools: { acli: readingJira([CHANGED_IN_PART, ...REFUSED_AMONG_MANY]) },
     version: 1,
   },
   id: REFUSED,
@@ -365,7 +371,7 @@ export const collectionJiraIssuesRefused: Scenario = {
     await run('registry', '09:55:00.000', DESKTOP);
     await run('first', '10:00:00.000');
     await write(SEARCH_REFUSED);
-    await run('search refused', '10:05:00.000');
+    await run('search refused', '10:01:00.000');
     await remove([placeOf('mine-refused.json')]);
     await write(FOREIGN);
     await run('foreign', '10:10:30.000');
@@ -380,7 +386,7 @@ export const collectionJiraIssuesRefused: Scenario = {
     await run('offline', '10:35:00.000');
     await remove([placeOf('offline'), placeOf('refused.json')]);
     await write(TOO_MUCH);
-    await run('at once again', '10:35:00.000');
+    await run('soon again', '10:36:00.000');
     await write(ALMOST_FULL);
     await run('nearly six hours', '15:59:59.999');
     await write(MORE_THAN_FULL);

@@ -1,5 +1,5 @@
 import type { Fixture } from '../sandbox/fixture';
-import { changed, configured, listed, mine, ticket } from './synthetic-jira';
+import { changed, configured, listed, mine, placeOf, ticket } from './synthetic-jira';
 import {
   assigned,
   branchKey,
@@ -129,6 +129,11 @@ export const BEFORE_TICKETS: readonly Write[] = [
   seen(27, 'In Progress', july(14, '18:30')),
   ...waiting(28, 'Waits for what changes at this moment'),
   seen(28, 'In Progress'),
+  // Of two looks at one moment the first one counts, and Jira is asked at this very moment.
+  ...waiting(31, 'Waits, and was seen at the moment of the look'),
+  seen(31, 'In Progress'),
+  seen(31, 'In Progress', july(15, '10:05')),
+  ...task({ createdAt: july(13), links: [issueKey('SHOP-32')], number: 32, title: 'Follows one since a day later' }),
   assigned(july(13), ['SHOP-1', 'SHOP-40', 'SHOP-41']),
   dismissed(40, 'SHOP-40', july(13, '10:00')),
 ];
@@ -139,21 +144,29 @@ export const TICKETS: Files = {
   ...mine(listed(['SHOP-1', 'SHOP-21', 'SHOP-40'])),
   ...Object.assign(
     {},
-    ...[1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 19, 20, 21, 24, 25, 26, 27, 40, 90].map((number) =>
+    ...[1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 19, 20, 21, 24, 26, 27, 31, 32, 40, 90].map((number) =>
       ticket(shop(number)),
     ),
   ),
   ...ticket('SHOP-15', { updated: '' }),
   ...ticket('SHOP-18', { updated: '2026-07-15T10:05:00.001Z' }),
+  // Another spelling is another status.
+  ...ticket('SHOP-25', { status: { name: 'in progress', statusCategory: { key: 'indeterminate' } } }),
   ...ticket('SHOP-28', { updated: '2026-07-15T10:05:00.000Z' }),
 };
-/** What it says after five minutes. One wait ends, and one that could not be told cannot be told any more. */
+/**
+ * What it says after five minutes. One wait ends, one that could not be told cannot be told any more, and one ends with
+ * what was seen before, since its ticket is not there now.
+ */
 export const LATER_TICKETS: Files = {
   ...changed(listed(['SHOP-12', 'SHOP-14', 'SHOP-18'])),
-  ...ticket('SHOP-12', { status: { name: 'Done', statusCategory: { key: 'done' } }, updated: '2026-07-15T10:07:00Z' }),
+  ...ticket('SHOP-12', {
+    status: { name: '\u0436'.repeat(100), statusCategory: { key: 'done' } },
+    updated: '2026-07-15T10:07:00Z',
+  }),
   ...ticket('SHOP-14', { updated: '2026-07-15T10:07:00Z' }),
-  ...ticket('SHOP-18', { updated: '2026-07-15T10:05:00.001Z' }),
 };
+export const NOT_THERE_LATER = [placeOf('SHOP-18.json')];
 
 /** More tickets than are read of the tasks. The newest one is of another site, and takes the place of none. */
 export const MANY_TICKETS: readonly Write[] = [

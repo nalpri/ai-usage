@@ -1,4 +1,5 @@
 import { collectionJiraIssues } from '../scenarios/collection-jira-issues';
+import { collectionJiraIssuesKilled } from '../scenarios/collection-jira-issues-killed';
 import {
   collectionJiraIssuesRefused,
   collectionJiraIssuesTooSlow,
@@ -29,16 +30,21 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
     invariants: ['in-which-order', 'what-a-run-says', 'what-is-left-to-do', 'what-jira-says', 'which-are-asked-about'],
     parity: {
       'parity.stored': ['first', 'rest', 'later', 'again', 'switched off'],
-      'parity.calls': ['rest', 'later', 'again'],
       'parity.result': ['rest', 'later', 'again'],
+      'parity.calls': ['later', 'again'],
     },
     scenario: collectionJiraIssues,
   },
   {
-    fault: { file: VIEW, from: 'context.browserSite = auth', kind: 'source', to: 'const site: string | null = auth' },
+    fault: {
+      file: VIEW,
+      from: 'if (context.browserSite === undefined) {',
+      kind: 'source',
+      to: 'if (context.browserSite !== null) {',
+    },
     id: 'site-is-asked-for-each-ticket',
-    invariants: ['what-jira-says', 'which-are-asked-about'],
-    parity: { 'parity.calls': ['first'], 'parity.stored': ['first', 'rest', 'later', 'again', 'switched off'] },
+    invariants: ['which-are-asked-about'],
+    parity: { 'parity.calls': ['first'] },
     scenario: collectionJiraIssues,
   },
   {
@@ -62,13 +68,6 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
       'parity.result': ['first', 'rest', 'later', 'again'],
       'parity.stored': ['first', 'rest', 'later', 'again', 'switched off'],
     },
-    scenario: collectionJiraIssues,
-  },
-  {
-    fault: { file: VIEW, from: "  PAGER: 'cat',\n};", kind: 'source', to: '};' },
-    id: 'pager-is-not-named',
-    invariants: ['how-acli-is-asked'],
-    parity: { 'parity.calls': ['first', 'rest', 'later', 'again'] },
     scenario: collectionJiraIssues,
   },
   {
@@ -139,6 +138,7 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
     id: 'what-is-left-is-forgotten',
     invariants: [
       'in-which-order',
+      'looks-of-one-moment',
       'what-a-run-says',
       'what-cannot-be-told',
       'what-is-left-to-do',
@@ -165,18 +165,15 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
   },
   {
     fault: {
-      file: STORE,
-      from: '          for (const key of touched.values()) {\n            result.pruned += retainJiraIssue(db, key);',
+      file: WAITS,
+      from: '      if (evidence.reason === null) {',
       kind: 'source',
-      to: '          db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = \'generation\'").run();\n          for (const key of touched.values()) {\n            result.pruned += retainJiraIssue(db, key);',
+      to: '      if (evidence.reason === null || fact === undefined) {',
     },
-    id: 'every-look-at-a-ticket-is-news-to-the-store',
-    invariants: ['no-look-makes-another-report'],
-    parity: {
-      'parity.result': ['nothing', 'first', 'rest', 'later', 'again'],
-      'parity.stored': ['nothing', 'registry', 'first', 'rest', 'later', 'again', 'switched off'],
-    },
-    scenario: collectionJiraIssues,
+    id: 'only-this-run-ends-a-wait',
+    invariants: ['what-is-told-of-the-tasks', 'which-waits-end'],
+    parity: { 'parity.stored': ['later'] },
+    scenario: workJiraIssues,
   },
   {
     fault: {
@@ -192,7 +189,7 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
       'parity.stored': [
         'signed out',
         'offline',
-        'at once again',
+        'soon again',
         'nearly six hours',
         'six hours',
         'full',
@@ -222,7 +219,7 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
         'in part',
         'signed out',
         'offline',
-        'at once again',
+        'soon again',
         'nearly six hours',
         'six hours',
         'full',
@@ -233,6 +230,18 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
       ],
     },
     scenario: collectionJiraIssuesRefused,
+  },
+  {
+    fault: {
+      file: SYNC,
+      from: 'yield* writeJiraSyncState({ dbPath: input.dbPath, machineId: input.machineId, state });',
+      kind: 'source',
+      to: 'yield* writeJiraSyncState({ ...input, state: { ...state, pendingKeys: [] } });',
+    },
+    id: 'change-is-noted-as-seen-before-anybody-looks',
+    invariants: ['a-change-is-not-forgotten'],
+    parity: { 'parity.stored': ['killed', 'again', 'set back'], 'parity.calls': ['again'], 'parity.result': ['again'] },
+    scenario: collectionJiraIssuesKilled,
   },
   {
     fault: { file: SOURCE, from: 'complete: !discovery.truncated', kind: 'source', to: 'complete: true' },
@@ -262,6 +271,7 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
         'changes refused',
         'in part',
         'offline',
+        'soon again',
         'nearly six hours',
         'six hours',
         'full',
@@ -270,19 +280,27 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
         'many',
         'many in part',
       ],
-      'parity.calls': ['changes refused', 'in part', 'signed out', 'at once again', 'full'],
-      'parity.result': ['six hours', 'full'],
+      'parity.calls': [
+        'changes refused',
+        'in part',
+        'signed out',
+        'soon again',
+        'nearly six hours',
+        'six hours',
+        'full',
+      ],
+      'parity.result': ['nearly six hours', 'six hours', 'full'],
     },
     scenario: collectionJiraIssuesRefused,
   },
   {
     fault: { file: SYNC, from: '>= FULL_CHECK_INTERVAL_MS', kind: 'source', to: '> FULL_CHECK_INTERVAL_MS' },
     id: 'full-check-comes-late',
-    invariants: ['since-when-changes-are-asked-for', 'what-a-run-says', 'which-are-asked-about'],
+    invariants: ['in-which-order', 'since-when-changes-are-asked-for', 'what-a-run-says', 'which-are-asked-about'],
     parity: {
       'parity.calls': ['six hours', 'full'],
       'parity.result': ['six hours', 'full'],
-      'parity.stored': ['six hours', 'full'],
+      'parity.stored': ['six hours', 'full', 'set back', 'registry again', 'many', 'many in part'],
     },
     scenario: collectionJiraIssuesRefused,
   },
@@ -323,11 +341,7 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
     },
     id: 'branch-of-a-request-that-cannot-be-read-is-lost',
     invariants: ['in-which-order', 'what-a-run-says', 'which-are-asked-about'],
-    parity: {
-      'parity.calls': ['first', 'later'],
-      'parity.result': ['first', 'later'],
-      'parity.stored': ['first', 'later'],
-    },
+    parity: { 'parity.result': ['first', 'later'], 'parity.stored': ['first', 'later'], 'parity.calls': ['later'] },
     scenario: workJiraIssues,
   },
   {
@@ -338,7 +352,13 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
       to: 'JOIN work_threads threads ON threads.thread_id = links.thread_id\n        WHERE threads.machine_id = ? AND threads.follow_state',
     },
     id: 'kept-task-does-not-count-for-the-other',
-    invariants: ['in-which-order', 'what-a-run-says', 'which-are-asked-about'],
+    invariants: [
+      'in-which-order',
+      'what-a-run-says',
+      'what-is-told-of-the-tasks',
+      'which-are-asked-about',
+      'which-waits-end',
+    ],
     parity: {
       'parity.calls': ['first', 'later'],
       'parity.result': ['first', 'later'],
@@ -402,7 +422,7 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
       'parity.stored': [
         'signed out',
         'offline',
-        'at once again',
+        'soon again',
         'nearly six hours',
         'six hours',
         'full',

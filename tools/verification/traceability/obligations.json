@@ -558,7 +558,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 410,
+      "covered": 411,
       "pending": 0
     },
     "cli.command": {
@@ -1196,6 +1196,7 @@
             "collection.jira-issues/in-which-order",
             "collection.jira-issues-refused/in-which-order",
             "collection.jira-issues-refused/since-when-changes-are-asked-for",
+            "collection.jira-issues-killed/a-change-is-not-forgotten",
             "work.jira-issues/which-waits-end"
           ]
         },

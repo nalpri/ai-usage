@@ -2,12 +2,13 @@
   "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
   "attemptBudget": 3,
   "behaviours": [
-    "What Jira says of tickets, which ones it is asked about and in which order, what ends the questions, and that nobody is told an address",
+    "What Jira says of tickets, which ones it is asked about, in which order they are kept, what ends the questions, and that neither of two addresses is told",
     "Which tickets the tasks and their pull requests name, and when a new status ends the wait of a task"
   ],
   "checks": [
     "H14.collection-jira-issues",
     "H14.collection-jira-issues-refused",
+    "H14.collection-jira-issues-killed",
     "H14.collection-jira-issues-too-slow",
     "H14.collection-jira-issues-without-acli",
     "H14.work-jira-issues",
