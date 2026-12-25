@@ -108,9 +108,14 @@ impl Machine {
     ) -> Result<Publication, PublishError<Infallible>> {
         let now = now.parse().unwrap();
         let mut writer = StoreWriter::open(&self.store(OURS), &Clock::from_environment().unwrap()).unwrap();
-        let published = publish(&mut writer, || Ok(settings()), now, &mut Findings::default())?;
-        retain(&mut writer, now).unwrap();
-        Ok(published)
+        publish(&mut writer, || Ok(settings()), now, &mut Findings::default())
+    }
+
+    /// Deletes the reports that nobody reads any more, and gives the text of a failure.
+    fn retain(&self, now: &str) -> Option<String> {
+        let mut writer = StoreWriter::open(&self.store(OURS), &Clock::from_environment().unwrap()).unwrap();
+        let failure = retain(&mut writer, now.parse().unwrap()).err()?;
+        Some(failure.to_string())
     }
 
     /// Has a statement run in both stores.
@@ -125,12 +130,19 @@ impl Machine {
     fn publish_twice(&self, now: &str) -> Result<Publication, (String, String)> {
         let theirs = self.publish_in_typescript(now);
         let ours = self.publish(now);
+        let retention = ours.as_ref().ok().and_then(|_| self.retain(now));
         assert_same_rows(&contents(&self.store(OURS)), &contents(&self.store(THEIRS)));
+        let is_inside = |store: &str| store.replace(&self.path("").display().to_string(), "");
         let ours = ours.map_err(|error| {
             let theirs = theirs["failure"].as_str().unwrap();
-            let is_inside = |store: &str| store.replace(&self.path("").display().to_string(), "");
             (is_inside(&error.to_string()), is_inside(theirs))
         })?;
+        let without = |text: &str, store| text.replace(&self.store(store).display().to_string(), "");
+        assert_eq!(
+            retention.map(|failure| without(&failure, OURS)),
+            theirs["retention"].as_str().map(|failure| without(failure, THEIRS)),
+            "{now}"
+        );
         assert_eq!(
             json!([
                 ours.row_count,
@@ -307,19 +319,26 @@ fn a_report_is_renewed_replaced_and_deleted_at_the_same_time_in_both_languages()
     assert_eq!(revisions(&machine), 3);
 }
 
-/// A clock that was set back leaves reports of a time to come. They take no place of those that are published since, whose
-/// readers have their five minutes.
+/// A clock that was set back leaves reports of a time to come. They count among the three that are kept.
 #[test]
 #[ignore = "needs the dependencies of the TypeScript application"]
-fn a_replaced_report_is_kept_for_its_readers_after_the_clock_was_set_back_in_both_languages() {
-    let machine = Machine::new(&json!({}));
-    machine.fill(4, 20, json!({}));
-    for (number, now) in ["11:00", "11:01", "11:02", "10:00", "10:01"].into_iter().enumerate() {
-        machine.configure(&json!({"projectAliases": [{"match": ["a"], "name": format!("Name {number}")}]}));
-        machine.publish_twice(&format!("2026-11-02T{now}:00.000Z")).unwrap();
-    }
-    let kept = &contents(&machine.store(OURS))["served_report_revisions"];
-    assert_eq!(kept.len(), 5);
+fn as_many_reports_are_kept_after_the_clock_was_set_back_in_both_languages() {
+    let kept_after = |times: &[&str]| {
+        let machine = Machine::new(&json!({}));
+        machine.fill(4, 20, json!({}));
+        let publish = |(number, now): (usize, &&str)| {
+            machine.configure(&json!({"projectAliases": [{"match": ["a"], "name": format!("Name {number}")}]}));
+            machine.publish_twice(&format!("2026-11-02T{now}.000Z")).unwrap();
+            contents(&machine.store(OURS))["served_report_revisions"].len()
+        };
+        times.iter().enumerate().map(publish).collect::<Vec<_>>()
+    };
+    // The one that gives way is of the time before.
+    let a_moment = ["11:00:00", "11:01:00", "11:02:00", "11:01:30", "11:01:40", "11:01:50"];
+    assert_eq!(kept_after(&a_moment), [1, 2, 3, 3, 3, 3]);
+    // It is of a time to come, and stays with all of them until its time has come.
+    let an_hour = ["11:00:00", "11:01:00", "11:02:00", "10:00:00", "10:07:00", "11:03:00"];
+    assert_eq!(kept_after(&an_hour), [1, 2, 3, 4, 5, 3]);
 }
 
 /// A report of settings that are not those of the configuration any more is served to nobody.
