@@ -55,7 +55,7 @@ fn fill(machine: &Machine) {
                 observation["machineLabel"] = json!("Portable");
             }
             items.push(QuotaItem {
-                observation,
+                observation: observation.into(),
                 source_event_key: None,
             });
         }

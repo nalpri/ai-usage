@@ -288,7 +288,7 @@ impl Source for UsageLimits {
 fn batch_of(observation: Value, now: Timestamp) -> QuotaBatch {
     QuotaBatch {
         items: vec![QuotaItem {
-            observation,
+            observation: observation.into(),
             source_event_key: None,
         }],
         cursors: Vec::new(),

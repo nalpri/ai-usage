@@ -84,7 +84,7 @@ fn make(database: &Path, content: Content, machine: &Machine, now: Timestamp) {
             .unwrap();
     }
     let items = content.readings.into_iter().map(|observation| QuotaItem {
-        observation,
+        observation: observation.into(),
         source_event_key: None,
     });
     let batch = QuotaBatch {

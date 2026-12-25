@@ -6,13 +6,14 @@ use std::collections::HashSet;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::codex::PROVIDER;
 use super::instant::instant_text;
 use super::observation::{QuotaConfidence, QuotaObservation, QuotaSource, QuotaSourceMode, QuotaState};
 use super::payload::{instant_ms_of, instant_of_seconds, is_blank, members, number, percent, remaining_percent};
 use super::window::{QuotaWindow, QuotaWindowScope, WindowDuration};
+use crate::json_input::{ExactJson, Halves};
 use line::Line;
 
 pub const SOURCE_KEY: &str = "codex-rollout";
@@ -55,13 +56,18 @@ impl RolloutLimits {
         self.from
     }
 
-    /// The reading that a line holds. `None` for nearly every line, and for a reading of which every window has started
-    /// again before it was written: Codex repeats the last one it had.
-    pub fn read(&self, line: &str) -> Option<QuotaObservation> {
+    /// The reading that a line holds, a [`QuotaObservation`] as JSON. `None` for nearly every line, and for a reading of
+    /// which every window has started again before it was written: Codex repeats the last one it had.
+    pub fn read(&self, line: &str) -> Option<ExactJson> {
         if !may_hold_limits(line) {
             return None;
         }
-        let Line { timestamp, payload } = Line::read(line)?;
+        let observation = |line, halves| self.observation_of(line, halves).map(|observation| json!(observation));
+        ExactJson::made_of(line, observation).ok()?
+    }
+
+    fn observation_of(&self, line: Line, halves: Halves) -> Option<QuotaObservation> {
+        let Line { timestamp, payload } = line;
         let said_at = instant_ms_of(timestamp.as_ref(), &self.time_zone)?;
         let observed_at = instant_text(said_at).filter(|text| has_plain_year(text))?;
         if said_at < self.from.as_millisecond() {
@@ -69,7 +75,7 @@ impl RolloutLimits {
         }
         let limits = members(payload.limits.as_ref()).or_else(|| members(payload.info.limits.as_ref()))?;
         let root = members(limits.get("rate_limit"));
-        let windows = self.windows_of(limits, root)?;
+        let windows = self.windows_of(limits, root, halves)?;
         let mut resets = windows.iter().filter_map(|window| window.resets_at.as_ref()).peekable();
         // Both are written with a year of four digits, so their texts are in the order of time.
         if resets.peek().is_some() && resets.all(|reset| *reset <= observed_at) {
@@ -98,7 +104,12 @@ impl RolloutLimits {
     }
 
     /// The windows of the account, then the ones of single models. Of two with one name, the first one counts.
-    fn windows_of(&self, limits: &Map<String, Value>, root: Option<&Map<String, Value>>) -> Option<Vec<QuotaWindow>> {
+    fn windows_of(
+        &self,
+        limits: &Map<String, Value>,
+        root: Option<&Map<String, Value>>,
+        halves: Halves,
+    ) -> Option<Vec<QuotaWindow>> {
         let account = root.unwrap_or(limits);
         let mut windows = self.pair_of(account, None);
         for limits in [Some(account), root.map(|_| limits)].into_iter().flatten() {
@@ -111,6 +122,8 @@ impl RolloutLimits {
                     .into_iter()
                     .find_map(|member| said(item.get(member)))
                     .unwrap_or_else(|| format!("additional-{}", index + 1));
+                // A window has the name that the store keeps, or two of them would be one in there.
+                let name = halves.stored(&name);
                 windows.extend(self.pair_of(members(item.get("rate_limit")).unwrap_or(item), Some(&name)));
             }
         }

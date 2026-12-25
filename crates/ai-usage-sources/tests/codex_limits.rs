@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use ai_usage_domain::json_output::{canonical, sha256_hex, stringify};
 use ai_usage_domain::quota::codex_rollout::RolloutLimits;
-use ai_usage_sources::codex_sessions::limits::{FoundLimits, LimitsPass};
+use ai_usage_sources::codex_sessions::limits::{FoundLimits, LimitsPass, LimitsReading};
 use ai_usage_sources::codex_sessions::{Budget, CodexPlaces};
 use ai_usage_sources::input::HistoryError;
 use jiff::Timestamp;
@@ -58,7 +58,8 @@ struct Pass {
     #[serde(default)]
     failed: bool,
     #[serde(default)]
-    readings: Vec<(String, Value)>,
+    /// Each with its key and as text, for a text in it can be cut inside of a character.
+    readings: Vec<(String, String)>,
     /// How many readings there are when they are many, and the digest of them all.
     many: Option<(usize, String)>,
     #[serde(default)]
@@ -164,21 +165,20 @@ fn compare(golden: &Golden) {
             };
             assert!(!pass.failed, "{what} did not fail");
             assert_eq!(found.unlisted, pass.unlisted, "{what}");
-            let readings: Vec<Value> = found
-                .readings
-                .iter()
-                .map(|reading| json!([outside(&reading.key), reading.observation]))
-                .collect();
+            let told = found.readings.iter().map(|LimitsReading { key, observation }| {
+                let written = canonical(observation.value());
+                (outside(key), observation.spelled(&written).into_owned())
+            });
+            let readings: Vec<(String, String)> = told.collect();
             if let Some((count, digest)) = &pass.many {
                 let text = readings.iter().fold(String::new(), |mut text, reading| {
-                    writeln!(text, "{}", canonical(reading)).unwrap();
+                    writeln!(text, "{}", stringify(&json!(reading))).unwrap();
                     text
                 });
                 assert_eq!((readings.len(), sha256_hex(&text)), (*count, digest.clone()), "{what}");
             } else {
-                for (reading, (key, observation)) in readings.iter().zip(&pass.readings) {
-                    let expected = json!([key, observation]);
-                    assert_eq!(canonical(reading), canonical(&expected), "{what}");
+                for (reading, expected) in readings.iter().zip(&pass.readings) {
+                    assert_eq!(reading, expected, "{what}");
                 }
                 assert_eq!(readings.len(), pass.readings.len(), "{what}");
             }

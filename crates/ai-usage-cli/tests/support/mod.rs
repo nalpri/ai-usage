@@ -219,7 +219,7 @@ impl Machine {
             .unwrap();
         let batch = QuotaBatch {
             items: vec![QuotaItem {
-                observation: reading(),
+                observation: reading().into(),
                 source_event_key: None,
             }],
             cursors: Vec::new(),

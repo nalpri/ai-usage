@@ -10,8 +10,8 @@ use std::io::{Read as _, Seek as _, SeekFrom};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
+use ai_usage_domain::json_input::ExactJson;
 use ai_usage_domain::quota::codex_rollout::RolloutLimits;
-use ai_usage_domain::quota::observation::QuotaObservation;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -53,7 +53,8 @@ pub struct FoundLimits {
 pub struct LimitsReading {
     /// Where its line stands in the plain file. It is the same in the archive that Codex makes of that file.
     pub key: String,
-    pub observation: QuotaObservation,
+    /// A [`QuotaObservation`](ai_usage_domain::quota::observation::QuotaObservation) as JSON.
+    pub observation: ExactJson,
 }
 
 impl LimitsPass {

@@ -449,15 +449,10 @@ const anyRun = (_, index) => {
   };
 };
 
-/** With what the store keeps in the place of half a pair, and with the names in order. */
-const kept = (_, value) => {
-  if (typeof value === 'string') {
-    return value.toWellFormed();
-  }
-  return isObject(value)
+const ordered = (_, value) =>
+  isObject(value)
     ? Object.fromEntries(Object.entries(value).toSorted(([left], [right]) => (left < right ? -1 : 1)))
     : value;
-};
 const digestOf = (readings) =>
   createHash('sha256')
     .update(readings.map((made) => `${JSON.stringify(made)}\n`).join(''))
@@ -489,7 +484,7 @@ const named = (observation, { key, observationIndex }, index, outside) => {
   if (observationIndex !== index) {
     throw new Error('a reading has another name');
   }
-  return [outside(key), JSON.parse(JSON.stringify(observation), kept)];
+  return [outside(key), JSON.stringify(JSON.parse(JSON.stringify(observation), ordered))];
 };
 const MACHINE = { machineId: 'machine-one', machineLabel: 'Machine one' };
 const told = async (run) => {

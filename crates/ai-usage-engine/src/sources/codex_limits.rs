@@ -109,7 +109,7 @@ impl Backfill {
 /// The readings and how far the files were read, which the store takes together or not at all.
 fn batch_of(found: FoundLimits, source: &QuotaSourceKey, now: Timestamp) -> QuotaBatch {
     let items = found.readings.into_iter().map(|reading| QuotaItem {
-        observation: serde_json::json!(reading.observation),
+        observation: reading.observation,
         source_event_key: Some(reading.key),
     });
     let cursors = found.places.into_iter().map(|(cursor_key, cursor)| QuotaCursorUpdate {

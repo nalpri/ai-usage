@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use ai_usage_domain::json_input::ExactJson;
 use ai_usage_domain::json_output::stringify;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
@@ -75,7 +76,7 @@ fn batch_of(input: &Value) -> QuotaBatch {
             .unwrap()
             .iter()
             .map(|item| QuotaItem {
-                observation: item["observation"].clone(),
+                observation: item["observation"].clone().into(),
                 source_event_key: item["sourceEventKey"].as_str().map(str::to_owned),
             })
             .collect(),
@@ -194,7 +195,7 @@ fn batch(observations: impl IntoIterator<Item = Value>) -> QuotaBatch {
         items: observations
             .into_iter()
             .map(|observation| QuotaItem {
-                observation,
+                observation: observation.into(),
                 source_event_key: None,
             })
             .collect(),
@@ -298,6 +299,33 @@ fn a_batch_past_its_budget_is_refused_before_it_is_read() {
         assert_eq!(error.reason(), StoreErrorReason::InvalidInput);
     }
     assert_eq!(observations_in(&path), 0);
+}
+
+/// A reading that was cut in another way is another one, though the store writes the same sign for both.
+#[test]
+fn a_cut_text_counts_as_it_was_and_is_stored_with_the_replacement_character() {
+    let directory = TempDir::new().unwrap();
+    let (mut writer, path) = new_store(&directory);
+    let cut = |plan: &str| {
+        let text = stringify(&reading(1)).replace(r#""plan":null"#, &format!(r#""plan":"{plan}""#));
+        QuotaItem {
+            observation: ExactJson::read(&text).unwrap(),
+            source_event_key: None,
+        }
+    };
+    let items = [r"cut \ud83d", r"cut \ud83e", r"cut \ufffd", r"cut \ud83e"]
+        .map(cut)
+        .into();
+    let result = import_batch(&mut writer, &QuotaBatch { items, ..batch([]) }).unwrap();
+    assert_eq!((result.inserted, result.coalesced), (4, 0));
+    let plans = "SELECT group_concat(DISTINCT plan) || count(DISTINCT content_hash) FROM provider_quota_observations";
+    let stored: String = StoreSnapshot::open(&path)
+        .unwrap()
+        .read("plans", |connection| {
+            Ok(connection.query_row(plans, [], |row| row.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(stored, "cut \u{fffd}3");
 }
 
 #[test]

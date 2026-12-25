@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use ai_usage_domain::json_input;
+use ai_usage_domain::json_input::{self, ExactJson};
 use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::quota::observation::{QuotaConfidence, QuotaObservation};
 use ai_usage_platform::interruption::{InterruptionPoint, interruption_point};
@@ -51,7 +51,7 @@ pub struct QuotaBatch {
 #[derive(Debug)]
 pub struct QuotaItem {
     /// A [`QuotaObservation`] as JSON. It goes through [`parse`], which is stricter than the type.
-    pub observation: Value,
+    pub observation: ExactJson,
     /// What the source knows this reading by. A reading whose key is known is never counted twice.
     pub source_event_key: Option<String>,
 }
@@ -108,7 +108,7 @@ fn import(
         return Err(refused(writer, IMPORT, over_budget));
     }
     for item in &batch.items {
-        match item.observation.get("windows") {
+        match item.observation.value().get("windows") {
             // To a reader this is an observation without windows. A source that hands it over has lost them.
             None | Some(Value::Null) => {
                 return Err(refused(
@@ -126,12 +126,7 @@ fn import(
     writer.transaction(IMPORT, |transaction| {
         let mut result = QuotaImport::default();
         for item in &batch.items {
-            let observation = parse(&item.observation).ok_or_else(|| {
-                StoreFailure::stated(
-                    StoreErrorReason::StorageFailure,
-                    "Provider quota observation failed strict validation",
-                )
-            })?;
+            let observation = parse(&item.observation.stored_value()).ok_or_else(invalid)?;
             match import_observation(transaction, item, &observation)? {
                 Imported::Coalesced => result.coalesced += 1,
                 Imported::Inserted => result.inserted += 1,
@@ -368,7 +363,7 @@ fn import_observation(
     {
         return Ok(Imported::Unchanged);
     }
-    let fingerprint = fingerprint(observation)?;
+    let fingerprint = fingerprint(&item.observation)?.ok_or_else(invalid)?;
     let observed_at = read_instant(&observation.observed_at);
     let latest = latest_of(connection, observation)?.filter(|latest| {
         latest.fingerprint == fingerprint
@@ -409,6 +404,13 @@ fn import_observation(
             ])?;
     }
     Ok(imported)
+}
+
+fn invalid() -> StoreFailure {
+    StoreFailure::stated(
+        StoreErrorReason::StorageFailure,
+        "Provider quota observation failed strict validation",
+    )
 }
 
 fn is_event_known(
@@ -658,7 +660,8 @@ mod tests {
                     "observedAt": format!("2026-07-01T10:{minute}:00.000Z"), "plan": format!("plan {minute}"),
                     "providerGeneratedAt": null, "providerKey": "codex", "providerLabel": "Codex", "state": "ok", "windows": [],
                     "source": { "confidence": "authoritative", "key": "codex-app-server", "mode": "poll" },
-                }),
+                })
+                .into(),
                 source_event_key: None,
             })
             .collect();

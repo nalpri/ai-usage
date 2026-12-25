@@ -7,8 +7,6 @@ use std::marker::PhantomData;
 use serde::de::{Deserialize, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
-use crate::json_input;
-
 #[derive(Debug, Default)]
 pub(super) struct Line {
     pub(super) timestamp: Option<Value>,
@@ -26,11 +24,9 @@ pub(super) struct Info {
     pub(super) limits: Option<Value>,
 }
 
-impl Line {
-    /// `None` when it is no JSON.
-    pub(super) fn read(text: &str) -> Option<Self> {
-        let Members(line) = json_input::from_str(text).ok()?;
-        Some(line)
+impl<'de> Deserialize<'de> for Line {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Members::deserialize(deserializer).map(|Members(line)| line)
     }
 }
 
