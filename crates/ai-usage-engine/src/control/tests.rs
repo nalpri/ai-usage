@@ -16,6 +16,7 @@ use tokio::net::TcpStream;
 
 use super::*;
 use crate::commands::Queue;
+use crate::handed_files::tests::no_files;
 use crate::publication::demand::Publications;
 use crate::schedule::state::State as ScheduleState;
 
@@ -40,7 +41,7 @@ impl Ready {
             clock.now(),
         );
         let board = Arc::new(Board::new(clock, state.snapshot(), 5));
-        let commands = Arc::new(Commands::new(Arc::clone(&board), clock));
+        let commands = Arc::new(Commands::new(Arc::clone(&board), clock, no_files()));
         board.is_now(Readiness::Ready);
         Self {
             board,

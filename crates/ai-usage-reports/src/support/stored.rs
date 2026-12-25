@@ -13,6 +13,7 @@ use ai_usage_domain::time_zone::ReportTimeZone;
 use ai_usage_store::StoreFailure;
 use ai_usage_store::quota_observation::is_rfc3339;
 use ai_usage_store::report_support::MAX_SUPPORT_ITEMS;
+use ai_usage_store::report_warning::is_warning;
 use serde_json::{Map, Value};
 
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -302,22 +303,6 @@ fn are_machines(machines: &[Value]) -> bool {
                 _ => is_filled(value),
             }) && ids.insert(machine.get("id").and_then(Value::as_str))
         })
-}
-
-pub(crate) fn is_warning(value: &Value) -> bool {
-    has_some(value, &["message"], |name, value| match name {
-        "groupId" | "groupName" | "harness" | "message" | "operation" | "path" | "sql" => value.is_string(),
-        "reason" => is_one_of(
-            value,
-            &["broad-selector", "legacy-alias", "partial-group", "unmatched-group"],
-        ),
-        "selectors" => is_list(value, |selector| {
-            has_some(selector, &[], |name, value| {
-                project_groups::SELECTOR_MEMBERS.contains(&name) && is_filled(value)
-            }) && selector.as_object().is_some_and(|members| !members.is_empty())
-        }),
-        _ => false,
-    })
 }
 
 pub(crate) fn is_provider_status(value: &Value) -> bool {

@@ -200,14 +200,9 @@ impl fmt::Display for ReplayCursor {
     }
 }
 
-/// `Timestamp` ends some hours before the year 9999 does, so this reads the calendar and the clock without a zone.
+/// `Timestamp` ends some hours before the year 9999 does, and a JavaScript date goes on for much longer.
 fn is_canonical_instant(text: &str) -> bool {
-    let Some(local) = text.strip_suffix('Z') else {
-        return false;
-    };
-    local
-        .parse::<DateTime>()
-        .is_ok_and(|instant| format!("{instant:.3}") == local)
+    ai_usage_domain::instant::Instant::parse(text).is_some()
 }
 
 /// The local date and time of a text and its offset in minutes, when `Date.parse` reads the text as `DateTime` does.
@@ -301,6 +296,7 @@ mod tests {
             "0000-01-01T00:00:00.000Z",
             "-000001-12-23T10:00:00.000Z",
             "9999-12-31T23:59:59.999Z",
+            "+010000-01-01T00:00:00.000Z",
         ] {
             assert!(Instant::parse(text).is_ok(), "{text}");
         }
@@ -315,8 +311,7 @@ mod tests {
             "2026-12-23T10:00:60.000Z",
             "2026-12-23T10:00:00.000+02:00Z",
             "2026-12-23T10:00:00.000ZZ",
-            // JavaScript has this one.
-            "+010000-01-01T00:00:00.000Z",
+            "+002026-12-23T10:00:00.000Z",
             " 2026-12-23T10:00:00.000Z",
             "2026-12-23",
             "",

@@ -28,6 +28,7 @@ const QUIESCE: &str = "quiesceUsageStoreForShutdown";
 pub struct StoreWriter {
     connection: Connection,
     path: PathBuf,
+    held: StoreIdentity,
 }
 
 impl StoreWriter {
@@ -58,7 +59,13 @@ impl StoreWriter {
         Ok(Self {
             connection,
             path: path.to_path_buf(),
+            held,
         })
+    }
+
+    /// The files that it has open.
+    pub(crate) const fn held(&self) -> StoreIdentity {
+        self.held
     }
 
     pub fn path(&self) -> &Path {
@@ -87,7 +94,7 @@ impl StoreWriter {
         operation: &'static str,
         write: impl FnOnce(&Transaction<'_>) -> Result<ControlFlow<Reason, T>, StoreFailure>,
     ) -> Result<ControlFlow<Reason, T>, StoreError> {
-        let Self { connection, path } = self;
+        let Self { connection, path, .. } = self;
         let attempt = || {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let written = write(&transaction)?;
@@ -122,7 +129,7 @@ impl StoreWriter {
 
     /// Closes the store as one file without a write-ahead log, which a copy or a backup of the host can take whole.
     pub fn quiesce(self) -> Result<(), StoreError> {
-        let Self { connection, path } = self;
+        let Self { connection, path, .. } = self;
         let quiesce = || {
             connection.flush_prepared_statement_cache();
             connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;

@@ -57,6 +57,8 @@ pub fn own_words(said: &str) -> String {
 
 pub struct Machine {
     root: TempDir,
+    /// Where every program is told that the store is.
+    pub database: &'static str,
 }
 
 impl Machine {
@@ -66,7 +68,8 @@ impl Machine {
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .tempdir()
             .unwrap();
-        let machine = Self { root };
+        let database = "store/usage.sqlite";
+        let machine = Self { root, database };
         for directory in ["home/.config/ai-usage", "installation", "programs", "temporary"] {
             DirBuilder::new()
                 .mode(0o700)
@@ -112,7 +115,7 @@ impl Machine {
     /// Everything that says where a program keeps its files. No program gets any other variable.
     pub fn environment(&self) -> Vec<(&'static str, PathBuf)> {
         [
-            ("AI_USAGE_DATABASE_PATH", "store/usage.sqlite"),
+            ("AI_USAGE_DATABASE_PATH", self.database),
             ("AI_USAGE_ENGINE_STATE_DIR", "state"),
             ("AI_USAGE_HOME", "home"),
             ("AI_USAGE_LOG_DIR", "logs"),
