@@ -40,6 +40,8 @@ import { storeMissing } from './store-missing';
 import { storeRefusedVersions } from './store-refused-versions';
 import { webFileTransfer } from './web-file-transfer';
 import { webWork } from './web-work';
+import { workPullRequestWaits } from './work-pull-request-waits';
+import { workPullRequests } from './work-pull-requests';
 import { workReviewAttempts } from './work-review-attempts';
 import { workReviewInterruptions } from './work-review-interruptions';
 import { workReviewOutcomes } from './work-review-outcomes';
@@ -87,6 +89,8 @@ export const SCENARIOS: readonly Scenario[] = [
   storeRefusedVersions,
   webFileTransfer,
   webWork,
+  workPullRequests,
+  workPullRequestWaits,
   workReviewAttempts,
   workReviewInterruptions,
   workReviewOutcomes,
