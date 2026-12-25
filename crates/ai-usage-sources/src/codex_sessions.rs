@@ -33,7 +33,7 @@ use self::lineage::Sessions;
 use self::rollout::RolloutReader;
 use self::rows::{Entry, Place};
 use self::session::CodexSession;
-use self::skills::SharedLists;
+use self::skills::SharedSkills;
 use self::warnings::{Lost, Refused, Told, Withheld};
 use crate::cache::{CacheTrouble, FileCache, Method};
 use crate::input::{self, HistoryError, Stamp};
@@ -185,19 +185,19 @@ fn read_all(
     };
     let method = Method::new(CACHE_VERSION, limits, &zone);
     let mut cache = if files.paths.is_empty() {
-        FileCache::unused(method)
+        FileCache::open_to_forget(&places.cache, method)
     } else {
         FileCache::open(&places.cache, method)
     };
     let mut pass = Pass::default();
-    let mut lists = SharedLists::default();
+    let mut shared = SharedSkills::default();
     for path in &files.paths {
         let session = input::go_on(cancellation)
             .map_err(|fault| fault.at(path))
             .and_then(|()| session_of(path, &places.archived_sessions, &mut cache, read));
         match session {
             Ok(mut session) => {
-                session.skills.share(&mut lists);
+                session.skills.share(&mut shared);
                 pass.readings.push(Reading {
                     path: path.clone(),
                     session,
@@ -211,10 +211,15 @@ fn read_all(
         }
     }
     let listed: HashSet<&Path> = files.paths.iter().map(PathBuf::as_path).collect();
+    let read: HashSet<&Path> = pass.readings.iter().map(|reading| reading.path.as_path()).collect();
     cache.finish(|path| {
-        // A file that was not listed may only be unseen.
+        // What was known of a file says nothing any more when it cannot be read.
+        if listed.contains(path) {
+            return !read.contains(path);
+        }
+        // One that was not listed may only be unseen.
         let is_unseen = files.archive_failure.is_some() && path.starts_with(&places.archived_sessions);
-        files.omitted.is_empty() && !is_unseen && !listed.contains(path)
+        files.omitted.is_empty() && !is_unseen
     });
     pass.cache_trouble = cache.trouble();
     Ok(pass)
@@ -338,9 +343,16 @@ fn skills_of(readings: &[Reading], now: Instant) -> SkillGathering {
             continue;
         };
         let is_alone = files.get(id) == Some(&1);
-        for observation in session.skills.observations(id) {
-            if is_alone || told.insert((id, observation.tier, observation.key.clone())) {
+        for mention in session.skills.mentions() {
+            let identity = (id, mention.tier(), mention.key());
+            if !is_alone && told.contains(&identity) {
+                continue;
+            }
+            if let Some(observation) = mention.observation(id) {
                 gathering.add(observation);
+                if !is_alone {
+                    told.insert(identity);
+                }
             }
         }
     }

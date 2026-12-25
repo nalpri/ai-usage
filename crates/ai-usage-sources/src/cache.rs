@@ -47,6 +47,7 @@ pub(crate) struct FileCache<Reading> {
     pending: Vec<Entry>,
     pending_bytes: usize,
     trouble: Option<CacheTrouble>,
+    is_needed: bool,
     reading: PhantomData<fn() -> Reading>,
 }
 
@@ -167,20 +168,35 @@ impl<Reading: DeserializeOwned + Serialize> FileCache<Reading> {
         cache
     }
 
+    /// For a collection that found no file. It makes no cache, but one that is there still has to forget the files before.
+    pub(crate) fn open_to_forget(path: &Path, method: Method) -> Self {
+        let cache = if path.symlink_metadata().is_ok() {
+            Self::open(path, method)
+        } else {
+            Self::unused(method)
+        };
+        Self {
+            is_needed: false,
+            ..cache
+        }
+    }
+
     /// Every file is read, and nothing is kept.
-    pub(crate) const fn unused(method: Method) -> Self {
+    const fn unused(method: Method) -> Self {
         Self {
             connection: None,
             method,
             pending: Vec::new(),
             pending_bytes: 0,
             trouble: None,
+            is_needed: true,
             reading: PhantomData,
         }
     }
 
-    pub(crate) const fn trouble(&self) -> Option<CacheTrouble> {
-        self.trouble
+    /// `None` also where no file was to be read again: then it costs nothing.
+    pub(crate) fn trouble(&self) -> Option<CacheTrouble> {
+        self.trouble.filter(|_| self.is_needed)
     }
 
     pub(crate) fn get(&mut self, path: &Path, stamp: Stamp) -> Option<Reading> {

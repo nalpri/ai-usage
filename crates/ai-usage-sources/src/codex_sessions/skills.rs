@@ -64,8 +64,9 @@ pub(super) struct SessionSkills {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct Offered {
     at: Instant,
-    /// The same for most Sessions, so they share it.
-    skills: Arc<[Skill]>,
+    /// The same for most Sessions, so they share it. A project may have some of its own beside, so they share each of
+    /// them too.
+    skills: Arc<[Arc<Skill>]>,
 }
 
 /// That a command read the document of a Skill.
@@ -76,36 +77,99 @@ struct Read {
     skill: Skill,
 }
 
-/// The lists of Skills that were seen, each once.
+/// The Skills that were offered and the lists of them, each once.
 #[derive(Default)]
-pub(super) struct SharedLists(HashSet<Arc<[Skill]>>);
+pub(super) struct SharedSkills {
+    skills: HashSet<Arc<Skill>>,
+    lists: HashSet<Arc<[Arc<Skill>]>>,
+}
+
+/// That a Session was offered a Skill, or that a command of it read its document.
+#[derive(Clone, Copy)]
+pub(super) struct Mention<'a> {
+    project_path: Option<&'a str>,
+    at: Instant,
+    skill: &'a Skill,
+    /// The key of the command.
+    read_by: Option<&'a str>,
+}
 
 impl SessionSkills {
-    /// Holds a list that another Session has as well only once.
-    pub(super) fn share(&mut self, lists: &mut SharedLists) {
+    /// Holds what another Session was offered as well only once.
+    pub(super) fn share(&mut self, shared: &mut SharedSkills) {
         let Some(offered) = &mut self.offered else {
             return;
         };
-        if let Some(known) = lists.0.get(&offered.skills) {
+        let SharedSkills { skills, lists } = shared;
+        if let Some(known) = lists.get(&offered.skills) {
             offered.skills = Arc::clone(known);
+            return;
+        }
+        offered.skills = offered.skills.iter().map(|skill| known_or_new(skills, skill)).collect();
+        lists.insert(Arc::clone(&offered.skills));
+    }
+
+    pub(super) fn mentions(&self) -> impl Iterator<Item = Mention<'_>> {
+        let project_path = self.project_path.as_deref();
+        let offered = self.offered.iter().flat_map(move |Offered { at, skills }| {
+            skills.iter().map(move |skill| Mention {
+                project_path,
+                at: *at,
+                skill,
+                read_by: None,
+            })
+        });
+        let reads = self.reads.iter().map(move |Read { at, key, skill }| Mention {
+            project_path,
+            at: *at,
+            skill,
+            read_by: Some(key),
+        });
+        offered.chain(reads)
+    }
+}
+
+fn known_or_new(skills: &mut HashSet<Arc<Skill>>, skill: &Arc<Skill>) -> Arc<Skill> {
+    if let Some(known) = skills.get(skill) {
+        return Arc::clone(known);
+    }
+    skills.insert(Arc::clone(skill));
+    Arc::clone(skill)
+}
+
+impl<'a> Mention<'a> {
+    pub(super) const fn tier(&self) -> Tier {
+        if self.read_by.is_some() {
+            Tier::Inferred
         } else {
-            lists.0.insert(Arc::clone(&offered.skills));
+            Tier::Exposed
         }
     }
 
-    pub(super) fn observations(&self, session_id: &str) -> impl Iterator<Item = SkillObservation> {
-        let project_path = self.project_path.as_deref();
-        let offered = self.offered.iter().flat_map(move |offered| {
-            offered
-                .skills
-                .iter()
-                .filter_map(move |skill| skill.offered(session_id, project_path, offered.at))
-        });
-        let reads = self
-            .reads
-            .iter()
-            .filter_map(move |read| read.skill.used(session_id, project_path, &read.key, read.at));
-        offered.chain(reads)
+    /// Tells it from the others of its tier in the Session.
+    pub(super) fn key(&self) -> &'a str {
+        self.read_by.unwrap_or(&self.skill.name)
+    }
+
+    /// `None` when it cannot be stored.
+    pub(super) fn observation(&self, session_id: &str) -> Option<SkillObservation> {
+        let key = match self.read_by {
+            Some(key) => Cow::Borrowed(key),
+            None => Cow::Owned(format!("catalogue:{}", self.skill.name)),
+        };
+        let sighting = Sighting {
+            session_id,
+            tier: self.tier(),
+            key: &key,
+            skill: &self.skill.name,
+            at: self.at,
+            project_path: self.project_path,
+            resolved_path: self.skill.directory.as_deref(),
+            has_arguments: None,
+            // The exit code is in another record, and says nothing of a use that is only likely.
+            has_succeeded: None,
+        };
+        sighting.observation()
     }
 }
 
@@ -132,43 +196,6 @@ impl Skill {
             },
             None => self,
         }
-    }
-
-    fn offered(&self, session_id: &str, project_path: Option<&str>, at: Instant) -> Option<SkillObservation> {
-        self.seen(
-            session_id,
-            project_path,
-            Tier::Exposed,
-            &format!("catalogue:{}", self.name),
-            at,
-        )
-    }
-
-    fn used(&self, session_id: &str, project_path: Option<&str>, key: &str, at: Instant) -> Option<SkillObservation> {
-        self.seen(session_id, project_path, Tier::Inferred, key, at)
-    }
-
-    fn seen(
-        &self,
-        session_id: &str,
-        project_path: Option<&str>,
-        tier: Tier,
-        key: &str,
-        at: Instant,
-    ) -> Option<SkillObservation> {
-        let sighting = Sighting {
-            session_id,
-            tier,
-            key,
-            skill: &self.name,
-            at,
-            project_path,
-            resolved_path: self.directory.as_deref(),
-            has_arguments: None,
-            // The exit code is in another record, and says nothing of a use that is only likely.
-            has_succeeded: None,
-        };
-        sighting.observation()
     }
 }
 
@@ -243,22 +270,39 @@ impl SkillReader {
             mut invocations,
             mut exposures,
         } = self;
-        let listed = offered
+        let read: usize = commands.iter().map(|command| command.skills.len()).sum();
+        let listed = offered.as_ref().map_or(0, |(_, skills)| skills.len());
+        invocations.is_cut |= read > MAX_OBSERVATIONS;
+        exposures.is_cut |= listed > MAX_OBSERVATIONS;
+        let Some(session_id) = session_id else {
+            invocations.rejected += count(read);
+            exposures.rejected += count(listed);
+            return SessionSkills {
+                invocations,
+                exposures,
+                ..SessionSkills::default()
+            };
+        };
+        let is_seen = |at, skill: &Skill, read_by: Option<&str>| {
+            let mention = Mention {
+                project_path,
+                at,
+                skill,
+                read_by,
+            };
+            mention.observation(session_id).is_some()
+        };
+        let names = offered
             .as_ref()
             .map(|(_, skills)| names_by_directory(skills))
             .unwrap_or_default();
-        let candidates: usize = commands.iter().map(|command| command.skills.len()).sum();
-        invocations.is_cut |= candidates > MAX_OBSERVATIONS;
         let mut reads = Vec::new();
         for Command { at, call_id, skills } in commands {
             for skill in skills {
                 // With the name in the path, so that it stays the same when the list says another one.
                 let key = format!("exec:{call_id}:{}", skill.name);
-                let skill = skill.named_as_in(&listed);
-                if session_id
-                    .and_then(|id| skill.used(id, project_path, &key, at))
-                    .is_none()
-                {
+                let skill = skill.named_as_in(&names);
+                if !is_seen(at, &skill, Some(&key)) {
                     invocations.rejected += 1;
                 } else if reads.len() < MAX_OBSERVATIONS {
                     reads.push(Read { at, key, skill });
@@ -269,14 +313,12 @@ impl SkillReader {
         let mut seen = HashSet::new();
         reads.retain(|read| seen.insert(read.key.clone()));
         let offered = offered.map(|(at, mut skills)| {
-            let listed = skills.len();
-            exposures.is_cut |= listed > MAX_OBSERVATIONS;
-            skills.retain(|skill| session_id.and_then(|id| skill.offered(id, project_path, at)).is_some());
+            skills.retain(|skill| is_seen(at, skill, None));
             exposures.rejected += count(listed - skills.len());
             skills.truncate(MAX_OBSERVATIONS);
             Offered {
                 at,
-                skills: skills.into(),
+                skills: skills.into_iter().map(Arc::new).collect(),
             }
         });
         SessionSkills {
@@ -440,7 +482,7 @@ mod tests {
                 let nothing_else = Missed { rejected: 0, is_cut };
                 assert_eq!((told.invocations, told.exposures), (nothing_else, nothing_else));
                 assert_eq!(told.reads.len(), MAX_OBSERVATIONS);
-                assert_eq!(told.observations("one").count(), 2 * MAX_OBSERVATIONS);
+                assert_eq!(told.mentions().count(), 2 * MAX_OBSERVATIONS);
             }
 
             // None of them can be stored without a Session, and all that were found are told.
@@ -450,23 +492,25 @@ mod tests {
                 is_cut,
             };
             assert_eq!((told.invocations, told.exposures), (all, all));
-            assert_eq!(told.observations("one").count(), 0);
+            assert_eq!(told.mentions().count(), 0);
         }
     }
 
-    /// The parts of a list are kept once, however many Sessions have it.
+    /// Nothing is held twice, however many Sessions were offered it.
     #[test]
-    fn sessions_with_the_same_list_share_it() {
-        let mut lists = SharedLists::default();
-        let mut one = read(&[], &list(3), Some("one"));
-        let mut two = read(&[], &list(3), Some("two"));
-        let mut other = read(&[], &list(4), Some("other"));
-        for skills in [&mut one, &mut two, &mut other] {
-            skills.share(&mut lists);
-        }
-        let [one, two, other] = [one, two, other].map(|skills| skills.offered.unwrap().skills);
-        assert!(Arc::ptr_eq(&one, &two));
+    fn sessions_share_the_skills_that_they_were_offered() {
+        let mut shared = SharedSkills::default();
+        let offered = [3, 3, 4].map(|count| {
+            let mut skills = read(&[], &list(count), Some("one"));
+            skills.share(&mut shared);
+            skills.offered.unwrap().skills
+        });
+        let [one, two, other] = &offered;
+        assert!(Arc::ptr_eq(one, two));
         assert_eq!(other.len(), 4);
-        assert_eq!(lists.0.len(), 2);
+        for (skill, same) in one.iter().zip(other.iter()) {
+            assert!(Arc::ptr_eq(skill, same));
+        }
+        assert_eq!((shared.lists.len(), shared.skills.len()), (2, 4));
     }
 }

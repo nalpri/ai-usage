@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, reason = "a test that stops says where")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -231,6 +231,30 @@ fn a_session_keeps_its_row_when_codex_compresses_and_archives_its_file() {
     fs::rename(&archive, &archived).unwrap();
     assert_eq!(home.collect().flatten().collect::<Vec<_>>(), expected);
     assert_eq!(home.cached(), BTreeSet::from([archived]));
+}
+
+/// The cache names Skills, so it says nothing of a file that is gone or that nobody can read.
+#[test]
+fn the_cache_keeps_nothing_of_the_last_file() {
+    let home = Home::new();
+    let path = home.write("a", "gpt-5.5");
+    home.collect();
+    assert_eq!(home.cached(), BTreeSet::from([path.clone()]));
+    fs::set_permissions(&path, Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(operations(&home.collect()), ["unreadableHistoryFile"]);
+    assert_eq!(home.cached(), BTreeSet::new());
+
+    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    home.collect();
+    assert_eq!(home.cached(), BTreeSet::from([path.clone()]));
+    fs::remove_file(&path).unwrap();
+    assert_eq!(operations(&home.collect()), Vec::<&str>::new());
+    assert_eq!(home.cached(), BTreeSet::new());
+
+    // Where nothing was read, there is nothing to forget.
+    fs::remove_file(&home.places.cache).unwrap();
+    home.collect();
+    assert!(!home.places.cache.exists());
 }
 
 #[test]

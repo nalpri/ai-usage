@@ -163,7 +163,7 @@ impl Pass {
         };
         let method = Method::new(CACHE_VERSION, limits, zone);
         let mut cache = if databases.is_empty() {
-            FileCache::unused(method)
+            FileCache::open_to_forget(&places.cache, method)
         } else {
             FileCache::open(&places.cache, method)
         };
