@@ -239,10 +239,13 @@ jobs:
           cargo test --locked --package ai-usage-store-writer --test branches -- --ignored
           HOMES=100 cargo test --locked --package ai-usage-sources --test codex_sessions -- --ignored
           HOMES=100 cargo test --locked --package ai-usage-sources --test opencode_sessions -- --ignored
+          HOMES=100 cargo test --locked --package ai-usage-sources --test cursor_sessions -- --ignored
           cargo test --locked --package ai-usage-sources --test rtk_savings -- --ignored
           REGISTRIES=100 cargo test --locked --package ai-usage-engine --test desktop_registries -- --ignored
           cargo test --locked --package ai-usage-sources --lib checkouts -- --ignored
           cargo test --locked --package ai-usage-store-writer --test checkouts -- --ignored
+          cargo test --locked --package ai-usage-sources --lib pull_requests -- --ignored
+          cargo test --locked --package ai-usage-store-writer --test pull_requests -- --ignored
 
   # Builds the production candidate, and opens its pages in a browser through its
   # own web server. The pages are those of the application, so a change of either
@@ -414,13 +417,19 @@ jobs:
       - run: bun run test:web-dev-build-isolation
 
   functional-browser:
-    name: Functional Browser
+    name: Functional Browser (${{ matrix.shard }})
     needs: changes
-    # A skipped job still reports its status (as passing), so this stays
-    # compatible with required checks if branch protection is added later.
+    # A skipped job reports one check under the name above as it is written, so
+    # neither half can be a required check: a job that sums them up would have to be.
     if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # On one runner the suite takes from 18 minutes to nearly all of the 30, so a
+    # slow install of the browser's packages was enough to end it at the limit.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/2', '2/2']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -432,12 +441,15 @@ jobs:
       # on the Bun 1.4 line (ADR 0070). It retries only that signature and
       # never a test failure, so a genuine regression still fails on the first
       # attempt.
-      - run: bun tools/retry-on-dev-server-hang.ts bun run test:e2e
+      - run: bun tools/retry-on-dev-server-hang.ts bun run test:e2e --shard=${{ matrix.shard }}
+      # On its own: a hang of one suite must not start the other one again.
+      - if: matrix.shard == '2/2'
+        run: bun tools/retry-on-dev-server-hang.ts bun run test:e2e-pagination
       - name: Upload Playwright failure evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: functional-browser-failures
+          name: functional-browser-failures-${{ strategy.job-index }}
           path: apps/web/test-results
           retention-days: 7
 

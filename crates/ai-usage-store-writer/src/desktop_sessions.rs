@@ -7,7 +7,7 @@
 //! No report shows any of it but the title, so nothing but another title makes another report.
 
 mod declarations;
-mod rule;
+pub(crate) mod rule;
 pub(crate) mod stored;
 
 use ai_usage_domain::desktop_session::{DesktopSession, SweepCoverage};
@@ -253,7 +253,7 @@ fn cover(store: &Connection, machine_id: &str, coverage: &SweepCoverage, now: In
         .map(drop)
 }
 
-fn json(part: &impl serde::Serialize) -> Result<String, StoreFailure> {
+pub(crate) fn json(part: &impl serde::Serialize) -> Result<String, StoreFailure> {
     to_string(part).map_err(|error| not_json(&error))
 }
 

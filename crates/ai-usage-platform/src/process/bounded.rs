@@ -16,6 +16,8 @@ const HELD_AFTER_SILENCE: Duration = Duration::from_secs(1);
 const HELD_AFTER: Duration = Duration::from_secs(5);
 const MAXIMUM_JUDGED_ERRORS: usize = 4096;
 const CHUNK: usize = 16 * 1024;
+/// Tells the order of the bytes of a text, and is no part of it.
+const MARK: &[u8] = "\u{feff}".as_bytes();
 
 #[derive(Clone, Copy, Debug)]
 pub struct ProcessLimits {
@@ -59,11 +61,18 @@ pub async fn run<Judgement>(
             .ok_or(ProcessError::Closed)?
             .code()
             .ok_or(ProcessError::Signalled)?,
-        output: String::from_utf8(ended.output).map_err(|_| ProcessError::Undecodable)?,
+        output: text_of(ended.output)?,
         judged_errors: ended
             .errors
-            .and_then(|errors| judge_errors(&String::from_utf8_lossy(&errors))),
+            .and_then(|errors| judge_errors(&String::from_utf8_lossy(errors.strip_prefix(MARK).unwrap_or(&errors)))),
     })
+}
+
+fn text_of(mut output: Vec<u8>) -> Result<String, ProcessError> {
+    if output.starts_with(MARK) {
+        output.drain(..MARK.len());
+    }
+    String::from_utf8(output).map_err(|_| ProcessError::Undecodable)
 }
 
 struct Ended {

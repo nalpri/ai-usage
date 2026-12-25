@@ -2,7 +2,7 @@
 
 mod activity;
 mod breakdown;
-mod figures;
+pub(crate) mod figures;
 mod overview;
 mod support;
 

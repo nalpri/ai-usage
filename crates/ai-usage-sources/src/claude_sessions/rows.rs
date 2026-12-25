@@ -1,12 +1,12 @@
 //! The rows of the Sessions.
 
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::text::cut;
+use ai_usage_domain::text::{cut, last_name};
 use ai_usage_domain::usage_row::{
     Cost, DelegatedSession, Duration, OriginProvenance, RowSource, SessionOrigin, TitleSource, UsageRow, UsageRowInput,
 };
 
-use super::checkouts::{Checkout, last_name};
+use super::checkouts::Checkout;
 use super::lineage::Kin;
 use super::prompt_history::OldSession;
 use super::transcript::Session;
