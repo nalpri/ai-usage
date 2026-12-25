@@ -14,6 +14,8 @@ import { chmod, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { shortened, telling, toldEvents } from './orpc.js';
+
 // A time without an offset is one of the machine. The tests of the Rust server are in this zone too.
 process.env.TZ = 'America/New_York';
 
@@ -343,6 +345,7 @@ export const DAMAGES = {
     'UPDATE served_report_rows SET campaign_total_count = campaign_total_count + 1 WHERE ordinal = (SELECT MIN(ordinal) FROM served_report_rows WHERE campaign_total_count > 1)',
   'a capture fingerprint that is none': "UPDATE served_report_revisions SET capture_fingerprint = 'broken'",
   'no support': 'DELETE FROM served_report_support',
+  'a store of a newer version': 'PRAGMA user_version = 6',
   'a member the schema does not know':
     "UPDATE served_report_rows SET row_json = json_set(row_json, '$.surprise', 1) WHERE ordinal = :row",
   'segments of no row':
@@ -643,7 +646,9 @@ const lines = (items) => `[\n${items.map((item) => JSON.stringify(item)).join(',
 
 const main = async () => {
   const [
-    { handleWebRpcRequest },
+    { createWebRpcHttpHandler, handleWebRpcRequest },
+    { runRevisionQueryForServer },
+    { MAX_SESSION_QUERY_RESULT_BYTES },
     { canonicalJson },
     observability,
     registry,
@@ -652,6 +657,8 @@ const main = async () => {
     { resetSessionQueryTotalsCacheForTests },
   ] = await Promise.all([
     load('apps/web/src/lib/server/rpc/handler.server.ts'),
+    load('apps/web/src/server/revision-query-runner.server.ts'),
+    load('packages/report-core/src/report-budgets.ts'),
     load('packages/report-core/src/delegation-request.ts'),
     load('apps/web/src/server/web-read-observability.server.ts'),
     load('apps/web/src/lib/server/observability/web-read-runtime-registry.server.ts'),
@@ -682,15 +689,16 @@ const main = async () => {
   // The causes of the refusals go to the output of a server.
   console.error = () => undefined;
 
-  const answered = async (procedure, question) => {
+  const requestOf = (procedure, text, signal) =>
+    new Request(`${ORIGIN}/rpc/session/${procedure === 'campaign-children' ? 'campaignChildren' : procedure}`, {
+      body: `{"json":${text}}`,
+      headers: { 'content-type': 'application/json', host: new URL(ORIGIN).host },
+      method: 'POST',
+      signal,
+    });
+  const answered = telling(async (procedure, question) => {
     const text = typeof question === 'string' ? question : JSON.stringify(question);
-    const response = await handleWebRpcRequest(
-      new Request(`${ORIGIN}/rpc/session/${procedure === 'campaign-children' ? 'campaignChildren' : procedure}`, {
-        body: `{"json":${text}}`,
-        headers: { 'content-type': 'application/json', host: new URL(ORIGIN).host },
-        method: 'POST',
-      }),
-    );
+    const response = await handleWebRpcRequest(requestOf(procedure, text));
     const { json } = await response.json();
     const answer = response.ok ? json : { error: { code: json.code, message: json.message, data: json.data ?? null } };
     const canonical = canonicalJson(answer);
@@ -703,6 +711,25 @@ const main = async () => {
         ? { digest: createHash('sha256').update(canonical).digest('hex'), bytes }
         : { answer }),
     };
+  });
+
+  /** What the application tells of a list whose reader leaves while the store is read. */
+  const abandoned = async (question) => {
+    const reader = new AbortController();
+    const execute = ({ signal }) =>
+      new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason));
+        reader.abort();
+      });
+    const runRevisionQuery = (kind, request, signal) =>
+      runRevisionQueryForServer(kind, request, { execute }, { signal });
+    const handler = createWebRpcHttpHandler({
+      createDependencies: () => Promise.resolve({ report: {}, session: { runRevisionQuery }, skills: {}, sync: {} }),
+    });
+    const text = JSON.stringify(question);
+    toldEvents();
+    await handler(requestOf('page', text, reader.signal)).catch(() => undefined);
+    return { events: toldEvents().map(shortened), question: text };
   };
 
   const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-'));
@@ -773,6 +800,9 @@ const main = async () => {
       const known = {
         alone: one(
           `SELECT campaign_key FROM served_report_rows WHERE ${here} AND COALESCE(campaign_total_count, 1) <= 1 ORDER BY ordinal`,
+        ),
+        aloneRow: one(
+          `SELECT row_id FROM served_report_rows WHERE ${here} AND COALESCE(campaign_total_count, 1) <= 1 ORDER BY ordinal`,
         ),
         campaign: one(
           `SELECT campaign_key FROM served_report_rows WHERE ${here} AND campaign_root = 1 ORDER BY campaign_total_count DESC, ordinal`,
@@ -847,9 +877,33 @@ const main = async () => {
         ['lookup', { revision: REVISION, rowId: known.damaged, source: known.damagedSource }],
       ]);
     }
+    // The data fits in an answer, and what stands around it does not. The Session is in no list of the other questions.
+    for (const [index, [procedure, question]] of [
+      ['page', query({ filters: filters({ fields: { campaign: known.alone } }), pageSize: 1 })],
+      ['lookup', { revision: REVISION, rowId: known.aloneRow }],
+    ].entries()) {
+      const statementOf = (size) =>
+        changedRow(
+          `json_set(row_json, '$.source.sourcePath', replace(hex(zeroblob(${size})), '00', 'a'))`,
+          `(SELECT ordinal FROM served_report_rows WHERE row_id = '${known.aloneRow}')`,
+        );
+      const storeOf = async (size) => {
+        const to = path.join(directory, `large-${index}-${size}`, 'usage-store.sqlite');
+        await damaged({ from: paths.varied, row: 3, statement: statementOf(size), to });
+        return to;
+      };
+      resetSessionQueryTotalsCacheForTests();
+      process.env.AI_USAGE_DATABASE_PATH = await storeOf(1);
+      const response = await handleWebRpcRequest(requestOf(procedure, JSON.stringify(question)));
+      const { json } = await response.json();
+      const length = MAX_SESSION_QUERY_RESULT_BYTES - Buffer.byteLength(JSON.stringify(json.data)) + 1;
+      const damage = `an answer of ${procedure} that is too large with what stands around its data`;
+      damages.push({ name: damage, statement: statementOf(length) });
+      await ask('varied', damage, await storeOf(length), [[procedure, question]]);
+    }
     await Bun.write(
       path.join(import.meta.dir, 'sessions.json'),
-      `{\n"clock": ${CLOCK},\n"rows": ${lines(rows)},\n"damages": ${lines(damages)},\n"exchanges": ${lines(exchanges)}\n}\n`,
+      `{\n"clock": ${CLOCK},\n"rows": ${lines(rows)},\n"damages": ${lines(damages)},\n"abandoned": ${JSON.stringify(await abandoned(query()))},\n"exchanges": ${lines(exchanges)}\n}\n`,
     );
     console.log(`${rows.length} rows, ${exchanges.length} exchanges, ${damages.length} damages`);
   } finally {

@@ -22,10 +22,17 @@ impl Answer<contract::Fleet> for Services {
         let read = self
             .read_served(|snapshot| {
                 let machine = local_machine(snapshot)?;
-                Ok((machine, machine_fleet(snapshot, contract::MAX_MACHINES)?))
+                Ok((machine, machine_fleet(snapshot, contract::MAX_MACHINES)))
             })
             .await?;
-        let (machine, fleet) = read.map_err(|error: StoreError| Failure::new(refusal_of(error.reason()), error))?;
+        let (machine, fleet) = read.map_err(|error: StoreError| refusal_of(error.reason()))?;
+        let fleet = fleet.map_err(|error| {
+            // The application reads it all the same, and has no answer for it.
+            if error.reason() == StoreErrorReason::Corrupt {
+                return Failure::new(unavailable(), "the store holds a machine of another type");
+            }
+            refusal_of(error.reason()).into()
+        })?;
         let answer = || {
             Some(contract::MachineFleet {
                 current_machine: machine_of(machine.id, machine.label)?,
