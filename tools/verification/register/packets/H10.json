@@ -16,10 +16,12 @@
     "H10.collection-pull-requests-too-slow",
     "H10.collection-pull-requests-without-gh",
     "H10.web-work",
+    "H10.work-pull-requests",
     "H10.detects-desktop-mutations",
     "H10.detects-checkout-mutations",
     "H10.detects-pull-request-mutations",
-    "H10.detects-work-mutations"
+    "H10.detects-work-mutations",
+    "H10.detects-work-pull-request-mutations"
   ],
   "data": [],
   "forbiddenEffects": [

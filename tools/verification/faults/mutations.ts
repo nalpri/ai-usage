@@ -20,6 +20,7 @@ import { RTK_MUTATIONS } from './rtk';
 import { SKILL_MUTATIONS } from './skills';
 import { STORE_MUTATIONS } from './store';
 import { WORK_MUTATIONS } from './work';
+import { WORK_PULL_REQUEST_MUTATIONS } from './work-pull-requests';
 
 /** Every way in which an implementation is made to do otherwise than the reference. */
 export const MUTATIONS: readonly Mutation[] = [
@@ -44,4 +45,5 @@ export const MUTATIONS: readonly Mutation[] = [
   ...REFUSED_STORE_MUTATIONS,
   ...FILE_TRANSFER_MUTATIONS,
   ...WORK_MUTATIONS,
+  ...WORK_PULL_REQUEST_MUTATIONS,
 ];
