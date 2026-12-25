@@ -471,6 +471,7 @@ Run the deterministic browser suites (after `bun x playwright install chromium` 
 
 ```sh
 bun run test:e2e
+bun run test:e2e-pagination
 bun run test:e2e-demo
 ```
 
