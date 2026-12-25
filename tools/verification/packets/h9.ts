@@ -1,3 +1,4 @@
+import { CHECKOUT_MUTATIONS } from '../faults/checkouts';
 import { CODEX_MUTATIONS } from '../faults/codex';
 import { COLLECTION_MUTATIONS } from '../faults/collection';
 import { DESKTOP_MUTATIONS } from '../faults/desktop';
@@ -8,6 +9,7 @@ import { SESSION_MUTATIONS } from '../faults/report-sessions';
 import { RTK_MUTATIONS } from '../faults/rtk';
 import { SKILL_MUTATIONS } from '../faults/skills';
 import { WORK_MUTATIONS } from '../faults/work';
+import { collectionCheckouts, collectionCheckoutsWithoutGit } from '../scenarios/collection-checkouts';
 import { collectionClaudeHistories } from '../scenarios/collection-claude-histories';
 import { collectionCodexHistories } from '../scenarios/collection-codex-histories';
 import { collectionDesktopRegistry } from '../scenarios/collection-desktop-registry';
@@ -27,6 +29,8 @@ const SCENARIOS_OF_HISTORIES = [
   collectionCodexHistories,
   collectionOpencodeHistories,
   collectionDesktopRegistry,
+  collectionCheckouts,
+  collectionCheckoutsWithoutGit,
   collectionRtkSavings,
   collectionSkills,
   reportSessionsAtScaleSmall,
@@ -41,6 +45,7 @@ export const h9 = definePacket(import.meta.path, [
   detectsMutations('H9.detects-codex-mutations', CODEX_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-opencode-mutations', OPENCODE_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-desktop-mutations', DESKTOP_MUTATIONS, { isLeftOutOfFastRun: true }),
+  detectsMutations('H9.detects-checkout-mutations', CHECKOUT_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-rtk-mutations', RTK_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-skill-mutations', SKILL_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-session-mutations', SESSION_MUTATIONS, { isLeftOutOfFastRun: true }),
