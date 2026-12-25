@@ -2,7 +2,6 @@
 
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Percent;
-use ai_usage_contract::refusal::{Family, Refusal};
 use ai_usage_contract::report as contract;
 use ai_usage_reports::breakdown::{
     Breakdown, BreakdownGroup, BreakdownGroups, BreakdownQuery, ProjectFigures, SelectionGroup, TokenFlow,
@@ -13,7 +12,7 @@ use ai_usage_store::report_overview::sums::TimelineDimension;
 use serde_json::Value;
 
 use super::figures::{Described, Unanswerable, all, amount, count, dimension_of, part_of, price, told};
-use super::unanswerable;
+use super::{too_large, unanswerable};
 use crate::operation::{Answer, Encoded, Failure};
 use crate::question::{Question, filter_of};
 use crate::services::Services;
@@ -42,11 +41,7 @@ impl Answer<Id> for Services {
             move |snapshot, now| Ok(breakdown(snapshot, &query, now)?),
             described,
             contract::BreakdownResult::Failed,
-            Refusal::of_operation::<Id>(
-                Family::IncompatibleStore,
-                "The requested report breakdown is unavailable.",
-                None,
-            ),
+            too_large::<Id>("The requested report breakdown is unavailable."),
         )
         .await
     }
