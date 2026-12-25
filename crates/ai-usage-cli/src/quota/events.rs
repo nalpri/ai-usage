@@ -46,17 +46,9 @@ pub(super) fn end(mut event: Execution, view: View, shown: Result<&Shown, &CliEr
         Ok(Shown::Refreshed { readings, sources }) => (refreshed(&mut event, *readings, sources), None),
         Err(error) => {
             event.note("failureKind", "quota-command-failed");
-            let is_stopped = matches!(error, CliError::Interrupted);
             // The only failure that the TypeScript command line names: the person has to change something first.
             let is_paused = matches!(error, CliError::Refresh(RefreshError::Paused));
-            (
-                if is_stopped {
-                    Outcome::Interrupted
-                } else {
-                    Outcome::Failure
-                },
-                is_paused.then(|| Cause::new("CliArgumentError")),
-            )
+            (Outcome::Failure, is_paused.then(|| Cause::new("CliArgumentError")))
         }
     };
     if let View::Current { is_stored: true, .. } = view {

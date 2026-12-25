@@ -19,6 +19,7 @@ use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::identity::{InstanceId, TargetId};
 use ai_usage_control::rendezvous::Rendezvous;
 use ai_usage_control::token::Token;
+use rusqlite::Connection;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::{Value, json};
@@ -406,6 +407,64 @@ fn the_log_says_how_a_refresh_ended_as_the_typescript_program_does() {
         assert_eq!(told(event), case["event"], "{}", case["changes"]);
         assert_eq!(event["resource"]["surface"], "cli");
     }
+}
+
+/// Neither answers a person, so only the log says which question it was.
+#[test]
+fn the_log_says_what_was_asked_of_the_store_and_what_came_of_it() {
+    let machine = Machine::new();
+    machine.fill();
+    let database = machine.at("store/usage.sqlite");
+    let store = Connection::open(&database).unwrap();
+    store
+        .execute_batch(
+            "UPDATE provider_quota_observations SET plan = X'00',
+               first_observed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour'),
+               last_observed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')",
+        )
+        .unwrap();
+    drop(store);
+    for line in ["quota --history 30d", "quota --history 24h"] {
+        assert_eq!(machine.run(line).code, Some(0));
+    }
+    // Somebody else holds the store, and the person does not wait for that.
+    let holder = Connection::open(&database).unwrap();
+    let hold = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE held (one)";
+    holder.execute_batch(hold).unwrap();
+    let child = machine
+        .command("quota --stored")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_ears(&child, Signal::INT);
+    sleep(Duration::from_millis(200));
+    kill_process(pid_of(&child), Signal::INT).unwrap();
+    assert_eq!(finish(child).code, Some(130));
+    drop(holder);
+    write(&database, "no store").unwrap();
+    assert_eq!(machine.run("quota --stored").code, Some(1));
+
+    let events = machine.events().into_iter();
+    let told: Vec<_> = events
+        .map(|event| (event["outcome"].clone(), event["annotations"].clone()))
+        .collect();
+    let failed = json!({ "failureKind": "quota-command-failed", "quotaRead": "stored" });
+    assert_eq!(
+        told,
+        [
+            (
+                json!("success"),
+                json!({ "domainOutcome": "partial", "outputCount": 0, "quotaHistoryRange": "30d" })
+            ),
+            (
+                json!("success"),
+                json!({ "domainOutcome": "partial", "outputCount": 0, "quotaHistoryRange": "24h" })
+            ),
+            (json!("failure"), failed.clone()),
+            (json!("failure"), failed),
+        ]
+    );
 }
 
 #[test]
