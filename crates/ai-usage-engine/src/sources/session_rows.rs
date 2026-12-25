@@ -694,6 +694,9 @@ mod tests {
         evidence
     }
 
+    /// A run that finds these uses, and which Skills it writes: none of them when it fails.
+    type Step<'a> = (&'a str, &'a [&'a SkillObservation], Option<&'a [&'a str]>);
+
     /// What is stored of Skills is taken away before each run. So what is there after it was written by it.
     #[tokio::test]
     async fn a_run_writes_only_the_skills_that_it_did_not_write_before() {
@@ -713,7 +716,7 @@ mod tests {
         let placed = &changed(dated, |used| used.project_path = Some("/work".to_owned()));
         let found = &changed(placed, |used| used.resolved_path = Some("/work".to_owned()));
         let asked = &changed(found, |used| used.has_arguments = Some(true));
-        let steps: [(&str, &[&SkillObservation], Option<&[&str]>); 16] = [
+        let steps: [Step<'_>; 16] = [
             ("the first run", &[one, two], Some(&["one alpha", "two beta"])),
             ("nothing new", &[one, two], Some(&[])),
             (
