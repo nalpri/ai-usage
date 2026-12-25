@@ -211,8 +211,7 @@ impl Source for Checkouts {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, Permissions};
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::fs;
 
     use rusqlite::Connection;
     use serde_json::json;
@@ -221,13 +220,6 @@ mod tests {
     use crate::sources::desktop_sessions::DesktopSessions;
     use crate::sources::fixture::{Fixture, run_of};
 
-    /// It says of a directory what the file `status` in it holds, and knows no last commit.
-    const PROGRAM: &str = r#"#!/bin/sh
-while [ "$1" != -C ]; do shift; done
-[ "$3" = status ] || exit 1
-[ -e "$2/status" ] || exit 128
-while read -r line; do echo "$line"; done < "$2/status"
-"#;
     const CLEAN: &str = "# branch.oid (initial)\n# branch.head main\n";
 
     struct Work {
@@ -239,11 +231,7 @@ while read -r line; do echo "$line"; done < "$2/status"
     impl Work {
         async fn new() -> Self {
             let machine = Fixture::new().await;
-            let program = machine.path("programs/git");
-            fs::create_dir(machine.path("programs")).unwrap();
-            fs::write(&program, PROGRAM).unwrap();
-            fs::set_permissions(program, Permissions::from_mode(0o755)).unwrap();
-            let host = machine.with_programs("programs");
+            let host = machine.with_program("git");
             let looked_at = LookedAt::default();
             Self {
                 machine,
