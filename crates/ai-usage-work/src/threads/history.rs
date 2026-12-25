@@ -24,7 +24,7 @@ const MAX_DAYS: i64 = 366 + 1;
 const MERGE_CLOSES_WITHIN_MS: u64 = 60_000;
 
 /// Something that happened to a pull request.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug)]
 pub(super) struct StepOf {
     pub(super) at: Instant,
     pub(super) step: PullRequestStep,
@@ -69,15 +69,15 @@ pub(super) fn steps_of(pull_requests: &[Fact<PullRequestObservation>], order: &T
             let Some(at) = at else {
                 return;
             };
-            let step = StepOf {
-                at,
-                step,
-                key: fact.key.clone(),
-                number: observed.number,
-                actor: actor.cloned(),
-            };
-            if known.insert(step.clone()) {
-                steps.push(step);
+            // Two links can lead to one pull request, and then the first one names its steps.
+            if known.insert((observed.name(), step, at, actor.cloned())) {
+                steps.push(StepOf {
+                    at,
+                    step,
+                    key: fact.key.clone(),
+                    number: observed.number,
+                    actor: actor.cloned(),
+                });
             }
         };
         add(PullRequestStep::Opened, observed.created_at, None);
@@ -209,7 +209,7 @@ pub(super) fn after(
             .max(observed.merged_at)
             .max(observed.created_at)
             .max(observed.closed_at);
-        of_things.insert(format!("pr:{}", observed.key()), at);
+        of_things.insert(format!("pr:{}", observed.name()), at);
     }
     for observed in jira_issues.iter().filter_map(Fact::observed) {
         of_things.insert(format!("jira:{}", observed.key), observed.updated_at);

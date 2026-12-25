@@ -8,7 +8,7 @@ use url::Url;
 
 use crate::instant::Instant;
 use crate::vocabulary::vocabulary;
-use crate::work_link::is_jira_issue;
+use crate::work_link::{PullRequestKey, is_jira_issue};
 
 /// The lengths are in UTF-16 units.
 pub const MAX_DETAIL: usize = 512;
@@ -144,9 +144,15 @@ pub struct PullRequestObservation {
 }
 
 impl PullRequestObservation {
-    /// The key of a link to it.
-    pub fn key(&self) -> String {
-        format!("{}/{}#{}", self.host, self.repository, self.number).to_lowercase()
+    /// The name that every key of a link to it has.
+    pub fn name(&self) -> String {
+        let (host, repository, number) = (&self.host, &self.repository, self.number);
+        PullRequestKey {
+            host,
+            repository,
+            number,
+        }
+        .name()
     }
 }
 

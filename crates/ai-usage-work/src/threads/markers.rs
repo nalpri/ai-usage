@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::work_fact::{JiraIssueObservation, PullRequestObservation};
-use ai_usage_domain::work_link::{JiraIssueKey, jira_issues_in};
+use ai_usage_domain::work_link::{JiraIssueKey, PullRequestKey, jira_issues_in};
 use ai_usage_domain::work_reading::CheckoutVia;
 use ai_usage_domain::work_thread::{LinkKind, MAX_LINKS, ThreadLink};
 use ai_usage_store::work::sessions::Evidence;
@@ -80,7 +80,10 @@ pub(super) fn pull_requests_of<'task>(
 ) -> Vec<Fact<PullRequestObservation>> {
     links
         .filter(|link| link.kind == LinkKind::PullRequest)
-        .map(|link| facts.pull_requests.fact(machine_id, &link.key, &link.key))
+        .filter_map(|link| {
+            let name = PullRequestKey::parse(&link.key)?.name();
+            Some(facts.pull_requests.fact(machine_id, &name, &link.key))
+        })
         .collect()
 }
 
