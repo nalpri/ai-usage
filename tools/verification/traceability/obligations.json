@@ -527,7 +527,7 @@
       ],
       "packet": "Q",
       "source": "packages/local-collectors/src/codex-quota-history.ts",
-      "statement": "One collection reads at most twenty rollouts and two mebibytes, and beyond these only the rest of the archive or of the line that it is at. The next one goes on where it ended, and one that finds nothing new changes nothing"
+      "statement": "One collection gets on by at most twenty rollouts and two mebibytes, and beyond these only by the rest of the archive or of the line that it is at. The next one goes on where it ended, and one that finds nothing new changes nothing"
     },
     "quota.old-readings-are-thinned": {
       "evidence": [
@@ -535,7 +535,7 @@
       ],
       "packet": "Q",
       "source": "packages/usage-store/src/provider-quota-store.ts",
-      "statement": "An engine that starts keeps the first reading of each hour of those older than thirty days, and every later one"
+      "statement": "Of the readings older than thirty days an engine that starts keeps the one of each hour that was stored first and the one that a machine has now, and it keeps every later one"
     },
     "quota.codex-itself-comes-first": {
       "evidence": [

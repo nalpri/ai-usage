@@ -50,11 +50,15 @@ const MIXED_MS = LONG_MS + 3 * MINUTE_MS;
 /** And once more. */
 const LATER_MS = MIXED_MS - MINUTE_MS;
 const HALF_MS = LATER_MS + 10_000;
-const NOTHING_MS = HALF_MS + 10_000;
+/** A port publishes no report for a reading alone, so the engine that starts next does. */
+const PUBLISHED_MS = HALF_MS + 10_000;
+const NOTHING_MS = PUBLISHED_MS + 10_000;
 const CUT_MS = MIXED_MS + 3 * MINUTE_MS;
 const OFF_MS = CUT_MS + MINUTE_MS;
 
 const SOURCE = 'codex.usage-limits';
+/** Under which the store has what comes out of rollouts. */
+const ROLLOUT_KEY = 'codex-rollout';
 const FEED = { arguments: ['quota', '--stored', '--json'], kind: 'cli' } as const;
 const polling = (sequence: number) => askingEngine(sequence, { command: 'collect-fresh-quota' });
 
@@ -131,6 +135,9 @@ const MERGED_LINES = [
     reading(minute(10), 41),
     reading(minute(71), 0),
     reading(minute(72), 0).replace('"used_percent":0', '"used_percent":-0'),
+    // The latest one is the one that began last, although another one was confirmed later.
+    reading(minute(71.5), 12),
+    reading(minute(72.5), 12),
   ],
 ] as const;
 
@@ -149,11 +156,16 @@ const ENDS = [
   [WITHOUT_ITS_END, bytesOf(GROWING.slice(0, 3)) - 1],
 ] as const;
 
-/** Three that something wrote anew. */
+/** Four that something wrote anew: two of them as long as before, one of these with the date that it had. */
 const SHORTER = placeOf(4, 15);
 const AS_LONG = placeOf(4, 16);
 const LONGER = placeOf(4, 17);
+const AS_LONG_AS_OLD = placeOf(4, 24);
 const OLD_CONTENT = [reading(minute(-40), 31), reading(minute(-39), 32), reading(minute(-38), 33)];
+/** Its readings begin one byte later, and its last line is a byte shorter for it. */
+const NEW_AS_LONG = ['', ...OLD_CONTENT.map((line) => line.replace('"used_percent":3', '"used_percent":4'))].map(
+  (line, index) => (index === OLD_CONTENT.length ? line.replace('"limit_id":"codex"', '"limit_id":"code"') : line),
+);
 const NEW_SHORT = [noted(minute(-37), 41), reading(minute(-36), 42)];
 const NEW_LONG = [noted(minute(-35), 43), noted(minute(-34), 44), noted(minute(-33), 45), reading(minute(-32), 46)];
 
@@ -169,9 +181,13 @@ const EQUAL = [placeOf(6, 21), placeOf(6, 22)] as const;
 const EQUAL_AT = instant(FIRST_MS - MINUTE_MS);
 /** Newer than what Codex says itself, which has no fraction of a second. */
 const NEWER = placeOf(6, 23);
+/** One that is away for two collections. Afterwards a longer one is at its path, whose readings begin a byte later. */
+const RETURNED = placeOf(6, 25);
+const RETURNED_LINES = [reading(minute(30), 14), reading(minute(31), 15)];
+const RETURNED_ANEW = ['', reading(minute(32), 16), reading(minute(33), 17), reading(minute(34), 18)];
 
 /** Enough others that one collection does not read them all. `UNTOUCHED` is not read and does not count. */
-const READ_BEFORE_OTHERS = 18;
+const READ_BEFORE_OTHERS = 19;
 const OTHERS = Array.from({ length: ROLLOUTS_OF_A_POLL - READ_BEFORE_OTHERS + 2 }, (_, index) =>
   placeOf(7, 30 + index),
 );
@@ -202,17 +218,25 @@ const FIRST: Files = {
   ...rolloutFile(SHORTER, linesOf(OLD_CONTENT), AT),
   ...rolloutFile(AS_LONG, linesOf(OLD_CONTENT), AT),
   ...rolloutFile(LONGER, linesOf(OLD_CONTENT), AT),
+  ...rolloutFile(AS_LONG_AS_OLD, linesOf(OLD_CONTENT), AT),
   ...rolloutFile(PACKED, linesOf(PACKED_LINES.slice(0, 2)), AT),
   ...rolloutFile(BESIDE, linesOf([reading(minute(-47), 54)]), AT),
   ...packedFile(BESIDE, linesOf([reading(minute(-46), 55)]), AT),
   ...packedFile(ARCHIVED, ARCHIVED_LINES.join('\n'), AT),
-  ...rolloutFile(EQUAL[0], linesOf([reading(EQUAL_AT, 58)]), AT),
-  ...rolloutFile(EQUAL[1], linesOf([reading(EQUAL_AT, 59)]), AT),
+  ...rolloutFile(EQUAL[0], linesOf([reading(EQUAL_AT, 59)]), AT),
+  ...rolloutFile(EQUAL[1], linesOf([reading(EQUAL_AT, 58)]), AT),
   ...together(OTHERS.map((place, index) => rolloutFile(place, linesOf(OTHER_LINES[index] ?? []), AT))),
 };
 
 const GROWN_AT = instant(FIRST_MS + MINUTE_MS);
+/** Nothing of these is new but their date. Each counts as one of the twenty, so the last of the others waits again. */
+const TOUCHED_ONLY: readonly string[] = [VARIED, SILENT, OLDEST, ...MERGED, BESIDE, ...EQUAL, ...OTHERS.slice(0, 1)];
 const GROWN: Files = {
+  ...Object.fromEntries(
+    Object.entries(FIRST)
+      .filter(([place]) => TOUCHED_ONLY.includes(place))
+      .map(([place, file]) => [place, { ...file, modifiedAt: GROWN_AT }]),
+  ),
   // Codex goes on in the same files. Nothing but its length tells that the last one did.
   ...together(
     ENDS.map(([place, end]) =>
@@ -223,14 +247,12 @@ const GROWN: Files = {
     ),
   ),
   ...rolloutFile(SHORTER, linesOf(NEW_SHORT), GROWN_AT),
-  ...rolloutFile(
-    AS_LONG,
-    linesOf(OLD_CONTENT.map((line) => line.replace('"used_percent":3', '"used_percent":4'))),
-    GROWN_AT,
-  ),
+  ...rolloutFile(AS_LONG, linesOf(NEW_AS_LONG), GROWN_AT),
+  ...rolloutFile(AS_LONG_AS_OLD, linesOf(NEW_AS_LONG), AT),
   ...rolloutFile(LONGER, linesOf(NEW_LONG), GROWN_AT),
   ...packedFile(PACKED, linesOf(PACKED_LINES), GROWN_AT),
   ...rolloutFile(NEWER, linesOf([reading(instant(GROWN_MS), 48)]), GROWN_AT),
+  ...rolloutFile(RETURNED, linesOf(RETURNED_LINES), GROWN_AT),
 };
 
 /** One record of it ends as on another system, so where the next ones were in the plain rollout cannot be told. */
@@ -245,7 +267,7 @@ const LENGTHY: Files = {
 };
 
 /** One of another name below no day, one whose date is not known, and one that has nothing in it yet. */
-const NAMED = '.codex/sessions/1.jsonl';
+const NAMED = '.codex/sessions/2026-1.jsonl';
 const UNDATED = placeOf(10, 50);
 const EMPTY = placeOf(10, 51);
 const DATED = placeOf(10, 52);
@@ -256,6 +278,12 @@ const UNDATED_LINES = [reading(minute(47), 26)];
 const COPY = placeOf(10, 53);
 const OTHER_COPY = COPY.replace('/07/10/', '/07/11/');
 const COPY_LINES = [reading(minute(48), 27)];
+/** Of these two the later one is read, since the other one is compressed. */
+const PACKED_COPY = placeOf(10, 48);
+const PLAIN_COPY = PACKED_COPY.replace('/07/10/', '/07/11/');
+const PLAIN_COPY_LINES = [reading(minute(35), 19)];
+/** One that something has not finished writing has another name. */
+const UNFINISHED = `${placeOf(10, 49)}.tmp`;
 /** What Codex put away is not read, whether it was known before or not. */
 const PUT_AWAY = ENDED.replace(/^\.codex\/sessions\/.*\//, '.codex/archived_sessions/');
 
@@ -270,7 +298,8 @@ const SHRUNK_ANEW = ['', reading(minute(50), 29), reading(minute(51), 30)];
 const REPACKED_LINES = [reading(minute(52), 34)];
 /** Its first line is empty, so its reading begins at another byte. */
 const REPACKED_ANEW = ['', reading(minute(53), 35)];
-const TOUCHED_LINES = [reading(minute(54), 36)];
+/** Its second one only confirms one of another rollout, and is known when the archive is read again. */
+const TOUCHED_LINES = [reading(minute(54), 36), reading(minute(55), 48)];
 
 /** Where another version, or somebody, left it: with a word more and two less, half read, no JSON, and no place. */
 const LEFT = { half: placeOf(12, 57), packed: placeOf(12, 58), torn: placeOf(12, 59), unknown: placeOf(12, 60) };
@@ -293,19 +322,54 @@ const LEFT_PLACES = {
   unknown: '{"read":1}',
 };
 const LEFT_NAMES = ['half', 'packed', 'torn', 'unknown'] as const;
+/** One that is too old to be read again. What is left of it goes all the same. */
+const LEFT_TOO_OLD = placeOf(12, 66);
+const LEFT_KEYS: readonly (readonly [key: string, content: string])[] = [
+  ...LEFT_NAMES.map((name) => [`${LEFT[name]}${name === 'packed' ? '.zst' : ''}`, LEFT_PLACES[name]] as const),
+  [LEFT_TOO_OLD, LEFT_PLACES.torn],
+];
+/** Of another machine, all of one hour long ago, in the order of their numbers. The last one is what it has now. */
+const ELSEWHERE = 'elsewhere';
+const LEFT_ELSEWHERE = ['2026-06-01T08:20:00.000Z', '2026-06-01T08:10:00.000Z', '2026-06-01T08:30:00.000Z'] as const;
+const FIRST_ELSEWHERE = 100_001;
 const LEFT_BEHIND = {
   file: '<home>/.config/ai-usage/usage-store.sqlite',
   modifiedAt: LEFT_AT,
-  statements: LEFT_NAMES.map((name) =>
-    insert('provider_quota_source_state', {
-      cursor_json: LEFT_PLACES[name],
-      cursor_key: `<home>/${LEFT[name]}${name === 'packed' ? '.zst' : ''}`,
-      machine_id: MACHINE.id,
+  statements: [
+    ...LEFT_KEYS.map(([key, content]) =>
+      insert('provider_quota_source_state', {
+        cursor_json: content,
+        cursor_key: `<home>/${key}`,
+        machine_id: MACHINE.id,
+        provider_key: 'codex',
+        source_key: ROLLOUT_KEY,
+        updated_at: LEFT_AT,
+      }),
+    ),
+    ...LEFT_ELSEWHERE.map((at, index) =>
+      insert('provider_quota_observations', {
+        content_hash: `synthetic ${index}`,
+        first_observed_at: at,
+        id: FIRST_ELSEWHERE + index,
+        last_observed_at: at,
+        machine_id: ELSEWHERE,
+        provider_key: 'codex',
+        provider_label: 'Codex',
+        source_confidence: 'historical',
+        source_key: ROLLOUT_KEY,
+        source_mode: 'backfill',
+        state: 'ok',
+      }),
+    ),
+    insert('provider_quota_latest_heads', {
+      account_scope_key: '',
+      confidence_rank: 2,
+      first_observed_at: LEFT_ELSEWHERE[2],
+      machine_id: ELSEWHERE,
+      observation_id: FIRST_ELSEWHERE + 2,
       provider_key: 'codex',
-      source_key: 'codex-rollout',
-      updated_at: LEFT_AT,
     }),
-  ).join('\n'),
+  ].join('\n'),
 };
 
 /** Of the very second that Codex gives its answer, and confirmed a quarter of a second later. */
@@ -320,6 +384,10 @@ const AFTER_LARGE_LINES = [reading(minute(62), 69)];
 const MIXED: Files = {
   ...rolloutFile(NAMED, linesOf(NAMED_LINES), LEFT_AT),
   ...rolloutFile(UNDATED, linesOf(UNDATED_LINES), instant(0)),
+  ...rolloutFile(UNFINISHED, linesOf([reading(minute(46), 24)]), LEFT_AT),
+  ...rolloutFile(RETURNED, linesOf(RETURNED_ANEW), LEFT_AT),
+  ...packedFile(PACKED_COPY, linesOf([reading(minute(36), 20)]), LEFT_AT),
+  ...rolloutFile(PLAIN_COPY, linesOf(PLAIN_COPY_LINES), LEFT_AT),
   ...rolloutFile(EMPTY, '', LEFT_AT),
   ...rolloutFile(DATED, linesOf(INSTANT_LINES), LEFT_AT),
   ...rolloutFile(COPY, linesOf(COPY_LINES), LEFT_AT),
@@ -331,6 +399,7 @@ const MIXED: Files = {
   ...packedFile(LEFT.packed, linesOf(LEFT_LINES.packed), LEFT_AT),
   ...rolloutFile(LEFT.torn, linesOf(LEFT_LINES.torn), LEFT_AT),
   ...rolloutFile(LEFT.unknown, linesOf(LEFT_LINES.unknown), LEFT_AT),
+  ...rolloutFile(LEFT_TOO_OLD, linesOf([reading(minute(37), 89)]), instant(LONG_MS - WINDOW_MS)),
   ...rolloutFile(CONFIRMED, linesOf([reading(ANSWERED_AT, 50)]), LEFT_AT),
   ...packedFile(LARGE_ARCHIVE, linesOf(LARGE_LINES), LEFT_AT),
   ...rolloutFile(AFTER_LARGE, linesOf(AFTER_LARGE_LINES), LEFT_AT),
@@ -368,7 +437,6 @@ const EXACT_LINES = [filled(BYTES_OF_A_POLL - bytesOf([EXACT_READING]) - 1), EXA
 const POLICY = '.config/ai-usage/config.json';
 const policy = (content: JsonValue): Files => ({ [POLICY]: { content: `${JSON.stringify(content)}\n` } });
 
-const ROLLOUT_KEY = 'codex-rollout';
 const fromRollouts = (observation: Observation, action: string, table: string): Row[] =>
   rowsOf(observation, action, table).filter((row) => row.source_key === ROLLOUT_KEY);
 
@@ -463,9 +531,17 @@ const mergedIn = (observation: Observation, places: readonly string[]): JsonValu
 
 const LIVE = codexTool(80, '2026-07-15T13:00:00.000Z');
 const LIMITS_METHOD = 'account/rateLimits/read';
-const ANSWER = LIVE.results[LIMITS_METHOD] ?? null;
+const ANSWER = LIVE.results[LIMITS_METHOD];
+/** For a while somebody else is signed in. */
+const OF_ANOTHER_ACCOUNT = {
+  ...codexTool(81, '2026-07-15T13:00:00.000Z').results[LIMITS_METHOD],
+  accountId: 'synthetic-other-account',
+};
 /** Codex says nothing of use at first and the sixth time, and answers otherwise. */
-const CODEX = { ...LIVE, turns: { [LIMITS_METHOD]: [null, ANSWER, ANSWER, ANSWER, ANSWER, null, ANSWER] } };
+const CODEX = {
+  ...LIVE,
+  turns: { [LIMITS_METHOD]: [null, ANSWER, OF_ANOTHER_ACCOUNT, ANSWER, ANSWER, null, ANSWER] },
+};
 
 /** Whether Codex itself was asked, when it was asked last and last answered, and what is said of it. */
 const askedIn = (observation: Observation, action: string): Row => ({
@@ -478,12 +554,14 @@ const askedIn = (observation: Observation, action: string): Row => ({
   ),
   warnings: warningsIn(observation, action, SOURCE, ALL_SOURCES),
 });
-const shownIn = (observation: Observation, action: string): JsonValue =>
-  listIn(recordOf(observation, action).result, ['stdout', 'providers']).map((provider) => ({
+const statusesIn = (value: JsonValue, path: readonly string[]): JsonValue =>
+  listIn(value, path).map((provider) => ({
     at: provider.generatedAt ?? null,
     source: provider.source ?? null,
     used: valueAt(provider, ['windows', 0, 'usedPercent']) ?? null,
   }));
+const shownIn = (observation: Observation, action: string): JsonValue =>
+  statusesIn(recordOf(observation, action).result, ['stdout', 'providers']);
 const generationIn = (observation: Observation, action: string): number =>
   Number(rowsOf(observation, action, 'usage_store_metadata').find(({ key }) => key === 'generation')?.value);
 
@@ -492,9 +570,9 @@ const after = (actions: readonly string[], tell: (action: string) => JsonValue):
   Object.fromEntries(actions.map((action) => [action, tell(action)]));
 
 const PLACES = {
-  anew: [SHORTER, AS_LONG, LONGER],
+  anew: [SHORTER, AS_LONG, AS_LONG_AS_OLD, LONGER],
   compressed: [PACKED, BESIDE, ARCHIVED],
-  copies: [COPY, OTHER_COPY],
+  copies: [COPY, OTHER_COPY, PACKED_COPY, PLAIN_COPY],
   growing: [ENDED, WITHIN_A_LINE, WITHIN_A_LETTER, WITHOUT_ITS_END],
   long: [LONG, LONG_LINE, LAST],
   old: [OLDEST, UNTOUCHED, JUST_TOUCHED],
@@ -505,12 +583,20 @@ const OLD_READINGS = readingsAt(OLD_CONTENT, [31, 32, 33]);
 const TWO_OF_GROWING = readWhole(GROWING.slice(0, 2), [21, 22]);
 const OLDEST_READ = [null, 2, 3, 4, 5, 6, 7, 8, 9];
 const NO_NUMBER = 'provider-warning: no number';
-/** From the instant of one reading to the last answer. The latest one from before is told as well. */
+const OF_THE_ONE = { at: '2026-07-15T10:03:00.000Z', source: 'live-api', used: 80 };
+const OF_THE_OTHER = { at: '2026-07-15T10:06:00.000Z', source: 'live-api', used: 81 };
+/** What this machine has once the last reading of a rollout was confirmed after the last answer. */
+const CONFIRMED_SHOWN = [
+  OF_THE_OTHER,
+  { at: ANSWERED_AT, source: 'live-api', used: 80 },
+  { at: instant(MIXED_MS), source: 'local-history', used: 50 },
+];
+/** From the instant of one reading to the last answer. The latest one from before is told as well, and any machine's. */
 const HISTORY = { from: minute(69), to: instant(MIXED_MS) };
 const historyIn = (observation: Observation): JsonValue => {
   const answer = answersOf(observation, 'history')[0]?.value ?? null;
   return {
-    latest: listIn(answer, ['latest']).map(({ source }) => source ?? null),
+    latest: statusesIn(answer, ['latest']),
     points: listIn(answer, ['points'])
       .filter(({ group }) => group === '5h')
       .map((point) => [point.firstObservedAt, point.lastObservedAt, point.usedPercent] as JsonValue),
@@ -566,6 +652,8 @@ export const collectionCodexQuotas: Scenario = {
         { from: minute(70), observation: 3, to: minute(70), used: 41 },
         { from: minute(71), observation: 5, to: minute(72), used: 0 },
         { from: minute(71), observation: 5, to: minute(72), used: 0 },
+        { from: minute(71.5), observation: 6, to: minute(72.5), used: 12 },
+        { from: minute(71.5), observation: 6, to: minute(72.5), used: 12 },
       ],
       id: 'collection.codex-quotas/readings-that-say-the-same',
       project: (observation) => mergedIn(observation, MERGED),
@@ -576,13 +664,20 @@ export const collectionCodexQuotas: Scenario = {
       project: (observation) => storedOfAll(observation, 'first', PLACES.old),
     },
     {
-      // One after 30 days counts as before, and is one of its hour as soon as it is a millisecond older.
+      // One after 30 days counts as before, and is one of its hour as soon as it is a millisecond older. Elsewhere the
+      // one that was stored first is not the earliest of its hour. It stays, and so does what that machine has now.
       expected: {
+        current: [LEFT_ELSEWHERE[0], LEFT_ELSEWHERE[2]],
         damaged: readWhole(OLDEST_LINES, [null, 2, 3, null, 5, null, 7, null, null]),
         grown: readWhole(OLDEST_LINES, [null, 2, 3, null, 5, null, 7, null, 9]),
       },
       id: 'collection.codex-quotas/one-old-reading-of-each-hour-is-kept',
-      project: (observation) => after(['damaged', 'grown'], (action) => storedOf(observation, action, OLDEST)),
+      project: (observation) => ({
+        ...(after(['damaged', 'grown'], (action) => storedOf(observation, action, OLDEST)) as Row),
+        current: rowsOf(observation, 'mixed', 'provider_quota_observations')
+          .filter((row) => row.machine_id === ELSEWHERE)
+          .map((row) => row.first_observed_at ?? null),
+      }),
     },
     {
       expected: {
@@ -598,20 +693,30 @@ export const collectionCodexQuotas: Scenario = {
         grown: [
           { readTo: [bytesOf(NEW_SHORT)], readings: { ...OLD_READINGS, [startOf(NEW_SHORT, 1)]: 42 } },
           { readTo: [bytesOf(OLD_CONTENT)], readings: OLD_READINGS },
+          { readTo: [bytesOf(OLD_CONTENT)], readings: OLD_READINGS },
           { readTo: [bytesOf(NEW_LONG)], readings: { ...OLD_READINGS, [startOf(NEW_LONG, 3)]: 46 } },
         ],
+        // Where the first one goes on, a line has nothing left but its end, so the reading of that line is not seen.
         later: [
           { readTo: [bytesOf(SHRUNK_ANEW)], readings: { 0: 28, [startOf(SHRUNK_ANEW, 2)]: 30 } },
           { readTo: [bytesOf(REPACKED_ANEW)], readings: { 0: 34, 1: 35 } },
-          readWhole(TOUCHED_LINES, [36]),
+          readWhole(TOUCHED_LINES, [36, 48]),
         ],
-        mixed: [readWhole(SHRUNK_LINES, [28]), readWhole(REPACKED_LINES, [34]), readWhole(TOUCHED_LINES, [36])],
+        mixed: [readWhole(SHRUNK_LINES, [28]), readWhole(REPACKED_LINES, [34]), readWhole(TOUCHED_LINES, [36, 48])],
+        returned: {
+          mixed: {
+            readTo: [bytesOf(RETURNED_ANEW)],
+            readings: { ...readingsAt(RETURNED_LINES, [14, 15]), [startOf(RETURNED_ANEW, 3)]: 18 },
+          },
+          rest: readWhole(RETURNED_LINES, [14, 15]),
+        },
       },
       id: 'collection.codex-quotas/rollout-written-anew',
       project: (observation) => ({
         grown: storedOfAll(observation, 'grown', PLACES.anew),
         later: storedOfAll(observation, 'later', PLACES.rewritten),
         mixed: storedOfAll(observation, 'mixed', PLACES.rewritten),
+        returned: after(['mixed', 'rest'], (action) => storedOf(observation, action, RETURNED)),
       }),
     },
     {
@@ -628,15 +733,20 @@ export const collectionCodexQuotas: Scenario = {
     },
     {
       expected: {
-        // It ends its line with nothing but the end of a line, and has another reading where one was.
         copies: {
-          later: [readWhole(COPY_LINES, [27]), readWhole(COPY_LINES, [27])],
-          mixed: [readWhole(COPY_LINES, [27]), NOT_READ],
+          later: [
+            readWhole(COPY_LINES, [27]),
+            readWhole(COPY_LINES, [27]),
+            NOT_READ,
+            readWhole(PLAIN_COPY_LINES, [19]),
+          ],
+          mixed: [readWhole(COPY_LINES, [27]), NOT_READ, NOT_READ, readWhole(PLAIN_COPY_LINES, [19])],
         },
         empty: { readTo: [0], readings: {} },
         named: readWhole(NAMED_LINES, [25]),
         putAway: NOT_READ,
         undated: readWhole(UNDATED_LINES, [26]),
+        unfinished: NOT_READ,
       },
       id: 'collection.codex-quotas/which-rollouts-are-read',
       project: (observation) => ({
@@ -645,6 +755,7 @@ export const collectionCodexQuotas: Scenario = {
         named: storedOf(observation, 'mixed', NAMED),
         putAway: storedOf(observation, 'later', PUT_AWAY),
         undated: storedOf(observation, 'mixed', UNDATED),
+        unfinished: storedOf(observation, 'mixed', UNFINISHED),
       }),
     },
     {
@@ -656,11 +767,15 @@ export const collectionCodexQuotas: Scenario = {
           torn: readWhole(LEFT_LINES.torn, [49]),
           unknown: readWhole(LEFT_LINES.unknown, [67]),
         },
+        tooOld: [null],
         warnings: [NO_NUMBER],
       },
       id: 'collection.codex-quotas/place-that-another-version-left',
       project: (observation) => ({
         read: Object.fromEntries(LEFT_NAMES.map((name) => [name, storedOf(observation, 'mixed', LEFT[name])])),
+        tooOld: fromRollouts(observation, 'mixed', 'provider_quota_source_state')
+          .filter((row) => String(row.cursor_key).includes(LEFT_TOO_OLD))
+          .map((row) => row.cursor_json ?? null),
         warnings: warningsIn(observation, 'mixed', SOURCE, ALL_SOURCES),
       }),
     },
@@ -678,14 +793,17 @@ export const collectionCodexQuotas: Scenario = {
         })),
     },
     {
-      expected: {
-        first: OTHER_LINES.map((lines, index) =>
-          index < OTHERS.length - 2 ? readWhole(lines, [70 + index]) : NOT_READ,
-        ),
-        grown: OTHER_LINES.map((lines, index) => readWhole(lines, [70 + index])),
-      },
+      // The second time those count as well that have nothing but another date.
+      expected: Object.fromEntries(
+        [['first', 2] as const, ['grown', 1] as const, ['long', 0] as const].map(([action, waiting]) => [
+          action,
+          OTHER_LINES.map((lines, index) =>
+            index < OTHERS.length - waiting ? readWhole(lines, [70 + index]) : NOT_READ,
+          ),
+        ]),
+      ),
       id: 'collection.codex-quotas/twenty-rollouts-at-a-time',
-      project: (observation) => after(['first', 'grown'], (action) => storedOfAll(observation, action, OTHERS)),
+      project: (observation) => after(['first', 'grown', 'long'], (action) => storedOfAll(observation, action, OTHERS)),
     },
     {
       expected: {
@@ -744,23 +862,27 @@ export const collectionCodexQuotas: Scenario = {
         after(['cut', 'first', 'grown', 'on', 'rest'], (action) => askedIn(observation, action)),
     },
     {
-      // The last reading is shown until Codex answers, and then only one that is newer than its answer, beside it.
+      // The last reading is shown until Codex answers, and then only one that is newer than its answer, beside it. Of
+      // two accounts the one comes first that began last to say what it says.
       expected: {
-        'shown-at-one-instant': [{ at: ANSWERED_AT, source: 'live-api', used: 80 }],
-        'shown-confirmed': [
-          { at: ANSWERED_AT, source: 'live-api', used: 80 },
-          { at: instant(MIXED_MS), source: 'local-history', used: 50 },
-        ],
-        'shown-with-answer': [
-          { at: '2026-07-15T10:03:00.000Z', source: 'live-api', used: 80 },
-          { at: instant(GROWN_MS), source: 'local-history', used: 48 },
-        ],
-        'shown-without-answer': [{ at: EQUAL_AT, source: 'local-history', used: 59 }],
+        'shown-at-one-instant': [OF_THE_OTHER, { at: ANSWERED_AT, source: 'live-api', used: 80 }],
+        'shown-confirmed': CONFIRMED_SHOWN,
+        // The reading of the rollout is newer than the answer to the one account, and older than that to the other one.
+        'shown-of-two-accounts': [OF_THE_OTHER, OF_THE_ONE],
+        'shown-with-answer': [OF_THE_ONE, { at: instant(GROWN_MS), source: 'local-history', used: 48 }],
+        'shown-without-answer': [{ at: EQUAL_AT, source: 'local-history', used: 58 }],
       },
       id: 'collection.codex-quotas/codex-itself-comes-first',
       project: (observation) =>
-        after(['shown-at-one-instant', 'shown-confirmed', 'shown-with-answer', 'shown-without-answer'], (action) =>
-          shownIn(observation, action),
+        after(
+          [
+            'shown-at-one-instant',
+            'shown-confirmed',
+            'shown-of-two-accounts',
+            'shown-with-answer',
+            'shown-without-answer',
+          ],
+          (action) => shownIn(observation, action),
         ),
     },
     {
@@ -786,17 +908,19 @@ export const collectionCodexQuotas: Scenario = {
     },
     {
       expected: {
-        latest: ['live-api', 'local-history'],
+        latest: [...CONFIRMED_SHOWN, { at: LEFT_ELSEWHERE[2], source: 'local-history', used: null }],
         points: [
           [minute(67), minute(67), 78],
           [minute(69), minute(69), 9],
           [minute(70), minute(70), 40],
           [minute(70), minute(70), 41],
           [minute(71), minute(72), 0],
-          [EQUAL_AT, EQUAL_AT, 58],
+          [minute(71.5), minute(72.5), 12],
           [EQUAL_AT, EQUAL_AT, 59],
+          [EQUAL_AT, EQUAL_AT, 58],
           ['2026-07-15T10:03:00.000Z', ANSWERED_AT, 80],
           [instant(GROWN_MS), instant(GROWN_MS), 48],
+          [OF_THE_OTHER.at, OF_THE_OTHER.at, 81],
           [ANSWERED_AT, instant(MIXED_MS), 50],
         ],
       },
@@ -818,7 +942,8 @@ export const collectionCodexQuotas: Scenario = {
     await play('shown-with-answer', FEED, instant(GROWN_MS));
     await write(DAMAGE);
     await play('damaged', polling(3), instant(DAMAGED_MS));
-    await remove([`${DAMAGED}.zst`]);
+    await play('shown-of-two-accounts', FEED, instant(DAMAGED_MS));
+    await remove([`${DAMAGED}.zst`, RETURNED]);
     await write(LENGTHY);
     await play('long', polling(4), instant(LONG_MS));
     await play('rest', polling(5), instant(REST_MS));
@@ -832,19 +957,20 @@ export const collectionCodexQuotas: Scenario = {
     await play('shown-confirmed', FEED, instant(MIXED_MS));
     await write(HALF);
     await play('half', polling(8), instant(HALF_MS));
-    await play('nothing', polling(9), instant(NOTHING_MS));
+    await play('published', polling(9), instant(PUBLISHED_MS));
+    await play('nothing', polling(10), instant(NOTHING_MS));
     await write(CUT_SHORT);
-    await play('cut', polling(10), instant(CUT_MS));
+    await play('cut', polling(11), instant(CUT_MS));
     await remove([`${CUT}.zst`]);
     await write({
       ...policy({ sourcePolicies: { [SOURCE]: { enabled: false } } }),
       ...rolloutFile(EXACT, linesOf(EXACT_LINES), LATER_AT),
       ...rolloutFile(EMPTY, linesOf(HALF_LINES), LATER_AT),
     });
-    await play('off', polling(11), instant(OFF_MS));
+    await play('off', polling(12), instant(OFF_MS));
     await write(policy({}));
     // At the very instant of its last answer.
-    await play('on', polling(12), instant(MIXED_MS));
+    await play('on', polling(13), instant(MIXED_MS));
     await play(
       'history',
       { calls: [{ input: HISTORY, procedure: 'quota.history' }], kind: 'procedures' },

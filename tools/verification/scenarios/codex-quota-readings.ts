@@ -109,6 +109,11 @@ export const VARIANTS: readonly (readonly [name: string, limits: JsonValue, stor
   ['less than nothing', withPrimary({ used_percent: -5 }), share(0, 100)],
   ['no share', withPrimary({ used_percent: null }), share(null, null)],
   ['an empty share', withPrimary({ used_percent: ' ' }), share(null, null)],
+  [
+    'a share that is not there',
+    { ...LIMITS, primary: { resets_at: PRIMARY.resets_at, window_minutes: 300 } },
+    share(null, null),
+  ],
   ['a reset as text', withPrimary({ resets_at: String(PRIMARY.resets_at) }), BEFORE],
   [
     'a reset as an instant, under the older name',
@@ -202,6 +207,41 @@ export const VARIANTS: readonly (readonly [name: string, limits: JsonValue, stor
     },
     ofModel('outer', { label: 'outer primary', limit_seconds: null, reset_at: null }),
   ],
+  ['a plan that is a number', { ...LIMITS, plan_type: 5 }, { plan: null }],
+  ['beside an older name that is no window', { ...LIMITS, primary_window: 'none' }, without('primary')],
+  [
+    'nothing is allowed, but the windows of a model say nothing of it',
+    { ...LIMITS, additional_rate_limits: [{ limit_name: 'free', rate_limit: { primary: PRIMARY } }], allowed: false },
+    { ...PRIMARY_BLOCKED, 'secondary.blocked': 1, ...ofModel('free') },
+  ],
+  [
+    'a model that says beside its limits that they are reached',
+    {
+      ...LIMITS,
+      additional_rate_limits: [{ limit_name: 'beside', limit_reached: true, rate_limit: { primary: PRIMARY } }],
+    },
+    ofModel('beside'),
+  ],
+  [
+    'a model without a name after nothing',
+    { ...LIMITS, additional_rate_limits: [null, { primary: PRIMARY }] },
+    ofModel('additional-2'),
+  ],
+  ['a reset with more than milliseconds', withPrimary({ resets_at: PRIMARY.resets_at + 0.0006 }), BEFORE],
+  ['a length under the third name that is none', withPrimary({ window_seconds: null }), length(null)],
+  ['a millionth of a percent', withPrimary({ used_percent: 0.000_001 }), share(0.000_001, 100 - 0.000_001)],
+  [
+    'a model with an accent',
+    { ...LIMITS, additional_rate_limits: [{ limit_name: 'écrit', rate_limit: { primary: PRIMARY } }] },
+    ofModel('écrit'),
+  ],
+  [
+    'no length of the long window',
+    { ...LIMITS, secondary: { resets_at: SECONDARY.resets_at, used_percent: 30 } },
+    { 'secondary.limit_seconds': null, 'secondary.semantic_group': null },
+  ],
+  ['a plan that is a next line', { ...LIMITS, plan_type: '\u0085' }, { plan: '\u0085' }],
+  ['a share without an end', withPrimary({ used_percent: '1e999' }), share(null, null)],
 ];
 
 /** Every variant comes between two plain readings, so that it differs from its neighbours in nothing else. */
@@ -231,6 +271,17 @@ export const ODD_LINES: readonly string[] = [
   limitsLine(minute(7), {
     additional_rate_limits: [...models(255), { model: '0', primary: SECONDARY }],
     primary: { ...PRIMARY, used_percent: 7 },
+  }),
+  // Both places hold one: the outer one counts.
+  rolloutLine(minute(8), 'event_msg', {
+    info: { rate_limits: withPrimary({ used_percent: 99 }) },
+    rate_limits: withPrimary({ used_percent: 8 }),
+  }),
+  // Its two windows were over, and the one of a model was not.
+  limitsLine(minute(9), {
+    additional_rate_limits: [{ limit_name: 'open', primary: PRIMARY }],
+    primary: { ...PRIMARY, resets_at: seconds(AT), used_percent: 9 },
+    secondary: over,
   }),
 ];
 
@@ -262,5 +313,6 @@ export const INSTANTS: readonly (readonly [name: string, written: string, stored
   ['on the day before', '2026-07-14T22:40:05.500-09:30', '2026-07-15T08:10:05.500Z'],
   // Of the zone of the machine, which is the one of the replay.
   ['without a zone', '2026-07-15T08:10:06.000', '2026-07-15T08:10:06.000Z'],
+  ['without seconds', '2026-07-15T08:11Z', '2026-07-15T08:11:00.000Z'],
 ];
 export const INSTANT_LINES = INSTANTS.map(([, written], index) => reading(written, 81 + index));
