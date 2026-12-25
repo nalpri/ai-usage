@@ -307,7 +307,7 @@ pub(super) fn count(length: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use ai_usage_domain::launch_evidence::LaunchKind;
-    use ai_usage_domain::skill_observation::{Sighting, Tier};
+    use ai_usage_domain::skill_observation::{Sighting, SkillObservation, Tier};
     use serde_json::json;
 
     use super::*;
@@ -383,6 +383,15 @@ mod tests {
         fn skill_state_count(&self) -> usize {
             let count = "SELECT count(*) FROM skill_observation_collection_state";
             self.connect().query_row(count, [], |row| row.get(0)).unwrap()
+        }
+
+        /// Each Session with a Skill that it used.
+        fn skills_used(&self) -> Vec<String> {
+            let store = self.connect();
+            let query = "SELECT session_id || ' ' || skill_name FROM skill_observations ORDER BY 1";
+            let mut statement = store.prepare(query).unwrap();
+            let rows = statement.query_map([], |row| row.get(0)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
         }
 
         /// The Sessions that count.
@@ -618,7 +627,7 @@ mod tests {
             let report = collector.store(batches(["three", "three"]), &[], &before).await;
             assert!(report.unwrap().has_changed);
 
-            collector.skills = Some(SkillEvidence::default());
+            collector.skills = Some(evidence_of(&[used("one", "1", "alpha")]));
             let (stopped, _progress) = run_of(SOURCE);
             let (reach_the_end, at_the_end) = tokio::sync::oneshot::channel();
             let (go_on, may_go_on) = std::sync::mpsc::channel();
@@ -652,37 +661,36 @@ mod tests {
             let (result, ()) = tokio::join!(collector.store(waiting, &["three"], &stopped), stopping);
             assert_eq!(result, Err(RunFailure::Stopped));
             assert_eq!(collector.active(), active);
-            assert_eq!(collector.skill_state_count(), 0);
+            assert_eq!((collector.skill_state_count(), collector.skills_used()), (0, vec![]));
 
             let (next, _progress) = run_of(SOURCE);
             collector
                 .store(batches(["one", "two"]), &["three"], &next)
                 .await
                 .unwrap();
-            assert_eq!(collector.skill_state_count(), 1);
+            let used = vec!["one alpha".to_owned()];
+            assert_eq!((collector.skill_state_count(), collector.skills_used()), (1, used));
         }
     }
 
-    /// Each of these is a Session, a key and the Skill that it names.
-    type Uses<'a> = &'a [(&'a str, &'a str, &'a str)];
+    fn used(session_id: &str, key: &str, skill: &str) -> SkillObservation {
+        let sighting = Sighting {
+            session_id,
+            tier: Tier::Declared,
+            key,
+            skill,
+            at: Instant::from_ms(0).unwrap(),
+            project_path: None,
+            resolved_path: None,
+            has_arguments: None,
+            has_succeeded: None,
+        };
+        sighting.observation().unwrap()
+    }
 
-    fn evidence_of(uses: Uses<'_>) -> SkillEvidence {
-        let observations = uses.iter().map(|&(session_id, key, skill)| {
-            let sighting = Sighting {
-                session_id,
-                tier: Tier::Declared,
-                key,
-                skill,
-                at: Instant::from_ms(0).unwrap(),
-                project_path: None,
-                resolved_path: None,
-                has_arguments: None,
-                has_succeeded: None,
-            };
-            sighting.observation().unwrap()
-        });
+    fn evidence_of(uses: &[SkillObservation]) -> SkillEvidence {
         let mut evidence = SkillEvidence::default();
-        evidence.observations = observations.collect();
+        evidence.observations = uses.to_vec();
         evidence
     }
 
@@ -692,8 +700,19 @@ mod tests {
         const REFUSE: &str = "CREATE TRIGGER refused BEFORE INSERT ON skill_observation_collection_state
                               BEGIN SELECT RAISE(ABORT, 'refused'); END";
         let mut collector = Collector::new().await;
-        let (one, two, other) = (("one", "1", "alpha"), ("two", "1", "beta"), ("two", "2", "gamma"));
-        let steps: [(&str, Uses<'_>, Option<&[&str]>); 9] = [
+        let (one, delta) = (&used("one", "1", "alpha"), &used("one", "1", "delta"));
+        let (two, other) = (&used("two", "1", "beta"), &used("two", "2", "gamma"));
+        let changed = |change: fn(&mut SkillObservation)| {
+            let mut changed = delta.clone();
+            change(&mut changed);
+            changed
+        };
+        let ended = &changed(|used| used.has_succeeded = Some(true));
+        let dated = &changed(|used| used.at = Instant::from_ms(1).unwrap());
+        let placed = &changed(|used| used.project_path = Some("/work".to_owned()));
+        let found = &changed(|used| used.resolved_path = Some("/work".to_owned()));
+        let asked = &changed(|used| used.has_arguments = Some(true));
+        let steps: [(&str, &[&SkillObservation], Option<&[&str]>); 16] = [
             ("the first run", &[one, two], Some(&["one alpha", "two beta"])),
             ("nothing new", &[one, two], Some(&[])),
             (
@@ -701,23 +720,23 @@ mod tests {
                 &[one, two, other],
                 Some(&["two beta", "two gamma"]),
             ),
-            ("a run that fails", &[("one", "1", "delta"), two, other], None),
-            (
-                "the next one",
-                &[("one", "1", "delta"), two, other],
-                Some(&["one delta"]),
-            ),
+            ("a run that fails", &[delta, two, other], None),
+            ("the next one", &[delta, two, other], Some(&["one delta"])),
             ("a Session is not found", &[two, other], Some(&[])),
-            ("it is back", &[("one", "1", "delta"), two, other], Some(&["one delta"])),
-            // The last one counts.
-            ("told in two ways", &[one, ("one", "1", "delta")], Some(&["one delta"])),
-            (
-                "the first way changes",
-                &[("one", "1", "beta"), ("one", "1", "delta")],
-                Some(&["one delta"]),
-            ),
+            ("it is back", &[delta, two, other], Some(&["one delta"])),
+            ("its result", &[ended, two, other], Some(&["one delta"])),
+            ("its date", &[dated, two, other], Some(&["one delta"])),
+            ("its place", &[placed, two, other], Some(&["one delta"])),
+            ("the place of the Skill", &[found, two, other], Some(&["one delta"])),
+            ("its arguments", &[asked, two, other], Some(&["one delta"])),
+            // The last one counts, and each run writes both.
+            ("told in two ways", &[one, delta, two], Some(&["one delta", "two beta"])),
+            ("and again", &[one, delta, two], Some(&["one delta"])),
+            ("told twice in one way", &[delta, delta, two], Some(&["one delta"])),
+            ("and that again", &[delta, delta, two], Some(&[])),
         ];
         for (name, uses, written) in steps {
+            let uses: Vec<_> = uses.iter().copied().cloned().collect();
             let store = collector.connect();
             let forget = "DELETE FROM skill_observations; DELETE FROM skill_observation_collection_state;
                           DROP TRIGGER IF EXISTS refused";
@@ -725,15 +744,11 @@ mod tests {
             if written.is_none() {
                 store.execute_batch(REFUSE).unwrap();
             }
-            collector.skills = Some(evidence_of(uses));
+            collector.skills = Some(evidence_of(&uses));
             let (run, _progress) = run_of(SOURCE);
             let result = collector.store(batches(["one", "two"]), &[], &run).await;
             assert_eq!(result.is_ok(), written.is_some(), "{name}: {result:?}");
-            let query = "SELECT session_id || ' ' || skill_name FROM skill_observations ORDER BY 1";
-            let mut statement = store.prepare(query).unwrap();
-            let found = statement.query_map([], |row| row.get(0)).unwrap();
-            let found: Vec<String> = found.collect::<Result<_, _>>().unwrap();
-            assert_eq!(found, written.unwrap_or_default(), "{name}");
+            assert_eq!(collector.skills_used(), written.unwrap_or_default(), "{name}");
             // When the histories were looked at is written each time.
             assert_eq!(collector.skill_state_count(), usize::from(written.is_some()), "{name}");
         }
