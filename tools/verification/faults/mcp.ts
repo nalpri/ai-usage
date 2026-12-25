@@ -89,11 +89,18 @@ export const MCP_MUTATIONS: readonly Mutation[] = [
       file: SERVER,
       from: '  await dependencies.connect(server);',
       kind: 'source',
-      // Slow enough for its client to be gone first.
+      // A client that asks more while a question is open does not wait for its answers, and gets none before it is gone.
       to: `  const answer = process.stdout.write.bind(process.stdout);
+  let open = 0;
+  process.stdin.on('data', (text) => {
+    open += String(text).split('\\n').filter((line) => line.includes('"id"') && line.includes('"method"')).length;
+  });
   process.stdout.write = ((line: string) => {
-    setTimeout(answer, 50, line);
-    return true;
+    if (open > 1) {
+      return true;
+    }
+    open = 0;
+    return answer(line);
   }) as typeof process.stdout.write;
   process.stdin.on('end', () => process.exit(0));
   await dependencies.connect(server);`,

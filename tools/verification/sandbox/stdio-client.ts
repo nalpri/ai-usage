@@ -48,7 +48,7 @@ export interface Report {
   readonly told: readonly string[];
   /**
    * Questions that were not answered in time: an answer that comes later is told and changes nothing here. After the
-   * first one nothing more is asked, unless all were asked at once and the end of the server is all the time they have.
+   * first one nothing more is asked, unless all were asked at once and have that time together.
    */
   readonly unanswered: readonly unknown[];
   /** Answers to nothing that was asked by then: given twice, too early, or to somebody else. */
@@ -164,20 +164,16 @@ export const converseWith = async ({ command, env, hangsUp, limits, lines }: Pla
   const isOver = Promise.race([reading, server.exited]);
   const talkingUntil = performance.now() + limits.conversationMs;
 
-  /** Until everything asked so far is answered or time is up. A server that ended says nothing more. */
-  const hearAnswers = async (): Promise<void> => {
+  /** Until everything asked so far is answered, or says why not: time is up, or the server ended and says nothing more. */
+  const hearAnswers = async (): Promise<string> => {
     const until = Math.min(talkingUntil, performance.now() + limits.answerMs);
-    let isListening = true;
-    while (transcript.isWaiting() && isListening) {
+    let what = 'heard';
+    while (transcript.isWaiting() && what === 'heard') {
       const heard = transcript.next().then(() => 'heard');
       const ended = isOver.then(() => reading).then(() => 'ended');
-      const what = await Promise.race([
-        heard,
-        ended,
-        after(Math.max(0, until - performance.now()), 'late', { ref: false }),
-      ]);
-      isListening = what === 'heard';
+      what = await Promise.race([heard, ended, after(Math.max(0, until - performance.now()), 'late', { ref: false })]);
     }
+    return what;
   };
 
   /** Whether everything asked so far is answered in time. */
@@ -210,10 +206,14 @@ export const converseWith = async ({ command, env, hangsUp, limits, lines }: Pla
     limits.endMs,
   );
   if (hangsUp) {
-    // The server may still be starting, which is no part of its end.
-    await hearAnswers();
+    // The server may still be starting, which is no part of its end. Once it has ended, its output is only read to the end.
+    const what = await Promise.race([hearAnswers(), server.exited.then(() => 'ended')]);
+    if (what === 'late') {
+      transcript.expire();
+    }
   }
   // Nor is it where nothing is asked. No answer then says that the server is there, so that it has all the time to start.
+  // One that is there at once and lingers after its client is told only when it needs longer than both times together.
   const startMs = lines.length === 0 ? Math.max(0, startingUntil - performance.now()) : 0;
   const endedByItself = await inTime(server.exited, startMs + limits.endMs);
   if (!endedByItself) {

@@ -90,8 +90,8 @@ export const configInvalidValues: Scenario = {
       await homeFile(home ?? '{}');
       await configure(installation ?? NAMED);
       // One after the other. An engine that ends while somebody else has the store open cannot close it, and then
-      // leaves its lock to the next one.
-      const steps = { stored: cli('--stored', '--json'), collect: cli('--json') };
+      // leaves its lock to the next one. The reader comes last, so that it also reads after the last refusal.
+      const steps = { collect: cli('--json'), stored: cli('--stored', '--json') };
       await play(name, { kind: 'steps', steps }, instant(index + 1));
     }
     await configure(NAMED);
