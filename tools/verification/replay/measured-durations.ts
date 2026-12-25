@@ -7,10 +7,10 @@ const FIELDS = [
 ] as const;
 
 /**
- * No play of a scenario goes on for longer, so the clock of the application cannot have measured more. A reviewer that
- * says itself how long it took says more in every scenario, and its time is compared as it is.
+ * No review of a scenario goes on for longer, however busy the machine is: a step is given up after two minutes. A
+ * reviewer that says itself how long it took says more in every scenario, and its time is compared as it is.
  */
-const LONGEST_MS = 40_000;
+export const LONGEST_MS = 600_000;
 
 const isMeasured = (duration: JsonValue | undefined): duration is number =>
   Number.isInteger(duration) && Number(duration) > 0 && Number(duration) <= LONGEST_MS;

@@ -1,4 +1,5 @@
 import type { JsonValue } from '../digest';
+import { LONGEST_MS } from '../replay/measured-durations';
 import type { ScriptedAnswer, ToolBehaviour } from '../sandbox/fake-tools';
 import type { Fixture } from '../sandbox/fixture';
 import { CHECKOUT, SLOW_CHECKOUT } from './reviews';
@@ -35,8 +36,8 @@ export const lines = (...events: readonly JsonValue[]): string =>
   events.map((event) => `${JSON.stringify(event)}\n`).join('');
 export const STARTED = { model: MODEL, session_id: REVIEW_SESSION, subtype: 'init', type: 'system' };
 export const REVIEW = 'The total starts at one.';
-/** Longer than any play goes on, so that no clock beside it can measure this. */
-export const SAID_MS = 41_007;
+/** Longer than any review goes on, so that no clock beside it can measure this. */
+export const SAID_MS = LONGEST_MS * 2 + 41_007;
 export const RESULT = {
   duration_ms: SAID_MS,
   is_error: false,
