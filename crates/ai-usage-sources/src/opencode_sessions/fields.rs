@@ -10,15 +10,10 @@ use ai_usage_domain::usage_row::MAX_EXACT_INTEGER;
 use jiff::tz::TimeZone;
 use rusqlite::types::ValueRef;
 
+use crate::foreign_database::text;
+
 /// The longest name of a provider or of a model.
 const MAX_NAME_UNITS: usize = 512;
-
-pub(super) fn text(value: ValueRef<'_>) -> Option<Cow<'_, str>> {
-    match value {
-        ValueRef::Text(text) => Some(String::from_utf8_lossy(text)),
-        ValueRef::Null | ValueRef::Integer(_) | ValueRef::Real(_) | ValueRef::Blob(_) => None,
-    }
-}
 
 /// A text with at least one character.
 pub(super) fn some_text(value: ValueRef<'_>) -> Option<Cow<'_, str>> {

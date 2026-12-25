@@ -176,6 +176,16 @@ const usages = () => {
       ask('q', 0),
       ...many(3, (index) => answer(`a${index}`, 'q', index, { usage: usageOf(all - index, 0) })),
     ]),
+    // Each sum is rounded, also the ones of a single model: 2^53 - 1 with 2 and with 1 is 2^53.
+    transcript([
+      ask('q', 0),
+      ...['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'].flatMap(
+        (counter, model) =>
+          [all, 2, 1].map((count, index) =>
+            answer(`a${model}-${index}`, 'q', index, { model: `claude-${model}`, usage: { [counter]: count } }),
+          ),
+      ),
+    ]),
     // Told by Claude Code itself.
     only({ model: '<synthetic>', content: [{ type: 'text', text: 'API Error: 529' }] }, { isApiErrorMessage: true }),
     transcript([ask('q', 0), answer('a', 'q', 1, { model: '<synthetic>' }), answer('b', 'a', 2)]),
