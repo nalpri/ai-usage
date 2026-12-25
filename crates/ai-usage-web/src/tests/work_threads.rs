@@ -1,4 +1,4 @@
-//! The list of tasks. `tests/golden/work-threads.js` says how the TypeScript application answered.
+//! The list of tasks, and one task by itself. `tests/golden/work-threads.js` says how the TypeScript application answered.
 
 use std::collections::BTreeMap;
 
@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 use super::{Server, Store, answer_of};
 
 const LIST: &str = "/api/v1/workThreads/list";
+const DETAIL: &str = "/api/v1/workThreads/detail";
 /// Stands for what a row does not have and the first one has.
 const NONE: &str = "<none>";
 
@@ -49,6 +50,29 @@ fn merge(full: &mut Map<String, Value>, changes: Map<String, Value>) {
     }
 }
 
+/// A server whose store is changed as this item says, at its moment.
+async fn server_of(golden: &Value, item: &Value) -> Server {
+    // Some of the changes leave rows that point at none.
+    let damage = item["damage"].as_str().unwrap();
+    let store = Store::new(golden, item["store"].as_str().unwrap())
+        .change(&format!("PRAGMA foreign_keys = OFF; BEGIN; {damage}; COMMIT"));
+    Server::at(item["now"].as_str().unwrap(), store).await
+}
+
+async fn check(server: &Server, path: &str, exchange: &Value, about: &Value) {
+    let question = exchange["question"].as_str().unwrap();
+    let (status, _, body) = answer_of(server.post(path, question)).await;
+    let context = format!("{about}: {question}");
+    assert_eq!(status.as_u16(), exchange["status"], "{context}: {body}");
+    match exchange.get("answer") {
+        Some(expected) => assert_eq!(canonical(&body), canonical(expected), "{context}"),
+        None => {
+            assert_eq!(canonical(&body).len(), exchange["bytes"], "{context}: {body}");
+            assert_eq!(sha256_hex(&canonical(&body)), exchange["digest"], "{context}: {body}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn tasks_are_listed_as_the_typescript_application_lists_them() {
     let golden = golden();
@@ -56,26 +80,20 @@ async fn tasks_are_listed_as_the_typescript_application_lists_them() {
     for exchange in golden["exchanges"].as_array().unwrap() {
         let about = json!([exchange["store"], exchange["damage"], exchange["now"]]);
         if server.as_ref().is_none_or(|(served, _)| *served != about) {
-            // Two of them leave rows that point at none.
-            let damage = exchange["damage"].as_str().unwrap();
-            let store = Store::new(&golden, exchange["store"].as_str().unwrap())
-                .change(&format!("PRAGMA foreign_keys = OFF; BEGIN; {damage}; COMMIT"));
-            server = Some((
-                about.clone(),
-                Server::at(exchange["now"].as_str().unwrap(), store).await,
-            ));
+            server = Some((about.clone(), server_of(&golden, exchange).await));
         }
-        let (_, server) = server.as_ref().unwrap();
-        let question = exchange["question"].as_str().unwrap();
-        let (status, _, body) = answer_of(server.post(LIST, question)).await;
-        let context = format!("{about}: {question}");
-        assert_eq!(status.as_u16(), exchange["status"], "{context}: {body}");
-        match exchange.get("answer") {
-            Some(expected) => assert_eq!(canonical(&body), canonical(expected), "{context}"),
-            None => {
-                assert_eq!(canonical(&body).len(), exchange["bytes"], "{context}: {body}");
-                assert_eq!(sha256_hex(&canonical(&body)), exchange["digest"], "{context}: {body}");
-            }
+        check(&server.as_ref().unwrap().1, LIST, exchange, &about).await;
+    }
+}
+
+#[tokio::test]
+async fn a_task_by_itself_is_read_as_the_typescript_application_reads_it() {
+    let golden = golden();
+    for seen in golden["seen"].as_array().unwrap() {
+        let about = json!([seen["store"], seen["damage"], seen["now"]]);
+        let server = server_of(&golden, seen).await;
+        for answer in seen["answers"].as_array().unwrap() {
+            check(&server, DETAIL, answer, &about).await;
         }
     }
 }

@@ -122,6 +122,17 @@ export const checkLimit: Check<Limit> = /* @__PURE__ */ nullable(/* @__PURE__ */
       expect(written).toContain(`Check<Least> = /* @__PURE__ */ array(${items}, { minimumItems: 2 });`);
     });
 
+    test('of an object with a list of others like it', () => {
+      const children = { items: { $ref: '#/components/schemas/Node' }, maxItems: 1, type: 'array' };
+      const written = text({ Node: objectOf({ children, name: { type: 'string' } }) });
+      expect(written).toContain('  readonly children: ReadonlyArray<Node>;');
+      expect(written).toContain(`export const checkNode: Check<Node> = /* @__PURE__ */ object<Node>({
+  children: /* @__PURE__ */ array(/* @__PURE__ */ later(() => checkNode), { maximumItems: 1 }),
+  name: /* @__PURE__ */ text(),
+});`);
+      expect(written).toContain("import { type Check, array, later, object, text } from '../src/check';");
+    });
+
     test('of an object whose names are data', () => {
       const written = text({
         Counts: { additionalProperties: count, propertyNames: { type: 'string' }, type: 'object' },

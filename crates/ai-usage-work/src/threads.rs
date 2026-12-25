@@ -3,6 +3,7 @@
 //!
 //! Nothing of this is stored. A page is read in one snapshot, so its rows, its counts and its sources agree.
 
+pub mod detail;
 mod gathering;
 mod history;
 mod markers;
@@ -25,6 +26,7 @@ use ai_usage_store::work::tickets::{self, Assigned, Suggestion};
 use ai_usage_store::{StoreError, StoreSnapshot};
 
 use self::gathering::Gathered;
+pub use self::history::StepOf;
 use self::reading::Reading;
 use self::requests::Request;
 pub use self::sources::SourceStatus;
@@ -176,7 +178,11 @@ pub fn list(snapshot: &StoreSnapshot, query: &PageQuery, now: Instant) -> Result
         let sources = sources::of_no_task(&runs, &machine_id, sessions::served_at(snapshot)?);
         (Vec::new(), sources, 0)
     } else {
-        let gathered = Gathered::read(snapshot, page.rows)?;
+        let page_rows = page.rows.into_iter();
+        let gathered = Gathered::read(
+            snapshot,
+            page_rows.map(|row| (row.thread, Some(row.last_activity_at))).collect(),
+        )?;
         let skipped_events = gathered.skipped_events;
         let (rows, sources) = snapshot.read("queryWorkThreads", |_| {
             let order = TextOrder::new()?;
