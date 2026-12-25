@@ -13,7 +13,7 @@ use ai_usage_platform::clock::Clock;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{
-    QuotaBatch, QuotaCursorUpdate, QuotaItem, QuotaSourceKey, clear_cursors, import_answer, import_batch,
+    QuotaBatch, QuotaCursorUpdate, QuotaItem, QuotaSourceKey, clear_cursors, import_answer, import_batch, read_cursors,
     record_attempt, retain_observations,
 };
 use jiff::Timestamp;
@@ -298,6 +298,63 @@ fn a_batch_past_its_budget_is_refused_before_it_is_read() {
         assert_eq!(error.reason(), StoreErrorReason::InvalidInput);
     }
     assert_eq!(observations_in(&path), 0);
+}
+
+#[test]
+fn a_cursor_that_cannot_be_read_is_forgotten_and_told_once() {
+    let directory = TempDir::new().unwrap();
+    let (mut writer, path) = new_store(&directory);
+    let source = |source_key: &str| QuotaSourceKey {
+        provider_key: "codex".to_owned(),
+        machine_id: "machine-one".to_owned(),
+        source_key: source_key.to_owned(),
+    };
+    let then = "2026-07-15T10:00:00Z".parse().unwrap();
+    let set = |writer: &mut StoreWriter, source: &QuotaSourceKey, key: &str, cursor: &str| {
+        record_attempt(writer, source, key, true, then).unwrap();
+        let sql = format!(
+            "UPDATE provider_quota_source_state SET cursor_json = {cursor} WHERE source_key = ? AND cursor_key = ?"
+        );
+        writer
+            .transaction("change", |transaction| {
+                Ok(transaction.execute(&sql, [&source.source_key, key])?)
+            })
+            .unwrap();
+    };
+    let rollouts = source("codex-rollout");
+    for (key, cursor) in [
+        ("a place", r#"'{"offset":5}'"#),
+        ("nothing", "NULL"),
+        ("a null", "'null'"),
+        ("no JSON", "'{'"),
+        ("bytes", "CAST('{}' AS BLOB)"),
+        ("not asked for", "'{'"),
+    ] {
+        set(&mut writer, &rollouts, key, cursor);
+    }
+    set(&mut writer, &source("another"), "no JSON", "'{'");
+
+    let keys = ["a place", "nothing", "a null", "no JSON", "bytes", "unknown"].map(str::to_owned);
+    let now = "2026-07-15T11:00:00Z".parse().unwrap();
+    for has_forgotten in [true, false] {
+        let cursors = read_cursors(&mut writer, &rollouts, &keys, now).unwrap();
+        assert_eq!(cursors.has_forgotten, has_forgotten);
+        let mut known: Vec<(String, Value)> = cursors.known.into_iter().collect();
+        known.sort_by(|left, right| left.0.cmp(&right.0));
+        let expected = [("a null", Value::Null), ("a place", json!({ "offset": 5 }))];
+        assert_eq!(known, expected.map(|(key, cursor)| (key.to_owned(), cursor)));
+    }
+    let store = StoreSnapshot::open(&path).unwrap();
+    let query = "SELECT group_concat(source_key || ' ' || cursor_key, ', ') FROM (
+                   SELECT * FROM provider_quota_source_state
+                   WHERE updated_at = '2026-07-15T11:00:00.000Z' AND cursor_json IS NULL
+                     AND last_success_at = '2026-07-15T10:00:00.000Z' ORDER BY cursor_key)";
+    let cleared: String = store
+        .read("cleared", |connection| {
+            Ok(connection.query_row(query, [], |row| row.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(cleared, "codex-rollout bytes, codex-rollout no JSON");
 }
 
 #[test]

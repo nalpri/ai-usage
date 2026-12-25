@@ -1,12 +1,16 @@
 //! What the quota sources read, kept as intervals: an observation that says the same as the previous one of its source
 //! and account extends it, and one that differs begins another.
 
+use std::collections::HashMap;
+
+use ai_usage_domain::json_input;
 use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::quota::observation::{QuotaConfidence, QuotaObservation};
 use ai_usage_platform::interruption::{InterruptionPoint, interruption_point};
 use ai_usage_store::quota_observation::{fingerprint, instant_ms, parse, reset_credits_text};
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::{SignedDuration, Timestamp};
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension as _, params, params_from_iter};
 use serde_json::Value;
 
@@ -15,6 +19,7 @@ use crate::migration::MAX_QUOTA_STREAMS;
 
 const IMPORT: &str = "importProviderQuotaBatch";
 const CLEAR: &str = "clearProviderQuotaCursors";
+const READ: &str = "queryProviderQuotaSourceStates";
 const RECORD: &str = "recordProviderQuotaSourceAttempt";
 const RETAIN: &str = "retainProviderQuotaObservations";
 
@@ -148,6 +153,53 @@ fn import(
             )?;
         }
         Ok(result)
+    })
+}
+
+/// How far a source had read some of its inputs.
+#[derive(Debug, Default)]
+pub struct QuotaCursors {
+    /// By their keys. One that is not here was never read, or is forgotten.
+    pub known: HashMap<String, Value>,
+    /// Whether one could not be read. It is cleared then, so nobody is told of it again.
+    pub has_forgotten: bool,
+}
+
+/// Reads how far a source had read these inputs.
+pub fn read_cursors(
+    writer: &mut StoreWriter,
+    source: &QuotaSourceKey,
+    cursor_keys: &[String],
+    now: Timestamp,
+) -> Result<QuotaCursors, StoreError> {
+    let (known, damaged) = writer.transaction(READ, |transaction| {
+        let mut statement = transaction.prepare_cached(
+            "SELECT cursor_json FROM provider_quota_source_state
+             WHERE provider_key = ? AND machine_id = ? AND source_key = ? AND cursor_key = ?",
+        )?;
+        let (mut known, mut damaged) = (HashMap::new(), Vec::new());
+        for key in cursor_keys {
+            let mut rows = statement.query([&source.provider_key, &source.machine_id, &source.source_key, key])?;
+            let Some(row) = rows.next()? else {
+                continue;
+            };
+            let cursor = match row.get_ref(0)? {
+                ValueRef::Null => continue,
+                ValueRef::Text(text) => std::str::from_utf8(text).ok().map(json_input::from_str),
+                ValueRef::Integer(_) | ValueRef::Real(_) | ValueRef::Blob(_) => None,
+            };
+            if let Some(Ok(cursor)) = cursor {
+                known.insert(key.clone(), cursor);
+            } else {
+                damaged.push(key.clone());
+            }
+        }
+        Ok((known, damaged))
+    })?;
+    clear_cursors(writer, source, &damaged, now)?;
+    Ok(QuotaCursors {
+        known,
+        has_forgotten: !damaged.is_empty(),
     })
 }
 
