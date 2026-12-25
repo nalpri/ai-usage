@@ -1,0 +1,212 @@
+/**
+ * Writes `work-threads.json`, one item per line, from the TypeScript application:
+ * `bun crates/ai-usage-web/tests/golden/work-threads.js`.
+ *
+ * It holds what the handler of `/rpc` answers about the stores of the scenario `web.work`, which the application in use
+ * wrote. An answer is written as the Rust server sends it: without the envelope of oRPC. Each store is in a directory made
+ * for the run and removed after it.
+ */
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { inOrpc, withoutOrpc } from './orpc.js';
+
+const root = path.resolve(import.meta.dir, '../../../..');
+const load = (file) => import(path.join(root, file));
+const [
+  { handleWebRpcRequest },
+  { canonicalJson },
+  { rowsOf, storeAfter },
+  { NO_REPORT, UNREADABLE_RUN, UNREADABLE_WAIT, unreadableRequest },
+] = await Promise.all([
+  load('apps/web/src/lib/server/rpc/handler.server.ts'),
+  load('packages/report-core/src/delegation-request.ts'),
+  load('tools/verification/scenarios/recorded-store.ts'),
+  load('tools/verification/scenarios/work-tasks.ts'),
+]);
+
+const ORIGIN = 'http://127.0.0.1:3000';
+/** A longer answer is written as its digest. */
+const MAXIMUM_WRITTEN_BYTES = 7000;
+/** What no list reads: the commands that were sent, and the quotas. */
+const NOT_READ = ['provider_quota_', 'work_thread_commands'];
+/** Texts of JSON that are written as what they hold. */
+const JSON_COLUMNS = ['row_json', 'source_row_json'];
+
+const at = (minute) => Date.UTC(2026, 6, 15, 10, minute);
+const EVERYTHING = { cursor: null, limit: 50, project: null, search: null, tab: 'open' };
+const list = (input = {}) => JSON.stringify({ ...EVERYTHING, ...input });
+const IN_PAGES = { limit: 6, project: 'example/shop' };
+const cursorOf = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+
+const TASKS = [
+  list(),
+  list({ tab: 'done' }),
+  list({ project: 'Example/Shop' }),
+  list({ project: 'example/shop' }),
+  list({ project: 'SHOP' }),
+  list({ search: 'shop-14' }),
+  list({ search: 'shop#22' }),
+  list({ search: 'PAINT' }),
+  list({ search: 'with questions' }),
+  list({ limit: 2, project: 'example/shop', search: 'checkout' }),
+  list({ search: 'é'.repeat(200) }),
+  list({ search: '' }),
+];
+/** The first ones are read and lead nowhere, and the others are no question. */
+const REFUSED = [
+  list({ cursor: '' }),
+  list({ cursor: '{}' }),
+  list({ cursor: cursorOf({ at: '2026-07-15T10:00:00.000Z' }) }),
+  list({ cursor: 'x'.repeat(5000) }),
+  list({ limit: 0 }),
+  list({ limit: 1.5 }),
+  list({ limit: 0.5 }),
+  list({ limit: -1 }),
+  list({ limit: 101 }),
+  list({ limit: '50' }),
+  list({ limit: null }),
+  list().replace('50', '1e999'),
+  list({ search: 'x'.repeat(201) }),
+  list({ search: '😀'.repeat(101) }),
+  list({ search: 5 }),
+  list({ project: 5 }),
+  list({ cursor: 5 }),
+  list({ tab: 'waiting' }),
+  list({ tab: null }),
+  list({ sort: 'title' }),
+  list({ limit: 0, sort: 'title', tab: 'waiting' }),
+  list({ project: undefined }),
+  '{}',
+  '[]',
+  'null',
+  '',
+];
+
+/** What is asked of each store at which minute, once these statements changed what no writer would. */
+const ASKED = [
+  { minute: 0, questions: [...TASKS, ...REFUSED], store: 'work-tasks' },
+  { minute: 1, questions: [list({ search: 'seven days' })], store: 'work-tasks' },
+  { damage: UNREADABLE_WAIT, minute: 1, questions: [list(), list({ tab: 'done' })], store: 'work-tasks' },
+  { damage: 'PRAGMA user_version = 4;', minute: 1, questions: [list()], store: 'work-tasks' },
+  { damage: 'DROP TABLE work_threads;', minute: 1, questions: [list()], store: 'work-tasks' },
+  {
+    damage: unreadableRequest(89),
+    minute: 2,
+    questions: [
+      list({ limit: 100 }),
+      list({ tab: 'done' }),
+      list({ limit: 1, project: 'exact' }),
+      ...['%', '_', 'a_b', 'renamed in', 'shop#4141', 'ÉTÉ', 'été'].map((search) => list({ search })),
+    ],
+    store: 'work-rules',
+  },
+  { minute: 3, questions: [list()], store: 'work-old' },
+  { damage: `${UNREADABLE_RUN} ${unreadableRequest(1)}`, minute: 4, questions: [list()], store: 'work-old' },
+  { damage: NO_REPORT, minute: 5, questions: [list()], store: 'work-few' },
+  { damage: `${NO_REPORT} DELETE FROM work_threads;`, minute: 5, questions: [list()], store: 'work-few' },
+];
+
+const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+/** Stands for what a value does not have and the other one has. */
+const NONE = '<none>';
+const told = (value) => (value === undefined ? NONE : value);
+/** What a value has otherwise than another one. */
+const otherThan = (first, value) =>
+  Object.fromEntries(
+    [...new Set([...Object.keys(first), ...Object.keys(value)])]
+      .filter((name) => canonicalJson(told(value[name])) !== canonicalJson(told(first[name])))
+      .map((name) => [
+        name,
+        isObject(first[name]) && isObject(value[name]) ? otherThan(first[name], value[name]) : told(value[name]),
+      ]),
+  );
+/** The first row of a table, and of each other one what it has otherwise. */
+const writtenRows = (store, [table, held]) => {
+  const [first, ...others] = held.map((row) =>
+    Object.fromEntries(
+      Object.entries(row).map(([name, value]) => [name, JSON_COLUMNS.includes(name) ? JSON.parse(value) : value]),
+    ),
+  );
+  if (first === undefined) {
+    return [];
+  }
+  return [first, ...others.map((row) => otherThan(first, row))].map((row) => ({ row, store, table }));
+};
+
+const rows = [...new Set(ASKED.map((asked) => asked.store))].flatMap((store) =>
+  Object.entries(rowsOf(storeAfter('', store)))
+    .filter(([table]) => !NOT_READ.some((name) => table.startsWith(name)))
+    .flatMap((table) => writtenRows(store, table)),
+);
+
+// The clock of the questions.
+let now = at(0);
+const RealDate = Date;
+globalThis.Date = new Proxy(RealDate, {
+  construct: (target, inputs, newTarget) => Reflect.construct(target, inputs.length === 0 ? [now] : inputs, newTarget),
+  get: (target, property, receiver) => (property === 'now' ? () => now : Reflect.get(target, property, receiver)),
+});
+// The causes of the refusals go to the output of a server.
+console.error = () => undefined;
+
+const answerTo = async (question) => {
+  const response = await handleWebRpcRequest(inOrpc(ORIGIN, '/workThreads/list', question));
+  return { answer: await withoutOrpc(response), status: response.status };
+};
+const written = ({ answer, status }) => {
+  const canonical = canonicalJson(answer);
+  const bytes = Buffer.byteLength(canonical);
+  return bytes > MAXIMUM_WRITTEN_BYTES
+    ? { bytes, digest: createHash('sha256').update(canonical).digest('hex'), status }
+    : { answer, status };
+};
+
+const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-'));
+process.env.HOME = directory;
+const exchanges = [];
+try {
+  for (const [index, { damage = '', minute, questions, store }] of ASKED.entries()) {
+    now = at(minute);
+    const dbPath = path.join(directory, String(index), 'usage-store.sqlite');
+    await mkdir(path.dirname(dbPath), { mode: 0o700 });
+    await writeFile(dbPath, storeAfter(damage, store), { mode: 0o600 });
+    process.env.AI_USAGE_DATABASE_PATH = dbPath;
+    const about = { damage, now: new RealDate(now).toISOString(), store };
+    for (const question of questions) {
+      exchanges.push({ ...about, question, ...written(await answerTo(question)) });
+    }
+    if (index > 0) {
+      continue;
+    }
+    // From one page to the next, and with what leads to the next page of another list.
+    let cursor = null;
+    do {
+      const page = list({ ...IN_PAGES, cursor });
+      const answered = await answerTo(page);
+      exchanges.push({ ...about, question: page, ...written(answered) });
+      if (cursor === null) {
+        const next = answered.answer.nextCursor;
+        for (const other of [{ project: 'Example/Shop' }, { search: 'x' }, { tab: 'done' }]) {
+          const question = list({ ...IN_PAGES, cursor: next, ...other });
+          exchanges.push({ ...about, question, ...written(await answerTo(question)) });
+        }
+      }
+      if (answered.status !== 200) {
+        throw new Error(JSON.stringify(answered));
+      }
+      cursor = answered.answer.nextCursor;
+    } while (cursor !== null);
+  }
+} finally {
+  await rm(directory, { force: true, recursive: true });
+}
+
+const lines = (items) => `[\n${items.map((item) => JSON.stringify(item)).join(',\n')}\n]`;
+await Bun.write(
+  path.join(import.meta.dir, 'work-threads.json'),
+  `{\n"rows": ${lines(rows)},\n"exchanges": ${lines(exchanges)}\n}\n`,
+);
+console.log(`${rows.length} rows, ${exchanges.length} exchanges`);
