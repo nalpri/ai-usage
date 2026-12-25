@@ -1,5 +1,5 @@
 import type { Fixture } from '../sandbox/fixture';
-import { found } from './synthetic-github';
+import { found, review as given, known } from './synthetic-github';
 import { from, LOGIN, mergedAt, seen } from './work-found';
 import {
   type Change,
@@ -28,8 +28,8 @@ const review = (number: number, since = WAITED_SINCE, revision = 1): Change =>
 const waiting = (number: number, title: string, since = WAITED_SINCE, others: readonly number[] = []): Write[] =>
   task({ changes: [review(number, since)], links: [number, ...others].map(pullKey), number, title });
 /** A look at a request that nobody had reviewed. */
-const unreviewed = (number: number, observedAt = july(14)): Write =>
-  pull(number, { observedAt, reviewDecision: 'REVIEW_REQUIRED', updatedAt: july(13) });
+const unreviewed = (number: number, observedAt = july(14), more = {}): Write =>
+  pull(number, { observedAt, reviewDecision: 'REVIEW_REQUIRED', updatedAt: july(13), ...more });
 
 /** Tasks that wait for a review before GitHub is asked, one for each way in which a wait ends or goes on. */
 export const BEFORE_REVIEWS: readonly Write[] = [
@@ -40,9 +40,13 @@ export const BEFORE_REVIEWS: readonly Write[] = [
     observedAt: july(14, '14:00'),
   }),
   ...waiting(38, 'Waits, and was seen as it began', july(13, '12:00')),
-  unreviewed(38, july(13, '12:00')),
+  // Nobody told then what had become of it.
+  unreviewed(38, july(13, '12:00'), { history: null }),
   ...waiting(39, 'Waits, and the clock of GitHub is ahead'),
   unreviewed(39),
+  ...waiting(61, 'Waits, and is reviewed as it is seen'),
+  unreviewed(61),
+  ...waiting(62, 'Waits, and is merged as it is seen'),
   ...waiting(41, 'Waits, and was seen when it changed'),
   unreviewed(41),
   ...task({
@@ -67,6 +71,7 @@ export const BEFORE_REVIEWS: readonly Write[] = [
   ...waiting(53, 'Waits, and was seen before', july(14, '12:00')),
   unreviewed(53),
   ...waiting(57, 'Waits, and no review was needed'),
+  ...waiting(63, 'Waits, and somebody only commented'),
   // Of what was seen before, the last look that told of another review counts.
   ...waiting(59, 'Waits, and the last look failed'),
   unreviewed(59),
@@ -93,15 +98,22 @@ export const BEFORE_REVIEWS: readonly Write[] = [
   }),
 ];
 
-/** What GitHub says of each request. The branches of some are everybody's, and no task has them. */
+/**
+ * What GitHub says of each request. The branches of some are everybody's, and no task has them. Two are of nobody's task,
+ * and the search finds them.
+ */
 export const REVIEWS: Files = {
   ...LOGIN,
-  ...found('example', 'mine', ['example/shop']),
+  ...found('example', 'mine', ['example/shop', 64, 65]),
+  ...seen(64, from('main')),
+  ...seen(65, from('HEAD')),
+  // Whoever asks gave this review.
   ...seen(38, { reviewDecision: 'APPROVED' }),
+  ...known(38, { reviews: { nodes: [given('APPROVED', 'gardener', '2026-07-14T18:30:00Z')] } }, 'example/shop'),
   ...seen(39, { reviewDecision: 'APPROVED', updatedAt: '2026-07-15T10:06:00Z' }),
   ...seen(41, { reviewDecision: 'CHANGES_REQUESTED', updatedAt: '2026-07-14T09:00:00Z' }),
   ...seen(42, from('develop', { reviewDecision: 'CHANGES_REQUESTED' })),
-  ...seen(43, from('master', mergedAt('2026-07-14T18:00:00Z'))),
+  ...seen(43, from('master', mergedAt('2026-07-14T18:31:00Z'))),
   ...seen(44, { ...mergedAt('2026-07-13T09:00:00Z'), reviewDecision: 'APPROVED' }),
   ...seen(45, { reviewDecision: 'APPROVED' }),
   ...seen(46, { reviewDecision: 'APPROVED' }),
@@ -113,9 +125,12 @@ export const REVIEWS: Files = {
   ...seen(58, mergedAt('2026-07-15T10:06:00Z')),
   ...seen(59, { reviewDecision: 'APPROVED' }),
   ...seen(60, { reviewDecision: 'APPROVED' }),
+  ...seen(61, { reviewDecision: 'APPROVED', updatedAt: '2026-07-15T10:05:00Z' }),
+  ...seen(62, mergedAt('2026-07-15T10:05:00Z')),
+  ...seen(63, { reviewDecision: 'COMMENTED' }),
 };
 /**
- * What GitHub says after five minutes. There is another review of one now, and a first one of three. One review is what it
+ * What GitHub says after five minutes. There is another review of one now, and a first one of four. One review is what it
  * was, although something else changed, one was given before the first look, and one is asked for again.
  */
 export const LATER_REVIEWS: Files = {
@@ -135,4 +150,5 @@ export const LATER_REVIEWS: Files = {
   ...seen(50, { reviewDecision: 'COMMENTED', updatedAt: '2026-07-15T10:08:00Z' }),
   ...seen(53, from('trunk', { reviewDecision: 'APPROVED', updatedAt: '2026-07-15T10:08:00Z' })),
   ...seen(57, from('development', { reviewDecision: 'APPROVED', updatedAt: '2026-07-15T10:08:00Z' })),
+  ...seen(63, { reviewDecision: 'APPROVED', updatedAt: '2026-07-15T10:08:00Z' }),
 };

@@ -3,7 +3,7 @@ import { pick, type Row, rowsOf } from './projections';
 import { eachSaid, nobodyIsToldASecret } from './pull-request-looks';
 import { sharedCases } from './shared-cases';
 import { TOKENS } from './synthetic-github';
-import { askedTwice, followedIn, MANY_BRANCHES, saying, shortly, titlesIn, waitsIn } from './work-followed';
+import { askedTwice, followedIn, linksOf, MANY_BRANCHES, saying, shortly, titlesIn, waitsIn } from './work-followed';
 import { LATER_REQUESTS, NOTING_SESSIONS, REQUESTS, TILL } from './work-found';
 
 const caseId = (name: string): string => `work.pull-requests/${name}`;
@@ -20,8 +20,6 @@ const made = (title: string, links: readonly string[], more: Row = {}): Row => (
   title,
   ...more,
 });
-const linkOf = ({ detached_at, link_key, provenance }: Row): string =>
-  `${shortly(link_key)} ${provenance}${detached_at === null ? '' : ', taken away'}`;
 const LONG_TITLE = `é${'t'.repeat(198)}\u{fffd}`;
 
 /** The branches of what is found, and the Sessions that noted it, do not tell of everything. */
@@ -55,8 +53,9 @@ export const workPullRequests: Scenario = askedTwice({
         '#13': made('About 13', ['#13 origin']),
         // A ticket that two follow is of neither. A branch of small letters is another one.
         '#14': made('About 14', ['#14 origin', '@SHOP-14 declared']),
-        // A branch that names two tickets says of neither that the task follows it. Yet another request finds the task by it.
-        '#16': made('About 16', ['#16 origin', '#18 declared', '@SHOP-16/SHOP-17 declared', '@fix/SHOP-16 declared']),
+        // A branch that names two tickets is of neither, though somebody follows one of them. Yet another request finds
+        // the task by the other one.
+        '#16': made('About 16', ['#16 origin', '#18 declared', '@SHOP-16/SHOP-10 declared', '@fix/SHOP-16 declared']),
         // No ticket has the number 0.
         '#19': made('About 19', ['#19 origin', '@SHOP-0/paint declared']),
         // Somebody who is asked for a review does not work on the branch, nor on its ticket.
@@ -66,16 +65,15 @@ export const workPullRequests: Scenario = askedTwice({
         '#22': made('About 22', ['#22 origin'], { intent: 'review' }),
         // Whoever ended the task of a ticket gets another one. The Session was taken away from its task.
         '#3': made(LONG_TITLE, ['#3 origin', '@SHOP-13 declared', 'Session 3 declared']),
-        // The Sessions say too little: two tasks have one each, it is not the client's own word, there was a request
-        // before, or there is one, or two tasks have the same one. No branch has the name HEAD, nor one of 256 letters.
-        '#33': made('About 33', ['#33 origin', 'Session 33 declared', 'Session 34 declared']),
+        // The Sessions say too little: it is not the client's own word, there was a request before, or there is one, or two
+        // tasks have the same one. No branch has a name of 256 letters.
         '#35': made('About 35', ['#35 origin', 'Session 35 declared']),
-        // Two tasks have its branch, and the ticket was taken away from the one whose request names it.
+        // Two tasks have its branch, of which one ended. The ticket was taken away from the one whose request names it.
         '#36': made('About 36', ['#36 origin', 'SHOP-38 declared', 'Session 36 declared']),
-        // The branch is of a task that ended or is full, or everybody's, and the ticket of the first one is of a full task.
+        // The branch is of a task that ended or is full, and the ticket of the first one is of a full task.
         '#5': made('example/shop#5', ['#5 origin']),
         '#6': made('About 6', ['#6 origin', 'Session 6 declared']),
-        '#8': made('About 8', ['#8 origin', 'Session 8 declared']),
+        '#8': made('About 8', ['#8 origin', '@release declared', 'Session 8 declared']),
         // Another repository has a branch of the same name.
         'github.com/example/till#27': made(
           'About 27',
@@ -91,10 +89,7 @@ export const workPullRequests: Scenario = askedTwice({
             {
               ...pick(task, ['follow_state', 'intent', 'origin', 'project_label', 'title']),
               at: [...new Set([task.created_at, task.last_activity_at, task.updated_at])].map((at) => `${at}`),
-              links: rowsOf(observation, 'first', 'work_thread_links')
-                .filter(({ thread_id }) => thread_id === task.thread_id)
-                .map(linkOf)
-                .sort(),
+              links: linksOf(observation, 'first', task.thread_id),
             },
           ]),
         ),
@@ -109,8 +104,12 @@ export const workPullRequests: Scenario = askedTwice({
         'Has the Sessions of two requests, and room for both: link-added #31',
         'Has the Sessions of two requests, and room for both: link-added #57',
         // Whoever has a branch has it on every machine. A ticket is followed on one.
-        'Has the branch on another machine: link-added #26 (Head branch change-26)',
+        'Has the branch on another machine, and nobody follows its ticket: link-added #26 (Head branch SHOP-26/change)',
+        // The Sessions of two tasks say nothing, and go to the task that has the branch.
+        'Has the branch, and is a task of its own again: link-added #33 (Head branch change-4)',
         'Has the branch, and is a task of its own again: link-added #4 (Head branch change-4)',
+        'Has the branch, and is a task of its own again: link-added Session 33',
+        'Has the branch, and is a task of its own again: link-added Session 34',
         'Has the request, and not its Session: link-added Session 37',
         'Has the same request: link-added Session 37',
         'Is made of a branch: link-added #60 (Head branch change-60)',
@@ -130,7 +129,7 @@ export const workPullRequests: Scenario = askedTwice({
     },
     {
       expected: [
-        ...[11, 13, 14, 16, 19, 21, 22, 27, 33, 35, 36, 6, 8].map((number) => `About ${number}: created, following`),
+        ...[11, 13, 14, 16, 19, 21, 22, 27, 35, 36, 6, 8].map((number) => `About ${number}: created, following`),
         'About 11: link-added #15 (Head branch names SHOP-11)',
         'About 11: link-added #2 (Head branch names SHOP-11)',
         'About 11: link-added @again/SHOP-11 (Head branch of #15)',
@@ -138,9 +137,8 @@ export const workPullRequests: Scenario = askedTwice({
         'About 11: link-added SHOP-11 (Head branch names SHOP-11)',
         'About 16: link-added #18 (Head branch names SHOP-16)',
         'About 16: link-added @fix/SHOP-16 (Head branch of #18)',
-        'About 33: link-added Session 34',
         'About 36: link-added SHOP-38 (Head branch names SHOP-38)',
-        ...[21, 33, 35, 36, 6, 8].map((number) => `About ${number}: link-added Session ${number}`),
+        ...[21, 35, 36, 6, 8].map((number) => `About ${number}: link-added Session ${number}`),
         'Paint the shop: created, following',
         'example/shop#5: created, following',
         `${LONG_TITLE}: created, following`,

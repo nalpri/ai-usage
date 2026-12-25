@@ -6,6 +6,7 @@ const SEEDS = 'packages/report-core/src/work-thread-seeds.ts';
 const STORE = 'packages/usage-store/src/work-thread-seeding.ts';
 const TICKETS = 'packages/usage-store/src/work-thread-combination.ts';
 const WAITS = 'packages/usage-store/src/work-thread-waits.ts';
+const SOURCE = 'packages/usage-engine-runtime/src/pull-request-source.ts';
 
 const BOTH = ['first', 'later'];
 
@@ -78,7 +79,7 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       to: "if (db.query('SELECT 1 FROM work_thread_links WHERE kind = ? AND lower(link_key) = ? AND detached_at IS NULL').get(seed.linkKind, originKey) !== null) {",
     },
     id: 'a-request-that-was-taken-away-is-new',
-    invariants: ['which-tasks-they-belong-to'],
+    invariants: ['what-a-task-is-made-of', 'what-is-told-of-a-new-task', 'which-tasks-they-belong-to'],
     parity: { 'parity.stored': BOTH },
     scenario: workPullRequests,
   },
@@ -220,7 +221,7 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
   },
   {
     fault: {
-      file: 'packages/usage-engine-runtime/src/pull-request-source.ts',
+      file: SOURCE,
       from: "            .filter((observation) => observation.outcome === 'observed')\n            .map(",
       kind: 'source',
       to: '            .map(',
@@ -264,6 +265,42 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
     id: 'a-merge-that-is-known-is-not-looked-at',
     invariants: ['what-a-run-says', 'which-end', 'why-they-end'],
     parity: { 'parity.calls': BOTH, 'parity.result': BOTH, 'parity.stored': BOTH },
+    scenario: workPullRequestWaits,
+  },
+  {
+    fault: {
+      file: STORE,
+      from: 'saveThread(db, { ...branchHolder, updatedAt: now });',
+      kind: 'source',
+      to: "saveThread(db, { ...branchHolder, followState: 'following', updatedAt: now, waitingFor: null, waitingOn: null });",
+    },
+    id: 'a-request-ends-the-wait-of-its-task',
+    invariants: ['a-new-request-ends-no-wait'],
+    parity: { 'parity.stored': BOTH },
+    scenario: workPullRequests,
+  },
+  {
+    fault: {
+      file: STORE,
+      from: "      result.truncated ||= validated(typeof stats.full === 'number' ? stats.full : null, 'full thread count') > 0;\n",
+      kind: 'source',
+      to: '',
+    },
+    id: 'a-task-without-room-is-not-told',
+    invariants: ['what-a-run-says'],
+    parity: { 'parity.result': BOTH, 'parity.stored': BOTH },
+    scenario: workPullRequests,
+  },
+  {
+    fault: {
+      file: SOURCE,
+      from: 'const pullRequestSeeds = workThreadSeedsFromPullRequests(observations);',
+      kind: 'source',
+      to: 'const pullRequestSeeds = waits.candidates.length > 0 ? [] : workThreadSeedsFromPullRequests(observations);',
+    },
+    id: 'nothing-is-made-while-somebody-waits',
+    invariants: ['what-is-found-as-they-end'],
+    parity: { 'parity.stored': BOTH },
     scenario: workPullRequestWaits,
   },
 ];
