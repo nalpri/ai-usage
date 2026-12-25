@@ -398,6 +398,17 @@ cargo test -p ai-usage-sources --lib checkouts -- --include-ignored
 cargo test -p ai-usage-store-writer --test checkouts -- --include-ignored
 ```
 
+What GitHub answers about pull requests (`packages/local-collectors/src/github-pull-requests.ts` and
+`github-pull-request-discovery.ts`) is read, the looks are stored (`packages/usage-store/src/work-fact-store.ts`), and the
+pull requests that tasks, the report and Claude Desktop name are found again. `SEED` chooses other ones here too:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-pull-request-answers.js
+bun crates/ai-usage-store-writer/tests/golden/make-pull-request-stores.js
+cargo test -p ai-usage-sources --lib pull_requests -- --include-ignored
+cargo test -p ai-usage-store-writer --test pull_requests -- --include-ignored
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 

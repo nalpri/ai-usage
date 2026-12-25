@@ -436,7 +436,8 @@ fn count_or_null<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u6
     count.transpose()
 }
 
-fn exact_count(number: &Number) -> Option<u64> {
+/// A whole number that JavaScript holds exactly, however it is written.
+pub fn exact_count(number: &Number) -> Option<u64> {
     if let Some(count) = number.as_u64() {
         return Some(count);
     }
