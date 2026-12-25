@@ -13,13 +13,15 @@ use ai_usage_control::source_control::{Progress, ProgressPhase};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::launch_evidence::LaunchEvidence;
 use ai_usage_domain::skill_observation::SkillEvidence;
-use ai_usage_domain::usage_row::UsageRow;
+use ai_usage_domain::source_turn::{HeldRow, ReproducedRow, TurnRules};
 use ai_usage_sources::warning::CollectionWarning;
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::launches::{MAX_SESSIONS, record_launches};
 use ai_usage_store_writer::rows::import::import_collection;
 use ai_usage_store_writer::rows::retire::retire_sessions;
+use ai_usage_store_writer::rows::supersede::supersede_reproduced;
+use ai_usage_store_writer::rows::turns::{HeldImport, import_held};
 use ai_usage_store_writer::skills::record_skills;
 use tokio_util::sync::CancellationToken;
 
@@ -31,6 +33,8 @@ use super::{Host, Run, RunFailure, RunReport, RunResult, blocking, warnings};
 pub(super) const EMITTED_AND_RETIRED: &str = "rowRetirement.emittedAndRetired";
 /// Sessions to retire whose row breaks a rule of the store.
 pub(super) const NOT_RETIRED: &str = "rowRetirement.storeRefused";
+/// Rows that others replace, but which break a rule of the store or whose record does.
+pub(super) const NOT_SUPERSEDED: &str = "rowSupersession.storeRefused";
 /// Sessions whose launches the store cannot name.
 pub(super) const LAUNCHES_REFUSED: &str = "launchEvidence.storeRefused";
 
@@ -73,6 +77,10 @@ pub(super) struct Collected<Batches> {
     /// In all batches.
     pub(super) row_count: usize,
     pub(super) harness_key: &'static str,
+    /// For a harness whose turns can be told apart, when they were read. Then each row comes with its own.
+    pub(super) turns: Option<TurnRules>,
+    /// Rows that it gave before, and whose turns others have now.
+    pub(super) reproduced: Vec<ReproducedRow>,
     pub(super) retired_session_ids: Vec<String>,
     /// Which Sessions each one started, for a harness that says so.
     pub(super) launches: Vec<LaunchEvidence>,
@@ -104,7 +112,7 @@ pub(super) async fn read_beside<Found: Send + 'static, Failure: Into<RunFailure>
 
 /// Reads the histories of a harness with `read`, on a thread that may wait, and stores what it gives. It gives nothing when
 /// there is no history any more, and then every row stays.
-pub(super) async fn collect<Batches, Failure>(
+pub(super) async fn collect<Row, Batches, Failure>(
     source: SourceId,
     host: &Arc<Host>,
     run: Run,
@@ -112,7 +120,8 @@ pub(super) async fn collect<Batches, Failure>(
     read: impl FnOnce(Instant, &CancellationToken) -> Result<Option<Collected<Batches>>, Failure> + Send + 'static,
 ) -> RunResult
 where
-    Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static,
+    Row: Into<HeldRow>,
+    Batches: Iterator<Item = Vec<Row>> + Send + 'static,
     Failure: Into<RunFailure> + Send + 'static,
 {
     let now = Instant::from(host.clock.now());
@@ -127,9 +136,10 @@ struct Imported {
     /// Without the Sessions that have a row.
     to_retire: Vec<String>,
     emitted_and_retired: u64,
+    not_superseded: usize,
 }
 
-impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches> {
+impl<Row: Into<HeldRow>, Batches: Iterator<Item = Vec<Row>> + Send + 'static> Collected<Batches> {
     /// Stores the rows, then retires what the collector takes back.
     async fn store(mut self, source: SourceId, host: &Arc<Host>, run: &Run, memory: &Memory) -> RunResult {
         let Memory {
@@ -141,6 +151,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         let mut warnings = std::mem::take(&mut self.warnings);
         let launches = std::mem::take(&mut self.launches);
         let skills = self.skills.take();
+        let (reproduced, turns) = (std::mem::take(&mut self.reproduced), self.turns);
         let work = self.work.take();
         let tell = |phase, completed, message| {
             run.progress.tell(Progress {
@@ -162,22 +173,19 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             row_count: stored,
             to_retire,
             emitted_and_retired,
+            not_superseded,
         } = imported;
-        let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
+        let (sharing, noting) = (Arc::clone(host), unpublished.clone());
         let retire = move |writer: &mut StoreWriter| {
-            // Asked where nothing comes between the answer and the retirement.
-            if cancellation.is_cancelled() {
-                return Ok(None);
-            }
             let machine = sharing.machine.of_rows();
             let retired = retire_sessions(writer, &machine, harness_key, &to_retire, sharing.clock.now())?;
             noting.note(Changes {
                 has_other_facts: retired.retired > 0,
                 has_other_machine: false,
             });
-            Ok(Some(retired))
+            Ok(retired)
         };
-        let retired = host.write(retire).await?.ok_or(RunFailure::Stopped)?;
+        let retired = host.write_unless_stopped(run, retire).await?;
         if retired.retired > 0 {
             let sessions = if retired.retired == 1 { "session" } else { "sessions" };
             let message = format!(
@@ -186,14 +194,25 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             );
             tell(ProgressPhase::Importing, stored, Some(message));
         }
+        let mut not_superseded = [not_superseded, 0];
+        if !reproduced.is_empty() {
+            let (sharing, noting) = (Arc::clone(host), unpublished.clone());
+            let supersede = move |writer: &mut StoreWriter| {
+                let machine = sharing.machine.of_rows();
+                let (version, now) = (turns.map(|turns| turns.key_version), sharing.clock.now());
+                let superseded = supersede_reproduced(writer, &machine, harness_key, version, &reproduced, now)?;
+                noting.note(Changes {
+                    has_other_facts: superseded.superseded > 0,
+                    has_other_machine: false,
+                });
+                Ok(superseded.skipped)
+            };
+            not_superseded[1] = host.write_unless_stopped(run, supersede).await?;
+        }
         if let Some(mut skills) = skills {
-            let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
+            let (sharing, noting) = (Arc::clone(host), unpublished.clone());
             let recorded = recorded.clone();
             let record = move |writer: &mut StoreWriter| {
-                // Asked here for the same reason as above.
-                if cancellation.is_cancelled() {
-                    return Ok(None);
-                }
                 let digests = recorded.leave_out_known(&mut skills);
                 let machine = sharing.machine.of_rows();
                 let has_other_facts = record_skills(writer, &machine.id, harness_key, &skills, sharing.clock.now())?;
@@ -202,9 +221,9 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
                     has_other_facts,
                     has_other_machine: false,
                 });
-                Ok(Some(()))
+                Ok(())
             };
-            host.write(record).await?.ok_or(RunFailure::Stopped)?;
+            host.write_unless_stopped(run, record).await?;
         }
         if let Some(work) = work {
             work.store(host, run).await?;
@@ -219,6 +238,12 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         };
         warnings.extend(refused(EMITTED_AND_RETIRED, emitted_and_retired));
         warnings.extend(refused(NOT_RETIRED, count(retired.skipped)));
+        // The store looks at those that it knows the turns of, and at those that the collector made again.
+        warnings.extend(
+            not_superseded
+                .into_iter()
+                .filter_map(|rows| refused(NOT_SUPERSEDED, count(rows))),
+        );
         warnings.extend(refused(LAUNCHES_REFUSED, launches_refused));
         let warnings = warnings::told(definition.label, warnings, host.clock.now());
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
@@ -238,7 +263,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
     }
 }
 
-impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
+impl<Row: Into<HeldRow>, Batches: Iterator<Item = Vec<Row>>> Collected<Batches> {
     /// Stores every row or none.
     fn import(
         self,
@@ -250,6 +275,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
             row_count: 0,
             to_retire: Vec::new(),
             emitted_and_retired: 0,
+            not_superseded: 0,
         };
         let mut to_retire: BTreeSet<String> = self.retired_session_ids.into_iter().collect();
         let mut batches = self.batches;
@@ -257,23 +283,42 @@ impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
             if cancellation.is_cancelled() {
                 return Some(ControlFlow::Break(RunFailure::Stopped));
             }
-            let rows = batches.next()?;
-            for id in rows.iter().filter_map(|row| row.source.source_session_id.as_ref()) {
+            let rows: Vec<HeldRow> = batches.next()?.into_iter().map(Into::into).collect();
+            for id in rows
+                .iter()
+                .filter_map(|held| held.row.source.source_session_id.as_ref())
+            {
                 // It was seen as work, so it stays.
                 imported.emitted_and_retired += u64::from(to_retire.remove(id));
             }
             imported.row_count += count(rows.len());
             Some(ControlFlow::Continue(rows))
         };
-        let now = host.clock.now();
-        let stored = import_collection(writer, &host.machine.of_rows(), std::iter::from_fn(next), now)?;
+        let (machine, now, batches) = (host.machine.of_rows(), host.clock.now(), std::iter::from_fn(next));
+        let stored = match self.turns {
+            Some(turns) => import_held(writer, &machine, self.harness_key, turns, batches, now)?,
+            None => {
+                let rows = |held: Vec<HeldRow>| held.into_iter().map(|held| held.row).collect();
+                let stored = import_collection(writer, &machine, batches.map(|batch| batch.map_continue(rows)), now)?;
+                stored.map_continue(|rows| HeldImport {
+                    rows,
+                    ..HeldImport::default()
+                })
+            }
+        };
         Ok(match stored {
             ControlFlow::Break(ended) => ControlFlow::Break(ended),
-            ControlFlow::Continue(rows) => {
+            ControlFlow::Continue(HeldImport {
+                rows,
+                superseded,
+                reactivated,
+                skipped,
+            }) => {
                 unpublished.note(Changes {
-                    has_other_facts: rows.inserted > 0 || rows.updated > 0,
+                    has_other_facts: rows.inserted + rows.updated + superseded + reactivated > 0,
                     has_other_machine: rows.is_fleet_changed,
                 });
+                imported.not_superseded = skipped;
                 imported.to_retire = to_retire.into_iter().collect();
                 ControlFlow::Continue(imported)
             }
@@ -314,6 +359,7 @@ pub(super) fn count(length: usize) -> u64 {
 mod tests {
     use ai_usage_domain::launch_evidence::LaunchKind;
     use ai_usage_domain::skill_observation::{Sighting, SkillObservation, Tier};
+    use ai_usage_domain::usage_row::UsageRow;
     use serde_json::json;
 
     use super::*;
@@ -368,6 +414,8 @@ mod tests {
                 batches,
                 row_count: 2,
                 harness_key: "codex",
+                turns: None,
+                reproduced: Vec::new(),
                 retired_session_ids: retired.iter().copied().map(str::to_owned).collect(),
                 launches,
                 skills: self.skills.clone(),

@@ -1,5 +1,8 @@
 //! The closed lists of words of the protocol.
 
+use ai_usage_domain::work_command::WorkThreadFailure;
+use ai_usage_domain::work_thread::{FollowState, LinkKind, TaskIntent, WaitKind};
+
 /// A word of a closed list.
 pub(crate) trait Word: Sized {
     fn from_text(text: &str) -> Option<Self>;
@@ -11,16 +14,16 @@ impl Word for ai_usage_config::catalogue::SourceId {
     }
 }
 
-macro_rules! words_of_work_threads {
-    ($($name:ident),+) => {
-        $(impl Word for ai_usage_domain::work_thread::$name {
+macro_rules! words_of_the_domain {
+    ($($name:ty),+) => {
+        $(impl Word for $name {
             fn from_text(text: &str) -> Option<Self> {
                 Self::parse(text)
             }
         })+
     };
 }
-words_of_work_threads!(FollowState, TaskIntent, LinkKind, WaitKind);
+words_of_the_domain!(FollowState, TaskIntent, LinkKind, WaitKind, WorkThreadFailure);
 
 /// An enum whose variants are written as the given words.
 macro_rules! vocabulary {

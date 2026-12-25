@@ -41,6 +41,8 @@ import { storeRefusedVersions } from './store-refused-versions';
 import { webFileTransfer } from './web-file-transfer';
 import { webSkillChanges } from './web-skill-changes';
 import { webWork } from './web-work';
+import { workPullRequestWaits } from './work-pull-request-waits';
+import { workPullRequests } from './work-pull-requests';
 
 /** Every scenario an implementation is held to. */
 export const SCENARIOS: readonly Scenario[] = [
@@ -85,4 +87,6 @@ export const SCENARIOS: readonly Scenario[] = [
   webFileTransfer,
   webSkillChanges,
   webWork,
+  workPullRequests,
+  workPullRequestWaits,
 ];

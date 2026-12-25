@@ -223,6 +223,15 @@ fn require_known_totals(part: &Value) -> Result<(), StoreFailure> {
                 total.is_some_and(|total| total.fract() == 0.0 && (0.0..=MAX_EXACT_TOTAL).contains(&total))
             };
             match value {
+                // As with too many Sessions, only other rows can change that.
+                Value::Number(total)
+                    if !AMOUNTS.contains(&name.as_str()) && total.as_f64().is_some_and(|total| total > MAX_EXACT_TOTAL) =>
+                {
+                    Err(StoreFailure::stated(
+                        StoreErrorReason::InvalidInput,
+                        format!("The Sessions of the store add up to more than the {MAX_EXACT_TOTAL} that a count of a report can be"),
+                    ))
+                }
                 Value::Number(total) if !AMOUNTS.contains(&name.as_str()) && !is_exact(total) => Err(
                     StoreFailure::corrupt(format!("The report cannot tell its {name}: {total} is no exact count")),
                 ),
@@ -356,11 +365,14 @@ mod tests {
         require_known_totals(&known).unwrap();
         for part in [
             json!({"analytics": [{"durationMs": 1.5}]}),
-            json!({"tokens": 9_007_199_254_740_992_u64}),
             json!({"tokens": -1}),
             json!({"byHarness": [{"costSum": f64::INFINITY}]}),
         ] {
-            assert!(require_known_totals(&part).is_err(), "{part}");
+            let refused = require_known_totals(&part).unwrap_err();
+            assert_eq!(refused.reason_of_read(), StoreErrorReason::Corrupt, "{part}");
         }
+        // Nothing is damaged, and whoever has these rows has to know.
+        let refused = require_known_totals(&json!([{"tokens": 9_007_199_254_740_992_u64}])).unwrap_err();
+        assert_eq!(refused.reason_of_read(), StoreErrorReason::InvalidInput);
     }
 }

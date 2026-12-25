@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use ai_usage_control::status::Readiness;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
 use support::{LONGEST, Machine, answering};
@@ -19,9 +19,6 @@ use support::{LONGEST, Machine, answering};
 const FAILED: &str = "Usage engine failed to start or complete its command.\nusage-engine startupFailureKind=";
 /// A client that asks for nothing and does not end.
 const WAITING: &str = "leave_behind; arrive; stay";
-/// What a harness leaves whose Sessions this engine does not collect yet.
-/// Of Cursor, which the engine leaves out where there is one.
-const EXPORT: &str = "installation/.ai-usage/cursor-exports/0123456789ab-usage.csv";
 /// What Claude Code keeps of the first request of a Session.
 const REQUEST_OF_ONE: &str = r#"{"display":"Begin","project":"/work","sessionId":"one","timestamp":1777629600000}"#;
 
@@ -91,9 +88,9 @@ async fn one_command_runs_and_leaves_nothing_but_what_it_stored() {
     assert_eq!(engine.stop().await.0, Some(0));
 }
 
-/// A harness that was never used is missing from no report. One that was used is, as long as this engine leaves it out.
+/// A harness that was never used is missing from no report.
 #[tokio::test]
-async fn a_report_is_refused_when_a_history_would_be_left_out() {
+async fn a_report_has_the_histories_that_are_there() {
     let machine = Machine::new(&answering());
     let report = request(&json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": true }));
     let collected = machine.run(&["once", &report]).await;
@@ -106,67 +103,26 @@ async fn a_report_is_refused_when_a_history_would_be_left_out() {
     let ids = sessions.into_iter().chain([json!("rtk.savings")]).collect::<Vec<_>>();
     assert_eq!(found, ids.iter().map(|id| (id, &absent)).collect::<Vec<_>>());
 
-    for (input, text) in [("home/.claude/history.jsonl", REQUEST_OF_ONE), (EXPORT, "")] {
+    let columns = "Date,User,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost";
+    let export = format!("{columns}\n2026-05-01T10:00:00.000Z,one@example.com,Included,gpt-5,No,0,5,0,0,5,0\n");
+    for (input, text) in [
+        ("home/.claude/history.jsonl", REQUEST_OF_ONE),
+        ("installation/usage.csv", &export),
+        (
+            "installation/ai-usage.config.json",
+            r#"{ "cursor": { "usageExportPaths": ["usage.csv"] } }"#,
+        ),
+    ] {
         let input = machine.path(input);
         std::fs::create_dir_all(input.parent().unwrap()).unwrap();
         std::fs::write(input, text).unwrap();
     }
-    let sessions = || {
-        let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
-        let count = store.query_row("SELECT count(*) FROM usage_rows", (), |row| row.get::<_, u64>(0));
-        count.unwrap()
-    };
-    let refused = machine.run(&["once", &report]).await;
-    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
-    let expected = "usage-engine commandFailure=collect-fresh-report reason=not-ported\n";
-    assert!(errors(&refused).contains(expected), "{refused:?}");
-    // Not even what it could read is in the report.
-    assert_eq!(sessions(), 0);
-
-    // Whoever disables a source does not expect it in a report.
-    let disabling = json!({ "command": "set-source-enabled", "enabled": false, "sourceId": "cursor.sessions" });
-    for command in [request(&disabling), report] {
-        let ran = machine.run(&["once", &command]).await;
-        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
-    }
-    assert_eq!(sessions(), 1);
-}
-
-/// The engine looks for what it leaves out before it reads anything, and once more when the turn of that comes.
-#[tokio::test]
-async fn a_history_that_comes_while_others_are_read_is_missed_as_well() {
-    let machine = Machine::new(&answering());
-    for (input, text) in [
-        ("home/.claude/history.jsonl", REQUEST_OF_ONE),
-        ("home/.codex/session_index.jsonl", ""),
-    ] {
-        std::fs::create_dir_all(machine.path(input).parent().unwrap()).unwrap();
-        std::fs::write(machine.path(input), text).unwrap();
-    }
-    // The engine waits for this cache for some seconds, once it has stored the Sessions of Claude Code.
-    let cache = machine.path("home/.config/ai-usage/codex-session-facts-cache.sqlite");
-    let cache = Connection::open(cache).unwrap();
-    cache.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let report = json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": true });
-    let engine = machine.start(&["once", &request(&report)]);
-    // An open that makes a missing file could come between the engine's look for its store and the making of it.
-    let stored = || {
-        let store = machine.path("store/usage.sqlite");
-        let store = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-        let count = store.query_row("SELECT count(*) FROM usage_rows", (), |row| row.get::<_, u64>(0));
-        count.ok()
-    };
-    let deadline = Instant::now() + LONGEST;
-    while stored() != Some(1) {
-        assert!(Instant::now() < deadline, "nothing was stored: {}", engine.errors());
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let left_out = machine.path(EXPORT);
-    std::fs::create_dir_all(left_out.parent().unwrap()).unwrap();
-    std::fs::write(left_out, "").unwrap();
-    cache.execute_batch("ROLLBACK").unwrap();
-    let expected = "usage-engine commandFailure=collect-fresh-report reason=not-ported\n";
-    assert_eq!(engine.ended().await, (Some(1), expected.to_owned()));
+    let collected = machine.run(&["once", &report]).await;
+    assert_eq!(collected.status.code(), Some(0), "{collected:?}");
+    let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+    let query = "SELECT json_group_array(harness_key) FROM (SELECT harness_key FROM usage_rows ORDER BY harness_key)";
+    let harnesses: String = store.query_row(query, (), |row| row.get(0)).unwrap();
+    assert_eq!(harnesses, r#"["claude","cursor"]"#);
 }
 
 #[tokio::test]

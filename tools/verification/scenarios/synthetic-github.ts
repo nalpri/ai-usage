@@ -46,7 +46,7 @@ const PLACES: Readonly<Record<string, string>> = { [INDOOR]: 'indoor/', [REED]: 
 const placeOf = (repository: string): string => PLACES[repository] ?? '';
 
 /** What GitHub shows of one pull request, in the words of `gh pr view`. It is open, and nothing was said of it. */
-const shown = (repository: string, number: number, more: Members = {}): Files =>
+export const shown = (repository: string, number: number, more: Members = {}): Files =>
   said(`${placeOf(repository)}${number}.json`, {
     baseRefName: 'main',
     closedAt: null,
@@ -116,10 +116,10 @@ const detail = ({ events, reviews, threads }: Detail): Members => ({
     },
   },
 });
-const known = (number: number, what: Detail = {}, repository = POND): Files =>
+export const known = (number: number, what: Detail = {}, repository = POND): Files =>
   said(`${placeOf(repository)}number=${number}.json`, detail(what));
 
-const review = (state: string, login: string | null, submittedAt: string | null): Members => ({
+export const review = (state: string, login: string | null, submittedAt: string | null): Members => ({
   author: login === null ? null : { login },
   state,
   submittedAt,
@@ -157,7 +157,7 @@ const besideOneThatWent = (status: string, conclusion: string): Members => ({
   statusCheckRollup: [run('COMPLETED', 'SUCCESS'), run(status, conclusion)],
 });
 
-const address = (number: number, repository = POND): string => `https://github.com/${repository}/pull/${number}`;
+export const address = (number: number, repository = POND): string => `https://github.com/${repository}/pull/${number}`;
 const listed = (repository: string, number: number, isDraft = false): Members => ({
   isDraft,
   number,
@@ -252,9 +252,8 @@ export const readingGithub: ToolBehaviour = {
 export const TWO_WEEKS = Date.UTC(2026, 6, 1, 10, 15);
 
 /** A Session of Claude Code whose transcript names these pull requests by their addresses. */
-const linking = (number: number, at: string, addresses: readonly string[]): Files => {
-  const id = `80000000-0000-4000-8000-00000000000${number}`;
-  const call = { at, id: `call-${number}`, usage: { input: 100, output: 10 } };
+export const linking = (id: string, at: string, addresses: readonly string[]): Files => {
+  const call = { at, id: `call-of-${id}`, usage: { input: 100, output: 10 } };
   const links = addresses.map((prUrl) => ({ prUrl, sessionId: id, timestamp: at, type: 'pr-link' }));
   return claudeFile(`${id}.jsonl`, claudeLines([claudeAnswer(id, call), ...links]), at);
 };
@@ -262,8 +261,9 @@ const linking = (number: number, at: string, addresses: readonly string[]): File
 /** Numbers of pull requests that nobody can look at, each for another reason. */
 export const FAILING = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 
+const linkingId = (number: number): string => `80000000-0000-4000-8000-00000000000${number}`;
 export const CLAUDE_SESSIONS: Files = {
-  ...linking(1, '2026-07-14T09:01:07.123Z', [
+  ...linking(linkingId(1), '2026-07-14T09:01:07.123Z', [
     address(31),
     address(31, REED),
     // One of Desktop, whose owner somebody wrote in another way.
@@ -274,8 +274,11 @@ export const CLAUDE_SESSIONS: Files = {
     `${address(35)}?tab=files`,
     `${address(36)}/files`,
   ]),
-  ...linking(2, new Date(TWO_WEEKS).toISOString(), [...FAILING.map((number) => address(number)), address(28)]),
-  ...linking(3, new Date(TWO_WEEKS - 1).toISOString(), [address(33)]),
+  ...linking(linkingId(2), new Date(TWO_WEEKS).toISOString(), [
+    ...FAILING.map((number) => address(number)),
+    address(28),
+  ]),
+  ...linking(linkingId(3), new Date(TWO_WEEKS - 1).toISOString(), [address(33)]),
 };
 
 const linked = (prNumber: number, own: boolean, host = 'github.com', repo = POND): Members => ({
@@ -554,9 +557,9 @@ const upTo = (first: number, count: number): readonly number[] =>
 /** With those that are followed more than are looked at in one run. Those of Desktop come before those of the report. */
 export const MANY_SESSIONS: Files = {
   // The one behind the other has the same login.
-  ...linking(1, '2026-07-14T09:01:07.123Z', [address(32, APPLES), address(34, APPLES)]),
+  ...linking(linkingId(1), '2026-07-14T09:01:07.123Z', [address(32, APPLES), address(34, APPLES)]),
   ...linking(
-    2,
+    linkingId(2),
     '2026-07-14T09:00:07.123Z',
     upTo(80, 20).map((number) => address(number)),
   ),
@@ -588,7 +591,7 @@ const slowly = (ghUser: string, repository: string): Members => ({
 });
 export const SLOW: Files = {
   ...configuration({ github: { accounts: [slowly('nobody', APPLES), slowly('gardener', POND)] } }),
-  ...linking(1, '2026-07-14T09:01:07.123Z', [
+  ...linking(linkingId(1), '2026-07-14T09:01:07.123Z', [
     address(32, APPLES),
     address(33, APPLES),
     `https://git.example.com/${POND}/pull/23`,

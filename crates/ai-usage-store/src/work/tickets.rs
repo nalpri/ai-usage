@@ -226,7 +226,7 @@ pub fn suggestions(snapshot: &StoreSnapshot, machine_id: &str) -> Result<(Vec<Su
 }
 
 /// The task that a combination keeps: the one that was made from the issue, or else the oldest one.
-fn kept_of<'task>(ticket_key: &str, threads: &'task [WorkThread]) -> Option<&'task WorkThread> {
+pub fn kept_of<'task>(ticket_key: &str, threads: &'task [WorkThread]) -> Option<&'task WorkThread> {
     let made_from_it = threads
         .iter()
         .find(|task| task.origin_key.as_deref() == Some(ticket_key));
@@ -234,7 +234,7 @@ fn kept_of<'task>(ticket_key: &str, threads: &'task [WorkThread]) -> Option<&'ta
 }
 
 /// What keeps these tasks from being combined.
-fn blockers(store: &Connection, threads: &[WorkThread]) -> Result<Vec<String>, StoreFailure> {
+pub fn blockers(store: &Connection, threads: &[WorkThread]) -> Result<Vec<String>, StoreFailure> {
     let mut blockers = Vec::new();
     for task in threads {
         let title = format!("“{}”", cut(&task.title, MAX_TITLE_IN_SENTENCE));
@@ -314,7 +314,7 @@ fn participant(store: &Connection, thread: WorkThread) -> Result<Participant, St
 
 /// The open tasks that follow each issue, by a stricter rule than [`Followers`]: the branch of a pull request counts only
 /// when it names one issue. One that was ended is history, and joins no combination.
-fn open_by_ticket(store: &Connection, machine_id: &str) -> Result<Vec<(String, Vec<WorkThread>)>, StoreFailure> {
+pub fn open_by_ticket(store: &Connection, machine_id: &str) -> Result<Vec<(String, Vec<WorkThread>)>, StoreFailure> {
     let zone = time_zone::of_host();
     let mut known: HashMap<String, Option<WorkThread>> = HashMap::new();
     let mut open = Vec::new();

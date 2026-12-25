@@ -70,6 +70,14 @@ fn stores_hold_what_the_typescript_store_would_hold() {
 
 #[test]
 #[ignore = "needs the dependencies of the TypeScript application"]
+fn turns_that_move_between_rows_count_once_as_in_the_typescript_store() {
+    let asked = Asked::by_the_environment();
+    eprintln!("{asked:?}");
+    println!("{:#?}", asked.compare("passes.js"));
+}
+
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
 fn a_file_of_another_machine_is_taken_in_as_the_typescript_application_takes_it() {
     let asked = Asked::by_the_environment();
     eprintln!("{asked:?}");
