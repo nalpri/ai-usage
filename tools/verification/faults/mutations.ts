@@ -9,6 +9,7 @@ import { CURSOR_EXPORT_MUTATIONS } from './cursor-exports';
 import { DELEGATION_MUTATIONS } from './delegation';
 import { DESKTOP_MUTATIONS } from './desktop';
 import { FILE_TRANSFER_MUTATIONS } from './file-transfer';
+import { JIRA_MUTATIONS } from './jira';
 import { MCP_MUTATIONS } from './mcp';
 import type { Mutation } from './mutation';
 import { OPENCODE_MUTATIONS } from './opencode';
@@ -42,6 +43,7 @@ export const MUTATIONS: readonly Mutation[] = [
   ...CURSOR_MUTATIONS,
   ...CHECKOUT_MUTATIONS,
   ...PULL_REQUEST_MUTATIONS,
+  ...JIRA_MUTATIONS,
   ...RTK_MUTATIONS,
   ...SKILL_MUTATIONS,
   ...CODEX_QUOTA_MUTATIONS,

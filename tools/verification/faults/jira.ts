@@ -158,7 +158,7 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
       kind: 'source',
       to: 'INSERT OR REPLACE INTO jira_issue_observations',
     },
-    id: 'second-look-at-one-moment-replaces-the-first',
+    id: 'second-look-at-a-ticket-replaces-the-first',
     invariants: ['looks-of-one-moment'],
     parity: { 'parity.stored': ['again', 'switched off'] },
     scenario: collectionJiraIssues,
@@ -396,7 +396,7 @@ export const JIRA_MUTATIONS: readonly Mutation[] = [
       kind: 'source',
       to: "WHERE machine_id = ? AND issue_key = ? AND outcome = 'nothing'\n          ORDER BY observed_at DESC, id DESC\n          LIMIT 1\n        )\n    `).run(key.machineId, key.key, key.machineId, key.key, key.machineId, key.key);",
     },
-    id: 'last-look-that-told-something-is-lost',
+    id: 'last-look-at-a-ticket-that-told-something-is-lost',
     invariants: ['how-many-looks-are-kept'],
     parity: {
       'parity.stored': [

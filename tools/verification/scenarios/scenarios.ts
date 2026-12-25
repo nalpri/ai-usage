@@ -11,6 +11,12 @@ import { collectionCodexQuotas } from './collection-codex-quotas';
 import { collectionCursorExports } from './collection-cursor-exports';
 import { collectionCursorHistories } from './collection-cursor-histories';
 import { collectionDesktopRegistry } from './collection-desktop-registry';
+import { collectionJiraIssues } from './collection-jira-issues';
+import {
+  collectionJiraIssuesRefused,
+  collectionJiraIssuesTooSlow,
+  collectionJiraIssuesWithoutAcli,
+} from './collection-jira-issues-refused';
 import { collectionOpencodeHistories } from './collection-opencode-histories';
 import {
   collectionPullRequests,
@@ -39,6 +45,7 @@ import { storeMissing } from './store-missing';
 import { storeRefusedVersions } from './store-refused-versions';
 import { webFileTransfer } from './web-file-transfer';
 import { webWork } from './web-work';
+import { workJiraIssues, workJiraIssuesMany } from './work-jira-issues';
 import { workPullRequests } from './work-pull-requests';
 
 /** Every scenario an implementation is held to. */
@@ -77,10 +84,16 @@ export const SCENARIOS: readonly Scenario[] = [
   collectionPullRequestsRefused,
   collectionPullRequestsTooSlow,
   collectionPullRequestsWithoutGh,
+  collectionJiraIssues,
+  collectionJiraIssuesRefused,
+  collectionJiraIssuesTooSlow,
+  collectionJiraIssuesWithoutAcli,
   collectionRtkSavings,
   collectionSkills,
   storeRefusedVersions,
   webFileTransfer,
   webWork,
   workPullRequests,
+  workJiraIssues,
+  workJiraIssuesMany,
 ];

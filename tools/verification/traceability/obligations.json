@@ -558,7 +558,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 368,
+      "covered": 395,
       "pending": 0
     },
     "cli.command": {
@@ -566,8 +566,8 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 44,
-      "pending": 21
+      "covered": 49,
+      "pending": 16
     },
     "engine.command": {
       "covered": 16,
@@ -590,8 +590,8 @@
       "pending": 4
     },
     "store.object": {
-      "covered": 153,
-      "pending": 8
+      "covered": 156,
+      "pending": 5
     },
     "store.query": {
       "covered": 0,
@@ -1153,11 +1153,46 @@
       },
       "jira.issues": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": [
+            "collection.jira-issues-without-acli/nothing-is-looked-at"
+          ],
+          "degraded": [
+            "collection.jira-issues/what-cannot-be-told",
+            "collection.jira-issues/what-a-run-says",
+            "collection.jira-issues-refused/what-ends-the-questions",
+            "collection.jira-issues-refused/which-are-asked-about",
+            "collection.jira-issues-refused/since-when-changes-are-asked-for",
+            "collection.jira-issues-refused/how-many-looks-are-kept",
+            "collection.jira-issues-refused/which-are-ours",
+            "collection.jira-issues-refused/what-a-run-says",
+            "collection.jira-issues-too-slow/it-is-not-waited-for",
+            "work.jira-issues-many/two-hundred-are-followed"
+          ],
+          "disabled": ["collection.jira-issues/what-a-run-says"],
+          "healthy": [
+            "collection.jira-issues/what-jira-says",
+            "collection.jira-issues/which-are-asked-about",
+            "collection.jira-issues/in-which-order",
+            "collection.jira-issues/how-acli-is-asked",
+            "collection.jira-issues/which-are-ours",
+            "collection.jira-issues/looks-of-one-moment",
+            "collection.jira-issues/what-a-run-says",
+            "collection.jira-issues/no-look-makes-another-report",
+            "collection.jira-issues/nobody-is-told-an-address",
+            "work.jira-issues/which-are-asked-about",
+            "work.jira-issues/in-which-order",
+            "work.jira-issues/which-waits-end",
+            "work.jira-issues/what-is-told-of-the-tasks",
+            "work.jira-issues/which-are-ours",
+            "work.jira-issues/what-a-run-says"
+          ],
+          "resumed": [
+            "collection.jira-issues/what-is-left-to-do",
+            "collection.jira-issues/in-which-order",
+            "collection.jira-issues-refused/in-which-order",
+            "collection.jira-issues-refused/since-when-changes-are-asked-for",
+            "work.jira-issues/which-waits-end"
+          ]
         },
         "packet": "C3"
       },
@@ -2088,14 +2123,14 @@
       "table jira_issue_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.jira-issues/parity/first"]
         },
         "packet": "B3"
       },
       "table jira_sync_state": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.jira-issues/parity/first"]
         },
         "packet": "B3"
       },
@@ -2334,7 +2369,7 @@
       "table work_jira_intake": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.jira-issues/parity/first"]
         },
         "packet": "B3"
       },
