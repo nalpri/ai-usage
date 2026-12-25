@@ -301,7 +301,7 @@ const RULES = {
     },
     (db) => {
       db.run(
-        "UPDATE pull_request_observations SET updated_at = '2026-06-20T09:00:00Z', observed_at = '2026-06-20 09:30'",
+        "UPDATE pull_request_observations SET updated_at = '2026-06-20T09:00:00Z', observed_at = '2026-06-20 11:30+02:00'",
       );
       return reviewed('APPROVED');
     },
