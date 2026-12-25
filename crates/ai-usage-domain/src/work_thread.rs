@@ -4,6 +4,8 @@
 //! The operator writes a task, by commands and nothing else. What it is linked to, a source may name too. A link is
 //! detached and never deleted, so that its history stays.
 
+use serde::Serialize;
+
 use crate::instant::Instant;
 use crate::vocabulary::vocabulary;
 
@@ -20,6 +22,8 @@ pub const MAX_EVENTS: usize = 500;
 pub const MAX_ACKNOWLEDGED: usize = 16;
 /// The tasks that one combination joins, with the one that is kept.
 pub const MAX_COMBINED: usize = 8;
+/// The largest whole number that JavaScript tells from the next one.
+pub const LARGEST_REVISION: u64 = 9_007_199_254_740_991;
 
 vocabulary!(
     /// Which tasks a list shows: those that are followed or wait, or those that the operator ended.
@@ -92,8 +96,9 @@ vocabulary!(EventKind {
     Separated = "separated",
 });
 
-/// The update that a waiting task expects of something it is linked to.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// The update that a waiting task expects of something it is linked to. The store and the protocol write it alike.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Wait {
     pub kind: WaitKind,
     pub link_key: String,

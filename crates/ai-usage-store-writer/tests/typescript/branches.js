@@ -105,6 +105,15 @@ const RULES = {
     },
     () => ({ hostAliases: [] }),
   ],
+  'a branch that the index has in other letters': [
+    (db) => serve(db, 'one', [session('a', 'feature/a')]),
+    (db) => {
+      for (const table of ['work_thread_events', 'work_thread_links', 'work_threads']) {
+        db.run(`DELETE FROM ${table}`);
+      }
+      db.run("UPDATE work_session_branches SET link_key = 'branch:github.com/Garden/Allotment@Feature/A'");
+    },
+  ],
   // The name of the first list keeps its place before the other spelling, though it has its host from the second one.
   'a name of a host in two spellings': [
     (db) => {
@@ -142,6 +151,14 @@ const RULES = {
       serve(db, 'one', [
         session('a', 'feature/a'),
         session('b', '\u{a0}', { date: iso(START - 1000), titleSource: 'id' }),
+      ]),
+  ],
+  'a repository has a longer name than a task can tell': [
+    (db) =>
+      serve(db, 'one', [
+        session('a', 'feature/a', {
+          vcs: { repository: { host: 'github.com', ownerPath: `garden/${'a'.repeat(210)}` } },
+        }),
       ]),
   ],
   'a branch without a name has the title of its Session': [

@@ -30,7 +30,7 @@ pub mod status;
 mod stream;
 pub mod token;
 mod vocabulary;
-pub mod work_thread;
+mod work_thread;
 
 /// The version both sides have to speak. A version is never used twice.
 pub const PROTOCOL_VERSION: u64 = 5;

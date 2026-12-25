@@ -446,6 +446,7 @@ impl Runtime {
         });
         let executor = Arc::new(Executor {
             board: Arc::clone(&board),
+            clock: *clock,
             configuration: ConfigurationWriter::new(*clock, ConfigFiles::of(paths)),
             exports,
             merges: Merges {

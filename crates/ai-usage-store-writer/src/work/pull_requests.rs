@@ -24,7 +24,7 @@ use rusqlite::{Connection, params};
 
 use super::branches::SHARED_BRANCHES;
 use super::threads::{Happened, Linked, NewThread};
-use super::threads::{has_room, is_known, link, link_count, note, touch};
+use super::threads::{has_room, is_known, link, link_count, note, save};
 use crate::StoreWriter;
 use crate::pull_requests::Declared;
 
@@ -204,9 +204,9 @@ pub fn end_waits(
     writer.transaction(END_WAITS, |store| {
         let mut unproven = 0;
         for waiting in waiting {
-            if !is_still_waiting(store, machine_id, waiting)? {
+            let Some(thread) = still_waiting(store, machine_id, waiting)? else {
                 continue;
-            }
+            };
             let mut facts = waiting.facts.clone();
             for look in looks {
                 if let Ok(found) = &look.found
@@ -227,14 +227,14 @@ pub fn end_waits(
                 }
                 Ended::Not => continue,
             };
-            store
-                .prepare_cached(
-                    "UPDATE work_threads SET follow_state = 'following', follow_revision = follow_revision + 1,
-                       waiting_for = NULL, waiting_on_json = NULL
-                     WHERE thread_id = ?",
-                )?
-                .execute([&waiting.thread_id])?;
-            touch(store, &waiting.thread_id, now)?;
+            let next = WorkThread {
+                follow_state: FollowState::Following,
+                revision: thread.revision + 1,
+                waiting_for: None,
+                waiting_on: None,
+                ..thread
+            };
+            save(store, &next, now)?;
             let happened = Happened::WaitedLongEnough {
                 key: &waiting.pull_request,
                 reason: &reason,
@@ -245,11 +245,12 @@ pub fn end_waits(
     })
 }
 
-fn is_still_waiting(store: &Connection, machine_id: &str, waiting: &Waiting) -> Result<bool, StoreFailure> {
+/// The task, unless somebody changed it since.
+fn still_waiting(store: &Connection, machine_id: &str, waiting: &Waiting) -> Result<Option<WorkThread>, StoreFailure> {
     // One that was combined into another one since is not the task that answers for it.
     let thread = answering_for(store, &waiting.thread_id)?.filter(|thread| thread.id == waiting.thread_id);
     let Some(thread) = thread else {
-        return Ok(false);
+        return Ok(None);
     };
     let is_same = |wait: &Wait| {
         wait.kind == WaitKind::PullRequestReview
@@ -260,14 +261,15 @@ fn is_still_waiting(store: &Connection, machine_id: &str, waiting: &Waiting) -> 
         || thread.revision != waiting.revision
         || !thread.waiting_on.as_ref().is_some_and(is_same)
     {
-        return Ok(false);
+        return Ok(None);
     }
     let mut linked = store.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM work_thread_links WHERE link_id = ?1 AND detached_at IS NULL AND thread_id IN (
            SELECT ?2 UNION ALL SELECT member_thread_id FROM work_thread_combinations
            WHERE kept_thread_id = ?2 AND separated_at IS NULL))",
     )?;
-    Ok(linked.query_row([&waiting.link_id, &thread.id], |row| row.get(0))?)
+    let is_linked: bool = linked.query_row([&waiting.link_id, &thread.id], |row| row.get(0))?;
+    Ok(is_linked.then_some(thread))
 }
 
 enum Ended {
@@ -390,15 +392,15 @@ pub fn follow(
 /// Links something to a task that is there.
 fn join(
     store: &Connection,
-    task: &str,
+    task: &WorkThread,
     linked: Linked<'_>,
     reason: Option<&str>,
     now: Instant,
 ) -> Result<(), StoreFailure> {
-    link(store, task, linked, LinkProvenance::Declared, now)?;
-    touch(store, task, now)?;
+    link(store, &task.id, linked, LinkProvenance::Declared, now)?;
+    save(store, task, now)?;
     let (_, key) = linked.kind_and_key();
-    note(store, task, Happened::Linked { key, reason }, now)
+    note(store, &task.id, Happened::Linked { key, reason }, now)
 }
 
 /// The tasks whose Sessions say that one of these pull requests is their own, with its key, in the order of the Sessions:
@@ -409,7 +411,7 @@ fn tasks_by_session(
     machine_id: &str,
     found: &[(String, &PullRequestLook, &PullRequest)],
     declarations: Declarations<'_>,
-) -> Result<Vec<(String, Option<String>)>, StoreFailure> {
+) -> Result<Vec<(String, Option<WorkThread>)>, StoreFailure> {
     let is_complete = !declarations.is_truncated && declarations.declared.len() <= MAX_DECLARED;
     let mut sessions: Vec<(String, Vec<&Declared>)> = Vec::new();
     for declared in declarations.declared.iter().take(MAX_DECLARED) {
@@ -431,18 +433,18 @@ fn tasks_by_session(
             continue;
         }
         // Each task, and whether one of its Sessions is known to have made the pull request.
-        let mut holding: HashMap<String, bool> = HashMap::new();
+        let mut holding: HashMap<String, (WorkThread, bool)> = HashMap::new();
         for declared in sessions {
             let mut rows = holders.query([machine_id, &declared.session])?;
             while let Some(row) = rows.next()? {
                 let task = task(store, &row.get::<_, String>(0)?)?;
-                *holding.entry(task.id).or_default() |= declared.is_recorded;
+                holding.entry(task.id.clone()).or_insert((task, false)).1 |= declared.is_recorded;
             }
         }
-        let mut holding = holding.into_iter();
+        let mut holding = holding.into_values();
         let task = match (holding.next(), holding.next()) {
             (None, _) => continue,
-            (Some((task, true)), None) if is_complete && !had_a_pull_request(store, &task)? => Some(task),
+            (Some((task, true)), None) if is_complete && !had_a_pull_request(store, &task.id)? => Some(task),
             (Some(_), _) => None,
         };
         tasks.push((key, task));
@@ -450,11 +452,12 @@ fn tasks_by_session(
     // A task takes all of those that are its own, or none of them when it has no place for all.
     let mut additions: HashMap<String, usize> = HashMap::new();
     for task in tasks.iter().filter_map(|(_, task)| task.as_ref()) {
-        *additions.entry(task.clone()).or_default() += 1;
+        *additions.entry(task.id.clone()).or_default() += 1;
     }
     for (task, count) in additions {
         if link_count(store, &task)? + count > MAX_LINKS {
-            for (_, own) in tasks.iter_mut().filter(|(_, own)| own.as_ref() == Some(&task)) {
+            let is_own = |own: &Option<WorkThread>| own.as_ref().is_some_and(|own| own.id == task);
+            for (_, own) in tasks.iter_mut().filter(|(_, own)| is_own(own)) {
                 *own = None;
             }
         }
@@ -494,7 +497,7 @@ impl Found<'_> {
             && has_room(self.store, &task.id)?
         {
             let reason = format!("Head branch {head}");
-            return join(self.store, &task.id, linked, Some(&reason), self.now);
+            return join(self.store, &task, linked, Some(&reason), self.now);
         }
         // Whoever reviews it does not work on its issue.
         let issue = match jira_issues_in(head)[..] {
@@ -509,19 +512,20 @@ impl Found<'_> {
         if let [task] = &followers.open[..]
             && has_room(self.store, &task.id)?
         {
-            return join(self.store, &task.id, linked, reason.as_deref(), self.now);
+            return join(self.store, task, linked, reason.as_deref(), self.now);
         }
         let found_at = self.look.looked_at;
         let task = NewThread {
             machine_id: self.machine_id,
             title: &self.title(),
-            project: &self.look.link.repository,
-            intent: if is_author {
+            objective: None,
+            project: Some(&self.look.link.repository),
+            intent: Some(if is_author {
                 TaskIntent::Change
             } else {
                 TaskIntent::Review
-            },
-            origin: linked,
+            }),
+            origin: Some(linked),
             began_at: found_at,
         }
         .store(self.store, self.now)?;
@@ -654,7 +658,7 @@ pub fn attach_sessions(
                 if had.query_row([&task.id, *session], |row| row.get(0))? {
                     continue;
                 }
-                join(store, &task.id, Linked::Session(session), None, now)?;
+                join(store, &task, Linked::Session(session), None, now)?;
                 left -= 1;
             }
         }

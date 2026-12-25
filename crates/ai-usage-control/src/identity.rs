@@ -93,12 +93,6 @@ identifier!(
     |text| text.strip_prefix("v1.").is_some_and(is_digest)
 );
 identifier!(
-    /// A Work thread, one of its links, or a command about it.
-    WorkThreadId,
-    "Expected the identifier of a Work thread",
-    is_lower_case_uuid
-);
-identifier!(
     /// An instant as `Date.toISOString` writes it, up to the year 9999. No other spelling is one, so two of them compare
     /// as texts from the year 0 on.
     Instant,
@@ -269,11 +263,6 @@ pub(crate) fn is_digest(text: &str) -> bool {
 
 pub(crate) fn is_lower_case_hexadecimal(text: &str) -> bool {
     text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn is_lower_case_uuid(text: &str) -> bool {
-    let lengths = text.split('-').map(str::len);
-    lengths.eq([8, 4, 4, 4, 12]) && text.split('-').all(is_lower_case_hexadecimal)
 }
 
 /// A whole number written without a sign, a leading zero or anything else.
