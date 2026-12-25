@@ -22,7 +22,7 @@ import { type Companion, type CompanionProgram, type Companions, companionsIn } 
 import { listenFor, overheard } from './confidential';
 import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
-import { type FileIdentities, nameFileIdentities } from './file-identity';
+import { type FileIdentities, namesOfStoredFiles } from './file-identity';
 import {
   type ChangedFiles,
   type FileRecord,
@@ -142,7 +142,7 @@ const isHarnessFile = (relativePath: string): boolean =>
 const APPLICATION_STATE = '.config/ai-usage/';
 
 /** The store as SQL sees it. Nothing of the application runs meanwhile. */
-const readStore = async (sandbox: Sandbox, places: Places, identities: FileIdentities): Promise<StoreDump> => {
+const readStore = async (sandbox: Sandbox, places: Places): Promise<StoreDump> => {
   const { ending, exitCode, stderr, stdout } = await sandbox.run({
     command: [
       INNER.bun,
@@ -158,8 +158,7 @@ const readStore = async (sandbox: Sandbox, places: Places, identities: FileIdent
       detail: stderr,
     });
   }
-  const content = nameSelectionDigests(readContent(JSON.parse(stdout) as StoreDump));
-  return nameFileIdentities(content as unknown as JsonValue, identities, places) as unknown as StoreDump;
+  return nameSelectionDigests(readContent(JSON.parse(stdout) as StoreDump));
 };
 
 /** An action as it was seen. The content of the store stays apart until its identifiers are named. */
@@ -331,8 +330,11 @@ const record = async (
   if (configuration !== undefined) {
     await configure(configuration);
   }
+  const nameFiles = namesOfStoredFiles(places);
+  const lookIntoStore = async (identities: FileIdentities): Promise<StoreDump> =>
+    nameFiles(await readStore(sandbox, places), identities);
   let before = await look();
-  let stored = await readStore(sandbox, places, before.identities);
+  let stored = await lookIntoStore(before.identities);
   await scenario.perform({
     configure: async (configured) => {
       if (configuration === undefined) {
@@ -372,7 +374,7 @@ const record = async (
       const touched = [...sources].filter((file) => before.modified.get(file) !== after.modified.get(file));
       const states = { after: after.manifest, before: before.manifest, touched };
       const changed = await fileRecords(work, states, places);
-      const latest = changed.touchesStore ? await readStore(sandbox, places, after.identities) : stored;
+      const latest = changed.touchesStore ? await lookIntoStore(after.identities) : stored;
       const hasStored = canonicalJson(latest) !== canonicalJson(stored);
       const { exists, integrity = null, userVersion = null } = latest;
       actions.push({
@@ -437,7 +439,7 @@ const record = async (
       before = await look();
       // What the application then makes of a store that was put in its place is told from that store, and not from none.
       if (Object.keys(files).some((file) => file.startsWith(`${APPLICATION_STATE}usage-store.sqlite`))) {
-        stored = await readStore(sandbox, places, before.identities);
+        stored = await lookIntoStore(before.identities);
       }
     },
   });
