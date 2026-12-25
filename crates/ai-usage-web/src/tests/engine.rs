@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ai_usage_control::client::Client;
-use ai_usage_control::identity::InstanceId;
+use ai_usage_control::identity::{InstanceId, TargetId};
 use ai_usage_control::rendezvous::Rendezvous;
 use ai_usage_control::token::Token;
 use axum::Router;
@@ -40,7 +40,12 @@ pub(super) struct Engine {
     pub(super) status: Value,
     /// How long it is at something else before it takes a command.
     pub(super) busy: Duration,
-    pub(super) refusal: Option<&'static str>,
+    pub(super) refusal: Option<String>,
+    pub(super) is_of_another_store: bool,
+    /// Whether its answer to a command is none.
+    pub(super) is_unreadable: bool,
+    /// What it says when a command is taken back.
+    pub(super) disposition: &'static str,
     /// What the event says of the end of the command. A command without one stays under way.
     pub(super) end: Option<Value>,
     /// Whether it takes away the file of a command, as an engine does.
@@ -64,6 +69,9 @@ impl Engine {
             status,
             busy: Duration::ZERO,
             refusal: None,
+            is_of_another_store: false,
+            is_unreadable: false,
+            disposition: "cancelled",
             end,
             takes_files: true,
             files: watch::Sender::default(),
@@ -90,7 +98,11 @@ impl Engine {
         let rendezvous = Rendezvous {
             instance_id: InstanceId::parse(INSTANCE).unwrap(),
             port: listener.local_addr().unwrap().port(),
-            target: target(),
+            target: if self.is_of_another_store {
+                TargetId::parse(&"b".repeat(64)).unwrap()
+            } else {
+                target()
+            },
             token: Token::random(),
         };
         let file = directory.path().join("rendezvous.json");
@@ -137,7 +149,7 @@ async fn play(State(engine): State<Engine>, request: Request) -> Response {
         let mut answer = accepted(&command_id);
         let members = answer.as_object_mut().unwrap();
         members.retain(|name, _| ["commandId", "instanceId", "protocolVersion"].contains(&name.as_str()));
-        members.insert("disposition".to_owned(), json!("cancelled"));
+        members.insert("disposition".to_owned(), json!(engine.disposition));
         engine.taken_back.send_replace(Some(command_id));
         return document(&answer);
     }
@@ -152,8 +164,11 @@ async fn play(State(engine): State<Engine>, request: Request) -> Response {
             std::fs::remove_file(path).unwrap();
         }
     }
+    if engine.is_unreadable {
+        return document(&json!({}));
+    }
     let mut answer = accepted(command_id);
-    if let Some(code) = engine.refusal {
+    if let Some(code) = &engine.refusal {
         let members = answer.as_object_mut().unwrap();
         members.remove("admission");
         members.insert("ok".to_owned(), json!(false));

@@ -30,10 +30,20 @@ fn exchange(name: &str) -> Value {
 
 /// The engine that the exchange tells of.
 fn engine_of(exchange: &Value) -> Engine {
-    let engine = &exchange["engine"];
-    Engine::ending(match engine["code"].as_str() {
+    let told = &exchange["engine"];
+    let end = match told["code"].as_str() {
         Some(code) => Some(json!({ "error": { "code": code, "message": "in /home/somebody" }, "state": "failed" })),
-        None => succeeded(&engine["output"]),
+        None => succeeded(&told["output"]),
+    };
+    let engine = Engine {
+        refusal: told["refusal"].as_str().map(str::to_owned),
+        is_of_another_store: told["isOfAnotherStore"] == true,
+        is_unreadable: told["isUnreadable"] == true,
+        ..Engine::ending(end)
+    };
+    let changed = told["status"].as_object().into_iter().flatten();
+    changed.fold(engine, |engine, (member, value)| {
+        engine.with_status(member, value.clone())
     })
 }
 
@@ -79,6 +89,8 @@ async fn a_file_is_answered_as_by_the_typescript_application() {
         let asked: Vec<_> = engine
             .asked()
             .into_iter()
+            // One whose answer is none is taken back.
+            .filter(|(method, ..)| method != Method::DELETE)
             .map(|(method, path, mut command)| {
                 assert_eq!((method, path.as_str()), (Method::POST, "/v1/commands"), "{name}");
                 command["input"]["handoffId"] = json!("00000000-0000-4000-8000-000000000001");
@@ -135,15 +147,8 @@ async fn a_file_that_the_engine_left_is_taken_back() {
 }
 
 #[tokio::test]
-async fn an_engine_that_cannot_take_a_file_gets_none() {
+async fn an_engine_without_an_inbox_gets_no_file() {
     let file = exchange("a file to look at");
-    let engine = engine_of(&file).with_status("storeSchemaVersion", json!(6));
-    let (server, directory) = engine.server().await;
-    let (status, _, body) = answer_of(sent(&server, &file)).await;
-    assert_eq!((status, &body["ok"]), (StatusCode::CONFLICT, &json!(false)), "{body}");
-    assert_eq!(body["error"]["reason"], "protocol-mismatch");
-    assert_eq!((engine.asked().len(), waiting(directory.path())), (0, 0));
-
     let engine = engine_of(&file);
     let (server, directory) = engine.server().await;
     std::fs::remove_dir(directory.path().join(INBOX)).unwrap();
@@ -163,10 +168,18 @@ async fn an_engine_that_cannot_take_a_file_gets_none() {
 
 #[tokio::test]
 async fn a_file_that_nobody_waits_for_is_taken_back_with_its_command() {
-    let engine = Engine {
-        takes_files: false,
-        ..Engine::ending(None)
-    };
+    // An import that has begun is finished, and its file goes all the same.
+    for disposition in ["cancelled", "finishing"] {
+        let engine = Engine {
+            takes_files: false,
+            disposition,
+            ..Engine::ending(None)
+        };
+        nobody_waits_for_a_file_of(&engine).await;
+    }
+}
+
+async fn nobody_waits_for_a_file_of(engine: &Engine) {
     let (server, directory) = engine.server().await;
     let page = tokio::spawn(sent(&server, &exchange("a file to take in")).send());
     let known = async |command: &watch::Sender<Option<String>>| {

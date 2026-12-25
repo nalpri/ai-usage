@@ -9,8 +9,8 @@ use ai_usage_contract::refusal::Refusal;
 use ai_usage_control::bounds::PORTABLE_BYTES;
 use ai_usage_control::client::Client;
 use ai_usage_control::command::{Command, FileInput};
-use ai_usage_control::error::{ControlError, ErrorCode};
-use ai_usage_control::execution::{Completed, Execution};
+use ai_usage_control::error::ErrorCode;
+use ai_usage_control::execution::{Completed, CompletionError, Execution};
 use ai_usage_control::identity::{ConfirmationToken, DocumentDigest};
 use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
 use axum::Router;
@@ -114,7 +114,7 @@ async fn take(
     let body = match read_body(request.into_body(), maximum).await {
         Ok(body) => body,
         Err(Unread::TooLarge) => return withheld(&Withheld::Body),
-        Err(Unread::Broken) => return aborted(),
+        Err(Unread::Broken) => return aborted(&MERGE),
     };
     let action = match action_of(&headers) {
         Ok(action) => action,
@@ -124,7 +124,8 @@ async fn take(
     if let Err(refused) = check(&headers, &action, &body) {
         return *refused;
     }
-    // Whoever leaves takes the command back: a dropped wait alone would leave it running, and the file where it is.
+    // For a page that leaves, the engine is asked to stop: a dropped wait alone would leave the command running, and the
+    // file where it is. An import that has begun is finished all the same, whole, or not at all when its file went first.
     let is_left = CancellationToken::new();
     let _leaves = is_left.clone().drop_guard();
     let _held = connection.hold();
@@ -138,14 +139,14 @@ async fn take(
         Ok(Err(unimported)) => unimported.response(words),
         Err(error) => {
             Failure::new(Refusal::not_run(), error).tell(UPLOAD);
-            refused_by_engine(ErrorCode::EngineUnavailable, words)
+            no_engine(words)
         }
     }
 }
 
 /// Why nothing came of a file.
 enum Unimported {
-    ByEngine(ControlError),
+    ByEngine(CompletionError),
     NotLeft(InboxError),
     /// The engine did what it was asked for, or did not, and its file is still there.
     NotWithdrawn(InboxError),
@@ -158,9 +159,9 @@ async fn import(
     body: Bytes,
     is_left: &CancellationToken,
 ) -> Result<Completed, Unimported> {
-    let inbox = Arc::clone(inbox);
+    let (inbox, leaves) = (Arc::clone(inbox), is_left.clone());
     // A large file is not kept while the engine reads it.
-    let handoff = tokio::task::spawn_blocking(move || inbox.leave(&body))
+    let handoff = tokio::task::spawn_blocking(move || inbox.leave(&body, &leaves))
         .await
         .map_err(|error| Unimported::NotLeft(InboxError::Io(error.into())))?
         .map_err(Unimported::NotLeft)?;
@@ -175,7 +176,12 @@ impl Unimported {
     fn response(self, words: &Words) -> Response {
         match self {
             // The answer has the reason, and the engine keeps an event of what it did not do.
-            Self::ByEngine(error) => refused_by_engine(error.code(), words),
+            Self::ByEngine(CompletionError::Command(error)) => refused_by_engine(error.code(), words),
+            Self::ByEngine(CompletionError::Engine(error)) => {
+                Failure::new(Refusal::not_run(), error).tell(UPLOAD);
+                no_engine(words)
+            }
+            Self::NotLeft(InboxError::Left) => aborted(words),
             Self::NotLeft(error) => {
                 Failure::new(Refusal::not_run(), error).tell(UPLOAD);
                 failed(
@@ -244,20 +250,28 @@ fn check(headers: &HeaderMap, action: &Action, body: &[u8]) -> Result<(), Box<Re
 }
 
 /// For a client that broke its request off, should it still listen.
-fn aborted() -> Response {
+fn aborted(words: &Words) -> Response {
     // No standard has a status for it. The current application borrows the one of nginx.
     let status = StatusCode::from_u16(499).unwrap_or(StatusCode::BAD_REQUEST);
-    failed(status, "UploadAborted", "The merge upload was cancelled.")
+    let message = format!("The {} upload was cancelled.", words.operation);
+    failed(status, "UploadAborted", &message)
+}
+
+/// No engine did the work, or its answer is none. Nobody but this server knows why.
+fn no_engine(words: &Words) -> Response {
+    let (status, message) = unavailable(words);
+    failed(status, "UsageEngineUnavailable", &message)
+}
+
+fn unavailable(words: &Words) -> (StatusCode, String) {
+    let message = format!("The usage engine is unavailable for this {}.", words.operation);
+    (StatusCode::SERVICE_UNAVAILABLE, message)
 }
 
 fn refused_by_engine(code: ErrorCode, words: &Words) -> Response {
     let Words {
         document, operation, ..
     } = words;
-    let unavailable = || {
-        let message = format!("The usage engine is unavailable for this {operation}.");
-        (StatusCode::SERVICE_UNAVAILABLE, message)
-    };
     let invalid = || {
         let message = format!("The usage engine returned an invalid {operation} response.");
         (StatusCode::BAD_GATEWAY, message)
@@ -275,7 +289,7 @@ fn refused_by_engine(code: ErrorCode, words: &Words) -> Response {
         | ErrorCode::EngineBusy
         | ErrorCode::EngineUnavailable
         | ErrorCode::Timeout
-        | ErrorCode::TransportFailed => unavailable(),
+        | ErrorCode::TransportFailed => unavailable(words),
         ErrorCode::CommandFailed => (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("The usage engine could not complete this {operation}."),

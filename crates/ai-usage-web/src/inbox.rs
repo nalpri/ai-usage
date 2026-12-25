@@ -3,10 +3,11 @@
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ai_usage_control::command::FileInput;
 use ai_usage_control::identity::HandoffId;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// The directory that the engine makes for them. Nobody else may look into it.
@@ -25,6 +26,8 @@ pub(crate) enum InboxError {
     Unsafe,
     #[error("a file in the inbox of the engine is not as it was written")]
     Changed,
+    #[error("nobody waits for the file any more")]
+    Left,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -37,8 +40,10 @@ impl Inbox {
         Self(directory)
     }
 
-    /// Leaves a file of this user alone. It is on the disk, whole, when this returns, or not there at all.
-    pub(crate) fn leave(&self, bytes: &[u8]) -> Result<Handoff, InboxError> {
+    /// Leaves a file of this user alone. It is on the disk, whole, when this returns, or not there at all, as when
+    /// `is_left` says meanwhile that nobody waits for it.
+    pub(crate) fn leave(&self, bytes: &[u8], is_left: &CancellationToken) -> Result<Handoff, InboxError> {
+        require_waiting(is_left)?;
         let directory = std::fs::symlink_metadata(&self.0)?;
         if !directory.is_dir() || directory.mode() & 0o777 != 0o700 || std::fs::canonicalize(&self.0)? != self.0 {
             return Err(InboxError::Unsafe);
@@ -51,24 +56,50 @@ impl Inbox {
             .create_new(true)
             .mode(0o600)
             .open(&path)?;
-        match write(&mut file, bytes, &directory) {
+        let made = file.metadata()?;
+        // A new file is of whoever this process is.
+        let written = if made.uid() == directory.uid() {
+            write(&mut file, &path, bytes, is_left)
+        } else {
+            Err(InboxError::Unsafe)
+        };
+        match written {
             Ok(written) => Ok(Handoff { id, path, written }),
             Err(error) => {
-                drop(std::fs::remove_file(&path));
+                take_away(&path, &made);
                 Err(error)
             }
         }
     }
 }
 
-fn write(file: &mut File, bytes: &[u8], directory: &Metadata) -> Result<Identity, InboxError> {
-    // A new file is of whoever this process is.
-    if file.metadata()?.uid() != directory.uid() {
-        return Err(InboxError::Unsafe);
-    }
+fn write(file: &mut File, path: &Path, bytes: &[u8], is_left: &CancellationToken) -> Result<Identity, InboxError> {
     file.write_all(bytes)?;
+    require_waiting(is_left)?;
     file.sync_all()?;
-    Ok(identity(&file.metadata()?))
+    require_waiting(is_left)?;
+    let written = file.metadata()?;
+    if written.nlink() != 1 || identity(&std::fs::symlink_metadata(path)?) != identity(&written) {
+        return Err(InboxError::Changed);
+    }
+    Ok(identity(&written))
+}
+
+fn require_waiting(is_left: &CancellationToken) -> Result<(), InboxError> {
+    if is_left.is_cancelled() {
+        Err(InboxError::Left)
+    } else {
+        Ok(())
+    }
+}
+
+/// Removes the file that was made there. Another one that has its name by now stays, and one with a second name too.
+fn take_away(path: &Path, made: &Metadata) {
+    let is_it = std::fs::symlink_metadata(path)
+        .is_ok_and(|found| (found.dev(), found.ino(), found.nlink()) == (made.dev(), made.ino(), 1));
+    if is_it {
+        drop(std::fs::remove_file(path));
+    }
 }
 
 impl Handoff {
@@ -91,7 +122,7 @@ impl Handoff {
     }
 
     #[cfg(test)]
-    pub(crate) fn path(&self) -> &std::path::Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -113,9 +144,12 @@ fn missing_is_fine(error: io::Error) -> Result<(), InboxError> {
 mod tests {
     use std::fs::Permissions;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
-    use std::path::Path;
 
     use super::*;
+
+    fn leave(inbox: &Inbox) -> Result<Handoff, InboxError> {
+        inbox.leave(b"{}", &CancellationToken::new())
+    }
 
     fn directory(root: &Path, name: &str, mode: u32) -> PathBuf {
         let path = root.canonicalize().unwrap().join(name);
@@ -128,7 +162,7 @@ mod tests {
     fn a_file_waits_for_the_engine_and_is_taken_back_as_it_was() {
         let root = tempfile::tempdir().unwrap();
         let inbox = Inbox::new(directory(root.path(), "inbox", 0o700));
-        let handoff = inbox.leave(b"{}").unwrap();
+        let handoff = leave(&inbox).unwrap();
         let path = handoff.path().to_owned();
         assert_eq!(std::fs::read(&path).unwrap(), b"{}");
         assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
@@ -144,10 +178,48 @@ mod tests {
         // The engine may have been faster.
         handoff.withdraw().unwrap();
 
-        let handoff = inbox.leave(b"{}").unwrap();
+        let handoff = leave(&inbox).unwrap();
         std::fs::write(handoff.path(), "[]").unwrap();
         assert!(matches!(handoff.withdraw(), Err(InboxError::Changed)));
         assert!(handoff.path().exists());
+    }
+
+    #[test]
+    fn a_file_that_nobody_waits_for_is_not_left() {
+        let root = tempfile::tempdir().unwrap();
+        let inbox = directory(root.path(), "inbox", 0o700);
+        let is_left = CancellationToken::new();
+        is_left.cancel();
+        let left = Inbox::new(inbox.clone()).leave(b"{}", &is_left);
+        assert!(matches!(left, Err(InboxError::Left)));
+        let path = inbox.join("a.upload");
+        let mut file = File::create(&path).unwrap();
+        let written = write(&mut file, &path, b"{}", &is_left);
+        assert!(matches!(written, Err(InboxError::Left)));
+        take_away(&path, &file.metadata().unwrap());
+        assert_eq!(std::fs::read_dir(inbox).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_that_another_one_replaced_or_that_has_a_second_name_is_not_handed_over() {
+        let root = tempfile::tempdir().unwrap();
+        let inbox = directory(root.path(), "inbox", 0o700);
+        let changes: [fn(&Path, &Path); 2] = [
+            |path, beside| {
+                std::fs::write(beside, "of another").unwrap();
+                std::fs::rename(beside, path).unwrap();
+            },
+            |path, beside| std::fs::hard_link(path, beside).unwrap(),
+        ];
+        for (name, change) in ["replaced", "linked"].into_iter().zip(changes) {
+            let path = inbox.join(name);
+            let mut file = File::create(&path).unwrap();
+            change(&path, &inbox.join(format!("{name}-beside")));
+            let written = write(&mut file, &path, b"{}", &CancellationToken::new());
+            assert!(matches!(written, Err(InboxError::Changed)), "{name}");
+            take_away(&path, &file.metadata().unwrap());
+            assert!(path.exists(), "{name}");
+        }
     }
 
     #[test]
@@ -160,9 +232,9 @@ mod tests {
         let below = directory(&private, "inbox", 0o700);
         assert_eq!(below.parent(), Some(private.as_path()));
         for path in [open.clone(), link.clone(), link.join("inbox")] {
-            assert!(matches!(Inbox::new(path).leave(b"{}"), Err(InboxError::Unsafe)));
+            assert!(matches!(leave(&Inbox::new(path)), Err(InboxError::Unsafe)));
         }
-        let missing = Inbox::new(root.path().join("missing")).leave(b"{}");
+        let missing = leave(&Inbox::new(root.path().join("missing")));
         assert!(matches!(missing, Err(InboxError::Io(_))));
         for path in [open, below] {
             assert_eq!(std::fs::read_dir(path).unwrap().count(), 0);

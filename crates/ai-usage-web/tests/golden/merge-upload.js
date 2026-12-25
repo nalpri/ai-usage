@@ -3,7 +3,8 @@
  * `bun crates/ai-usage-web/tests/golden/merge-upload.js`.
  *
  * It holds what `/api/manual-merge/upload` answers a page that brings a file, the command that it sends the engine for it,
- * and what it makes of each answer of that one. The engine and its inbox are played, so no file is left anywhere.
+ * and what it makes of each answer of that one. The client of the engine is the one of the application, and what it hears
+ * is played, as the inbox is: no file is left anywhere.
  */
 import path from 'node:path';
 
@@ -13,14 +14,20 @@ const [
   { handleManualMergeUploadEndpoint },
   { createManualMergeUploadHandler },
   { handleManualMergeUpload },
-  { UsageEngineCommandCompletionError },
+  { executeUsageEngineCommandToCompletion },
+  { createUsageEngineControlClient },
   { stableUsageEngineErrorMessages },
+  { assertUsageEngineRendezvousTarget, parseUsageEngineRendezvous },
+  { fixtureInstanceId, fixtureStatus },
 ] = await Promise.all([
   load('apps/web/src/lib/features/sync/server/manual-merge-endpoints.server.ts'),
   load('apps/web/src/lib/server/rpc/sync.ts'),
   load('apps/web/src/server/manual-merge-upload.server.ts'),
-  load('packages/usage-engine-control/src/completion.ts'),
+  load('apps/web/src/server/usage-engine-command.server.ts'),
+  load('packages/usage-engine-control/src/client.ts'),
   load('packages/usage-engine-control/src/errors.ts'),
+  load('packages/usage-engine-control/src/rendezvous.ts'),
+  load('packages/usage-engine-control/src/test-fixtures.ts'),
 ]);
 
 const ORIGIN = 'http://127.0.0.1:3000';
@@ -85,6 +92,20 @@ const REQUESTS = {
       [`an import of Cursor that ends with ${code}`, brings(ofCursor, { engine: { code } })],
     ]),
   ),
+  'an engine that takes no command now': brings(previewing, { engine: { refusal: 'engine-busy' } }),
+  'an engine that refuses the command': brings(confirming, { engine: { refusal: 'command-rejected' } }),
+  'an engine that cannot read its store': brings(previewing, {
+    engine: { status: { degradedReason: { code: 'store-missing' }, readiness: 'degraded' } },
+  }),
+  'an engine of another version of the store': brings(confirming, { engine: { status: { storeSchemaVersion: 6 } } }),
+  ...Object.fromEntries(
+    Object.entries({ isOfAnotherStore: 'of another store', isUnreadable: 'whose answer is none' }).flatMap(
+      ([lack, words]) => [
+        [`a preview by an engine ${words}`, brings(previewing, { engine: { [lack]: true } })],
+        [`an import of Cursor by an engine ${words}`, brings(ofCursor, { engine: { [lack]: true } })],
+      ],
+    ),
+  ),
   'another site': brings({ ...previewing, 'sec-fetch-site': 'cross-site' }),
   'another origin': brings({ ...previewing, origin: 'http://elsewhere.example' }),
   'an origin that is none': brings({ ...previewing, origin: 'nowhere' }),
@@ -115,15 +136,66 @@ const REQUESTS = {
   ),
 };
 
+const SEEN = { instanceId: fixtureInstanceId, protocolVersion: 5 };
+const told = (event) => `id: ${event.eventId}\nevent: usage-engine\ndata: ${JSON.stringify(event)}\n\n`;
+
+/** The client of the application for an engine that does as `engine` says. It keeps each command that it is sent. */
+const clientOf = (engine, commands) => {
+  const status = { ...fixtureStatus(), storeSchemaVersion: 5, ...engine.status };
+  const events = new TransformStream();
+  const writer = events.writable.getWriter();
+  const tell = (event) => writer.write(new TextEncoder().encode(told(event))).catch(() => undefined);
+  const answers = {
+    '/v1/events': () => {
+      tell({ event: 'status', eventId: 'status:0', instanceId: fixtureInstanceId, sequence: 0, status });
+      return new Response(events.readable, { headers: { 'content-type': 'text/event-stream' } });
+    },
+    '/v1/status': () => Response.json(status),
+    '/v1/commands': ({ command, commandId }) => {
+      commands.push(command);
+      if (engine.isUnreadable) {
+        return Response.json({});
+      }
+      if (engine.refusal !== undefined) {
+        const error = { code: engine.refusal, message: 'in /home/somebody' };
+        return Response.json({ ...SEEN, commandId, error, ok: false });
+      }
+      const end =
+        engine.code === undefined
+          ? { output: engine.output, state: 'succeeded' }
+          : { error: { code: engine.code, message: 'in /home/somebody' }, state: 'failed' };
+      tell({
+        completion: { command: command.command, commandId, completedAt: status.generatedAt, ...end },
+        event: 'command-completed',
+        eventId: 'completion:1',
+        instanceId: fixtureInstanceId,
+        sequence: 1,
+      });
+      return Response.json({ ...SEEN, admission: 'accepted', commandId, ok: true });
+    },
+  };
+  return createUsageEngineControlClient({
+    // Whoever takes a command back hears nothing.
+    fetch: async (url, init) =>
+      answers[new URL(url).pathname]?.(init.body === undefined ? undefined : JSON.parse(init.body)) ??
+      new Response(null, { status: 404 }),
+    resolveRendezvous: async () => {
+      const rendezvous = parseUsageEngineRendezvous({
+        ...SEEN,
+        port: 41_321,
+        targetId: 'a'.repeat(64),
+        token: 'fixture-token-with-at-least-thirty-two-bytes',
+      });
+      assertUsageEngineRendezvousTarget(rendezvous, (engine.isOfAnotherStore ? 'b' : 'a').repeat(64));
+      return rendezvous;
+    },
+  });
+};
+
 const answerOf = async ({ body, engine, headers, method, query = '' }) => {
   const commands = [];
   const played = {
-    executeCommand: (command) => {
-      commands.push(command);
-      return engine.code === undefined
-        ? Promise.resolve({ command: command.command, output: engine.output, state: 'succeeded' })
-        : Promise.reject(new UsageEngineCommandCompletionError(engine.code, 'in /home/somebody'));
-    },
+    executeCommand: (command) => executeUsageEngineCommandToCompletion(clientOf(engine, commands), command),
     stageHandoff: () =>
       Promise.resolve({
         cleanup: () => Promise.resolve(),

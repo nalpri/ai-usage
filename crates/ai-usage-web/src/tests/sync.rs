@@ -116,7 +116,7 @@ async fn a_name_that_the_engine_did_not_give_is_told_as_one() {
         (Engine::ending(named("machine-one", &"a".repeat(513))), true),
         (
             Engine {
-                refusal: Some("engine-busy"),
+                refusal: Some("engine-busy".to_owned()),
                 ..Engine::ending(None)
             },
             true,
