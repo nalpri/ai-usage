@@ -3,8 +3,10 @@ import { byCodeUnit, canonicalJson, sha256 } from '../digest';
 import { identifiersIn } from '../replay/opaque';
 import type { Fixture } from '../sandbox/fixture';
 import { recordedFile, rowsOf, storeAfter } from './recorded-store';
+import { BEFORE_REQUESTS } from './work-found';
 import { LINEAGE } from './work-lineage';
 import { MORE } from './work-more';
+import { BEFORE_REVIEWS } from './work-reviews';
 import { RULES } from './work-rules';
 import { writesOf } from './work-situations';
 import { FEW_TASKS, OLD_REPORT, TASKS } from './work-tasks';
@@ -15,8 +17,10 @@ const SOURCES = ['checkouts.status', 'github.pull-requests', 'jira.issues'];
 /** The stores that `record-work-stores.ts` keeps in a file each, by its name, and what was written to them. */
 export const RECORDED_WORK = {
   'work-few': FEW_TASKS,
+  'work-found': BEFORE_REQUESTS,
   'work-more': [...writesOf(MORE), ...SOURCES.map((source) => sourceRun(source))],
   'work-old': OLD_REPORT,
+  'work-reviews': BEFORE_REVIEWS,
   'work-rules': [...writesOf([...RULES, ...LINEAGE]), ...SOURCES.map((source) => sourceRun(source))],
   'work-tasks': TASKS,
 } as const satisfies Readonly<Record<string, readonly Write[]>>;
