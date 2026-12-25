@@ -1,0 +1,140 @@
+//! An engine that takes in the exports of Cursor. It does so as the TypeScript engine in `tests/live/exports.rs`.
+#![allow(clippy::panic, clippy::unwrap_used, reason = "helpers of the tests below")]
+
+mod handed;
+mod story;
+mod support;
+
+use std::fs::{create_dir_all, read, read_dir, remove_file, write};
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+use ai_usage_config::catalogue::SourceId;
+use ai_usage_control::command::{Command, FileInput};
+use ai_usage_control::output::Output;
+use handed::{ask, hand, inbox};
+use rusqlite::Connection;
+use support::Machine;
+
+const KEPT: &str = "installation/.ai-usage/cursor-exports";
+/// In every text that a person could write.
+const MARK: &str = "whisper";
+const RUN: Command = Command::RunSource {
+    source_id: SourceId::CursorSessions,
+};
+
+/// An export with a request of so many tokens for each of these minutes.
+fn export(requests: &[(u32, u64)]) -> String {
+    let columns = "Date,User,Kind,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost";
+    let line = |(minute, tokens): &(u32, u64)| {
+        format!("2026-06-01T10:{minute:02}:00.000Z,={MARK}(1),Included,{MARK},0,{tokens},0,0,$0.01\n")
+    };
+    format!("{columns}\n{}", requests.iter().map(line).collect::<String>())
+}
+
+/// The tokens of each stored Session, by its date.
+fn tokens(machine: &Machine) -> Vec<u64> {
+    let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+    let query = "SELECT token_total FROM usage_rows WHERE status = 'active' ORDER BY active_date";
+    let mut statement = store.prepare(query).unwrap();
+    let totals = statement.query_map([], |row| row.get(0)).unwrap();
+    totals.collect::<Result<_, _>>().unwrap()
+}
+
+fn copies(machine: &Machine) -> Vec<String> {
+    let entries = read_dir(machine.path(KEPT)).unwrap();
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+async fn import(machine: &Machine, input: FileInput) -> (bool, String) {
+    let answer = ask(machine, Command::ImportCursor { input }).await;
+    let Ok(Output::CursorImport {
+        already_imported,
+        artifact_name,
+    }) = answer
+    else {
+        panic!("{answer:?}");
+    };
+    (already_imported, artifact_name)
+}
+
+#[tokio::test]
+async fn an_export_is_kept_once_and_its_requests_are_collected() {
+    let machine = Machine::new("exit 3");
+    let engine = machine.serve().await;
+    let first = export(&[(0, 5), (30, 7)]);
+    let given = machine.path(&format!("=1+1 {MARK};x.csv"));
+    write(&given, &first).unwrap();
+    let file_path = given.to_str().unwrap().to_owned();
+    let (is_known, name) = import(&machine, FileInput::OperatorFile { file_path }).await;
+    assert!(!is_known);
+    assert_eq!(copies(&machine), [name.as_str()]);
+    let kept = machine.path(KEPT).join(&name);
+    assert_eq!(read(&kept).unwrap(), first.as_bytes());
+    assert_eq!(kept.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    // Whoever waits for the import waits for them, and the file of the person stays.
+    assert_eq!(tokens(&machine), [5, 7]);
+    assert!(given.exists());
+
+    // What counts is in the file, and not how it is called.
+    assert_eq!(
+        import(&machine, hand(&machine, "again", &first)).await,
+        (true, name.clone())
+    );
+    assert!(!inbox(&machine, "again").exists());
+    let refused = hand(&machine, "refused", format!("Date,{MARK}\n"));
+    let (_, told) = ask(&machine, Command::ImportCursor { input: refused })
+        .await
+        .unwrap_err();
+    assert!(!told.contains(MARK), "{told}");
+    assert!(!inbox(&machine, "refused").exists());
+    assert_eq!(copies(&machine), [name.as_str()]);
+    assert_eq!(tokens(&machine), [5, 7]);
+
+    // An operator who does not want the Sessions of Cursor may still give its exports to the application.
+    let policy = |enabled| Command::SetSourceEnabled {
+        enabled,
+        source_id: SourceId::CursorSessions,
+    };
+    ask(&machine, policy(false)).await.unwrap();
+    let later = hand(&machine, "later", export(&[(30, 7), (50, 9)]));
+    assert!(!import(&machine, later).await.0);
+    assert_eq!(copies(&machine).len(), 2);
+    assert_eq!(tokens(&machine), [5, 7]);
+    ask(&machine, policy(true)).await.unwrap();
+    ask(&machine, RUN).await.unwrap();
+    assert_eq!(tokens(&machine), [5, 7, 9]);
+
+    let (code, said) = engine.stop().await;
+    assert_eq!((code, said.contains(MARK)), (Some(0), false), "{said}");
+    for event in story::lines(&machine) {
+        assert!(!event.contains(MARK), "{event}");
+    }
+}
+
+/// To read them would count what nobody imported, and to leave them out would take Sessions away without a word.
+#[tokio::test]
+async fn an_engine_does_not_start_over_copies_that_it_did_not_make() {
+    type Spoil = fn(&Machine);
+    let spoilt: [Spoil; 3] = [
+        |machine| write(machine.path(KEPT).join("mine.csv"), export(&[(0, 5)])).unwrap(),
+        |machine| symlink("/nowhere.csv", machine.path(KEPT).join("0123456789ab-a.csv")).unwrap(),
+        |machine| write(machine.path(KEPT).join("0123456789ab-a.csv"), "").unwrap(),
+    ];
+    for spoil in spoilt {
+        let machine = Machine::new("exit 3");
+        create_dir_all(machine.path(KEPT)).unwrap();
+        spoil(&machine);
+        let before = copies(&machine);
+        let (code, said) = machine.start(&["serve", "--port", "0"]).ended().await;
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains("startupPhase=recovery"), "{said}");
+        assert_eq!(copies(&machine), before);
+        // The operator takes it away.
+        remove_file(machine.path(KEPT).join(&before[0])).unwrap();
+        assert_eq!(machine.serve().await.stop().await.0, Some(0));
+    }
+}

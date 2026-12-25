@@ -203,6 +203,13 @@ async fn story_of(is_reference: bool) -> Told {
     )
     .unwrap();
     import("other settings", hand(&machine, "settings", export(&[18]))).await;
+    let policy = |enabled| Command::SetSourceEnabled {
+        enabled,
+        source_id: SourceId::CursorSessions,
+    };
+    ask(&machine, policy(false)).await.unwrap();
+    import("a source that is left out", hand(&machine, "disabled", export(&[19]))).await;
+    ask(&machine, policy(true)).await.unwrap();
 
     answers.push(("all again".to_owned(), json!(ask(&machine, Command::DetectAll).await)));
     let store = stored(&machine);

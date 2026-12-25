@@ -45,7 +45,9 @@ pub(super) fn earlier_rows<'a>(
     }
     let made: Vec<UsageRow> = now_made.into_iter().map(|turns| turns.row(now)).collect();
     let mut known = HashSet::new();
+    let stopped = |fault| skipped(&fault);
     for row in &made {
+        go_on(cancellation).map_err(stopped)?;
         known.insert(identity(row)?.0);
     }
     // Whether a request belongs to a conversation does not depend on the other requests.
@@ -58,7 +60,6 @@ pub(super) fn earlier_rows<'a>(
     let mut seen = HashSet::new();
     let mut earlier = Vec::new();
     for count in 1..files.len() {
-        go_on(cancellation).map_err(|fault| skipped(&fault))?;
         // A collection reads them in the same order, whenever they came.
         let mut there = by_age.iter().take(count).copied().collect::<Vec<usize>>();
         there.sort_unstable();
@@ -69,6 +70,7 @@ pub(super) fn earlier_rows<'a>(
                 .map(Vec::as_slice),
         );
         for turns in clusters(turns, rules) {
+            go_on(cancellation).map_err(stopped)?;
             let row = turns.row(now);
             let identity = identity(&row)?;
             if known.contains(&identity.0) || !seen.insert(identity) {

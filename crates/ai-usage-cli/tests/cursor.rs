@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::fs::{read, write};
+
 use serde_json::{Value, json};
 use support::{Answer, Machine, asked, done, engine_that};
 
@@ -35,6 +37,37 @@ fn an_export_is_handed_to_the_engine_as_the_file_that_was_named() {
         let asked_for = json!({ "command": "import-cursor", "input": input });
         assert_eq!(asked(&machine), Some(asked_for), "{named}");
     }
+}
+
+#[test]
+fn an_export_that_was_imported_is_in_the_next_report() {
+    let machine = Machine::new();
+    machine.install_engine();
+    let export = "Date,User,Kind,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\n\
+                  2026-05-01T10:00:00.000Z,one,Included,gpt-5,0,40,0,2,0.01\n";
+    write(machine.at("work/usage.csv"), export).unwrap();
+    let mut told = Vec::new();
+    for words in ["Imported Cursor usage export: ", "Already imported: "] {
+        let answer = machine.run("cursor import usage.csv");
+        assert_eq!((answer.code, answer.stderr.as_str()), (Some(0), ""));
+        let path = answer
+            .stdout
+            .strip_prefix(words)
+            .and_then(|path| path.strip_suffix('\n'));
+        told.push(path.unwrap().to_owned());
+    }
+    assert_eq!(told[0], told[1]);
+    assert_eq!(read(&told[0]).unwrap(), export.as_bytes());
+    let report = machine.run("report --json");
+    assert_eq!(report.code, Some(0), "{report:?}");
+    let rows: Vec<Value> = serde_json::from_str(&report.stdout).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((&rows[0]["harness"], &rows[0]["tokIn"]), (&json!("Cursor"), &json!(40)));
+
+    write(machine.at("work/usage.csv"), "Date,User\n").unwrap();
+    let refused = machine.run("cursor import usage.csv");
+    assert_eq!((refused.code, refused.stdout.as_str()), (Some(1), ""));
+    assert!(!refused.stderr.is_empty());
 }
 
 #[test]
