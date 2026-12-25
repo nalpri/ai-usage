@@ -174,6 +174,39 @@ fn a_session_with_too_many_requests_is_kept_without_them() {
     }
 }
 
+/// One export that cannot be read takes all Sessions of Cursor away, also those of the others.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_export_is_read_in_a_directory_that_cannot_be_listed() {
+    use std::fs::{Permissions, create_dir, set_permissions, write};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Whom nothing is closed to cannot tell the difference.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let directory = home.path().join("closed");
+    create_dir(&directory).unwrap();
+    let export = directory.join("export.csv");
+    write(
+        &export,
+        "Date,User,Kind,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\n\
+         2026-05-01T10:00:00.000Z,one,Included,gpt-5,0,40,0,2,0.01\n",
+    )
+    .unwrap();
+    set_permissions(&directory, Permissions::from_mode(0o100)).unwrap();
+    let is_listed = directory.read_dir().is_ok();
+    let exports = CursorExports {
+        files: vec![export],
+        ..CursorExports::default()
+    };
+    let collected = of_exports(home.path(), Instant::from_ms(1_800_000_000_000).unwrap(), &exports);
+    set_permissions(&directory, Permissions::from_mode(0o700)).unwrap();
+    assert!(!is_listed);
+    assert_eq!((collected.rows.len(), json!(collected.warnings)), (1, json!([])));
+}
+
 #[test]
 #[ignore = "runs the TypeScript application, whose packages may not be installed"]
 fn other_homes_are_collected_as_the_typescript_application_does() {
