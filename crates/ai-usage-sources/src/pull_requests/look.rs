@@ -14,8 +14,8 @@ use tokio_util::sync::CancellationToken;
 use super::answers::{DETAIL_QUERY, Detail, FIELDS, View};
 use super::{Gh, SIGNED_OUT, TOKEN, trouble};
 
-/// Looks at these pull requests with a login of `gh`, or with the active one, and at no more than the first [`MAX_LINKS`].
-/// No two of them are the same. A link that can name none has no look.
+/// Looks at these pull requests with a login of `gh`, or with the active one: at each one once, and at no more than the
+/// first [`MAX_LINKS`]. A link that can name none has no look.
 ///
 /// Whatever is wrong with one of them is what the look at it found. When something is wrong that the next ones would meet
 /// too, they are not asked about, and their looks say so: a machine without a network waits once. `None` when it was
@@ -28,17 +28,19 @@ pub async fn look_at(
     clock: &Clock,
     cancellation: &CancellationToken,
 ) -> Option<Vec<PullRequestLook>> {
-    let look = |(link, role): &(PullRequestLink, Option<Role>)| PullRequestLook {
+    let look = |(link, role): (PullRequestLink, Option<Role>)| PullRequestLook {
         machine_id: machine_id.to_owned(),
-        link: link.clone(),
-        role: *role,
+        link,
+        role,
         login: login.map(str::to_owned),
         looked_at: clock.now().into(),
         found: Err(Unseen::Disabled),
         message: Some("host not supported in this version".to_owned()),
     };
-    let sound = links.iter().filter(|(link, _)| link.is_sound()).take(MAX_LINKS);
-    let (known, others): (Vec<_>, Vec<_>) = sound.partition(|(link, _)| link.host == GITHUB);
+    let (known, others): (Vec<_>, Vec<_>) = each_once(links)
+        .into_iter()
+        .take(MAX_LINKS)
+        .partition(|(link, _)| link.host == GITHUB);
     let mut looks: Vec<PullRequestLook> = others.into_iter().map(look).collect();
     if known.is_empty() {
         return Some(looks);
@@ -71,6 +73,19 @@ pub async fn look_at(
         looks.push(look);
     }
     Some(looks)
+}
+
+/// With the first role that one of its links has.
+fn each_once(links: &[(PullRequestLink, Option<Role>)]) -> Vec<(PullRequestLink, Option<Role>)> {
+    let mut each: Vec<(PullRequestLink, Option<Role>)> = Vec::new();
+    for (link, role) in links.iter().filter(|(link, _)| link.is_sound()) {
+        let is_same = |(known, _): &&mut (PullRequestLink, _)| known.identity() == link.identity();
+        match each.iter_mut().find(is_same) {
+            Some((_, known)) => *known = known.or(*role),
+            None => each.push((link.clone(), *role)),
+        }
+    }
+    each
 }
 
 #[derive(Clone)]

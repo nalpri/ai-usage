@@ -18,5 +18,6 @@ esac
 [ -e "$root/$name.stays" ] && { echo $$ > "$root/stays"; exec sleep 60; }
 echo "it says $GH_TOKEN aloud" >&2
 [ -e "$root/$name" ] && cat "$root/$name"
+[ -e "$root/$name.dies" ] && kill -9 $$
 [ -e "$root/$name.code" ] && exit "$(cat "$root/$name.code")"
 exit 0

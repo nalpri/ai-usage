@@ -18,6 +18,17 @@ use tokio_util::sync::CancellationToken;
 /// The token that it gives, which is one of no account.
 const TOKEN: &str = "a-word-that-opens-nothing";
 
+/// So much of an answer is read, and not a byte more.
+const READ: usize = 1024 * 1024;
+
+/// How a call fails in the process itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Silent,
+    Endless,
+    Killed,
+}
+
 struct Machine {
     directory: TempDir,
     /// What a run is given beside the variables of every process.
@@ -51,6 +62,33 @@ impl Machine {
     fn answers(&self, name: &str, code: i32, text: &str) {
         fs::write(self.path(name), text).unwrap();
         fs::write(self.path(&format!("{name}.code")), code.to_string()).unwrap();
+    }
+
+    /// This call has no end of its own that anybody could read.
+    fn fails(&self, name: &str, way: Way) {
+        match way {
+            Way::Silent => fs::write(self.path(&format!("{name}.stays")), "").unwrap(),
+            Way::Endless => self.answers(name, 0, &" ".repeat(READ + 1)),
+            Way::Killed => fs::write(self.path(&format!("{name}.dies")), "").unwrap(),
+        }
+    }
+
+    /// Does this without waiting for a silent program: once it does nothing any more, the clock leaps to the next deadline.
+    async fn without_waiting<Told>(&self, way: Way, run: impl Future<Output = Told>) -> Told {
+        if way != Way::Silent {
+            return run.await;
+        }
+        let started = tokio::time::Instant::now();
+        let (told, ()) = tokio::join!(run, async {
+            while self.text("stays").is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::pause();
+        });
+        tokio::time::resume();
+        let seconds = started.elapsed().as_secs();
+        assert!((10..12).contains(&seconds), "{seconds}");
+        told
     }
 
     /// A pull request that is open, with nothing to tell of it.
@@ -221,26 +259,29 @@ async fn another_host_comes_first_and_needs_no_program() {
 }
 
 #[tokio::test]
-async fn no_more_than_forty_are_looked_at_and_none_that_has_no_name() {
+async fn each_one_is_looked_at_once_and_no_more_than_forty() {
     let machine = Machine::new();
-    let other = |number| {
-        (
-            PullRequestLink::new("git.example.com", "example/garden", number).unwrap(),
-            None,
-        )
-    };
-    let listed = (PullRequestLink::listed(GITHUB, "garden", 1), None);
-    let mut links: Vec<_> = (1..=39).map(other).collect();
-    links.insert(0, listed.clone());
-    links.extend([(link(7), None), (link(8), None)]);
     machine.has(7);
+    let other = |number| PullRequestLink::new("git.example.com", "example/garden", number).unwrap();
+    let mut links: Vec<_> = (1..=39).map(|number| (other(number), None)).collect();
+    // One that can name no pull request takes no place, and neither does one that was named before.
+    let unnamed = (PullRequestLink::listed(GITHUB, "garden", 1), None);
+    links.insert(0, unnamed.clone());
+    let again = PullRequestLink::new("git.example.com", "Example/Garden", 1).unwrap();
+    links.extend([(again.clone(), Some(Role::Reviewer)), (again, Some(Role::Author))]);
+    links.push((link(7), None));
     let looks = machine.look_at(&links, None).await;
+    let first = (&looks[0].link, looks[0].role);
+    assert_eq!(first, (&other(1), Some(Role::Reviewer)));
     assert_eq!((looks.len(), &looks[39].link), (40, &link(7)));
-    assert_eq!(machine.calls(), ["token", "view-7", "detail-7"]);
+    links.push((link(8), None));
+    assert_eq!(machine.look_at(&links, None).await, looks);
+    assert_eq!(machine.calls(), ["token", "view-7", "detail-7"].repeat(2));
     let machine = Machine::new();
-    assert_eq!(machine.look_at(&[listed], None).await, []);
-    links.insert(0, other(40));
-    assert_eq!(machine.look_at(&links, None).await.len(), 40);
+    assert_eq!(machine.look_at(&[unnamed], None).await, []);
+    links.insert(0, (other(40), None));
+    let looks = machine.look_at(&links, None).await;
+    assert!(looks.len() == 40 && looks.iter().all(|look| look.outcome() == "disabled"));
     assert_eq!(machine.text("asked"), "");
 }
 
@@ -325,6 +366,12 @@ async fn what_the_next_ones_would_meet_too_ends_the_questions() {
         ),
         (
             1,
+            Some(" \n"),
+            "network",
+            "gh exited 1 without output (network failure or not found)",
+        ),
+        (
+            1,
             Some(r#"{"status":"401"}"#),
             "unauthenticated",
             "GitHub rejected the credentials (HTTP 401)",
@@ -391,24 +438,67 @@ async fn details_beside_a_failure_are_none() {
     assert_eq!(machine.endings(&[7]).await, [("observed", Some(message.to_owned()))]);
 }
 
-/// Without waiting for it: once the program does nothing any more, the clock leaps to the next deadline.
 #[tokio::test]
-async fn a_program_that_says_nothing_is_given_up_after_ten_seconds() {
-    let machine = Machine::new();
-    fs::write(machine.path("view-7.stays"), "").unwrap();
-    let started = tokio::time::Instant::now();
-    let (endings, ()) = tokio::join!(machine.endings(&[7, 8]), async {
-        while machine.text("stays").is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+async fn a_call_that_fails_in_the_process_itself_is_told_as_that() {
+    use Way::{Endless, Killed, Silent};
+    let no_token = "not attempted: gh has no stored token for the active account on github.com";
+    for (call, way, outcome, message, is_for_all) in [
+        ("view-7", Silent, "timeout", "gh timed out", true),
+        (
+            "view-7",
+            Endless,
+            "invalid",
+            "gh output exceeded the size ceiling",
+            false,
+        ),
+        ("view-7", Killed, "invalid", "gh output could not be read", false),
+        (
+            "rest-7",
+            Silent,
+            "timeout",
+            "gh timed out during the follow-up REST read",
+            true,
+        ),
+        (
+            "rest-7",
+            Endless,
+            "invalid",
+            "gh follow-up REST read output-limit",
+            false,
+        ),
+        ("rest-7", Killed, "invalid", "gh follow-up REST read failed", false),
+        (
+            "token",
+            Silent,
+            "timeout",
+            "not attempted: gh timed out while reading the account token",
+            true,
+        ),
+        ("token", Endless, "unauthenticated", no_token, true),
+        ("token", Killed, "unauthenticated", no_token, true),
+    ] {
+        let machine = Machine::new();
+        machine.has(8);
+        if call == "rest-7" {
+            machine.answers("view-7", 1, "");
         }
-        tokio::time::pause();
-    });
-    let seconds = started.elapsed().as_secs();
-    assert!((10..12).contains(&seconds), "{seconds}");
-    let skipped = "not attempted: gh timed out".to_owned();
-    let expected = [("timeout", Some("gh timed out".to_owned())), ("timeout", Some(skipped))];
-    assert_eq!(endings, expected);
-    assert_eq!(machine.calls(), ["token", "view-7"]);
+        machine.fails(call, way);
+        let endings = machine.without_waiting(way, machine.endings(&[7, 8])).await;
+        let next = match (is_for_all, message.strip_prefix("not attempted: ")) {
+            (true, None) => (outcome, Some(format!("not attempted: {message}"))),
+            (true, Some(_)) => (outcome, Some(message.to_owned())),
+            (false, _) => ("observed", None),
+        };
+        assert_eq!(endings, [(outcome, Some(message.to_owned())), next], "{call} {way:?}");
+    }
+    for (way, trouble) in [(Silent, "timeout"), (Endless, "output-limit"), (Killed, "failed")] {
+        let machine = Machine::new();
+        machine.has(7);
+        machine.fails("detail-7", way);
+        let endings = machine.without_waiting(way, machine.endings(&[7])).await;
+        let message = format!("Review threads unavailable: gh {trouble}; Status history unavailable: gh {trouble}");
+        assert_eq!(endings, [("observed", Some(message))], "{way:?}");
+    }
 }
 
 #[tokio::test]
@@ -509,6 +599,8 @@ async fn as_many_as_a_search_can_give_may_not_be_all() {
 #[tokio::test]
 async fn what_was_found_before_a_search_failed_counts() {
     use SearchOutcome::{Invalid, Network, NotFound, Unauthenticated};
+    // No account has such a name.
+    let of_nobody = Value::from(vec![found_row("gar_den/plot", 7)]).to_string();
     for (code, text, outcome, message) in [
         (4, "", Unauthenticated, "gh discovery unauthenticated (exit 4)"),
         (1, "", Network, "gh discovery network (exit 1)"),
@@ -531,6 +623,12 @@ async fn what_was_found_before_a_search_failed_counts() {
             "gh discovery unauthenticated (exit 4)",
         ),
         (0, "{}", Invalid, "gh returned an unexpected pull request search shape"),
+        (
+            0,
+            &of_nobody,
+            Invalid,
+            "gh returned an unexpected pull request search shape",
+        ),
     ] {
         let machine = Machine::new();
         machine.answers(
@@ -544,5 +642,30 @@ async fn what_was_found_before_a_search_failed_counts() {
         let failure = found.failure.unwrap();
         assert_eq!((failure.outcome, &*failure.message), (outcome, message));
         assert_eq!(machine.calls(), ["token", AUTHOR, REVIEWER]);
+    }
+}
+
+#[tokio::test]
+async fn a_search_that_fails_in_the_process_itself_is_told_as_that() {
+    use SearchOutcome::{Invalid, Timeout};
+    for (way, outcome, message) in [
+        (Way::Silent, Timeout, "gh discovery timed-out"),
+        (Way::Endless, Invalid, "gh discovery output-limit"),
+        (Way::Killed, Invalid, "gh discovery failed"),
+    ] {
+        for (call, count) in [(REVIEWER, 1), ("token", 0)] {
+            let machine = Machine::new();
+            let row = found_row("example/garden", 7);
+            machine.answers(AUTHOR, 0, &Value::from(vec![row]).to_string());
+            machine.fails(call, way);
+            let found = machine.without_waiting(way, machine.search(None, &[])).await;
+            assert_eq!(found.links.len(), count);
+            let failure = found.failure.unwrap();
+            assert_eq!(
+                (failure.outcome, &*failure.message),
+                (outcome, message),
+                "{call} {way:?}"
+            );
+        }
     }
 }
