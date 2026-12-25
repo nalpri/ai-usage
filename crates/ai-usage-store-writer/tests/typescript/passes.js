@@ -300,6 +300,10 @@ const FORGET_WHAT_COUNTS = {
   kind: 'sql',
   sql: "DELETE FROM usage_row_source_turns WHERE row_key IN (SELECT row_key FROM usage_rows WHERE status = 'active')",
 };
+const DAMAGE_WHAT_COUNTS = {
+  kind: 'sql',
+  sql: "UPDATE usage_row_source_turns SET turn_count = turn_count + 1 WHERE row_key IN (SELECT row_key FROM usage_rows WHERE status = 'active')",
+};
 const SCRIPTS = [
   // An export that comes later begins the Session of nobody earlier.
   ...ALTERED.map((alter) => [rowsWith(alter(OF_NOBODY.row)), passWith(collectionOf([], [THREE]))]),
@@ -322,6 +326,18 @@ const SCRIPTS = [
     passWith(collectionOf([conversationAt(1, 12)], [THREE])),
     () => FORGET_WHAT_COUNTS,
     passWith([]),
+  ],
+  // What this collection holds counts, whatever its record says.
+  [
+    passWith(collectionOf([], [TWO])),
+    passWith(collectionOf([], [THREE])),
+    () => DAMAGE_WHAT_COUNTS,
+    passWith(collectionOf([], [THREE])),
+  ],
+  // The store keeps what was counted of the conversation, and that has none of these requests.
+  [
+    rowsWith(OF_A_CONVERSATION.row, OF_NOBODY.row),
+    passWith([{ row: collectionOf([conversationAt(1, 12)], [])[0].row, turns: OF_NOBODY.turns }]),
   ],
   // A row that was made again goes, unless it is of a conversation or the one that has its requests does not count.
   [rowsWith(OF_NOBODY.row, LONGER.row), pairWith(OF_NOBODY, LONGER)],
