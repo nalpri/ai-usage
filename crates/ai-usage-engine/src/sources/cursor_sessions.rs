@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::paths::resolve_from;
 use ai_usage_control::source_control::Availability;
 use ai_usage_domain::instant::Instant;
 use ai_usage_sources::cursor_sessions::{self, CursorCollection, CursorPlaces};
@@ -45,7 +46,9 @@ impl CursorSessions {
         let settings = files.read_effective().ok()?.cursor.unwrap_or_default();
         let directory = settings.usage_export_dir.filter(|directory| !directory.is_empty());
         let mut configured = settings.usage_export_paths.into_iter().flatten().chain(directory);
-        Some(has_kept_one || configured.any(|path| files.resolve(&path).exists()))
+        // As it is written: a directory before a `..` need not be there.
+        let is_there = |path: String| resolve_from(Path::new("/"), &files.resolve(&path)).exists();
+        Some(has_kept_one || configured.any(is_there))
     }
 
     /// `None` when there is nothing to read any more, or an export.
@@ -274,6 +277,16 @@ mod tests {
         let stopped = Arc::clone(&used.source).run(run).await;
         assert_eq!(stopped, Err(RunFailure::Stopped));
         assert_eq!(used.stored(), []);
+
+        // The rows are made, and wait for the store.
+        let (run, mut progress) = run_of(SOURCE);
+        let cancellation = run.cancellation.clone();
+        let mut running = Arc::clone(&used.source).run(run);
+        let turn = used.machine.until_it_imports(&mut running, &mut progress).await;
+        cancellation.cancel();
+        turn.end().await;
+        assert_eq!(running.await, Err(RunFailure::Stopped));
+        assert_eq!(used.stored(), []);
         assert_eq!(used.run().await.unwrap().output_count, 1);
     }
 
@@ -285,10 +298,14 @@ mod tests {
             &format!(".ai-usage/cursor-exports/{DIGEST}.csv"),
             "exports/usage.csv",
             "one.csv",
+            "two.csv",
         ] {
             let used = Used::new().await;
             answer(&used.create(), "one", 5);
-            let exports = json!({ "cursor": { "usageExportDir": "exports", "usageExportPaths": ["one.csv"] } });
+            // The directory that this one goes through is not there.
+            let roundabout = used.machine.path("gone/../two.csv");
+            let paths = json!(["one.csv", roundabout]);
+            let exports = json!({ "cursor": { "usageExportDir": "exports", "usageExportPaths": paths } });
             fs::write(used.machine.host.files.installation_config(), exports.to_string()).unwrap();
             // An import was killed.
             write(&used.machine.path(".ai-usage/cursor-exports/.cursor-1-one.tmp"));
