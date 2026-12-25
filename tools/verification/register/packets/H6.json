@@ -27,7 +27,8 @@
     "replay",
     "sandbox",
     "scenarios",
-    "traceability"
+    "traceability",
+    "scenarios/recorded-store.db.zst"
   ],
   "forbiddenEffects": [
     "reading operator data",

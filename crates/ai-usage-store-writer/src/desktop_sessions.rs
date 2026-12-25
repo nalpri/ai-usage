@@ -7,7 +7,8 @@
 //! No report shows any of it but the title, so nothing but another title makes another report.
 
 mod declarations;
-pub(crate) mod rule;
+mod rule;
+pub(crate) mod stored;
 
 use ai_usage_domain::desktop_session::{DesktopSession, SweepCoverage};
 use ai_usage_domain::instant::Instant;
@@ -31,19 +32,30 @@ pub fn begin_sweep(writer: &mut StoreWriter, machine_id: &str, now: Instant) -> 
     writer.transaction(RECORD, |store| Ok(cover(store, machine_id, &nothing_yet, now)?))
 }
 
-/// Stores what a look found. Tells whether a Session of Claude Code has another title than before: then the report is out
-/// of date.
+/// What an import made another in the store.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ImportedSweep {
+    /// A Session of Claude Code has another title than before, so the report is out of date.
+    pub has_other_titles: bool,
+    /// A Session is new, or its file is not the one of the last look.
+    pub has_other_sessions: bool,
+}
+
+/// Stores what a look found.
 pub fn import_sweep(
     writer: &mut StoreWriter,
     machine_id: &str,
     (sessions, coverage): (&[DesktopSession], &SweepCoverage),
     now: Instant,
-) -> Result<bool, StoreError> {
+) -> Result<ImportedSweep, StoreError> {
     writer.transaction(RECORD, |store| {
         let before = DesktopTitles::read(store)?;
         let declarations = Declarations::of(store);
+        let mut has_other_sessions = false;
         for session in sessions {
-            if keep(store, session, now)? == Kept::AsItWas && declarations.has_current(session)? {
+            let kept = keep(store, session, now)?;
+            has_other_sessions |= kept == Kept::Anew;
+            if kept == Kept::AsItWas && declarations.has_current(session)? {
                 continue;
             }
             declarations.go_on(session)?;
@@ -53,7 +65,10 @@ pub fn import_sweep(
         if has_other_titles {
             advance_generation(store)?;
         }
-        Ok(has_other_titles)
+        Ok(ImportedSweep {
+            has_other_titles,
+            has_other_sessions,
+        })
     })
 }
 

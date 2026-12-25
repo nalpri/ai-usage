@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use ai_usage_control::status::Readiness;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
 use support::{LONGEST, Machine, answering};
@@ -19,6 +19,8 @@ use support::{LONGEST, Machine, answering};
 const FAILED: &str = "Usage engine failed to start or complete its command.\nusage-engine startupFailureKind=";
 /// A client that asks for nothing and does not end.
 const WAITING: &str = "leave_behind; arrive; stay";
+/// What a harness leaves whose Sessions this engine does not collect yet.
+const CURSOR: &str = "home/.config/Cursor/User/globalStorage/state.vscdb";
 /// What Claude Code keeps of the first request of a Session.
 const REQUEST_OF_ONE: &str = r#"{"display":"Begin","project":"/work","sessionId":"one","timestamp":1777629600000}"#;
 
@@ -92,20 +94,18 @@ async fn one_command_runs_and_leaves_nothing_but_what_it_stored() {
 #[tokio::test]
 async fn a_report_is_refused_when_a_history_would_be_left_out() {
     let machine = Machine::new(&answering());
-    let report = request(&json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": false }));
+    let report = request(&json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": true }));
     let collected = machine.run(&["once", &report]).await;
     assert_eq!(collected.status.code(), Some(0), "{collected:?}");
     let sources = &document(&collected)["completion"]["output"]["sources"];
     let sources = sources.as_array().unwrap().iter();
     let found: Vec<_> = sources.map(|source| (&source["id"], &source["availability"])).collect();
     let absent = json!("not-detected");
-    let ids = ["claude.sessions", "codex.sessions", "opencode.sessions", "rtk.savings"].map(|id| json!(id));
+    let sessions = ["claude", "codex", "opencode", "cursor"].map(|harness| json!(format!("{harness}.sessions")));
+    let ids = sessions.into_iter().chain([json!("rtk.savings")]).collect::<Vec<_>>();
     assert_eq!(found, ids.iter().map(|id| (id, &absent)).collect::<Vec<_>>());
 
-    for (input, text) in [
-        ("home/.claude/history.jsonl", REQUEST_OF_ONE),
-        ("home/.local/share/rtk/history.db", ""),
-    ] {
+    for (input, text) in [("home/.claude/history.jsonl", REQUEST_OF_ONE), (CURSOR, "")] {
         let input = machine.path(input);
         std::fs::create_dir_all(input.parent().unwrap()).unwrap();
         std::fs::write(input, text).unwrap();
@@ -123,7 +123,7 @@ async fn a_report_is_refused_when_a_history_would_be_left_out() {
     assert_eq!(sessions(), 0);
 
     // Whoever disables a source does not expect it in a report.
-    let disabling = json!({ "command": "set-source-enabled", "enabled": false, "sourceId": "rtk.savings" });
+    let disabling = json!({ "command": "set-source-enabled", "enabled": false, "sourceId": "cursor.sessions" });
     for command in [request(&disabling), report] {
         let ran = machine.run(&["once", &command]).await;
         assert_eq!(ran.status.code(), Some(0), "{ran:?}");
@@ -146,21 +146,23 @@ async fn a_history_that_comes_while_others_are_read_is_missed_as_well() {
     let cache = machine.path("home/.config/ai-usage/codex-session-facts-cache.sqlite");
     let cache = Connection::open(cache).unwrap();
     cache.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let report = json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": false });
+    let report = json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": true });
     let engine = machine.start(&["once", &request(&report)]);
+    // An open that makes a missing file could come between the engine's look for its store and the making of it.
     let stored = || {
-        let store = Connection::open(machine.path("store/usage.sqlite")).ok()?;
+        let store = machine.path("store/usage.sqlite");
+        let store = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
         let count = store.query_row("SELECT count(*) FROM usage_rows", (), |row| row.get::<_, u64>(0));
         count.ok()
     };
     let deadline = Instant::now() + LONGEST;
     while stored() != Some(1) {
-        assert!(Instant::now() < deadline, "nothing was stored");
+        assert!(Instant::now() < deadline, "nothing was stored: {}", engine.errors());
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let savings = machine.path("home/.local/share/rtk/history.db");
-    std::fs::create_dir_all(savings.parent().unwrap()).unwrap();
-    std::fs::write(savings, "").unwrap();
+    let left_out = machine.path(CURSOR);
+    std::fs::create_dir_all(left_out.parent().unwrap()).unwrap();
+    std::fs::write(left_out, "").unwrap();
     cache.execute_batch("ROLLBACK").unwrap();
     let expected = "usage-engine commandFailure=collect-fresh-report reason=not-ported\n";
     assert_eq!(engine.ended().await, (Some(1), expected.to_owned()));

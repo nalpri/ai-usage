@@ -507,7 +507,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 286,
+      "covered": 270,
       "pending": 0
     },
     "cli.command": {
@@ -990,6 +990,7 @@
             "collection.cursor-histories/what-was-left-out-is-said",
             "collection.cursor-histories/conversations-that-stay",
             "collection.cursor-histories/folder-opened-later",
+            "collection.cursor-histories/answers-without-a-record",
             "collection.cursor-exports/what-was-left-out-is-said",
             "collection.cursor-exports/export-that-waits-for-the-database",
             "collection.cursor-exports/export-without-its-columns"
@@ -1005,7 +1006,9 @@
             "collection.cursor-histories/counts-of-a-conversation",
             "collection.cursor-histories/conversation-without-counts",
             "collection.cursor-histories/counts-that-are-none",
+            "collection.cursor-histories/nobody-is-told-what-was-said",
             "collection.cursor-histories/names-models-and-places",
+            "collection.cursor-histories/prices-of-a-conversation",
             "collection.cursor-histories/conversation-that-goes-on",
             "collection.cursor-histories/log-of-a-running-cursor",
             "collection.cursor-histories/database-at-another-place",

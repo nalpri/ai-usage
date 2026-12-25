@@ -50,12 +50,30 @@ export const answer = (
     tokenCount: { cacheReadTokens: cached, cacheWriteTokens: kept, inputTokens: input, outputTokens: output },
   });
 
-const described = (workspace: string, description: Json | string, modifiedAt: string): Fixture['files'] => ({
+/** A folder that was opened, and in which nothing was asked. */
+export const workspaceWithoutDatabase = (
+  workspace: string,
+  description: Json | string,
+  modifiedAt: string,
+): Fixture['files'] => ({
   [`${WORKSPACES}/${workspace}/workspace.json`]: {
     content: typeof description === 'string' ? description : JSON.stringify(description),
     modifiedAt,
   },
 });
+export const workspaceDatabase = (
+  workspace: string,
+  content: string | Uint8Array,
+  modifiedAt: string,
+): Fixture['files'] =>
+  databaseFile(
+    `${WORKSPACES}/${workspace}/state.vscdb`,
+    typeof content === 'string' ? databaseOf(content) : content,
+    modifiedAt,
+  );
+
+/** What Cursor knows of the conversations that were held in a folder. */
+export const composersOf = (known: Json | Uint8Array): string => keep('ItemTable', 'composer.composerData', known);
 
 /** Which conversations belong to a folder that was opened. */
 export const conversationsOf = (
@@ -65,9 +83,8 @@ export const conversationsOf = (
   { areBytes = false } = {},
 ): Fixture['files'] => {
   const composers = { allComposers: ids.map((composerId) => ({ composerId, type: 'head' })) };
-  const kept = keep('ItemTable', 'composer.composerData', areBytes ? asBytes(composers) : composers);
-  const statements = `${STATE_TABLES} ${kept}`;
-  return databaseFile(`${WORKSPACES}/${workspace}/state.vscdb`, databaseOf(statements), modifiedAt);
+  const known = composersOf(areBytes ? asBytes(composers) : composers);
+  return workspaceDatabase(workspace, `${STATE_TABLES} ${known}`, modifiedAt);
 };
 
 export const workspaceOf = (
@@ -76,7 +93,6 @@ export const workspaceOf = (
   ids: readonly string[],
   modifiedAt: string,
 ): Fixture['files'] => ({
-  ...described(workspace, description, modifiedAt),
+  ...workspaceWithoutDatabase(workspace, description, modifiedAt),
   ...conversationsOf(workspace, ids, modifiedAt),
 });
-export const workspaceWithoutConversations = described;

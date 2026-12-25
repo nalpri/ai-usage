@@ -17,7 +17,7 @@
     "H3.detects-refusal-mutations",
     "H3.rejects-unlike-inputs"
   ],
-  "data": [],
+  "data": ["scenarios/recorded-store.db.zst"],
   "forbiddenEffects": [
     "reading operator data",
     "contacting a provider",

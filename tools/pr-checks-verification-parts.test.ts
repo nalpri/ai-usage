@@ -24,8 +24,10 @@ describe('the parts of the verification', () => {
   test('have every packet of the register, each in exactly one of them', async () => {
     const declared = (await readdir(PACKETS)).map((file) => path.basename(file, '.json'));
     const { strategy } = await workflowJob('verification-parts');
-    const parts = (strategy as { readonly matrix: { readonly packets: readonly string[] } }).matrix.packets;
-    expect(parts.flatMap((part) => part.split(' ')).sort()).toEqual(declared.sort());
+    const { matrix } = strategy as { readonly matrix: { readonly packets: readonly string[] } };
+    // Another dimension runs a part more than once, and an exclusion leaves one out.
+    expect(Object.keys(matrix)).toEqual(['packets']);
+    expect(matrix.packets.flatMap((part) => part.split(' ')).sort()).toEqual(declared.sort());
   });
 
   test('are all required by the job that stands for them, which runs whatever became of them', async () => {

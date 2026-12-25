@@ -16,10 +16,7 @@ import { reportPinnedRevision } from '../scenarios/report-pinned-revision';
 import { sharedCases } from '../scenarios/shared-cases';
 import { claudeTranscript, codexTool, engineRequest, machineFiles } from '../scenarios/synthetic';
 import { definePacket } from './define';
-import { referenceRun, scenarioCheck } from './scenario-check';
-
-/** Dependencies, then a production build: only on a machine that never ran this packet. */
-const FIRST_BUILD_TIMEOUT_MS = 900_000;
+import { FIRST_BUILD_TIMEOUT_MS, referenceRun, scenarioCheck } from './scenario-check';
 
 const webReference: Check = {
   id: 'H2.web-reference',

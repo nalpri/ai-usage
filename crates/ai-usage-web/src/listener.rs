@@ -24,7 +24,8 @@ use crate::operation::serve;
 use crate::pages::{Pages, is_of_api};
 use crate::perf;
 use crate::services::Services;
-use crate::{file_transfer, source_control, trust};
+use crate::withheld::untrusted;
+use crate::{file_import, file_transfer, source_control, trust};
 
 #[derive(Clone)]
 pub(crate) struct Application {
@@ -82,6 +83,7 @@ fn operations(application: Application) -> Router {
         routes = routes.route(perf::PATH, any(perf::serve));
     }
     routes
+        .merge(file_import::routes())
         .merge(file_transfer::routes())
         .merge(source_control::routes())
         .fallback(async || rejected(&Refusal::unknown_operation()))
@@ -95,9 +97,7 @@ async fn refuse_in_demo(uri: Uri) -> Response {
         .path()
         .strip_prefix(ROOT)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    if is_of_operations
-        || [file_transfer::DOWNLOAD, source_control::EVENTS, source_control::COMMAND].contains(&uri.path())
-    {
+    if is_of_operations || OF_NO_OPERATION.contains(&uri.path()) {
         return (StatusCode::NOT_FOUND, [(CACHE_CONTROL, "no-store")]).into_response();
     }
     rejected(&Refusal::unknown_operation())
@@ -111,9 +111,18 @@ fn origin_of(port: u16) -> String {
     }
 }
 
+/// What the pages ask for where the contract has no operation, with the words of the current application.
+const OF_NO_OPERATION: [&str; 4] = [
+    file_import::UPLOAD,
+    file_transfer::DOWNLOAD,
+    source_control::EVENTS,
+    source_control::COMMAND,
+];
+
 async fn require_trust(request: Request, next: Next) -> Response {
     match trust::check(request.headers()) {
         Ok(()) => next.run(request).await,
+        Err(refusal) if OF_NO_OPERATION.contains(&request.uri().path()) => untrusted(&refusal),
         Err(refusal) => encoded(&refusal, "application/json;charset=utf-8"),
     }
 }

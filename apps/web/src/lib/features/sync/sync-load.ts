@@ -9,8 +9,8 @@ export const SYNC_COMPATIBLE_GENERATION = 'sync-fleet:v1';
 
 export interface SyncPageData {
   readonly compatibleGeneration: string;
-  /** Why no file can be imported, for a server that takes none in. */
-  readonly importUnavailable?: string;
+  /** Why no export of Cursor can be imported, for a server that takes none in. */
+  readonly cursorImportUnavailable?: string;
   readonly queryState: WebQueryHydrationState;
   readonly renderedAt: number;
 }
