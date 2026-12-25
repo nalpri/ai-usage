@@ -209,6 +209,7 @@ implementation has at the same place, because digests of its path are stored.
 | `web.file-transfer` | A page gives the Sessions of this machine as a file, a retired one as such, and none that came from another machine. A file of another machine is shown, and taken in with the proof of that preview: for that file alone, as long as the store is what it was, and also by another engine. After a later file, an earlier one again, one of version 2 and two under a new name, the store and the pages have what the last file said of each Session. Thirty requests are refused and change nothing, seven of them for a proof of another file or of an earlier store. No file that was brought stays in the directory of the engine |
 | `collection.skills` | Which Skills Codex offered a Session, which a command read, in the words of a shell or in JavaScript, and which a text or a command only mentions. Which Claude Code used, and what came of it. A Session that is copied, compressed, taken up again or still written tells of each once, and what is learnt later corrects what is stored. A list is kept for 400 days to the millisecond, what was read or used for good, also when its file is gone or its Session retired. What cannot be read or is refused is counted, and that one rollout told of more than is taken from it is said. Nobody repeats what a Skill was asked, or what else a command did |
 | `collection.desktop-registry` | The files in which Claude Desktop keeps what it knows of its Sessions: one that says all it can, one that another started, texts and lists that are too long, members of another shape, one written as no program of JavaScript would, and files that cannot be read or are none of a Session. The title names a Session of Claude Code in the report, also after it went on under another identity, unless Claude Code gave it one. A later turn ends the one before, what the person wrote in between is its answer, and a turn that comes back keeps both. A file counts as changed when its text or its date did, also at the same place and of the same size. A Session that is known and then has a member of another shape is stored again, and keeps its turns. A registry that says the same again makes no other report, and one that is emptied, or holds as many files as are read or one more, retires no Session. What a suggestion would be started with is repeated nowhere |
+| `collection.rtk-savings` | What RTK saved, in the one Session of its place and time that a command counts in. The database of RTK is absent, closed, open with a log, locked, damaged, of another program, without a column that is read, gone, at the place of another platform, back, and disabled. Counts that are none are left out and said. What RTK forgets of a Session as a whole stays, as does all that cannot be read, and what it remembers in part is replaced. A Session keeps what it was given when a shorter one comes later. Savings of which one count alone changes are stored again, all of them can be read back by the application, and every collection serves its Sessions with their savings. Every replay runs in UTC, so a date without a zone is held to that one alone |
 
 Every scenario runs twice and the two observations must be equal. The checks of
 one verification share the first of these runs: it is also the one that other
@@ -235,10 +236,10 @@ It may take files away. And it may start a *companion*: a program of `sandbox/`
 that works on files of its own, as a coding tool does, and stays beside the
 actions until the scenario closes or kills it. A companion is none of what an
 action left running, a scenario that ends with one is refused, and one that is
-there when an action fails ends with the sandbox. `sandbox/opencode-writer.ts`
-stands for OpenCode: it writes to a database with a write-ahead log, which holds
-what was written last for as long as it runs. It may let nobody else read, or
-keep the lock of a writer. An implementation that ends a companion fails.
+there when an action fails ends with the sandbox. `sandbox/database-writer.ts`
+stands for OpenCode or RTK: it writes to a database with a write-ahead log, which
+holds what was written last for as long as it runs. It may let nobody else read,
+or keep the lock of a writer. An implementation that ends a companion fails.
 
 A scenario may also put a store in the place of the application's own. It is read
 at once, so what the next action does to it is told from that store. For stores
@@ -312,9 +313,10 @@ name:
 | `tool-start-order` | Another order between two started tools | The requests to each one, their order and their parameters |
 | `store-layout` | In a store of the reference's version: other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order. What a reader does to the files, see [Readers](#readers) |
 | `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
+| `stored-savings` | In `usage_row_enrichments`, where the reference reads no savings whose hash is another than that of their members in the stored order: other spaces and another spelling of a number | That order, as far as it decides whether the savings are read back |
 | `file-identities` | Another device and inode for a file whose identity the store keeps | Which file it is. A pair of numbers that no file has stays as it is |
 | `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, whether `engine/rendezvous.json` or the writer's lock is left behind, an `engine/` that others can open, and whether only their owner can open the caches. Two runs of one implementation must also change the same private files |
-| `index-of-a-log` | Another content of the `-shm` file beside a database of OpenCode, in which SQLite draws a number at random and counts the readers | That it was made, changed or taken away, its mode and its size. The database and its log, with their content |
+| `index-of-a-log` | Another content of the `-shm` file beside a database of OpenCode or RTK, in which SQLite draws a number at random and counts the readers | That it was made, changed or taken away, its mode and its size. The database and its log, with their content |
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server. Where the log says that one write took longer than its deadline of one second, which tells how busy the machine was: that line, and those after it as far as this one write explains their numbers: one failure, and the records dropped until the log writes again | Every other line: a log that lost records without naming a slow write, or more of them than it explains, a write that failed, and records lost on the console |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
 | `process-numbers` | Another process number for a tool the application started, under `pid` and after `pid` in a text | Which start of which tool it was, by its first argument and the identifiers it was given, and by its turn among starts that are alike. Two that are alike and start at once have to do so in the same order. A number that no tool had stays as it is |
@@ -370,7 +372,10 @@ directory of another program as it was. For that it fails, in
   no table that it knows.
 
 No claim of the register rests on these, and no rule sets them aside: which of the
-two a port shall do is [still to be decided](#decided-differences).
+two a port shall do is [still to be decided](#decided-differences). The reference
+opens the database of RTK in the same way. No collection of
+`collection.rtk-savings` meets one that was closed with a log, so that the
+scenario does not ask the question a second time.
 
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one

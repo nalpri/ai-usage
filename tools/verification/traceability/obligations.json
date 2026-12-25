@@ -122,11 +122,30 @@
       "source": "packages/local-machine/src/opencode-session-facts.ts",
       "statement": "What OpenCode hands to Claude Code is not counted as its own work, and what two databases of OpenCode tell counts once"
     },
+    "report.command-of-rtk-counts-in-one-session": {
+      "evidence": [
+        "collection.rtk-savings/minutes-around-a-session",
+        "collection.rtk-savings/directories-above-and-below",
+        "collection.rtk-savings/shortest-session",
+        "collection.rtk-savings/sessions-of-the-same-length",
+        "collection.rtk-savings/sessions-that-overlap",
+        "collection.rtk-savings/dates-as-they-are-written",
+        "collection.rtk-savings/directories-as-they-are-spelled",
+        "collection.rtk-savings/many-commands-that-are-alike",
+        "collection.rtk-savings/shorter-session-that-comes-later",
+        "collection.rtk-savings/session-that-is-retired",
+        "collection.rtk-savings/counts-that-are-none"
+      ],
+      "packet": "C1",
+      "source": "packages/local-collectors/src/rtk-enrichment.ts",
+      "statement": "In one collection, what RTK saved with a command counts in the shortest Session of its place and time, and in no other one"
+    },
     "report.unchanged-capture-renews-only-its-term": {
       "evidence": [
         "collection.claude-histories/unchanged-histories-write-nothing",
         "collection.codex-histories/unchanged-histories-write-nothing",
-        "collection.opencode-histories/unchanged-histories-write-nothing"
+        "collection.opencode-histories/unchanged-histories-write-nothing",
+        "collection.rtk-savings/unchanged-histories-write-nothing"
       ],
       "packet": "P",
       "source": "packages/usage-store/src/served-report-store.ts",
@@ -485,7 +504,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 212,
+      "covered": 238,
       "pending": 0
     },
     "cli.command": {
@@ -493,8 +512,8 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 22,
-      "pending": 43
+      "covered": 27,
+      "pending": 38
     },
     "engine.command": {
       "covered": 13,
@@ -517,8 +536,8 @@
       "pending": 4
     },
     "store.object": {
-      "covered": 145,
-      "pending": 16
+      "covered": 146,
+      "pending": 15
     },
     "store.query": {
       "covered": 0,
@@ -569,7 +588,7 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 30,
+      "covered": 31,
       "pending": 32
     }
   },
@@ -1020,11 +1039,28 @@
       },
       "rtk.savings": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": ["collection.rtk-savings/source-states"],
+          "degraded": [
+            "collection.rtk-savings/what-was-left-out-is-said",
+            "collection.rtk-savings/savings-that-stay",
+            "collection.rtk-savings/served-savings"
+          ],
+          "disabled": [
+            "collection.rtk-savings/source-states",
+            "collection.rtk-savings/served-savings"
+          ],
+          "healthy": [
+            "collection.rtk-savings/source-states",
+            "collection.rtk-savings/commands-of-a-session",
+            "collection.rtk-savings/savings-that-change-in-part",
+            "collection.rtk-savings/savings-as-they-are-printed",
+            "collection.rtk-savings/log-of-a-running-rtk",
+            "collection.rtk-savings/session-that-goes-on",
+            "collection.rtk-savings/database-at-another-place",
+            "collection.rtk-savings/session-that-codex-alone-tells",
+            "collection.rtk-savings/engine-that-serves"
+          ],
+          "resumed": ["collection.rtk-savings/new-while-disabled"]
         },
         "packet": "C1"
       }
@@ -2063,7 +2099,12 @@
       "table usage_row_enrichments": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": [
+            "collection.rtk-savings/commands-of-a-session",
+            "collection.rtk-savings/savings-that-change-in-part",
+            "collection.rtk-savings/savings-are-read-back",
+            "collection.rtk-savings/savings-that-stay"
+          ]
         },
         "packet": "B3"
       },

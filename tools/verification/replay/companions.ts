@@ -5,7 +5,7 @@ import { killIfRunning } from '../sandbox/processes';
 import type { Sandbox } from '../sandbox/sandbox';
 
 /** The programs of `sandbox/` that a scenario may start beside the application. */
-export type CompanionProgram = 'opencode-writer.ts';
+export type CompanionProgram = 'database-writer.ts';
 
 /** A program that works on its own files while the application reads them, as a coding tool does. */
 export interface Companion {

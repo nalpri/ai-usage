@@ -8,6 +8,7 @@ import { engineRequest } from './synthetic';
 export const asking = (sequence: number, command: JsonValue) =>
   ({ kind: 'engine-once', request: engineRequest(sequence, command) }) as const;
 
+/** `null` asks for the histories of every harness. */
 export const collecting = (sequence: number, harness: string | null) =>
   asking(sequence, { command: 'collect-fresh-report', harness, includeCursor: false });
 
