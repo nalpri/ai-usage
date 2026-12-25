@@ -1,5 +1,5 @@
 import type { JsonValue } from '../digest';
-import type { ToolBehaviour } from '../sandbox/fake-tools';
+import type { ScriptedAnswer, ToolBehaviour } from '../sandbox/fake-tools';
 import type { Fixture } from '../sandbox/fixture';
 import { CHECKOUT, SLOW_CHECKOUT } from './reviews';
 import { MACHINE } from './synthetic';
@@ -16,36 +16,42 @@ export const CANDIDATE = NAMED;
 export const OTHER_CANDIDATE = `${NAMED}:model:1:${OTHER_MODEL}`;
 
 const ACCOUNT_FILE = 'claude/account.json';
-const signedInTo = (orgId: string): Fixture['files'] => ({
-  [`<work>/${ACCOUNT_FILE}`]: {
-    content: JSON.stringify({ authMethod: 'claude.ai', email: 'synthetic@example.invalid', loggedIn: true, orgId }),
-  },
+const accountIs = (account: { readonly [key: string]: JsonValue }): Fixture['files'] => ({
+  [`<work>/${ACCOUNT_FILE}`]: { content: JSON.stringify(account) },
 });
+const signedInTo = (orgId: string, authMethod = 'claude.ai'): Fixture['files'] =>
+  accountIs({ authMethod, email: 'synthetic@example.invalid', loggedIn: true, orgId });
 
 /** Somebody signs in to another account between two actions. */
 export const SIGNED_IN_ELSEWHERE = signedInTo('another-organization');
+export const SIGNED_OUT = accountIs({ loggedIn: false });
 export const SIGNED_IN_AGAIN = signedInTo('synthetic-organization');
+/** The same account, with a key that every request is paid by. */
+export const SIGNED_IN_BY_KEY = signedInTo('synthetic-organization', 'api_key');
 
 /** The session of the harness that did the review, as it names it. */
 export const REVIEW_SESSION = '60000000-0000-4000-8000-000000000001';
-const lines = (...events: readonly JsonValue[]): string => events.map((event) => `${JSON.stringify(event)}\n`).join('');
-const STARTED = { model: MODEL, session_id: REVIEW_SESSION, subtype: 'init', type: 'system' };
+export const lines = (...events: readonly JsonValue[]): string =>
+  events.map((event) => `${JSON.stringify(event)}\n`).join('');
+export const STARTED = { model: MODEL, session_id: REVIEW_SESSION, subtype: 'init', type: 'system' };
 export const REVIEW = 'The total starts at one.';
-const REVIEWED = lines(STARTED, {
-  duration_ms: 1200,
+/** Longer than any play goes on, so that no clock beside it can measure this. */
+export const SAID_MS = 41_007;
+export const RESULT = {
+  duration_ms: SAID_MS,
   is_error: false,
   num_turns: 3,
   result: REVIEW,
   session_id: REVIEW_SESSION,
   subtype: 'success',
   type: 'result',
-});
+};
 
+/** What its help names. It takes `--max-turns` too, and does not say so. */
 const FLAGS = [
   '--allowedTools',
   '--disallowedTools',
   '--effort',
-  '--max-turns',
   '--model',
   '--output-format',
   '--permission-mode',
@@ -60,28 +66,44 @@ const FLAGS = [
 
 /** Long enough for the application to have answered whoever asked for the review, and for them to look at it once. */
 const THINKS_MS = 1000;
-const reviewing = { afterMs: THINKS_MS, asked: ['-p'], reads: true } as const;
+const REVIEWING = { asked: ['-p'], reads: true } as const;
 
-/** A signed-in Claude. Its review of one checkout ends by itself, and that of any other one goes on. */
-export const reviewingClaude: ToolBehaviour = {
+const HELP_FILE = 'claude/help.txt';
+/** What its help says, without some of it. */
+export const helpFile = (...without: readonly string[]): Fixture['files'] => ({
+  [`<work>/${HELP_FILE}`]: { content: `${FLAGS.filter((flag) => !without.includes(flag)).join('\n')}\n` },
+});
+
+/** A signed-in Claude that reviews in one of these ways. Each of them is asked for a review, and reads the whole of it. */
+export const clientOf = (...reviews: readonly Omit<ScriptedAnswer, 'asked' | 'reads'>[]): ToolBehaviour => ({
   answers: [
     { asked: ['--version'], stdout: '2.1.303 (Claude Code)\n' },
-    { asked: ['--help'], stdout: `${FLAGS.join('\n')}\n` },
+    { asked: ['--help'], stdoutOf: `/work/${HELP_FILE}` },
     { asked: ['auth', 'status'], stdoutOf: `/work/${ACCOUNT_FILE}` },
-    { ...reviewing, stdoutOf: '/work/claude<directory>/review.jsonl' },
-    { ...reviewing, stays: true, stdout: lines(STARTED) },
+    ...reviews.map((review) => ({ ...REVIEWING, ...review })),
   ],
   kind: 'script',
-};
+});
+
+const thinking = { afterMs: THINKS_MS, tellsVariables: true } as const;
+/** Its review of one checkout ends by itself, and that of any other one goes on. */
+export const reviewingClaude = clientOf(
+  { ...thinking, stdoutOf: '/work/claude<directory>/review.jsonl' },
+  { ...thinking, stays: true, stdout: lines(STARTED) },
+);
 
 export const reviewerFiles: Fixture['files'] = {
   ...SIGNED_IN_AGAIN,
-  [`<work>/claude${CHECKOUT}/review.jsonl`]: { content: REVIEWED },
+  ...helpFile(),
+  [`<work>/claude${CHECKOUT}/review.jsonl`]: { content: lines(STARTED, RESULT) },
 };
 
-/** What the owner of the machine wrote down: who may review, on which account, and where. */
-export const reviewerSettings = {
-  delegation: { routes: [{ accountScope: ACCOUNT_SCOPE, context: 'personal', harness: 'claude-code' }] },
+/** What the owner of the machine wrote down: who may review, on which account, how many at once, and where. */
+export const reviewerSettingsFor = (atOnce: number, checkouts: readonly string[]) => ({
+  delegation: {
+    defaults: { maxConcurrentPerPool: atOnce },
+    routes: [{ accountScope: ACCOUNT_SCOPE, context: 'personal', harness: 'claude-code' }],
+  },
   routing: {
     executors: [
       {
@@ -99,14 +121,15 @@ export const reviewerSettings = {
         targets: [{ kind: 'any-local-session' }],
       },
     ],
-    reviewTargets: [CHECKOUT, SLOW_CHECKOUT].map((checkoutPath) => ({ checkoutPath })),
+    reviewTargets: checkouts.map((checkoutPath) => ({ checkoutPath })),
   },
   // The application asks the tool itself for its quotas otherwise, in a conversation that no fake tool has.
   sourcePolicies: { 'claude.usage-limits': { enabled: false } },
-};
+});
+export const reviewerSettings = reviewerSettingsFor(1, [CHECKOUT, SLOW_CHECKOUT]);
 
 /** What is left of the subscription, as Claude tells it. */
-export const claudeQuota = (observedAt: string, resetsAt: string): JsonValue => ({
+export const claudeQuota = (observedAt: string, resetsAt: string, remainingPercent = 80): JsonValue => ({
   observation: {
     accountScope: null,
     machineId: MACHINE.id,
@@ -125,12 +148,24 @@ export const claudeQuota = (observedAt: string, resetsAt: string): JsonValue => 
         id: 'session',
         label: '5h',
         limitSeconds: null,
-        remainingPercent: 80,
+        remainingPercent,
         resetsAt,
         scope: 'global',
-        usedPercent: 20,
+        usedPercent: 100 - remainingPercent,
+      },
+      // Used up, and not for the model that reviews.
+      {
+        blocked: true,
+        group: '7d',
+        id: 'weekly-opus',
+        label: '7d Opus',
+        limitSeconds: null,
+        remainingPercent: 0,
+        resetsAt,
+        scope: 'model',
+        usedPercent: 100,
       },
     ],
   },
-  sourceEventKey: 'synthetic-event-1',
+  sourceEventKey: `synthetic-event-${observedAt}`,
 });

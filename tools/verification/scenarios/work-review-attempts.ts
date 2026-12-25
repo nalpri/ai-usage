@@ -1,7 +1,7 @@
 import type { JsonValue } from '../digest';
 import { type Conversation, NO_EFFECTS, type Observation, recordOf, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
-import { besideEngine, leftToChance, page, pageAnswer } from './delegations';
+import { besideEngine, leftToChance, page, pageAnswer, qualify } from './delegations';
 import { engineCommand } from './engine-requests';
 import { effectsOfActions, listIn, pick, type Row, responsesOf, rowsOf } from './projections';
 import {
@@ -24,7 +24,7 @@ import {
   starting,
   stopping,
 } from './review-attempts';
-import { CHECKOUT, HEAD, PARENT, SLOW_CHECKOUT } from './reviews';
+import { CHECKOUT, HEAD, PARENT, reviewRequest, SLOW_CHECKOUT } from './reviews';
 import { sharedCases } from './shared-cases';
 import { stepsOf } from './step-results';
 import {
@@ -32,17 +32,19 @@ import {
   OTHER_CANDIDATE,
   REVIEW,
   REVIEW_SESSION,
+  SAID_MS,
   SIGNED_IN_AGAIN,
   SIGNED_IN_ELSEWHERE,
 } from './synthetic-reviewer';
 
 const DONE = { desktopSessionId: null, ...SESSION.done };
 const REVIEWING = { action: 'read-only-review', command: 'start-review-attempt' };
+const NOBODYS_REVIEW = { ...REVIEWING, candidateId: 'declared:nobody', target: DONE };
 
 /** What a program asks the engine without a page. The last four are no commands. */
 const COMMANDS = [
   { command: 'qualify-review-routing', target: DONE },
-  { ...REVIEWING, candidateId: 'declared:nobody', target: DONE },
+  NOBODYS_REVIEW,
   { attemptId: NOBODYS, command: 'stop-review-attempt' },
   { attemptId: NOBODYS, command: 'release-review-reservation' },
   { command: 'qualify-review-routing' },
@@ -83,6 +85,8 @@ const handedTo = ({ arguments: given, requests }: Conversation): JsonValue => {
     mode: [...after(given, '--permission-mode')],
     settings: [...after(given, '--setting-sources')],
     tools: [...after(given, '--tools')],
+    turns: [...after(given, '--max-turns')],
+    variables: valueAt(started ?? null, ['variables']) ?? null,
   };
 };
 
@@ -96,6 +100,9 @@ const HANDED = {
   namesBothCommits: true,
   settings: [''],
   tools: ['Read', 'Grep', 'Glob'],
+  turns: ['8'],
+  // Nothing that the application is configured with, and nothing else that somebody has in their environment.
+  variables: ['HOME', 'LANG', 'PATH', 'TZ', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME'],
 };
 const FINISHED = {
   isReserved: false,
@@ -169,7 +176,7 @@ export const workReviewAttempts: Scenario = {
     {
       expected: {
         coverage: ['src/total.ts', 'complete'],
-        durationMs: 1200,
+        durationMs: SAID_MS,
         nativeSessionId: REVIEW_SESSION,
         numTurns: 3,
         range: [PARENT, HEAD],
@@ -198,7 +205,7 @@ export const workReviewAttempts: Scenario = {
       expected: {
         otherModel: { reused: true, state: 'running' },
         same: { reused: true, state: 'running' },
-        started: { reused: false, state: 'starting' },
+        started: { reused: false, state: 'begun' },
         stopped: ['requested', 'already-ended'],
       },
       id: 'work.review-attempts/acts-once',
@@ -229,7 +236,11 @@ export const workReviewAttempts: Scenario = {
       expected: {
         // The account is at work, and does one review at a time.
         beside: 'pool-busy',
+        // Nor does it do one that a program asks for.
+        besideHandedOver: [['pool-busy']],
         elsewhere: 'target-not-allowed',
+        // Its latest commit is under review already, for another Session.
+        neighbour: 'target-reserved',
         nobody: 'no-declaration',
         // What is known of the subscription was read before somebody else was signed in.
         signedInAgain: 'policy-refused',
@@ -239,7 +250,11 @@ export const workReviewAttempts: Scenario = {
       id: 'work.review-attempts/refused',
       project: (observation) => ({
         beside: outcomeOf(observation, 'stopped', 'beside'),
+        besideHandedOver: listIn(stepsOf(observation, 'stopped')['handed over'] ?? null, ['stdout', 'routes'])
+          .slice(0, 1)
+          .map(({ blockers }) => blockers ?? null),
         elsewhere: outcomeOf(observation, 'reviewed again', 'refused', 1),
+        neighbour: outcomeOf(observation, 'stopped', 'neighbour'),
         nobody: outcomeOf(observation, 'reviewed again', 'refused'),
         signedInAgain: outcomeOf(observation, 'signed in again', 'start'),
         signedInElsewhere: outcomeOf(observation, 'signed in elsewhere', 'start'),
@@ -262,23 +277,33 @@ export const workReviewAttempts: Scenario = {
         ['BAD_REQUEST', ['candidateId']],
         ['BAD_REQUEST', ['attemptId']],
         ['BAD_REQUEST', ['attemptId']],
+        // The question for what the owner allows has no parts, and takes none.
+        ['BAD_REQUEST', ['target']],
       ],
       id: 'work.review-attempts/no-questions',
       project: (observation) =>
-        [0, 1, 2, 3, 4].map((question) => {
+        [0, 1, 2, 3, 4, 5].map((question) => {
           const { code, data = null } = questionsOf(observation, 'reviewed again', 'no questions', question) as Row;
           return [code ?? null, valueAt(data, ['issues', 0, 'path']) ?? null];
         }),
     },
     {
+      // The same command under its number is the one that was given before, and another one cannot have that number.
       expected: {
+        answers: [
+          ...Array.from({ length: 4 }, () => [200, 'accepted']),
+          ...Array.from({ length: 4 }, () => [400, 'Usage engine command is invalid.']),
+          [200, 'coalesced'],
+          [200, 'A command ID cannot be reused for another command.'],
+        ],
+        attempts: 1,
         ends: [
           { kind: 'routing-qualification', reason: null, result: null },
           { kind: 'review-attempt', reason: 'no-declaration', result: 'refused' },
           { kind: 'review-attempt-stop', reason: null, result: 'not-owned' },
           { kind: 'review-reservation-release', reason: null, result: 'not-held' },
+          { kind: 'review-attempt', reason: 'no-declaration', result: 'refused' },
         ],
-        statuses: [200, 200, 200, 200, 400, 400, 400, 400],
       },
       id: 'work.review-attempts/asked-directly',
       project: (observation) => ({
@@ -290,12 +315,20 @@ export const workReviewAttempts: Scenario = {
             result: valueAt(output, ['result']) ?? valueAt(output, ['attempt', 'state']) ?? null,
           };
         }),
-        statuses: responsesOf(observation, 'asked directly').map(({ status }) => status),
+        answers: responsesOf(observation, 'asked directly').map((response) => [
+          response.status,
+          valueAt(response.body, ['admission']) ?? valueAt(response.body, ['error', 'message']) ?? null,
+        ]),
+        attempts: new Set(
+          listIn(recordOf(observation, 'asked directly').result, ['ends'])
+            .map((end) => valueAt(end, [0, 'output', 'attempt', 'attemptId']))
+            .filter((attempt) => attempt !== undefined),
+        ).size,
       }),
     },
     {
       // A refusal is kept like any other review, so that a page can say why there is none. A second request is not kept.
-      expected: { failed: 1, finished: 2, refused: 7 },
+      expected: { failed: 1, finished: 2, refused: 8 },
       id: 'work.review-attempts/kept',
       project: (observation) => {
         const states = rowsOf(observation, 'signed in again', 'review_attempts').map(({ state }) => String(state));
@@ -341,6 +374,7 @@ export const workReviewAttempts: Scenario = {
           starting(SESSION.done, ''),
           ['workAttempts.stop', {}],
           ['workAttempts.release', {}],
+          ['workRouting.context', { target: 'claude' }],
         ),
       }),
       instant(4),
@@ -353,6 +387,8 @@ export const workReviewAttempts: Scenario = {
         same: start(SESSION.slow),
         'other model': start(SESSION.slow, OTHER_CANDIDATE),
         beside: start(SESSION.beside),
+        'handed over': qualify(reviewRequest()),
+        neighbour: start(SESSION.neighbour),
         stop: page(
           stopping('started'),
           ['workAttempts.stop', { attemptId: NOBODYS }],
@@ -370,13 +406,24 @@ export const workReviewAttempts: Scenario = {
     );
     await play(
       'asked directly',
-      { kind: 'engine-http', requests: COMMANDS.map((command, index) => engineCommand(index + 1, command)) },
+      {
+        kind: 'engine-http',
+        requests: [
+          ...COMMANDS.map((command, index) => engineCommand(index + 1, command)),
+          // The second one again under its number, as it was and with another body.
+          engineCommand(2, NOBODYS_REVIEW),
+          engineCommand(2, { ...NOBODYS_REVIEW, candidateId: CANDIDATE }),
+        ],
+      },
       instant(7),
     );
     await write(SIGNED_IN_ELSEWHERE);
     await play(
       'signed in elsewhere',
-      besideEngine({ qualified: page(qualifying(SESSION.done)), start: start(SESSION.done) }),
+      besideEngine({
+        qualified: page(qualifying(SESSION.done)),
+        start: start(SESSION.done),
+      }),
       instant(8),
     );
     await write(SIGNED_IN_AGAIN);

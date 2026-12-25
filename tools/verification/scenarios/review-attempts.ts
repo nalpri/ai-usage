@@ -1,6 +1,7 @@
 import type { JsonValue } from '../digest';
 import { type Awaited, type Conversation, type Observation, type Step, valueAt } from '../replay/action';
 import type { Player } from '../replay/replay';
+import type { ToolBehaviour } from '../sandbox/fake-tools';
 import type { Fixture } from '../sandbox/fixture';
 import { page, pageAnswer } from './delegations';
 import { listIn, type Row } from './projections';
@@ -22,6 +23,7 @@ const RESETS_AT = new Date(Date.UTC(2026, 6, 15, 13)).toISOString();
 
 const SLOW_SESSION = '40000000-0000-4000-8000-000000000003';
 const SESSION_ELSEWHERE = '40000000-0000-4000-8000-000000000004';
+const NEIGHBOUR = '40000000-0000-4000-8000-000000000005';
 
 /** Sessions whose work somebody wants to have reviewed. */
 export const SESSION = {
@@ -29,34 +31,48 @@ export const SESSION = {
   beside: { harness: 'codex', sourceSessionId: WORK.otherSession },
   /** In a checkout whose review comes to its end. */
   done: { harness: 'claude', sourceSessionId: WORK.session },
+  /** In the checkout whose review goes on. */
+  neighbour: { harness: 'claude', sourceSessionId: NEIGHBOUR },
   /** In a checkout that the owner of the machine did not name. */
   elsewhere: { harness: 'claude', sourceSessionId: SESSION_ELSEWHERE },
   /** In a checkout whose review goes on until somebody stops it. */
   slow: { harness: 'claude', sourceSessionId: SLOW_SESSION },
   unknown: { harness: 'claude', sourceSessionId: '40000000-0000-4000-8000-000000000009' },
 } as const;
-type Target = (typeof SESSION)[keyof typeof SESSION];
+type Target = Readonly<Record<'harness' | 'sourceSessionId', string>>;
 
 /** A review that nobody ever asked for. */
 export const NOBODYS = '50000000-0000-4000-8000-000000000001';
 
-const transcript = (id: string, project: string): Fixture['files'] =>
+export const transcript = (id: string, project: string): Fixture['files'] =>
   claudeTranscript({ at: WORK.stoppedAt, id, inputTokens: 100, outputTokens: 10, project });
 
-/** A machine whose owner allows one Claude account to review two checkouts. */
-export const reviewFixture = (id: string): Fixture => ({
+/** What is different about a machine whose owner wrote down who may review what. */
+interface Machine {
+  readonly claude?: ToolBehaviour;
+  readonly files?: Fixture['files'];
+  readonly git?: ToolBehaviour;
+  readonly settings?: object;
+}
+
+/** Unless something else is said, one Claude account may review two checkouts. */
+export const reviewFixture = (
+  id: string,
+  { claude = reviewingClaude, files = {}, git = gitTool, settings = reviewerSettings }: Machine = {},
+): Fixture => ({
   files: {
     ...machineFiles,
     ...checkoutFiles,
     ...reviewerFiles,
     ...workHistoryFiles,
     ...transcript(SLOW_SESSION, 'slow'),
-    // No directory: the second one of two replays has its own places below /work/elsewhere.
+    ...transcript(NEIGHBOUR, 'slow'),
     ...transcript(SESSION_ELSEWHERE, 'unlisted'),
-    '.config/ai-usage/config.json': { content: `${JSON.stringify(reviewerSettings, null, 2)}\n` },
+    ...files,
+    '.config/ai-usage/config.json': { content: `${JSON.stringify(settings, null, 2)}\n` },
   },
   id,
-  tools: { claude: reviewingClaude, git: gitTool },
+  tools: { claude, git },
   version: 1,
 });
 
@@ -74,7 +90,7 @@ export const qualifying = (target: Target) => ['workRouting.qualify', { target }
 export const attemptsOn = (target: Target): Step => page(['workAttempts.list', { target }]);
 
 /** The review that an earlier step was given, one of an earlier action by its name too. */
-const attemptOf = (started: string): string => `<from ${started}: answers/0/value/data/attemptId>`;
+export const attemptOf = (started: string): string => `<from ${started}: answers/0/value/data/attemptId>`;
 export const stopping = (started: string) => ['workAttempts.stop', { attemptId: attemptOf(started) }] as const;
 export const releasing = (started: string) => ['workAttempts.release', { attemptId: attemptOf(started) }] as const;
 
