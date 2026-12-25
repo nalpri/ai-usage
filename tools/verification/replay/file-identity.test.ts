@@ -26,7 +26,7 @@ const looking = () => {
   };
 };
 const [A, B] = ['<file /work/a.jsonl>', '<file /work/b.jsonl>'];
-const WAS_A = '<file that was /work/a.jsonl>';
+const [WAS_A, SECOND_WAS_A] = ['<file 1 that was /work/a.jsonl>', '<file 2 that was /work/a.jsonl>'];
 
 test('a row that is left alone points to the file that was there, not to the one that replaced it', () => {
   const { filesIn, there } = looking();
@@ -34,9 +34,39 @@ test('a row that is left alone points to the file that was there, not to the one
   expect(filesIn(storeOf(cursor(10)))).toEqual([A]);
   there({ 11: 'a.jsonl' });
   expect(filesIn(storeOf(cursor(10), cursor(11)))).toEqual([WAS_A, A]);
-  // Replaced once more, by a file that has the first number again.
+});
+
+test('the files that were at one path after each other are told apart, in the order in which they went', () => {
+  for (const third of [12, 10]) {
+    const { filesIn, there } = looking();
+    there({ 10: 'a.jsonl' });
+    filesIn(storeOf(cursor(10)));
+    there({ 11: 'a.jsonl' });
+    filesIn(storeOf(cursor(10), cursor(11)));
+    // The host may give the first number again.
+    there({ [third]: 'a.jsonl' });
+    expect(filesIn(storeOf(cursor(10), cursor(11), cursor(third, 2)))).toEqual([WAS_A, SECOND_WAS_A, A]);
+    expect(filesIn(storeOf(cursor(11)))).toEqual([SECOND_WAS_A]);
+  }
+});
+
+test('a file that no row pointed to counts among those that went', () => {
+  const { filesIn, there } = looking();
   there({ 10: 'a.jsonl' });
-  expect(filesIn(storeOf(cursor(10), cursor(11)))).toEqual([WAS_A, WAS_A]);
+  there({ 11: 'a.jsonl', 12: 'b.jsonl' });
+  filesIn(storeOf(cursor(11)));
+  there({ 12: 'b.jsonl' });
+  expect(filesIn(storeOf(cursor(11), cursor(12)))).toEqual([SECOND_WAS_A, B]);
+});
+
+test('a row that pointed to nothing goes on doing so when a new file gets its numbers', () => {
+  const { filesIn, there } = looking();
+  there({});
+  expect(filesIn(storeOf(cursor(10)))).toEqual([10]);
+  there({ 10: 'a.jsonl' });
+  expect(filesIn(storeOf(cursor(10), cursor(10, 2)))).toEqual([10, A]);
+  there({});
+  expect(filesIn(storeOf(cursor(10), cursor(10, 2)))).toEqual([10, WAS_A]);
 });
 
 test('whether the host gives the number of a file that is gone to another one makes no difference', () => {
