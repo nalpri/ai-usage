@@ -25,7 +25,10 @@ export const APPROVED_BEHAVIOURS: readonly ApprovedBehaviour[] = [
       to: `const servedProjectionChanged =
     (changed || result?.servedProjectionChanged === true) && !unavailable && !job.sourceId.endsWith('.usage-limits');`,
     },
-    cases: ['quota.provider-poll/reading-publishes-no-report'],
+    cases: [
+      'quota.provider-poll/reading-publishes-no-report',
+      'collection.codex-quotas/reading-of-a-rollout-publishes-no-report',
+    ],
     decision: 'plans/163-rust-backend-and-static-web.md, packet Q',
     id: 'a-quota-reading-publishes-no-report',
     rationale:
