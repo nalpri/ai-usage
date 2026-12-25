@@ -3,14 +3,17 @@
   "attemptBudget": 3,
   "behaviours": [
     "What Claude Desktop says of its Sessions: what is kept of it, what is left out, and when its title names a Session in the report",
-    "What Git says of the checkouts that Sessions worked in, and how it is asked"
+    "What Git says of the checkouts that Sessions worked in, and how it is asked",
+    "What the page of tasks says of each: where it stands, what is next, since when it waits, and what its sources could not tell"
   ],
   "checks": [
     "H10.collection-desktop-registry",
     "H10.collection-checkouts",
     "H10.collection-checkouts-without-git",
+    "H10.web-work",
     "H10.detects-desktop-mutations",
-    "H10.detects-checkout-mutations"
+    "H10.detects-checkout-mutations",
+    "H10.detects-work-mutations"
   ],
   "data": [],
   "forbiddenEffects": [
