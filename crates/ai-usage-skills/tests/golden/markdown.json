@@ -1,0 +1,767 @@
+[
+  {
+    "text": "---\nname: example-skill\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"}],\"markdown\":\"Text\\n\",\"name\":\"example-skill\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\nname: \"example-skill\"\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"}],\"markdown\":\"Text\\n\",\"name\":\"example-skill\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\nname: another-one\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"}],\"markdown\":\"Text\\n\",\"name\":\"another-one\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\nname: \n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":[]}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 6
+  },
+  {
+    "text": "---\nname: ''\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"\"}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\nname: true\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":true}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\ndescription: What it is for\n---\nText\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"Text\\n\",\"description\":\"What it is for\"}}",
+    "tokens": 11
+  },
+  {
+    "text": "---\ndescription: 'Quoted: with a colon'\n---\nText\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"}],\"markdown\":\"Text\\n\",\"description\":\"Quoted: with a colon\"}}",
+    "tokens": 11
+  },
+  {
+    "text": "---\ndescription: \"one mark\n---\nText\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\\\"one mark\"}],\"markdown\":\"Text\\n\",\"description\":\"\\\"one mark\"}}",
+    "tokens": 9
+  },
+  {
+    "text": "---\ndescription: \"\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\"}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\ndescription:\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":[]}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 6
+  },
+  {
+    "text": "---\ndescription: >-\n  folded text\n  over lines\n---\nText\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"}],\"markdown\":\"Text\\n\",\"description\":\">-\"}}",
+    "tokens": 13
+  },
+  {
+    "text": "---\ndescription: false\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":false}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\n description :  odd blanks \n---\nText\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"odd blanks\"}],\"markdown\":\"Text\\n\",\"description\":\"odd blanks\"}}",
+    "tokens": 10
+  },
+  {
+    "text": "---\ndisable-model-invocation: true\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":true}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\ndisable-model-invocation: \"true\"\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\ndisable-model-invocation: false\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\nallowed-tools:\n  - Read\n  -\n  -  Grep  \n\t- Bash\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[\"Read\"]}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 15
+  },
+  {
+    "text": "---\nallowed-tools:\n\n  - Read\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[]}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 9
+  },
+  {
+    "text": "---\nmetadata:\n  key: value\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"metadata\",\"kind\":\"known-extension\",\"value\":[]}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 9
+  },
+  {
+    "text": "---\nlicense: MIT\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\nmade-up: 3\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\nmade-up:\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":[]}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 6
+  },
+  {
+    "text": "---\n: no key\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: \",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"\",\"kind\":\"unknown-extension\",\"value\":\"no key\"}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 9
+  },
+  {
+    "text": "---\n  indented: yes\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"Text\\n\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\n\ttab: yes\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: tab\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"tab\",\"kind\":\"unknown-extension\",\"value\":\"yes\"}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\n# a remark\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"Text\\n\"}}",
+    "tokens": 9
+  },
+  {
+    "text": "---\n- a list: item\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: - a list\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"- a list\",\"kind\":\"unknown-extension\",\"value\":\"item\"}],\"markdown\":\"Text\\n\"}}",
+    "tokens": 10
+  },
+  {
+    "text": "---\nno colon\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"Text\\n\"}}",
+    "tokens": 7
+  },
+  {
+    "text": "---\n\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"Text\\n\"}}",
+    "tokens": 5
+  },
+  {
+    "text": "---\n   \n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"Text\\n\"}}",
+    "tokens": 5
+  },
+  {
+    "text": "---\nname: ends with a return\r\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"ends with a return\"}],\"markdown\":\"Text\\n\",\"name\":\"ends with a return\"}}",
+    "tokens": 11
+  },
+  {
+    "text": "---\n--- not the end\n---\nText\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"Text\\n\"}}",
+    "tokens": 10
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\none  \"\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"one  \\\"\\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 15
+  },
+  {
+    "text": "é ",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"é \"}}",
+    "tokens": 2
+  },
+  {
+    "text": "---\n---\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\n---\\n\"}}",
+    "tokens": 3
+  },
+  {
+    "text": "---\ndisable-model-invocation: true\n---\n\r\n\r\né \"'# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":true}],\"markdown\":\"\\r\\n\\r\\né \\\"'# End\\n\"}}",
+    "tokens": 10
+  },
+  {
+    "text": "''🙂 🙂 é \r\n' \n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"''🙂 🙂 é \\r\\n' \\n\"}}",
+    "tokens": 6
+  },
+  {
+    "text": "---\nname: true\ndescription: \"one mark\ndescription: \"\ndescription:\ndisable-model-invocation: true\nmetadata:\n  key: value\n\ttab: yes\n- a list: item\n--- text",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: tab\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: - a list\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":true},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\\\"one mark\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":true},{\"key\":\"metadata\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"tab\",\"kind\":\"unknown-extension\",\"value\":\"yes\"},{\"key\":\"- a list\",\"kind\":\"unknown-extension\",\"value\":\"item\"}],\"markdown\":\" text\",\"description\":\"\\\"one mark\"}}",
+    "tokens": 30
+  },
+  {
+    "text": "---\nname: another-one\ndescription: \"\nlicense: MIT\n: no key\n   \n--- not the end\n---\n🙂 é \r\nthree\ntwo\t",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: \",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"\",\"kind\":\"unknown-extension\",\"value\":\"no key\"}],\"markdown\":\" not the end\\n---\\n🙂 é \\r\\nthree\\ntwo\\t\",\"name\":\"another-one\"}}",
+    "tokens": 26
+  },
+  {
+    "text": "---\ndescription: 'Quoted: with a colon'\ndescription: \"one mark\ndescription: false\ndisable-model-invocation: \"true\"\nallowed-tools:\n  - Read\n  -\n  -  Grep  \n\t- Bash\n# a remark\n--- not the end\n---\n\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\\\"one mark\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":false},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[\"Read\"]}],\"markdown\":\" not the end\\n---\\n\\n\",\"description\":\"Quoted: with a colon\"}}",
+    "tokens": 40
+  },
+  {
+    "text": "---\ndescription: \"one mark\ndescription:\n description :  odd blanks \ndisable-model-invocation: true\n  indented: yes\nno colon\n   \nname: ends with a return\r",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\ndescription: \\\"one mark\\ndescription:\\n description :  odd blanks \\ndisable-model-invocation: true\\n  indented: yes\\nno colon\\n   \\nname: ends with a return\\r\"}}",
+    "tokens": 27
+  },
+  {
+    "text": "---\nname: another-one\ndescription: >-\n  folded text\n  over lines\ndescription: false\ndisable-model-invocation: \"true\"\n  indented: yes\n---\n \n",
+    "answer": "{\"diagnostics\":[{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":false},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"}],\"markdown\":\" \\n\",\"name\":\"another-one\",\"description\":\">-\"}}",
+    "tokens": 23
+  },
+  {
+    "text": "---\nname: another-one\nmade-up: 3\nno colon\n\n--- not the end\n---\né - 🙂 : \" \r\n\r\n: \n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"}],\"markdown\":\" not the end\\n---\\né - 🙂 : \\\" \\r\\n\\r\\n: \\n\",\"name\":\"another-one\"}}",
+    "tokens": 26
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n'- : : \n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"'- : : \\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 17
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n- 🙂 ﻿\"\"",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"- 🙂 ﻿\\\"\\\"\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 17
+  },
+  {
+    "text": "---\nname: \nname: true\nallowed-tools:\n\n  - Read\nmetadata:\n  key: value\nmade-up: 3\n  indented: yes\n   ",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\nname: \\nname: true\\nallowed-tools:\\n\\n  - Read\\nmetadata:\\n  key: value\\nmade-up: 3\\n  indented: yes\\n   \"}}",
+    "tokens": 19
+  },
+  {
+    "text": "---\n---\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\n---\\n\"}}",
+    "tokens": 3
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n'\"🙂 : ",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"'\\\"🙂 : \",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 15
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 13
+  },
+  {
+    "text": "---\r\nname: \ndescription:\n description :  odd blanks \ndisable-model-invocation: true\ndisable-model-invocation: false\nmetadata:\n  key: value\n  indented: yes\n\n--- not the end\r\n---\r\nthree\né ",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\r\\nname: \\ndescription:\\n description :  odd blanks \\ndisable-model-invocation: true\\ndisable-model-invocation: false\\nmetadata:\\n  key: value\\n  indented: yes\\n\\n--- not the end\\r\\n---\\r\\nthree\\né \"}}",
+    "tokens": 33
+  },
+  {
+    "text": " ﻿'\"two\tthree\none ",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\" ﻿'\\\"two\\tthree\\none \"}}",
+    "tokens": 5
+  },
+  {
+    "text": "---\nname: \"example-skill\"\ndescription: \"one mark\ndescription: \"\ndescription: >-\n  folded text\n  over lines\ndisable-model-invocation: true\ndisable-model-invocation: false\nallowed-tools:\n\n  - Read\nmade-up: 3\n\ttab: yes\n---\ntwo\t﻿\"- '﻿﻿",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: tab\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\\\"one mark\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":true},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"},{\"key\":\"tab\",\"kind\":\"unknown-extension\",\"value\":\"yes\"}],\"markdown\":\"two\\t﻿\\\"- '﻿﻿\",\"name\":\"example-skill\",\"description\":\"\\\"one mark\"}}",
+    "tokens": 40
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: \"\ndisable-model-invocation: false\nallowed-tools:\n  - Read\n  -\n  -  Grep  \n\t- Bash\nlicense: MIT\n: no key\n# a remark\n--- not the end\n---\n: three\n\"\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: \",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[\"Read\"]},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"\",\"kind\":\"unknown-extension\",\"value\":\"no key\"}],\"markdown\":\" not the end\\n---\\n: three\\n\\\"\\n\",\"name\":\"example-skill\"}}",
+    "tokens": 42
+  },
+  {
+    "text": "---\nname: example-skill\nname: another-one\ndescription: 'Quoted: with a colon'\ndescription: \"\ndescription: false\ndisable-model-invocation: \"true\"\ndisable-model-invocation: false\n---\n - ﻿é \"🙂 ﻿# End\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":false},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false}],\"markdown\":\" - ﻿é \\\"🙂 ﻿# End\\n\",\"name\":\"example-skill\",\"description\":\"Quoted: with a colon\"}}",
+    "tokens": 33
+  },
+  {
+    "text": "---\nlicense: MIT\n: no key\n---\né 🙂 \"é : '",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: \",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"\",\"kind\":\"unknown-extension\",\"value\":\"no key\"}],\"markdown\":\"é 🙂 \\\"é : '\"}}",
+    "tokens": 17
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\ntwo\tone three\n\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"two\\tone three\\n\\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 17
+  },
+  {
+    "text": "",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"\"}}",
+    "tokens": 0
+  },
+  {
+    "text": "",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"\"}}",
+    "tokens": 0
+  },
+  {
+    "text": "---\nname: \nname: true\ndescription: What it is for\ndescription: false\n description :  odd blanks \ndisable-model-invocation: \"true\"\nallowed-tools:\n\n  - Read\n- a list: item\nno colon\n---\n\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: - a list\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"name\",\"kind\":\"standard\",\"value\":true},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":false},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"odd blanks\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"- a list\",\"kind\":\"unknown-extension\",\"value\":\"item\"}],\"markdown\":\"\\n\",\"description\":\"What it is for\"}}",
+    "tokens": 37
+  },
+  {
+    "text": "---\ndescription: 'Quoted: with a colon'\ndescription: \"\n- a list: item\n--- not the end\n---\nthree\n'three\n - - 🙂  \r\nthree\n# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: - a list\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"- a list\",\"kind\":\"unknown-extension\",\"value\":\"item\"}],\"markdown\":\" not the end\\n---\\nthree\\n'three\\n - - 🙂  \\r\\nthree\\n# End\\n\",\"description\":\"Quoted: with a colon\"}}",
+    "tokens": 34
+  },
+  {
+    "text": "---\nname: \"example-skill\"\nname: ''\n description :  odd blanks \nlicense: MIT\nmade-up: 3\n  indented: yes\n---\n- é \r\n: é \"﻿",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"odd blanks\"},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"}],\"markdown\":\"- é \\r\\n: é \\\"﻿\",\"name\":\"example-skill\",\"description\":\"odd blanks\"}}",
+    "tokens": 29
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n- 🙂 two\t'two\ttwo\ttwo\té \r\n🙂 \n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"- 🙂 two\\t'two\\ttwo\\ttwo\\té \\r\\n🙂 \\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 23
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 13
+  },
+  {
+    "text": "---\nname: \"example-skill\"\ndescription: \"one mark\nallowed-tools:\n  - Read\n  -\n  -  Grep  \n\t- Bash\nno colon\n---\n\r\n\": 'é é \"three\n🙂 \r\n\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\\\"one mark\"},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[\"Read\"]}],\"markdown\":\"\\r\\n\\\": 'é é \\\"three\\n🙂 \\r\\n\\n\",\"name\":\"example-skill\",\"description\":\"\\\"one mark\"}}",
+    "tokens": 30
+  },
+  {
+    "text": "---\nname: \"example-skill\"\nname: true\ndescription: 'Quoted: with a colon'\ndescription: \"one mark\ndescription:\ndisable-model-invocation: true\nlicense: MIT\nmade-up:\n- a list: item\n---\n'\r\n\r\n# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":true},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\\\"one mark\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":true},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":[\"a list: item\"]}],\"markdown\":\"'\\r\\n\\r\\n# End\\n\",\"name\":\"example-skill\",\"description\":\"Quoted: with a colon\"}}",
+    "tokens": 37
+  },
+  {
+    "text": "---\nname: \"example-skill\"\nname: another-one\nname: ''\ndescription: What it is for\ndescription:\ndisable-model-invocation: false\nmetadata:\n  key: value\nname: ends with a return\r\n--- not the end\n---\ntwo\tone  'three\n\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false},{\"key\":\"metadata\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"ends with a return\"}],\"markdown\":\" not the end\\n---\\ntwo\\tone  'three\\n\\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 42
+  },
+  {
+    "text": "---\nname: example-skill\nname: \"example-skill\"\ndescription: 'Quoted: with a colon'\nlicense: MIT\nmade-up: 3\n  indented: yes\nno colon\nname: ends with a return\r\n---\n🙂 \n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"ends with a return\"}],\"markdown\":\"🙂 \\n\",\"name\":\"example-skill\",\"description\":\"Quoted: with a colon\"}}",
+    "tokens": 34
+  },
+  {
+    "text": "🙂 \r\n\r\n\r\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"🙂 \\r\\n\\r\\n\\r\\n\"}}",
+    "tokens": 2
+  },
+  {
+    "text": "---\nname: example-skill\n description :  odd blanks \ndisable-model-invocation: \"true\"\nmade-up:\n  indented: yes\n# a remark\n---\n : # End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"odd blanks\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":[]}],\"markdown\":\" : # End\\n\",\"name\":\"example-skill\",\"description\":\"odd blanks\"}}",
+    "tokens": 26
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n'\"# End\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"'\\\"# End\\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 15
+  },
+  {
+    "text": "---\ndescription: \"\n description :  odd blanks \nallowed-tools:\n  - Read\n  -\n  -  Grep  \n\t- Bash\nallowed-tools:\n\n  - Read\nmade-up: 3\n  indented: yes\n   \nname: ends with a return\r\n---\n é 'é 🙂 two\t",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"odd blanks\"},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[\"Read\"]},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"ends with a return\"}],\"markdown\":\" é 'é 🙂 two\\t\",\"name\":\"ends with a return\"}}",
+    "tokens": 45
+  },
+  {
+    "text": "---\nname: \nname: ''\ndescription: >-\n  folded text\n  over lines\ndisable-model-invocation: false\nmetadata:\n  key: value\n: no key\n   \n---\n'- two\ttwo\t- : \n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: \",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false},{\"key\":\"metadata\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"\",\"kind\":\"unknown-extension\",\"value\":\"no key\"}],\"markdown\":\"'- two\\ttwo\\t- : \\n\",\"description\":\">-\"}}",
+    "tokens": 33
+  },
+  {
+    "text": "---\ndescription:\nallowed-tools:\n  - Read\n  -\n  -  Grep  \n\t- Bash\n\n---\n# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[\"Read\"]}],\"markdown\":\"# End\\n\"}}",
+    "tokens": 18
+  },
+  {
+    "text": "---\n---\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\n---\\n\"}}",
+    "tokens": 3
+  },
+  {
+    "text": "---\nname: ''\ndescription: false\n description :  odd blanks \nlicense: MIT\n- a list: item\n---\né \n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: - a list\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":false},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"odd blanks\"},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"- a list\",\"kind\":\"unknown-extension\",\"value\":\"item\"}],\"markdown\":\"é \\n\"}}",
+    "tokens": 23
+  },
+  {
+    "text": "---\nname: ''\nname: true\nlicense: MIT\n: no key\n  indented: yes\n# a remark\n   \n---\n\r\né é one - \"one # End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: \",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":true},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"\",\"kind\":\"unknown-extension\",\"value\":\"no key\"}],\"markdown\":\"\\r\\né é one - \\\"one # End\\n\"}}",
+    "tokens": 32
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 13
+  },
+  {
+    "text": "---\r\nname: true\ndescription: \"one mark\ndescription: \"\nmetadata:\n  key: value\nno colon\n   \r\n---\r\n'\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\r\\nname: true\\ndescription: \\\"one mark\\ndescription: \\\"\\nmetadata:\\n  key: value\\nno colon\\n   \\r\\n---\\r\\n'\\n\"}}",
+    "tokens": 21
+  },
+  {
+    "text": "---\nlicense: MIT\n\nname: ends with a return\r\n---\n﻿\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"ends with a return\"}],\"markdown\":\"﻿\\n\",\"name\":\"ends with a return\"}}",
+    "tokens": 13
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\none three\ntwo\té \"two\t# End\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"one three\\ntwo\\té \\\"two\\t# End\\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 22
+  },
+  {
+    "text": "---\ndescription:\ndisable-model-invocation: \"true\"\nmetadata:\n  key: value\n\nname: ends with a return\r\n---\n\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"metadata\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"ends with a return\"}],\"markdown\":\"\\n\",\"name\":\"ends with a return\"}}",
+    "tokens": 18
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n﻿é é \n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"﻿é é \\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 15
+  },
+  {
+    "text": "---\nname: another-one\nname: true\ndescription: What it is for\ndisable-model-invocation: true\n: no key\n# a remark\n\n   \nname: ends with a return\r\n---\none two\tone : \r\none 'é # End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: \",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":true},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":true},{\"key\":\"\",\"kind\":\"unknown-extension\",\"value\":\"no key\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"ends with a return\"}],\"markdown\":\"one two\\tone : \\r\\none 'é # End\\n\",\"name\":\"another-one\",\"description\":\"What it is for\"}}",
+    "tokens": 44
+  },
+  {
+    "text": "---\nname: another-one\ndescription: What it is for\ndescription:\nallowed-tools:\n\n  - Read\nlicense: MIT\nmade-up: 3\n\ttab: yes\n- a list: item\n\nname: ends with a return\r",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\nname: another-one\\ndescription: What it is for\\ndescription:\\nallowed-tools:\\n\\n  - Read\\nlicense: MIT\\nmade-up: 3\\n\\ttab: yes\\n- a list: item\\n\\nname: ends with a return\\r\"}}",
+    "tokens": 37
+  },
+  {
+    "text": "---\nname: another-one\nname: true\ndescription: 'Quoted: with a colon'\ndescription:\nallowed-tools:\n\n  - Read\nmade-up: 3\n\nname: ends with a return\r\n--- not the end\n---\n- :   two\t\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":true},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"ends with a return\"}],\"markdown\":\" not the end\\n---\\n- :   two\\t\\n\",\"name\":\"another-one\",\"description\":\"Quoted: with a colon\"}}",
+    "tokens": 40
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\né two\t# End\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"é two\\t# End\\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 18
+  },
+  {
+    "text": "﻿---\ndisable-model-invocation: \"true\"\nlicense: MIT\n- a list: item\n   \n---\n﻿one # End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"﻿---\\ndisable-model-invocation: \\\"true\\\"\\nlicense: MIT\\n- a list: item\\n   \\n---\\n﻿one # End\\n\"}}",
+    "tokens": 18
+  },
+  {
+    "text": "---\ndescription: >-\n  folded text\n  over lines\ndescription: false\n---\n﻿ 🙂 🙂 ﻿one ",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":false}],\"markdown\":\"﻿ 🙂 🙂 ﻿one \",\"description\":\">-\"}}",
+    "tokens": 19
+  },
+  {
+    "text": "---\n\ttab: yes\n- a list: item\n----- more",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: tab\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: - a list\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"tab\",\"kind\":\"unknown-extension\",\"value\":\"yes\"},{\"key\":\"- a list\",\"kind\":\"unknown-extension\",\"value\":\"item\"}],\"markdown\":\"-- more\"}}",
+    "tokens": 13
+  },
+  {
+    "text": "---\nallowed-tools:\n\n  - Read\n  indented: yes\n--- not the end\n---\n'\"\"- \r\n# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[]}],\"markdown\":\" not the end\\n---\\n'\\\"\\\"- \\r\\n# End\\n\"}}",
+    "tokens": 19
+  },
+  {
+    "text": "---\r\nname: true\ndescription: What it is for\ndescription: \"one mark\ndescription:\n: no key\n# a remark\n- a list: item\n\nname: ends with a return\r\r\n---\r\n'two\t\r\ntwo\tthree\n'three\nthree\n\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\r\\nname: true\\ndescription: What it is for\\ndescription: \\\"one mark\\ndescription:\\n: no key\\n# a remark\\n- a list: item\\n\\nname: ends with a return\\r\\r\\n---\\r\\n'two\\t\\r\\ntwo\\tthree\\n'three\\nthree\\n\\n\"}}",
+    "tokens": 45
+  },
+  {
+    "text": "---\nname: example-skill\nname: \"example-skill\"\nname: ''\ndescription: 'Quoted: with a colon'\ndescription: >-\n  folded text\n  over lines\ndisable-model-invocation: false\nlicense: MIT\nmade-up: 3\n---\n: two\t🙂 ﻿'\r\n🙂 \r\ntwo\t# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"}],\"markdown\":\": two\\t🙂 ﻿'\\r\\n🙂 \\r\\ntwo\\t# End\\n\",\"name\":\"example-skill\",\"description\":\"Quoted: with a colon\"}}",
+    "tokens": 45
+  },
+  {
+    "text": "",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"\"}}",
+    "tokens": 0
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n\"\": é é é - : é \r\n\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"\\\"\\\": é é é - : é \\r\\n\\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 22
+  },
+  {
+    "text": "---\ndescription: >-\n  folded text\n  over lines\nmade-up:\n: no key\n# a remark\nno colon\n---\n \" three\n\r\n\r\né three\n# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: \",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":[]},{\"key\":\"\",\"kind\":\"unknown-extension\",\"value\":\"no key\"}],\"markdown\":\" \\\" three\\n\\r\\n\\r\\né three\\n# End\\n\",\"description\":\">-\"}}",
+    "tokens": 32
+  },
+  {
+    "text": "---\r\nname: example-skill\nname: another-one\nname: \nname: ''\ndescription: What it is for\ndescription:\ndescription: >-\n  folded text\n  over lines\n description :  odd blanks \ndisable-model-invocation: false\nallowed-tools:\n\n  - Read\nlicense: MIT\nmade-up: 3\n\ttab: yes\n\r\n---\r\n': ﻿\r\n\r\none '\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\r\\nname: example-skill\\nname: another-one\\nname: \\nname: ''\\ndescription: What it is for\\ndescription:\\ndescription: >-\\n  folded text\\n  over lines\\n description :  odd blanks \\ndisable-model-invocation: false\\nallowed-tools:\\n\\n  - Read\\nlicense: MIT\\nmade-up: 3\\n\\ttab: yes\\n\\r\\n---\\r\\n': ﻿\\r\\n\\r\\none '\\n\"}}",
+    "tokens": 53
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n: '\"three\n🙂 🙂 \n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\": '\\\"three\\n🙂 🙂 \\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 18
+  },
+  {
+    "text": "---\nname: example-skill\nname: \"example-skill\"\ndisable-model-invocation: false\nmade-up:\n  indented: yes\n# a remark\n   \n--- text",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":[]}],\"markdown\":\" text\",\"name\":\"example-skill\"}}",
+    "tokens": 21
+  },
+  {
+    "text": "---\nname: another-one\ndescription: \"\n description :  odd blanks \ndisable-model-invocation: true\nallowed-tools:\n  - Read\n  -\n  -  Grep  \n\t- Bash\n\ttab: yes\n\n---\n\"two\t",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: tab\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"odd blanks\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":true},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[\"Read\"]},{\"key\":\"tab\",\"kind\":\"unknown-extension\",\"value\":\"yes\"}],\"markdown\":\"\\\"two\\t\",\"name\":\"another-one\"}}",
+    "tokens": 32
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: \"one mark\nallowed-tools:\n\n  - Read\n  indented: yes\n--- not the end",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\\\"one mark\"},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[]}],\"markdown\":\" not the end\",\"name\":\"example-skill\",\"description\":\"\\\"one mark\"}}",
+    "tokens": 21
+  },
+  {
+    "text": "---\n---\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\n---\\n\"}}",
+    "tokens": 3
+  },
+  {
+    "text": "---\nname: another-one\ndisable-model-invocation: \"true\"\n# a remark\n- a list: item\n---\r\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: - a list\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"- a list\",\"kind\":\"unknown-extension\",\"value\":\"item\"}],\"markdown\":\"\",\"name\":\"another-one\"}}",
+    "tokens": 18
+  },
+  {
+    "text": "---\nname: another-one\nname: \n description :  odd blanks \ndisable-model-invocation: \"true\"\n---\nthree\n - \r\n\r\n: \n",
+    "answer": "{\"diagnostics\":[{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"odd blanks\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"}],\"markdown\":\"three\\n - \\r\\n\\r\\n: \\n\",\"name\":\"another-one\",\"description\":\"odd blanks\"}}",
+    "tokens": 21
+  },
+  {
+    "text": "﻿---\nname: example-skill\ndescription: \"\ndescription:\nallowed-tools:\n  - Read\n  -\n  -  Grep  \n\t- Bash\nlicense: MIT\n  indented: yes\n# a remark\nno colon\n   \nname: ends with a return\r\n---\n one : one é \r\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"﻿---\\nname: example-skill\\ndescription: \\\"\\ndescription:\\nallowed-tools:\\n  - Read\\n  -\\n  -  Grep  \\n\\t- Bash\\nlicense: MIT\\n  indented: yes\\n# a remark\\nno colon\\n   \\nname: ends with a return\\r\\n---\\n one : one é \\r\\n\"}}",
+    "tokens": 45
+  },
+  {
+    "text": "---\r\nname: \"example-skill\"\nname: another-one\nname: ''\ndescription: What it is for\ndescription: \"one mark\ndescription: \"\ndescription: >-\n  folded text\n  over lines\ndisable-model-invocation: true\ndisable-model-invocation: \"true\"\n   \r\n---\r\n🙂 \n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\r\\nname: \\\"example-skill\\\"\\nname: another-one\\nname: ''\\ndescription: What it is for\\ndescription: \\\"one mark\\ndescription: \\\"\\ndescription: >-\\n  folded text\\n  over lines\\ndisable-model-invocation: true\\ndisable-model-invocation: \\\"true\\\"\\n   \\r\\n---\\r\\n🙂 \\n\"}}",
+    "tokens": 40
+  },
+  {
+    "text": "﻿---\nname: \"example-skill\"\nname: \ndescription: false\n# a remark\n---\n'- \r\n🙂 é : \r\ntwo\t- one ",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"﻿---\\nname: \\\"example-skill\\\"\\nname: \\ndescription: false\\n# a remark\\n---\\n'- \\r\\n🙂 é : \\r\\ntwo\\t- one \"}}",
+    "tokens": 25
+  },
+  {
+    "text": "---\nname: \nname: ''\nname: true\ndisable-model-invocation: \"true\"\ndisable-model-invocation: false\n: no key\n\n   \n---",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: \",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":true},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false},{\"key\":\"\",\"kind\":\"unknown-extension\",\"value\":\"no key\"}],\"markdown\":\"\"}}",
+    "tokens": 19
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n: three\n- \n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\": three\\n- \\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 17
+  },
+  {
+    "text": "---\nname: another-one\ndescription: false\n   \n--- not the end\n---\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":false}],\"markdown\":\" not the end\\n---\\n\",\"name\":\"another-one\"}}",
+    "tokens": 14
+  },
+  {
+    "text": "---\ndescription: >-\n  folded text\n  over lines\n description :  odd blanks \ndisable-model-invocation: false\nmetadata:\n  key: value\nmade-up: 3\n---\n﻿# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"odd blanks\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false},{\"key\":\"metadata\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"}],\"markdown\":\"﻿# End\\n\",\"description\":\">-\"}}",
+    "tokens": 30
+  },
+  {
+    "text": "---\r\ndescription: false\n description :  odd blanks \ndisable-model-invocation: false\nallowed-tools:\n  - Read\n  -\n  -  Grep  \n\t- Bash\n# a remark\n   \r\n---\r\né three\n'- one '",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\r\\ndescription: false\\n description :  odd blanks \\ndisable-model-invocation: false\\nallowed-tools:\\n  - Read\\n  -\\n  -  Grep  \\n\\t- Bash\\n# a remark\\n   \\r\\n---\\r\\né three\\n'- one '\"}}",
+    "tokens": 36
+  },
+  {
+    "text": "---\ndescription: \"\ndescription:\ndescription: >-\n  folded text\n  over lines\ndisable-model-invocation: \"true\"\ndisable-model-invocation: false\n# a remark\n   \nname: ends with a return\r\n---\n# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"ends with a return\"}],\"markdown\":\"# End\\n\",\"name\":\"ends with a return\"}}",
+    "tokens": 34
+  },
+  {
+    "text": "---\n---\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\n---\\n\"}}",
+    "tokens": 3
+  },
+  {
+    "text": "---\nname: \nname: true\ndescription: What it is for\ndescription: 'Quoted: with a colon'\n description :  odd blanks \ndisable-model-invocation: true\nmetadata:\n  key: value\n\ttab: yes\n\nname: ends with a return\r\n---\n\"\r\n﻿",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: tab\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"name\",\"kind\":\"standard\",\"value\":true},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"odd blanks\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":true},{\"key\":\"metadata\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"tab\",\"kind\":\"unknown-extension\",\"value\":\"yes\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"ends with a return\"}],\"markdown\":\"\\\"\\r\\n﻿\",\"description\":\"What it is for\"}}",
+    "tokens": 44
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n--- not the end\n---\ntwo\tthree\none 'two\t🙂 # End\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\" not the end\\n---\\ntwo\\tthree\\none 'two\\t🙂 # End\\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 27
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\ndescription:\nallowed-tools:\n  - Read\n  -\n  -  Grep  \n\t- Bash\nallowed-tools:\n\n  - Read\n# a remark\n   \n--- not the end",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[\"Read\"]},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[]}],\"markdown\":\" not the end\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 37
+  },
+  {
+    "text": "---\n---\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\n---\\n\"}}",
+    "tokens": 3
+  },
+  {
+    "text": "---\nname: another-one\ndescription: \"one mark\ndisable-model-invocation: true\ndisable-model-invocation: false\nno colon\nname: ends with a return\r\n--- not the end\n---\n\r\n\"﻿three\none é \r\nthree\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\\\"one mark\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":true},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"ends with a return\"}],\"markdown\":\" not the end\\n---\\n\\r\\n\\\"﻿three\\none é \\r\\nthree\\n\",\"name\":\"another-one\",\"description\":\"\\\"one mark\"}}",
+    "tokens": 37
+  },
+  {
+    "text": "---\r\nname: \"example-skill\"\nname: another-one\nname: true\ndescription: What it is for\ndescription: \"one mark\ndescription: \"\nmade-up:\n: no key\n  indented: yes\nname: ends with a return\r\r\n---\r\n﻿'﻿one \r\n🙂 one # End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\r\\nname: \\\"example-skill\\\"\\nname: another-one\\nname: true\\ndescription: What it is for\\ndescription: \\\"one mark\\ndescription: \\\"\\nmade-up:\\n: no key\\n  indented: yes\\nname: ends with a return\\r\\r\\n---\\r\\n﻿'﻿one \\r\\n🙂 one # End\\n\"}}",
+    "tokens": 48
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n: - ': - \n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\": - ': - \\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 18
+  },
+  {
+    "text": "---\nname: \"example-skill\"\ndescription: \"one mark\ndescription:\ndisable-model-invocation: true\ndisable-model-invocation: \"true\"\ndisable-model-invocation: false",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\nname: \\\"example-skill\\\"\\ndescription: \\\"one mark\\ndescription:\\ndisable-model-invocation: true\\ndisable-model-invocation: \\\"true\\\"\\ndisable-model-invocation: false\"}}",
+    "tokens": 18
+  },
+  {
+    "text": "---\nname: \nname: true\ndescription: \"one mark\ndescription:\ndisable-model-invocation: \"true\"\nlicense: MIT\n# a remark\n   \n---\n: one é 🙂 \n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"name\",\"kind\":\"standard\",\"value\":true},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\\\"one mark\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"}],\"markdown\":\": one é 🙂 \\n\",\"description\":\"\\\"one mark\"}}",
+    "tokens": 27
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 13
+  },
+  {
+    "text": "---\nname: example-skill\nname: \ndescription: \"one mark\ndescription: \"\ndescription:\n description :  odd blanks \nallowed-tools:\n\n  - Read\nlicense: MIT\n: no key\n# a remark",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\nname: example-skill\\nname: \\ndescription: \\\"one mark\\ndescription: \\\"\\ndescription:\\n description :  odd blanks \\nallowed-tools:\\n\\n  - Read\\nlicense: MIT\\n: no key\\n# a remark\"}}",
+    "tokens": 34
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: false\nmade-up:\n# a remark\n---\n''two\t\r\ntwo\tone  : two\t# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":false},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":[]}],\"markdown\":\"''two\\t\\r\\ntwo\\tone  : two\\t# End\\n\",\"name\":\"example-skill\"}}",
+    "tokens": 23
+  },
+  {
+    "text": "---\ndisable-model-invocation: \"true\"\n- a list: item\nno colon\n---\n\r\n﻿🙂 ﻿é ﻿: \"three\n# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: - a list\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"- a list\",\"kind\":\"unknown-extension\",\"value\":\"item\"}],\"markdown\":\"\\r\\n﻿🙂 ﻿é ﻿: \\\"three\\n# End\\n\"}}",
+    "tokens": 22
+  },
+  {
+    "text": "---\nname: example-skill\nname: \"example-skill\"\nname: another-one\ndescription: What it is for\ndescription: 'Quoted: with a colon'\nallowed-tools:\n\n  - Read\n: no key\n   \n--- not the end",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: \",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"\",\"kind\":\"unknown-extension\",\"value\":\"no key\"}],\"markdown\":\" not the end\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 37
+  },
+  {
+    "text": "",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"\"}}",
+    "tokens": 0
+  },
+  {
+    "text": "one ",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"one \"}}",
+    "tokens": 2
+  },
+  {
+    "text": "---\nname: true\ndescription: >-\n  folded text\n  over lines\nallowed-tools:\n  - Read\n  -\n  -  Grep  \n\t- Bash\nmetadata:\n  key: value\n# a remark\nno colon\n\n--- not the end\n---\nthree\none \r\n 🙂 two\t- : \n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":true},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[\"Read\"]},{\"key\":\"metadata\",\"kind\":\"known-extension\",\"value\":[]}],\"markdown\":\" not the end\\n---\\nthree\\none \\r\\n 🙂 two\\t- : \\n\",\"description\":\">-\"}}",
+    "tokens": 49
+  },
+  {
+    "text": "---\nname: \ndescription:\nmade-up: 3\n\ttab: yes\n---\n' 🙂 '\r\n\"two\t",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: tab\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"description\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"},{\"key\":\"tab\",\"kind\":\"unknown-extension\",\"value\":\"yes\"}],\"markdown\":\"' 🙂 '\\r\\n\\\"two\\t\"}}",
+    "tokens": 17
+  },
+  {
+    "text": "---\nname: \"example-skill\"\ndescription: 'Quoted: with a colon'\ndescription: >-\n  folded text\n  over lines\ndisable-model-invocation: true\nmade-up:\nno colon\n---\ntwo\ttwo\t\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":true},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":[]}],\"markdown\":\"two\\ttwo\\t\\n\",\"name\":\"example-skill\",\"description\":\"Quoted: with a colon\"}}",
+    "tokens": 30
+  },
+  {
+    "text": "",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"\"}}",
+    "tokens": 0
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\nallowed-tools:\n\n  - Read\n: no key\n- a list: item\n   \n---\none 🙂 \r\né \"one : ",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: \",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: - a list\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"\",\"kind\":\"unknown-extension\",\"value\":\"no key\"},{\"key\":\"- a list\",\"kind\":\"unknown-extension\",\"value\":\"item\"}],\"markdown\":\"one 🙂 \\r\\né \\\"one : \",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 33
+  },
+  {
+    "text": "---\nname: example-skill\nname: \"example-skill\"\nname: another-one\ndescription: What it is for\ndisable-model-invocation: \"true\"\nmade-up: 3\n- a list: item\n   \n---\n\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: - a list\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"},{\"key\":\"- a list\",\"kind\":\"unknown-extension\",\"value\":\"item\"}],\"markdown\":\"\\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 29
+  },
+  {
+    "text": "'three\nthree\n: \"two\t- - \"",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"'three\\nthree\\n: \\\"two\\t- - \\\"\"}}",
+    "tokens": 10
+  },
+  {
+    "text": "---\nname: another-one\ndescription: \"\ndisable-model-invocation: \"true\"\nmade-up: 3\n---\n- ﻿# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"},{\"code\":\"SkillNameMismatch\",\"message\":\"SKILL.md frontmatter name does not match directory name\",\"severity\":\"error\",\"skillName\":\"example-skill\"},{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"another-one\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"}],\"markdown\":\"- ﻿# End\\n\",\"name\":\"another-one\"}}",
+    "tokens": 18
+  },
+  {
+    "text": "---\ndisable-model-invocation: true\nmetadata:\n  key: value\n# a remark\n---\none ﻿:  \"# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":true},{\"key\":\"metadata\",\"kind\":\"known-extension\",\"value\":[]}],\"markdown\":\"one ﻿:  \\\"# End\\n\"}}",
+    "tokens": 19
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: 'Quoted: with a colon'\ndisable-model-invocation: \"true\"\ndisable-model-invocation: false\nlicense: MIT\n  indented: yes\n- a list: item\n   \n--- text",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: - a list\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":\"true\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"- a list\",\"kind\":\"unknown-extension\",\"value\":\"item\"}],\"markdown\":\" text\",\"name\":\"example-skill\",\"description\":\"Quoted: with a colon\"}}",
+    "tokens": 30
+  },
+  {
+    "text": "---\ndescription: \"one mark\ndescription: >-\n  folded text\n  over lines\nallowed-tools:\n  - Read\n  -\n  -  Grep  \n\t- Bash\nmetadata:\n  key: value\nlicense: MIT\n---\none ",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\\\"one mark\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"},{\"key\":\"allowed-tools\",\"kind\":\"known-extension\",\"value\":[\"Read\"]},{\"key\":\"metadata\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"}],\"markdown\":\"one \",\"description\":\"\\\"one mark\"}}",
+    "tokens": 34
+  },
+  {
+    "text": "---\nname: example-skill\nmetadata:\n  key: value\n---",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"metadata\",\"kind\":\"known-extension\",\"value\":[]}],\"markdown\":\"\",\"name\":\"example-skill\"}}",
+    "tokens": 10
+  },
+  {
+    "text": "- é '# End\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"- é '# End\\n\"}}",
+    "tokens": 6
+  },
+  {
+    "text": "---\ndescription:\nallowed-tools:\n\n  - Read\n\ttab: yes",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\ndescription:\\nallowed-tools:\\n\\n  - Read\\n\\ttab: yes\"}}",
+    "tokens": 10
+  },
+  {
+    "text": "---\nname: example-skill\nname: \"example-skill\"\nname: ''\nname: true\n description :  odd blanks \ndisable-model-invocation: true\nlicense: MIT\nmade-up:\n   \n---\n: : \n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":true},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"odd blanks\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":true},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":[]}],\"markdown\":\": : \\n\",\"name\":\"example-skill\",\"description\":\"odd blanks\"}}",
+    "tokens": 29
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\ndescription: 'Quoted: with a colon'\ndescription: >-\n  folded text\n  over lines\ndisable-model-invocation: false\n  indented: yes\n# a remark\n---\n🙂 three\n\"é one 'é é # End\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"Quoted: with a colon\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\">-\"},{\"key\":\"disable-model-invocation\",\"kind\":\"known-extension\",\"value\":false}],\"markdown\":\"🙂 three\\n\\\"é one 'é é # End\\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 48
+  },
+  {
+    "text": "---\nname: example-skill\ndescription: What it is for\n---\none \"\n",
+    "answer": "{\"diagnostics\":[],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"}],\"markdown\":\"one \\\"\\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 15
+  },
+  {
+    "text": "---\r\nname: example-skill\ndescription: 'Quoted: with a colon'\ndescription: \"one mark\nlicense: MIT\n: no key\nname: ends with a return\r\r\n---\r\n﻿🙂 ': \r\n🙂 one : \r\n\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"---\\r\\nname: example-skill\\ndescription: 'Quoted: with a colon'\\ndescription: \\\"one mark\\nlicense: MIT\\n: no key\\nname: ends with a return\\r\\r\\n---\\r\\n﻿🙂 ': \\r\\n🙂 one : \\r\\n\\n\"}}",
+    "tokens": 37
+  },
+  {
+    "text": "---\nname: example-skill\nname: \ndescription: What it is for\nmetadata:\n  key: value\nlicense: MIT\nmade-up: 3\n--- not the end\n---\nthree\n﻿three\né é é three\n\" \n",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"example-skill\"},{\"key\":\"name\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"What it is for\"},{\"key\":\"metadata\",\"kind\":\"known-extension\",\"value\":[]},{\"key\":\"license\",\"kind\":\"known-extension\",\"value\":\"MIT\"},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"}],\"markdown\":\" not the end\\n---\\nthree\\n﻿three\\né é é three\\n\\\" \\n\",\"name\":\"example-skill\",\"description\":\"What it is for\"}}",
+    "tokens": 38
+  },
+  {
+    "text": "---\nname: \nname: ''\ndescription: \"one mark\nmade-up: 3\n---\nthree\ntwo\t﻿''",
+    "answer": "{\"diagnostics\":[{\"code\":\"UnknownFrontmatterField\",\"message\":\"Unknown SKILL.md frontmatter field: made-up\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[{\"key\":\"name\",\"kind\":\"standard\",\"value\":[]},{\"key\":\"name\",\"kind\":\"standard\",\"value\":\"\"},{\"key\":\"description\",\"kind\":\"standard\",\"value\":\"\\\"one mark\"},{\"key\":\"made-up\",\"kind\":\"unknown-extension\",\"value\":\"3\"}],\"markdown\":\"three\\ntwo\\t﻿''\",\"description\":\"\\\"one mark\"}}",
+    "tokens": 18
+  },
+  {
+    "text": "﻿é  three\ntwo\t\n",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"﻿é  three\\ntwo\\t\\n\"}}",
+    "tokens": 5
+  },
+  {
+    "text": "",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"\"}}",
+    "tokens": 0
+  },
+  {
+    "text": "﻿---\nname: another-one\ndescription: false\nmade-up:\n: no key\n# a remark\n\n---\nthree\n\" one ",
+    "answer": "{\"diagnostics\":[{\"code\":\"MissingSkillDescription\",\"message\":\"SKILL.md frontmatter should include description\",\"severity\":\"warning\",\"skillName\":\"example-skill\"}],\"manifest\":{\"fields\":[],\"markdown\":\"﻿---\\nname: another-one\\ndescription: false\\nmade-up:\\n: no key\\n# a remark\\n\\n---\\nthree\\n\\\" one \"}}",
+    "tokens": 22
+  }
+]

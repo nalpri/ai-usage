@@ -1,0 +1,109 @@
+/**
+ * Writes the golden files of this directory from the TypeScript code: `bun crates/ai-usage-skills/tests/golden/make.js`.
+ * Synthetic data only, in throwaway directories. The trees are random and always the same ones; `trees.js` makes them, and
+ * another number of them comes with `make.js <trees> <seed>`.
+ */
+import { lstat, mkdtemp, realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { changes, listing, plant, uproot } from './disk.js';
+import { randomFrom } from './random.js';
+import { textsOfMarkdown, treeFrom } from './trees.js';
+
+const root = path.resolve(import.meta.dir, '../../../..');
+const source = (file) => import(path.join(root, 'packages/skills/src', file));
+const { createSkillsApplication } = await source('application.ts');
+const { approximateTokenCount, parseSkillMarkdown } = await source('skill-markdown.ts');
+
+const write = (name, value) => Bun.write(path.join(import.meta.dir, name), `${JSON.stringify(value, null, 2)}\n`);
+
+/** What the host says of a file that it cannot use is not the same text in both languages. */
+const ownMessages = new Set([
+  'project path is not allowed',
+  'project skill markdown is not readable',
+  'project skill markdown resolves outside the allowed project',
+  'skill markdown has an unresolved recovery conflict',
+  'skill markdown is too large',
+  'skill markdown not found',
+  'skills.sourceRepoPath is required',
+]);
+
+const operations = {
+  inventories: (application) => application.readProjectInventories(),
+  markdown: (application, { skill }) => application.readMarkdown(skill),
+  preview: (application) => application.previewReconcile(),
+  projectMarkdown: (application, { directory, project, skill }) =>
+    application.readProjectMarkdown({ projectPath: project, runtimeDirId: directory, skillName: skill }),
+  snapshot: (application) => application.readSnapshot(),
+};
+
+/** The number of a file is another one in every tree, so only that it is told right is of interest. */
+const withoutIdentity = async (answer) => {
+  for (const part of [...(answer.actions ?? []), ...((answer.snapshot ?? answer).projections ?? [])]) {
+    const identity = part.targetIdentity;
+    if (identity !== undefined) {
+      const stat = await lstat(identity.canonicalPath);
+      if (identity.dev !== String(stat.dev) || identity.ino !== String(stat.ino)) {
+        throw new Error('the directory is another one');
+      }
+      part.targetIdentity = { ...identity, dev: '<dev>', ino: '<ino>' };
+    }
+  }
+  return answer;
+};
+
+const answerOf = async (application, operation, place) => {
+  try {
+    const answer = await operations[operation.name](application, operation);
+    // As text: the reader of this file must not change the numbers.
+    const value = JSON.stringify(await withoutIdentity(answer)).replaceAll(place, '<root>');
+    // The largest text that is read is of no interest itself.
+    return { value: value.replaceAll('x'.repeat(262_144), '<262144 times x>') };
+  } catch (error) {
+    return { refusal: ownMessages.has(error.message) ? error.message : 'the host' };
+  }
+};
+
+const answersFor = async (tree) => {
+  const place = await realpath(await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-')));
+  try {
+    await plant(place, tree.entries);
+    const before = await listing(place);
+    const within = (value) => JSON.parse(JSON.stringify(value).replaceAll('<root>', place));
+    const application = createSkillsApplication({
+      homePath: path.join(place, 'home'),
+      projectPaths: async () => within(tree.projects),
+      readConfig: async () => ({ skills: within(tree.settings) }),
+      writeConfig: async () => undefined,
+    });
+    const answers = [];
+    for (const operation of tree.operations) {
+      const answer = await answerOf(application, within(operation), place);
+      const same = answers.findIndex((earlier) => earlier.value !== undefined && earlier.value === answer.value);
+      answers.push(same === -1 ? answer : { same });
+    }
+    return { ...tree, answers, changes: changes(before, await listing(place)) };
+  } finally {
+    await uproot(place);
+  }
+};
+
+const [trees = '48', seed = '3'] = Bun.argv.slice(2);
+const random = randomFrom(Number(seed));
+const planted = [];
+for (let index = 0; index < Number(trees); index += 1) {
+  planted.push(await answersFor(treeFrom(random)));
+}
+// A line for each of them.
+await Bun.write(
+  path.join(import.meta.dir, 'trees.json'),
+  `[\n${planted.map((tree) => JSON.stringify(tree)).join(',\n')}\n]\n`,
+);
+await write(
+  'markdown.json',
+  textsOfMarkdown(random).map((text) => ({
+    text,
+    answer: JSON.stringify(parseSkillMarkdown('example-skill', text)),
+    tokens: approximateTokenCount(text),
+  })),
+);

@@ -1,0 +1,323 @@
+//! The Skills of a library: one directory each below its `skills`, with a `SKILL.md` and the files that go with it.
+
+use std::io;
+
+use ai_usage_domain::text_order::TextOrder;
+use ai_usage_platform::clock::Clock;
+use serde::Serialize;
+
+use crate::diagnostic::{Diagnostic, TokenMeasurement};
+use crate::files::{self, Contents, Directory};
+use crate::lock::{self, LockError};
+use crate::markdown::{self, Manifest, Validation};
+use crate::name::SkillName;
+use crate::path;
+use crate::recovery::{self, LOCK, MARKDOWN, Recovery};
+use crate::settings::{Threshold, Thresholds};
+use crate::state::SourceState;
+
+/// The directory of a library that has the Skills.
+pub(crate) const SKILLS: &str = "skills";
+/// Whatever is in the directory counts, a Skill or not.
+const MOST_SKILLS: usize = 500;
+/// Directories count too.
+const MOST_FILES: usize = 200;
+const MOST_TEXT_BYTES: usize = 200_000;
+const DEEPEST: usize = 64;
+/// What tools leave there, and nobody reads with the Skill.
+const IGNORED: [&str; 6] = [".git", "node_modules", "dist", "build", ".turbo", "styled-system"];
+
+/// About how many tokens a model reads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenCount {
+    pub approximate: bool,
+    pub references: u64,
+    pub skill_md: u64,
+    pub total: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSkill {
+    pub description: String,
+    pub diagnostics: Vec<Diagnostic>,
+    pub enabled: bool,
+    pub manifest: Manifest,
+    pub name: SkillName,
+    pub path: String,
+    pub skill_md_path: String,
+    pub token_count: TokenCount,
+    pub validation_status: Validation,
+}
+
+/// Reads all Skills of a library, by name, and says what is wrong with them.
+///
+/// An edit of a `SKILL.md` that was cut off is finished or taken back first, so this may write to the library.
+pub(crate) fn scan(
+    library: &str,
+    state: &SourceState,
+    scanner: &Scanner<'_>,
+    clock: &Clock,
+) -> (Vec<SourceSkill>, Vec<Diagnostic>) {
+    let directory = path::join(library, &[SKILLS]);
+    let mut diagnostics = Vec::new();
+    let mut skills = Vec::new();
+    let visited = (|| -> io::Result<()> {
+        for (index, entry) in files::entries(&directory)?.enumerate() {
+            let entry = entry?;
+            if index == MOST_SKILLS {
+                let message = "Source skills directory has more entries than the configured scan limit";
+                diagnostics.push(Diagnostic::warning("SourceSkillLimitExceeded", message).at(&directory));
+                break;
+            }
+            if !entry.kind.is_dir() {
+                continue;
+            }
+            let skill = path::join(&directory, &[&entry.name]);
+            let read = named(&skill).and_then(|name| {
+                finish_edit(&skill, &name, clock)?;
+                let is_enabled = state.is_enabled(&name);
+                scanner.read(&skill, name, is_enabled)
+            });
+            match read {
+                Ok(skill) => {
+                    diagnostics.extend(skill.diagnostics.iter().cloned());
+                    skills.push(skill);
+                }
+                Err(diagnostic) => diagnostics.push(*diagnostic),
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = visited {
+        skills.clear();
+        if error.kind() != io::ErrorKind::NotFound {
+            let message = "Source skills directory could not be read";
+            diagnostics.push(Diagnostic::error("UnreadableSkillsDirectory", message).at(&directory));
+        }
+    }
+    skills.sort_by(|left, right| scanner.order.compare(left.name.as_str(), right.name.as_str()));
+    (skills, diagnostics)
+}
+
+/// The name of the Skill in a directory, which is the one of the directory.
+pub(crate) fn named(directory: &str) -> Result<SkillName, Box<Diagnostic>> {
+    SkillName::parse(path::last(directory)).map_err(|_| {
+        let message = "Skill directory name must be lowercase kebab-case";
+        Box::new(Diagnostic::error("InvalidSkillDirectoryName", message).at(directory))
+    })
+}
+
+fn finish_edit(skill: &str, name: &SkillName, clock: &Clock) -> Result<(), Box<Diagnostic>> {
+    let markdown = path::join(skill, &[MARKDOWN]);
+    let error = |code, message| Box::new(Diagnostic::error(code, message).at(&markdown).of_skill(name));
+    match recovered(skill, clock) {
+        Ok(Recovery::Ready) => Ok(()),
+        Ok(Recovery::Blocked) => Err(error(
+            "SkillMarkdownRecoveryConflict",
+            "SKILL.md has an unresolved crash-recovery conflict",
+        )),
+        Err(_) => Err(error(
+            "UnreadableSkillMarkdown",
+            "SKILL.md crash recovery could not be checked",
+        )),
+    }
+}
+
+fn recovered(skill: &str, clock: &Clock) -> Result<Recovery, LockError> {
+    let directory = Directory::at(&path::canonical(skill)?)?;
+    lock::alone(&directory, LOCK, clock, || {
+        Ok(recovery::recover(&directory, &Directory::sync)?)
+    })
+}
+
+/// Reads one Skill after the other.
+#[derive(Clone, Copy)]
+pub(crate) struct Scanner<'a> {
+    pub(crate) order: &'a TextOrder,
+    pub(crate) thresholds: &'a Thresholds,
+}
+
+impl Scanner<'_> {
+    /// Reads the Skill in a directory, or says why there is none.
+    pub(crate) fn read(&self, directory: &str, name: SkillName, enabled: bool) -> Result<SourceSkill, Box<Diagnostic>> {
+        let skill_md_path = path::join(directory, &[MARKDOWN]);
+        let refused = |code, message| {
+            Err(Box::new(
+                Diagnostic::error(code, message).at(&skill_md_path).of_skill(&name),
+            ))
+        };
+        let bytes = match files::read(&skill_md_path, markdown::MOST_BYTES) {
+            Contents::Whole { bytes, .. } => bytes,
+            Contents::Missing => return refused("MissingSkillMarkdown", "Skill directory is missing SKILL.md"),
+            Contents::Longer(_) => return refused("SkillMarkdownTooLarge", "SKILL.md is too large to scan safely"),
+            Contents::NoFile | Contents::Unreadable => {
+                return refused("UnreadableSkillMarkdown", "SKILL.md must be a readable regular file");
+            }
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let (manifest, mut diagnostics) = markdown::parse(&name, &text);
+        let found = Found::below(directory, self.order, &mut |diagnostic| {
+            diagnostics.push(diagnostic.of_skill(&name));
+        });
+        let mut references = 0;
+        let mut too_many = Vec::new();
+        for file in found.iter().filter(|file| path::last(file) != MARKDOWN) {
+            let tokens = match tokens_in(file) {
+                Ok(tokens) => tokens,
+                Err(diagnostic) => {
+                    diagnostics.push(diagnostic.of_skill(&name));
+                    continue;
+                }
+            };
+            references += tokens;
+            too_many.extend(REFERENCE.checked(tokens, &self.thresholds.reference_file, file, &name));
+        }
+        let skill_md = markdown::approximate_tokens(&text);
+        let total = skill_md + references;
+        diagnostics.extend(SKILL_MD.checked(skill_md, &self.thresholds.skill_md, &skill_md_path, &name));
+        diagnostics.append(&mut too_many);
+        diagnostics.extend(TOTAL.checked(total, &self.thresholds.total_skill, directory, &name));
+        Ok(SourceSkill {
+            description: manifest.description.clone().unwrap_or_default(),
+            validation_status: Validation::of(&diagnostics),
+            diagnostics,
+            enabled,
+            manifest,
+            name,
+            path: directory.to_owned(),
+            skill_md_path,
+            token_count: TokenCount {
+                approximate: true,
+                references,
+                skill_md,
+                total,
+            },
+        })
+    }
+}
+
+/// What the tokens were counted of.
+struct Counted {
+    high: &'static str,
+    high_message: &'static str,
+    warning: &'static str,
+    warning_message: &'static str,
+}
+
+const SKILL_MD: Counted = Counted {
+    high: "SkillMarkdownTokenHigh",
+    high_message: "SKILL.md token count reached the configured high threshold",
+    warning: "SkillMarkdownTokenWarning",
+    warning_message: "SKILL.md token count reached the configured warning threshold",
+};
+const REFERENCE: Counted = Counted {
+    high: "SkillReferenceTokenHigh",
+    high_message: "Skill reference file token count reached the configured high threshold",
+    warning: "SkillReferenceTokenWarning",
+    warning_message: "Skill reference file token count reached the configured warning threshold",
+};
+const TOTAL: Counted = Counted {
+    high: "SkillTotalTokenHigh",
+    high_message: "Total skill token count reached the configured high threshold",
+    warning: "SkillTotalTokenWarning",
+    warning_message: "Total skill token count reached the configured warning threshold",
+};
+
+impl Counted {
+    fn checked(&self, tokens: u64, threshold: &Threshold, path: &str, name: &SkillName) -> Option<Diagnostic> {
+        #[expect(clippy::cast_precision_loss, reason = "no Skill has as many tokens")]
+        let reaches = |limit: &serde_json::Number| limit.as_f64().is_some_and(|limit| tokens as f64 >= limit);
+        let (diagnostic, threshold) = if reaches(&threshold.high) {
+            (Diagnostic::error(self.high, self.high_message), &threshold.high)
+        } else if reaches(&threshold.warn) {
+            (Diagnostic::warning(self.warning, self.warning_message), &threshold.warn)
+        } else {
+            return None;
+        };
+        let measurement = TokenMeasurement {
+            observed: tokens,
+            threshold: threshold.clone(),
+            unit: "tokens",
+        };
+        Some(diagnostic.at(path).of_skill(name).measured(measurement))
+    }
+}
+
+/// The tokens of a file that goes with a Skill, or why they were not counted.
+fn tokens_in(file: &str) -> Result<u64, Box<Diagnostic>> {
+    let (code, message) = match files::read(file, MOST_TEXT_BYTES) {
+        Contents::Whole { bytes, .. } if bytes.contains(&0) => {
+            let message = "Binary skill file was skipped for token counting";
+            return Err(Box::new(Diagnostic::info("BinarySkillFileSkipped", message).at(file)));
+        }
+        Contents::Whole { bytes, .. } => return Ok(markdown::approximate_tokens(&String::from_utf8_lossy(&bytes))),
+        Contents::Longer(_) => ("SkillFileTooLarge", "Skill file is too large for token counting"),
+        Contents::Missing | Contents::NoFile | Contents::Unreadable => {
+            ("UnreadableSkillReferenceFile", "Skill reference file could not be read")
+        }
+    };
+    Err(Box::new(Diagnostic::warning(code, message).at(file)))
+}
+
+/// The files of a Skill, itself and below.
+#[derive(Default)]
+struct Found {
+    files: Vec<String>,
+    /// Links, pipes and the like.
+    others: Vec<String>,
+    entries: usize,
+    is_too_deep: bool,
+}
+
+impl Found {
+    /// The files below `directory` by their path. No link is followed.
+    fn below(directory: &str, order: &TextOrder, say: &mut dyn FnMut(Diagnostic)) -> Vec<String> {
+        let mut found = Self::default();
+        let Ok(is_all) = found.visit(directory, 0) else {
+            let message = "Skill directory could not be fully scanned";
+            say(Diagnostic::warning("UnreadableSkillDirectory", message).at(directory));
+            return Vec::new();
+        };
+        if !is_all {
+            let message = "Skill has more files than the configured scan limit";
+            say(Diagnostic::warning("SkillFileLimitExceeded", message).at(directory));
+        }
+        if found.is_too_deep {
+            let message = "Skill directory nesting exceeds the scan limit";
+            say(Diagnostic::warning("SkillDirectoryDepthExceeded", message).at(directory));
+        }
+        found.others.sort_by(|left, right| order.compare(left, right));
+        for other in &found.others {
+            let message = "Skill scanner skipped a non-regular file";
+            say(Diagnostic::warning("UnsupportedSkillFile", message).at(other));
+        }
+        found.files.sort_by(|left, right| order.compare(left, right));
+        found.files
+    }
+
+    /// Whether everything below was visited, or enough of it.
+    fn visit(&mut self, directory: &str, depth: usize) -> io::Result<bool> {
+        if depth > DEEPEST {
+            self.is_too_deep = true;
+            return Ok(true);
+        }
+        for entry in files::entries(directory)? {
+            let entry = entry?;
+            if self.entries == MOST_FILES {
+                return Ok(false);
+            }
+            self.entries += 1;
+            let path = path::join(directory, &[&entry.name]);
+            if entry.kind.is_file() {
+                self.files.push(path);
+            } else if !entry.kind.is_dir() {
+                self.others.push(path);
+            } else if !IGNORED.contains(&entry.name.as_str()) && !self.visit(&path, depth + 1)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
