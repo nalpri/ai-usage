@@ -11,6 +11,7 @@ use ai_usage_platform::time_zone;
 use ai_usage_sources::codex_sessions::limits::{FoundLimits, LimitsPass};
 use ai_usage_sources::codex_sessions::{Budget, CodexPlaces};
 use ai_usage_sources::input::HistoryError;
+use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{
     QuotaBatch, QuotaCursorUpdate, QuotaItem, QuotaSourceKey, import_batch, read_cursors,
@@ -76,7 +77,7 @@ impl Backfill {
             }
             let of_rollouts = key.clone();
             let ask = move |writer: &mut StoreWriter| read_cursors(writer, &of_rollouts, &files, now);
-            let cursors = host.write(ask).await?;
+            let cursors = write_unless_stopped(host, run, ask).await?;
             self.has_forgotten |= cursors.has_forgotten;
             let cancellation = run.cancellation.clone();
             let read = move || pass.read(&cursors.known, &cancellation).map(|()| pass);
@@ -91,7 +92,7 @@ impl Backfill {
             let imported = import_batch(writer, &batch_of(found, &key, now))?;
             Ok(has_places || imported.inserted + imported.coalesced > 0)
         };
-        self.has_stored = host.write(store).await?;
+        self.has_stored = write_unless_stopped(host, run, store).await?;
         self.unlisted = unlisted;
         Ok(())
     }
@@ -111,6 +112,22 @@ impl Backfill {
         });
         [is_incomplete, has_failed].into_iter().flatten()
     }
+}
+
+/// Does something in the store, unless the run was stopped by the time that the store has the time for it.
+async fn write_unless_stopped<T: Send + 'static>(
+    host: &Host,
+    run: &Run,
+    work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, RunFailure> {
+    let cancellation = run.cancellation.clone();
+    let asked = move |writer: &mut StoreWriter| {
+        if cancellation.is_cancelled() {
+            return Ok(None);
+        }
+        work(writer).map(Some)
+    };
+    host.write(asked).await?.ok_or(RunFailure::Stopped)
 }
 
 /// The readings and how far the files were read, which the store takes together or not at all.
@@ -134,8 +151,10 @@ fn batch_of(found: FoundLimits, source: &QuotaSourceKey, now: Timestamp) -> Quot
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::time::Duration;
 
     use ai_usage_sources::quota::LiveQuota;
+    use tokio::time::timeout;
     use tokio_util::sync::CancellationToken;
 
     use super::*;
@@ -353,23 +372,45 @@ mod tests {
         assert_eq!(stored(&machine).await, (0, 0));
     }
 
+    /// Others may have the store for long.
     #[tokio::test]
-    async fn a_run_that_is_stopped_while_it_waits_for_the_places_stores_nothing() {
+    async fn a_run_that_is_stopped_while_it_waits_for_the_store_changes_nothing_there() {
+        /// What the run has not done yet when it is stopped.
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Before {
+            Places,
+            Rollouts,
+            Readings,
+        }
+
+        let patience = Duration::from_millis(200);
         let machine = machine_with(reading(1)).await;
-        let (mut run, _progress) = run_of(SOURCE);
-        run.cancellation = CancellationToken::new();
-        let stop = run.cancellation.clone();
-        // The rollouts are listed meanwhile, and the pass asks for their places after this.
-        let busy = machine.host.store.write(move |_: &mut StoreWriter| {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            stop.cancel();
-            Ok(())
-        });
-        let own = machine.host.machine.current();
-        let (busy, ended) = tokio::join!(busy, Backfill::go_on(&machine.host, &run, own, NOW.parse().unwrap()));
-        busy.unwrap();
-        assert!(matches!(ended, Err(RunFailure::Stopped)));
-        assert_eq!(stored(&machine).await, (0, 0));
+        run_at(&machine, NOW).await;
+        // A place that nobody can read is cleared when it is looked up.
+        let damage = "UPDATE provider_quota_source_state SET cursor_json = '{' WHERE source_key = 'codex-rollout'";
+        change(&machine, damage).await;
+        fs::write(machine.path(ROLLOUT), reading(1) + &reading(2)).unwrap();
+        for (stopped, places) in [(Before::Places, 1), (Before::Rollouts, 0), (Before::Readings, 0)] {
+            let (run, _progress) = run_of(SOURCE);
+            let own = machine.host.machine.current();
+            let mut running = Box::pin(Backfill::go_on(&machine.host, &run, own, NOW.parse().unwrap()));
+            let mut turn = machine.turn().await;
+            // The rollouts are listed meanwhile.
+            timeout(patience, &mut running).await.unwrap_err();
+            if stopped != Before::Places {
+                let next = machine.turn().await;
+                turn.end().await;
+                turn = next;
+                turn.begin().await;
+            }
+            if stopped == Before::Readings {
+                timeout(patience, &mut running).await.unwrap_err();
+            }
+            run.cancellation.cancel();
+            turn.end().await;
+            assert!(matches!(running.await, Err(RunFailure::Stopped)), "{stopped:?}");
+            assert_eq!(stored(&machine).await, (1, places), "{stopped:?}");
+        }
     }
 
     #[test]
