@@ -18,6 +18,7 @@ import { REFUSAL_MUTATIONS } from './refusal';
 import { REFUSED_STORE_MUTATIONS } from './refused-stores';
 import { REPORT_MUTATIONS } from './report';
 import { SESSION_MUTATIONS } from './report-sessions';
+import { REVIEW_MUTATIONS } from './reviews';
 import { RTK_MUTATIONS } from './rtk';
 import { SKILL_MUTATIONS } from './skills';
 import { STORE_MUTATIONS } from './store';
@@ -48,4 +49,5 @@ export const MUTATIONS: readonly Mutation[] = [
   ...REFUSED_STORE_MUTATIONS,
   ...FILE_TRANSFER_MUTATIONS,
   ...WORK_MUTATIONS,
+  ...REVIEW_MUTATIONS,
 ];

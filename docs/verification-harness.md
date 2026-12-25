@@ -827,7 +827,7 @@ attention.
 | The toolchain only: `package.json`, `bun.lock`, `bunfig.toml` or the workflow | The guard, then the fast run |
 | Anything else | Nothing yet. The first port packet connects its own run |
 
-Either run is cut in seven parts, which run side by side with `verify --part`. The
+Either run is cut in eight parts, which run side by side with `verify --part`. The
 matrix of the job `verification-parts` says which packets are in which part. Every
 packet has to be in exactly one, and `tools/pr-checks-verification-parts.test.ts`
 fails when a new one is forgotten. `packets/registry.test.ts` fails when a scenario
@@ -844,6 +844,7 @@ packet that takes more than about 18 minutes in CI is cut:
 | H11 | What is added to Sessions, shown of them, refused, or carried to another machine |
 | H12 | The histories of Cursor: its conversations, and the usage exports that somebody imports |
 | H13 | The tasks that somebody follows, and the page that shows them |
+| H15 | The reviews that somebody asks for on a page: who does them, what the reviewer is handed, and what becomes of one whose engine is gone |
 
 Packets rest on each other, and a part does not wait for the others. Within a
 part the order holds, and nothing runs that rests on a packet of the same part

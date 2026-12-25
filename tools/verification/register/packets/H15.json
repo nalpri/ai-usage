@@ -1,0 +1,24 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "Who may review the work of a Session, what the reviewer is handed and may do, and what is told of a review that somebody stops or that loses the engine that watches it"
+  ],
+  "checks": [
+    "H15.work-review-attempts",
+    "H15.work-review-interruptions",
+    "H15.detects-review-mutations"
+  ],
+  "data": [],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H15",
+  "owner": "tasks",
+  "prerequisites": ["H4"],
+  "stopCondition": "How a review of the reference goes cannot be told from what it leaves to chance.",
+  "title": "Hold the reviews that somebody asks for on a page to observable facts",
+  "version": 1
+}
