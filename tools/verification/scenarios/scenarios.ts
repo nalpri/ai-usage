@@ -8,6 +8,7 @@ import { collectionCheckouts, collectionCheckoutsWithoutGit } from './collection
 import { collectionClaudeHistories } from './collection-claude-histories';
 import { collectionCodexHistories } from './collection-codex-histories';
 import { collectionCodexQuotas } from './collection-codex-quotas';
+import { collectionCursorExports } from './collection-cursor-exports';
 import { collectionCursorHistories } from './collection-cursor-histories';
 import { collectionDesktopRegistry } from './collection-desktop-registry';
 import { collectionOpencodeHistories } from './collection-opencode-histories';
@@ -61,6 +62,7 @@ export const SCENARIOS: readonly Scenario[] = [
   collectionCodexQuotas,
   collectionOpencodeHistories,
   collectionDesktopRegistry,
+  collectionCursorExports,
   collectionCursorHistories,
   collectionCheckouts,
   collectionCheckoutsWithoutGit,

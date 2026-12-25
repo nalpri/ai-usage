@@ -5,6 +5,7 @@ import { CODEX_QUOTA_MUTATIONS } from './codex-quotas';
 import { COLLECTION_MUTATIONS } from './collection';
 import { CONFIG_MUTATIONS } from './config';
 import { CURSOR_MUTATIONS } from './cursor';
+import { CURSOR_EXPORT_MUTATIONS } from './cursor-exports';
 import { DELEGATION_MUTATIONS } from './delegation';
 import { DESKTOP_MUTATIONS } from './desktop';
 import { FILE_TRANSFER_MUTATIONS } from './file-transfer';
@@ -35,6 +36,7 @@ export const MUTATIONS: readonly Mutation[] = [
   ...CODEX_MUTATIONS,
   ...OPENCODE_MUTATIONS,
   ...DESKTOP_MUTATIONS,
+  ...CURSOR_EXPORT_MUTATIONS,
   ...CURSOR_MUTATIONS,
   ...CHECKOUT_MUTATIONS,
   ...RTK_MUTATIONS,
