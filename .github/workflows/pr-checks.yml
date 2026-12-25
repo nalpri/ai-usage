@@ -146,7 +146,7 @@ jobs:
       # What the other parts find is worth knowing as well.
       fail-fast: false
       matrix:
-        # Side by side, about as long as each other. Every packet is in exactly
+        # Side by side, each well within the limit above. Every packet is in exactly
         # one part, which tools/pr-checks-verification-parts.test.ts holds.
         # H3 and H4 use the same clean runs, and H7 some of them. H3 and H8 both
         # grow with every scenario.

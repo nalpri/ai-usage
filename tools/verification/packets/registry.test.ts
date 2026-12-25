@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import path from 'node:path';
+import { CANDIDATE_MUTATIONS } from '../faults/candidate';
 import { MUTATIONS } from '../faults/mutations';
 import { loadRegister } from '../register/register';
 import { SCENARIOS } from '../scenarios/scenarios';
@@ -16,13 +17,12 @@ describe('the packets together', () => {
   });
 
   test('hold the reference to every scenario, each in one of them', () => {
-    const names = CHECKS.map(({ id }) => id.slice(id.indexOf('.') + 1));
-    const held = SCENARIOS.map(({ id }) => [id, names.filter((name) => name === id.replaceAll('.', '-')).length]);
-    expect(held).toEqual(SCENARIOS.map(({ id }) => [id, 1]));
+    const held = CHECKS.flatMap(({ scenario }) => (scenario === undefined ? [] : [scenario]));
+    expect(held.sort()).toEqual(SCENARIOS.map(({ id }) => id).sort());
   });
 
   test('put in every deliberate fault, each in one of them', () => {
     const faults = CHECKS.flatMap((check) => check.faults ?? []);
-    expect(faults.sort()).toEqual(MUTATIONS.map(({ id }) => id).sort());
+    expect(faults.sort()).toEqual([...MUTATIONS, ...CANDIDATE_MUTATIONS].map(({ id }) => id).sort());
   });
 });
