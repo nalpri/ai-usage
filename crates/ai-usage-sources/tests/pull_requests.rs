@@ -39,6 +39,8 @@ impl Machine {
         };
         let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clients/gh");
         symlink(program, machine.path("gh")).unwrap();
+        let tools = std::env::var("PATH").unwrap();
+        fs::write(machine.path("tools"), format!("PATH='{tools}'\n")).unwrap();
         machine
     }
 
@@ -64,10 +66,10 @@ impl Machine {
         self.answers(&format!("detail-{number}"), 0, &detail.to_string());
     }
 
+    /// It finds no program of the machine that runs the tests, which may have a `gh` of its own.
     fn environment(&self) -> Environment {
-        let programs = std::env::var("PATH").unwrap();
         let own = [
-            ("PATH", format!("{}:{programs}", self.directory.path().display())),
+            ("PATH", self.directory.path().display().to_string()),
             ("HOME", "/nowhere".to_owned()),
             ("GH_TOKEN", "of-another-program".to_owned()),
             ("GITHUB_TOKEN", "of-another-program".to_owned()),
