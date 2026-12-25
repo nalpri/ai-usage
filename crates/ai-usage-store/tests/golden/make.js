@@ -194,22 +194,29 @@ const OBSERVATIONS = [
   ),
   observation({ resetCreditSummary: { availableCount: 1 } }),
   observation({ resetCreditSummary: { availableCount: 1, credits: null, surprise: 1 } }),
+  // Texts that were cut inside of a character.
+  observation({ plan: 'cut \ud83d' }),
+  observation({ windows: [window({ id: '\udc00', label: 'cut \ud83d', group: '\ud83d\ude00 \ud83d' })] }),
 ];
+const CUT = /\\u[Dd][89a-fA-F]/;
 
 /** Each value as a source could hand it over, with the text that is hashed, or null when it is refused. */
 const quotaObservations = () =>
   OBSERVATIONS.map((candidate) => {
-    const value = JSON.parse(JSON.stringify(candidate));
+    const text = JSON.stringify(candidate);
+    const value = JSON.parse(text);
+    // Not every reader of JSON takes a text that was cut.
+    const given = CUT.test(text) ? { text } : { value };
     const parsed = parseProviderQuotaObservation(value);
     if (parsed === null) {
-      return { fingerprint: null, value };
+      return { fingerprint: null, ...given };
     }
     const fingerprint = digest(providerQuotaObservationFingerprintInput(parsed));
     const summary = parsed.resetCreditSummary;
     return {
       fingerprint,
       resetCredits: summary === undefined ? null : JSON.stringify(summary),
-      value,
+      ...given,
       windows: parsed.windows.length,
     };
   });

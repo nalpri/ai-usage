@@ -98,17 +98,26 @@ pub(super) fn instant_of_seconds(value: Option<&Value>, zone: &TimeZone) -> Opti
 
 /// The text of an instant given as an ISO 8601 text, or in milliseconds since 1970.
 pub(super) fn instant(value: Option<&Value>, zone: &TimeZone) -> Option<String> {
+    instant_ms_of(value, zone).and_then(instant_text)
+}
+
+/// The same in milliseconds since 1970, which can be past the range of dates.
+pub(super) fn instant_ms_of(value: Option<&Value>, zone: &TimeZone) -> Option<i64> {
     match value? {
-        Value::Number(ms) => instant_of_ms(ms.as_f64()?),
-        Value::String(text) => instant_ms_in(text, zone).and_then(instant_text),
+        Value::Number(ms) => ms.as_f64().map(whole_ms),
+        Value::String(text) => instant_ms_in(text, zone),
         Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
     }
 }
 
 pub(super) fn instant_of_ms(ms: f64) -> Option<String> {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a date drops the fraction, and past 64 bits it is out of range either way"
-    )]
-    instant_text(ms as i64)
+    instant_text(whole_ms(ms))
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a date drops the fraction, and past 64 bits it is out of range either way"
+)]
+const fn whole_ms(ms: f64) -> i64 {
+    ms as i64
 }

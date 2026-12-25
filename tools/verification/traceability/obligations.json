@@ -558,7 +558,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 371,
+      "covered": 383,
       "pending": 0
     },
     "cli.command": {
@@ -1121,7 +1121,14 @@
             "collection.pull-requests-refused/which-are-asked-about",
             "collection.pull-requests-refused/nobody-is-told-a-secret",
             "collection.pull-requests-too-slow/it-is-not-waited-for",
-            "collection.pull-requests-too-slow/nobody-is-told-a-secret"
+            "collection.pull-requests-too-slow/nobody-is-told-a-secret",
+            "work.pull-requests/what-a-task-is-made-of",
+            "work.pull-requests/which-tasks-they-belong-to",
+            "work.pull-requests/what-is-told-of-a-new-task",
+            "work.pull-requests/what-a-run-says",
+            "work.pull-requests/nobody-is-told-a-secret",
+            "work.pull-request-waits/what-a-run-says",
+            "work.pull-request-waits/nobody-is-told-a-secret"
           ],
           "disabled": ["collection.pull-requests/what-a-run-says"],
           "healthy": [
@@ -1139,7 +1146,12 @@
           "resumed": [
             "collection.pull-requests/what-a-run-says",
             "collection.pull-requests/which-are-asked-about",
-            "collection.pull-requests/as-they-are-spelled"
+            "collection.pull-requests/as-they-are-spelled",
+            "work.pull-requests/a-new-request-ends-no-wait",
+            "work.pull-requests/nothing-is-made-twice",
+            "work.pull-request-waits/which-end",
+            "work.pull-request-waits/what-is-found-as-they-end",
+            "work.pull-request-waits/why-they-end"
           ]
         },
         "packet": "C3"
