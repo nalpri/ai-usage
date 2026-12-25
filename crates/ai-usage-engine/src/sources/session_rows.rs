@@ -549,7 +549,8 @@ mod tests {
         stopped.cancellation.cancel();
         turn.end().await;
         assert_eq!(storing.await, Err(RunFailure::Stopped));
-        assert!(collector.launch_count() < count);
+        // The first part was asked for when the run was stopped.
+        assert_eq!(collector.launch_count(), MAX_SESSIONS);
         let (next, _progress) = run_of(SOURCE);
         let report = collector
             .store_all(batches(["one", "one"]), &[], launches(count), &next)
