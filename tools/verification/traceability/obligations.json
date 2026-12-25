@@ -1413,9 +1413,23 @@
       },
       "work-thread": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "engine.work-commands/each",
+            "engine.work-commands/together",
+            "engine.work-commands/again"
+          ],
+          "effects": [
+            "engine.work-commands/tasks",
+            "engine.work-commands/links",
+            "engine.work-commands/history",
+            "engine.work-commands/tickets",
+            "engine.work-commands/kept"
+          ],
+          "refusal": [
+            "engine.work-commands/no-command",
+            "engine.work-commands/each",
+            "engine.work-commands/together"
+          ]
         },
         "packet": "C3"
       }
@@ -2300,7 +2314,7 @@
       "table work_jira_intake": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["engine.work-commands/tickets"]
         },
         "packet": "B3"
       },
@@ -2321,35 +2335,35 @@
       "table work_thread_combinations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["engine.work-commands/kept"]
         },
         "packet": "B3"
       },
       "table work_thread_commands": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["engine.work-commands/kept"]
         },
         "packet": "B3"
       },
       "table work_thread_events": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["engine.work-commands/history"]
         },
         "packet": "B3"
       },
       "table work_thread_links": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["engine.work-commands/links"]
         },
         "packet": "B3"
       },
       "table work_threads": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["engine.work-commands/tasks"]
         },
         "packet": "B3"
       },

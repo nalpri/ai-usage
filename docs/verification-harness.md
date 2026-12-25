@@ -191,6 +191,7 @@ implementation has at the same place, because digests of its path are stored.
 | `report.pinned-revision` | A page answers from the revision it names after a newer one is served. A repeated call counts once. Tokens without a price stay counted |
 | `engine.command-refusal` | A refused command changes nothing, whichever way it is refused. The same command, allowed, is seen |
 | `engine.told-to-end` | An engine that is told to end finishes the command it is at, whose effect is stored, and starts none that waits. The next engine finds the one and not the other |
+| `engine.work-commands` | What an engine does when somebody works on a task: one is written, linked, named, noted, awaited, ended and followed again, a ticket is put aside, and the two tasks of one ticket are combined and separated. What cannot be done is refused in words and changes nothing, and a command that was carried out once, or refused, gets the same answer from the next engine |
 | `store.interrupted-write` | An application killed while it imports quotas or publishes a report leaves nothing half written. Doing it again makes up for all of it, once |
 | `store.missing` | Readers that find no store answer that nothing is known, or say why. They make none and ask no provider, and the commands ask no engine either |
 | `cli.refused-lines` | Command lines that cannot be carried out, one for each rule that refuses one and those of retired commands included, each say why on standard error and exit with 1. No store is made |
