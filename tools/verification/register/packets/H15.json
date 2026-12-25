@@ -2,7 +2,7 @@
   "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
   "attemptBudget": 3,
   "behaviours": [
-    "Who may review the work of a Session, what the reviewer is handed and may do, and what is told of a review that somebody stops or that loses the engine that watches it"
+    "Who may review the work of a Session, what the reviewer is handed and may do, and what is told of a review that ends by itself, that somebody stops, or whose engine is gone"
   ],
   "checks": [
     "H15.work-review-attempts",

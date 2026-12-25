@@ -561,7 +561,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 389,
+      "covered": 407,
       "pending": 0
     },
     "cli.command": {
@@ -629,8 +629,8 @@
       "pending": 3
     },
     "web.rpc": {
-      "covered": 74,
-      "pending": 76
+      "covered": 75,
+      "pending": 75
     },
     "web.server-load": {
       "covered": 0,
@@ -2200,7 +2200,9 @@
           "definition": ["quota.window-coverage/parity/publish"],
           "rows": [
             "work.review-attempts/kept",
-            "work.review-attempts/parity/reviewed"
+            "work.review-attempts/parity/reviewed",
+            "work.review-rules/whose-refusal-it-is",
+            "work.review-outcomes/lost-before-it-spoke"
           ]
         },
         "packet": "B3"
@@ -3205,7 +3207,16 @@
             "work.review-attempts/reviewed",
             "work.review-attempts/stopped",
             "work.review-interruptions/lost-with-its-engine",
-            "work.review-interruptions/ended-with-its-engine"
+            "work.review-interruptions/ended-with-its-engine",
+            "work.review-outcomes/how-they-ended",
+            "work.review-outcomes/what-they-said",
+            "work.review-outcomes/what-is-kept-of-a-long-one",
+            "work.review-outcomes/files-of-a-commit",
+            "work.review-outcomes/how-much-of-a-commit",
+            "work.review-outcomes/nothing-to-review",
+            "work.review-outcomes/where-it-is-reviewed",
+            "work.review-outcomes/older-program",
+            "work.review-outcomes/lost-before-it-spoke"
           ],
           "effects": [
             "work.review-attempts/questions-change-nothing",
@@ -3233,12 +3244,20 @@
           "effects": [
             "work.review-attempts/read-only-reviewers",
             "work.review-attempts/what-came-of-it",
-            "work.review-attempts/kept"
+            "work.review-attempts/kept",
+            "work.review-outcomes/what-a-reviewer-is-told",
+            "work.review-outcomes/nobody-is-told-the-rest",
+            "work.review-outcomes/asked-again",
+            "work.review-rules/nobody-reviews"
           ],
           "refusal": [
             "work.review-attempts/refused",
             "work.review-attempts/no-questions",
-            "work.review-interruptions/kept-while-its-reviewer-runs"
+            "work.review-interruptions/kept-while-its-reviewer-runs",
+            "work.review-outcomes/nothing-was-committed",
+            "work.review-outcomes/where-it-is-reviewed",
+            "work.review-rules/refused",
+            "work.review-rules/beside-one-handed-over"
           ]
         },
         "packet": "C3"
@@ -3259,13 +3278,16 @@
         "evidence": {
           "answer": ["work.review-attempts/what-its-owner-wrote-down"],
           "effects": ["work.review-attempts/questions-change-nothing"],
-          "refusal": []
+          "refusal": ["work.review-attempts/no-questions"]
         },
         "packet": "C3"
       },
       "workRouting.qualify": {
         "evidence": {
-          "answer": ["work.review-attempts/who-may-review"],
+          "answer": [
+            "work.review-attempts/who-may-review",
+            "work.review-rules/who-may-not"
+          ],
           "effects": [],
           "refusal": ["work.review-attempts/no-questions"]
         },
