@@ -127,11 +127,6 @@ pub(super) fn rtk(host: &Host) -> Detection {
     found(host.has_any([|paths| paths.rtk_history]))
 }
 
-pub(super) fn checkouts(host: &Host) -> Detection {
-    let missing = "git was not found on PATH, so checkouts cannot be observed.";
-    program(host, "git", missing)
-}
-
 pub(super) fn pull_requests(host: &Host) -> Detection {
     let missing = "The GitHub CLI (gh) was not found on PATH, so pull requests cannot be observed.";
     program(host, "gh", missing)
@@ -185,7 +180,6 @@ mod tests {
             (SourceId::CursorSessions, "exports/usage.csv"),
             (SourceId::CursorSessions, "one.csv"),
             (SourceId::RtkSavings, ".local/share/rtk/history.db"),
-            (SourceId::CheckoutsStatus, "programs/git"),
             (SourceId::GithubPullRequests, "programs/gh"),
             (SourceId::JiraIssues, "programs/acli"),
         ] {

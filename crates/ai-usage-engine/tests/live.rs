@@ -24,6 +24,7 @@ use ai_usage_control::command::Command;
 use ai_usage_control::error::ErrorCode;
 use ai_usage_control::execution::Execution;
 use ai_usage_control::identity::TargetId;
+use ai_usage_platform::clock::Clock;
 use older_stores::OlderStores;
 use serde_json::{Value, json};
 use support::{Engine, LONGEST, Machine, answering};
@@ -429,6 +430,85 @@ async fn both_engines_tell_the_same_of_a_collection_of_sessions() {
     assert_eq!(found, expected);
     assert_eq!(ends, expected_ends);
     assert_eq!(found.len(), 6, "{found:?}");
+}
+
+/// The next look after the start is due after minutes.
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_look_at_a_checkout_as_soon_as_claude_desktop_names_it() {
+    const CHECKOUTS: SourceId = SourceId::CheckoutsStatus;
+    const DESKTOP: SourceId = SourceId::ClaudeDesktopSessions;
+    /// It knows no last commit.
+    const GIT: &str = r#"#!/bin/sh
+        case "$*" in *status*) printf '# branch.oid (initial)\n# branch.head main\n? file\n' ;; *) exit 1 ;; esac"#;
+    let run = |source_id| Command::RunSource { source_id };
+    let mut told = Vec::new();
+    for is_reference in [true, false] {
+        let machine = Machine::new("exit 3");
+        let git = machine.path("programs/git");
+        std::fs::write(&git, GIT).unwrap();
+        std::fs::set_permissions(git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let registry = machine.path("home/.config/Claude/claude-code-sessions/account/home");
+        std::fs::create_dir_all(&registry).unwrap();
+        let works_in = |name: &str, title: &str| {
+            let directory = machine.path(name);
+            std::fs::create_dir_all(&directory).unwrap();
+            let now = Clock::from_environment().unwrap().now().as_millisecond();
+            let session = json!({
+                "cliSessionId": name, "createdAt": 0, "cwd": directory, "isArchived": false,
+                "lastActivityAt": now, "sessionId": format!("local_{name}"), "title": title,
+            });
+            std::fs::write(registry.join(format!("local_{name}.json")), session.to_string()).unwrap();
+        };
+        // Those after the one that was asked for. Its own event can come later than the answer.
+        let looks = || {
+            let mut events = story::events(&machine);
+            events.retain(|event| event["annotations"]["sourceId"] == CHECKOUTS.as_str());
+            let asked = |event: &Value| event["annotations"]["trigger"] == "manual";
+            events
+                .into_iter()
+                .skip_while(|event| !asked(event))
+                .skip(1)
+                .collect::<Vec<_>>()
+        };
+        works_in("one", "One");
+        let engine = serve(&machine, is_reference).await;
+        machine.ran(DESKTOP).await;
+        machine.ran(CHECKOUTS).await;
+        ask(&machine, run(CHECKOUTS)).await.unwrap();
+        for (name, title) in [("one", "Another title"), ("two", "Two")] {
+            works_in(name, title);
+            ask(&machine, run(DESKTOP)).await.unwrap();
+        }
+        let deadline = Instant::now() + LONGEST;
+        while looks().is_empty() {
+            assert!(Instant::now() < deadline, "nothing looked at the new one");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(engine.stop().await.0, Some(0));
+        let looks: Vec<String> = looks().iter().map(story::summary).collect();
+        let mut found = rows_of(&machine, "checkout_status_observations");
+        for look in &mut found {
+            // Its number and its date.
+            look.remove(3);
+            look.remove(0);
+        }
+        found.sort();
+        found.dedup();
+        let mut ran = rows_of(&machine, "work_fact_run_state");
+        ran.retain(|run| run[0].contains(CHECKOUTS.as_str()));
+        for run in &mut ran {
+            run.remove(2);
+        }
+        told.push((looks, found, ran));
+    }
+    let [expected, found] = told.as_slice() else {
+        unreachable!();
+    };
+    assert_eq!(found, expected);
+    let (looks, found, _) = found;
+    assert_eq!((looks.len(), found.len()), (1, 2), "{looks:?} {found:?}");
+    assert!(looks[0].contains("dependency"), "{looks:?}");
 }
 
 /// What both clients answer, whatever they are asked. `other` comes before the answers below it.

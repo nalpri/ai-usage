@@ -3,6 +3,7 @@
 //!
 //! To add one: write its module, then name it in [`source`].
 
+mod checkouts;
 mod claude_sessions;
 mod codex_sessions;
 mod desktop_sessions;
@@ -34,6 +35,7 @@ use tokio_util::sync::CancellationToken;
 use crate::events;
 use crate::own_machine::OwnMachine;
 use crate::store::{Store, WriteError};
+use checkouts::{Checkouts, LookedAt};
 use claude_sessions::ClaudeSessions;
 use codex_sessions::CodexSessions;
 use desktop_sessions::DesktopSessions;
@@ -55,22 +57,25 @@ pub(crate) struct Host {
 
 /// Every source, in the order of the catalogue.
 pub(crate) fn all(host: &Arc<Host>) -> Vec<Arc<dyn Source>> {
-    SourceId::ALL.map(|id| source(id, Arc::clone(host))).to_vec()
+    let looked_at = LookedAt::default();
+    SourceId::ALL
+        .map(|id| source(id, Arc::clone(host), looked_at.clone()))
+        .to_vec()
 }
 
-fn source(id: SourceId, host: Arc<Host>) -> Arc<dyn Source> {
+fn source(id: SourceId, host: Arc<Host>, looked_at: LookedAt) -> Arc<dyn Source> {
     let look: fn(&Host) -> Detection = match id {
         SourceId::ClaudeSessions => return Arc::new(ClaudeSessions::new(host)),
         SourceId::CodexSessions => return Arc::new(CodexSessions::new(host)),
         SourceId::OpencodeSessions => return Arc::new(OpencodeSessions::new(host)),
-        SourceId::ClaudeDesktopSessions => return Arc::new(DesktopSessions::new(host)),
+        SourceId::ClaudeDesktopSessions => return Arc::new(DesktopSessions::new(host, looked_at)),
         SourceId::CodexUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Codex, host)),
         SourceId::ClaudeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Claude, host)),
         SourceId::OpencodeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::OpenCode, host)),
         SourceId::ExecutorsCapabilities => return Arc::new(ExecutorCapabilities::new(host)),
+        SourceId::CheckoutsStatus => return Arc::new(Checkouts::new(host, looked_at)),
         SourceId::CursorSessions => not_ported::cursor,
         SourceId::RtkSavings => not_ported::rtk,
-        SourceId::CheckoutsStatus => not_ported::checkouts,
         SourceId::GithubPullRequests => not_ported::pull_requests,
         SourceId::JiraIssues => not_ported::jira_issues,
     };
@@ -182,6 +187,8 @@ pub(crate) struct RunReport {
     pub(crate) has_stored: bool,
     /// What was asked did not answer. It is asked less often while that lasts.
     pub(crate) has_to_back_off: bool,
+    /// The sources that have something to look at now which they did not know of.
+    pub(crate) wakes: Vec<SourceId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

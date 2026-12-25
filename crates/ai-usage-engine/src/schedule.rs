@@ -763,12 +763,26 @@ impl Scheduler {
         self.tell();
         let changes = self.state.publications().state().dirty_generation;
         events::end_run(event, &result, request.map(|_| changes));
+        if let Ok(report) = &result {
+            self.wake(&report.wakes);
+        }
         // One that failed and is about to be tried again has this too.
         if request.is_some() && self.publication_due.is_none() {
             self.queue_publication(PATIENCE);
         }
         self.schedule_next(source, &result, now);
         self.release(source, Some(Ran { request }));
+    }
+
+    /// Queues the sources for which another one found something. One that runs already read what was there before, and is
+    /// asked again when there is something else.
+    fn wake(&mut self, sources: &[SourceId]) {
+        if self.collecting == Collecting::OnDemand || self.closing.is_cancelled() {
+            return;
+        }
+        for source in sources {
+            self.admit(*source, Trigger::Dependency);
+        }
     }
 
     fn schedule_next(&mut self, source: SourceId, result: &RunResult, now: Timestamp) {

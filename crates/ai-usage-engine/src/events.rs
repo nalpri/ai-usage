@@ -40,6 +40,8 @@ const ERROR: &str = "Error";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Trigger {
     Cadence,
+    /// Another source found something for it.
+    Dependency,
     Detection,
     /// Somebody asked for it.
     Manual,
@@ -49,6 +51,7 @@ impl Trigger {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Cadence => "cadence",
+            Self::Dependency => "dependency",
             Self::Detection => "detection",
             Self::Manual => "manual",
         }
@@ -89,6 +92,11 @@ pub(crate) const fn name_refused() -> Cause {
 
 /// What a client answered cannot be stored.
 pub(crate) const fn observation_refused() -> Cause {
+    Cause::new(ERROR)
+}
+
+/// It cannot be found out whether a directory is there.
+pub(crate) const fn directory_refused() -> Cause {
     Cause::new(ERROR)
 }
 

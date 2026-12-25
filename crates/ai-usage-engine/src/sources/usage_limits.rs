@@ -95,6 +95,7 @@ impl UsageLimits {
             has_changed: false,
             has_stored,
             has_to_back_off: failure.is_some(),
+            ..RunReport::default()
         })
     }
 

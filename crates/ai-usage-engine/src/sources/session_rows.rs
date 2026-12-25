@@ -219,7 +219,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             warnings,
             has_changed: has_other_facts || has_other_machine,
             has_stored: has_other_facts,
-            has_to_back_off: false,
+            ..RunReport::default()
         })
     }
 }
