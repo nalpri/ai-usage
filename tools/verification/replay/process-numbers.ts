@@ -30,8 +30,8 @@ export const startedTools = (calls: readonly Pick<ToolCall, 'arguments' | 'proce
 };
 
 /**
- * `value` with the tool an application started instead of the number the system gave its process: under `pid`, and
- * after that word in a text. A number that no tool had stays as it is.
+ * `value` with the tool an application started instead of the number the system gave its process: under `pid`, in a
+ * list under `pids`, and after the first of these words in a text. A number that no tool had stays as it is.
  */
 export const nameStartedTools = (value: JsonValue, tools: StartedTools): JsonValue => {
   if (typeof value === 'string') {
@@ -45,10 +45,14 @@ export const nameStartedTools = (value: JsonValue, tools: StartedTools): JsonVal
   if (typeof value !== 'object' || value === null) {
     return value;
   }
+  const named = (number: JsonValue): JsonValue =>
+    typeof number === 'number' ? (tools.get(number) ?? number) : nameStartedTools(number, tools);
   return Object.fromEntries(
-    Object.entries(value).map(([key, entry]) => [
-      key,
-      key === 'pid' && typeof entry === 'number' ? (tools.get(entry) ?? entry) : nameStartedTools(entry, tools),
-    ]),
+    Object.entries(value).map(([key, entry]) => {
+      if (key === 'pid') {
+        return [key, named(entry)];
+      }
+      return [key, key === 'pids' && Array.isArray(entry) ? entry.map(named) : nameStartedTools(entry, tools)];
+    }),
   );
 };

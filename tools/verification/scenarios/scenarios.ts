@@ -42,6 +42,10 @@ import { webFileTransfer } from './web-file-transfer';
 import { webWork } from './web-work';
 import { workPullRequestWaits } from './work-pull-request-waits';
 import { workPullRequests } from './work-pull-requests';
+import { workReviewAttempts } from './work-review-attempts';
+import { workReviewInterruptions } from './work-review-interruptions';
+import { workReviewOutcomes } from './work-review-outcomes';
+import { workReviewRules } from './work-review-rules';
 
 /** Every scenario an implementation is held to. */
 export const SCENARIOS: readonly Scenario[] = [
@@ -87,4 +91,8 @@ export const SCENARIOS: readonly Scenario[] = [
   webWork,
   workPullRequests,
   workPullRequestWaits,
+  workReviewAttempts,
+  workReviewInterruptions,
+  workReviewOutcomes,
+  workReviewRules,
 ];

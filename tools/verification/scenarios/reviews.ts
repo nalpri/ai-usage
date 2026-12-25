@@ -9,7 +9,7 @@ export const SLOW_CHECKOUT = '/work/slow';
 
 export const HEAD = 'a'.repeat(40);
 export const PARENT = 'b'.repeat(40);
-const TREE = 'c'.repeat(40);
+export const TREE = 'c'.repeat(40);
 
 /** What the application makes of the account the fake Codex is signed in to. */
 export const ACCOUNT = '200a6569bcd71a65';
@@ -18,9 +18,10 @@ export const MODEL = 'synthetic-model';
 export const REVIEW_SESSION = '60000000-0000-4000-8000-000000000001';
 const DECLARED_AT = '2026-07-01T00:00:00.000Z';
 
-export const checkoutFiles: Fixture['files'] = Object.fromEntries(
-  ['repository', 'slow'].map((name) => [`<work>/${name}/.git/HEAD`, { content: 'ref: refs/heads/main\n' }]),
-);
+const headOf = (checkout: string): string => `<work>/${checkout}/.git/HEAD`;
+export const checkoutsNamed = (...names: readonly string[]): Fixture['files'] =>
+  Object.fromEntries(names.map((name) => [headOf(name), { content: 'ref: refs/heads/main\n' }]));
+export const checkoutFiles = checkoutsNamed('repository', 'slow');
 
 const PATCH = `diff --git a/src/total.ts b/src/total.ts
 index 1111111..2222222 100644
@@ -41,23 +42,27 @@ Change the total
 
 const ORIGIN = 'https://github.com/synthetic/repository.git';
 
-/** Two checkouts with one commit on another, which is all that is ever asked of them. */
-export const gitTool: ToolBehaviour = {
-  answers: [
-    { asked: ['rev-parse', '--show-toplevel'], stdout: '<directory>\n' },
-    { asked: ['rev-parse', '--show-prefix'], stdout: '\n' },
-    { asked: ['--end-of-options', 'HEAD^{commit}'], stdout: `${HEAD}\n` },
-    { asked: ['rev-list', '--parents'], stdout: `${HEAD} ${PARENT}\n` },
-    { asked: ['remote', '-v'], stdout: `origin\t${ORIGIN} (fetch)\norigin\t${ORIGIN} (push)\n` },
-    { asked: ['config', '--get', 'user.email'], stdout: 'synthetic@example.invalid\n' },
-    { asked: ['cat-file', 'commit'], stdout: COMMIT },
-    { asked: ['diff-tree'], stdout: PATCH },
-    { asked: ['status', '--porcelain=v1'] },
-    // A revision nobody has.
-    { asked: ['rev-parse', '--verify'], code: 1 },
-  ],
+/** Checkouts with one commit on another, which is all that is ever asked of them. */
+const ONE_COMMIT: readonly ScriptedAnswer[] = [
+  { asked: ['rev-parse', '--show-toplevel'], stdout: '<directory>\n' },
+  { asked: ['rev-parse', '--show-prefix'], stdout: '\n' },
+  { asked: ['--end-of-options', 'HEAD^{commit}'], stdout: `${HEAD}\n` },
+  { asked: ['rev-list', '--parents'], stdout: `${HEAD} ${PARENT}\n` },
+  { asked: ['remote', '-v'], stdout: `origin\t${ORIGIN} (fetch)\norigin\t${ORIGIN} (push)\n` },
+  { asked: ['config', '--get', 'user.email'], stdout: 'synthetic@example.invalid\n' },
+  { asked: ['cat-file', 'commit'], stdout: COMMIT },
+  { asked: ['diff-tree'], stdout: PATCH },
+  { asked: ['status', '--porcelain=v1'] },
+  // A revision nobody has.
+  { asked: ['rev-parse', '--verify'], code: 1 },
+];
+
+/** Git, with what is different in some checkouts before what is the same in all of them. */
+export const gitWith = (...answers: readonly ScriptedAnswer[]): ToolBehaviour => ({
+  answers: [...answers, ...ONE_COMMIT],
   kind: 'script',
-};
+});
+export const gitTool = gitWith();
 
 export const FINDING = {
   detail: 'The total starts at one.',

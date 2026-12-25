@@ -1,0 +1,24 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "What a reviewer is handed of commits of every form, what is told of reviewers that do not just answer, and what keeps an account from a review"
+  ],
+  "checks": [
+    "H17.work-review-outcomes",
+    "H17.work-review-rules",
+    "H17.detects-review-outcome-mutations"
+  ],
+  "data": [],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H17",
+  "owner": "tasks",
+  "prerequisites": ["H4"],
+  "stopCondition": "How a review of the reference goes cannot be told from what it leaves to chance.",
+  "title": "Hold what a review is about, how it ends and who may do it to observable facts",
+  "version": 1
+}
