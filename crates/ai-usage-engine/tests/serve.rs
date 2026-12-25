@@ -145,12 +145,8 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         assert_eq!(outcome, expected, "{command:?}");
     }
     assert_eq!(machine.conversations(), asked + 3);
-    let failure = |command: &str, reason: &str| format!("usage-engine commandFailure={command} reason={reason}\n");
-    let said = [
-        failure("run-source", "source-not-collected"),
-        failure("collect-fresh-report", "not-ported"),
-    ];
-    assert_eq!(engine.stop().await, (Some(0), said.concat()));
+    let said = "usage-engine commandFailure=collect-fresh-report reason=not-ported\n";
+    assert_eq!(engine.stop().await, (Some(0), said.to_owned()));
 }
 
 /// The engine that serves noted that a history is there which it does not collect.
@@ -228,8 +224,7 @@ async fn a_source_stays_disabled_until_somebody_enables_it() {
     assert_eq!(set(false).await, Err(ErrorCode::CommandFailed));
     assert_eq!(shown().await.policy, Policy::Enabled);
     assert_eq!(std::fs::read(&config).unwrap(), b"{");
-    let said = "usage-engine commandFailure=set-source-enabled reason=configuration-refused\n";
-    assert_eq!(engine.stop().await, (Some(0), said.to_owned()));
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
 
 #[tokio::test]
@@ -331,6 +326,28 @@ async fn an_engine_that_was_killed_is_replaced() {
     assert!(!lock.exists());
 }
 
+/// The store has to be its own alone when it takes the write-ahead log away at its end.
+#[tokio::test]
+async fn an_engine_whose_store_is_open_elsewhere_ends_with_an_error_and_is_replaced() {
+    let machine = Machine::new(&answering());
+    let engine = machine.serve().await;
+    let before = machine.status().await;
+    // It read once, and does nothing any more.
+    let store = rusqlite::Connection::open_with_flags(
+        machine.path("store/usage.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let count = "SELECT count(*) FROM usage_rows";
+    assert_eq!(store.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    let unfinished = format!("usage-engine cleanupFailure=runtime\n{FAILED}startup-failure\n");
+    assert_eq!(engine.stop().await, (Some(1), unfinished));
+    drop(store);
+    let next = machine.serve().await;
+    assert_ne!(machine.status().await.instance_id(), before.instance_id());
+    assert_eq!(next.stop().await, (Some(0), String::new()));
+}
+
 #[tokio::test]
 async fn there_is_one_engine_for_a_store() {
     let machine = Machine::new(&answering());
@@ -427,8 +444,7 @@ async fn a_source_that_does_not_end_keeps_no_engine() {
     };
     let ended = tokio::time::timeout(LONGEST, ended).await;
     assert_eq!(ended, Ok(Err(ErrorCode::CommandFailed)));
-    let said = "usage-engine commandFailure=set-source-enabled reason=stopping\n";
-    assert_eq!(engine.ended().await, (Some(0), said.to_owned()));
+    assert_eq!(engine.ended().await, (Some(0), String::new()));
     assert!(told.elapsed() < LONGEST / 2, "{:?}", told.elapsed());
     machine.has_no_client_left().await;
 }

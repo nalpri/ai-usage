@@ -9,6 +9,7 @@ import { collectionCodexHistories } from './collection-codex-histories';
 import { collectionDesktopRegistry } from './collection-desktop-registry';
 import { collectionOpencodeHistories } from './collection-opencode-histories';
 import { collectionRtkSavings } from './collection-rtk-savings';
+import { collectionSkills } from './collection-skills';
 import { configEffectiveValues } from './config-effective-values';
 import { configInvalidValues } from './config-invalid-values';
 import { delegationInterruptions } from './delegation-interruptions';
@@ -26,6 +27,7 @@ import { reportSessionsAtScaleSmall } from './report-sessions-at-scale-small';
 import { storeInterruptedWrite } from './store-interrupted-write';
 import { storeMissing } from './store-missing';
 import { storeRefusedVersions } from './store-refused-versions';
+import { webFileTransfer } from './web-file-transfer';
 
 /** Every scenario an implementation is held to. */
 export const SCENARIOS: readonly Scenario[] = [
@@ -55,5 +57,7 @@ export const SCENARIOS: readonly Scenario[] = [
   collectionOpencodeHistories,
   collectionDesktopRegistry,
   collectionRtkSavings,
+  collectionSkills,
   storeRefusedVersions,
+  webFileTransfer,
 ];

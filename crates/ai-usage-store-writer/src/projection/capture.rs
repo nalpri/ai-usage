@@ -1,20 +1,17 @@
 //! What a report is made from: the stored Sessions that count, what other tables say of them, and the machines.
 
-use ai_usage_domain::json_input;
-use ai_usage_domain::json_output::{sha256_hex, stringify};
 use ai_usage_domain::quota::instant::instant_ms;
 use ai_usage_domain::quota::status::ProviderStatus;
-use ai_usage_domain::usage_row::{MAX_EXACT_INTEGER, RtkSavings, UsageRow};
+use ai_usage_domain::usage_row::UsageRow;
 use ai_usage_platform::time_zone;
 use ai_usage_store::StoreFailure;
 use ai_usage_store::quota_read::{QuotaFilter, latest_observations_in};
+use ai_usage_store::row_savings::savings_of;
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::usage_row as stored;
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
-const RTK_SOURCE: &str = "rtk.savings";
-const RTK_SCHEMA_VERSION: i64 = 1;
 /// The machines a report names. The others are counted.
 const MAX_MACHINES: u64 = 100;
 
@@ -50,6 +47,26 @@ pub(super) fn active_sessions(store: &Connection) -> Result<Vec<i64>, StoreFailu
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Whether a report would have more than `most` Sessions, found without reading them. A row that is not marked as whole
+/// does not count here: it may be one that a report hides. The import marks what it stores without a look at it, so at the
+/// very limit a row can count that a report hides all the same.
+pub(super) fn has_more_sessions_than(store: &Connection, most: u64) -> Result<bool, StoreFailure> {
+    let enough = i64::try_from(most).unwrap_or(i64::MAX).saturating_add(1);
+    let found: i64 = store.query_row(
+        "SELECT COUNT(*) FROM (
+           SELECT 1 FROM usage_rows
+           WHERE status = 'active' AND fleet_metadata_valid = 1 AND (
+             token_total > 0
+             OR CASE WHEN json_valid(row_json) THEN json_extract(row_json, '$.usageUnavailable') = 1 END
+           )
+           LIMIT ?
+         )",
+        [enough],
+        |row| row.get(0),
+    )?;
+    Ok(found == enough)
+}
+
 /// Reads a Session after checking everything its row says. `None` when no version can have written it: one damaged row
 /// hides itself, not the others.
 pub(super) fn read_checked(
@@ -71,7 +88,7 @@ pub(super) fn read_again(store: &Connection, rowid: i64) -> Result<StoredSession
     let (json, authority) = row_at(store, rowid)?;
     let mut row = UsageRow::from_stored(&json)
         .map_err(|_| StoreFailure::corrupt("usage_rows.row_json changed while it was published"))?;
-    row.rtk = rtk_savings(store, rowid)?;
+    row.rtk = savings_of(store, rowid)?.and_then(|savings| serde_json::from_value(Value::Object(savings)).ok());
     Ok(StoredSession { row, authority })
 }
 
@@ -84,38 +101,6 @@ fn row_at(store: &Connection, rowid: i64) -> Result<(String, Authority), StoreFa
         _ => return Err(StoreFailure::corrupt("usage_rows.source_authority is invalid")),
     };
     Ok((json, authority))
-}
-
-/// What the rewritten commands of a Session saved. A stored value that no version writes says nothing.
-fn rtk_savings(store: &Connection, rowid: i64) -> Result<Option<RtkSavings>, StoreFailure> {
-    let mut statement = store.prepare_cached(
-        "SELECT enrichments.schema_version, enrichments.content_hash, enrichments.payload_json
-         FROM usage_row_enrichments AS enrichments
-         JOIN usage_rows AS rows ON rows.row_key = enrichments.row_key
-         WHERE rows.rowid = ? AND enrichments.source_id = ?",
-    )?;
-    let enrichment = statement
-        .query_row(params![rowid, RTK_SOURCE], |row| {
-            let text = |column| Ok::<_, rusqlite::Error>(row.get_ref(column)?.as_str().ok().map(str::to_owned));
-            Ok((row.get_ref(0)?.as_i64().ok(), text(1)?, text(2)?))
-        })
-        .optional()?;
-    Ok(enrichment.and_then(|(version, hash, payload)| {
-        let (version, hash, payload) = (version?, hash?, payload?);
-        let payload: Value = json_input::from_str(&payload).ok()?;
-        let is_whole = version == RTK_SCHEMA_VERSION
-            && payload.as_object().is_some_and(|members| members.len() == 4)
-            && sha256_hex(&stringify(&payload)) == hash;
-        let savings: RtkSavings = serde_json::from_value(payload).ok()?;
-        let counts = [
-            savings.command_count,
-            savings.input_tokens,
-            savings.output_tokens,
-            savings.saved_tokens,
-        ];
-        let is_exact = counts.iter().all(|count| *count <= MAX_EXACT_INTEGER);
-        (is_whole && is_exact && savings.saved_tokens > 0).then_some(savings)
-    }))
 }
 
 /// The machines that Sessions come from, and when each was heard of last, the one with the newest Session first. The

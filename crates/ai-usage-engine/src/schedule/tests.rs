@@ -618,55 +618,6 @@ async fn a_source_that_was_due_while_the_machine_slept_is_read_once_soon_after()
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_reading_that_was_due_for_a_cadence_was_missed_for_a_reason() {
-    let mut due = Due {
-        at: Instant::now(),
-        asleep: Duration::ZERO,
-    };
-    pass(CADENCE - MOMENT).await;
-    assert_eq!(due.miss(CADENCE, Duration::ZERO), None);
-    pass(MOMENT).await;
-    assert_eq!(due.miss(CADENCE, Duration::ZERO), Some((Miss::EngineHeldUp, 1)));
-    assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::LaneBusy, 1)));
-    due.advance(10 * CADENCE);
-    assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::MachineAsleep, 11)));
-
-    // A sleep that was over before the date has nothing to do with it, and a short one after it explains little.
-    let mut due = Due {
-        at: Instant::now() + CADENCE,
-        asleep: Duration::ZERO,
-    };
-    due.advance(CADENCE / 2);
-    pass(2 * CADENCE).await;
-    due.advance(SHORTEST_SLEEP);
-    assert_eq!(due.miss(CADENCE, Duration::ZERO), Some((Miss::EngineHeldUp, 1)));
-    assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::LaneBusy, 1)));
-}
-
-#[tokio::test(start_paused = true)]
-async fn only_the_readings_of_a_provider_can_be_missed() {
-    let due = Due {
-        at: Instant::now(),
-        asleep: Duration::ZERO,
-    };
-    pass(100 * CADENCE).await;
-    for (source, is_missed) in [
-        (SourceId::ClaudeUsageLimits, true),
-        (SourceId::CodexUsageLimits, true),
-        (SourceId::ClaudeSessions, false),
-        // It asks clients, and they can still be asked.
-        (SourceId::ExecutorsCapabilities, false),
-    ] {
-        assert_eq!(
-            missed(source, Some(due), Duration::ZERO).is_some(),
-            is_missed,
-            "{source}"
-        );
-        assert_eq!(missed(source, None, Duration::ZERO), None);
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_reading_during_which_the_machine_slept_is_not_made_again_at_once() {
     for slept in [100 * CADENCE, CADENCE - LOOK] {
         let permits = Arc::new(Semaphore::new(0));

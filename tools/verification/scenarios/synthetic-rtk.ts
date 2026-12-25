@@ -11,10 +11,17 @@ export const RTK_TABLES = `CREATE TABLE commands (
   savings_pct REAL NOT NULL, exec_time_ms INTEGER DEFAULT 0, project_path TEXT DEFAULT ''
 );`;
 
+/** The table with these columns alone, whatever else RTK keeps. */
+export const onlyColumns = (
+  ...columns: readonly string[]
+): string => `CREATE TABLE fewer AS SELECT ${columns.join(', ')} FROM commands;
+DROP TABLE commands;
+ALTER TABLE fewer RENAME TO commands;`;
+
 /** A command whose output RTK made shorter. */
 export interface RtkCommand {
   readonly at: string;
-  readonly directory: string;
+  readonly directory: string | Uint8Array | null;
   /** What the output would have taken, and what it took. */
   readonly input?: number | string;
   readonly output?: number | string;

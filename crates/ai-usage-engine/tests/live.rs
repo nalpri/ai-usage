@@ -184,7 +184,7 @@ async fn the_typescript_command_line_drives_the_engine() {
 }
 
 /// The notes that are not compared.
-const ONLY_THERE: [&str; 10] = [
+const ONLY_THERE: [&str; 9] = [
     // A quota reading changes no report of this engine, so it counts no change of the data for one, and publishes none.
     "dataTarget",
     "previousPublishedGeneration",
@@ -196,8 +196,6 @@ const ONLY_THERE: [&str; 10] = [
     "deletedRevisions",
     "deletedRows",
     "expiredRevisions",
-    // This engine observes no Skills yet.
-    "skillObservationsDeleted",
 ];
 
 /// What an engine told, one text for the start and the first command, one for each other command, and one for the stop.
@@ -278,7 +276,12 @@ fn with_store(statement: &str) -> Machine {
 #[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
 async fn both_engines_tell_the_same_events() {
     // Half a character takes more bytes in a report of the TypeScript engine.
-    let machine = || with_store(r"UPDATE usage_rows SET row_json = replace(row_json, '\ud83d', '')");
+    let whole_characters = r"UPDATE usage_rows SET row_json = replace(row_json, '\ud83d', '');";
+    let machine = || {
+        let machine = with_store(&format!("{whole_characters} {}", story::OLD_SKILLS));
+        story::spoil_registry(&machine);
+        machine
+    };
     let mut attempts = 0;
     let reference = loop {
         let reference = machine();
@@ -302,7 +305,7 @@ async fn both_engines_tell_the_same_events() {
         assert_eq!(frame(&found[of_kind(&found)]), frame(&expected[of_kind(&expected)]));
     }
     let (expected, found) = (told_by(expected), told_by(found));
-    assert_eq!(expected.len(), 12, "one for each command, and the stop");
+    assert_eq!(expected.len(), 13, "one for each command, and the stop");
     for (found, expected) in found.iter().zip(&expected) {
         assert_eq!(found, expected);
     }

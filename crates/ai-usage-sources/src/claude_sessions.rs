@@ -8,7 +8,7 @@
 
 mod checkouts;
 mod copies;
-mod fields;
+pub(crate) mod fields;
 mod files;
 mod graph;
 mod launch_evidence;
@@ -22,6 +22,7 @@ mod rows;
 mod settings;
 mod shell;
 mod sidecars;
+pub mod skills;
 pub mod transcript;
 mod warnings;
 pub mod workplace;
@@ -31,6 +32,7 @@ use std::path::{Path, PathBuf};
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::launch_evidence::LaunchEvidence;
+use ai_usage_domain::skill_observation::{Missed, SkillEvidence, SkillGathering};
 use ai_usage_domain::text_order::TextOrder;
 use ai_usage_domain::usage_row::UsageRow;
 use jiff::tz::TimeZone;
@@ -54,7 +56,7 @@ use crate::warning::CollectionWarning;
 /// Of what [`CachedTranscript`] holds and of how it is read. Another number makes the next collection read every file.
 ///
 /// What is kept has its price, so another price needs another number too.
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 /// Little enough for one transaction of the store.
 const ROWS_IN_A_BATCH: usize = 500;
 
@@ -129,6 +131,8 @@ pub struct ClaudeCollection {
     pub retired_session_ids: Vec<String>,
     /// Which Session started which one, for longer than the transcripts are there. Also of Sessions without a row here.
     pub launch_evidence: Vec<LaunchEvidence>,
+    /// The Skills that the Sessions used, also of those without a row here.
+    pub skill_evidence: SkillEvidence,
     /// The worst ones first, since a source shows only some of them.
     pub warnings: Vec<CollectionWarning>,
     entries: std::vec::IntoIter<Entry>,
@@ -231,7 +235,7 @@ impl Found {
             old_sessions,
         } = self;
         let sessions = Sessions::of(pass.readings, &order, cancellation)?;
-        let mut collected = Collected::of(sessions.readings, &files, &pass.failures, cancellation)?;
+        let mut collected = Collected::of(sessions.readings, &files, &pass.failures, now, cancellation)?;
         collected
             .entries
             .extend(old_sessions.into_iter().map(|(id, session)| Entry {
@@ -271,6 +275,7 @@ impl Found {
                 Vec::new()
             },
             launch_evidence: collected.launch_evidence,
+            skill_evidence: collected.skills,
             warnings,
             entries: collected.entries.into_iter(),
             provider,
@@ -400,6 +405,7 @@ fn id_of(path: &Path) -> String {
 struct Collected {
     entries: Vec<Entry>,
     launch_evidence: Vec<LaunchEvidence>,
+    skills: SkillEvidence,
     lost: Lost,
     withheld: Withheld,
 }
@@ -409,12 +415,14 @@ impl Collected {
         readings: Vec<Reading>,
         files: &NewestFiles,
         failures: &[HistoryError],
+        now: Instant,
         cancellation: &CancellationToken,
     ) -> Result<Self, HistoryError> {
         let omitted: HashSet<&str> = files.omitted.iter().map(|name| session_id_of(name)).collect();
         let unread: HashSet<String> = failures.iter().map(|failure| id_of(&failure.path)).collect();
         let mut checkouts = Checkouts::default();
         let mut collected = Self::default();
+        let mut skills = SkillGathering::at(now);
         for Reading { path, id, transcript } in readings {
             // The checkouts may be slow to look at.
             input::go_on(cancellation).map_err(|fault| fault.at(&path))?;
@@ -422,6 +430,11 @@ impl Collected {
                 continue;
             };
             collected.lost.add(&transcript);
+            transcript
+                .skills
+                .observations
+                .into_iter()
+                .for_each(|skill| skills.add(skill));
             let Outcome::Session(mut session) = transcript.outcome else {
                 continue;
             };
@@ -441,6 +454,13 @@ impl Collected {
                 });
             }
         }
+        let missed = Missed {
+            // A file that was not read may hold a call too.
+            rejected: collected.lost.refused_skills() + (failures.len() + files.omitted.len()) as u64,
+            is_cut: collected.lost.has_more_skills,
+        };
+        // Claude Code does not say which Skills it offers.
+        collected.skills = skills.finish(missed, Missed::default());
         Ok(collected)
     }
 }
@@ -509,7 +529,7 @@ mod tests {
         assert_eq!(
             known,
             (
-                2,
+                3,
                 "24654db296d9c1ef060b1c5697f52dd6fe0f2f61c076cdd160b34df4bd7d0b25".to_owned()
             ),
             "raise CACHE_VERSION, then write it here with the digest of the prices"
@@ -622,9 +642,9 @@ mod tests {
             id: "one".to_owned(),
             transcript: None,
         };
-        let sessions = Collected::of(vec![reading], &files, &[], &cancellation);
-        assert!(sessions.err().unwrap().is_cancelled());
         let at = Instant::from_ms(0).unwrap();
+        let sessions = Collected::of(vec![reading], &files, &[], at, &cancellation);
+        assert!(sessions.err().unwrap().is_cancelled());
         let session = OldSession {
             start: at,
             end: at,

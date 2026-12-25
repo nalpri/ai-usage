@@ -56,7 +56,7 @@ test('keeps exports readable while disabling imports outside a live engine conne
   expect(manualTransferMutationAvailability('stopped').available).toBe(false);
 });
 
-test('promises no exports or imports where the server moves no files', () => {
+test('promises no imports where the server takes in no files', () => {
   expect(manualTransferMutationAvailability('live', false)).toEqual({ available: true, message: null });
   for (const [connection, reason] of [
     ['disconnected', 'The usage engine is disconnected.'],
@@ -65,7 +65,7 @@ test('promises no exports or imports where the server moves no files', () => {
   ] as const) {
     expect(manualTransferMutationAvailability(connection, false)).toEqual({
       available: false,
-      message: `${reason} Stored fleet reads remain available.`,
+      message: `${reason} Exports and stored fleet reads remain available.`,
     });
   }
 });

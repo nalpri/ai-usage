@@ -8,7 +8,7 @@ use jiff::tz::TimeZone;
 use serde_json::Value;
 
 /// A number out of range is none, though a [`Value`] holds it as one.
-pub(super) fn is_object(value: &Value) -> bool {
+pub(crate) fn is_object(value: &Value) -> bool {
     value.is_object() && !json_input::is_out_of_range(value)
 }
 
@@ -56,7 +56,7 @@ pub(super) fn is_truthy(value: Option<&Value>) -> bool {
 }
 
 /// A whole number that is not negative, and that JavaScript holds exactly.
-pub(super) fn count(value: &Value) -> Option<u64> {
+pub(crate) fn count(value: &Value) -> Option<u64> {
     if let Some(count) = value.as_u64() {
         return (count <= MAX_EXACT_INTEGER).then_some(count);
     }
@@ -77,7 +77,7 @@ pub(super) fn count_or_zero(record: &Value, name: &str) -> Option<u64> {
 }
 
 /// A text with a date, or milliseconds since 1970.
-pub(super) fn instant(value: Option<&Value>, zone: &TimeZone) -> Option<Instant> {
+pub(crate) fn instant(value: Option<&Value>, zone: &TimeZone) -> Option<Instant> {
     let value = value?;
     match value.as_str() {
         Some(text) => Instant::from_ms(instant_ms_in(text, zone)?),
@@ -85,7 +85,7 @@ pub(super) fn instant(value: Option<&Value>, zone: &TimeZone) -> Option<Instant>
     }
 }
 
-pub(super) fn instant_of_ms(ms: f64) -> Option<Instant> {
+pub(crate) fn instant_of_ms(ms: f64) -> Option<Instant> {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "past the range of an integer, it is past the one of dates too"

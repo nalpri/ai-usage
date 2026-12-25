@@ -4,6 +4,7 @@ import { COLLECTION_MUTATIONS } from './collection';
 import { CONFIG_MUTATIONS } from './config';
 import { DELEGATION_MUTATIONS } from './delegation';
 import { DESKTOP_MUTATIONS } from './desktop';
+import { FILE_TRANSFER_MUTATIONS } from './file-transfer';
 import { MCP_MUTATIONS } from './mcp';
 import type { Mutation } from './mutation';
 import { OPENCODE_MUTATIONS } from './opencode';
@@ -13,6 +14,7 @@ import { REFUSED_STORE_MUTATIONS } from './refused-stores';
 import { REPORT_MUTATIONS } from './report';
 import { SESSION_MUTATIONS } from './report-sessions';
 import { RTK_MUTATIONS } from './rtk';
+import { SKILL_MUTATIONS } from './skills';
 import { STORE_MUTATIONS } from './store';
 
 /** Every way in which an implementation is made to do otherwise than the reference. */
@@ -30,6 +32,8 @@ export const MUTATIONS: readonly Mutation[] = [
   ...OPENCODE_MUTATIONS,
   ...DESKTOP_MUTATIONS,
   ...RTK_MUTATIONS,
+  ...SKILL_MUTATIONS,
   ...SESSION_MUTATIONS,
   ...REFUSED_STORE_MUTATIONS,
+  ...FILE_TRANSFER_MUTATIONS,
 ];

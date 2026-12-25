@@ -10,6 +10,12 @@ const { sanitizeSourceWarnings } = await import(path.join(runtime, 'source-warni
 
 const NOW = new Date('2026-07-15T10:00:00.000Z');
 const COUNTED = [
+  'claudeDesktopSessions.clamped',
+  'claudeDesktopSessions.invalidJson',
+  'claudeDesktopSessions.notRegularFile',
+  'claudeDesktopSessions.oversized',
+  'claudeDesktopSessions.rejectedFormat',
+  'claudeDesktopSessions.unreadable',
   'deferredUsageOwnership',
   'historyFileBudget',
   'historyRecordBudget',
@@ -24,10 +30,12 @@ const COUNTED = [
 ];
 const AFFECTING = ['claude.lineage-conflict', 'claude.lineage-partial', 'claude.lineage-unresolved'];
 const UNCOUNTED = [
+  'claudeDesktopSessions.truncated',
   'claude.settings',
   'codex.threadMetadata',
   'collectionCache.unreadable',
   'collectionCache.unwritable',
+  'skillObservationTruncated',
   'unlistedHistoryDirectory',
 ];
 const metrics = (rejectedRecords, affectedSessions, lastObservedAt) => ({

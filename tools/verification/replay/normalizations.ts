@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { canonicalJson, digestJson, type JsonValue } from '../digest';
+import { canonicalJson, digestJson, type JsonValue, sha256 } from '../digest';
 import { hostToolEnvironment, requireCommand } from '../run-command';
 import type { ToolCall } from '../sandbox/call-log';
 import { captureManifest } from '../sandbox/world';
@@ -16,6 +16,7 @@ import { fileRecords } from './files';
 import { comparedHeaders } from './headers';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
+import { namePreviewProofs } from './preview-proofs';
 import { nameStartedTools, startedTools } from './process-numbers';
 import { restRequest, rpcResponse, withoutDeclaration } from './rest';
 import { nameSelectionDigests } from './selection-digests';
@@ -100,6 +101,13 @@ const STORE = [
   'CREATE TABLE facts (id INTEGER PRIMARY KEY, name TEXT, value_json TEXT)',
   `INSERT INTO facts VALUES (1, 'a', NULL), (2, 'b', '{"a":1,"b":2}')`,
   `PRAGMA user_version = ${STORE_VERSION}`,
+];
+
+/** What RTK saved in a Session: the hash is the one of the members in this order. */
+const storeOfSavings = (payload: string): readonly string[] => [
+  ...STORE,
+  'CREATE TABLE usage_row_enrichments (content_hash TEXT, payload_json TEXT)',
+  `INSERT INTO usage_row_enrichments VALUES ('${sha256('{"commands":2,"saved":30}')}', '${payload}')`,
 ];
 
 /** The store that some statements make, as SQL reads it. */
@@ -403,6 +411,15 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       'other order and spelling': [...STORE, `UPDATE facts SET value_json = '{ "b": 2.0, "a": 1 }' WHERE id = 2`],
     },
   })),
+  normalization<readonly string[]>('stored-savings', 'replay/store-content.ts', (scratch) => ({
+    from: storeOfSavings('{"commands":2,"saved":30}'),
+    near: {
+      'other savings': storeOfSavings('{"commands":2,"saved":31}'),
+      'the same savings in another order than their hash': storeOfSavings('{"saved":30,"commands":2}'),
+    },
+    normalize: (statements) => readStoreMadeBy(scratch, statements),
+    permitted: { 'another spelling in the same order': storeOfSavings('{ "commands": 2.0, "saved": 30 }') },
+  })),
   normalization('file-identities', 'replay/file-identity.ts', () => {
     const stored = (inode: number, read: number, device = 65_024) => ({ dev: device, ino: inode, offset: read });
     const names: FileIdentities = new Map([
@@ -475,6 +492,24 @@ export const NORMALIZATIONS: readonly Normalization[] = [
         return createLabeller(new Set()).label(content as unknown as JsonValue);
       },
       permitted: { 'another qualification, and the digest that goes with it': job(choosing(B), choosing(B)) },
+    };
+  }),
+  normalization('preview-proofs', 'replay/preview-proofs.ts', () => {
+    const [proof, digest] = [`v1.${'a'.repeat(64)}`, 'b'.repeat(64)];
+    const shown = { confirmationToken: proof, documentDigest: digest, message: proof };
+    return {
+      from: shown,
+      near: {
+        'a proof of a kind that nobody takes': { ...shown, confirmationToken: `v2.${'a'.repeat(64)}` },
+        'an empty proof': { ...shown, confirmationToken: '' },
+        'another digest of the file': { ...shown, documentDigest: 'c'.repeat(64) },
+        'no proof': { ...shown, confirmationToken: null },
+        'the same text in another place': { ...shown, message: `v1.${'c'.repeat(64)}` },
+        'the mark itself': { ...shown, confirmationToken: { proofOf: 'preview' } },
+        'the text of the mark': { ...shown, confirmationToken: '{"proofOf":"preview"}' },
+      },
+      normalize: namePreviewProofs,
+      permitted: { 'a proof of another store': { ...shown, confirmationToken: `v1.${'c'.repeat(64)}` } },
     };
   }),
   normalization('json-spelling', 'replay/wire.ts', () => ({

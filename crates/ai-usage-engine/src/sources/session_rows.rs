@@ -1,8 +1,8 @@
 //! How a source of Sessions reads the histories of its harness, and what it stores of them.
 //!
 //! The rows are one transaction, and the Sessions to retire another one after it. So the report that an engine publishes
-//! when it starts never has a part of the rows, however the one before ended. The launches come last, and no report shows
-//! them.
+//! when it starts never has a part of the rows, however the one before ended. The Skills that the Sessions used are a third
+//! one. The launches come last, and no report shows them.
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
@@ -12,6 +12,7 @@ use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::source_control::{Progress, ProgressPhase};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::launch_evidence::LaunchEvidence;
+use ai_usage_domain::skill_observation::SkillEvidence;
 use ai_usage_domain::usage_row::UsageRow;
 use ai_usage_sources::input::HistoryError;
 use ai_usage_sources::warning::CollectionWarning;
@@ -20,6 +21,7 @@ use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::launches::{MAX_SESSIONS, record_launches};
 use ai_usage_store_writer::rows::import::import_collection;
 use ai_usage_store_writer::rows::retire::retire_sessions;
+use ai_usage_store_writer::skills::record_skills;
 use tokio_util::sync::CancellationToken;
 
 use super::{Host, Run, RunFailure, RunReport, RunResult, warnings};
@@ -38,21 +40,21 @@ pub(super) const LAUNCHES_REFUSED: &str = "launchEvidence.storeRefused";
 pub(super) struct Unpublished(Arc<Mutex<Changes>>);
 
 #[derive(Clone, Copy, Default)]
-struct Changes {
-    /// A Session is new, says something else or counts no more.
-    has_other_sessions: bool,
+pub(super) struct Changes {
+    /// A Session is new, says something else or counts no more, or something else is known of its Skills.
+    pub(super) has_other_facts: bool,
     /// The report shows the machine, or when it was last seen, in another way.
-    has_other_machine: bool,
+    pub(super) has_other_machine: bool,
 }
 
 impl Unpublished {
-    fn note(&self, changes: Changes) {
+    pub(super) fn note(&self, changes: Changes) {
         let mut noted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        noted.has_other_sessions |= changes.has_other_sessions;
+        noted.has_other_facts |= changes.has_other_facts;
         noted.has_other_machine |= changes.has_other_machine;
     }
 
-    fn take(&self) -> Changes {
+    pub(super) fn take(&self) -> Changes {
         std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
@@ -67,8 +69,35 @@ pub(super) struct Collected<Batches> {
     pub(super) retired_session_ids: Vec<String>,
     /// Which Sessions each one started, for a harness that says so.
     pub(super) launches: Vec<LaunchEvidence>,
+    /// `None` for a harness of which nobody looks whether it says so. Then no reader takes it for one that used none.
+    pub(super) skills: Option<SkillEvidence>,
     /// The worst ones first.
     pub(super) warnings: Vec<CollectionWarning>,
+}
+
+/// Reads what is on the disk with `read`, on a thread that may wait.
+pub(super) async fn read_beside<Found: Send + 'static>(
+    source: SourceId,
+    run: &Run,
+    read: impl FnOnce(&CancellationToken) -> Result<Found, HistoryError> + Send + 'static,
+) -> Result<Found, RunFailure> {
+    run.progress.tell(Progress {
+        completed: None,
+        message: None,
+        phase: ProgressPhase::Reading,
+        total: None,
+    });
+    let cancellation = run.cancellation.clone();
+    let reading = tokio::task::spawn_blocking(move || read(&cancellation));
+    let read = reading.await.map_err(|error| {
+        if error.is_panic() {
+            report::source_panicked(source, "collector-panicked");
+            return RunFailure::Failed(events::panicked());
+        }
+        RunFailure::Stopped
+    })?;
+    run.go_on()?;
+    read.map_err(|error| RunFailure::Failed(events::of_history(&error)))
 }
 
 /// Reads the histories of a harness with `read`, on a thread that may wait, and stores what it gives. It gives nothing when
@@ -83,28 +112,9 @@ pub(super) async fn collect<Batches>(
 where
     Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static,
 {
-    run.progress.tell(Progress {
-        completed: None,
-        message: None,
-        phase: ProgressPhase::Reading,
-        total: None,
-    });
     let now = Instant::from(host.clock.now());
-    let cancellation = run.cancellation.clone();
-    let reading = tokio::task::spawn_blocking(move || read(now, &cancellation));
-    let read = reading.await.map_err(|error| {
-        if error.is_panic() {
-            report::source_failed(source, "collector-panicked");
-            return RunFailure::Failed(events::panicked());
-        }
-        RunFailure::Stopped
-    })?;
-    run.go_on()?;
-    let collected = read.map_err(|error| {
-        report::source_failed(source, error.reason());
-        RunFailure::Failed(events::of_history(&error))
-    })?;
-    let collected = collected.ok_or(RunFailure::InputGone)?;
+    let read = move |cancellation: &CancellationToken| read(now, cancellation);
+    let collected = read_beside(source, &run, read).await?.ok_or(RunFailure::InputGone)?;
     collected.store(source, host, &run, unpublished).await
 }
 
@@ -123,6 +133,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         let (row_count, harness_key) = (count(self.row_count), self.harness_key);
         let mut warnings = std::mem::take(&mut self.warnings);
         let launches = std::mem::take(&mut self.launches);
+        let skills = self.skills.take();
         let tell = |phase, completed, message| {
             run.progress.tell(Progress {
                 completed: Some(completed),
@@ -135,7 +146,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         tell(ProgressPhase::Importing, 0, None);
         let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
         let import = move |writer: &mut StoreWriter| self.import(writer, (&sharing, &noting), &cancellation);
-        let imported = match host.write(source, import).await? {
+        let imported = match host.write(import).await? {
             ControlFlow::Continue(imported) => imported,
             ControlFlow::Break(stopped) => return Err(stopped),
         };
@@ -153,12 +164,12 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             let machine = sharing.machine.of_rows();
             let retired = retire_sessions(writer, &machine, harness_key, &to_retire, sharing.clock.now())?;
             noting.note(Changes {
-                has_other_sessions: retired.retired > 0,
+                has_other_facts: retired.retired > 0,
                 has_other_machine: false,
             });
             Ok(Some(retired))
         };
-        let retired = host.write(source, retire).await?.ok_or(RunFailure::Stopped)?;
+        let retired = host.write(retire).await?.ok_or(RunFailure::Stopped)?;
         if retired.retired > 0 {
             let sessions = if retired.retired == 1 { "session" } else { "sessions" };
             let message = format!(
@@ -167,7 +178,24 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             );
             tell(ProgressPhase::Importing, stored, Some(message));
         }
-        let launches_refused = store_launches(source, host, run, harness_key, launches).await?;
+        if let Some(skills) = skills {
+            let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
+            let record = move |writer: &mut StoreWriter| {
+                // Asked here for the same reason as above.
+                if cancellation.is_cancelled() {
+                    return Ok(None);
+                }
+                let machine = sharing.machine.of_rows();
+                let has_other_facts = record_skills(writer, &machine.id, harness_key, &skills, sharing.clock.now())?;
+                noting.note(Changes {
+                    has_other_facts,
+                    has_other_machine: false,
+                });
+                Ok(Some(()))
+            };
+            host.write(record).await?.ok_or(RunFailure::Stopped)?;
+        }
+        let launches_refused = store_launches(host, run, harness_key, launches).await?;
         let refused = |operation, sessions: u64| {
             (sessions > 0).then(|| CollectionWarning {
                 operation,
@@ -182,15 +210,15 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
         run.go_on()?;
         let Changes {
-            has_other_sessions,
+            has_other_facts,
             has_other_machine,
         } = unpublished.take();
         Ok(RunReport {
             input_count: row_count,
             output_count: row_count,
             warnings,
-            has_changed: has_other_sessions || has_other_machine,
-            has_stored: has_other_sessions,
+            has_changed: has_other_facts || has_other_machine,
+            has_stored: has_other_facts,
             has_to_back_off: false,
         })
     }
@@ -229,7 +257,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
             ControlFlow::Break(ended) => ControlFlow::Break(ended),
             ControlFlow::Continue(rows) => {
                 unpublished.note(Changes {
-                    has_other_sessions: rows.inserted > 0 || rows.updated > 0,
+                    has_other_facts: rows.inserted > 0 || rows.updated > 0,
                     has_other_machine: rows.is_fleet_changed,
                 });
                 imported.to_retire = to_retire.into_iter().collect();
@@ -242,7 +270,6 @@ impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
 /// Stores the launches, and gives the number of Sessions whose launches were refused. A run that is stopped in between left
 /// a part of them, and the next one stores them all again.
 async fn store_launches(
-    source: SourceId,
     host: &Arc<Host>,
     run: &Run,
     harness_key: &'static str,
@@ -261,11 +288,11 @@ async fn store_launches(
         let record = move |writer: &mut StoreWriter| {
             record_launches(writer, &sharing.machine.of_rows().id, harness_key, &batch, observed_at)
         };
-        refused += count(host.write(source, record).await?);
+        refused += count(host.write(record).await?);
     }
 }
 
-fn count(length: usize) -> u64 {
+pub(super) fn count(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
 }
 
@@ -284,6 +311,7 @@ mod tests {
     struct Collector {
         machine: Fixture,
         unpublished: Unpublished,
+        skills: Option<SkillEvidence>,
     }
 
     impl Collector {
@@ -291,6 +319,7 @@ mod tests {
             Self {
                 machine: Fixture::new().await,
                 unpublished: Unpublished::default(),
+                skills: None,
             }
         }
 
@@ -326,6 +355,7 @@ mod tests {
                 harness_key: "codex",
                 retired_session_ids: retired.iter().copied().map(str::to_owned).collect(),
                 launches,
+                skills: self.skills.clone(),
                 warnings: vec![unreadable, deleting],
             };
             collected
@@ -339,6 +369,12 @@ mod tests {
 
         fn launch_count(&self) -> usize {
             let count = "SELECT count(*) FROM session_launch_edges";
+            self.connect().query_row(count, [], |row| row.get(0)).unwrap()
+        }
+
+        /// How often it is known what a pass over the histories missed: once, or never.
+        fn skill_state_count(&self) -> usize {
+            let count = "SELECT count(*) FROM skill_observation_collection_state";
             self.connect().query_row(count, [], |row| row.get(0)).unwrap()
         }
 
@@ -565,54 +601,59 @@ mod tests {
         }
     }
 
-    /// The rows are stored and the retirement waits for its turn when the engine is told to stop.
+    /// The engine is told to stop after one write of the run, while the next one waits for its turn.
     #[tokio::test]
-    async fn a_run_that_is_stopped_right_before_the_retirement_retires_nothing() {
-        let collector = Collector::new().await;
-        let (before, _progress) = run_of(SOURCE);
-        let report = collector.store(batches(["three", "three"]), &[], &before).await;
-        assert!(report.unwrap().has_changed);
+    async fn a_run_that_is_stopped_between_two_writes_leaves_the_next_one() {
+        // After the rows, before the retirement. And after that one, before the Skills.
+        for (turns, active) in [(1, vec!["one", "three", "two"]), (2, vec!["one", "two"])] {
+            let mut collector = Collector::new().await;
+            let (before, _progress) = run_of(SOURCE);
+            let report = collector.store(batches(["three", "three"]), &[], &before).await;
+            assert!(report.unwrap().has_changed);
 
-        let (stopped, _progress) = run_of(SOURCE);
-        let (reach_the_end, at_the_end) = tokio::sync::oneshot::channel();
-        let (go_on, may_go_on) = std::sync::mpsc::channel();
-        let mut rows = batches(["one", "two"]);
-        let mut reach_the_end = Some(reach_the_end);
-        let waiting = std::iter::from_fn(move || {
-            let batch = rows.next();
-            if batch.is_none()
-                && let Some(reach) = reach_the_end.take()
-            {
-                reach.send(()).unwrap();
-                may_go_on.recv().unwrap();
-            }
-            batch
-        });
-        let stopping = async {
-            at_the_end.await.unwrap();
-            // It has its turn between the rows and the retirement, and keeps the store until that one waits.
-            let (begin, has_begun) = tokio::sync::oneshot::channel();
-            let (end, has_ended) = std::sync::mpsc::channel();
-            let between = collector.machine.host.store.write(move |_| {
-                begin.send(()).unwrap();
-                has_ended.recv().unwrap();
-                Ok(())
+            collector.skills = Some(SkillEvidence::default());
+            let (stopped, _progress) = run_of(SOURCE);
+            let (reach_the_end, at_the_end) = tokio::sync::oneshot::channel();
+            let (go_on, may_go_on) = std::sync::mpsc::channel();
+            let mut rows = batches(["one", "two"]);
+            let mut reach_the_end = Some(reach_the_end);
+            let waiting = std::iter::from_fn(move || {
+                let batch = rows.next();
+                if batch.is_none()
+                    && let Some(reach) = reach_the_end.take()
+                {
+                    reach.send(()).unwrap();
+                    may_go_on.recv().unwrap();
+                }
+                batch
             });
-            let mut between = std::pin::pin!(between);
-            assert!(futures_util::poll!(between.as_mut()).is_pending());
-            go_on.send(()).unwrap();
-            has_begun.await.unwrap();
-            // The run was answered before that, and asks for the retirement when it is polled again.
-            for _ in 0..3 {
-                tokio::task::yield_now().await;
-            }
-            stopped.cancellation.cancel();
-            end.send(()).unwrap();
-            between.await.unwrap();
-        };
-        let (result, ()) = tokio::join!(collector.store(waiting, &["three"], &stopped), stopping);
-        assert_eq!(result, Err(RunFailure::Stopped));
-        assert_eq!(collector.active(), ["one", "three", "two"]);
+            let stopping = async {
+                at_the_end.await.unwrap();
+                let mut turn = collector.machine.turn().await;
+                go_on.send(()).unwrap();
+                turn.begin().await;
+                for _ in 1..turns {
+                    // Behind the write that waits now.
+                    let next = collector.machine.turn().await;
+                    turn.end().await;
+                    turn = next;
+                    turn.begin().await;
+                }
+                stopped.cancellation.cancel();
+                turn.end().await;
+            };
+            let (result, ()) = tokio::join!(collector.store(waiting, &["three"], &stopped), stopping);
+            assert_eq!(result, Err(RunFailure::Stopped));
+            assert_eq!(collector.active(), active);
+            assert_eq!(collector.skill_state_count(), 0);
+
+            let (next, _progress) = run_of(SOURCE);
+            collector
+                .store(batches(["one", "two"]), &["three"], &next)
+                .await
+                .unwrap();
+            assert_eq!(collector.skill_state_count(), 1);
+        }
     }
 
     #[tokio::test]

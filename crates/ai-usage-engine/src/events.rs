@@ -6,7 +6,7 @@ use ai_usage_control::identity::Instant;
 use ai_usage_control::source_control::{LastOutcome, ReasonCode, Warning};
 use ai_usage_platform::event_log::{Cause, Execution, Note, Outcome};
 use ai_usage_sources::input::HistoryError;
-use ai_usage_store::StoreError;
+use ai_usage_store::{StoreError, StoreErrorReason};
 use ai_usage_store_writer::served::{Publication, PublicationOutcome, RetainedRevisions};
 use ai_usage_store_writer::work::WorkBranches;
 
@@ -90,6 +90,11 @@ pub(crate) const fn observation_refused() -> Cause {
     Cause::new(ERROR)
 }
 
+/// The store names a revision that is none.
+pub(crate) fn revision_unsound() -> Cause {
+    Cause::new("UsageStoreError").with_code(StoreErrorReason::Corrupt.as_str())
+}
+
 /// The histories of a harness cannot be listed.
 pub(crate) fn of_history(error: &HistoryError) -> Cause {
     Cause::new("LocalHistoryError").with_operation(error.listing_step())
@@ -105,20 +110,31 @@ pub(crate) fn end(event: Execution, failure: Option<Cause>) {
     event.end(outcome, failure);
 }
 
-/// `observations` are the quota readings that were deleted. Both have to succeed to be counted, although what only takes
+/// What was too old when the engine started.
+#[derive(Clone, Copy)]
+pub(crate) struct DeletedObservations {
+    /// Of quotas.
+    pub(crate) readings: usize,
+    /// That a Skill was offered in a Session.
+    pub(crate) skills: usize,
+}
+
+/// Both have to succeed to be counted, although what only takes
 /// room stops no start.
 pub(crate) fn end_startup_retention(
     mut event: Execution,
     served: Result<RetainedRevisions, &StoreError>,
-    observations: Result<usize, &StoreError>,
+    observations: Result<DeletedObservations, &StoreError>,
 ) {
     let failure = match (served, observations) {
         (Err(error), _) | (Ok(_), Err(error)) => Some(of_store(error)),
         (Ok(served), Ok(deleted)) => {
-            event.note("quotaObservationsDeleted", u64::try_from(deleted).unwrap_or(u64::MAX));
+            let count = |deleted| u64::try_from(deleted).unwrap_or(u64::MAX);
+            event.note("quotaObservationsDeleted", count(deleted.readings));
             event.note("servedBytesDeleted", served.deleted_bytes);
             event.note("servedRevisionsDeleted", served.deleted);
             event.note("servedRowsDeleted", served.deleted_rows);
+            event.note("skillObservationsDeleted", count(deleted.skills));
             None
         }
     };
@@ -235,9 +251,8 @@ pub(crate) fn end_command(event: Execution, failure: Option<CommandFailure>) {
 }
 
 fn of_command(failure: CommandFailure) -> Cause {
-    let refused = |code| Cause::new("UsageEngineCommandError").with_code(code);
     match failure {
-        CommandFailure::NotPorted => refused(failure.as_str()),
+        CommandFailure::NotPorted => Cause::new("UsageEngineCommandError").with_code("not-ported"),
         CommandFailure::ConfigurationRefused(cause) | CommandFailure::NotStored(cause) => cause,
         CommandFailure::Inconsistent => Cause::new("UsageEngineFatalConsistencyError"),
         CommandFailure::SourceNotCollected(uncollected) => {

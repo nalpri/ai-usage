@@ -1,10 +1,17 @@
 import { Database } from 'bun:sqlite';
 import type { Fixture } from '../sandbox/fixture';
 
-const literal = (value: number | string | null): string =>
-  typeof value === 'string' ? `'${value.replaceAll("'", "''")}'` : String(value);
+/** Bytes are a text that may be none. */
+type Cell = number | string | Uint8Array | null;
 
-export const insert = (table: string, row: Readonly<Record<string, number | string | null>>): string =>
+const literal = (value: Cell): string => {
+  if (value instanceof Uint8Array) {
+    return `CAST(X'${Buffer.from(value).toString('hex')}' AS TEXT)`;
+  }
+  return typeof value === 'string' ? `'${value.replaceAll("'", "''")}'` : String(value);
+};
+
+export const insert = (table: string, row: Readonly<Record<string, Cell>>): string =>
   `INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.values(row).map(literal).join(', ')});`;
 
 /** A database that nobody has open, and that never had a log. */
