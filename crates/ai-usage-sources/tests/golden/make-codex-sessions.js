@@ -23,7 +23,7 @@ globalThis.Date = class extends RealDate {
     return RealDate.parse(NOW);
   }
 };
-const [seed = '163', count = '27', file = path.join(import.meta.dir, 'codex-sessions.json')] = process.argv.slice(2);
+const [seed = '163', count = '28', file = path.join(import.meta.dir, 'codex-sessions.json')] = process.argv.slice(2);
 const root = path.resolve(import.meta.dir, '../../../..');
 const collectors = path.join(root, 'packages/local-collectors');
 const reference = async (name) => await import(path.join(root, 'packages', name));

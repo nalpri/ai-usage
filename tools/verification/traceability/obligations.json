@@ -558,7 +558,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 342,
+      "covered": 361,
       "pending": 0
     },
     "cli.command": {
@@ -566,8 +566,8 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 39,
-      "pending": 26
+      "covered": 44,
+      "pending": 21
     },
     "engine.command": {
       "covered": 16,
@@ -590,8 +590,8 @@
       "pending": 4
     },
     "store.object": {
-      "covered": 149,
-      "pending": 12
+      "covered": 150,
+      "pending": 11
     },
     "store.query": {
       "covered": 0,
@@ -1109,11 +1109,38 @@
       },
       "github.pull-requests": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": [
+            "collection.pull-requests-without-gh/nothing-is-looked-at"
+          ],
+          "degraded": [
+            "collection.pull-requests/what-cannot-be-told",
+            "collection.pull-requests/what-a-run-says",
+            "collection.pull-requests-refused/what-ends-the-questions",
+            "collection.pull-requests-refused/how-many-looks-are-kept",
+            "collection.pull-requests-refused/what-a-run-says",
+            "collection.pull-requests-refused/which-are-asked-about",
+            "collection.pull-requests-refused/nobody-is-told-a-secret",
+            "collection.pull-requests-too-slow/it-is-not-waited-for",
+            "collection.pull-requests-too-slow/nobody-is-told-a-secret"
+          ],
+          "disabled": ["collection.pull-requests/what-a-run-says"],
+          "healthy": [
+            "collection.pull-requests/what-github-says",
+            "collection.pull-requests/what-became-of-them",
+            "collection.pull-requests/who-asked",
+            "collection.pull-requests/which-are-asked-about",
+            "collection.pull-requests/in-which-order",
+            "collection.pull-requests/how-gh-is-asked",
+            "collection.pull-requests/as-they-are-spelled",
+            "collection.pull-requests/what-a-run-says",
+            "collection.pull-requests/no-look-makes-another-report",
+            "collection.pull-requests/nobody-is-told-a-secret"
+          ],
+          "resumed": [
+            "collection.pull-requests/what-a-run-says",
+            "collection.pull-requests/which-are-asked-about",
+            "collection.pull-requests/as-they-are-spelled"
+          ]
         },
         "packet": "C3"
       },
@@ -2131,7 +2158,7 @@
       "table pull_request_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.pull-requests/parity/first"]
         },
         "packet": "B3"
       },

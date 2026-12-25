@@ -108,6 +108,7 @@ mod tests {
         assert!(source.detect().is_detected());
         let (run, _progress) = run_of(SOURCE);
         assert_eq!(Arc::clone(&source).run(run).await.unwrap().output_count, 0);
+        assert_eq!(asked(&machine), [(String::new(), true, None)]);
         // Its place is taken by something else, which is no reason to say that there is no history.
         fs::write(machine.path(".codex/sessions"), "").unwrap();
         let (run, _progress) = run_of(SOURCE);
