@@ -1,153 +1,35 @@
-//! What a person asks of a Work thread, and the keys of what a thread is linked to.
+//! Reading what a person asks of a Work thread, and what came of it.
 
 use std::collections::HashSet;
 
-use serde::ser::SerializeMap as _;
-use serde::{Serialize, Serializer};
-
-use ai_usage_domain::work_link::LinkKey;
-use ai_usage_domain::work_thread::{FollowState, LinkKind, TaskIntent, WaitKind};
+use ai_usage_domain::instant::Instant;
+use ai_usage_domain::work_command::{FollowStateChange, Link, Participant, WorkThreadCommand, WorkThreadResult};
+use ai_usage_domain::work_link::{LinkKey, MAX_KEY};
+use ai_usage_domain::work_thread::{
+    FollowState, LinkKind, MAX_ACKNOWLEDGED, MAX_COMBINED, MAX_LINKS, MAX_NOTE, MAX_OBJECTIVE, MAX_REASON, MAX_TITLE,
+    MAX_WAITING_FOR, Wait, is_id,
+};
 
 use crate::bounds::{self, LARGEST_INTEGER};
-use crate::identity::{Instant, WorkThreadId};
-use crate::reading::{Field, Members, Read, count, each, flag, hold, shaped, text, word, written};
-use crate::vocabulary::vocabulary;
+use crate::identity;
+use crate::reading::{Field, Members, Read, count, each, flag, hold, text, word, written};
 
-const KEY: usize = 640;
-const TITLE: usize = 200;
-const OBJECTIVE: usize = 512;
-const REASON: usize = 512;
-const NOTE: usize = 2000;
-const WAITING_FOR: usize = 256;
-const LINKS: usize = 64;
-const REMAINDERS: usize = 16;
-const COMBINED: usize = 8;
-
-vocabulary! {
-    pub enum WorkThreadFailure {
-        NotFound = "not-found",
-        RevisionConflict = "revision-conflict",
-        InvalidTransition = "invalid-transition",
-        InvalidLink = "invalid-link",
-        /// The task was combined into another one, which takes the commands.
-        TaskCombined = "task-combined",
-        /// The tasks that follow the ticket changed since the combination was previewed.
-        StalePreview = "stale-preview",
-    }
-}
-
-/// Something outside that a thread is about. The key has the shape of its kind:
-/// `github.com/owner/repository#12`, `jira:site/KEY-1`, `session:machine/harness/session` or
-/// `branch:github.com/owner/repository@name`.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct Link {
-    pub key: String,
-    pub kind: LinkKind,
-}
-
-/// What a waiting thread expects.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Wait {
-    pub kind: WaitKind,
-    pub link_key: String,
-    pub since: Instant,
-}
-
-/// A thread as it was when its combination was previewed.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Participant {
-    pub expected_revision: u64,
-    pub thread_id: WorkThreadId,
-}
-
-/// `command_id` makes a repeated command change nothing more.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "op", rename_all = "kebab-case", rename_all_fields = "camelCase")]
-pub enum WorkThreadCommand {
-    Create {
-        command_id: WorkThreadId,
-        intent: Option<TaskIntent>,
-        links: Vec<Link>,
-        objective: Option<String>,
-        project_label: Option<String>,
-        title: String,
-    },
-    SetFollowState {
-        acknowledged_remainders: Vec<String>,
-        command_id: WorkThreadId,
-        expected_revision: u64,
-        reason: Option<String>,
-        thread_id: WorkThreadId,
-        to: FollowState,
-        waiting_for: Option<String>,
-        waiting_on: Option<Wait>,
-    },
-    Link {
-        command_id: WorkThreadId,
-        key: String,
-        kind: LinkKind,
-        thread_id: WorkThreadId,
-    },
-    DetachLink {
-        command_id: WorkThreadId,
-        link_id: WorkThreadId,
-        thread_id: WorkThreadId,
-    },
-    DetachSession {
-        command_id: WorkThreadId,
-        key: String,
-        thread_id: WorkThreadId,
-    },
-    SetNote {
-        command_id: WorkThreadId,
-        note: Option<String>,
-        thread_id: WorkThreadId,
-    },
-    Rename {
-        command_id: WorkThreadId,
-        thread_id: WorkThreadId,
-        title: String,
-    },
-    /// Joins the threads that follow one ticket into `thread_id`, which is one of them.
-    Combine {
-        command_id: WorkThreadId,
-        participants: Vec<Participant>,
-        thread_id: WorkThreadId,
-        ticket_key: String,
-    },
-    Separate {
-        command_id: WorkThreadId,
-        expected_revision: u64,
-        thread_id: WorkThreadId,
-    },
-    /// Hides an assigned ticket from the intake, or shows it again. It is about no thread.
-    DismissIntake {
-        command_id: WorkThreadId,
-        dismissed: bool,
-        key: String,
-    },
-}
-
-impl WorkThreadCommand {
-    pub(crate) fn read(field: &Field<'_>) -> Read<Self> {
-        let members = field.any_members()?;
-        let read = match members.required("op", Field::text)? {
-            "create" => create,
-            "set-follow-state" => set_follow_state,
-            "link" => link_command,
-            "detach-link" => detach_link,
-            "detach-session" => detach_session,
-            "set-note" => set_note,
-            "rename" => rename,
-            "combine" => combine,
-            "separate" => separate,
-            "dismiss-intake" => dismiss_intake,
-            _ => return members.refused("op", "Expected a known operation"),
-        };
-        read(field)
-    }
+pub(crate) fn command(field: &Field<'_>) -> Read<WorkThreadCommand> {
+    let members = field.any_members()?;
+    let read = match members.required("op", Field::text)? {
+        "create" => create,
+        "set-follow-state" => set_follow_state,
+        "link" => link_command,
+        "detach-link" => detach_link,
+        "detach-session" => detach_session,
+        "set-note" => set_note,
+        "rename" => rename,
+        "combine" => combine,
+        "separate" => separate,
+        "dismiss-intake" => dismiss_intake,
+        _ => return members.refused("op", "Expected a known operation"),
+    };
+    read(field)
 }
 
 fn create(field: &Field<'_>) -> Read<WorkThreadCommand> {
@@ -161,12 +43,12 @@ fn create(field: &Field<'_>) -> Read<WorkThreadCommand> {
         "title",
     ])?;
     Ok(WorkThreadCommand::Create {
-        command_id: members.required("commandId", shaped)?,
+        command_id: members.required("commandId", identity)?,
         intent: members.loose("intent", word)?,
-        links: members.loose("links", each(LINKS, link))?.unwrap_or_default(),
-        objective: members.loose("objective", written(OBJECTIVE))?,
-        project_label: members.loose("projectLabel", written(TITLE))?,
-        title: members.required("title", written(TITLE))?,
+        links: members.loose("links", each(MAX_LINKS, link))?.unwrap_or_default(),
+        objective: members.loose("objective", written(MAX_OBJECTIVE))?,
+        project_label: members.loose("projectLabel", written(MAX_TITLE))?,
+        title: members.required("title", written(MAX_TITLE))?,
     })
 }
 
@@ -183,7 +65,7 @@ fn set_follow_state(field: &Field<'_>) -> Read<WorkThreadCommand> {
         "waitingOn",
     ])?;
     let to = members.required("to", word)?;
-    let waiting_for = members.loose("waitingFor", written(WAITING_FOR))?;
+    let waiting_for = members.loose("waitingFor", written(MAX_WAITING_FOR))?;
     let waiting_on = members.loose("waitingOn", wait)?;
     hold(
         &members,
@@ -191,72 +73,72 @@ fn set_follow_state(field: &Field<'_>) -> Read<WorkThreadCommand> {
         to == FollowState::Waiting || (waiting_for.is_none() && waiting_on.is_none()),
         "Expected a waiting thread, since it says what it waits for",
     )?;
-    Ok(WorkThreadCommand::SetFollowState {
+    Ok(WorkThreadCommand::SetFollowState(FollowStateChange {
         acknowledged_remainders: members
-            .loose("acknowledgedRemainders", each(REMAINDERS, written(REASON)))?
+            .loose("acknowledgedRemainders", each(MAX_ACKNOWLEDGED, written(MAX_REASON)))?
             .unwrap_or_default(),
-        command_id: members.required("commandId", shaped)?,
+        command_id: members.required("commandId", identity)?,
         expected_revision: revision(&members)?,
-        reason: members.loose("reason", written(REASON))?,
-        thread_id: members.required("threadId", shaped)?,
+        reason: members.loose("reason", written(MAX_REASON))?,
+        thread_id: members.required("threadId", identity)?,
         to,
         waiting_for,
         waiting_on,
-    })
+    }))
 }
 
 fn link_command(field: &Field<'_>) -> Read<WorkThreadCommand> {
     let members = field.members(&["commandId", "key", "kind", "op", "threadId"])?;
     let kind = members.required("kind", word)?;
     Ok(WorkThreadCommand::Link {
-        command_id: members.required("commandId", shaped)?,
+        command_id: members.required("commandId", identity)?,
         key: members.required("key", key_of(kind))?,
         kind,
-        thread_id: members.required("threadId", shaped)?,
+        thread_id: members.required("threadId", identity)?,
     })
 }
 
 fn detach_link(field: &Field<'_>) -> Read<WorkThreadCommand> {
     let members = field.members(&["commandId", "linkId", "op", "threadId"])?;
     Ok(WorkThreadCommand::DetachLink {
-        command_id: members.required("commandId", shaped)?,
-        link_id: members.required("linkId", shaped)?,
-        thread_id: members.required("threadId", shaped)?,
+        command_id: members.required("commandId", identity)?,
+        link_id: members.required("linkId", identity)?,
+        thread_id: members.required("threadId", identity)?,
     })
 }
 
 fn detach_session(field: &Field<'_>) -> Read<WorkThreadCommand> {
     let members = field.members(&["commandId", "key", "op", "threadId"])?;
     Ok(WorkThreadCommand::DetachSession {
-        command_id: members.required("commandId", shaped)?,
+        command_id: members.required("commandId", identity)?,
         key: members.required("key", key_of(LinkKind::Session))?,
-        thread_id: members.required("threadId", shaped)?,
+        thread_id: members.required("threadId", identity)?,
     })
 }
 
 fn set_note(field: &Field<'_>) -> Read<WorkThreadCommand> {
     let members = field.members(&["commandId", "note", "op", "threadId"])?;
     Ok(WorkThreadCommand::SetNote {
-        command_id: members.required("commandId", shaped)?,
-        note: members.loose("note", written(NOTE))?,
-        thread_id: members.required("threadId", shaped)?,
+        command_id: members.required("commandId", identity)?,
+        note: members.loose("note", written(MAX_NOTE))?,
+        thread_id: members.required("threadId", identity)?,
     })
 }
 
 fn rename(field: &Field<'_>) -> Read<WorkThreadCommand> {
     let members = field.members(&["commandId", "op", "threadId", "title"])?;
     Ok(WorkThreadCommand::Rename {
-        command_id: members.required("commandId", shaped)?,
-        thread_id: members.required("threadId", shaped)?,
-        title: members.required("title", written(TITLE))?,
+        command_id: members.required("commandId", identity)?,
+        thread_id: members.required("threadId", identity)?,
+        title: members.required("title", written(MAX_TITLE))?,
     })
 }
 
 fn combine(field: &Field<'_>) -> Read<WorkThreadCommand> {
     let members = field.members(&["commandId", "op", "participants", "threadId", "ticketKey"])?;
-    let participants = members.required("participants", each(COMBINED, participant))?;
-    let thread_id: WorkThreadId = members.required("threadId", shaped)?;
-    let threads: HashSet<&WorkThreadId> = participants.iter().map(|participant| &participant.thread_id).collect();
+    let participants = members.required("participants", each(MAX_COMBINED, participant))?;
+    let thread_id = members.required("threadId", identity)?;
+    let threads: HashSet<&String> = participants.iter().map(|participant| &participant.thread_id).collect();
     hold(
         &members,
         "participants",
@@ -264,7 +146,7 @@ fn combine(field: &Field<'_>) -> Read<WorkThreadCommand> {
         "Expected several distinct threads, the kept one among them",
     )?;
     Ok(WorkThreadCommand::Combine {
-        command_id: members.required("commandId", shaped)?,
+        command_id: members.required("commandId", identity)?,
         participants,
         thread_id,
         ticket_key: members.required("ticketKey", key_of(LinkKind::JiraIssue))?,
@@ -274,16 +156,16 @@ fn combine(field: &Field<'_>) -> Read<WorkThreadCommand> {
 fn separate(field: &Field<'_>) -> Read<WorkThreadCommand> {
     let members = field.members(&["commandId", "expectedRevision", "op", "threadId"])?;
     Ok(WorkThreadCommand::Separate {
-        command_id: members.required("commandId", shaped)?,
+        command_id: members.required("commandId", identity)?,
         expected_revision: revision(&members)?,
-        thread_id: members.required("threadId", shaped)?,
+        thread_id: members.required("threadId", identity)?,
     })
 }
 
 fn dismiss_intake(field: &Field<'_>) -> Read<WorkThreadCommand> {
     let members = field.members(&["commandId", "dismissed", "key", "op"])?;
     Ok(WorkThreadCommand::DismissIntake {
-        command_id: members.required("commandId", shaped)?,
+        command_id: members.required("commandId", identity)?,
         dismissed: members.required("dismissed", flag)?,
         key: members.required("key", key_of(LinkKind::JiraIssue))?,
     })
@@ -306,7 +188,7 @@ fn participant(field: &Field<'_>) -> Read<Participant> {
     let members = field.members(&["expectedRevision", "threadId"])?;
     Ok(Participant {
         expected_revision: revision(&members)?,
-        thread_id: members.required("threadId", shaped)?,
+        thread_id: members.required("threadId", identity)?,
     })
 }
 
@@ -314,17 +196,32 @@ fn wait(field: &Field<'_>) -> Read<Wait> {
     let members = field.members(&["kind", "linkKey", "since"])?;
     Ok(Wait {
         kind: members.required("kind", word)?,
-        link_key: members.required("linkKey", written(KEY))?,
-        since: members.required("since", |field| match Instant::from_any_spelling(field.text()?) {
+        link_key: members.required("linkKey", written(MAX_KEY))?,
+        since: members.required("since", |field| match since(field.text()?) {
             Some(since) => Ok(since),
             None => field.refused("Expected an instant"),
         })?,
     })
 }
 
+/// The instant that a text names, in any spelling.
+fn since(text: &str) -> Option<Instant> {
+    Instant::parse(identity::Instant::from_any_spelling(text)?.as_str())
+}
+
+/// The identity of a thread, of one of its links, or of a command about it.
+fn identity(field: &Field<'_>) -> Read<String> {
+    let text = field.text()?;
+    if is_id(text) {
+        Ok(text.to_owned())
+    } else {
+        field.refused("Expected the identifier of a Work thread")
+    }
+}
+
 fn key_of(kind: LinkKind) -> impl Fn(&Field<'_>) -> Read<String> {
     move |field| {
-        let key = written(KEY)(field)?;
+        let key = written(MAX_KEY)(field)?;
         if LinkKey::parse(kind, &key).is_some() {
             Ok(key)
         } else {
@@ -333,68 +230,49 @@ fn key_of(kind: LinkKind) -> impl Fn(&Field<'_>) -> Read<String> {
     }
 }
 
-/// What a Work thread command did.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum WorkThreadResult {
-    Done {
-        /// Whether this command did it. `false` when the same command had been applied before.
-        applied: bool,
-        follow_revision: u64,
-        /// `None` for a command about the intake.
-        thread_id: Option<WorkThreadId>,
-    },
-    Refused {
-        current_revision: Option<u64>,
-        failure: WorkThreadFailure,
-        message: String,
-    },
-}
-
-impl WorkThreadResult {
-    pub(crate) fn read(field: &Field<'_>) -> Read<Self> {
-        let revision = count(1, LARGEST_INTEGER);
-        if field.any_members()?.required("ok", flag)? {
-            let members = field.members(&["applied", "followRevision", "ok", "threadId"])?;
-            return Ok(Self::Done {
-                applied: members.required("applied", flag)?,
-                follow_revision: members.required("followRevision", revision)?,
-                thread_id: members.nullable("threadId", shaped)?,
-            });
-        }
-        let members = field.members(&["currentRevision", "failure", "message", "ok"])?;
-        Ok(Self::Refused {
-            current_revision: members.nullable("currentRevision", revision)?,
-            failure: members.required("failure", word)?,
-            message: members.required("message", text(bounds::MESSAGE))?,
-        })
+/// What a command about a Work thread did.
+pub(crate) fn result(field: &Field<'_>) -> Read<WorkThreadResult> {
+    let revision = count(1, LARGEST_INTEGER);
+    if field.any_members()?.required("ok", flag)? {
+        let members = field.members(&["applied", "followRevision", "ok", "threadId"])?;
+        return Ok(WorkThreadResult::Done {
+            applied: members.required("applied", flag)?,
+            follow_revision: members.required("followRevision", revision)?,
+            thread_id: members.nullable("threadId", identity)?,
+        });
     }
+    let members = field.members(&["currentRevision", "failure", "message", "ok"])?;
+    Ok(WorkThreadResult::Refused {
+        current_revision: members.nullable("currentRevision", revision)?,
+        failure: members.required("failure", word)?,
+        message: members.required("message", text(bounds::MESSAGE))?,
+    })
 }
 
-impl Serialize for WorkThreadResult {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(4))?;
-        match self {
-            Self::Done {
-                applied,
-                follow_revision,
-                thread_id,
-            } => {
-                map.serialize_entry("ok", &true)?;
-                map.serialize_entry("applied", applied)?;
-                map.serialize_entry("followRevision", follow_revision)?;
-                map.serialize_entry("threadId", thread_id)?;
-            }
-            Self::Refused {
-                current_revision,
-                failure,
-                message,
-            } => {
-                map.serialize_entry("ok", &false)?;
-                map.serialize_entry("currentRevision", current_revision)?;
-                map.serialize_entry("failure", failure)?;
-                map.serialize_entry("message", message)?;
-            }
-        }
-        map.end()
+#[cfg(test)]
+mod tests {
+    use ai_usage_domain::json_input;
+    use ai_usage_domain::work_command::WorkThreadCommand;
+
+    use crate::command::Command;
+
+    /// The page cuts what it says of the open end of a task after 512 units, which can leave half of its last letter.
+    #[test]
+    fn half_of_a_letter_at_the_end_of_a_text_is_read_as_the_sign_for_an_unknown_one() {
+        let read = |open: &str| {
+            let command = format!(
+                r#"{{"command":"work-thread","input":{{"acknowledgedRemainders":["{open}"],"commandId":"00000000-0000-4000-8000-000000000001","expectedRevision":1,"op":"set-follow-state","reason":null,"threadId":"00000000-0000-4000-8000-000000000002","to":"done","waitingFor":null,"waitingOn":null}}}}"#
+            );
+            Command::read_from_web(&json_input::from_str(&command).unwrap())
+        };
+        let begun = "x".repeat(511);
+        let Command::WorkThread {
+            input: WorkThreadCommand::SetFollowState(change),
+        } = read(&format!(r"{begun}\ud83c")).unwrap()
+        else {
+            panic!("another command");
+        };
+        assert_eq!(change.acknowledged_remainders, [format!("{begun}\u{fffd}")]);
+        assert!(read(&format!(r"{begun}\ud83c\udf3f")).is_err(), "513 units");
     }
 }

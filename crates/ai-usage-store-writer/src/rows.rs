@@ -14,6 +14,8 @@ pub mod local;
 pub mod relabel;
 pub mod retire;
 pub mod savings;
+pub mod supersede;
+pub mod turns;
 pub(crate) mod write;
 
 use ai_usage_domain::stored_row::RowMachine;

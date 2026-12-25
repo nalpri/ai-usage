@@ -5,6 +5,7 @@
 //! when it is the last one to close the database, since SQLite makes none through a file that was opened to be read.
 
 use std::borrow::Cow;
+use std::fs::File;
 use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -13,6 +14,7 @@ use std::time::Duration;
 use ai_usage_domain::instant::Instant;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
+use rustix::process::{Flock, FlockType, fcntl_getlk};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -31,6 +33,9 @@ const STEPS: i32 = 10_000;
 const ATTEMPTS: usize = 3;
 /// Of the start of a database, up to the byte that says whether it has to be read with a log.
 const HEADER_BYTES: usize = 20;
+/// The bytes that SQLite locks for as long as it reads a database, far behind the end of most. Where they begin, and how many
+/// they are.
+const SHARED_BYTES: (u64, u64) = (0x4000_0002, 510);
 
 /// Why nothing was read of a database.
 #[derive(Debug, thiserror::Error)]
@@ -121,7 +126,7 @@ pub(crate) fn read<Reading>(
         let files = Files::of(&path)?;
         // A journal is what a crash left of a change that SQLite has to take back first. It says so when it is asked.
         let has_journal = beside(&path, "-journal")?.is_some();
-        let is_at_rest = files.log.is_none() && !has_journal && is_written_through_a_log(&path);
+        let is_at_rest = files.log.is_none() && !has_journal && is_closed(&path);
         let read = connect(&path, is_at_rest, cancellation).and_then(|mut connection| {
             let transaction = connection.transaction()?;
             look(&transaction)
@@ -159,11 +164,30 @@ fn connect(path: &Path, is_at_rest: bool, cancellation: &CancellationToken) -> R
         .map_err(Unread::Closed)
 }
 
-/// Unlike one that is changed in place, where the locks alone tell a reader when to wait.
-fn is_written_through_a_log(path: &Path) -> bool {
+/// Whether nobody has a database open that has no log. Of one that is changed in place this is never said: there the locks
+/// alone tell a reader when to wait.
+fn is_closed(path: &Path) -> bool {
     let mut header = [0; HEADER_BYTES];
-    let read = OpenFile::open(path, u64::MAX).map(|mut opened| opened.file.read_exact(&mut header));
-    matches!(read, Ok(Ok(()))) && header.ends_with(&[2])
+    let Ok(OpenFile { mut file, .. }) = OpenFile::open(path, u64::MAX) else {
+        return false;
+    };
+    file.read_exact(&mut header).is_ok() && header.ends_with(&[2]) && !is_held_alone(&file)
+}
+
+/// Whether a program keeps every reader away. It makes the log of its database with the first thing that it writes.
+///
+/// It looks at the bytes of the database itself that a reader shares, and at no lock in the index of a log. Whoever only reads
+/// shares them, and so does whoever writes through a log, so neither is in the way. A lock of an open file counts like one of
+/// a process. The locks of this process are not seen, and closing `file` ends them, so `read` lets no two go on together.
+fn is_held_alone(file: &File) -> bool {
+    let (start, length) = SHARED_BYTES;
+    let shared = Flock {
+        start,
+        length,
+        ..FlockType::ReadLock.into()
+    };
+    // Where nobody can tell, SQLite is asked as for any other database.
+    fcntl_getlk(file, &shared).map_or(true, |lock| lock.is_some())
 }
 
 /// The file that SQLite looks for beside a database. Anything else of that name could hold it up for ever.
@@ -196,6 +220,7 @@ pub(crate) fn text(value: ValueRef<'_>) -> Option<Cow<'_, str>> {
 mod tests {
     use std::cell::Cell;
     use std::fs;
+    use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use tempfile::TempDir;
@@ -418,6 +443,112 @@ mod tests {
         let read = written.read(last);
         assert!(matches!(read, Err(Unread::Closed(_))), "{read:?}");
         assert!(start.elapsed() < BUSY_TIMEOUT * 5);
+    }
+
+    /// Another process, as this one does not see its own locks. It does what the test of this name does, and stays until it is
+    /// let go.
+    struct Program {
+        process: Child,
+        said: PathBuf,
+    }
+
+    impl Program {
+        fn start(test: &str, database: &Path) -> Self {
+            let said = with_suffix(database, ".said");
+            let process = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("foreign_database::tests::{test}"), "--ignored"])
+                .env("DATABASE_OF_ANOTHER", database)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            for _ in 0..2_000 {
+                if said.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Self { process, said }
+        }
+
+        fn end(mut self) -> String {
+            drop(self.process.stdin.take());
+            assert!(self.process.wait().unwrap().success());
+            let said = fs::read_to_string(&self.said).unwrap();
+            fs::remove_file(self.said).unwrap();
+            said
+        }
+
+        /// The other side of it. Nobody asks when all tests that are left out are run.
+        fn is_asked(act: impl FnOnce(&Path) -> (String, Connection)) {
+            let Some(database) = std::env::var_os("DATABASE_OF_ANOTHER").map(PathBuf::from) else {
+                return;
+            };
+            let (said, connection) = act(&database);
+            fs::write(with_suffix(&database, ".said"), said).unwrap();
+            std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+            connection.close().unwrap();
+        }
+    }
+
+    #[test]
+    #[ignore = "a program for another test"]
+    fn holds_a_database_alone() {
+        Program::is_asked(|database| {
+            let writer = Connection::open(database).unwrap();
+            writer.execute_batch("PRAGMA locking_mode = EXCLUSIVE").unwrap();
+            assert_eq!(last(&writer), 1);
+            let log = fs::metadata(with_suffix(database, "-wal"));
+            assert_eq!(log.map_or(0, |log| log.len()), 0);
+            (String::new(), writer)
+        });
+    }
+
+    #[test]
+    #[ignore = "a program for another test"]
+    fn tries_to_hold_a_database_alone() {
+        Program::is_asked(|database| {
+            let writer = Connection::open(database).unwrap();
+            writer.busy_timeout(Duration::ZERO).unwrap();
+            let is_held = writer.execute_batch("BEGIN EXCLUSIVE").is_ok();
+            (is_held.to_string(), writer)
+        });
+    }
+
+    /// A look at a file takes the locks of the process away when it is closed.
+    #[test]
+    fn a_second_reading_leaves_the_first_one_its_lock() {
+        let written = Written::new();
+        let writer = Connection::open(&written.path).unwrap();
+        writer.execute_batch("PRAGMA journal_mode = DELETE").unwrap();
+        writer.close().unwrap();
+        std::thread::scope(|scope| {
+            let look = |connection: &Connection| {
+                assert_eq!(last(connection), 1);
+                let second = scope.spawn(|| written.read(last).unwrap());
+                std::thread::sleep(Duration::from_millis(100));
+                let said = Program::start("tries_to_hold_a_database_alone", &written.path).end();
+                (said, second)
+            };
+            let (said, second) = written.read(look).unwrap();
+            assert_eq!((said.as_str(), second.join().unwrap()), ("false", 1));
+        });
+        let said = Program::start("tries_to_hold_a_database_alone", &written.path).end();
+        assert_eq!(said, "true");
+    }
+
+    #[test]
+    fn a_database_that_a_program_holds_alone_is_not_at_rest() {
+        let written = Written::new();
+        let before = written.files();
+        assert_eq!(before.len(), 1);
+        let program = Program::start("holds_a_database_alone", &written.path);
+        let read = written.read(last);
+        program.end();
+        assert!(matches!(read, Err(Unread::Closed(_))), "{read:?}");
+        assert_eq!(written.files(), before);
+        assert_eq!(written.read(last).unwrap(), 1);
+        assert_eq!(written.files(), before);
     }
 
     #[test]

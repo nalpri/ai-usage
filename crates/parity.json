@@ -8,6 +8,7 @@
     "collection.claude-histories",
     "collection.codex-histories",
     "collection.codex-quotas",
+    "collection.cursor-exports",
     "collection.cursor-histories",
     "collection.desktop-registry",
     "collection.pull-requests",
@@ -19,11 +20,14 @@
     "config.invalid-values",
     "engine.command-refusal",
     "engine.told-to-end",
+    "engine.work-commands",
     "quota.provider-poll",
     "quota.two-accounts",
     "quota.window-coverage",
     "report.pinned-revision",
     "web.file-transfer",
-    "web.work"
+    "web.work",
+    "work.pull-request-waits",
+    "work.pull-requests"
   ]
 }
