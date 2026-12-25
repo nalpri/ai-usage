@@ -47,6 +47,10 @@ export const sourceStateIn = (
   };
 };
 
+/** The sentence with which any command says why a source cannot be read. */
+export const reasonIn = (observation: Observation, action: string, sourceId: string): JsonValue =>
+  valueAt(sourceIn(observation, action, sourceId, ALL_SOURCES), ['reason', 'message']) ?? null;
+
 const FIRST_NUMBER = /\d+/;
 
 /** What a collection says it left out of a source, in the order it says it, and how many times. */
@@ -76,6 +80,16 @@ export const storedSessions = (
 
 export const servedRevision = (observation: Observation, action: string): JsonValue =>
   rowsOf(observation, action, 'served_report_current')[0]?.revision ?? null;
+
+/** Whether people read the same report after an action as after an earlier one, and whether the store has news. */
+export const reportBetween = (observation: Observation, before: string, after: string): Row => {
+  const same = (tell: (action: string) => JsonValue): string =>
+    Bun.deepEquals(tell(before), tell(after)) ? 'the same' : 'another';
+  return {
+    revision: same((action) => servedRevision(observation, action)),
+    store: same((action) => rowsOf(observation, action, 'usage_store_metadata')),
+  };
+};
 
 /** The revision people read: how many Sessions it holds, and the term it is kept for. */
 export const servedIn = (observation: Observation, action: string): Row | undefined =>

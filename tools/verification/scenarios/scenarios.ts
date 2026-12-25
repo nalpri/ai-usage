@@ -4,6 +4,7 @@ import { cliRefusedLines } from './cli-refused-lines';
 import { cliReports } from './cli-reports';
 import { cliStoredLookups } from './cli-stored-lookups';
 import { cliWorkContext } from './cli-work-context';
+import { collectionCheckouts, collectionCheckoutsWithoutGit } from './collection-checkouts';
 import { collectionClaudeHistories } from './collection-claude-histories';
 import { collectionCodexHistories } from './collection-codex-histories';
 import { collectionCursorHistories } from './collection-cursor-histories';
@@ -58,6 +59,8 @@ export const SCENARIOS: readonly Scenario[] = [
   collectionOpencodeHistories,
   collectionDesktopRegistry,
   collectionCursorHistories,
+  collectionCheckouts,
+  collectionCheckoutsWithoutGit,
   collectionRtkSavings,
   collectionSkills,
   storeRefusedVersions,

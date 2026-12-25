@@ -587,6 +587,14 @@ const fakeTools: Check = {
       tools: {
         codex: { kind: 'json-rpc', results: { initialize: { ready: true } } },
         git: { code: 3, kind: 'exit', stderr: 'no repository\n', stdout: '' },
+        reader: {
+          answers: [
+            { asked: ['read'], stdoutOf: '<argument after --in>/words' },
+            { asked: ['read'], stdout: 'nothing\n' },
+            { asked: ['break'], endsBy: 'SIGTERM', stdout: 'all of it\n' },
+          ],
+          kind: 'script',
+        },
         reviewer: { answers: [{ asked: ['exec'], reads: true }], kind: 'script' },
       },
     });
@@ -603,9 +611,16 @@ const fakeTools: Check = {
         timeoutMs: STEP_TIMEOUT_MS,
       });
       await sandbox.run({ command: ['reviewer', 'exec'], stdin: ALMOST_TOO_LONG, timeoutMs: STEP_TIMEOUT_MS });
+      const read = async (): Promise<string> =>
+        (await sandbox.run({ command: ['reader', 'read', '--in', INNER.work], timeoutMs: STEP_TIMEOUT_MS })).stdout;
+      const beforeThereAreWords = await read();
+      await sandbox.write({ words: { content: 'something\n' } });
+      const said = [beforeThereAreWords, await read()];
+      const broken = await sandbox.run({ command: ['reader', 'break'], timeoutMs: STEP_TIMEOUT_MS });
       const absent = await sandbox.run({ command: ['claude', '--version'], timeoutMs: STEP_TIMEOUT_MS });
       const observed = {
         absentExit: absent.exitCode,
+        broken: { ending: broken.ending, stdout: broken.stdout },
         calls: sandbox.calls().map(({ arguments: given, method, parameters, tool }) => ({
           arguments: [...given],
           method,
@@ -614,9 +629,11 @@ const fakeTools: Check = {
         })),
         codex: { answers: codex.stdout.trim().split('\n'), ending: codex.ending, exitCode: codex.exitCode },
         git: { exitCode: git.exitCode, stderr: git.stderr },
+        said,
       };
       const expected = {
         absentExit: 127,
+        broken: { ending: 'signalled', stdout: 'all of it\n' },
         calls: [
           { arguments: ['status'], method: null, parameters: null, tool: 'git' },
           { arguments: ['app-server'], method: null, parameters: null, tool: 'codex' },
@@ -631,6 +648,18 @@ const fakeTools: Check = {
               { bytes: ALMOST_TOO_LONG.length, sha256: sha256(ALMOST_TOO_LONG), text: ALMOST_TOO_LONG },
             ] as const,
           ].map(([method, parameters]) => ({ arguments: ['exec'], method, parameters, tool: 'reviewer' })),
+          ...[null, 'started', null, 'started'].map((method) => ({
+            arguments: ['read', '--in', INNER.work],
+            method,
+            parameters: method === null ? null : { directory: INNER.work },
+            tool: 'reader',
+          })),
+          ...[null, 'started'].map((method) => ({
+            arguments: ['break'],
+            method,
+            parameters: method === null ? null : { directory: INNER.work },
+            tool: 'reader',
+          })),
         ],
         codex: {
           answers: [
@@ -641,6 +670,7 @@ const fakeTools: Check = {
           exitCode: 0,
         },
         git: { exitCode: 3, stderr: 'no repository\n' },
+        said: ['nothing\n', 'something\n'],
       };
       return canonicalJson(observed) === canonicalJson(expected)
         ? passed('tools.recorded', { calls: observed.calls.length })

@@ -7,6 +7,8 @@ const ScriptedAnswer = Schema.Struct({
   /** How long it takes to answer, for a caller that goes on meanwhile. */
   afterMs: Schema.optionalKey(Schema.Int),
   code: Schema.optionalKey(Schema.Int),
+  /** The signal that ends it once it has spoken, as another program would. */
+  endsBy: Schema.optionalKey(Schema.Literal('SIGTERM')),
   /** It reads its standard input to the end first, and reports what it was, by a digest where that is long. */
   reads: Schema.optionalKey(Schema.Boolean),
   /** It converses before anything else: line-delimited JSON-RPC, as the kind of that name does. */
@@ -18,6 +20,11 @@ const ScriptedAnswer = Schema.Struct({
   stderr: Schema.optionalKey(Schema.String),
   /** `<argument after --name>` stands for what the caller gave there, and `<directory>` for where it was started. */
   stdout: Schema.optionalKey(Schema.String),
+  /**
+   * The file that holds what it says, named as `stdout` names things. A scenario may write it anew between two calls.
+   * While there is none, this is no answer, and the next one that is asked for speaks.
+   */
+  stdoutOf: Schema.optionalKey(Schema.String),
   /** Variables of its environment that it reports. */
   variables: Schema.optionalKey(Schema.Array(Schema.String)),
 });

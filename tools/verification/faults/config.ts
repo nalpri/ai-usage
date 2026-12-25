@@ -136,7 +136,8 @@ export const CONFIG_MUTATIONS: readonly Mutation[] = [
       to: 'return {};',
     },
     id: 'unusable-configuration-is-ignored',
-    invariants: ['endings', 'refused', 'effects'],
+    // What it stores instead is read right after.
+    invariants: ['endings', 'refused', 'stored-report-stays', 'effects'],
     parity: { 'parity.result': ['home-value', 'value'], 'parity.stored': ['home-value', 'value', 'repaired'] },
     scenario: configInvalidValues,
   },

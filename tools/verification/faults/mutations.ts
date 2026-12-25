@@ -1,3 +1,4 @@
+import { CHECKOUT_MUTATIONS } from './checkouts';
 import { CLI_MUTATIONS } from './cli';
 import { CODEX_MUTATIONS } from './codex';
 import { COLLECTION_MUTATIONS } from './collection';
@@ -33,6 +34,7 @@ export const MUTATIONS: readonly Mutation[] = [
   ...OPENCODE_MUTATIONS,
   ...DESKTOP_MUTATIONS,
   ...CURSOR_MUTATIONS,
+  ...CHECKOUT_MUTATIONS,
   ...RTK_MUTATIONS,
   ...SKILL_MUTATIONS,
   ...SESSION_MUTATIONS,
