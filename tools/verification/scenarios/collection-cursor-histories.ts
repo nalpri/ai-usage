@@ -3,10 +3,10 @@ import { type Observation, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import type { Fixture } from '../sandbox/fixture';
 import { allowing, changedBetween, collecting, sourceStateIn, storedSessions, warningsIn } from './collections';
-import { listIn, pick, type Row } from './projections';
+import { listIn, pick, type Row, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
 import { cli, stepsOf } from './step-results';
-import { machineFiles, UNPRICED_MODEL } from './synthetic';
+import { MACHINE, machineFiles, UNPRICED_MODEL } from './synthetic';
 import {
   answer,
   type CursorUse,
@@ -22,8 +22,10 @@ import {
   workspaceWithoutConversations,
 } from './synthetic-cursor';
 import { databaseFile, databaseOf } from './synthetic-database';
+import { HISTORY, RTK_TABLES, rtkCommand } from './synthetic-rtk';
 
 const SOURCE = 'cursor.sessions';
+const ABSENT = '<absent>';
 const pass = (number: number): string => new Date(Date.UTC(2026, 6, 15, 10, number * 5)).toISOString();
 const written = (number: number): string => new Date(Date.UTC(2026, 6, 15, 9, number * 5)).toISOString();
 
@@ -51,14 +53,15 @@ const NAMES = [
   'beside the engine',
 ] as const;
 type Name = (typeof NAMES)[number];
-/** A conversation without a name is told by the first eight digits. */
-const idOf = (name: Name): string =>
-  `7${String(NAMES.indexOf(name)).padStart(7, '0')}-0000-4000-8000-000000000000`;
+/** A conversation without a name is told by the first eight characters. */
+const idOf = (name: Name): string => `${String(NAMES.indexOf(name)).padStart(2, '0')}-${name.replaceAll(' ', '-')}`;
 const NAME_OF: ReadonlyMap<JsonValue, Name> = new Map(NAMES.map((name) => [idOf(name), name]));
 const nameOf = (id: JsonValue): JsonValue => NAME_OF.get(id) ?? id;
 
 const startOf = (name: Name): number => Date.UTC(2026, 6, 14, NAMES.indexOf(name));
-const LARGEST = Number.MAX_SAFE_INTEGER;
+/** A report adds up all Sessions, and there is none when that is more than JavaScript counts exactly. */
+const LEFT_FOR_OTHERS = 1_000_000;
+const LARGEST = Number.MAX_SAFE_INTEGER - LEFT_FOR_OTHERS;
 
 type Json = Readonly<Record<string, JsonValue>>;
 interface Told {
@@ -79,7 +82,11 @@ const told = (name: Name, { about, answers = [], questions = [] }: Told): string
 };
 /** Of each of them all but what a case needs is alike. */
 const plain = (name: Name, input: number): string =>
-  told(name, { about: { modelConfig: { modelName: 'gpt-5.3' }, name }, answers: [{ input }], questions: [`On ${name}`] });
+  told(name, {
+    about: { modelConfig: { modelName: 'gpt-5.3' }, name },
+    answers: [{ input }],
+    questions: [`On ${name}`],
+  });
 
 const AT_FIRST = [
   // What was billed says which models answered, whatever was chosen last. The one asked most often stands for them.
@@ -128,7 +135,11 @@ const AT_FIRST = [
   told('silent', { about: { name: 'Silent' } }),
   // Answers without a record of their conversation have neither a date nor a name.
   told('unrecorded', { answers: [{ input: 60, output: 6 }], questions: ['Nobody can place this'] }),
-  told('misdated', { about: { createdAt: 1.5, name: 'Never named' }, answers: [{ input: 70 }], questions: ['Is it so'] }),
+  told('misdated', {
+    about: { createdAt: 1.5, name: 'Never named' },
+    answers: [{ input: 70 }],
+    questions: ['Is it so'],
+  }),
   told('miscounted', {
     about: { name: 'Counts that are none' },
     answers: [{ input: -1 }, { input: 100, output: 1.5 }, { cached: 'many', input: 100 }, { input: 5, output: 7 }],
@@ -137,8 +148,15 @@ const AT_FIRST = [
     about: { modelConfig: { modelName: 'gpt-5.3' }, name: 'Bill of another shape', usageData: { 'gpt-5.5': 'free' } },
     answers: [{ input: 80 }],
   }),
-  told('largest', { about: { name: 'As much as can be' }, answers: [{ input: LARGEST }, { input: 1 }] }),
-  told('nothing', { about: { name: 'Answers that took nothing' }, answers: [{ input: 0 }], questions: ['Hello there'] }),
+  told('largest', {
+    about: { name: 'As much as can be' },
+    answers: [{ input: LARGEST }, { input: LEFT_FOR_OTHERS + 1 }],
+  }),
+  told('nothing', {
+    about: { name: 'Answers that took nothing' },
+    answers: [{ input: 0 }],
+    questions: ['Hello there'],
+  }),
   told('cut', { about: '{"createdAt":17', answers: [{ input: 90 }] }),
   message(idOf('cut'), 'a-cut', '{"type":2,"tokenCount":{"inputTokens":9'),
   // Neither is a question: the type only begins alike, and the other one names it alone.
@@ -177,6 +195,20 @@ const HOME_OF_WORKSPACES: Fixture['files'] = {
   ...workspaceWithoutConversations('4e', { folder: 'file:///work/unused' }, written(0)),
   ...workspaceOf('5f', '{"folder":', [idOf('unpriced')], written(0)),
 };
+const MINUTE = 60_000;
+/** Cursor does not say when a conversation ended, so its beginning is all that RTK can meet. */
+const SAVINGS = databaseOf(
+  [
+    RTK_TABLES,
+    ...[1, 60].map((minutes) =>
+      rtkCommand({
+        at: new Date(startOf('metered') + minutes * MINUTE).toISOString(),
+        directory: '/work/the garden',
+        saved: minutes,
+      }),
+    ),
+  ].join('\n'),
+);
 /** A folder that is opened while Cursor runs, in pieces at first. */
 const LATER = '6a';
 const LATER_FOLDER = { folder: 'file:///work/later' };
@@ -222,6 +254,22 @@ const shown = (observation: Observation, names: readonly Name[], keys: readonly 
 const over = (observation: Observation, name: Name, key: string) =>
   byCollection((action) => sessionsIn(observation, action, [name])[0]?.[key] ?? null);
 
+const REPORTED = [
+  {
+    harness: 'Cursor',
+    name: 'Rename the parser',
+    project: 'the garden — fixture-machine',
+    session: 'metered',
+    tokIn: 1500,
+  },
+  {
+    harness: 'Cursor',
+    name: 'beside the engine',
+    project: '(unknown) — fixture-machine',
+    session: 'beside the engine',
+    tokIn: 150,
+  },
+];
 const reportedIn = (observation: Observation, step: string): Row[] => {
   const sessions = listIn(stepsOf(observation, 'served')[step] ?? null, ['stdout']);
   const names: readonly Name[] = ['metered', 'beside the engine'];
@@ -247,32 +295,230 @@ const MEASURES = [
   'usageUnavailable',
 ] as const;
 
+/** A conversation with one answer that took nothing, of which nothing else is known. */
+const ANSWERED = {
+  calls: 1,
+  costActual: 0,
+  costQuota: ABSENT,
+  linesAdded: 0,
+  linesDeleted: 0,
+  partial: true,
+  tokCr: 0,
+  tokCw: 0,
+  tokIn: 0,
+  tokOut: 0,
+  turns: 0,
+  usageUnavailable: ABSENT,
+};
+const WITHOUT_COUNTS = { ...ANSWERED, calls: 0, costActual: null, partial: ABSENT, usageUnavailable: true };
+const NAMED = { models: ABSENT, projectPath: ABSENT, provider: 'Cursor sub', titleSource: 'ai' };
+const dated = (name: Name): string => new Date(startOf(name)).toISOString();
+
+const DETECTED = { availability: 'detected', outcome: 'warning', reason: 'none' };
+const NOT_FOUND = { availability: 'not-detected', outcome: 'not-run', reason: 'input-missing', sessions: ABSENT };
+/** Nobody named a directory with exports of Cursor, and each collection says so. */
+const NO_EXPORTS = 'cursorCsv.input: no number';
+const REFUSED = [NO_EXPORTS, 'metricValidation: 6'];
+const UNREAD = [NO_EXPORTS, 'cursorCsv.deferred: no number'];
+
 export const collectionCursorHistories: Scenario = {
   cases: [
-    ...sharedCases('collection.cursor-histories', { files: [] }),
+    ...sharedCases('collection.cursor-histories', {
+      files: [
+        // A reader notes in the index how far it reads.
+        {
+          action: 'open',
+          change: 'modified',
+          content: { length: 32_768 },
+          kind: 'file',
+          mode: '600',
+          path: `<home>/${STATE}-shm`,
+        },
+        {
+          action: 'disable',
+          change: 'added',
+          content: { sourcePolicies: { [SOURCE]: { enabled: false } } },
+          kind: 'file',
+          mode: '600',
+          path: POLICY,
+        },
+        { action: 'enable', change: 'modified', content: {}, kind: 'file', mode: '600', path: POLICY },
+      ],
+    }),
     {
-      expected: null,
+      expected: [
+        {
+          ...ANSWERED,
+          calls: 2,
+          costQuota: 0.425,
+          linesAdded: 40,
+          linesDeleted: 12,
+          session: 'metered',
+          tokCr: 400,
+          tokCw: 50,
+          tokIn: 1500,
+          tokOut: 150,
+          turns: 2,
+        },
+        { ...ANSWERED, costQuota: 0.03, session: 'alike', tokIn: 10 },
+        { ...ANSWERED, session: 'chosen', tokIn: 20, turns: 3 },
+        { ...ANSWERED, session: 'unpriced', tokIn: 40 },
+        { ...ANSWERED, session: 'unbilled', tokIn: 80 },
+      ],
       id: 'collection.cursor-histories/counts-of-a-conversation',
       project: (observation) => shown(observation, ['metered', 'alike', 'chosen', 'unpriced', 'unbilled'], MEASURES),
     },
     {
-      expected: null,
+      expected: [
+        { ...WITHOUT_COUNTS, costQuota: 0.8, linesAdded: 3, session: 'without counts', turns: 2 },
+        { ...WITHOUT_COUNTS, session: 'nothing', turns: 1 },
+      ],
       id: 'collection.cursor-histories/conversation-without-counts',
       project: (observation) => shown(observation, ['without counts', 'silent', 'nothing'], MEASURES),
     },
     {
-      expected: null,
+      expected: [
+        { ...ANSWERED, session: 'miscounted', tokIn: 5, tokOut: 7 },
+        { ...ANSWERED, session: 'largest', tokIn: LARGEST },
+        { ...ANSWERED, linesAdded: null, linesDeleted: null, session: 'cut', tokIn: 90 },
+      ],
       id: 'collection.cursor-histories/counts-that-are-none',
       project: (observation) => shown(observation, ['miscounted', 'largest', 'cut'], MEASURES),
     },
     {
-      expected: null,
+      expected: [
+        {
+          ...NAMED,
+          models: ['gpt-5.5', 'gpt-5.3'],
+          date: dated('metered'),
+          model: 'gpt-5.5',
+          name: 'Rename the parser',
+          project: 'the garden',
+          session: 'metered',
+        },
+        {
+          ...NAMED,
+          models: ['gpt-5.5', 'gpt-5.3'],
+          date: dated('alike'),
+          model: 'gpt-5.5',
+          name: 'Asked as often',
+          project: '',
+          session: 'alike',
+        },
+        {
+          ...NAMED,
+          titleSource: 'first-prompt',
+          date: dated('chosen'),
+          model: 'gpt-5.3',
+          name: 'Why is the sky blue',
+          project: 'the garden',
+          session: 'chosen',
+        },
+        {
+          ...NAMED,
+          titleSource: 'id',
+          date: dated('untitled'),
+          model: 'cursor',
+          name: 'cursor 03-untit',
+          project: '',
+          session: 'untitled',
+        },
+        {
+          ...NAMED,
+          date: dated('unpriced'),
+          model: UNPRICED_MODEL,
+          name: 'Of a model without a price',
+          project: '',
+          session: 'unpriced',
+        },
+        {
+          ...NAMED,
+          date: dated('without counts'),
+          model: 'gpt-5.5',
+          name: 'Without counts',
+          project: 'other',
+          session: 'without counts',
+        },
+        {
+          ...NAMED,
+          titleSource: 'id',
+          date: null,
+          model: 'cursor',
+          name: 'cursor 07-unrec',
+          project: '',
+          session: 'unrecorded',
+        },
+        {
+          ...NAMED,
+          titleSource: 'id',
+          date: null,
+          model: 'cursor',
+          name: 'cursor 08-misda',
+          project: '',
+          session: 'misdated',
+        },
+        {
+          ...NAMED,
+          date: dated('miscounted'),
+          model: 'cursor',
+          name: 'Counts that are none',
+          project: '',
+          session: 'miscounted',
+        },
+        {
+          ...NAMED,
+          date: dated('unbilled'),
+          model: 'gpt-5.3',
+          name: 'Bill of another shape',
+          project: '',
+          session: 'unbilled',
+        },
+        {
+          ...NAMED,
+          date: dated('largest'),
+          model: 'cursor',
+          name: 'As much as can be',
+          project: '',
+          session: 'largest',
+        },
+        {
+          ...NAMED,
+          date: dated('nothing'),
+          model: 'cursor',
+          name: 'Answers that took nothing',
+          project: '',
+          session: 'nothing',
+        },
+        {
+          ...NAMED,
+          titleSource: 'id',
+          date: null,
+          model: 'cursor',
+          name: 'cursor 13-cut',
+          project: '',
+          session: 'cut',
+        },
+        { ...NAMED, date: dated('growing'), model: 'cursor', name: 'It goes on', project: '', session: 'growing' },
+        { ...NAMED, date: dated('forgotten'), model: 'gpt-5.3', name: 'forgotten', project: '', session: 'forgotten' },
+      ],
       id: 'collection.cursor-histories/names-models-and-places',
       project: (observation) =>
-        shown(observation, NAMES, ['name', 'titleSource', 'model', 'models', 'provider', 'project', 'projectPath', 'date']),
+        shown(observation, NAMES, [
+          'name',
+          'titleSource',
+          'model',
+          'models',
+          'provider',
+          'project',
+          'projectPath',
+          'date',
+        ]),
     },
     {
-      expected: null,
+      expected: {
+        calls: changing({ first: 1, open: 2 }),
+        name: changing({ first: 'It goes on', open: 'It went on' }),
+      },
       id: 'collection.cursor-histories/conversation-that-goes-on',
       project: (observation) => ({
         calls: over(observation, 'growing', 'calls'),
@@ -280,12 +526,15 @@ export const collectionCursorHistories: Scenario = {
       }),
     },
     {
-      expected: null,
+      expected: changing({ open: 'active' }),
       id: 'collection.cursor-histories/log-of-a-running-cursor',
       project: (observation) => over(observation, 'in the log', 'status'),
     },
     {
-      expected: null,
+      expected: {
+        growing: changing({ first: '', repaired: 'later' }),
+        logged: changing({ open: '', repaired: 'later' }),
+      },
       id: 'collection.cursor-histories/folder-opened-later',
       project: (observation) => ({
         growing: over(observation, 'growing', 'project'),
@@ -293,7 +542,11 @@ export const collectionCursorHistories: Scenario = {
       }),
     },
     {
-      expected: null,
+      expected: {
+        forgotten: changing({ first: 'active' }),
+        locked: changing({ 'let go': 'active' }),
+        metered: changing({ first: 1500 }),
+      },
       id: 'collection.cursor-histories/conversations-that-stay',
       project: (observation) => ({
         forgotten: over(observation, 'forgotten', 'status'),
@@ -302,32 +555,73 @@ export const collectionCursorHistories: Scenario = {
       }),
     },
     {
-      expected: null,
+      expected: changing({ elsewhere: 'active' }),
       id: 'collection.cursor-histories/database-at-another-place',
       project: (observation) => over(observation, 'at another place', 'status'),
     },
     {
-      expected: null,
+      expected: changing({ resumed: 'active' }),
       id: 'collection.cursor-histories/new-while-disabled',
       project: (observation) => over(observation, 'while disabled', 'status'),
     },
     {
-      expected: null,
+      expected: {
+        ...changing({ first: { ...DETECTED, sessions: 15 }, open: { ...DETECTED, sessions: 16 } }),
+        absent: NOT_FOUND,
+        damaged: { ...DETECTED, sessions: 0 },
+        disabled: { availability: 'detected', outcome: 'not-run', reason: 'policy-disabled', sessions: ABSENT },
+        elsewhere: { ...DETECTED, sessions: 1 },
+        foreign: { ...DETECTED, sessions: 0 },
+        gone: NOT_FOUND,
+        locked: { ...DETECTED, sessions: 0 },
+        resumed: { ...DETECTED, sessions: 17 },
+      },
       id: 'collection.cursor-histories/source-states',
       project: (observation) => byCollection((action) => sourceStateIn(observation, action, SOURCE)),
     },
     {
-      expected: null,
+      expected: {
+        ...changing({ first: REFUSED }),
+        absent: [],
+        damaged: ['sqlite.all: no number', ...UNREAD],
+        disabled: [],
+        elsewhere: [NO_EXPORTS],
+        foreign: ['sqlite.all: no number', ...UNREAD],
+        gone: [],
+        locked: ['openDatabase: no number', ...UNREAD],
+        open: ['openDatabase: no number', ...REFUSED],
+      },
       id: 'collection.cursor-histories/what-was-left-out-is-said',
       project: (observation) => byCollection((action) => warningsIn(observation, action, SOURCE)),
     },
     {
-      expected: null,
+      expected: [
+        {
+          payload: { json: { rtkCommandCount: 1, rtkInputTokens: 0, rtkOutputTokens: 0, rtkSavedTokens: 1 } },
+          row: `v1:${MACHINE.id}:cursor:${idOf('metered')}`,
+        },
+      ],
+      id: 'collection.cursor-histories/savings-in-a-conversation-without-an-end',
+      project: (observation) =>
+        rowsOf(observation, 'first', 'usage_row_enrichments').map(({ payload_json = null, row_key = null }) => ({
+          payload: payload_json,
+          row: row_key,
+        })),
+    },
+    {
+      expected: {
+        files: [],
+        published: 1,
+        report: 'the same',
+        revision: 'the same',
+        sessions: 'the same',
+        term: 'later',
+      },
       id: 'collection.cursor-histories/unchanged-histories-write-nothing',
       project: (observation) => changedBetween(observation, ['first', 'unchanged']),
     },
     {
-      expected: null,
+      expected: { availability: ABSENT, outcome: ABSENT, reason: ABSENT, sessions: ABSENT, stored: 0 },
       id: 'collection.cursor-histories/asked-for-without-cursor',
       project: (observation) => ({
         ...sourceStateIn(observation, 'left out', SOURCE),
@@ -335,7 +629,7 @@ export const collectionCursorHistories: Scenario = {
       }),
     },
     {
-      expected: null,
+      expected: { fresh: REPORTED, stored: REPORTED },
       id: 'collection.cursor-histories/engine-that-serves',
       project: (observation) => ({
         fresh: reportedIn(observation, 'fresh'),
@@ -357,10 +651,15 @@ export const collectionCursorHistories: Scenario = {
     const state = (content: Uint8Array | string, file = STATE) =>
       write(databaseFile(file, typeof content === 'string' ? databaseOf(content) : content, written(sequence)));
     const cursor = (statements: readonly string[], more = {}) =>
-      start('database-writer.ts', { file: `<home>/${STATE}`, modifiedAt: written(sequence), statements: statements.join('\n'), ...more });
+      start('database-writer.ts', {
+        file: `<home>/${STATE}`,
+        modifiedAt: written(sequence),
+        statements: statements.join('\n'),
+        ...more,
+      });
 
     await collect('absent');
-    await write(HOME_OF_WORKSPACES);
+    await write({ ...HOME_OF_WORKSPACES, ...databaseFile(HISTORY, SAVINGS, written(sequence)) });
     await state(stateOf(AT_FIRST, GROWING, FORGOTTEN));
     await collect('first');
     await collect('unchanged');
