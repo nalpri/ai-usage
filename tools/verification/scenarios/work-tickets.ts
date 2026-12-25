@@ -155,5 +155,8 @@ export const LATER_TICKETS: Files = {
   ...ticket('SHOP-18', { updated: '2026-07-15T10:05:00.001Z' }),
 };
 
-/** More tickets than are read of the tasks. */
-export const MANY_TICKETS: readonly Write[] = full((number) => issueKey(shop(number)));
+/** More tickets than are read of the tasks. The newest one is of another site, and takes the place of none. */
+export const MANY_TICKETS: readonly Write[] = [
+  ...full((number) => issueKey(shop(number))),
+  ...task({ links: ['jira:other/SHOP-1'], number: 1, title: 'Follows one of another site' }),
+];

@@ -192,6 +192,12 @@ export const BEFORE_REQUESTS: readonly Write[] = [
   unreviewed(50),
   ...waiting(41, 'Waits, and was seen when it changed'),
   unreviewed(41),
+  ...task({
+    changes: [review(41, july(14, '10:00'))],
+    links: [pullKey(41)],
+    number: 56,
+    title: 'Waits for the same one since it was reviewed',
+  }),
   ...waiting(42, 'Waits, and was never seen'),
   ...waiting(43, 'Waits for one that is merged'),
   ...waiting(44, 'Waits since it was merged'),
@@ -269,10 +275,18 @@ export const REQUESTS: Files = {
 };
 /**
  * What GitHub says after five minutes. Two waits end, as there is another review now. One review is what it was, although
- * something else changed, and one was given before the first look. And three requests are there that were not.
+ * something else changed, one was given before the first look, and one is asked for again. And three requests are there that
+ * were not.
  */
 export const LATER_REQUESTS: Files = {
-  ...seen(42, { reviewDecision: 'APPROVED', updatedAt: '2026-07-15T10:07:00Z' }),
+  ...seen(41, { reviewDecision: 'REVIEW_REQUIRED', updatedAt: '2026-07-15T10:08:00Z' }),
+  // Whoever closed it has the review all the same.
+  ...seen(42, {
+    closedAt: '2026-07-15T10:07:00Z',
+    reviewDecision: 'APPROVED',
+    state: 'CLOSED',
+    updatedAt: '2026-07-15T10:07:00Z',
+  }),
   ...seen(45, { reviewDecision: 'APPROVED', updatedAt: '2026-07-15T10:08:00Z' }),
   ...seen(46, { reviewDecision: 'CHANGES_REQUESTED', updatedAt: '2026-07-15T10:01:00Z' }),
   ...seen(50, { reviewDecision: 'COMMENTED', updatedAt: '2026-07-15T10:08:00Z' }),

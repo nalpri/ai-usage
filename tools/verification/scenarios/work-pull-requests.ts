@@ -175,6 +175,8 @@ export const workPullRequests: Scenario = {
         'Waits since the last change': [WAITS, WAITS],
         // Nobody decided anything: the review is dismissed at first, and a comment afterwards.
         'Waits, and has a request that a Session only lists': [WAITS, WAITS],
+        // It is asked for again, which decides nothing.
+        'Waits for the same one since it was reviewed': [WAITS, WAITS],
         // It changed at a time that is still to come for the first run.
         'Waits, and has no room': [WAITS, 'following 3'],
         // The store did not take the first look, so it proves nothing.
