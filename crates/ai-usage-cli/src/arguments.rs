@@ -1,5 +1,6 @@
 //! What the person asked for.
 
+use crate::cursor::arguments::CursorArguments;
 use crate::machine::arguments::MachineArguments;
 use crate::merge::arguments::MergeArguments;
 use crate::projects::arguments::ProjectsArguments;
@@ -13,10 +14,11 @@ use crate::snapshot::arguments::SnapshotArguments;
 pub(crate) struct ArgumentError(pub(crate) String);
 
 /// The command families that this program does not have yet. Each port takes its line away.
-const NOT_PORTED: [&str; 3] = ["cursor", "work", "delegation"];
+const NOT_PORTED: [&str; 2] = ["work", "delegation"];
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {
+    Cursor(CursorArguments),
     Help,
     Machine(MachineArguments),
     Merge(MergeArguments),
@@ -44,6 +46,9 @@ impl Command {
         let (named, options) = arguments
             .split_first()
             .map_or(("", arguments), |(named, options)| (named.as_str(), options));
+        if named == "cursor" {
+            return CursorArguments::parse(options).map(Self::Cursor);
+        }
         if named == "quota" {
             return QuotaArguments::parse(options).map(Self::Quota);
         }
@@ -98,11 +103,7 @@ mod tests {
 
     #[test]
     fn the_other_families_say_that_they_are_not_ported() {
-        for (line, family) in [
-            ("cursor import file.csv", "cursor"),
-            ("work context --checkout .", "work"),
-            ("delegation list", "delegation"),
-        ] {
+        for (line, family) in [("work context --checkout .", "work"), ("delegation list", "delegation")] {
             assert_eq!(parse(line), Ok(Command::NotPorted(family)), "{line}");
         }
     }

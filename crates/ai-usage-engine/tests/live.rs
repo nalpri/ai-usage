@@ -7,7 +7,11 @@
 //! ```
 #![allow(clippy::panic, clippy::unwrap_used, reason = "helpers of the tests below")]
 
+#[path = "live/exports.rs"]
+mod exports;
 mod handed;
+#[path = "live/locks.rs"]
+mod locks;
 #[path = "live/merges.rs"]
 mod merges;
 #[path = "../../ai-usage-store-writer/tests/older_stores/mod.rs"]
@@ -495,6 +499,8 @@ enum Change<'a> {
     /// Nobody may read it.
     Locks,
     Removes,
+    /// A directory in its place, which others may read.
+    Shares,
 }
 
 /// Both engines run a source again after each change of a file, and tell the same.
@@ -514,6 +520,10 @@ async fn told_by_both(source_id: SourceId, prepare: impl Fn(&Machine), changes: 
                 Change::Writes(text) => std::fs::write(path, text).unwrap(),
                 Change::Locks => std::fs::set_permissions(path, Permissions::from_mode(0o000)).unwrap(),
                 Change::Removes => std::fs::remove_file(path).unwrap(),
+                Change::Shares => {
+                    std::fs::create_dir(&path).unwrap();
+                    std::fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
+                }
             }
             answers.push(ask(&machine, Command::RunSource { source_id }).await);
             known.push(known_of(&machine, source_id).await);
@@ -544,6 +554,10 @@ async fn told_by_both(source_id: SourceId, prepare: impl Fn(&Machine), changes: 
 #[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
 async fn both_engines_keep_what_they_know_of_a_source_that_is_misconfigured_while_they_serve() {
     const KEPT: &str = "installation/.ai-usage/cursor-exports";
+    /// Of a request that no conversation has.
+    const EXPORT: &[u8] =
+        b"Date,User,Kind,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost
+2026-06-01T10:00:00.000Z,one@example.com,Included,gpt-5,0,7,0,0,0.1\n";
     let used = |machine: &Machine| {
         let database = machine.path("home/.config/Cursor/User/globalStorage/state.vscdb");
         std::fs::create_dir_all(database.parent().unwrap()).unwrap();
@@ -562,11 +576,18 @@ async fn both_engines_keep_what_they_know_of_a_source_that_is_misconfigured_whil
         (SETTINGS, Change::Writes(b"{}")),
         (KEPT, Change::Writes(b"no directory")),
         (KEPT, Change::Removes),
+        ("installation/usage.csv", Change::Writes(EXPORT)),
+        (
+            SETTINGS,
+            Change::Writes(br#"{ "cursor": { "usageExportPaths": ["usage.csv"] } }"#),
+        ),
+        (KEPT, Change::Shares),
     ];
     let Told { known, runs, .. } = told_by_both(SourceId::CursorSessions, used, &changes).await;
-    assert_eq!(runs.len(), 7, "{runs:?}");
+    assert_eq!(runs.len(), 10, "{runs:?}");
     let counts = |index: usize| known[index].counts;
     assert_eq!([counts(1), counts(2), counts(3), counts(5)], [counts(0); 4]);
+    assert_eq!([counts(8), counts(9)], [[Some(2); 2]; 2]);
 }
 
 /// Somebody writes the settings while the engine serves, breaks them, puts them right, and wants no pull requests any more.

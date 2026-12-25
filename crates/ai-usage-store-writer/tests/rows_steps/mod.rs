@@ -1,4 +1,4 @@
-//! The operations that `typescript/rows.js` and `typescript/merges.js` make, done by the Rust store. Shared by the tests of this crate.
+//! The operations that `typescript/rows.js`, `typescript/merges.js` and `typescript/passes.js` make, done by the Rust store. Shared by the tests of this crate.
 #![allow(
     clippy::panic,
     clippy::unwrap_used,
@@ -9,8 +9,9 @@
 use std::convert::Infallible;
 use std::ops::ControlFlow;
 
+use ai_usage_domain::source_turn::{HeldRow, ReproducedRow, SourceTurn, TurnKey, TurnRules};
 use ai_usage_domain::stored_row::RowMachine;
-use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
+use ai_usage_domain::usage_row::{RtkSavings, TokenCounts, UsageRow};
 use ai_usage_platform::clock::Clock;
 use ai_usage_store::peer_bundle::{InvalidBundle, PeerBundle};
 use ai_usage_store::text_order::TextOrder;
@@ -21,6 +22,8 @@ use ai_usage_store_writer::rows::import::import_batch;
 use ai_usage_store_writer::rows::relabel::update_machine_label;
 use ai_usage_store_writer::rows::retire::retire_sessions;
 use ai_usage_store_writer::rows::savings::store_savings;
+use ai_usage_store_writer::rows::supersede::supersede_reproduced;
+use ai_usage_store_writer::rows::turns::import_held;
 use jiff::Timestamp;
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -50,6 +53,41 @@ pub struct SavedIn {
     saved: Saved,
 }
 
+/// A turn, as the TypeScript application calls its members.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Turn {
+    key: String,
+    at_ms: i64,
+    model: String,
+    tok_in: u64,
+    tok_out: u64,
+    tok_cr: u64,
+    tok_cw: u64,
+    cost_actual: f64,
+    cost_quota: f64,
+}
+
+#[derive(Deserialize)]
+pub struct RowWithTurns {
+    row: Value,
+    turns: Vec<Turn>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rules {
+    key_version: u32,
+    lead_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pair {
+    held_by: Value,
+    row: Value,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum Step {
@@ -63,6 +101,22 @@ pub enum Step {
         machine: Machine,
         harness_key: String,
         session_ids: Vec<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Pairs {
+        at: String,
+        machine: Machine,
+        harness_key: String,
+        key_version: Option<u32>,
+        rows: Vec<Pair>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Pass {
+        at: String,
+        machine: Machine,
+        harness_key: String,
+        rows: Vec<RowWithTurns>,
+        rules: Rules,
     },
     Preview {
         at: String,
@@ -95,6 +149,24 @@ impl Machine {
         RowMachine {
             id: self.id.clone(),
             label: self.label.clone(),
+        }
+    }
+}
+
+impl From<&Turn> for SourceTurn {
+    fn from(turn: &Turn) -> Self {
+        Self {
+            key: TurnKey::parse(&turn.key).unwrap(),
+            at: ai_usage_domain::instant::Instant::from_ms(turn.at_ms).unwrap(),
+            model: turn.model.clone(),
+            tokens: TokenCounts {
+                input: turn.tok_in,
+                output: turn.tok_out,
+                cache_read: turn.tok_cr,
+                cache_write: turn.tok_cw,
+            },
+            cost_actual: turn.cost_actual,
+            cost_quota: turn.cost_quota,
         }
     }
 }
@@ -201,6 +273,52 @@ impl Step {
                     "retired": done.retired,
                     "skipped": done.skipped,
                     "unmatched": done.unmatched,
+                }))
+            }
+            Self::Pairs {
+                at,
+                machine,
+                harness_key,
+                key_version,
+                rows,
+            } => {
+                let pair = |pair: &Pair| ReproducedRow {
+                    row: collected(&pair.row),
+                    held_by: collected(&pair.held_by),
+                };
+                let rows: Vec<ReproducedRow> = rows.iter().map(pair).collect();
+                let machine = machine.row_machine();
+                let done = supersede_reproduced(writer, &machine, harness_key, *key_version, &rows, instant(at))?;
+                Ok(json!({ "skipped": done.skipped, "superseded": done.superseded }))
+            }
+            Self::Pass {
+                at,
+                machine,
+                harness_key,
+                rows,
+                rules,
+            } => {
+                let rules = TurnRules {
+                    key_version: rules.key_version,
+                    lead_ms: rules.lead_ms,
+                };
+                let held = |held: &RowWithTurns| HeldRow {
+                    row: collected(&held.row),
+                    turns: held.turns.iter().map(Into::into).collect(),
+                };
+                // The size of a batch is nothing that the store tells.
+                let batches = rows.chunks(3).map(|batch| batch.iter().map(held).collect());
+                let batches = batches.map(ControlFlow::<Infallible, _>::Continue);
+                let ControlFlow::Continue(done) =
+                    import_held(writer, &machine.row_machine(), harness_key, rules, batches, instant(at))?;
+                Ok(json!({
+                    "fleetChanged": done.rows.is_fleet_changed,
+                    "inserted": done.rows.inserted,
+                    "reactivated": done.reactivated,
+                    "skipped": done.skipped,
+                    "superseded": done.superseded,
+                    "unchanged": done.rows.unchanged,
+                    "updated": done.rows.updated,
                 }))
             }
             Self::Preview { at, machine, file } => {

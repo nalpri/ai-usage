@@ -16,8 +16,9 @@ use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 use ai_usage_store_writer::merge;
 
 use crate::commands::CommandFailure;
-use crate::handed_files::{Document, HandedFiles, Turn};
+use crate::handed_files::{Document, HandedFiles};
 use crate::own_machine::OwnMachine;
+use crate::schedule::Turn;
 use crate::store::{Store, WriteError};
 
 #[derive(Clone)]
@@ -40,8 +41,8 @@ struct Taken {
 impl Merges {
     /// Counts what the file would change, and changes nothing. It waits for its turn among those who write, so that it says
     /// nothing of a store that a collection is about to change.
-    pub(crate) async fn preview(&self, command: &Command) -> Result<MergePreview, CommandFailure> {
-        let (document, turn) = self.read(command).await?;
+    pub(crate) async fn preview(&self, command: &Command, turn: Turn) -> Result<MergePreview, CommandFailure> {
+        let (document, turn) = self.read(command, turn).await?;
         let (bytes, document_digest) = (document.bytes, document.digest.clone());
         let taken = Arc::new(parse(document, turn).await?);
         let (previewed, clock, machine) = (Arc::clone(&taken), self.clock, self.machine.current().id);
@@ -76,8 +77,9 @@ impl Merges {
         token: &ConfirmationToken,
         digest: &DocumentDigest,
         event: &mut Execution,
+        turn: Turn,
     ) -> Result<(), CommandFailure> {
-        let (document, turn) = self.read(command).await?;
+        let (document, turn) = self.read(command, turn).await?;
         if document.digest != digest.as_str() {
             return Err(CommandFailure::MergeRefused(ErrorCode::PreviewStale));
         }
@@ -92,8 +94,9 @@ impl Merges {
         Ok(())
     }
 
-    async fn read(&self, command: &Command) -> Result<(Document, Turn), CommandFailure> {
-        self.files.take(command).await.map_err(|_| CommandFailure::FileNotRead)
+    async fn read(&self, command: &Command, turn: Turn) -> Result<(Document, Turn), CommandFailure> {
+        let read = self.files.take(command, turn).await;
+        read.map_err(|_| CommandFailure::FileNotRead)
     }
 }
 

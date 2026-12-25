@@ -81,7 +81,11 @@ impl TextDigest {
 
 /// The SHA-256 digest of a text, in lower-case hexadecimal.
 pub fn sha256_hex(text: &str) -> String {
-    hex::encode(Sha256::digest(text))
+    hex::encode(sha256(text))
+}
+
+pub(crate) fn sha256(text: &str) -> [u8; 32] {
+    Sha256::digest(text).into()
 }
 
 #[derive(Clone, Copy)]

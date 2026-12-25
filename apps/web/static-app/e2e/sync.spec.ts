@@ -11,6 +11,8 @@ const SOON_ENOUGH = { timeout: 45_000 };
 const ASKS_FOR_MACHINES = /\/sync[/.]fleet\b/;
 const TWO_SESSIONS = /Stored sessions\s*2\b/;
 const FOUR_SESSIONS = /Stored sessions\s*4\b/;
+const IMPORT_OF_AN_EXPORT = 'Import a Cursor usage CSV';
+const TAKEN_IN = /^Import staged as .+\.csv\. Collection picks it up automatically\.$/;
 const IMPORT_OF_A_FILE = /^Import Drop a merge file here/;
 const FILE_OF_MACHINE_ONE = /^ai-usage-machine-one-\d{4}-\d\d-\d\dT[\d-]+Z\.json$/;
 const SAID_OF_FOUR = /^Exported ai-usage-machine-one-.+\.json: 4 rows, /;
@@ -21,6 +23,14 @@ const machines = (page: Page) => page.getByRole('region', { name: 'Machine fleet
 const named = (page: Page, name: string) => machines(page).getByRole('heading', { exact: true, level: 3, name });
 const rename = (page: Page) => machines(page).getByRole('button', { exact: true, name: 'Rename' });
 const field = (page: Page) => machines(page).getByRole('textbox', { name: 'Machine label' });
+
+/** Two days of the usage that Cursor lets a person save, with the columns that count. */
+const USAGE_OF_CURSOR = [
+  'Date,User,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost',
+  ...['2026-07-14', '2026-07-15'].map(
+    (day) => `"${day}T08:00:00.000Z","person@example.test","Included","auto","No","0","100","0","20","120","0.01"`,
+  ),
+].join('\n');
 
 const preview = (page: Page) => page.getByRole('status').filter({ hasText: 'Review merge import' });
 
@@ -116,6 +126,33 @@ for (const kind of ENGINES) {
       await page.keyboard.press('Enter');
       await expect(preview(page)).toHaveCount(0);
       await expect(taken).toContainText(TWO_SESSIONS);
+    });
+
+    test('an export of Cursor is taken in once, and its usage is there', async ({ machine, page }) => {
+      await machine.createStore();
+      await machine.startEngine(kind);
+      await page.goto('/sync');
+      await answersReader(page);
+      const button = page.getByRole('button', { exact: true, name: IMPORT_OF_AN_EXPORT });
+      const bringExport = async (): Promise<void> => {
+        await expect(button).toBeEnabled(SOON_ENOUGH);
+        const chooser = page.waitForEvent('filechooser');
+        await button.focus();
+        await page.keyboard.press('Enter');
+        const file = { buffer: Buffer.from(USAGE_OF_CURSOR), mimeType: 'text/csv', name: 'usage.csv' };
+        await (await chooser).setFiles(file);
+      };
+      await bringExport();
+      await expect(page.getByText(TAKEN_IN)).toBeVisible(SOON_ENOUGH);
+      await page.reload();
+      await answersReader(page);
+      await expect(machines(page).getByRole('article')).toContainText(TWO_SESSIONS);
+
+      await bringExport();
+      await expect(page.getByText('Already imported.')).toBeVisible(SOON_ENOUGH);
+      await page.reload();
+      await answersReader(page);
+      await expect(machines(page).getByRole('article')).toContainText(TWO_SESSIONS);
     });
   });
 }

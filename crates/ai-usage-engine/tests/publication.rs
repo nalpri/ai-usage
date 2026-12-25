@@ -5,6 +5,8 @@
 mod older_stores;
 mod support;
 
+use std::path::PathBuf;
+
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::PROTOCOL_VERSION;
 use ai_usage_control::command::Command;
@@ -45,12 +47,12 @@ async fn once(machine: &Machine, command: &Value) -> (Value, String) {
     (serde_json::from_slice(&ran.stdout).unwrap(), said)
 }
 
-/// Codex worked on a branch an hour ago.
-fn codex_worked(machine: &Machine) {
+/// Codex worked on a branch an hour ago, and used so many tokens for it.
+fn codex_worked(machine: &Machine, id: &str, tokens: u64) -> PathBuf {
     let began = Clock::from_environment().unwrap().now() - SignedDuration::from_hours(1);
     let git = json!({ "branch": "feature/a", "repository_url": "git@github.com:garden/allotment.git" });
-    let used = json!({ "input_tokens": 100, "cached_input_tokens": 0, "output_tokens": 10, "total_tokens": 110 });
-    let of = json!({ "id": "branch", "cwd": "/work", "git": git, "originator": "codex_cli_rs", "source": "cli",
+    let used = json!({ "input_tokens": tokens, "cached_input_tokens": 0, "output_tokens": 0, "total_tokens": tokens });
+    let of = json!({ "id": id, "cwd": "/work", "git": git, "originator": "codex_cli_rs", "source": "cli",
                      "thread_source": "user" });
     let records = [
         ("session_meta", of),
@@ -73,8 +75,9 @@ fn codex_worked(machine: &Machine) {
     };
     let directory = machine.path("home/.codex/sessions/2026/05/01");
     std::fs::create_dir_all(&directory).unwrap();
-    let history = directory.join("rollout-2026-05-01T10-00-00-branch.jsonl");
-    std::fs::write(history, records.map(line).concat()).unwrap();
+    let history = directory.join(format!("rollout-2026-05-01T10-00-00-{id}.jsonl"));
+    std::fs::write(&history, records.map(line).concat()).unwrap();
+    history
 }
 
 /// What readers look for: the current revision when it is complete and of the version of the projection they know.
@@ -140,6 +143,46 @@ async fn a_history_with_more_sessions_than_a_status_can_tell_is_told_as_the_most
     assert!(publication.last_failure.unwrap().contains("50,000 Sessions"));
     let (code, said) = engine.stop().await;
     assert_eq!((code, said.matches(FAILURE).count()), (Some(0), 1), "{said}");
+}
+
+/// The first two are just as much as a report can have.
+#[tokio::test]
+async fn sessions_that_add_up_to_more_than_a_count_can_be_are_told_at_every_command() {
+    let most = 9_007_199_254_740_991;
+    let machine = Machine::new("exit 3");
+    codex_worked(&machine, "small", 110);
+    let engine = machine.serve().await;
+    ask(&machine, FRESH_REPORT).await.unwrap();
+    assert_eq!(engine.stop().await.0, Some(0));
+    let before = served(&machine).unwrap();
+    codex_worked(&machine, "large", most - 110);
+    let one_more = codex_worked(&machine, "one more", 1);
+    let command = json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": false });
+    // The first command reads them, and the second one finds nothing new.
+    for _ in 0..2 {
+        let (answer, said) = once(&machine, &command).await;
+        assert_eq!(said.matches("publicationFailure=invalid-input").count(), 1, "{said}");
+        assert!(said.contains(&format!("more than the {most} that")), "{said}");
+        let reason = answer["completion"]["error"]["message"].as_str().unwrap();
+        assert!(reason.contains("a count of 9,007,199,254,740,991"), "{reason}");
+        assert_eq!(served(&machine).unwrap(), before);
+    }
+    assert_eq!(active_rows(&machine), 3);
+
+    std::fs::remove_file(one_more).unwrap();
+    let store = Connection::open(machine.path(STORE)).unwrap();
+    let without_it = "DELETE FROM usage_rows WHERE source_session_id = 'one more'";
+    assert_eq!(store.execute(without_it, []).unwrap(), 1);
+    let changed = "UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'";
+    assert_eq!(store.execute(changed, []).unwrap(), 1);
+    let engine = machine.serve().await;
+    let publication = machine.status().await.source_control.publication;
+    assert_eq!(
+        (publication.last_outcome, publication.last_failure),
+        (PublicationOutcome::NotRun, None)
+    );
+    assert_eq!(served(&machine).unwrap().1, 2);
+    assert_eq!(engine.stop().await.0, Some(0));
 }
 
 /// Readers go on with the report before. What an engine cannot do now, it does not try all the time.
@@ -212,7 +255,7 @@ async fn a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_unti
     assert!(!said.contains("commandFailure"), "{said}");
     std::fs::remove_file(history).unwrap();
 
-    codex_worked(&machine);
+    codex_worked(&machine, "branch", 110);
     let engine = machine.serve().await;
     let publication = machine.status().await.source_control.publication;
     assert_eq!(publication.last_outcome, PublicationOutcome::Failed);
