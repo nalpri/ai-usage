@@ -7,6 +7,7 @@
 //! one exception is `jiff`, which looks up the rules of a named time zone in the data of the host.
 
 pub mod campaigns;
+pub mod checkout;
 pub mod desktop_session;
 pub mod executor;
 pub mod instant;

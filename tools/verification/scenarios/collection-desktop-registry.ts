@@ -1,7 +1,16 @@
 import { type JsonValue, sha256 } from '../digest';
 import { type Action, type Observation, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
-import { ALL_SOURCES, allowing, asking, collecting, servedRevision, sourceStateIn, warningsIn } from './collections';
+import {
+  ALL_SOURCES,
+  allowing,
+  asking,
+  collecting,
+  reportBetween,
+  servedRevision,
+  sourceStateIn,
+  warningsIn,
+} from './collections';
 import { pick, type Row, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
 import { MACHINE, machineFiles, PRICED_MODEL } from './synthetic';
@@ -186,16 +195,6 @@ const READY = `content:${sha256(JSON.stringify(['review_ready', NO_BLANK, 'Prêt
 
 /** The Sessions that the first look finds. */
 const KNOWN = ['asking', 'child', 'counts', 'hand', 'long', 'named', 'odd', 'titled'];
-
-/** Whether people read the same report after an action as after an earlier one, and whether the store has news. */
-const reportBetween = (observation: Observation, before: string, after: string): Row => {
-  const same = (tell: (action: string) => JsonValue): string =>
-    Bun.deepEquals(tell(before), tell(after)) ? 'the same' : 'another';
-  return {
-    revision: same((action) => servedRevision(observation, action)),
-    store: same((action) => rowsOf(observation, action, 'usage_store_metadata')),
-  };
-};
 
 const caseId = (name: string): string => `collection.desktop-registry/${name}`;
 
