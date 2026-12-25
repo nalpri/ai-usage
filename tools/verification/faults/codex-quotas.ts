@@ -29,13 +29,11 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
       file: DECODE,
       from: 'const time = date.getTime();',
       kind: 'source',
-      to: `const time = String(value).endsWith('Z') ? date.getTime() : Number.NaN;`,
+      to: 'const time = /[+-]\\d\\d:\\d\\d$/.test(String(value)) ? Number.NaN : date.getTime();',
     },
     id: 'quota-of-an-instant-elsewhere-is-missed',
-    invariants: ['lines-without-a-reading', 'when-a-reading-was'],
-    parity: {
-      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
-    },
+    invariants: ['when-a-reading-was'],
+    parity: { 'parity.stored': ['mixed', 'later', 'half', 'cut', 'off', 'on'] },
     scenario: collectionCodexQuotas,
   },
   {
@@ -189,12 +187,15 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
     parity: {
       'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
       'parity.result': [
+        'grown',
+        'shown-with-answer',
         'damaged',
         'rest',
         'mixed',
         'later',
         'shown-confirmed',
         'half',
+        'published',
         'nothing',
         'cut',
         'on',
@@ -224,7 +225,10 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
     },
     id: 'quota-line-that-waits-is-read-each-time',
     invariants: ['nothing-new-changes-nothing'],
-    parity: { 'parity.result': ['nothing', 'cut'], 'parity.stored': ['nothing', 'cut', 'off', 'on'] },
+    parity: {
+      'parity.result': ['published', 'nothing', 'cut'],
+      'parity.stored': ['published', 'nothing', 'cut', 'off', 'on'],
+    },
     scenario: collectionCodexQuotas,
   },
   {
@@ -265,12 +269,12 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
       \`)
     .get(`,
       kind: 'source',
-      to: `        ORDER BY id DESC
+      to: `        ORDER BY last_observed_at DESC, id DESC
         LIMIT 1
       \`)
     .get(`,
     },
-    id: 'quota-that-came-last-is-the-latest',
+    id: 'quota-that-was-confirmed-last-is-the-latest',
     invariants: ['history-of-the-readings', 'readings-that-say-the-same'],
     parity: {
       'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
@@ -281,13 +285,14 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
       file: STORE,
-      from: 'SELECT MIN(id) FROM provider_quota_observations',
+      from: `                AND id NOT IN (SELECT observation_id FROM provider_quota_latest_heads)
+`,
       kind: 'source',
-      to: 'SELECT MAX(id) FROM provider_quota_observations',
+      to: '',
     },
-    id: 'quota-of-each-hour-is-its-last',
-    invariants: ['one-old-reading-of-each-hour-is-kept'],
-    parity: { 'parity.stored': ['grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'] },
+    id: 'quota-that-a-machine-has-now-is-thinned',
+    invariants: ['history-of-the-readings', 'one-old-reading-of-each-hour-is-kept'],
+    parity: { 'parity.stored': ['mixed', 'later', 'half', 'cut', 'off', 'on'], 'parity.result': ['history'] },
     scenario: collectionCodexQuotas,
   },
   {
@@ -299,7 +304,7 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
     },
     id: 'quota-place-alone-is-no-news',
     invariants: ['nothing-new-changes-nothing'],
-    parity: { 'parity.result': ['half', 'nothing', 'cut'], 'parity.stored': ['half', 'cut', 'off', 'on'] },
+    parity: { 'parity.result': ['half', 'published', 'nothing', 'cut'], 'parity.stored': ['half', 'cut', 'off', 'on'] },
     scenario: collectionCodexQuotas,
   },
   {
@@ -323,7 +328,6 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
     },
     id: 'quota-histories-wait-for-the-clock',
     invariants: [
-      'archive-that-cannot-be-read',
       'codex-itself-comes-first',
       'nothing-new-changes-nothing',
       'place-that-another-version-left',
@@ -334,7 +338,7 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
       'which-rollouts-are-read',
     ],
     parity: {
-      'parity.result': ['rest', 'later', 'shown-confirmed', 'half', 'nothing', 'cut'],
+      'parity.result': ['rest', 'mixed', 'later', 'shown-confirmed', 'half', 'published', 'nothing', 'cut'],
       'parity.stored': ['rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
     },
     scenario: collectionCodexQuotas,
@@ -371,11 +375,25 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
         'later',
         'shown-confirmed',
         'half',
+        'published',
         'nothing',
         'cut',
         'history',
       ],
-      'parity.stored': ['grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'nothing', 'cut', 'off', 'on'],
+      'parity.stored': [
+        'grown',
+        'damaged',
+        'long',
+        'rest',
+        'mixed',
+        'later',
+        'half',
+        'published',
+        'nothing',
+        'cut',
+        'off',
+        'on',
+      ],
     },
     scenario: collectionCodexQuotas,
   },

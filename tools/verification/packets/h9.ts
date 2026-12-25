@@ -1,10 +1,12 @@
 import { CODEX_MUTATIONS } from '../faults/codex';
 import { CODEX_QUOTA_MUTATIONS } from '../faults/codex-quotas';
 import { COLLECTION_MUTATIONS } from '../faults/collection';
+import { CURSOR_MUTATIONS } from '../faults/cursor';
 import { OPENCODE_MUTATIONS } from '../faults/opencode';
 import { collectionClaudeHistories } from '../scenarios/collection-claude-histories';
 import { collectionCodexHistories } from '../scenarios/collection-codex-histories';
 import { collectionCodexQuotas } from '../scenarios/collection-codex-quotas';
+import { collectionCursorHistories } from '../scenarios/collection-cursor-histories';
 import { collectionOpencodeHistories } from '../scenarios/collection-opencode-histories';
 import { detectsMutations } from './comparisons';
 import { definePacket } from './define';
@@ -15,6 +17,7 @@ const SCENARIOS_OF_HISTORIES = [
   collectionCodexHistories,
   collectionOpencodeHistories,
   collectionCodexQuotas,
+  collectionCursorHistories,
 ];
 
 export const h9 = definePacket(import.meta.path, [
@@ -23,4 +26,5 @@ export const h9 = definePacket(import.meta.path, [
   detectsMutations('H9.detects-codex-mutations', CODEX_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-opencode-mutations', OPENCODE_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-codex-quota-mutations', CODEX_QUOTA_MUTATIONS, { isLeftOutOfFastRun: true }),
+  detectsMutations('H9.detects-cursor-mutations', CURSOR_MUTATIONS, { isLeftOutOfFastRun: true }),
 ]);
