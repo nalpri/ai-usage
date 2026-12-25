@@ -7,28 +7,39 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ai_usage_config::paths::{RuntimePaths, resolve_from};
 use ai_usage_control::bounds::PORTABLE_BYTES;
 use ai_usage_control::command::{Command, FileInput};
 use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_platform::event_log::EventLog;
 use rustix::fs::OFlags;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::events;
 use crate::private_directory::{self, PrivateDirectoryError};
-use crate::private_file::{self, identity, is_closed_to_others, is_own};
+use crate::private_file::{self, Identity, identity, is_closed_to_others, is_own};
 
 const HANDOFF: &str = ".upload";
 
 pub(crate) struct HandedFiles {
     inbox: PathBuf,
+    /// Where the engine keeps something itself. Somebody may have told it to keep its store under the name of such a file.
+    in_use: Vec<PathBuf>,
     log: EventLog,
+    turn: Arc<Mutex<()>>,
+    working_directory: PathBuf,
 }
+
+/// The right to have a file in memory. A command that is stopped leaves its reading behind, which goes on to its end, so
+/// the next file waits until that is over.
+pub(crate) type Turn = OwnedMutexGuard<()>;
 
 /// A whole file, as it was read at once.
 pub(crate) struct Document {
     pub(crate) bytes: u64,
     /// Of the bytes, in lower-case hexadecimal.
     pub(crate) digest: String,
+    identity: Identity,
     text: String,
 }
 
@@ -58,36 +69,47 @@ impl Document {
 }
 
 impl HandedFiles {
-    pub(crate) const fn new(inbox: PathBuf, log: EventLog) -> Self {
-        Self { inbox, log }
+    pub(crate) fn new(paths: &RuntimePaths, in_use: Vec<PathBuf>, log: EventLog) -> Self {
+        Self {
+            inbox: paths.inbox.clone(),
+            in_use,
+            log,
+            turn: Arc::default(),
+            working_directory: paths.working_directory.clone(),
+        }
     }
 
     /// Reads the file of a command, and takes it out of the inbox. It is read to its end even when nobody waits for it any
-    /// more.
-    pub(crate) async fn take(self: &Arc<Self>, command: &Command) -> Result<Document, HandedFileError> {
+    /// more. Whoever has the turn is the only one with a file.
+    pub(crate) async fn take(self: &Arc<Self>, command: &Command) -> Result<(Document, Turn), HandedFileError> {
+        let turn = Arc::clone(&self.turn).lock_owned().await;
         let files = Arc::clone(self);
         let command = command.clone();
         let read = move || {
-            let input = input_of(&command).ok_or(HandedFileError::Unread)?;
-            let document = files.read(input)?;
-            files.discard(&command);
-            Ok(document)
+            let document = files.read(input_of(&command).ok_or(HandedFileError::Unread)?)?;
+            files.remove(&command, Some(document.identity));
+            Ok((document, turn))
         };
         tokio::task::spawn_blocking(read)
             .await
             .map_err(|_| HandedFileError::Unread)?
     }
 
-    /// Takes the file of a command out of the inbox, if there is one. What others may have put in its place stays, and the
-    /// log says so.
+    /// Takes the file of a command that did not end well out of the inbox, if there is one. What others may have put in
+    /// its place stays, and the log says so.
     pub(crate) fn discard(&self, command: &Command) {
+        self.remove(command, None);
+    }
+
+    /// `read` is the file that the command read, if it did: another one that has its name by now stays.
+    fn remove(&self, command: &Command, read: Option<Identity>) {
         let Some(FileInput::InboxHandoff { handoff_id }) = input_of(command) else {
             return;
         };
         let is_gone = self
             .handed(handoff_id.as_str())
             .is_ok_and(|path| match std::fs::symlink_metadata(&path) {
-                Ok(found) => private_file::remove(&path, identity(&found)),
+                Ok(found) => private_file::remove(&path, read.unwrap_or_else(|| identity(&found))),
                 Err(error) => error.kind() == io::ErrorKind::NotFound,
             });
         if !is_gone {
@@ -98,7 +120,12 @@ impl HandedFiles {
 
     fn handed(&self, id: &str) -> Result<PathBuf, HandedFileError> {
         private_directory::check(&self.inbox)?;
-        Ok(self.inbox.join(format!("{id}{HANDOFF}")))
+        let path = self.inbox.join(format!("{id}{HANDOFF}"));
+        if self.in_use.contains(&path) {
+            Err(HandedFileError::Unsafe)
+        } else {
+            Ok(path)
+        }
     }
 
     fn read(&self, input: &FileInput) -> Result<Document, HandedFileError> {
@@ -108,7 +135,7 @@ impl HandedFiles {
                 read_whole(&path, |file| is_single(file) && is_closed_to_others(file))
             }
             FileInput::OperatorFile { file_path } => {
-                let path = std::path::absolute(file_path)?;
+                let path = resolve_from(&self.working_directory, Path::new(file_path));
                 let directory = path.parent().unwrap_or(&path);
                 if !std::fs::symlink_metadata(directory)?.is_dir() {
                     return Err(HandedFileError::Unsafe);
@@ -158,6 +185,7 @@ fn read_whole(path: &Path, is_safe: impl Fn(&Metadata) -> bool) -> Result<Docume
     Ok(Document {
         bytes: before.1,
         digest: sha256_hex(&text),
+        identity: before.0,
         text,
     })
 }
@@ -189,10 +217,18 @@ pub(crate) mod tests {
     impl Place {
         pub(crate) fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
-            let inbox = root.path().canonicalize().unwrap().join("state/inbox");
+            let place = root.path().canonicalize().unwrap();
+            let inbox = place.join("state/inbox");
             private_directory::ensure(&inbox).unwrap();
-            let files = Arc::new(HandedFiles::new(inbox, EventLog::none()));
-            Self { root, files }
+            let files = HandedFiles {
+                in_use: vec![inbox.join("store.upload")],
+                working_directory: place,
+                ..nowhere(inbox)
+            };
+            Self {
+                root,
+                files: Arc::new(files),
+            }
         }
 
         fn path(&self, name: &str) -> PathBuf {
@@ -216,7 +252,7 @@ pub(crate) mod tests {
 
         async fn text(&self, command: &Command) -> Result<String, String> {
             let read = self.files.take(command).await;
-            read.map(|document| document.text().to_owned())
+            read.map(|(document, _)| document.text().to_owned())
                 .map_err(|error| error.to_string())
         }
     }
@@ -229,9 +265,27 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) fn operator_file(path: &str) -> Command {
+        Command::PreviewMerge {
+            input: FileInput::OperatorFile {
+                file_path: path.to_owned(),
+            },
+        }
+    }
+
+    fn nowhere(inbox: PathBuf) -> HandedFiles {
+        HandedFiles {
+            inbox,
+            in_use: Vec::new(),
+            log: EventLog::none(),
+            turn: Arc::default(),
+            working_directory: "/nowhere".into(),
+        }
+    }
+
     /// For commands without a file.
     pub(crate) fn no_files() -> Arc<HandedFiles> {
-        Arc::new(HandedFiles::new("/nowhere".into(), EventLog::none()))
+        Arc::new(nowhere("/nowhere".into()))
     }
 
     fn private(path: &Path, bytes: &[u8]) {
@@ -243,19 +297,16 @@ pub(crate) mod tests {
     async fn a_handed_file_is_read_once_and_that_of_a_person_stays() {
         let place = Place::new();
         let command = place.hand("one", "\u{feff}Été".as_bytes());
-        let document = place.files.take(&command).await.unwrap();
+        let (document, turn) = place.files.take(&command).await.unwrap();
         assert_eq!((document.text(), document.bytes), ("Été", 8));
         assert_eq!(document.digest, sha256_hex("\u{feff}Été"));
+        drop(turn);
         assert!(place.waiting().is_empty());
         assert!(place.text(&command).await.is_err());
 
         let own = place.path("a file.json");
         std::fs::write(&own, "{}").unwrap();
-        let named = |path: &Path| Command::PreviewMerge {
-            input: FileInput::OperatorFile {
-                file_path: path.to_str().unwrap().to_owned(),
-            },
-        };
+        let named = |path: &Path| operator_file(path.to_str().unwrap());
         assert_eq!(place.text(&named(&own)).await.unwrap(), "{}");
         place.files.discard(&named(&own));
         assert!(own.exists());
@@ -263,6 +314,56 @@ pub(crate) mod tests {
         std::fs::write(place.path("state/file.json"), "{}").unwrap();
         assert!(place.text(&named(&place.path("linked/file.json"))).await.is_err());
         assert!(place.text(&named(&place.path("state"))).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_path_of_a_person_is_read_as_a_text_first() {
+        let place = Place::new();
+        std::fs::write(place.path("file.json"), "here").unwrap();
+        std::fs::create_dir_all(place.path("other/inside")).unwrap();
+        std::fs::write(place.path("other/file.json"), "there").unwrap();
+        symlink(place.path("other/inside"), place.path("linked")).unwrap();
+        for path in [
+            "file.json",
+            "./state/../file.json",
+            "missing/../file.json",
+            "linked/../file.json",
+        ] {
+            assert_eq!(place.text(&operator_file(path)).await.unwrap(), "here", "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_took_the_name_of_the_one_that_was_read_stays() {
+        let place = Place::new();
+        let command = place.hand("one", b"first");
+        let document = place.files.read(input_of(&command).unwrap()).unwrap();
+        private(&place.path("second"), b"second");
+        std::fs::rename(place.path("second"), place.path("state/inbox/one.upload")).unwrap();
+        place.files.remove(&command, Some(document.identity));
+        assert_eq!(place.text(&command).await.unwrap(), "second");
+    }
+
+    #[tokio::test]
+    async fn what_the_engine_keeps_in_its_inbox_is_no_file_for_it() {
+        let place = Place::new();
+        let command = place.hand("store", b"rows");
+        assert_eq!(place.text(&command).await, Err(HandedFileError::Unsafe.to_string()));
+        place.files.discard(&command);
+        assert_eq!(place.waiting(), ["store.upload"]);
+    }
+
+    #[tokio::test]
+    async fn one_file_at_a_time_is_in_memory() {
+        let place = Place::new();
+        let (first, second) = (place.hand("one", b"first"), place.hand("two", b"second"));
+        let (_, turn) = place.files.take(&first).await.unwrap();
+        let mut reading = Box::pin(place.text(&second));
+        let early = tokio::time::timeout(std::time::Duration::from_millis(100), &mut reading);
+        assert!(early.await.is_err());
+        assert_eq!(place.waiting(), ["two.upload"]);
+        drop(turn);
+        assert_eq!(reading.await.unwrap(), "second");
     }
 
     #[tokio::test]
@@ -303,7 +404,9 @@ pub(crate) mod tests {
                 .open(place.path("state/inbox/large.upload"));
             file.unwrap().set_len(bytes).unwrap();
             let read = place.files.take(&command).await;
-            let read = read.map(|document| document.bytes).map_err(|error| error.to_string());
+            let read = read
+                .map(|(document, _)| document.bytes)
+                .map_err(|error| error.to_string());
             assert_eq!(read, expected.map_err(|error| error.to_string()));
             place.files.discard(&command);
         }

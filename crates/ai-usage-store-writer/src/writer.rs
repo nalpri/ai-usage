@@ -39,9 +39,9 @@ pub(crate) struct HeldFiles {
 }
 
 impl HeldFiles {
-    /// Whether they are still what the path of the store names. Another program could not open them otherwise.
-    pub(crate) fn are_held(&self) -> bool {
-        private_files::absolute(&self.path).is_ok_and(|path| private_files::require_held(&path, self.held).is_ok())
+    /// Whether they are still what the path of the store names, and open to nobody but their user.
+    pub(crate) fn are_unchanged(&self) -> bool {
+        private_files::absolute(&self.path).is_ok_and(|path| private_files::require_unchanged(&path, self.held).is_ok())
     }
 }
 

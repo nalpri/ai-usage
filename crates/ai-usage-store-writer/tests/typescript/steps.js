@@ -365,6 +365,17 @@ const digestsOf = (dbPath) => {
   }
 };
 
+/** How a sequence goes on. The random ones come first, then one for each script, whose operations are given. */
+const planOf = (place, choices, byChance) => {
+  const script = choices.scripts?.[place];
+  if (script === undefined) {
+    return { ...byChance, choices };
+  }
+  const rest = [...script];
+  const scripted = { ...choices, nextOf: (_dbPath, known, at) => rest.shift()(known.last, at) };
+  return { choices: scripted, filled: 0, steps: script.length };
+};
+
 /**
  * Makes stores with operations that `choices` makes, gives a copy of each to its reader, and goes on with its own. It waits
  * for a line after each operation, so that both stores can be compared.
@@ -372,14 +383,16 @@ const digestsOf = (dbPath) => {
 export const compare = async ([directory, seed, sequences], choices) => {
   const input = Bun.stdin.stream().getReader();
   const empty = await emptyStore(directory);
-  for (let sequence = 0; sequence < Number(sequences); sequence += 1) {
+  const total = Number(sequences) + (choices.scripts?.length ?? 0);
+  for (let sequence = 0; sequence < total; sequence += 1) {
     state = `${seed}:${sequence}`;
+    const plan = planOf(sequence - Number(sequences), choices, { filled: 6 + below(10), steps: 8 });
     const store = path.join(directory, `typescript-${sequence}.sqlite`);
     const copy = path.join(directory, `rust-${sequence}.sqlite`);
     copyOf(empty, store);
     const known = { rows: [] };
     const clock = { at: START };
-    for await (const _filled of run(store, 6 + below(10), known, clock, choices)) {
+    for await (const _filled of run(store, plan.filled, known, clock, plan.choices)) {
       // Only the TypeScript store fills this one.
     }
     const database = new Database(store);
@@ -388,7 +401,7 @@ export const compare = async ([directory, seed, sequences], choices) => {
     copyOf(store, copy);
     say({ copy, sequence, store });
     await input.read();
-    for await (const done of run(store, 8, known, clock, choices)) {
+    for await (const done of run(store, plan.steps, known, clock, plan.choices)) {
       say(done);
       await input.read();
     }
@@ -401,12 +414,13 @@ export const writeGolden = async ({ name, seed, sequences, steps }, choices) => 
   const directory = mkdtempSync(path.join(tmpdir(), 'golden-rows-'));
   const empty = await emptyStore(directory);
   const lines = [];
-  for (let sequence = 0; sequence < sequences; sequence += 1) {
+  for (let sequence = 0; sequence < sequences + (choices.scripts?.length ?? 0); sequence += 1) {
     state = `${seed}:${sequence}`;
+    const plan = planOf(sequence - sequences, choices, { steps });
     const store = path.join(directory, `${sequence}.sqlite`);
     copyOf(empty, store);
     const done = [];
-    for await (const { answer, step } of run(store, steps, { rows: [] }, { at: START }, choices)) {
+    for await (const { answer, step } of run(store, plan.steps, { rows: [] }, { at: START }, plan.choices)) {
       done.push({ answer, step, tables: digestsOf(store) });
     }
     lines.push(JSON.stringify(done));

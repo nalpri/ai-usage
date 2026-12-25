@@ -6,7 +6,9 @@ mod older_stores;
 mod rows_steps;
 
 use std::collections::BTreeMap;
+use std::fs::{self, Permissions};
 use std::ops::ControlFlow;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
 use ai_usage_domain::stored_row::RowMachine;
@@ -158,6 +160,45 @@ fn follow(sequences: &str) {
                 assert_eq!(&found, expected, "{table} after {at}");
             }
         }
+    }
+}
+
+/// As in the TypeScript store: whoever could open it since may have changed what the preview saw.
+#[test]
+fn a_file_is_not_taken_in_when_others_can_open_the_store() {
+    let made = |step: Value| Step::deserialize(step).unwrap();
+    let sequences = include_str!("golden/merges.jsonl").lines();
+    let steps = sequences.flat_map(|line| serde_json::from_str::<Vec<Value>>(line).unwrap());
+    let preview = steps
+        .filter(|golden| golden["step"]["kind"] == "preview" && golden["answer"]["inserted"].as_u64() > Some(0))
+        .map(|golden| golden["step"].clone())
+        .next()
+        .unwrap();
+    for (name, open_to_others, private) in [
+        ("usage-store.sqlite", 0o644, 0o600),
+        ("usage-store.sqlite-wal", 0o640, 0o600),
+        ("", 0o755, 0o700),
+    ] {
+        let mut store = Store::new();
+        let seen = made(preview.clone()).run(&mut store.writer);
+        let mut confirm = preview.clone();
+        confirm["kind"] = "confirm".into();
+        confirm["digest"] = seen["documentDigest"].clone();
+        confirm["token"] = seen["confirmationToken"].clone();
+        let path = store.path.parent().unwrap().join(name);
+        let mode = |mode| fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+        let before = store.contents().rows;
+        mode(open_to_others);
+        let refused = made(confirm.clone()).run(&mut store.writer);
+        assert_eq!(refused, json!({ "reason": "preview-stale" }), "{name}");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            open_to_others
+        );
+        mode(private);
+        assert_eq!(store.contents().rows, before);
+        let taken_in = made(confirm).run(&mut store.writer);
+        assert_eq!(taken_in["result"]["inserted"], seen["inserted"], "{name}");
     }
 }
 

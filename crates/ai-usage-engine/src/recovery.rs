@@ -79,10 +79,10 @@ impl fmt::Display for Removed {
     }
 }
 
-/// `logs` is the directory of the logs, when the operator named one.
+/// `in_use` is what [`places_in_use`] gives.
 pub(crate) fn remove_leftovers(
     paths: &RuntimePaths,
-    logs: Option<&Path>,
+    in_use: &[PathBuf],
     now: Timestamp,
 ) -> Result<Removed, RecoveryError> {
     let mut removed = Removed::default();
@@ -91,16 +91,16 @@ pub(crate) fn remove_leftovers(
         changed_ms <= now.as_millisecond() - i64::try_from(GRACE.as_millis()).unwrap_or(i64::MAX)
     };
     let root = trusted_root(&paths.temporary_root)?;
-    let in_use = places_in_use(paths, logs);
-    remove_earlier_trees(&root, &in_use, is_old, &mut removed)?;
+    remove_earlier_trees(&root, in_use, is_old, &mut removed)?;
     private_directory::require(&paths.inbox)?;
-    remove_forgotten_handoffs(&without_links(&paths.inbox), &in_use, is_old, &mut removed)?;
+    remove_forgotten_handoffs(&without_links(&paths.inbox), in_use, is_old, &mut removed)?;
     Ok(removed)
 }
 
 /// Where this engine keeps something, or was told to look for it. The temporary root is above every tree, and its home
-/// may be: only what holds one of them, or is one, has to stay.
-fn places_in_use(paths: &RuntimePaths, logs: Option<&Path>) -> Vec<PathBuf> {
+/// may be: only what holds one of them, or is one, has to stay. `logs` is the directory of the logs, when the operator
+/// named one.
+pub(crate) fn places_in_use(paths: &RuntimePaths, logs: Option<&Path>) -> Vec<PathBuf> {
     let RuntimePaths {
         database,
         home,
@@ -373,7 +373,8 @@ mod tests {
     }
 
     fn remove(root: &Path, now: Timestamp) -> Result<Removed, RecoveryError> {
-        remove_leftovers(&paths(root), None, now)
+        let paths = paths(root);
+        remove_leftovers(&paths, &places_in_use(&paths, None), now)
     }
 
     fn place() -> (tempfile::TempDir, PathBuf) {
@@ -430,7 +431,7 @@ mod tests {
         let stays = |change: &dyn Fn(&mut RuntimePaths), logs: Option<&Path>| {
             let mut paths = paths(&root);
             change(&mut paths);
-            let removed = remove_leftovers(&paths, logs, tomorrow()).unwrap();
+            let removed = remove_leftovers(&paths, &places_in_use(&paths, logs), tomorrow()).unwrap();
             assert_eq!((removed.roots, removed.suspicious), (0, 1));
             assert!(tree.join("db/usage.sqlite").exists());
         };
@@ -524,7 +525,7 @@ mod tests {
         for database in [inbox.join("store.upload"), root.join("linked/store.upload")] {
             let mut paths = paths(&root);
             paths.database = database;
-            let removed = remove_leftovers(&paths, None, tomorrow()).unwrap();
+            let removed = remove_leftovers(&paths, &places_in_use(&paths, None), tomorrow()).unwrap();
             assert_eq!((removed.inbox_files, removed.suspicious_in_inbox), (0, 1));
         }
         assert_eq!(remove(&root, tomorrow()).unwrap().inbox_files, 1);

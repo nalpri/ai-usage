@@ -63,7 +63,7 @@ pub fn confirm(
     let files = writer.files();
     writer.transaction(CONFIRM, |store| {
         let savings = savings_of(bundle, local_machine)?;
-        if !files.are_held() {
+        if !files.are_unchanged() {
             return Err(stale());
         }
         let generation = proof::generation_of_this_version(store)?;
