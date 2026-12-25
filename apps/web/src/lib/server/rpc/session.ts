@@ -1,4 +1,5 @@
 import { parseSessionDetailResponse } from '@ai-usage/report-core/session-detail';
+import { parseSessionLaunchesResult, type SessionLaunchesRequest } from '@ai-usage/report-core/session-launch-query';
 import {
   parseSessionCampaignChildrenServerResult,
   parseSessionLookupServerResult,
@@ -29,6 +30,7 @@ interface SessionRevisionQueryInputByKind {
 
 export interface SessionRpcDependencies {
   readonly getDetail: (request: SessionDetailRequest, signal: AbortSignal | undefined) => Promise<unknown>;
+  readonly readLaunches: (request: SessionLaunchesRequest, signal: AbortSignal | undefined) => Promise<unknown>;
   readonly resolveVcs: (request: SessionVcsResolveRequest, signal: AbortSignal | undefined) => Promise<unknown>;
   readonly runRevisionQuery: <Kind extends SessionRevisionQueryKind>(
     kind: Kind,
@@ -116,6 +118,16 @@ export const createSessionRpcRouter = (dependencies: SessionRpcDependencies) => 
             cause,
             data: { reason: 'session-detail-unavailable' },
             message: 'Session detail could not be read safely.',
+          }),
+        ),
+    ),
+    launches: session.launches.handler(
+      async ({ errors, input, signal }) =>
+        await runLocalRead(input, signal, dependencies.readLaunches, parseSessionLaunchesResult, (cause) =>
+          errors.Unavailable({
+            cause,
+            data: { reason: 'session-launches-unavailable' },
+            message: 'Recorded launch times could not be read safely.',
           }),
         ),
     ),

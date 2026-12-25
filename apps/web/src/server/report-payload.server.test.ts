@@ -66,6 +66,7 @@ const readModelWith = (overrides: Partial<UsageReadModel> = {}): UsageReadModel 
   readLocalMergeBundle: () => Promise.reject(new Error('Unexpected merge export read')),
   readLocalMachine: () => Promise.reject(new Error('Unexpected local machine read')),
   readLocalRowLastSeen: () => Promise.reject(new Error('Unexpected last-seen read')),
+  readSessionLaunches: () => Promise.reject(new Error('Unexpected launch read')),
   readSyncFleet: () => Promise.reject(new Error('Unexpected Sync fleet read')),
   ...overrides,
 });

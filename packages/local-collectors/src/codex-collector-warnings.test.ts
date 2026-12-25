@@ -17,6 +17,7 @@ const everyWarningResult = (): CodexUsageSessionsResult => {
   return {
     archivedWalkFailure: failure('readDir', '/fixture/.codex/archived_sessions'),
     cachePersistence: 'unwritable',
+    launchEvidence: [],
     listedFiles: 4,
     malformedLines: 2,
     metricWarningContext: { affectedSessions: 1 },
@@ -42,6 +43,7 @@ const everyWarningResult = (): CodexUsageSessionsResult => {
 const quietResult = (): CodexUsageSessionsResult => ({
   archivedWalkFailure: null,
   cachePersistence: 'unchanged',
+  launchEvidence: [],
   listedFiles: 1,
   malformedLines: 0,
   metricWarningContext: { affectedSessions: 0 },

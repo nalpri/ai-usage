@@ -15,6 +15,7 @@ import { parseProviderQuotaHistoryRequest } from '@ai-usage/report-core/provider
 import { parseReportActivitySelection } from '@ai-usage/report-core/report-activity-range';
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
 import { parseSessionDetailRequest } from '@ai-usage/report-core/session-detail-request';
+import { parseSessionLaunchesRequest } from '@ai-usage/report-core/session-launch-query';
 import {
   enrichSessionPresentationRow,
   parseSessionLookupRequest,
@@ -232,6 +233,10 @@ export const createInMemoryReportRpc = (options: InMemoryReportRpcOptions): WebC
           }
           return { message: 'Synthetic session.', reason: 'unsupported', status: 'unavailable' };
         }
+        case 'session.launches':
+          parseSessionLaunchesRequest(input);
+          // No parent is named: synthetic sessions have no captured launch, which is not the same as none.
+          return { incomplete: false, launches: [], parents: [] };
         case 'session.vcs':
           parseSessionVcsResolveRequest(input);
           throw new ORPCError('Unavailable', { message: 'Synthetic sessions have no version-control context.' });

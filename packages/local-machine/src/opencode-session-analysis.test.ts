@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalHistoryStorage, LocalHistoryStorage } from '@ai-usage/local-machine/local-history';
+import { openCodeLaunchQueries } from '@ai-usage/local-machine/opencode-launches';
 import { OPENCODE_SCHEMA_SQL } from '@ai-usage/local-machine/opencode-schema';
 import {
   OPENCODE_DETAIL_CHILDREN_SQL,
@@ -18,7 +19,10 @@ import { TestMemoryStorage } from '@ai-usage/local-machine/testing/memory-storag
 import {
   createOpenCodeUnknownSchemaDatabase,
   createOpenCodeV2Database,
+  insertV2Message,
+  insertV2Session,
   seedOpenCodeV2Scenario,
+  v2AssistantData,
 } from '@ai-usage/local-machine/testing/opencode-v2-database';
 import { parseSessionDetail } from '@ai-usage/report-core/session-detail';
 import { Effect } from 'effect';
@@ -31,6 +35,7 @@ const MESSAGE_PARAMETERS = [SESSION_ID, 2049] as const;
 const PARENT_PARAMETERS = [SESSION_ID, SESSION_ID, 1025] as const;
 const PROMPT_PARAMETERS = [SESSION_ID, SESSION_ID, 1025] as const;
 const TOOL_PARAMETERS = [SESSION_ID, 1025] as const;
+const LEGACY_LAUNCH_SQL = openCodeLaunchQueries('legacy', new Set(), 'one-session').join('');
 const LEGACY_SCHEMA_ROWS = [{ name: 'message' }, { name: 'part' }, { name: 'session' }];
 
 const temporaryHomes: string[] = [];
@@ -62,6 +67,7 @@ const writeDetailFixture = (storage: TestMemoryStorage): void => {
     SESSION_PARAMETERS,
   );
   storage.writeDatabaseRows(OPENCODE_DB, OPENCODE_DETAIL_CHILDREN_SQL, [], CHILDREN_PARAMETERS);
+  storage.writeDatabaseRows(OPENCODE_DB, LEGACY_LAUNCH_SQL, [], MESSAGE_PARAMETERS);
   storage.writeDatabaseRows(
     OPENCODE_DB,
     OPENCODE_DETAIL_MESSAGE_SQL,
@@ -159,6 +165,7 @@ const writeGroupedTurnFixture = (storage: TestMemoryStorage): void => {
     SESSION_PARAMETERS,
   );
   storage.writeDatabaseRows(OPENCODE_DB, OPENCODE_DETAIL_CHILDREN_SQL, [], CHILDREN_PARAMETERS);
+  storage.writeDatabaseRows(OPENCODE_DB, LEGACY_LAUNCH_SQL, [], MESSAGE_PARAMETERS);
   storage.writeDatabaseRows(
     OPENCODE_DB,
     OPENCODE_DETAIL_MESSAGE_SQL,
@@ -660,12 +667,12 @@ describe('OpenCode session detail', () => {
         spawnTurnIndex: null,
       },
     ]);
-    expect(detail.coverage.childDiscovery).toEqual({
-      omittedCount: 0,
-      reasons: ['harness-no-spawn-evidence'],
+    expect(detail.coverage.childDiscovery.status).toBe('complete');
+    expect(detail.coverage.interactionAttribution).toEqual({
+      omittedCount: 2,
+      reasons: ['launch-not-recorded'],
       status: 'partial',
     });
-    expect(detail.coverage.interactionAttribution.status).toBe('unavailable');
     expect(detail.interactions).toEqual([]);
   });
 
@@ -676,13 +683,13 @@ describe('OpenCode session detail', () => {
     const at = Date.parse('2026-09-01T09:00:00.000Z');
     try {
       const insertLegacySession = database.prepare('INSERT INTO session VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
-      const insertV2Session = database.prepare(
+      const insertCurrentSession = database.prepare(
         'INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       );
       database.transaction(() => {
         // A migrated parent: present in both session tables, so both child lists are read.
         insertLegacySession.run(parent, null, 'Parent', '/work/parent', 0, 0, at, at);
-        insertV2Session.run(parent, 'project', null, 'slug-parent', '/work/parent', 'Parent', '1', at, at);
+        insertCurrentSession.run(parent, 'project', null, 'slug-parent', '/work/parent', 'Parent', '1', at, at);
         database.prepare('INSERT INTO message VALUES (?, ?, ?, ?)').run(
           'parent-assistant',
           parent,
@@ -700,7 +707,7 @@ describe('OpenCode session detail', () => {
         // Each schema stays under its own bound of 512; only their union exceeds it.
         for (let index = 0; index < 300; index++) {
           insertLegacySession.run(`legacy-child-${index}`, parent, null, '/work/parent', 0, 0, at + index, at + index);
-          insertV2Session.run(
+          insertCurrentSession.run(
             `v2-child-${index}`,
             'project',
             parent,
@@ -727,10 +734,187 @@ describe('OpenCode session detail', () => {
     expect(new Set(detail.children.map((child) => child.sourceSessionId)).size).toBe(512);
     expect(detail.coverage.childDiscovery).toEqual({
       omittedCount: null,
-      reasons: ['harness-no-spawn-evidence', 'child-budget'],
+      reasons: ['child-budget'],
       status: 'partial',
     });
     // The capped list satisfies the detail contract instead of failing its parse.
     expect(parseSessionDetail(detail)).toEqual(detail);
+  });
+
+  test('links each recorded launch to its child and round, and keeps a call without a child', async () => {
+    const home = await makeHome();
+    const database = await createOpenCodeV2Database(home, { legacy: true });
+    const parent = 'launching-parent';
+    const at = Date.parse('2026-11-05T09:00:00.000Z');
+    const model = { id: 'gpt-6.1-sol', providerID: 'openai' };
+    const launch = (id: string, offset: number, state: object) => ({
+      id,
+      name: 'subagent',
+      state: { input: { agent: 'explore', description: `Do ${id}` }, ...state },
+      time: { created: at + offset },
+      type: 'tool',
+    });
+    try {
+      insertV2Session(database, { directory: '/work/fixture', id: parent, title: 'Parent' }, at);
+      for (const id of ['child-done', 'child-running', 'child-part', 'child-silent']) {
+        insertV2Session(database, { directory: '/work/fixture', id, parentId: parent, title: id }, at + 1000);
+      }
+      const message = (id: string, seq: number, type: string, offset: number, data: string) =>
+        insertV2Message(database, { data, id, seq, sessionId: parent, type }, at + offset);
+      message('user-1', 1, 'user', 0, JSON.stringify({ text: 'split the work', time: { created: at } }));
+      message(
+        'assistant-1',
+        2,
+        'assistant',
+        1000,
+        v2AssistantData(model, { input: 5, output: 5 }, { completed: at + 9000, created: at + 1000 }, [
+          launch('call-done', 2000, { metadata: { sessionID: 'child-done' }, status: 'completed' }),
+          launch('call-failed', 3000, { error: 'refused', status: 'error' }),
+        ]),
+      );
+      message('user-2', 3, 'user', 10_000, JSON.stringify({ text: 'go on', time: { created: at + 10_000 } }));
+      message(
+        'assistant-2',
+        4,
+        'assistant',
+        11_000,
+        v2AssistantData(model, { input: 5, output: 5 }, { created: at + 11_000 }, [
+          launch('call-again', 12_000, {
+            input: { agent: 'explore', description: 'Again', sessionID: 'child-done' },
+            metadata: { sessionID: 'child-done' },
+            status: 'completed',
+          }),
+          launch('call-running', 13_000, { metadata: { sessionID: 'child-running' }, status: 'running' }),
+        ]),
+      );
+      // OpenCode's later storage: the tool item in its own row, its message content left empty.
+      database
+        .prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(
+          'assistant-2',
+          parent,
+          1,
+          'tool',
+          'call-part',
+          at + 14_000,
+          at + 14_000,
+          JSON.stringify(launch('call-part', 14_000, { metadata: { sessionID: 'child-part' }, status: 'completed' })),
+        );
+    } finally {
+      database.close();
+    }
+
+    const detail = (await runAtHome(home, readOpenCodeSessionAnalysis(parent)))?.detail;
+
+    if (!detail) {
+      throw new Error('Expected analysis for the launching session');
+    }
+    expect(parseSessionDetail(detail)).toEqual(detail);
+    const offsetOf = (iso: string) => Date.parse(iso) - at;
+    expect(
+      detail.interactions.map((entry) => [
+        entry.toolUseId,
+        entry.kind,
+        entry.childSourceSessionId,
+        entry.turnIndex,
+        offsetOf(entry.at),
+      ]),
+    ).toEqual([
+      ['call-done', 'spawn', 'child-done', 0, 2000],
+      ['call-failed', 'spawn', null, 0, 3000],
+      ['call-again', 'message', 'child-done', 1, 12_000],
+      ['call-running', 'spawn', 'child-running', 1, 13_000],
+      ['call-part', 'spawn', 'child-part', 1, 14_000],
+    ]);
+    const links = new Map(detail.children.map((child) => [child.sourceSessionId, child]));
+    expect(links.get('child-done')).toMatchObject({
+      agentType: 'explore',
+      evidence: 'opencode-task-part',
+      spawnTurnIndex: 0,
+    });
+    expect(links.get('child-part')).toMatchObject({ evidence: 'opencode-task-part', spawnTurnIndex: 1 });
+    expect(links.get('child-silent')).toMatchObject({ evidence: 'opencode-session-parent', spawnTurnIndex: null });
+    expect(detail.coverage.childDiscovery).toEqual({
+      omittedCount: 1,
+      reasons: ['child-result-missing'],
+      status: 'partial',
+    });
+    expect(detail.coverage.interactionAttribution).toEqual({
+      omittedCount: 1,
+      reasons: ['launch-not-recorded'],
+      status: 'partial',
+    });
+  });
+
+  test('reads a legacy task call once when the migrated copy repeats it', async () => {
+    const home = await makeHome();
+    const database = await createOpenCodeV2Database(home, { legacy: true });
+    const parent = 'legacy-parent';
+    const at = Date.parse('2026-09-02T09:00:00.000Z');
+    const tool = {
+      callID: 'call-task',
+      state: {
+        input: { description: 'Review it', subagent_type: 'review' },
+        metadata: { sessionId: 'legacy-child' },
+        status: 'completed',
+        time: { end: at + 5000, start: at + 2000 },
+      },
+      tool: 'task',
+      type: 'tool',
+    };
+    try {
+      const session = database.prepare('INSERT INTO session VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+      session.run(parent, null, 'Parent', '/work/fixture', 0, 0, at, at);
+      session.run('legacy-child', parent, 'Child', '/work/fixture', 0, 0, at + 2000, at + 5000);
+      insertV2Session(database, { directory: '/work/fixture', id: parent, title: 'Parent' }, at);
+      const time = { completed: at + 6000, created: at + 1000 };
+      database.prepare('INSERT INTO message VALUES (?, ?, ?, ?)').run(
+        'assistant',
+        parent,
+        at + 1000,
+        JSON.stringify({
+          modelID: 'gpt-5.5',
+          providerID: 'openai',
+          role: 'assistant',
+          time,
+          tokens: { input: 4, output: 2 },
+        }),
+      );
+      database
+        .prepare('INSERT INTO part VALUES (?, ?, ?, ?, ?)')
+        .run('part', 'assistant', parent, at + 2000, JSON.stringify(tool));
+      insertV2Message(
+        database,
+        {
+          data: v2AssistantData({ id: 'gpt-5.5', providerID: 'openai' }, { input: 4, output: 2 }, time, [
+            { ...tool, id: 'migrated-id', name: 'task' },
+          ]),
+          id: 'assistant',
+          seq: 1,
+          sessionId: parent,
+          type: 'assistant',
+        },
+        at + 1000,
+      );
+    } finally {
+      database.close();
+    }
+
+    const detail = (await runAtHome(home, readOpenCodeSessionAnalysis(parent)))?.detail;
+
+    expect(
+      detail?.interactions.map(({ at: launchedAt, toolUseId }) => [Date.parse(launchedAt) - at, toolUseId]),
+    ).toEqual([[2000, 'call-task']]);
+    expect(detail?.children).toEqual([
+      {
+        agentType: 'review',
+        evidence: 'opencode-task-part',
+        label: 'Child',
+        sourceSessionId: 'legacy-child',
+        spawnTurnIndex: 0,
+      },
+    ]);
+    expect(detail?.coverage.childDiscovery.status).toBe('complete');
+    expect(detail?.coverage.interactionAttribution.status).toBe('complete');
   });
 });

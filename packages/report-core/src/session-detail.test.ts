@@ -573,7 +573,7 @@ describe('session detail contract', () => {
       ],
       coverage: {
         ...detail.coverage,
-        childDiscovery: { omittedCount: null, reasons: ['harness-no-spawn-evidence'], status: 'partial' },
+        childDiscovery: { omittedCount: null, reasons: ['launch-not-recorded'], status: 'partial' },
         promptBodies: { omittedCount: 3, reasons: ['prompt-body-budget'], status: 'partial' },
       },
       interactions: [

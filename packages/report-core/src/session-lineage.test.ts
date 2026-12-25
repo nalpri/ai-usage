@@ -3,6 +3,7 @@ import { completeCoverage, type SessionDetail, type SessionDetailInteraction } f
 import {
   claudeLaunchEvidenceFromDetail,
   mergeSessionLaunchEvidence,
+  nativeLaunchEvidence,
   normalizeSessionLineage,
   parseSessionLaunchEdge,
   parseSessionLaunchEvidence,
@@ -298,7 +299,7 @@ describe('parseSessionLaunchEdge', () => {
     ['a lone surrogate in a child', edge({ childSourceSessionId: 'agent-\uDC00' })],
     ['an invalid instant', edge({ occurredAt: '2026-08-17 10:00' })],
     ['an unknown kind', edge({ kind: 'fork' })],
-    ['an unknown evidence', edge({ evidence: 'codex-spawn-output' })],
+    ['an unknown evidence', edge({ evidence: 'matched-by-time' })],
   ])('rejects %s', (_name, value) => {
     expect(parseSessionLaunchEdge(value)).toBeNull();
   });
@@ -321,6 +322,51 @@ describe('parseSessionLaunchEvidence', () => {
     ['too many edges', { complete: true, edges: tooMany }],
   ])('rejects %s', (_name, value) => {
     expect(parseSessionLaunchEvidence({ ...value, parentSourceSessionId: 'parent' })).toBeNull();
+  });
+});
+
+describe('nativeLaunchEvidence', () => {
+  const launch = (callId: string, childSourceSessionId: string | null, at = '2026-11-05T09:00:00.000Z') => ({
+    at,
+    callId,
+    childSourceSessionId,
+    kind: 'spawn' as const,
+  });
+  const project = (complete: boolean, launches: ReturnType<typeof launch>[], parentSourceSessionId = 'parent') =>
+    nativeLaunchEvidence({ complete, evidence: 'codex-spawn-output', launches, parentSourceSessionId });
+
+  test('keeps one text-free edge per native call', () => {
+    expect(project(true, [launch('call-1', 'child'), launch('call-1', 'other')])).toEqual({
+      complete: true,
+      edges: [
+        {
+          childSourceSessionId: 'child',
+          evidence: 'codex-spawn-output',
+          kind: 'spawn',
+          launchKey: 'call-1',
+          occurredAt: '2026-11-05T09:00:00.000Z',
+          parentSourceSessionId: 'parent',
+        },
+      ],
+      parentSourceSessionId: 'parent',
+    });
+  });
+
+  test('is partial when the reader said so, a call named no child, an edge is refused or the budget is passed', () => {
+    expect(project(false, [launch('call-1', 'child')])?.complete).toBe(false);
+    expect(project(true, [launch('call-1', null)])).toMatchObject({
+      complete: false,
+      edges: [{ launchKey: 'call-1' }],
+    });
+    expect(project(true, [launch('call-1', 'child', 'yesterday')])).toMatchObject({ complete: false, edges: [] });
+    const many = Array.from({ length: 2049 }, (_, index) => launch(`call-${index}`, 'child'));
+    const cut = project(true, many);
+    expect(cut?.edges).toHaveLength(2048);
+    expect(cut?.complete).toBe(false);
+  });
+
+  test('is null for a parent id the contract refuses', () => {
+    expect(project(true, [], ' ')).toBeNull();
   });
 });
 

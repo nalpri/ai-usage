@@ -341,6 +341,15 @@ test('scrolls a large hierarchy and restores the same session anchor and keyboar
   page,
 }, testInfo) => {
   const traffic = await captureAcquisition(page);
+  // The page that brings the late parent waits until its child was seen without it.
+  const orphanSeen = Promise.withResolvers<void>();
+  await page.route(`**${CHILDREN_PATH}**`, async (route) => {
+    const response = await route.fetch();
+    if ((await response.text()).includes('Continuity child 0250')) {
+      await orphanSeen.promise;
+    }
+    await route.fulfill({ response });
+  });
   await openCampaigns(page, `${LIST_ROUTE}%20root`);
   const map = page.locator('[data-campaign-scroll="map"]');
   const lateParentStates: Array<{ rowId: string | null; depth: string | null }> = [];
@@ -361,6 +370,9 @@ test('scrolls a large hierarchy and restores the same session anchor and keyboar
           })),
         )),
       );
+      if (lateParentStates.some(({ depth }) => depth === '0')) {
+        orphanSeen.resolve();
+      }
     },
   );
   expect(new Set(lateParentStates.map(({ rowId }) => rowId)).size).toBe(1);

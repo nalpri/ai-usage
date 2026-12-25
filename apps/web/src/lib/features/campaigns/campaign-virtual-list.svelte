@@ -7,6 +7,7 @@
     type CampaignScrollState,
     type CampaignVirtualRow,
     campaignAnchorFor,
+    campaignIndexAt,
     campaignOffsets,
     campaignRestoreAnchor,
     campaignViewportHeight,
@@ -21,18 +22,28 @@
     surface,
     estimate = 100,
     navigation = $bindable({}),
+    loaded,
+    minimumHeight,
     onRange,
     onNearEnd,
+    onVisible,
     footer,
   }: {
     rows: readonly Row[];
-    children: Snippet<[Row, number]>;
+    /** The row, its index, and the mounted range: a mark that spans rows is drawn by the rows it crosses. */
+    children: Snippet<[Row, number, { readonly end: number; readonly start: number }]>;
     label: string;
     surface: 'list' | 'map' | 'timeline' | 'search';
     estimate?: number;
     navigation?: CampaignScrollState;
+    /** The items acquired so far, when some of them add no row: a page of folded items is still progress. */
+    loaded?: number;
+    /** The least share of the window's height the list keeps when much stands above it. */
+    minimumHeight?: number;
     onRange?: (start: number, end: number) => boolean;
     onNearEnd?: () => boolean;
+    /** The first and last rows at least partly in view, whenever they change. */
+    onVisible?: (first: number, last: number) => void;
     footer?: Snippet;
   } = $props();
   let element = $state<HTMLElement>();
@@ -273,13 +284,18 @@
     if (!active || viewport <= 0 || !element || !visible(element)) {
       return;
     }
-    const geometry = { viewport: availableHeight, total };
+    const geometry = { loaded, viewport: availableHeight, total };
     if (onRange) {
       acquisition.run(() => onRange?.(renderWindow.start, renderWindow.end), geometry);
     }
     if (total - top - viewport < viewport * 0.75) {
       acquisition.run(onNearEnd, geometry);
     }
+  });
+  const firstVisible = $derived(campaignIndexAt(offsets, top));
+  const lastVisible = $derived(campaignIndexAt(offsets, top + viewport - 1));
+  $effect(() => {
+    onVisible?.(firstVisible, lastVisible);
   });
   onMount(() => {
     if (!element) {
@@ -299,6 +315,7 @@
         hostTop: host.getBoundingClientRect().top,
         innerHeight: window.innerHeight,
         innerWidth: window.innerWidth,
+        minimumShare: minimumHeight,
       });
       viewport = host.clientHeight;
       if (!navigation.anchor) {
@@ -390,7 +407,7 @@
         tabindex="-1"
         use:measure
       >
-        {@render children(row, renderWindow.start + index)}
+        {@render children(row, renderWindow.start + index, renderWindow)}
       </li>
     {/each}
     <li

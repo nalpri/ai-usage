@@ -184,7 +184,24 @@ describe('shared collector row cache', () => {
 });
 
 describe('counted database reading', () => {
+  const launchEvidence = [
+    {
+      complete: true,
+      edges: [
+        {
+          childSourceSessionId: 'child',
+          evidence: 'opencode-task-part' as const,
+          kind: 'spawn' as const,
+          launchKey: 'call-1',
+          occurredAt: '2026-11-05T09:00:00.000Z',
+          parentSourceSessionId: 'parent',
+        },
+      ],
+      parentSourceSessionId: 'parent',
+    },
+  ];
   const reading = {
+    launchEvidence,
     observations: [],
     rejected: 0,
     rejectedMetricRecords: 0,
@@ -203,6 +220,8 @@ describe('counted database reading', () => {
   test.each([
     ['without the counts', { unrecognizedRecords: undefined, unrecognizedTypes: undefined }],
     ['with a negative count', { unrecognizedRecords: -1 }],
+    ['without its launches', { launchEvidence: undefined }],
+    ['with a launch of another shape', { launchEvidence: [{ ...launchEvidence[0], complete: 'yes' }] }],
     ['with a type list that is not a list', { unrecognizedTypes: 'future-kind' }],
     ['with a type name outside the bounded shape', { unrecognizedTypes: ['future kind'] }],
     ['with a repeated type name', { unrecognizedTypes: ['future-kind', 'future-kind'] }],

@@ -108,6 +108,7 @@ const comparable = (result: CodexCollectionResult) => ({
   retiredSourceSessionIds: result.retiredSourceSessionIds,
   rows: result.rows,
   warnings: result.warnings,
+  launchEvidence: result.launchEvidence,
   workObservations: result.workObservations,
 });
 
@@ -176,7 +177,7 @@ describe('incremental Codex collection', () => {
     expect(corrected.retiredSourceSessionIds).toEqual([]);
     expect(corrected.observations).toEqual(old.observations);
     expect((await run(readCodexSessionAnalysis(id), storage))?.projection.tokens?.total).toBe(200);
-    expect(cache?.db.query('SELECT version FROM codex_session_cache').all()).toEqual([{ version: 33 }]);
+    expect(cache?.db.query('SELECT version FROM codex_session_cache').all()).toEqual([{ version: 35 }]);
 
     reads.length = 0;
     expect(await runOn(collectCodexResult, bounded(65_536), store)).toEqual(corrected);
@@ -1530,19 +1531,19 @@ describe('Codex sessions read as values: rows, cache and detail through every pa
     }).toMatchInlineSnapshot(`
       {
         "cache": {
-          ".codex/archived_sessions/rollout-2026-01-01T00-05-00-archived-thread.jsonl": "ed6e5decb45267d1",
-          ".codex/sessions/2026/01/01/a-equal-thread.jsonl": "6f7aabceb04b74e1",
-          ".codex/sessions/2026/01/01/a-resumed-thread.jsonl": "33a1b51809ca2992",
-          ".codex/sessions/2026/01/01/b-equal-thread.jsonl": "609ba6d48543924b",
-          ".codex/sessions/2026/01/01/b-resumed-thread.jsonl": "14ec277663a9e23d",
-          ".codex/sessions/2026/01/01/rollout-2026-01-01T00-01-00-plain-thread.jsonl": "a92a021710e511f0",
-          ".codex/sessions/2026/01/01/rollout-2026-01-01T00-02-00-zst-thread.jsonl.zst": "ce93bac496846899",
-          ".codex/sessions/2026/01/01/rollout-fork-child.jsonl": "1047bcecff8af6aa",
-          ".codex/sessions/2026/01/01/rollout-fork-parent.jsonl": "1576b01db3ff1598",
-          ".codex/sessions/2026/01/01/rollout-state-child.jsonl": "cd25553592229850",
-          ".codex/sessions/2026/01/01/rollout-state-root.jsonl": "95e344f6527b3e31",
+          ".codex/archived_sessions/rollout-2026-01-01T00-05-00-archived-thread.jsonl": "26dee559fe410954",
+          ".codex/sessions/2026/01/01/a-equal-thread.jsonl": "304e432eab35b1a1",
+          ".codex/sessions/2026/01/01/a-resumed-thread.jsonl": "cafd04b8e6d7ee69",
+          ".codex/sessions/2026/01/01/b-equal-thread.jsonl": "2065eb63ba27c253",
+          ".codex/sessions/2026/01/01/b-resumed-thread.jsonl": "8c5f9db4f91d17ad",
+          ".codex/sessions/2026/01/01/rollout-2026-01-01T00-01-00-plain-thread.jsonl": "abf5f5935db7047d",
+          ".codex/sessions/2026/01/01/rollout-2026-01-01T00-02-00-zst-thread.jsonl.zst": "511dd38cf88011ae",
+          ".codex/sessions/2026/01/01/rollout-fork-child.jsonl": "5f05a08d78cbf05f",
+          ".codex/sessions/2026/01/01/rollout-fork-parent.jsonl": "74c819306fa0defd",
+          ".codex/sessions/2026/01/01/rollout-state-child.jsonl": "982feda43cedcbad",
+          ".codex/sessions/2026/01/01/rollout-state-root.jsonl": "bc7e1c6c5750712b",
         },
-        "details": "0519a056cb8d4527",
+        "details": "9b6b7ef906b06919",
         "observations": [
           "plain-thread:exposed:alpha",
           "resumed-thread:exposed:alpha",
@@ -1902,8 +1903,8 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     const compressed = await runOn(collectCodexResult, storage, store);
     expect(storage.takeReads()).toEqual([...brokenArchives, `${plainName}.zst`].sort());
     expect(compressed).toEqual(before);
-    expect(await cachedEntries(store, storage.home)).toContain(`33:${plainName}.zst`);
-    expect(await cachedEntries(store, storage.home)).not.toContain(`33:${plainName}`);
+    expect(await cachedEntries(store, storage.home)).toContain(`35:${plainName}.zst`);
+    expect(await cachedEntries(store, storage.home)).not.toContain(`35:${plainName}`);
 
     await runOn(collectCodexResult, storage, store);
     expect(storage.takeReads()).toEqual(brokenArchives);
@@ -1928,7 +1929,7 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     // The reading is stored under neither path: not under the listed one, which still holds only the earlier
     // parse's entry (keyed on a file that is gone), and not under the read one, which this pass did not list.
     expect((await cachedEntries(store, storage.home)).filter((entry) => entry.includes(plainName))).toEqual([
-      `33:${plainName}`,
+      `35:${plainName}`,
     ]);
 
     const next = await runOn(collectCodexResult, storage, store);
@@ -1937,7 +1938,7 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     expect(next).toEqual(await runOn(collectCodexResult, storage, createMemoryCodexSessionCacheStore()));
     storage.takeReads();
     expect((await cachedEntries(store, storage.home)).filter((entry) => entry.includes(plainName))).toEqual([
-      `33:${plainName}.zst`,
+      `35:${plainName}.zst`,
     ]);
 
     await runOn(collectCodexResult, storage, store);
@@ -1985,12 +1986,12 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     const first = await runOn(collectCodexResult, storage, store);
     storage.takeReads();
     expect(first.rows.find((row) => row.source?.sourceSessionId === 'plain')?.tokIn).toBe(90);
-    expect(await cachedEntries(store, storage.home)).not.toContain(`33:${plainName}`);
+    expect(await cachedEntries(store, storage.home)).not.toContain(`35:${plainName}`);
 
     const second = await runOn(collectCodexResult, storage, store);
     expect(storage.takeReads()).toEqual([...brokenArchives, plainName].sort());
     expect(second.rows.find((row) => row.source?.sourceSessionId === 'plain')?.tokIn).toBe(170);
-    expect(await cachedEntries(store, storage.home)).toContain(`33:${plainName}`);
+    expect(await cachedEntries(store, storage.home)).toContain(`35:${plainName}`);
   });
 
   test('entries of another cache version are ignored', async () => {
@@ -2005,7 +2006,7 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     expect(storage.takeReads()).toHaveLength(11);
     expect(reread).toEqual(await runOn(collectCodexResult, storage, createMemoryCodexSessionCacheStore()));
     const versions = (await cachedEntries(store, storage.home)).map((entry) => entry.split(':')[0]);
-    expect(new Set(versions)).toEqual(new Set(['33']));
+    expect(new Set(versions)).toEqual(new Set(['35']));
     expect(versions).toHaveLength(9);
   });
 
@@ -2037,7 +2038,7 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     await runOn(collectCodexResult, storage, store);
     storage.takeReads();
     const before = await cachedEntries(store, storage.home);
-    expect(before).toEqual(expect.arrayContaining([`33:${plainName}`, `33:${storedName}`, `33:${keptName}`]));
+    expect(before).toEqual(expect.arrayContaining([`35:${plainName}`, `35:${storedName}`, `35:${keptName}`]));
     // Neither entry is written again: the archived rollout is not listed, the plain one changes during its read.
     await plantVersion29(store, storage.home, [storedName, plainName]);
     storage.changeOnRead(`${day}/${plainName}`, () =>
@@ -2055,9 +2056,9 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     expect(pass.warnings.map((warning) => warning.operation)).toContain('unlistedHistoryDirectory');
     expect(storage.takeReads()).toEqual([...brokenArchives, plainName].sort());
     // Fails when `version != ?` is dropped from the deletion: both version-29 entries would stay. The
-    // version-33 entry of the unlisted archived rollout and those of the listed rollouts this pass hit stay.
+    // version-35 entry of the unlisted archived rollout and those of the listed rollouts this pass hit stay.
     expect(await cachedEntries(store, storage.home)).toEqual(
-      before.filter((entry) => entry !== `33:${plainName}` && entry !== `33:${storedName}`),
+      before.filter((entry) => entry !== `35:${plainName}` && entry !== `35:${storedName}`),
     );
   });
 
@@ -2070,14 +2071,14 @@ describe('the Codex cache on the collection cache contract, on the memory storag
     await runOn(collectCodexResult, storage, store);
     storage.takeReads();
     const before = await cachedEntries(store, storage.home);
-    expect(before).toEqual(expect.arrayContaining([`33:${plainName}`, `33:${packedName}`]));
+    expect(before).toEqual(expect.arrayContaining([`35:${plainName}`, `35:${packedName}`]));
     await plantVersion29(store, storage.home, [plainName]);
 
     const pass = await runOn(readCodexUsageSessionsResultWith(undefined, { maxFiles: 8 }), storage, store);
     expect(pass.omittedFiles).toBe(2);
     expect(storage.takeReads()).toEqual(brokenArchives);
     // Fails when the version deletion of this path does nothing: the version-29 entry of the left-out plain
-    // rollout would stay. The version-33 entry of the left-out packed rollout stays: it may be unseen, not gone.
-    expect(await cachedEntries(store, storage.home)).toEqual(before.filter((entry) => entry !== `33:${plainName}`));
+    // rollout would stay. The version-35 entry of the left-out packed rollout stays: it may be unseen, not gone.
+    expect(await cachedEntries(store, storage.home)).toEqual(before.filter((entry) => entry !== `35:${plainName}`));
   });
 });

@@ -1,6 +1,12 @@
 // biome-ignore-all lint/style/noExcessiveLinesPerFile: legacy, plan 127
 import path from 'node:path';
 import {
+  type CodexChildThread,
+  codexLaunchesFromCalls,
+  mergeCodexLaunchCalls,
+  parseCodexLaunchCalls,
+} from '@ai-usage/local-machine/codex-launches';
+import {
   CODEX_DETAIL_MAX_PHASES,
   type CodexRolloutFileList,
   type CodexRolloutReading,
@@ -31,6 +37,7 @@ import {
 import { base } from '@ai-usage/local-machine/text';
 import { type CodexWorkObservation, parseCodexWorkObservation } from '@ai-usage/report-core/codex-work-observation';
 import { isRecord } from '@ai-usage/report-core/datasets';
+import { nativeLaunchEvidence, type SessionLaunchEvidence } from '@ai-usage/report-core/session-lineage';
 import { parseSessionVcsContext, type SessionVcsContext } from '@ai-usage/report-core/session-vcs';
 import {
   completeSkillObservationCollection,
@@ -211,7 +218,8 @@ interface SqliteDatabase {
 // reader cannot place, plan 159 packet D), which a version 30 entry cannot report.
 // 32: confirmed context-compaction responses now contribute to the task, phases and session totals.
 // 33: re-read rollouts that could have lost an exact-limit record at a split CRLF.
-const CODEX_SESSION_CACHE_VERSION = 33;
+// 35: an entry holds the thread's sub-agent launch calls (34 is the version of a concurrent change to compactions).
+const CODEX_SESSION_CACHE_VERSION = 35;
 
 // The runtime's op-count yielding cannot split one long synchronous
 // decompress-and-parse, and a cold pass over thousands of rollouts chains many
@@ -365,6 +373,7 @@ const reviveCachedSession = (json: string): CodexSession | null => {
     const skillObservations = reviveSkillObservationsResult(value.skillObservations);
     const skillObservationCompleteness = reviveSkillObservationCompleteness(value.skillObservationCompleteness);
     const workObservation = value.workObservation === null ? null : parseCodexWorkObservation(value.workObservation);
+    const launchCalls = parseCodexLaunchCalls(value.launchCalls);
     let vcs: SessionVcsContext | undefined;
     try {
       vcs = value.vcs === undefined ? undefined : parseSessionVcsContext(value.vcs);
@@ -392,6 +401,7 @@ const reviveCachedSession = (json: string): CodexSession | null => {
       !skillObservations.valid ||
       skillObservationCompleteness === null ||
       unrecognizedTypes === null ||
+      launchCalls === null ||
       (value.workObservation !== null && workObservation === null)
     ) {
       return null;
@@ -420,6 +430,7 @@ const reviveCachedSession = (json: string): CodexSession | null => {
       return null;
     }
     return {
+      launchCalls,
       workObservation,
       activeDurationMs: activeDuration?.value ?? null,
       classifierParent: value.classifierParent,
@@ -1269,6 +1280,8 @@ export interface CodexUsageSessionsResult {
    * those into one warning; a pass redone in full after a refused incremental one returns the full pass's value.
    */
   cachePersistence: CollectionCachePersistence;
+  /** The dated launches of every thread that launched or lists a child (ADR 0111); not report data. */
+  launchEvidence: SessionLaunchEvidence[];
   /** Rollout files listed this pass, one per rollout stem. */
   listedFiles: number;
   /**
@@ -1492,6 +1505,52 @@ const distinctCodexSkillObservations = (sessions: CodexSession[]): SkillObservat
   return observations;
 };
 
+/**
+ * The launch evidence of every thread that recorded a launch or that the state database gives a child. A capture is
+ * partial when the pass could not read a rollout or the database that names the children, when a rollout of the
+ * thread lost a line, or when a listed child has no launch.
+ */
+const codexLaunchEvidence = (
+  sessions: readonly CodexSession[],
+  metadata: ReadonlyMap<string, CodexThreadMetadata>,
+  everythingRead: boolean,
+): SessionLaunchEvidence[] => {
+  const childrenByParent = new Map<string, CodexChildThread[]>();
+  for (const { agentPath, id, parent } of metadata.values()) {
+    if (parent !== null) {
+      childrenByParent.getOrInsertComputed(parent, () => []).push({ agentPath, id });
+    }
+  }
+  const readingsById = new Map<string, CodexSession[]>();
+  for (const session of sessions) {
+    if (session.id !== null) {
+      readingsById.getOrInsertComputed(session.id, () => []).push(session);
+    }
+  }
+  return [...readingsById].flatMap(([id, readings]) => {
+    const { calls, lost } = mergeCodexLaunchCalls(readings.map(({ launchCalls }) => launchCalls));
+    const children = childrenByParent.get(id) ?? [];
+    if (calls.length === 0 && children.length === 0) {
+      return [];
+    }
+    const launches = codexLaunchesFromCalls(id, calls, children);
+    const launched = new Set(
+      launches.flatMap(({ childSourceSessionId, kind }) => (kind === 'spawn' ? [childSourceSessionId] : [])),
+    );
+    const evidence = nativeLaunchEvidence({
+      complete:
+        everythingRead &&
+        lost === 0 &&
+        readings.every(({ malformedLines, oversizedLines }) => malformedLines === 0 && oversizedLines === 0) &&
+        children.every((child) => launched.has(child.id)),
+      evidence: 'codex-spawn-output',
+      launches,
+      parentSourceSessionId: id,
+    });
+    return evidence === null ? [] : [evidence];
+  });
+};
+
 const codexMetricWarningContext = (sessions: CodexSession[]): CodexUsageSessionsResult['metricWarningContext'] => {
   const rejectedSessions = sessions.filter((session) => session.rejectedMetricRecords > 0);
   const lastObservedAt = rejectedSessions.every((session) => session.lastRejectedMetricAt !== undefined)
@@ -1576,6 +1635,11 @@ export const readCodexUsageSessionsResultWith = (
       const observations = distinctCodexSkillObservations(sessions);
       const metricWarningContext = codexMetricWarningContext(sessions);
       return {
+        launchEvidence: codexLaunchEvidence(
+          sessions,
+          metadata,
+          !listIncomplete && readFailures.length === 0 && threadMetadataFailure === null,
+        ),
         workObservations: sessions.flatMap((session) =>
           session.workObservation === null ? [] : [session.workObservation],
         ),

@@ -19,6 +19,7 @@ import {
   insertV2Message,
   insertV2Session,
   seedOpenCodeV2Scenario,
+  v2AssistantData,
 } from '@ai-usage/local-machine/testing/opencode-v2-database';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
 import { parseSessionDetail, sessionProjectionFactsForSerializedRow } from '@ai-usage/report-core/session-detail';
@@ -270,6 +271,76 @@ describe('OpenCode session facts', () => {
       tools: 1,
       turns: 2,
     });
+  });
+
+  test('collects the same launches as the detail and serves them from the cache', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'opencode-launches-'));
+    temporaryHomes.push(home);
+    const { ids, databasePath, times } = await seedOpenCodeV2Scenario(home);
+    const at = times.v2ContentStartMs;
+    const launch = (id: string, offset: number, child: string | null) => ({
+      id,
+      name: 'subagent',
+      state: { input: { agent: 'explore' }, metadata: child === null ? {} : { sessionID: child }, status: 'completed' },
+      time: { created: at + offset },
+      type: 'tool',
+    });
+    const database = new Database(databasePath);
+    try {
+      for (const [id, parentId] of [
+        ['child-one', ids.v2Content],
+        ['child-two', ids.v2Content],
+        ['child-unlaunched', ids.v2Only],
+      ] as const) {
+        insertV2Session(database, { directory: '/work/fixture', id, parentId, title: id }, at);
+      }
+      insertV2Message(
+        database,
+        {
+          data: v2AssistantData(
+            { id: 'gpt-6.1-sol', providerID: 'openai' },
+            { input: 1, output: 1 },
+            { completed: at + 200_000, created: at + 120_000 },
+            [
+              launch('call-one', 121_000, 'child-one'),
+              launch('call-two', 122_000, 'child-two'),
+              launch('call-one-again', 123_000, 'child-one'),
+            ],
+          ),
+          id: 'v2-assistant-launches',
+          seq: 9,
+          sessionId: ids.v2Content,
+          type: 'assistant',
+        },
+        at + 120_000,
+      );
+    } finally {
+      database.close();
+    }
+    const storage = createLocalHistoryStorage(home);
+    const run = <A, E>(effect: Effect.Effect<A, E, LocalHistoryStorage>): Promise<A> =>
+      Effect.runPromise(effect.pipe(Effect.provideService(LocalHistoryStorage, storage)));
+
+    const cold = await run(collectOpenCodeResult);
+    const warm = await run(collectOpenCodeResult);
+    const analysis = await run(readOpenCodeSessionAnalysis(ids.v2Content));
+
+    const evidence = new Map(cold.launchEvidence.map((entry) => [entry.parentSourceSessionId, entry]));
+    const launching = evidence.get(ids.v2Content);
+    expect(launching?.complete).toBe(true);
+    expect(
+      launching?.edges.map(({ childSourceSessionId, kind, launchKey }) => [launchKey, kind, childSourceSessionId]),
+    ).toEqual([
+      ['call-one', 'spawn', 'child-one'],
+      ['call-two', 'spawn', 'child-two'],
+      ['call-one-again', 'message', 'child-one'],
+    ]);
+    expect(launching?.edges.map((edge) => edge.occurredAt)).toEqual(
+      analysis?.detail.interactions.map((interaction) => interaction.at) ?? [],
+    );
+    // A listed child whose launch was not found: the capture says so instead of claiming there was none.
+    expect(evidence.get(ids.v2Only)).toEqual({ complete: false, edges: [], parentSourceSessionId: ids.v2Only });
+    expect(warm.launchEvidence).toEqual(cold.launchEvidence);
   });
 
   test('counts v2 compaction calls once in both projections without inventing prompts or tools', async () => {

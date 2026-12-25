@@ -67,7 +67,7 @@ export interface RoundsView {
    * When it does not, an empty interaction list is a gap, not evidence of no
    * launches (ADR 0017), and the reader must say so.
    */
-  readonly interactionEvidence: 'recorded' | 'unavailable';
+  readonly interactionEvidence: 'partial' | 'recorded' | 'unavailable';
   readonly rounds: readonly RoundView[];
   /** Interactions the reader could not attach to a round; they stay listed (ADR 0017). */
   readonly unattributedInteractions: readonly InteractionView[];
@@ -111,8 +111,9 @@ const reasonTexts: Record<SessionDetailCoverageReason, string> = {
   'child-metadata-unreadable': 'some agent sidecar files could not be read',
   'child-result-missing': 'some launches never recorded which agent they started',
   'harness-no-child-evidence': 'this harness records no child sessions',
-  'harness-no-spawn-evidence': 'this harness does not record which round launched a child',
   'interaction-budget': 'more interactions than the panel can list',
+  'interaction-target-unknown': 'some messages name an agent this session has no record of',
+  'launch-not-recorded': 'the launch of some child sessions was not found in this session',
   'prompt-body-budget': 'some prompt bodies exceeded the text budget',
   'prompt-budget': 'more prompts than the panel can list',
   'record-budget': 'the transcript exceeded the record budget',
@@ -124,6 +125,10 @@ const reasonTexts: Record<SessionDetailCoverageReason, string> = {
   'turn-budget': 'more rounds than the panel can list',
   'unattributed-activity': 'some activity could not be attributed to a prompt',
 };
+
+/** Whether an empty round proves that nothing was launched in it. */
+const interactionEvidenceOf = ({ status }: SessionDetailCoverageFact): RoundsView['interactionEvidence'] =>
+  status === 'complete' ? 'recorded' : status;
 
 const factNote = (key: string, subject: string, fact: SessionDetailCoverageFact): CoverageNote | null => {
   if (fact.status === 'complete' || fact.reasons.length === 0) {
@@ -220,7 +225,7 @@ export const buildRoundsView = (detail: SessionDetail, memberRows: readonly Sess
   return {
     children,
     coverageNotes: coverageNotesFor(detail),
-    interactionEvidence: detail.coverage.interactionAttribution.status === 'unavailable' ? 'unavailable' : 'recorded',
+    interactionEvidence: interactionEvidenceOf(detail.coverage.interactionAttribution),
     rounds: roundViews,
     unattributedInteractions: interactionViews.filter((_, index) => !attached.has(index)),
     unroundedChildren: children.filter((child) => child.spawnRoundIndex === null),

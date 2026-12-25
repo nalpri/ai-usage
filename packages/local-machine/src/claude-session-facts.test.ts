@@ -841,6 +841,7 @@ describe('parseClaudeSessionFacts', () => {
           agentId: 'agent-ae',
           agentType: 'codex:codex-rescue',
           description: 'Independent UI critique',
+          parentAgentId: null,
           toolUseId: 'toolu-spawn',
           workflowRunId: null,
         },
@@ -848,6 +849,7 @@ describe('parseClaudeSessionFacts', () => {
           agentId: 'agent-meta-only',
           agentType: 'Explore',
           description: 'Locate loaders',
+          parentAgentId: null,
           toolUseId: 'toolu-lost',
           workflowRunId: null,
         },
@@ -855,6 +857,7 @@ describe('parseClaudeSessionFacts', () => {
           agentId: 'agent-wf-1',
           agentType: 'workflow-subagent',
           description: null,
+          parentAgentId: null,
           toolUseId: null,
           workflowRunId: 'wf_run',
         },
@@ -862,6 +865,7 @@ describe('parseClaudeSessionFacts', () => {
           agentId: 'agent-wf-2',
           agentType: 'workflow-subagent',
           description: null,
+          parentAgentId: null,
           toolUseId: null,
           workflowRunId: 'wf_run',
         },
@@ -1025,6 +1029,76 @@ describe('parseClaudeSessionFacts', () => {
     expect(JSON.stringify(facts?.report)).not.toContain('Independent UI critique');
   });
 
+  test('tells a nested agent from a direct one and never turns a message recipient name into a child', () => {
+    const siblingId = `a${'0'.repeat(16)}`;
+    const agent = (agentId: string, parentAgentId: string | null, toolUseId: string) => ({
+      agentId,
+      agentType: 'Explore',
+      description: null,
+      parentAgentId,
+      toolUseId,
+      workflowRunId: null,
+    });
+    const message = (id: string, to: string) => ({ type: 'tool_use', id, name: 'SendMessage', input: { to } });
+    const facts = parseClaudeSessionFacts({
+      agentMetas: [agent('outer', null, 'toolu-outer'), agent('inner', 'outer', 'toolu-in-the-outer-transcript')],
+      isAgentFile: false,
+      records: [
+        event({
+          type: 'user',
+          timestamp: '2026-08-17T10:00:00.000Z',
+          uuid: 'prompt-1',
+          message: { role: 'user', content: 'Go' },
+        }),
+        event({
+          type: 'assistant',
+          timestamp: '2026-08-17T10:00:10.000Z',
+          uuid: 'assistant-1',
+          parentUuid: 'prompt-1',
+          requestId: 'request-1',
+          message: {
+            id: 'message-1',
+            model: 'claude-sonnet-4-6',
+            content: [
+              { type: 'tool_use', id: 'toolu-outer', name: 'Agent', input: { description: 'Outer' } },
+              message('toolu-known', 'outer'),
+              message('toolu-sibling', siblingId),
+              message('toolu-main', 'main'),
+            ],
+            usage: { input_tokens: 5, output_tokens: 1 },
+          },
+        }),
+      ],
+      repository: null,
+      sourceSessionId: 'nested',
+    });
+
+    expect(
+      facts?.detailFacts.children.map(({ evidence, sourceSessionId, spawnTurnIndex }) => [
+        sourceSessionId,
+        evidence,
+        spawnTurnIndex,
+      ]),
+    ).toEqual([
+      ['agent-outer', 'claude-agent-meta', 0],
+      [`agent-${siblingId}`, 'claude-agent-link', null],
+      ['agent-inner', 'claude-agent-parent', null],
+    ]);
+    expect(
+      facts?.detailFacts.interactions.map(({ childSourceSessionId, toolUseId }) => [toolUseId, childSourceSessionId]),
+    ).toEqual([
+      ['toolu-outer', 'agent-outer'],
+      ['toolu-known', 'agent-outer'],
+      ['toolu-sibling', `agent-${siblingId}`],
+      ['toolu-main', null],
+    ]);
+    expect(facts?.detailFacts.coverage.interactionAttribution).toEqual({
+      omittedCount: 1,
+      reasons: ['interaction-target-unknown'],
+      status: 'partial',
+    });
+  });
+
   test('keeps prompt identities past the body budget so late rounds still group', () => {
     const records: Record<string, unknown>[] = [];
     const bigBody = 'x'.repeat(32 * 1024);
@@ -1073,6 +1147,7 @@ describe('parseClaudeSessionFacts', () => {
           agentId: 'a6331997c22b0d1fb',
           agentType: 'general-purpose',
           description: 'y'.repeat(300),
+          parentAgentId: null,
           toolUseId: 'toolu-1',
           workflowRunId: null,
         },
@@ -1934,6 +2009,112 @@ describe('replayed prefix of a forked or resumed session', () => {
     expect(extraction.observations.map(({ observationKey }) => observationKey)).toEqual([
       `record-${records.length - 1}-block-0`,
     ]);
+  });
+});
+
+describe('commands queued in the parent that open an agent transcript', () => {
+  const queued = (timestamp: string, uuid: string, parentUuid: string | null, isSidechain: boolean) =>
+    event({
+      attachment: { type: 'queued_command' },
+      gitBranch: 'parent-branch',
+      isSidechain,
+      parentUuid,
+      timestamp,
+      type: 'attachment',
+      uuid,
+    });
+  const conversation = (isSidechain: boolean) => [
+    event({
+      gitBranch: 'agent-branch',
+      isSidechain,
+      message: { content: 'Review the change' },
+      parentUuid: 'queued-1',
+      timestamp: '2026-07-11T22:54:54.000Z',
+      type: 'user',
+      uuid: 'user-0',
+    }),
+    event({
+      gitBranch: 'agent-branch',
+      isSidechain,
+      message: { content: [], id: 'message-0', model: 'claude-opus-5-6', usage: { input_tokens: 3, output_tokens: 2 } },
+      parentUuid: 'user-0',
+      requestId: 'request-0',
+      timestamp: '2026-07-11T22:55:54.000Z',
+      type: 'assistant',
+      uuid: 'assistant-0',
+    }),
+  ];
+  const inherited = (isSidechain: boolean) => [
+    queued('2026-07-01T11:27:42.000Z', 'queued-0', null, isSidechain),
+    queued('2026-07-11T22:51:27.000Z', 'queued-1', 'queued-0', isSidechain),
+  ];
+  const parse = (records: readonly unknown[], isAgentFile: boolean) =>
+    parseClaudeSessionFacts({ isAgentFile, records, repository: null, sourceSessionId: 'agent-a' });
+
+  test('do not date the agent, its elapsed time or its branches', () => {
+    const facts = parse([...inherited(true), ...conversation(true)], true);
+    expect(facts?.report.start.toISOString()).toBe('2026-07-11T22:54:54.000Z');
+    expect(facts?.detailFacts.startedAt).toBe('2026-07-11T22:54:54.000Z');
+    expect(facts?.detailFacts.elapsedDurationMs).toBe(60_000);
+    expect(facts?.source.vcs?.branches.map(({ name }) => name)).toEqual(['agent-branch']);
+    expect(facts?.detailFacts.turns).toEqual(parse(conversation(true), true)?.detailFacts.turns ?? []);
+  });
+
+  test('do not date the agent when a compaction writes them again further down', () => {
+    const [first, ...rest] = inherited(true);
+    const facts = parse([first, ...conversation(true), first, ...rest], true);
+    expect(facts?.detailFacts.startedAt).toBe('2026-07-11T22:54:54.000Z');
+    expect(facts?.detailFacts.endedAt).toBe('2026-07-11T22:55:54.000Z');
+  });
+
+  test('keep a message chained to one of them in its round', () => {
+    const facts = parse(
+      [
+        ...conversation(true),
+        queued('2026-07-01T11:27:42.000Z', 'queued-again', 'assistant-0', true),
+        event({
+          isSidechain: true,
+          message: {
+            content: [],
+            id: 'message-1',
+            model: 'claude-opus-5-6',
+            usage: { input_tokens: 5, output_tokens: 1 },
+          },
+          parentUuid: 'queued-again',
+          requestId: 'request-1',
+          timestamp: '2026-07-11T22:56:54.000Z',
+          type: 'assistant',
+          uuid: 'assistant-1',
+        }),
+      ],
+      true,
+    );
+    expect(facts?.detailFacts.startedAt).toBe('2026-07-11T22:54:54.000Z');
+    expect(facts?.detailFacts.turns).toHaveLength(1);
+    expect(facts?.detailFacts.coverage.grouping.status).toBe('complete');
+  });
+
+  test('still count once the agent has started', () => {
+    const facts = parse(
+      [...conversation(true), queued('2026-07-11T22:58:54.000Z', 'queued-2', 'assistant-0', true)],
+      true,
+    );
+    expect(facts?.detailFacts.endedAt).toBe('2026-07-11T22:58:54.000Z');
+  });
+
+  test('date a root session, whose own queue they are', () => {
+    const facts = parse([...inherited(false), ...conversation(false)], false);
+    expect(facts?.detailFacts.startedAt).toBe('2026-07-01T11:27:42.000Z');
+  });
+
+  test('leave an agent that recorded nothing else observed empty', () => {
+    const result = parseClaudeTranscript({
+      isAgentFile: true,
+      records: inherited(true),
+      repository: null,
+      sourceSessionId: 'agent-a',
+    });
+    expect(result.kind).toBe('empty');
   });
 });
 

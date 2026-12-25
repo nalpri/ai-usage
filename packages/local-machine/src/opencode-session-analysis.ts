@@ -17,6 +17,8 @@ import {
   parseFiniteTimestamp,
   parseOptionalNonNegativeSafeInteger,
 } from './metric-validation';
+import { linkNativeLaunches, MAX_NATIVE_LAUNCH_CHILDREN } from './native-launches';
+import { type OpenCodeLaunchRow, openCodeLaunchesFromRows, openCodeLaunchQueries } from './opencode-launches';
 import {
   createOpenCodeMessageClaims,
   OPENCODE_DIRECT_USER_PART_PREDICATE,
@@ -192,12 +194,15 @@ interface OpenCodeDetailChildRow {
   title: unknown;
 }
 
-const MAX_CHILD_ROWS = 512;
+const MAX_CHILD_ROWS = MAX_NATIVE_LAUNCH_CHILDREN;
+// One over the interaction budget of the detail contract, so an overrun is counted.
+const MAX_LAUNCH_ROWS = 2049;
 
 interface ParsedOpenCodeTurn {
   cost: number | null;
   costKind: 'reported' | 'unknown';
   endMs: number;
+  messageId: string;
   parentId: string | null;
   parentKind: OpenCodeParentKind;
   startMs: number;
@@ -362,6 +367,7 @@ const turnsFromRows = (
       cost: fact.reportedCostKnown ? fact.cost : null,
       costKind: fact.reportedCostKnown ? 'reported' : 'unknown',
       endMs,
+      messageId: id,
       parentId,
       parentKind,
       startMs,
@@ -411,7 +417,10 @@ const dominantTurnValue = <Value extends string | null>(
   return dominant;
 };
 
-const groupedTurnsFromMessages = (messages: readonly ParsedOpenCodeTurn[], dbPath: string): SessionDetailTurn[] => {
+const groupedTurnsFromMessages = (
+  messages: readonly ParsedOpenCodeTurn[],
+  dbPath: string,
+): { turnIndexByMessage: ReadonlyMap<string, number>; turns: SessionDetailTurn[] } => {
   const groups = new Map<string, ParsedOpenCodeTurn[]>();
   for (const message of messages) {
     const key = message.parentKind === 'unresolved' ? `message:${message.turn.index}` : `parent:${message.parentId}`;
@@ -422,8 +431,11 @@ const groupedTurnsFromMessages = (messages: readonly ParsedOpenCodeTurn[], dbPat
     throw detailError('readOpenCodeSessionAnalysis.turnLimit', dbPath, 'OpenCode session exceeds its turn limit');
   }
 
+  const turnIndexByMessage = new Map(
+    [...groups.values()].flatMap((group, index) => group.map(({ messageId }) => [messageId, index] as const)),
+  );
   // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
-  return [...groups.values()].map((group, index) => {
+  const turns = [...groups.values()].map((group, index): SessionDetailTurn => {
     let tokens: SessionDetailTokenCounts = { cacheRead: 0, cacheWrite: 0, input: 0, output: 0, total: 0 };
     let tools = 0;
     const promptIds = new Set<string>();
@@ -475,6 +487,7 @@ const groupedTurnsFromMessages = (messages: readonly ParsedOpenCodeTurn[], dbPat
       tools,
     };
   });
+  return { turnIndexByMessage, turns };
 };
 
 const phasesFromTurns = (turns: readonly ParsedOpenCodeTurn[], dbPath: string): SessionDetailPhase[] => {
@@ -546,6 +559,7 @@ interface OpenCodeDetailRows {
   childRows: OpenCodeDetailChildRow[];
   childrenOmitted: boolean;
   directUserMessageIds: Set<string>;
+  launchRows: OpenCodeLaunchRow[];
   messageRows: OpenCodeDetailMessageRow[];
   promptRows: OpenCodeDetailPromptRow[];
   sessionRow: OpenCodeDetailSessionRow;
@@ -586,6 +600,7 @@ const readOpenCodeDetailRows = (
     const directUserMessageIds = new Set<string>();
     const toolRows: OpenCodeDetailToolRow[] = [];
     const childRows: OpenCodeDetailChildRow[] = [];
+    const launchRows: OpenCodeLaunchRow[] = [];
     let childrenOmitted = false;
     // Legacy first (`openCodeSchemaKinds`): a message in both schemas is read
     // from its original record, not from the migration copy whose
@@ -684,6 +699,14 @@ const readOpenCodeDetailRows = (
         }
       }
 
+      for (const launchSql of openCodeLaunchQueries(kind, tables, 'one-session')) {
+        for (const row of yield* db.all<OpenCodeLaunchRow>(launchSql, [sourceSessionId, MAX_LAUNCH_ROWS])) {
+          if (claim(boundedString(row.message_id, MAX_ID_LENGTH))) {
+            launchRows.push(row);
+          }
+        }
+      }
+
       const schemaChildRows = yield* db.all<OpenCodeDetailChildRow>(queries.childrenSql, [
         sourceSessionId,
         MAX_CHILD_ROWS + 1,
@@ -722,7 +745,16 @@ const readOpenCodeDetailRows = (
       }
       return row;
     });
-    return { childRows, childrenOmitted, directUserMessageIds, messageRows, promptRows, sessionRow, toolRows };
+    return {
+      childRows,
+      childrenOmitted,
+      directUserMessageIds,
+      launchRows,
+      messageRows,
+      promptRows,
+      sessionRow,
+      toolRows,
+    };
   });
 
 const detailFromDatabase = (
@@ -739,7 +771,7 @@ const detailFromDatabase = (
         if (!read) {
           return null;
         }
-        const { childRows, directUserMessageIds, messageRows, promptRows, sessionRow, toolRows } = read;
+        const { childRows, directUserMessageIds, launchRows, messageRows, promptRows, sessionRow, toolRows } = read;
         let { childrenOmitted } = read;
         const children: SessionDetailChildLink[] = [];
         for (const row of childRows) {
@@ -818,7 +850,10 @@ const detailFromDatabase = (
         const promptTimes = prompts.map(({ timestamp: value }) => Date.parse(value));
         const fallbackStart = timestampMs(sessionRow.time_created);
         const fallbackEnd = timestampMs(sessionRow.time_updated);
-        const observedTimes = [...messageTimes, ...promptTimes];
+        const { launches, rejected: rejectedLaunches } = openCodeLaunchesFromRows(sourceSessionId, launchRows);
+        // A launch of a message still running is later than anything else the message dates.
+        const launchTimes = launches.map(({ at }) => Date.parse(at));
+        const observedTimes = [...messageTimes, ...promptTimes, ...launchTimes];
         const startMs = observedTimes.length > 0 ? Math.min(...observedTimes) : fallbackStart;
         const endMs = observedTimes.length > 0 ? Math.max(...observedTimes) : (fallbackEnd ?? fallbackStart);
         if (startMs === null || endMs === null) {
@@ -835,32 +870,28 @@ const detailFromDatabase = (
           const { completedMs: completed, createdMs: created } = decoded.value;
           return created === null || completed === null || completed < created;
         });
-        const turns = groupedTurnsFromMessages(parsedTurns, dbPath);
+        const { turnIndexByMessage, turns } = groupedTurnsFromMessages(parsedTurns, dbPath);
+        const links = linkNativeLaunches({
+          children,
+          childrenOmitted,
+          evidence: 'opencode-task-part',
+          launches: launches.map((launch) => ({
+            ...launch,
+            turnIndex: launch.messageId === null ? null : (turnIndexByMessage.get(launch.messageId) ?? null),
+          })),
+          rejectedLaunches,
+        });
         const unresolvedTurns = parsedTurns.filter(({ parentKind }) => parentKind === 'unresolved').length;
         const detail = {
           activeDurationMs,
-          children,
+          children: links.children,
           coverage: {
-            childDiscovery:
-              children.length === 0 && !childrenOmitted
-                ? completeCoverage()
-                : {
-                    omittedCount: childrenOmitted ? null : 0,
-                    reasons: childrenOmitted
-                      ? ['harness-no-spawn-evidence', 'child-budget']
-                      : ['harness-no-spawn-evidence'],
-                    status: 'partial',
-                  },
+            childDiscovery: links.childDiscovery,
             grouping:
               unresolvedTurns > 0
                 ? { omittedCount: unresolvedTurns, reasons: ['unattributed-activity'], status: 'partial' }
                 : completeCoverage(),
-            // OpenCode links a child session to its parent session, never to the message that opened it.
-            interactionAttribution: {
-              omittedCount: null,
-              reasons: ['harness-no-spawn-evidence'],
-              status: 'unavailable',
-            },
+            interactionAttribution: links.interactionAttribution,
             promptBodies: promptsTruncated
               ? {
                   omittedCount: bodiesOmitted + identitiesOmitted,
@@ -877,7 +908,7 @@ const detailFromDatabase = (
           elapsedDurationMs,
           endedAt: timestamp(boundedEndMs),
           idleDurationMs: elapsedDurationMs - activeDurationMs,
-          interactions: [],
+          interactions: links.interactions,
           models: [...new Set(parsedTurns.map(({ turn }) => turn.model))],
           observedAt: new Date().toISOString(),
           phases,

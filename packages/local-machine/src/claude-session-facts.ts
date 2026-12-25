@@ -126,6 +126,9 @@ const unrecognizedTypeCharacters = /[^a-zA-Z0-9._-]/g;
 export const claudeChildSessionId = (agentId: string): string =>
   agentId.startsWith(CLAUDE_AGENT_SESSION_PREFIX) ? agentId : `${CLAUDE_AGENT_SESSION_PREFIX}${agentId}`;
 
+/** The shape Claude Code gives every agent id; any other message recipient is a name (`main`, a teammate). */
+const CLAUDE_AGENT_ID = /^(?:agent-)?[0-9a-f]{17}$/;
+
 const boundedLabel = (value: string | null): string | null => {
   if (value === null) {
     return null;
@@ -143,6 +146,8 @@ export interface ClaudeAgentMeta {
   agentId: string;
   agentType: string | null;
   description: string | null;
+  /** The agent that launched this one, when it was not the session itself (a nested agent). */
+  parentAgentId: string | null;
   toolUseId: string | null;
   /** Run id of the Workflow that spawned the agent, when the sidecar lives under `subagents/workflows/<run>/`. */
   workflowRunId: string | null;
@@ -694,6 +699,24 @@ const parseClaudeEvents = (records: readonly unknown[]): ClaudeParsedEvents => {
   }
   events.sort((left, right) => left.at.getTime() - right.at.getTime() || left.index - right.index);
   return { events, unreadableRecords, unrecognized };
+};
+
+const isQueuedCommand = ({ record }: ClaudeEvent): boolean =>
+  record.type === 'attachment' && isRecord(record.attachment) && record.attachment.type === 'queued_command';
+
+/**
+ * Claude Code writes the commands queued in the parent into an agent transcript, at its head and again after a
+ * compaction. They take the agent's identity but keep their dates, some days older than the agent. Those dated
+ * before the agent's first message are the parent's activity: they neither date the agent nor place its branch.
+ * A transcript without any message keeps them: they are then all that shows it recorded something.
+ */
+const withoutInheritedQueue = (events: readonly ClaudeEvent[], isAgentFile: boolean): readonly ClaudeEvent[] => {
+  if (!isAgentFile) {
+    return events;
+  }
+  // Events are in time order, so the ones before this index are the ones dated before the first message.
+  const firstMessage = events.findIndex(({ record }) => record.type === 'user' || record.type === 'assistant');
+  return events.filter((event, index) => index >= firstMessage || !isQueuedCommand(event));
 };
 
 const createClaudeGraphIndex = (events: readonly ClaudeEvent[]): ClaudeGraphIndex => {
@@ -1800,6 +1823,10 @@ const collectClaudeLinks = (
       spawnTurnIndex: turnIndex,
     });
   };
+  // Every agent a launch result or a sidecar names. A message recipient outside it that is not an agent id is a
+  // name, and a name never becomes a child session.
+  const knownAgents = new Set([...metasByAgent.keys(), ...spawnResults.agentIdsByToolUse.values()]);
+  let targetsUnknown = 0;
   for (const call of calls) {
     if (call.name === 'Bash') {
       continue;
@@ -1836,8 +1863,12 @@ const collectClaudeLinks = (
         );
       }
     } else {
-      agentId = stringInput(call.input, 'to');
-      if (agentId !== null) {
+      const recipient = stringInput(call.input, 'to');
+      agentId =
+        recipient !== null && (knownAgents.has(recipient) || CLAUDE_AGENT_ID.test(recipient)) ? recipient : null;
+      if (agentId === null) {
+        targetsUnknown += 1;
+      } else {
         // A message names the agent it reaches; the launch that created it may
         // sit in an earlier, possibly dropped, record. The child exists either way.
         childFor(agentId, 'claude-agent-link', null, null, null);
@@ -1862,7 +1893,8 @@ const collectClaudeLinks = (
   // Sidecars name children whose launch record never survived at all.
   for (const meta of metasByAgent.values()) {
     if (!children.has(claudeChildSessionId(meta.agentId))) {
-      childFor(meta.agentId, 'claude-agent-meta', meta.description, meta.agentType, null);
+      const evidence = meta.parentAgentId === null ? 'claude-agent-meta' : 'claude-agent-parent';
+      childFor(meta.agentId, evidence, meta.description, meta.agentType, null);
     }
   }
   const orderedChildren = [...children.values()];
@@ -1903,10 +1935,13 @@ const collectClaudeLinks = (
   if (interactionsOmitted > 0) {
     interactionReasons.push('interaction-budget');
   }
+  if (targetsUnknown > 0) {
+    interactionReasons.push('interaction-target-unknown');
+  }
   const interactionAttribution: SessionDetailCoverageFact =
     interactionReasons.length === 0
       ? completeCoverage()
-      : { omittedCount: interactionsOmitted, reasons: interactionReasons, status: 'partial' };
+      : { omittedCount: interactionsOmitted + targetsUnknown, reasons: interactionReasons, status: 'partial' };
   return {
     children: retainedChildren,
     codexLaunches,
@@ -2328,14 +2363,16 @@ const claudeGroupingCoverage = (
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: legacy, plan 127
 const parseClaudeRecords = (input: ClaudeSessionInput, omittedRecords: number): ClaudeTranscriptParseResult => {
-  const { events, unreadableRecords, unrecognized } = parseClaudeEvents(input.records);
+  const { events: datedEvents, unreadableRecords, unrecognized } = parseClaudeEvents(input.records);
+  const events = withoutInheritedQueue(datedEvents, input.isAgentFile === true);
   const start = events[0]?.at;
   const end = events.at(-1)?.at;
   if (!(start && end)) {
     return rejectedTranscript('no-timestamped-record', unrecognized);
   }
 
-  const graph = createClaudeGraphIndex(events);
+  // The inherited queue stays in the graph: after a compaction the agent's own records hang below it.
+  const graph = createClaudeGraphIndex(datedEvents);
   const promptFacts = collectClaudePrompts(events, graph);
   const assistantFacts = collectClaudeAssistants(events, graph, promptFacts);
   const { assistants } = assistantFacts;

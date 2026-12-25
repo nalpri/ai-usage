@@ -308,7 +308,16 @@ Campaigns are observed root-session groups, including standalone sessions; they
 are not durable Work threads. The list is paged, and selecting a campaign loads
 its members independently of the list filters. Its Agent Map uses recorded start
 and end timestamps in UTC: overlapping session lifetimes do not prove concurrent
-active compute. Missing parents, incomplete timing, unloaded members, and partial
+active compute. Each lane hangs in a relationship gutter under the session that
+launched it. When the harness dated the launch, a connector leaves the parent's
+line at that instant and a dotted line runs to the child's first recorded
+activity. Without a recorded launch the gutter link is dashed and no launch time
+is inferred from the child's start. Launches are read from
+`session_launch_edges` through the `session.launches` procedure, by bounded
+groups of the loaded members; a machine merged from elsewhere has no edges, so its
+campaigns keep the gutter alone. Two or more automated reviews fold into one counted
+lane that unfolds in place. The time scale follows the visible rows by default, and
+can show all launched sessions or the whole campaign. Missing parents, incomplete timing, unloaded members, and partial
 token counters are disclosed beside the affected information. Titles reuse
 published session labels and existing local campaign names; generic children
 inherit parent context without fetching prompts or calling a model. `bun run

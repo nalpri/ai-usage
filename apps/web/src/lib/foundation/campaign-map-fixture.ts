@@ -1,4 +1,5 @@
 import type { SerializedRow } from '@ai-usage/report-core/report-data';
+import type { SessionLaunch } from '@ai-usage/report-core/session-launch-query';
 
 export const campaignMapFixtureGeneratedAt = '2026-06-11T12:00:00.000Z';
 export const campaignMapFixtureRootKey = 'campaign-demo-machine:codex:forecast-root';
@@ -57,6 +58,27 @@ const forecastSession = ({ end, id, parent, start, title, tokens }: FixtureSessi
     turns: 14,
   };
 };
+
+const forecastLaunch = (
+  kind: SessionLaunch['kind'],
+  parentSourceSessionId: string,
+  childSourceSessionId: string,
+  clock: string,
+): SessionLaunch => ({
+  childSourceSessionId,
+  evidence: 'codex-spawn-output',
+  kind,
+  occurredAt: `2026-06-11T${clock}.000Z`,
+  parentSourceSessionId,
+});
+
+/** The dated launches of the main campaign. The review has none, so it shows a parent without a launch time. */
+export const campaignMapFixtureLaunches: readonly SessionLaunch[] = [
+  forecastLaunch('spawn', 'forecast-root', 'forecast-model', '08:04:58'),
+  forecastLaunch('spawn', 'forecast-root', 'forecast-ingestion', '08:07:00'),
+  forecastLaunch('message', 'forecast-root', 'forecast-ingestion', '08:40:00'),
+  forecastLaunch('spawn', 'forecast-ingestion', 'forecast-tests', '08:19:57'),
+];
 
 const withoutDeclaredOrigin = ({ origin: _origin, ...row }: SerializedRow): SerializedRow => row;
 
