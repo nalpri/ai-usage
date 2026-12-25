@@ -14,13 +14,13 @@ use rusqlite::{Connection, OptionalExtension as _};
 use serde::Deserialize;
 
 use crate::StoreWriter;
-use crate::desktop_sessions::stored::checkouts_since;
+use crate::desktop_sessions::stored::sessions_since;
 use crate::served::{MAX_SESSIONS, PROJECTION_SCHEMA_VERSION};
 
 const READ_REPORTED: &str = "queryCurrentServedLocalProjectSources";
 const READ_DESKTOP: &str = "queryClaudeDesktopSessions";
 /// A Session of Claude Desktop that did nothing for longer names no directory.
-const LATELY: SignedDuration = SignedDuration::from_hours(14 * 24);
+pub(crate) const LATELY: SignedDuration = SignedDuration::from_hours(14 * 24);
 
 /// The directories of the Sessions in the report that were read on this machine, each one once. First the ones that a
 /// project is named after, then the second checkouts of a repository. Of each the ones with the most Sessions come first.
@@ -57,7 +57,8 @@ pub fn desktop_checkouts(
 ) -> Result<Vec<String>, StoreError> {
     let since = now.checked_sub(LATELY).unwrap_or(Timestamp::MIN);
     writer.transaction(READ_DESKTOP, |store| {
-        checkouts_since(store, machine_id, Instant::from(since))
+        let (sessions, _) = sessions_since(store, machine_id, Instant::from(since))?;
+        Ok(sessions.into_iter().map(|session| session.checkout).collect())
     })
 }
 
@@ -117,7 +118,7 @@ struct RowSource {
 
 /// The report that readers get. One that none of them would take is refused, for as much as counting tells: whether it is
 /// of this version, holds as many Sessions as it says, and no more of this machine than a report can have.
-fn report_in_use(store: &Connection) -> Result<Option<String>, StoreFailure> {
+pub(crate) fn report_in_use(store: &Connection) -> Result<Option<String>, StoreFailure> {
     let query = "SELECT revision, projection_schema_version, row_count,
            (SELECT COUNT(*) FROM served_report_rows AS rows WHERE rows.revision = current.revision),
            (SELECT COUNT(*) FROM served_report_rows AS rows

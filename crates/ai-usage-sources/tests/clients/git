@@ -1,0 +1,16 @@
+#!/bin/sh
+# Stands for Git. It notes how it was asked beside the link that it was started by, and answers with the files of the
+# directory that it is asked about, whose name starts with the word of the question.
+
+root=${0%/*}
+# What it needs itself is on the path of the tests, which `tools` names. The program under test does not see that one.
+. "$root/tools"
+{ for argument in "$@"; do echo "$argument"; done; } >> "$root/asked"
+env | sort > "$root/variables"
+pwd > "$root/place"
+while [ "$1" != -C ]; do shift; done
+cd "$2" || exit 9
+[ -e "$3.stays" ] && { echo $$ > "$root/stays"; exec sleep 60; }
+[ -e "$3" ] && cat "$3"
+[ -e "$3.code" ] && exit "$(cat "$3.code")"
+exit 0
