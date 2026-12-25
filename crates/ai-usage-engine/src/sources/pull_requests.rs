@@ -461,20 +461,6 @@ mod tests {
     use crate::sources::desktop_sessions::DesktopSessions;
     use crate::sources::fixture::{Fixture, run_of};
 
-    /// It gives each login a token named after it, and answers a search and a view with the file of that token. A question
-    /// about details has no answer. It says who asked for what.
-    const PROGRAM: &str = r#"#!/bin/sh
-root=${0%/*}
-case "$1" in
-  auth) if [ "$3" = --user ]; then name=$4; else name=active; fi; echo "token-of-$name"; exit ;;
-  search) name=$GH_TOKEN$3 ;;
-  pr) name=$3 ;;
-  *) exit 1 ;;
-esac
-echo "$GH_TOKEN $1 $name" >> "$root/asked"
-[ -e "$root/$name" ] || { [ "$1" = search ] && echo '[]'; exit; }
-while read -r line; do echo "$line"; done < "$root/$name"
-"#;
     const AUTHOR: &str = "--author=@me";
     const REVIEWER: &str = "user-review-requested:@me";
 
@@ -495,11 +481,7 @@ while read -r line; do echo "$line"; done < "$root/$name"
     impl Work {
         async fn new() -> Self {
             let machine = Fixture::new().await;
-            let program = machine.path("programs/gh");
-            fs::create_dir(machine.path("programs")).unwrap();
-            fs::write(&program, PROGRAM).unwrap();
-            fs::set_permissions(program, Permissions::from_mode(0o755)).unwrap();
-            let host = machine.with_programs("programs");
+            let host = machine.with_program("gh");
             let looked_at = LookedAt::default();
             Self {
                 machine,
@@ -516,13 +498,15 @@ while read -r line; do echo "$line"; done < "$root/$name"
 
         /// GitHub has these of one repository, open.
         fn has(&self, repository: &str, numbers: impl IntoIterator<Item = u64>) {
+            let directory = self.machine.path("programs").join(repository);
+            fs::create_dir_all(&directory).unwrap();
             for number in numbers {
                 let view = json!({
                     "baseRefName": "main", "headRefName": format!("feat/{number}"), "isDraft": false, "state": "OPEN",
                     "title": format!("Number {number}"), "updatedAt": "2026-07-15T08:30:00Z",
                     "url": format!("https://github.com/{repository}/pull/{number}"),
                 });
-                fs::write(self.machine.path(format!("programs/{number}")), format!("{view}\n")).unwrap();
+                fs::write(directory.join(number.to_string()), format!("{view}\n")).unwrap();
             }
         }
 
@@ -592,12 +576,12 @@ while read -r line; do echo "$line"; done < "$root/$name"
         /// What was seen of each one, in the order of the looks.
         fn looks(&self) -> Rows {
             self.rows(
-                "SELECT CAST(number AS TEXT), ifnull(account_label, 'active'), ifnull(discovery_role, 'none'), outcome
+                "SELECT repository || '#' || number, ifnull(account_label, 'active'), ifnull(discovery_role, 'none'), outcome
                  FROM pull_request_observations ORDER BY id",
             )
         }
 
-        /// Each login that looked, and the number that it looked at.
+        /// Each login that looked, and what it looked at.
         fn asked_about(&self) -> Vec<String> {
             let asked = fs::read_to_string(self.machine.path("programs/asked")).unwrap();
             let looks = asked.lines().filter_map(|line| line.split_once(" pr "));
@@ -677,7 +661,8 @@ while read -r line; do echo "$line"; done < "$root/$name"
         work.is_woken().await;
         work.finds("active", AUTHOR, "example/garden", [1, 2]);
         work.run().await.unwrap();
-        assert_eq!(work.asked_about(), ["active 2", "active 2", "active 3", "active 1"]);
+        let expected = [2, 2, 3, 1].map(|number| format!("active example/garden/{number}"));
+        assert_eq!(work.asked_about(), expected);
     }
 
     #[tokio::test]
@@ -691,11 +676,13 @@ while read -r line; do echo "$line"; done < "$root/$name"
         work.lists("one", "example/garden", &[(1, true), (2, false)]);
         assert!(work.is_woken().await);
         work.has("example/garden", 1..=4);
-        work.has("other/field", [5]);
+        work.has("Example/Garden", [4]);
+        // The number alone says nothing.
+        work.has("other/field", [1]);
         work.finds("gardener", AUTHOR, "example/garden", [3, 2]);
         // Its author comes before whoever is asked for a review.
         work.finds("gardener", REVIEWER, "Example/Garden", [1, 2, 4]);
-        work.finds("farmer", REVIEWER, "other/field", [5]);
+        work.finds("farmer", REVIEWER, "other/field", [1]);
         let (run, mut progress) = run_of(SOURCE);
         let report = work.source().run(run).await.unwrap();
         let expected = RunReport {
@@ -705,15 +692,21 @@ while read -r line; do echo "$line"; done < "$root/$name"
         };
         assert_eq!(report, expected);
         let expected: [&[&str]; 5] = [
-            &["1", "gardener", "review-requested", "observed"],
-            &["2", "gardener", "author", "observed"],
-            &["3", "gardener", "author", "observed"],
-            &["4", "gardener", "review-requested", "observed"],
-            &["5", "farmer", "review-requested", "observed"],
+            &["example/garden#1", "gardener", "review-requested", "observed"],
+            &["example/garden#2", "gardener", "author", "observed"],
+            &["example/garden#3", "gardener", "author", "observed"],
+            &["Example/Garden#4", "gardener", "review-requested", "observed"],
+            &["other/field#1", "farmer", "review-requested", "observed"],
         ];
         assert_eq!(work.looks(), rows(&expected));
         assert_eq!(work.said(), rows(&[&["5 0 0", "", ""]]));
-        let expected = ["gardener 1", "gardener 2", "gardener 3", "gardener 4", "farmer 5"];
+        let expected = [
+            "gardener example/garden/1",
+            "gardener example/garden/2",
+            "gardener example/garden/3",
+            "gardener Example/Garden/4",
+            "farmer other/field/1",
+        ];
         assert_eq!(work.asked_about(), expected);
         // The Session of the first one belongs to its task.
         let linked = "SELECT session.link_key, pull_request.link_key FROM work_thread_links session
@@ -739,7 +732,10 @@ while read -r line; do echo "$line"; done < "$root/$name"
         work.has("example/garden", [1]);
         work.finds("active", AUTHOR, "example/garden", [1]);
         work.run().await.unwrap();
-        assert_eq!(work.looks(), rows(&[&["1", "active", "author", "observed"]]));
+        assert_eq!(
+            work.looks(),
+            rows(&[&["example/garden#1", "active", "author", "observed"]])
+        );
     }
 
     #[tokio::test]
@@ -755,7 +751,7 @@ while read -r line; do echo "$line"; done < "$root/$name"
         assert_eq!(warned(&report), [("pull-requests-truncated", message)]);
         let looks = work.looks();
         let ends = [looks.first(), looks.last()].map(|look| look.unwrap()[0].as_str());
-        assert_eq!(ends, ["50", "39"]);
+        assert_eq!(ends, ["example/garden#50", "example/garden#39"]);
         assert_eq!(work.said(), rows(&[&["40 0 0", message, ""]]));
     }
 
@@ -772,10 +768,12 @@ while read -r line; do echo "$line"; done < "$root/$name"
         let report = work.run().await.unwrap();
         let message = "gh returned an unexpected pull request search shape";
         assert_eq!(warned(&report), [("pull-request-discovery-invalid", message)]);
-        assert_eq!(work.looks(), rows(&[&["5", "farmer", "author", "observed"]]));
+        assert_eq!(
+            work.looks(),
+            rows(&[&["other/field#5", "farmer", "author", "observed"]])
+        );
         assert_eq!(work.said(), rows(&[&["1 1 0", message, ""]]));
-        let nobody = "#!/bin/sh\nexit 1\n";
-        fs::write(work.machine.path("programs/gh"), nobody).unwrap();
+        fs::write(work.machine.path("programs/signed-out"), "").unwrap();
         let report = work.run().await.unwrap();
         let message = "gh has no stored account token";
         assert_eq!(
@@ -865,7 +863,10 @@ while read -r line; do echo "$line"; done < "$root/$name"
         assert_eq!(work.store().execute(change, []), Ok(1));
         let report = work.run().await.unwrap();
         assert_eq!((report.input_count, report.warnings), (1, Vec::new()));
-        assert_eq!(work.looks(), rows(&[&["1", "active", "none", "disabled"]]));
+        assert_eq!(
+            work.looks(),
+            rows(&[&["example/garden#1", "active", "none", "disabled"]])
+        );
         assert_eq!(work.said(), rows(&[&["0 0 0", "", ""]]));
     }
 
@@ -942,7 +943,10 @@ while read -r line; do echo "$line"; done < "$root/$name"
         let codes: Vec<&str> = report.warnings.iter().map(|warning| &*warning.code).collect();
         // The branches look at its titles too.
         assert_eq!(codes[0], "desktop-sessions-unread");
-        assert_eq!(work.looks(), rows(&[&["1", "active", "author", "observed"]]));
+        assert_eq!(
+            work.looks(),
+            rows(&[&["example/garden#1", "active", "author", "observed"]])
+        );
         // It says nothing of what another source reads.
         assert_eq!(work.said(), rows(&[&["1 0 0", "", ""]]));
     }
