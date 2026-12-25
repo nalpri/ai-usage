@@ -425,6 +425,14 @@ const RULES = {
       observe(database, 2, { head_ref: 'fix/KEY-12/beans', observed_at: iso(START) });
     }),
   ],
+  'a task with words that no task can have': [
+    create('Plant the beans', { objective: 'o'.repeat(513) }),
+    create('Plant the beans', { objective: ' ' }),
+    create('Plant the beans', { projectLabel: 'p'.repeat(201) }),
+    create('Plant the beans', { projectLabel: '\u{feff}' }),
+    create('t'.repeat(201)),
+    create('t'.repeat(200), { objective: 'o'.repeat(512), projectLabel: 'p'.repeat(200) }),
+  ],
 };
 
 const eight = Object.fromEntries(many(9, (at) => [`t${at}`, {}]));

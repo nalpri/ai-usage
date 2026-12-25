@@ -153,6 +153,14 @@ const RULES = {
         session('b', '\u{a0}', { date: iso(START - 1000), titleSource: 'id' }),
       ]),
   ],
+  'a repository has a longer name than a task can tell': [
+    (db) =>
+      serve(db, 'one', [
+        session('a', 'feature/a', {
+          vcs: { repository: { host: 'github.com', ownerPath: `garden/${'a'.repeat(210)}` } },
+        }),
+      ]),
+  ],
   'a branch without a name has the title of its Session': [
     (db) => serve(db, 'one', [session('a', '\u{a0}'), session('b', '\u{3000}', { sessionLabel: '\u{a0}b' })]),
   ],
