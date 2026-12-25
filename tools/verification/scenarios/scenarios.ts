@@ -9,6 +9,12 @@ import { collectionClaudeHistories } from './collection-claude-histories';
 import { collectionCodexHistories } from './collection-codex-histories';
 import { collectionDesktopRegistry } from './collection-desktop-registry';
 import { collectionOpencodeHistories } from './collection-opencode-histories';
+import {
+  collectionPullRequests,
+  collectionPullRequestsTooSlow,
+  collectionPullRequestsWithoutGh,
+} from './collection-pull-requests';
+import { collectionPullRequestsRefused } from './collection-pull-requests-refused';
 import { collectionRtkSavings } from './collection-rtk-savings';
 import { collectionSkills } from './collection-skills';
 import { configEffectiveValues } from './config-effective-values';
@@ -59,6 +65,10 @@ export const SCENARIOS: readonly Scenario[] = [
   collectionDesktopRegistry,
   collectionCheckouts,
   collectionCheckoutsWithoutGit,
+  collectionPullRequests,
+  collectionPullRequestsRefused,
+  collectionPullRequestsTooSlow,
+  collectionPullRequestsWithoutGh,
   collectionRtkSavings,
   collectionSkills,
   storeRefusedVersions,
