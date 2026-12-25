@@ -596,6 +596,13 @@ const fakeTools: Check = {
           kind: 'script',
         },
         reviewer: { answers: [{ asked: ['exec'], reads: true }], kind: 'script' },
+        waiter: {
+          answers: [
+            { asked: ['table', 'one'], onceAsked: [['table', 'two']], stdout: 'one\n' },
+            { asked: ['table', 'two'], onceDone: ['table', 'one'], stdout: 'two\n' },
+          ],
+          kind: 'script',
+        },
       },
     });
     const options = { fixture, root: path.join(temporaryDirectory, 'sandbox'), tree: await tree() };
@@ -618,6 +625,16 @@ const fakeTools: Check = {
       const said = [beforeThereAreWords, await read()];
       const broken = await sandbox.run({ command: ['reader', 'break'], timeoutMs: STEP_TIMEOUT_MS });
       const absent = await sandbox.run({ command: ['claude', '--version'], timeoutMs: STEP_TIMEOUT_MS });
+      const served: string[] = [];
+      const wait = async (table: string): Promise<void> => {
+        served.push((await sandbox.run({ command: ['waiter', 'table', table], timeoutMs: STEP_TIMEOUT_MS })).stdout);
+      };
+      const isWaiting = (): boolean =>
+        sandbox.calls().some(({ method, tool }) => tool === 'waiter' && method === 'started');
+      const first = wait('one');
+      await waitUntil(isWaiting);
+      const isAlone = served.length === 0;
+      await Promise.all([first, wait('two')]);
       const observed = {
         absentExit: absent.exitCode,
         broken: { ending: broken.ending, stdout: broken.stdout },
@@ -630,6 +647,7 @@ const fakeTools: Check = {
         codex: { answers: codex.stdout.trim().split('\n'), ending: codex.ending, exitCode: codex.exitCode },
         git: { exitCode: git.exitCode, stderr: git.stderr },
         said,
+        waited: { isAlone, served },
       };
       const expected = {
         absentExit: 127,
@@ -660,6 +678,14 @@ const fakeTools: Check = {
             parameters: method === null ? null : { directory: INNER.work },
             tool: 'reader',
           })),
+          ...['one', 'two'].flatMap((table) =>
+            [null, 'started'].map((method) => ({
+              arguments: ['table', table],
+              method,
+              parameters: method === null ? null : { directory: INNER.work },
+              tool: 'waiter',
+            })),
+          ),
         ],
         codex: {
           answers: [
@@ -671,6 +697,8 @@ const fakeTools: Check = {
         },
         git: { exitCode: 3, stderr: 'no repository\n' },
         said: ['nothing\n', 'something\n'],
+        // The first one has nothing to say before there is a second one, and that one not before the first has spoken.
+        waited: { isAlone: true, served: ['one\n', 'two\n'] },
       };
       return canonicalJson(observed) === canonicalJson(expected)
         ? passed('tools.recorded', { calls: observed.calls.length })

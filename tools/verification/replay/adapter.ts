@@ -278,6 +278,8 @@ const KILLED: ServerEnding = {
   env: { AI_USAGE_LOG_DIR: path.posix.join(INNER.work, INTERRUPTED_LOG) },
   signal: 'SIGKILL',
 };
+/** Where one that a fake tool may kill keeps its log. Every other one keeps it where it always does. */
+const logPlaceOf = (isKilledByTool?: true): ServerEnding['env'] => (isKilledByTool === true ? KILLED.env : {});
 
 interface Point {
   readonly before: string;
@@ -562,14 +564,14 @@ export const adapterOf = (id: string, places: Places, programs: Programs): Adapt
         return { ...describeProcess(result), engineAddress, engineConnections: connections };
       }
       case 'engine-once': {
-        const { interruptedAt, request } = action;
+        const { interruptedAt, isKilledByTool, request } = action;
         const env = {
           [INTERRUPTION_VARIABLE]: interruptedAt ?? '',
           ...KILLED.env,
         };
         const command = [...programs.engine, 'once', request];
         return interruptedAt === undefined
-          ? describeProcess(await run(command))
+          ? describeProcess(await run(command, { env: logPlaceOf(isKilledByTool) }))
           : describeInterrupted(await run(command, { env }));
       }
       case 'engine-http': {
