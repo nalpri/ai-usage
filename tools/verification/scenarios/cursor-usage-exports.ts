@@ -1,4 +1,4 @@
-import type { JsonValue } from '../digest';
+import { type JsonValue, sha256 } from '../digest';
 import type { Fixture } from '../sandbox/fixture';
 import { UNPRICED_MODEL } from './synthetic';
 import { answer, type CursorUse, conversation, question, STATE_TABLES } from './synthetic-cursor';
@@ -88,10 +88,10 @@ const exported = (lines: readonly Line[], { columns = COLUMNS, name = bare, valu
   [columns.map(name).join(','), ...lines.map((line) => columns.map((column) => value(line[column] ?? '')).join(','))]
     .map((line) => `${line}\n`)
     .join('');
-/** With one more column, whose name makes the first line as long as this. */
+/** With one more column, whose name makes the first line as long as this. It has more bytes than letters. */
 const withFirstLineOf = (length: number, content: string): string => {
   const [first = ''] = content.split('\n', 1);
-  return `${first},${'x'.repeat(length - first.length - 1)}${content.slice(first.length)}`;
+  return `${first},\u00e9${'x'.repeat(length - first.length - 2)}${content.slice(first.length)}`;
 };
 
 const NAMES = [
@@ -177,9 +177,9 @@ const JULY = exported([
   turn({ at: at(9, 56, 59, 999), input: '12' }),
   turn({ at: at(11), input: '13' }),
   turn({ at: at(11, 0, 0, 1), input: '14' }),
-  // The nearer conversation has it, whatever model answered there. One in the middle goes to the one with fewer tokens.
+  // The nearer conversation has it, and one in the middle the one with fewer tokens, whatever model answered there.
   turn({ at: at(13, 1), input: '29' }),
-  turn({ at: at(13, 2), input: '21' }),
+  turn({ at: at(13, 2), input: '21', model: 'gpt-5.3' }),
   turn({ at: at(13, 3), input: '22' }),
   turn({ at: at(13, 0, 30), input: '23' }),
   // Three minutes after a conversation that is over, as the next one had begun.
@@ -190,8 +190,9 @@ const JULY = exported([
   turn({ at: at(15, 4), input: '43' }),
   // All of it was paid for.
   turn({ at: at(17, 1), input: '41', kind: 'On-Demand', output: '4' }),
-  // At one instant, and each is another request: by its model, its tokens or its cost.
+  // At one instant, and each is another request: by who paid for it, its model, its tokens or its cost.
   turn({ at: at(19), cost: '0.1', input: '4', kind: 'On-Demand', model: 'gpt-5.3' }),
+  turn({ at: at(19), cost: '0.1', input: '4', model: 'gpt-5.3' }),
   turn({ at: at(19), cost: '0.1', input: '4', kind: 'On-Demand' }),
   turn({ at: at(19), cached: '3', cost: '0.1', kind: 'On-Demand' }),
   turn({ at: at(19), cached: '3', cost: '0.3', kind: 'On-Demand' }),
@@ -277,12 +278,14 @@ const LONGEST = 4096;
 /** Somebody saved it while it was still coming in. Its last line ends within a number. */
 const CUT = withFirstLineOf(LONGEST, exported([...ALONE, ALONE_LATER]).slice(0, -'34","","0.20"\n'.length));
 
-/** A file is copied in pieces of 64 KiB. Wherever the first one ends in this, it ends within a letter. */
-const LETTERS = '\u00e9'.repeat(40_000);
-const acrossAPiece = (before: string): string => `${before}${Buffer.byteLength(before) % 2 === 0 ? 'x' : ''}${LETTERS}`;
+/** A file is copied, and read, in pieces of 64 KiB. The first one ends within the first letter after these lines, if it has two bytes. */
+const upToALetter = (before: string, after: string): string => {
+  const room = 64 * 1024 - 1 - Buffer.byteLength(before) - Buffer.byteLength(after);
+  return `${before}${'x'.repeat(room % 2)}${'\u00e9'.repeat(Math.floor(room / 2))}${after}`;
+};
 /** Its columns stand in another order, with one that nobody knows, and its lines end as on Windows. */
 const REORDERED = [
-  acrossAPiece(
+  upToALetter(
     [
       ...exported(
         [turn({ at: at(23), input: '77' }), turn({ at: at(20, 21), input: '105', model: 'gpt-5.3' }), ...USELESS],
@@ -298,14 +301,25 @@ const REORDERED = [
       // It took nothing.
       `"0.20","0","0","0","0","0","","gpt-5.5","Included","","","${OWNER}","${at(22)}","`,
     ].join('\r\n'),
+    '"\r\n"0.20","6","0","0","6","0","","',
   ),
-  '"',
-  '',
-]
-  .join('')
-  .concat('\r\n');
-/** All the columns that an import looks at, and all but one that are read: a name that is written otherwise is another one. */
-const SHORT = exported([turn({ at: at(23, 30), input: '1' })]).replace('Cache Read', 'Cache read');
+  `\u00e9clair","Included","","","${OWNER}","${at(3)}"\r\n`,
+].join('');
+/** The copies of what was imported are read in the order of their digests. */
+const digestOf = (content: string): string => sha256(content).slice(0, 12);
+/**
+ * All the columns that an import looks at, and all but one that are read: a name that is written otherwise is another one.
+ * It is read last, when the other exports have been read already.
+ */
+const SHORT = ((): string => {
+  const last = [CUT, JULY, LATER, REORDERED].map(digestOf).sort().at(-1) ?? '';
+  for (let tokens = 1; ; tokens += 1) {
+    const short = exported([turn({ at: at(23, 30), input: String(tokens) })]).replace('Cache Read', 'Cache read');
+    if (digestOf(short) > last) {
+      return short;
+    }
+  }
+})();
 /** An import only looks for the names. */
 const TOGETHER = 'DateUserKindModelCost\n';
 
@@ -319,17 +333,23 @@ export const GIVEN = {
   'sp\u00e4ter (2).CSV': LATER,
   'together.csv': TOGETHER,
 } as const;
+const inBytes = (bytes: Buffer): Fixture['files'][string] => ({
+  content: bytes.toString('base64'),
+  encoding: 'base64',
+});
+const LATIN = inBytes(Buffer.from(JULY.replace('gpt-5.5', 'gpt-\u00e9'), 'latin1'));
 /** What is no export, or is none that can be read. */
 export const REFUSED: Fixture['files'] = Object.fromEntries(
   Object.entries({
+    'blank.csv': { content: `\r\n${JULY}` },
     'diary.txt': { content: `Of ${DIARY}` },
     'empty.csv': { content: '' },
     'exports.txt': { content: 'nothing of it is an export' },
-    'latin.csv': {
-      content: Buffer.from(JULY.replace('gpt-5.5', 'gpt-\u00e9'), 'latin1').toString('base64'),
-      encoding: 'base64' as const,
-    },
+    // It ends within a letter.
+    'half.csv': inBytes(Buffer.concat([Buffer.from(`${JULY}"`), Buffer.from('\u00e9').subarray(0, 1)])),
+    'latin.csv': LATIN,
     'long.csv': { content: withFirstLineOf(LONGEST + 1, JULY) },
+    'without-cost.csv': { content: 'Date,User,Kind,Model\n' },
   }).map(([name, file]) => [`downloads/${name}`, file]),
 );
 
@@ -349,9 +369,20 @@ const SEVERAL = [
   // Which of two lines is the first one is asked after the lines of others are left out.
   turn({ at: at(5, 10), output: '4', user: COLLEAGUE }),
   turn({ at: at(5, 10), input: '4' }),
-  // The same request as one that was read before it, with its tokens in another place.
+  // The same request as one that was read before it, with its tokens in another place: in `kept.csv`, and in what was imported.
   turn({ at: at(6, 10), output: '4' }),
+  turn({ at: at(20, 21), model: 'gpt-5.3', output: '105' }),
 ];
+/** As no page writes them: a quote within a cell, a blank for a number, and two columns of one name, of which the last one counts. */
+const ODD = [
+  `${COLUMNS.join(',')},Model`,
+  ...[
+    { ...turn({ at: at(5, 15), input: '5' }), last: 'x"a,b"c' },
+    { ...turn({ at: at(5, 17), cached: ' ', input: '6' }), last: 'gpt-5.3' },
+    { ...turn({ at: at(5, 19), cost: ' ', input: '7' }), last: 'gpt-5.5' },
+  ].map(({ last, ...line }) => [...COLUMNS.map((column) => line[column] ?? ''), last].join(',')),
+  '',
+].join('\n');
 /** Each line can be counted, and the sum of two cannot. */
 const TOO_MUCH = [0, 1].flatMap((second) => [
   turn({ at: at(4, 0, second), input: '4503599627370496' }),
@@ -360,27 +391,31 @@ const TOO_MUCH = [0, 1].flatMap((second) => [
 const FOLDER = '<installation>/exports';
 /** Exports up to this number are compared with what stood in fewer of them. */
 const COMPARED = 64;
-/** The copies of four imports are read too, and `kept.csv`, `several.csv` and `LOUD.CSV`. */
-const OTHERS = 7;
+/** The copies of four imports are read too, and `kept.csv`, `several.csv`, `odd.csv` and twice `LOUD.CSV`. */
+const OTHERS = 9;
 const keptAs = (lines: readonly Line[], modifiedAt: string): Fixture['files'] => ({
   '<installation>/kept.csv': { content: exported(lines, { value: bare }), modifiedAt },
 });
 export const configuredAt = (modifiedAt: string): Fixture['files'] => ({
   ...keptAs(KEPT, modifiedAt),
-  // Which file comes first in a directory is not said, so of these only the names of their columns are read.
+  // Which file comes first in a directory is not said, so these have no lines, and one has not even the names of columns.
   ...Object.fromEntries(
     Array.from({ length: COMPARED - OTHERS }, (_, index) => [
       `${FOLDER}/without-lines-${index}.csv`,
-      { content: exported([]) },
+      { content: index === 0 ? '' : exported([]) },
     ]),
   ),
   [`${FOLDER}/several.csv`]: { content: exported(SEVERAL) },
   [`${FOLDER}/LOUD.CSV`]: { content: `\r\n${exported([turn({ at: at(5, 30), input: '8' }), REFUSED_TWICE])}` },
-  [`${FOLDER}/within/deeper.csv`]: { content: exported([turn({ at: at(5, 40), input: '9' })]) },
+  [`${FOLDER}/odd.csv`]: { content: ODD },
+  [`${FOLDER}/within.csv/deeper.csv`]: { content: exported([turn({ at: at(5, 40), input: '9' })]) },
   [`${FOLDER}/text.txt`]: { content: exported([turn({ at: at(5, 50), input: '10' })]) },
 });
+/** Nothing else is another one. */
+export const configuredAgain = (modifiedAt: string): Fixture['files'] => keptAs(KEPT_LATER, modifiedAt);
 /** One more than are compared. */
-export const configuredLater = (modifiedAt: string): Fixture['files'] => ({
-  ...keptAs(KEPT_LATER, modifiedAt),
+export const CONFIGURED_LATER: Fixture['files'] = {
   [`${FOLDER}/one-more.csv`]: { content: exported([turn({ at: at(5, 45), input: '6' }), ...TOO_MUCH]) },
-});
+};
+/** One that no import let through. */
+export const UNREADABLE: Fixture['files'] = { '<installation>/latin.csv': LATIN };

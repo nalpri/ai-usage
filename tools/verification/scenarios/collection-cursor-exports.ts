@@ -15,14 +15,16 @@ import {
 } from './collections';
 import {
   CONFIDENTIAL,
+  CONFIGURED_LATER,
+  configuredAgain,
   configuredAt,
-  configuredLater,
   DATABASES,
   GIVEN,
   idOf,
   nameOf,
   OWNER,
   REFUSED,
+  UNREADABLE,
 } from './cursor-usage-exports';
 import { listIn, pick, type Row, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
@@ -53,6 +55,7 @@ const importing = (name: string) => cli('cursor', 'import', `<home>/${DOWNLOADS}
 /** The copy that the installation keeps of an export, by its content and its name. */
 const copyOf = (name: string, content: string): string => `${EXPORTS}/${sha256(content).slice(0, 12)}-${name}`;
 const COPIES = {
+  altered: copyOf('again.csv', GIVEN.again),
   cut: copyOf('cut.csv', GIVEN.cut),
   import: copyOf('July-14-1-.csv', GIVEN['July 14 (1).csv']),
   later: copyOf('sp-ter-2-.CSV', GIVEN['sp\u00e4ter (2).CSV']),
@@ -62,6 +65,8 @@ const COPIES = {
 };
 /** What an import left that was killed. No program has this number. */
 const LEFT_BEHIND = `${EXPORTS}/.cursor-4194301-01234567-89ab-4cde-8f01-23456789abcd.tmp`;
+/** What another import is writing. This program runs as long as the machine. */
+const BEING_WRITTEN = LEFT_BEHIND.replace('4194301', '1');
 
 /** Lines of another day, which the settings of an installation divide in another way. */
 const SETTINGS = {
@@ -70,7 +75,8 @@ const SETTINGS = {
     maxSessionSpanMs: 30 * MINUTE,
     reconcileWindowMs: MINUTE,
     usageExportDir: './exports',
-    usageExportPaths: ['./gone.csv', './kept.csv'],
+    // One of them is in the directory too, and is read twice.
+    usageExportPaths: ['./gone.csv', './kept.csv', './exports/LOUD.CSV'],
     user: OWNER,
   },
 };
@@ -93,9 +99,12 @@ const ACTIONS = [
   'asked',
   'settings',
   'replaced',
+  'one more',
   'short',
   'served',
   'restored',
+  'unreadable',
+  'altered',
 ] as const;
 type Named = (typeof ACTIONS)[number];
 /** Those that answer with the state of the source: a collection, or an import that a program asks for. */
@@ -112,8 +121,10 @@ const COLLECTIONS = [
   'enabled',
   'settings',
   'replaced',
+  'one more',
   'short',
   'restored',
+  'unreadable',
 ] as const;
 const IMPORTS: ReadonlySet<string> = new Set(['later', 'locked', 'disabled', 'cut', 'enabled', 'short']);
 const toldAt = (action: string) => (IMPORTS.has(action) ? ALL_SOURCES : undefined);
@@ -211,6 +222,9 @@ const eveningIn = (observation: Observation, action: string) => {
 const APART = ['from 20:00:00.000', 'from 20:10:00.001'];
 const APART_LATER = [...APART, 'from 20:20:00.000'];
 
+/** What was imported goes before the folder of the settings, which has 105 of these tokens in another place. */
+const IMPORTED_FIRST = { session: 'come later', tokIn: 718, tokOut: 1246 };
+
 const reportedIn = (observation: Observation, step: string, names = ['worked', 'from 23:00:00.000Z']): Row[] =>
   listIn(stepsOf(observation, 'served')[step] ?? null, ['stdout'])
     .map((session) => ({ ...session, name: String(session.name).replace(`${LONE}${DAY}`, 'from ') }))
@@ -234,8 +248,8 @@ const DETECTED = { availability: 'detected', outcome: 'warning', reason: 'none' 
 const DISABLED = { availability: 'not-detected', outcome: 'not-run', reason: 'policy-disabled', sessions: ABSENT };
 const NO_INPUT = 'cursorCsv.input: no number';
 const REFUSED_LINES = 'metricValidation: 22';
-/** With a user, only those lines are counted that have the user in them. */
-const REFUSED_OF_OWNER = 'metricValidation: 20';
+/** With a user, only those lines are counted that have the user in them, and one stands in a file that is read twice. */
+const REFUSED_OF_OWNER = 'metricValidation: 21';
 const REASON = 'The usage engine command could not be completed.';
 /** What somebody reads when a running engine refuses it. */
 const NOT_TAKEN = [1, '', 'Error: Usage engine command failed.'];
@@ -244,7 +258,7 @@ export const collectionCursorExports: Scenario = {
   cases: [
     ...sharedCases('collection.cursor-exports', {
       endings: [
-        ...['directory', 'empty', 'latin', 'long', 'missing', 'other'].map((step) => ({
+        ...['blank', 'directory', 'empty', 'half', 'latin', 'long', 'missing', 'other', 'without cost'].map((step) => ({
           action: 'refused',
           ending: 'exited 1',
           process: `${step}: command`,
@@ -275,6 +289,7 @@ export const collectionCursorExports: Scenario = {
         { action: 'enabled', change: 'modified', content: {}, kind: 'file', mode: '600', path: POLICY },
         copied('refused', GIVEN['together.csv']),
         copied('short', GIVEN['short.csv']),
+        copied('altered', GIVEN.again),
       ],
     }),
     {
@@ -363,17 +378,17 @@ export const collectionCursorExports: Scenario = {
         ),
     },
     {
-      // Two of them are for as many tokens, and the model of the other two has the most in all.
+      // Each model has as many tokens in what stands in the first columns, and one of them has more with the cache.
       expected: [
         {
-          calls: 4,
+          calls: 5,
           costActual: 0.1 + 0.1 + 0.1 + 0.3,
-          costQuota: 0,
+          costQuota: 0.1,
           model: 'gpt-5.5',
           models: ['gpt-5.3', 'gpt-5.5'],
           session: 'from 19:00:00.000',
           tokCr: 6,
-          tokIn: 8,
+          tokIn: 12,
         },
       ],
       id: 'collection.cursor-exports/requests-of-one-instant',
@@ -425,6 +440,23 @@ export const collectionCursorExports: Scenario = {
     },
     {
       expected: [
+        // Its first letter lies across the border of two pieces that are read.
+        { costQuota: 0.2, model: '\u00e9clair', session: 'from 03:00:00.000', tokIn: 6 },
+        { costQuota: 0.2, model: 'xa,bc', session: 'from 05:15:00.000', tokIn: 5 },
+        { costQuota: 0.2, model: 'gpt-5.3', session: 'from 05:17:00.000', tokIn: 6 },
+        { costQuota: 0, model: 'gpt-5.5', session: 'from 05:19:00.000', tokIn: 7 },
+      ],
+      id: 'collection.cursor-exports/cells-as-no-page-writes-them',
+      project: (observation) =>
+        namedIn(
+          observation,
+          'settings',
+          ['from 03:00:00.000', 'from 05:15:00.000', 'from 05:17:00.000', 'from 05:19:00.000'],
+          ['costQuota', 'model', 'tokIn'],
+        ),
+    },
+    {
+      expected: [
         { costApprox: 0.000_035, ends: '00:00:00.000', session: 'from 00:00:00.000', tokIn: 7 },
         { costApprox: 0.000_03, ends: '23:20:00.000', session: 'from 23:20:00.000', tokIn: 6 },
         // One evening goes on after midnight.
@@ -460,13 +492,15 @@ export const collectionCursorExports: Scenario = {
     {
       expected: {
         again: `Already imported: ${COPIES.import}\n`,
+        // What a copy is called does not say that it still is what was imported.
+        altered: `Imported Cursor usage export: ${COPIES.altered}\n`,
         import: `Imported Cursor usage export: ${COPIES.import}\n`,
         later: { alreadyImported: false, artifactName: COPIES.later.slice(EXPORTS.length + 1), kind: 'cursor-import' },
         sessions: 'the same',
       },
       id: 'collection.cursor-exports/export-that-is-given-again',
       project: (observation) => ({
-        ...byAction(['import', 'again'], (action) => textOf(recordOf(observation, action).result)),
+        ...byAction(['import', 'again', 'altered'], (action) => textOf(recordOf(observation, action).result)),
         later: valueAt(recordOf(observation, 'later').result, ['stdout', 'completion', 'output']) ?? null,
         sessions: changedBetween(observation, ['import', 'again']).sessions ?? null,
       }),
@@ -495,7 +529,7 @@ export const collectionCursorExports: Scenario = {
         gone: [
           ['come later', 'from 20:00:00.000'],
           ['come nearer', 'from 17:01:00.000'],
-          ['edges', 'from 11:00:00.000'],
+          ['edges', 'from 09:56:59.999'],
           ['first of two', 'from 13:00:30.000'],
           ['one of a pair', 'from 15:02:00.000'],
           ['other of a pair', 'from 15:02:00.000'],
@@ -584,17 +618,18 @@ export const collectionCursorExports: Scenario = {
       // another one stands in its place, as long and as old, without one line and with another one.
       expected: {
         replaced: [
-          { session: 'from 05:45:00.000', tokIn: 6, tokOut: 0 },
           { session: 'from 06:00:00.000', tokIn: 8, tokOut: 0 },
           { session: 'from 06:10:00.000', tokIn: 0, tokOut: 4 },
           { session: 'from 06:20:00.000', tokIn: 4, tokOut: 0 },
           { session: 'from 23:00:00.000', tokIn: 0, tokOut: 77 },
+          IMPORTED_FIRST,
         ],
         restored: [{ session: 'from 23:00:00.000', tokIn: 77, tokOut: 0 }],
         settings: [
           { session: 'from 06:00:00.000', tokIn: 7, tokOut: 0 },
           { session: 'from 06:10:00.000', tokIn: 4, tokOut: 0 },
           { session: 'from 23:00:00.000', tokIn: 0, tokOut: 77 },
+          IMPORTED_FIRST,
         ],
       },
       id: 'collection.cursor-exports/export-that-is-replaced',
@@ -603,7 +638,7 @@ export const collectionCursorExports: Scenario = {
           namedIn(
             observation,
             action,
-            ['from 05:45:00.000', 'from 06:00:00.000', 'from 06:10:00.000', 'from 06:20:00.000', 'from 23:00:00.000'],
+            ['from 06:00:00.000', 'from 06:10:00.000', 'from 06:20:00.000', 'from 23:00:00.000', 'come later'],
             ['tokIn', 'tokOut'],
           ),
         ),
@@ -624,32 +659,36 @@ export const collectionCursorExports: Scenario = {
         reported: reportedIn(observation, 'stored', ['from 04:00:00.000Z', 'from 04:30:00.000Z']).map((session) =>
           pick(session, ['name', 'tokIn', 'costQuota']),
         ),
-        stored: rowsOf(observation, 'replaced', 'usage_rows')
+        stored: rowsOf(observation, 'one more', 'usage_rows')
           .map(({ active_date: last = null, token_total: tokens = null }) => [last, tokens])
           .filter(([last]) => String(last).startsWith(`${DAY}04`))
           .sort(),
       }),
     },
     {
-      expected: { back: 540, served: 540, short: 1 },
+      // The one without a column is read after all others. The last one has a letter that is none, and only the settings name it.
+      expected: { back: 540, restored: 540, served: 540, short: 1, unreadable: 1 },
       id: 'collection.cursor-exports/export-without-its-columns',
       project: (observation) =>
         byAction(
-          ['back', 'short', 'served'],
+          ['back', 'short', 'served', 'restored', 'unreadable'],
           (action) => namedIn(observation, action, ['worked'], ['tokIn'])[0]?.tokIn ?? null,
         ),
     },
     {
       expected: {
         asked: { code: 'command-failed', message: REASON },
+        blank: NOT_TAKEN,
         directory: NOT_TAKEN,
         empty: NOT_TAKEN,
+        half: NOT_TAKEN,
         latin: NOT_TAKEN,
         long: NOT_TAKEN,
         missing: NOT_TAKEN,
         other: NOT_TAKEN,
         // The names of the columns are in its first line, though none stands alone.
         together: [0, `Imported Cursor usage export: ${COPIES.refused}\n`, ''],
+        'without cost': NOT_TAKEN,
       },
       id: 'collection.cursor-exports/files-that-are-no-export',
       project: (observation) => ({
@@ -665,14 +704,15 @@ export const collectionCursorExports: Scenario = {
     {
       expected: {
         ...byAction(['later', 'unchanged', 'next hour'], () => ({ ...DETECTED, outcome: 'success', sessions: 26 })),
-        ...byAction(['let go', 'back', 'enabled', 'restored'], () => ({ ...DETECTED, sessions: 26 })),
+        ...byAction(['let go', 'back', 'enabled', 'restored'], () => ({ ...DETECTED, sessions: 27 })),
+        ...byAction(['short', 'unreadable'], () => ({ ...DETECTED, sessions: 13 })),
         cut: { ...DISABLED, availability: 'detected' },
         disabled: DISABLED,
-        gone: { ...DETECTED, sessions: 21 },
+        gone: { ...DETECTED, sessions: 22 },
         locked: { ...DETECTED, sessions: 0 },
-        replaced: { ...DETECTED, sessions: 37 },
-        settings: { ...DETECTED, sessions: 33 },
-        short: { ...DETECTED, sessions: 13 },
+        'one more': { ...DETECTED, sessions: 41 },
+        replaced: { ...DETECTED, sessions: 38 },
+        settings: { ...DETECTED, sessions: 37 },
       },
       id: 'collection.cursor-exports/source-states',
       project: (observation) =>
@@ -680,7 +720,7 @@ export const collectionCursorExports: Scenario = {
     },
     {
       expected: {
-        betrayed: (['import', 'later', 'locked', 'cut', 'short'] as const).map((action) => ({
+        betrayed: (['import', 'later', 'locked', 'cut', 'short', 'altered'] as const).map((action) => ({
           action,
           where: COPIES[action],
         })),
@@ -688,10 +728,10 @@ export const collectionCursorExports: Scenario = {
           ...byAction(['later', 'unchanged', 'next hour', 'disabled', 'cut'], () => []),
           ...byAction(['let go', 'gone', 'back', 'enabled'], () => [NO_INPUT, REFUSED_LINES]),
           locked: ['openDatabase: no number', NO_INPUT, 'cursorCsv.deferred: no number', REFUSED_LINES],
-          replaced: [NO_INPUT, 'cursorCsv.supersessionSkipped: no number', REFUSED_OF_OWNER],
+          ...byAction(['short', 'unreadable'], () => ['parseCursorCsv: no number']),
+          'one more': [NO_INPUT, 'cursorCsv.supersessionSkipped: no number', REFUSED_OF_OWNER],
           restored: [REFUSED_LINES],
-          settings: [NO_INPUT, REFUSED_OF_OWNER],
-          short: ['parseCursorCsv: no number'],
+          ...byAction(['settings', 'replaced'], () => [NO_INPUT, REFUSED_OF_OWNER]),
         },
       },
       id: 'collection.cursor-exports/what-was-left-out-is-said',
@@ -761,7 +801,8 @@ export const collectionCursorExports: Scenario = {
     await next('import', importing('July 14 (1).csv'));
     // A name alone is one in the directory that the command was given in.
     await next('again', cli('cursor', 'import', 'again'));
-    await write({ [LEFT_BEHIND]: { content: 'half of it', modifiedAt: written(0) } });
+    const half = { content: 'half of it', modifiedAt: written(0) };
+    await write({ [BEING_WRITTEN]: half, [LEFT_BEHIND]: half });
     await next('later', askingFor('sp\u00e4ter (2).CSV'));
     await collect('unchanged');
     await collect('next hour');
@@ -790,13 +831,16 @@ export const collectionCursorExports: Scenario = {
       besideEngine: true,
       kind: 'steps',
       steps: {
+        blank: importing('blank.csv'),
         directory: importing('.'),
         empty: importing('empty.csv'),
+        half: importing('half.csv'),
         latin: importing('latin.csv'),
         long: importing('long.csv'),
         missing: importing('nowhere.csv'),
         other: importing('exports.txt'),
         together: importing('together.csv'),
+        'without cost': importing('without-cost.csv'),
       },
     });
     await remove([COPIES.refused]);
@@ -805,9 +849,12 @@ export const collectionCursorExports: Scenario = {
     await configure(SETTINGS);
     await write(configuredAt(written(0)));
     await collect('settings');
-    await write(configuredLater(written(0)));
+    await write(configuredAgain(written(0)));
     await collect('replaced');
-    await configure({});
+    await write(CONFIGURED_LATER);
+    await collect('one more');
+    // A name of nobody asks for everybody.
+    await configure({ cursor: { user: '' } });
     await next('short', askingFor('short.csv'));
     await remove([COPIES.short, COPIES.later, COPIES.cut]);
     await next('served', () => ({
@@ -821,5 +868,12 @@ export const collectionCursorExports: Scenario = {
     }));
     await write({ [COPIES.later]: { content: GIVEN['sp\u00e4ter (2).CSV'], modifiedAt: written(0) } });
     await collect('restored');
+    await write(UNREADABLE);
+    await configure({ cursor: { usageExportPaths: ['./latin.csv'] } });
+    await collect('unreadable');
+    await configure({});
+    // Its name still says what was in it.
+    await write({ [COPIES.import]: { content: GIVEN.again.split('\n', 1).join(''), modifiedAt: written(0) } });
+    await next('altered', cli('cursor', 'import', 'again'));
   },
 };
