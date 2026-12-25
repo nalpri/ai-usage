@@ -15,17 +15,21 @@ import { pick, type Row, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
 import { MACHINE, machineFiles } from './synthetic';
 import {
+  AGAIN,
   BACK,
   CLAUDE_SESSIONS,
   EARLIER,
   FIRST,
+  GONE,
   HEAD,
   LATER,
   LATER_SESSIONS,
   LONG_HEAD,
+  LONGEST,
   MANY,
   MOST_NEW_FILES,
   NO_LONGER_THERE,
+  RESPELLED,
   readingGit,
   SECOND_CHECKOUT,
 } from './synthetic-checkouts';
@@ -36,8 +40,9 @@ const POLICY = '<home>/.config/ai-usage/config.json';
 
 /** Five minutes after the action before it. */
 const pass = (number: number): string => new Date(Date.UTC(2026, 6, 15, 10, number * 5)).toISOString();
-/** When the clock of the machine was set back: after the first look, and before the second one. */
-const SET_BACK = '2026-07-15T10:17:00.000Z';
+/** When the clock of the machine was set back: between two later looks, and then after the first and before the second. */
+const BETWEEN = '2026-07-15T10:55:00.000Z';
+const SET_BACK = '2026-07-15T10:17:00.123Z';
 
 const caseId = (name: string): string => `collection.checkouts/${name}`;
 const nameOf = (directory: JsonValue | undefined): string => String(directory).replace('/work/', '');
@@ -112,6 +117,14 @@ const ran = (action: string, observed: number, failed: number, message: string |
   source_id: SOURCE,
 });
 
+/** Looks after which it is seen when the counts had changed. */
+const SOME_LOOKS = ['first', 'later', 'fourth', 'many', 'between', 'set back'];
+/** Nothing up to one of them, and this date from then on. */
+const since = (action: string, date: string | null): Row => {
+  const start = SOME_LOOKS.indexOf(action);
+  return Object.fromEntries(SOME_LOOKS.map((name, index) => [name, start !== -1 && index >= start ? date : null]));
+};
+
 /** The directories that Desktop worked in, by their numbers. */
 const many = (first: number, last: number): string[] =>
   Array.from({ length: last - first + 1 }, (_, index) => `many-${first + index}`);
@@ -151,21 +164,22 @@ export const collectionCheckouts: Scenario = {
           ahead: 2,
           behind: 1,
           dirty: 1,
-          modified_count: 3,
-          staged_count: 3,
+          modified_count: 4,
+          staged_count: 4,
           untracked_count: 1,
           upstream: 'origin/main',
         }),
         clean: told(),
-        detached: told({ branch: null, head_sha: LONG_HEAD, last_commit_at: null }),
-        most: told({ dirty: 1, untracked_count: MOST_NEW_FILES }),
-        unborn: told({ dirty: 1, head_sha: null, last_commit_at: null, untracked_count: 1 }),
-        undated: told({ last_commit_at: null }),
+        [RESPELLED]: told(),
+        detached: told({ branch: null, head_sha: LONG_HEAD, last_commit_at: '2026-01-01T02:00:00.000Z' }),
+        most: told({ dirty: 1, last_commit_at: null, untracked_count: MOST_NEW_FILES }),
+        unborn: told({ branch: LONGEST, dirty: 1, head_sha: null, last_commit_at: null, untracked_count: 1 }),
+        undated: told({ last_commit_at: null, upstream: 'origin/main' }),
       },
       id: caseId('what-git-says'),
       project: (observation) => {
         const found = foundIn(observation, 'first');
-        const names = ['changed', 'clean', 'detached', 'most', 'unborn', 'undated'];
+        const names = ['changed', 'clean', RESPELLED, 'detached', 'most', 'unborn', 'undated'];
         return Object.fromEntries(names.map((name) => [name, pick(found[name] ?? {}, WHAT_GIT_SAYS)]));
       },
     },
@@ -173,11 +187,15 @@ export const collectionCheckouts: Scenario = {
       // Nothing is said of what could not be told, not even what Git said of it before it was cut. A look that found a
       // branch with too long a name is not stored at all.
       expected: {
+        '/': 'not-a-repository',
         apart: 'invalid',
         endless: 'invalid',
         file: 'missing',
-        gone: 'missing',
+        followed: 'not stored',
+        [GONE]: 'missing',
         hangs: 'timeout',
+        killed: 'invalid',
+        latin: 'invalid',
         long: 'not stored',
         missing: 'missing',
         headless: 'invalid',
@@ -206,12 +224,15 @@ export const collectionCheckouts: Scenario = {
       expected: {
         first: [
           ...EVERY_TIME,
-          ...['clean', 'undated'],
+          ...['/', RESPELLED, 'clean', 'undated'],
           ...[
             'apart',
             'endless',
+            'followed',
             'hangs',
             'headless',
+            'killed',
+            'latin',
             'long',
             'most',
             'nameless',
@@ -234,13 +255,14 @@ export const collectionCheckouts: Scenario = {
     {
       // Nothing it is asked changes a checkout, goes to a server, or waits for a person. Without a commit there is no date.
       expected: {
-        dated: [...EVERY_TIME, 'clean', 'long', 'most', 'undated'].sort(),
+        dated: [...EVERY_TIME, RESPELLED, 'clean', 'followed', 'long', 'most', 'undated'].sort(),
         directories: ['/work'],
         questions: ['log -1 --format=%cI', 'status --porcelain=v2 --branch --untracked-files=normal'],
         settings: ['--no-optional-locks -c core.fsmonitor=false -c maintenance.auto=false -c gc.auto=0'],
         variables: [
           {
             GIT_CONFIG_GLOBAL: null,
+            GIT_CONFIG_NOSYSTEM: null,
             GIT_NO_LAZY_FETCH: '1',
             GIT_OPTIONAL_LOCKS: '0',
             GIT_TERMINAL_PROMPT: '0',
@@ -249,6 +271,7 @@ export const collectionCheckouts: Scenario = {
             LC_ALL: 'C',
             TMPDIR: null,
             XDG_CONFIG_HOME: '<home>/.config',
+            XDG_DATA_HOME: '<home>/.local/share',
           },
         ],
       },
@@ -262,33 +285,52 @@ export const collectionCheckouts: Scenario = {
           directories: eachOnce(surroundings.map(({ directory }) => directory ?? null)),
           questions: eachOnce(calls.map(({ arguments: given }) => given.slice(given.indexOf('-C') + 2).join(' '))),
           settings: eachOnce(calls.map(({ arguments: given }) => given.slice(0, given.indexOf('-C')).join(' '))),
-          variables: eachOnce(surroundings.map(({ directory: _, ...variables }) => variables)),
+          variables: eachOnce(surroundings.map(({ directory: _, TZ: __, ...variables }) => variables)),
         };
       },
     },
     {
-      // Neither another commit nor a count that was unknown before is a change of the counts. The date outlives the look
-      // that found it, and one that is made with an earlier clock does not move it. The one that was away in between is
-      // compared with what it was before, and changed twice.
+      // Neither another commit nor a count that is unknown, now or before, is a change of the counts. The date outlives the
+      // look that found it. One with an earlier clock does not move it when it comes before all that are kept, and does
+      // when it says between two of them what the later one says. The one that was away in between is compared with what
+      // it was before, and changed twice.
       expected: {
-        away: { first: null, fourth: pass(8), later: null, many: pass(13), 'set back': pass(13) },
-        changed: { first: null, fourth: pass(4), later: pass(4), many: pass(4), 'set back': pass(4) },
-        clean: { first: null, fourth: null, later: null, many: null, 'set back': null },
-        undated: { first: null, fourth: null, later: null, many: null, 'set back': null },
+        away: {
+          first: null,
+          later: null,
+          fourth: pass(8),
+          many: pass(13),
+          between: BETWEEN,
+          'set back': BETWEEN,
+        },
+        changed: since('later', pass(4)),
+        clean: since('set back', pass(4)),
+        gardens: since('later', pass(4)),
+        'gardens/packages/web': { ...since('fourth', pass(8)), later: pass(4) },
+        undated: since('never', null),
       },
       id: caseId('when-counts-changed'),
       project: (observation) =>
         Object.fromEntries(
-          ['away', 'changed', 'clean', 'undated'].map((name) => [
+          ['away', 'changed', 'clean', 'gardens', 'gardens/packages/web', 'undated'].map((name) => [
             name,
             Object.fromEntries(
-              ['first', 'later', 'fourth', 'many', 'set back'].map((action) => [
-                action,
-                keptOf(observation, action, name).at(-1)?.counts_changed_at ?? null,
-              ]),
+              SOME_LOOKS.map((action) => [action, keptOf(observation, action, name).at(-1)?.counts_changed_at ?? null]),
             ),
           ]),
         ),
+    },
+    {
+      // The first one is kept, although the second one found a new file: nothing in the store is another one.
+      expected: { asked: ['between', 'between again'], stored: ['between'] },
+      id: caseId('two-looks-at-one-moment'),
+      project: (observation) => {
+        const looks = ['between', 'between again'];
+        return {
+          asked: looks.filter((action) => askedFor(observation, action, 'status').includes('away')),
+          stored: looks.filter((action) => recordOf(observation, action).written !== undefined),
+        };
+      },
     },
     {
       // One of them is enough to be a change, whichever it is, and a file is enough to be dirty.
@@ -298,11 +340,12 @@ export const collectionCheckouts: Scenario = {
         [SECOND_CHECKOUT]: told({ counts_changed_at: pass(4), dirty: 1, untracked_count: 1 }),
         gardens: told({ ahead: 3, behind: 1, counts_changed_at: pass(4), upstream: 'origin/main' }),
         'gardens/packages/web': told({ ahead: 2, behind: 2, counts_changed_at: pass(4), upstream: 'origin/main' }),
+        missing: told({ counts_changed_at: null, dirty: 1, modified_count: 1 }),
       },
       id: caseId('each-count-on-its-own'),
       project: (observation) => {
         const found = foundIn(observation, 'later');
-        const names = ['beds', 'fields', SECOND_CHECKOUT, 'gardens', 'gardens/packages/web'];
+        const names = ['beds', 'fields', SECOND_CHECKOUT, 'gardens', 'gardens/packages/web', 'missing'];
         return Object.fromEntries(
           names.map((name) => [name, pick(found[name] ?? {}, [...WHAT_GIT_SAYS, 'counts_changed_at'])]),
         );
@@ -324,22 +367,30 @@ export const collectionCheckouts: Scenario = {
         ),
     },
     {
-      // A branch whose name is too long to be stored counts as observed all the same.
+      // A branch whose name is too long to be stored counts as observed all the same. The date of a run has whole seconds,
+      // although those of its looks have more.
       expected: {
-        first: ran(pass(3), 13, 8, '3 known paths no longer exist. 1 known path is not a repository.'),
+        first: ran(pass(3), 15, 10, '3 known paths no longer exist. 2 known paths are not repositories.'),
         later: ran(pass(4), 9, 0, '1 known path no longer exists. 2 known paths are not repositories.'),
-        many: ran(
-          pass(13),
+        many: ran(pass(13), 8, 0, '91 known paths no longer exist. 1 known path is not a repository.'),
+        between: ran(
+          BETWEEN,
           8,
           0,
           'Observed the first 100 of 103 candidate checkouts. 91 known paths no longer exist. 1 known path is not a repository.',
         ),
         nothing: ran(pass(0), 0, 0, null),
+        'set back': ran(
+          '2026-07-15T10:17:00.000Z',
+          11,
+          0,
+          'Observed the first 100 of 106 candidate checkouts. 88 known paths no longer exist. 1 known path is not a repository.',
+        ),
       },
       id: caseId('what-a-run-says'),
       project: (observation) =>
         Object.fromEntries(
-          ['nothing', 'first', 'later', 'many'].map((action) => [
+          ['nothing', 'first', 'later', 'many', 'between', 'set back'].map((action) => [
             action,
             rowsOf(observation, action, 'work_fact_run_state').find(({ source_id }) => source_id === SOURCE) ?? null,
           ]),
@@ -348,14 +399,15 @@ export const collectionCheckouts: Scenario = {
     {
       expected: {
         disabled: state('<absent>', { outcome: 'not-run', reason: 'policy-disabled' }),
-        first: state(25),
-        many: state(100, { outcome: 'warning', warnings: ['checkouts-truncated: 100'] }),
+        between: state(100, { outcome: 'warning', warnings: ['checkouts-truncated: 100'] }),
+        first: state(30),
+        many: state(100),
         nothing: state(0),
       },
       id: caseId('source-states'),
       project: (observation) =>
         Object.fromEntries(
-          ['nothing', 'first', 'disabled', 'many'].map((action) => {
+          ['nothing', 'first', 'disabled', 'many', 'between'].map((action) => {
             const warnings = warningsIn(observation, action, SOURCE, ALL_SOURCES);
             const found = sourceStateIn(observation, action, SOURCE, ALL_SOURCES);
             return [action, warnings.length === 0 ? found : { ...found, warnings }];
@@ -364,21 +416,25 @@ export const collectionCheckouts: Scenario = {
     },
     {
       // First those that are there, then the ones that Desktop worked in last, then the ones of the report: the one with
-      // the most Sessions first. With the earlier clock three more are there, and one of Desktop is left out.
+      // the most Sessions first. With the earliest clock three more are there, and one of Desktop is left out.
       expected: {
+        between: {
+          missing: ['file', 'file/below', ...many(100, 186), 'yard/äpfel', 'zucchini'],
+          there: [...EVERY_TIME, 'last'].sort(),
+        },
         many: {
-          missing: [...many(100, 188), 'yard/apples', 'zucchini'].sort(),
+          missing: ['Beans', 'file', 'file/below', GONE, ...many(103, 186), 'yard/äpfel', 'yellow/äpfel', 'zucchini'],
           there: [...EVERY_TIME, 'last'].sort(),
         },
         'set back': {
-          missing: many(101, 188),
+          missing: ['file', 'file/below', ...many(101, 186)],
           there: [...EVERY_TIME, 'clean', 'last', 'missing', 'undated'].sort(),
         },
       },
       id: caseId('too-many-directories'),
       project: (observation) =>
         Object.fromEntries(
-          ['many', 'set back'].map((action) => {
+          ['many', 'between', 'set back'].map((action) => {
             const found = Object.entries(foundIn(observation, action));
             const missing = found.filter(([, { outcome }]) => outcome === 'missing').map(([name]) => name);
             return [action, { missing: missing.sort(), there: askedFor(observation, action, 'status') }];
@@ -429,6 +485,9 @@ export const collectionCheckouts: Scenario = {
     await write(MANY);
     await run('registry again', DESKTOP);
     await run('many');
+    await run('between', SOURCE, BETWEEN);
+    await write(AGAIN);
+    await run('between again', SOURCE, BETWEEN);
     await write(EARLIER);
     await run('set back', SOURCE, SET_BACK);
   },

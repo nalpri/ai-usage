@@ -7,11 +7,13 @@ const SESSIONS = 'packages/usage-engine-runtime/src/desktop-work-fact-wake.ts';
 const STORE = 'packages/usage-store/src/work-fact-store.ts';
 
 /** Every action in which Git is asked about the checkouts of Sessions, and every one from the first of them on. */
-const LOOKS = ['first', 'later', 'enable', 'fourth', 'fifth', 'sixth', 'many', 'set back'];
+const LOOKS = ['first', 'later', 'enable', 'fourth', 'fifth', 'sixth', 'many', 'between', 'between again', 'set back'];
 const STORED = [
   ...['first', 'later', 'disable', 'disabled', 'enable', 'fourth', 'fifth', 'sixth'],
-  ...['histories again', 'registry again', 'many', 'set back'],
+  ...['histories again', 'registry again', 'many', 'between', 'set back'],
 ];
+/** Those with more directories than are looked at. */
+const TOO_MANY = ['between', 'between again', 'set back'];
 const since = (action: string): readonly string[] => STORED.slice(STORED.indexOf(action));
 
 export const CHECKOUT_MUTATIONS: readonly Mutation[] = [
@@ -23,8 +25,8 @@ export const CHECKOUT_MUTATIONS: readonly Mutation[] = [
       to: '    const modifiedCount = parsed.modified;',
     },
     id: 'conflict-is-no-change',
-    invariants: ['what-git-says'],
-    parity: { 'parity.stored': STORED.slice(0, STORED.indexOf('sixth')) },
+    invariants: ['each-count-on-its-own', 'what-git-says'],
+    parity: { 'parity.stored': STORED },
     scenario: collectionCheckouts,
   },
   {
@@ -91,7 +93,7 @@ export const CHECKOUT_MUTATIONS: readonly Mutation[] = [
     },
     id: 'directories-that-are-gone-take-the-place-of-others',
     invariants: ['too-many-directories', 'what-a-run-says'],
-    parity: { 'parity.calls': ['many', 'set back'], 'parity.stored': ['many', 'set back'] },
+    parity: { 'parity.calls': TOO_MANY, 'parity.stored': ['between', 'set back'] },
     scenario: collectionCheckouts,
   },
   {
@@ -103,7 +105,7 @@ export const CHECKOUT_MUTATIONS: readonly Mutation[] = [
     },
     id: 'directories-that-were-left-out-are-no-warning',
     invariants: ['source-states'],
-    parity: { 'parity.result': ['many', 'set back'] },
+    parity: { 'parity.result': TOO_MANY },
     scenario: collectionCheckouts,
   },
   {
@@ -162,10 +164,10 @@ export const CHECKOUT_MUTATIONS: readonly Mutation[] = [
       to: '          db.query("UPDATE usage_store_metadata SET value = value + 1 WHERE key = \'generation\'").run();\n          for (const key of touched.values()) {\n            updateCheckoutCountChanges(',
     },
     id: 'every-look-is-news-to-the-store',
-    invariants: ['no-look-makes-another-report'],
+    invariants: ['no-look-makes-another-report', 'two-looks-at-one-moment'],
     parity: {
       'parity.result': ['nothing', ...LOOKS],
-      'parity.stored': ['nothing', 'histories', 'registry', ...STORED],
+      'parity.stored': ['nothing', 'histories', 'registry', ...STORED, 'between again'],
     },
     scenario: collectionCheckouts,
   },
