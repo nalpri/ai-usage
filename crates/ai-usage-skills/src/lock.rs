@@ -105,11 +105,11 @@ impl<'a> Held<'a> {
             heartbeat: None,
         };
         let owner = Owner::new(clock);
-        owner.sign(&file)?;
+        owner.sign(&file, owner.created)?;
         let (until, ended) = mpsc::channel::<()>();
         let beat = move || {
             while ended.recv_timeout(HEARTBEAT) == Err(RecvTimeoutError::Timeout) {
-                owner.sign(&file)?;
+                owner.sign(&file, owner.clock.now().into())?;
             }
             Ok(())
         };
@@ -164,10 +164,10 @@ impl Owner {
     }
 
     /// Every line of one owner is as long as the others, so that none is ever read half.
-    fn sign(&self, lock: &File) -> io::Result<()> {
+    fn sign(&self, lock: &File, alive: Instant) -> io::Result<()> {
         let line = json!({
             "createdAt": self.created,
-            "heartbeatAt": Instant::from(self.clock.now()),
+            "heartbeatAt": alive,
             "hostname": host_name(),
             "ownerId": self.id,
             "pid": getpid().as_raw_nonzero(),
