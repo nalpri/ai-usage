@@ -11,12 +11,13 @@ const RECENT: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 /// Those that say something of all histories, not of one that was read. They come first, for a collector may have as many
 /// others as a source shows.
-const FIRST: [&str; 5] = [
+const FIRST: [&str; 6] = [
     "claude.settings",
     super::desktop_sessions::WAKE_READ_FAILED,
     super::session_rows::LAUNCHES_REFUSED,
     super::session_rows::EMITTED_AND_RETIRED,
     super::session_rows::NOT_RETIRED,
+    super::session_rows::NOT_SUPERSEDED,
 ];
 
 /// The first warnings, as many as a source may have, about the source of this label.
@@ -36,6 +37,11 @@ pub(super) fn told(label: &str, warnings: impl IntoIterator<Item = CollectionWar
 /// A count that can be told: none at all is no count, and neither is one that nobody believes.
 fn told_count(count: Option<u64>) -> Option<u64> {
     count.filter(|count| (1..=LARGEST_COUNT).contains(count))
+}
+
+/// For a sentence that is told without its count as well.
+fn or_some(count: Option<u64>) -> String {
+    count.map_or_else(|| "some".to_owned(), |count| count.to_string())
 }
 
 /// `None` when nothing is known to say of the operation, or when the count that it needs is missing.
@@ -111,6 +117,17 @@ fn sentence(label: &str, warning: &CollectionWarning) -> Option<String> {
         "cursor.workspaceStorage" => {
             format!("{label} read only part of the workspace storage; some sessions carry no project.")
         }
+        "cursorCsv.deferred" => {
+            format!("{label} did not reconcile the usage export because the Cursor database could not be read.")
+        }
+        "cursorCsv.input" => format!("{label}: a configured usage export path does not exist."),
+        "cursorCsv.sourceTurnsSkipped" => format!(
+            "{label} did not record the source turns of {} row(s) above the per-row turn bound; an older export row holding those turns may count them a second time.",
+            or_some(rejected)
+        ),
+        "cursorCsv.supersessionSkipped" => {
+            format!("{label} skipped replacing export rows this pass; the older rows stay active.")
+        }
         "deferredUsageOwnership" => {
             format!(
                 "{label} held back {} child session(s) until their parent history can be read.",
@@ -126,9 +143,9 @@ fn sentence(label: &str, warning: &CollectionWarning) -> Option<String> {
             rejected?
         ),
         super::session_rows::LAUNCHES_REFUSED => {
-            let sessions = rejected.map_or_else(|| "some".to_owned(), |rejected| rejected.to_string());
             format!(
-                "{label}: the usage store refused the launch evidence of {sessions} session(s); it was not stored this pass and usage is unaffected."
+                "{label}: the usage store refused the launch evidence of {} session(s); it was not stored this pass and usage is unaffected.",
+                or_some(rejected)
             )
         }
         "malformedHistoryLine" => format!(
@@ -151,6 +168,10 @@ fn sentence(label: &str, warning: &CollectionWarning) -> Option<String> {
                 rejected?
             )
         }
+        super::session_rows::NOT_SUPERSEDED => format!(
+            "The usage store refused {} {label} row replacement(s); the older rows stay active.",
+            rejected?
+        ),
         "skillObservationTruncated" => {
             format!("{label} read only part of the skill observations; their count is a lower bound.")
         }

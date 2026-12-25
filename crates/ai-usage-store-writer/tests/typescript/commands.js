@@ -1,4 +1,5 @@
 /** What the operator does to the tasks of Work, one command after another, for `golden/commands.jsonl`. */
+import { Database } from 'bun:sqlite';
 import {
   answerOf,
   BRANCH,
@@ -424,6 +425,14 @@ const RULES = {
       observe(database, 2, { head_ref: 'fix/KEY-12/beans', observed_at: iso(START) });
     }),
   ],
+  'a task with words that no task can have': [
+    create('Plant the beans', { objective: 'o'.repeat(513) }),
+    create('Plant the beans', { objective: ' ' }),
+    create('Plant the beans', { projectLabel: 'p'.repeat(201) }),
+    create('Plant the beans', { projectLabel: '\u{feff}' }),
+    create('t'.repeat(201)),
+    create('t'.repeat(200), { objective: 'o'.repeat(512), projectLabel: 'p'.repeat(200) }),
+  ],
 };
 
 const eight = Object.fromEntries(many(9, (at) => [`t${at}`, {}]));
@@ -541,6 +550,15 @@ const randomRound = (round) => (database) => {
 };
 
 /** Gives the command, and instead of a random one the first combination that is offered when the round says so. */
+const placeOf = (dbPath, id) => {
+  const database = new Database(dbPath, { readonly: true });
+  try {
+    const { place } = database.query('SELECT rowid AS place FROM work_threads WHERE thread_id = ?').get(id);
+    return `made at ${place}`;
+  } finally {
+    database.close();
+  }
+};
 const act = async (dbPath, facts) => {
   const { command, machine = DESK, now: ms, offers } = facts;
   if (offers) {
@@ -568,8 +586,8 @@ const act = async (dbPath, facts) => {
     const { currentRevision, failure, message } = answer;
     return { failure, message, ...(currentRevision === null ? {} : { revision: currentRevision }) };
   }
-  // The identity of a new task is another one in each run.
-  const own = facts.command.op === 'create' ? 'made' : answer.threadId;
+  // The identity of a new task is another one in each run, so that its place among the tasks tells which one it is.
+  const own = facts.command.op === 'create' ? placeOf(dbPath, answer.threadId) : answer.threadId;
   return { applied: answer.applied, revision: answer.followRevision, ...(own === null ? {} : { task: own }) };
 };
 

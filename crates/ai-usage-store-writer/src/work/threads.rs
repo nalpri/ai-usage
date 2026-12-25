@@ -87,6 +87,7 @@ pub(super) const fn comparable(kind: LinkKind) -> &'static str {
     }
 }
 
+/// Links something to a task. The key is stored as links compare it, however it was found.
 pub(super) fn link(
     store: &Connection,
     thread: &str,
@@ -104,7 +105,7 @@ pub(super) fn link(
             new_id(),
             thread,
             kind.as_str(),
-            key,
+            work_link::canonical(kind, key),
             provenance.as_str(),
             at.to_string()
         ])?;

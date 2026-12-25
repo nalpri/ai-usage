@@ -341,6 +341,15 @@ The Skills that a Session was offered, and the ones that its commands read
 belongs in `codex-fixed-skills.js`. The commands that read files, and what their flags take, are the table in
 `codex_sessions/skills/flags.rs`: a command with a flag that is not in it tells of no Skill.
 
+The limits that the same rollouts hold are read apart from the Sessions, a little in each pass
+(`packages/local-collectors/src/codex-quota-history.ts`). A form of a line, or of a file between two passes, belongs in
+the fixed ones of `make-codex-limits.js`:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-codex-limits.js
+cargo test -p ai-usage-sources --test codex_limits -- --include-ignored
+```
+
 `opencode_sessions` does the same for homes with databases of OpenCode. A home of your own belongs in
 `opencode-fixed-homes.js`, and the engine keeps what it read of a database with its price here too:
 

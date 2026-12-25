@@ -2,16 +2,20 @@
   "version": 1,
   "scenarios": [
     "cli.portable-files",
+    "cli.reports",
     "collection.checkouts",
     "collection.checkouts-without-git",
     "collection.claude-histories",
     "collection.codex-histories",
+    "collection.codex-quotas",
+    "collection.cursor-exports",
     "collection.cursor-histories",
     "collection.desktop-registry",
     "collection.pull-requests",
     "collection.pull-requests-refused",
     "collection.pull-requests-too-slow",
     "collection.pull-requests-without-gh",
+    "collection.rtk-savings",
     "collection.skills",
     "config.invalid-values",
     "engine.command-refusal",
@@ -22,6 +26,8 @@
     "quota.window-coverage",
     "report.pinned-revision",
     "web.file-transfer",
-    "web.work"
+    "web.work",
+    "work.pull-request-waits",
+    "work.pull-requests"
   ]
 }

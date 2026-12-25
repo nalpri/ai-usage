@@ -76,7 +76,7 @@ fn import_quota() -> Result<(), SeamError> {
             .items
             .into_iter()
             .map(|item| QuotaItem {
-                observation: item.observation,
+                observation: item.observation.into(),
                 source_event_key: item.source_event_key,
             })
             .collect(),

@@ -63,8 +63,12 @@ fn told(machine: &Machine) -> Vec<Value> {
     let events = story::events(machine).into_iter();
     events
         .filter(|event| event["annotations"]["command"] == "work-thread")
-        .map(|mut event| event["error"].take())
+        .map(|event| json!([event["outcome"], event["error"]]))
         .collect()
+}
+
+fn done() -> Value {
+    json!(["success", null])
 }
 
 /// Every command that the store keeps, the first one first.
@@ -109,7 +113,7 @@ async fn a_command_that_comes_again_changes_nothing_more() {
     assert_eq!(engine.stop().await, (Some(0), String::new()));
     assert_eq!(kept(&machine), [identity(1), identity(2)]);
 
-    assert_eq!(told(&machine), vec![Value::Null; 5], "a refusal is an answer");
+    assert_eq!(told(&machine), vec![done(); 5], "a refusal is an answer");
 }
 
 /// It belongs to this machine, and has the time of the command.
@@ -148,7 +152,7 @@ async fn an_answer_that_cannot_be_read_again_is_told_as_a_failure_of_the_store()
     assert_eq!(ask(&machine, &create(1, "Beans")).await, Err(ErrorCode::CommandFailed));
     assert_eq!(engine.stop().await, (Some(0), String::new()));
     let corrupt = json!({ "tag": "UsageStoreError", "code": "corrupt", "operation": "work-thread" });
-    assert_eq!(told(&machine), [Value::Null, corrupt]);
+    assert_eq!(told(&machine), [done(), json!(["failure", corrupt])]);
 }
 
 /// No client reads an answer with more words than the protocol allows. The store keeps it, as it was decided.
@@ -192,10 +196,7 @@ async fn a_refusal_with_too_many_words_is_a_failure() {
     }
     assert_eq!(engine.stop().await, (Some(0), String::new()));
     assert_eq!(kept(&machine), (1..=5).map(identity).collect::<Vec<_>>());
-    let failed = json!({ "tag": "Error" });
-    let nothing = Value::Null;
-    assert_eq!(
-        told(&machine),
-        [&nothing, &nothing, &nothing, &nothing, &failed, &failed].map(Clone::clone)
-    );
+    let failed = json!(["failure", { "tag": "Error" }]);
+    assert_eq!(told(&machine)[..4], [(); 4].map(|()| done()));
+    assert_eq!(told(&machine)[4..], [failed.clone(), failed]);
 }

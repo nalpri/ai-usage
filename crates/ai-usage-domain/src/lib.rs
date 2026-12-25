@@ -27,6 +27,7 @@ pub mod pull_request;
 pub mod quota;
 pub mod served_row;
 pub mod skill_observation;
+pub mod source_turn;
 pub mod stored_row;
 pub mod text;
 pub mod text_order;

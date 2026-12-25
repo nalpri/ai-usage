@@ -147,7 +147,15 @@ impl Given<'_> {
     }
 }
 
-fn act(writer: &mut StoreWriter, _: &Path, facts: &Facts) -> Value {
+fn place_of(store: &Path, id: &str) -> String {
+    let store = Connection::open(store).unwrap();
+    let place = store.query_row("SELECT rowid FROM work_threads WHERE thread_id = ?", [id], |row| {
+        row.get::<_, i64>(0)
+    });
+    format!("made at {}", place.unwrap())
+}
+
+fn act(writer: &mut StoreWriter, store: &Path, facts: &Facts) -> Value {
     let command = Given(&facts.command).command();
     let machine = facts.machine.as_deref().unwrap_or(MACHINE);
     let result = match carry_out(writer, machine, &command, Instant::parse(&facts.now).unwrap()) {
@@ -163,8 +171,9 @@ fn act(writer: &mut StoreWriter, _: &Path, facts: &Facts) -> Value {
         } => json!({
             "applied": applied,
             "revision": follow_revision,
-            // The identity of a new task is another one in each run.
-            "task": thread_id.map(|id| if is_new { "made".to_owned() } else { id }),
+            // The identity of a new task is another one in each run, so that its place among the tasks tells which one it
+            // is.
+            "task": thread_id.map(|id| if is_new { place_of(store, &id) } else { id }),
         }),
         WorkThreadResult::Refused {
             current_revision,

@@ -1,6 +1,6 @@
 /** What happens to a home between two collections. `tests/databases/mod.rs` does the same with it. */
 import { Database } from 'bun:sqlite';
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 /** The databases that somebody holds open, so that what was written last is only in the log. */
@@ -11,7 +11,10 @@ const close = (target) => {
 };
 
 /** `{home}` in a text, in a link or in a statement is the home itself. */
-export const apply = (home, { path: name, sql, isOpen = false, isLocked = false, text, link, isGone = false }) => {
+export const apply = (
+  home,
+  { path: name, sql, isOpen = false, isLocked = false, text, hex, modified, link, isGone = false },
+) => {
   const target = path.join(home, name);
   const placed = (value) => value.replaceAll('{home}', home);
   close(target);
@@ -38,7 +41,10 @@ export const apply = (home, { path: name, sql, isOpen = false, isLocked = false,
   if (link !== undefined) {
     symlinkSync(placed(link), target);
   } else if (!isGone) {
-    writeFileSync(target, text);
+    writeFileSync(target, hex === undefined ? text : Buffer.from(hex, 'hex'));
+    if (modified !== undefined) {
+      utimesSync(target, modified / 1000, modified / 1000);
+    }
   }
 };
 
