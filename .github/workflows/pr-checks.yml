@@ -237,6 +237,7 @@ jobs:
           cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
           SEED=163 cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
           cargo test --locked --package ai-usage-store-writer --test branches -- --ignored
+          cargo test --locked --package ai-usage-store-writer --test commands -- --ignored
           HOMES=100 cargo test --locked --package ai-usage-sources --test codex_sessions -- --ignored
           HOMES=100 cargo test --locked --package ai-usage-sources --test opencode_sessions -- --ignored
           HOMES=100 cargo test --locked --package ai-usage-sources --test cursor_sessions -- --ignored

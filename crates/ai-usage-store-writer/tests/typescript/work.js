@@ -37,6 +37,8 @@ const TABLES = [
   'work_thread_links',
   'work_thread_events',
   'work_thread_combinations',
+  'work_thread_commands',
+  'work_jira_intake',
   'work_session_branches',
   'work_session_branch_builds',
   'work_branch_reconciliation',
@@ -321,7 +323,7 @@ const linkAtRandom = (database, thread, now) => {
   }
   if (chance(0.1)) {
     database.run(
-      "UPDATE work_threads SET follow_state = 'done', done_at = ?, waiting_on_json = NULL WHERE thread_id = ?",
+      "UPDATE work_threads SET follow_state = 'done', done_at = ?, waiting_for = NULL, waiting_on_json = NULL WHERE thread_id = ?",
       [iso(now), thread],
     );
   }

@@ -16,6 +16,7 @@
     "config.invalid-values",
     "engine.command-refusal",
     "engine.told-to-end",
+    "engine.work-commands",
     "quota.provider-poll",
     "quota.two-accounts",
     "quota.window-coverage",

@@ -342,9 +342,10 @@ impl Reconciliation<'_> {
         let thread = NewThread {
             machine_id: self.facts.machine_id,
             title: &cut(title.unwrap_or(branch.branch), MAX_TITLE),
-            project: &cut(&candidate.repository, MAX_TITLE),
-            intent: TaskIntent::Change,
-            origin: Linked::Branch(&candidate.key),
+            objective: None,
+            project: Some(&cut(&candidate.repository, MAX_TITLE)),
+            intent: Some(TaskIntent::Change),
+            origin: Some(Linked::Branch(&candidate.key)),
             began_at,
         }
         .store(self.store, self.now)?;

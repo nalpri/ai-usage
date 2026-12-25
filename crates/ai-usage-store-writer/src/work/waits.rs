@@ -12,14 +12,14 @@ use ai_usage_domain::pull_request::{PullRequestLink, PullRequestLook, State};
 use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::cut;
 use ai_usage_domain::work_link::canonical;
-use ai_usage_domain::work_thread::{LinkKind, Wait, WaitKind};
+use ai_usage_domain::work_thread::{FollowState, LinkKind, Wait, WaitKind, WorkThread};
 use ai_usage_platform::time_zone;
 use ai_usage_store::work::threads::{OPERATION, answering_for, invalid};
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::Timestamp;
 use rusqlite::{Connection, Rows, params};
 
-use super::threads::{Happened, note, touch};
+use super::threads::{Happened, note, save};
 use crate::StoreWriter;
 
 const READ_WAITS: &str = "queryWorkThreadWaitCandidates";
@@ -290,9 +290,9 @@ fn end_waits(
     writer.transaction(END_WAITS, |store| {
         let mut unproven = 0;
         for waiting in waiting {
-            if !is_still_waiting(store, machine_id, waiting)? {
+            let Some(thread) = still_waiting(store, machine_id, waiting)? else {
                 continue;
-            }
+            };
             let mut facts = waiting.facts.clone();
             for (key, fact) in seen {
                 if *key == waiting.key && fact.looked_at <= now {
@@ -309,14 +309,14 @@ fn end_waits(
                 }
                 Ended::Not => continue,
             };
-            store
-                .prepare_cached(
-                    "UPDATE work_threads SET follow_state = 'following', follow_revision = follow_revision + 1,
-                       waiting_for = NULL, waiting_on_json = NULL
-                     WHERE thread_id = ?",
-                )?
-                .execute([&waiting.thread_id])?;
-            touch(store, &waiting.thread_id, now)?;
+            let next = WorkThread {
+                follow_state: FollowState::Following,
+                revision: thread.revision + 1,
+                waiting_for: None,
+                waiting_on: None,
+                ..thread
+            };
+            save(store, &next, now)?;
             let happened = Happened::WaitedLongEnough {
                 key: &waiting.key,
                 reason: &reason,
@@ -327,11 +327,12 @@ fn end_waits(
     })
 }
 
-fn is_still_waiting(store: &Connection, machine_id: &str, waiting: &Waiting) -> Result<bool, StoreFailure> {
+/// The task, unless somebody changed it since.
+fn still_waiting(store: &Connection, machine_id: &str, waiting: &Waiting) -> Result<Option<WorkThread>, StoreFailure> {
     // One that was combined into another one since is not the task that answers for it.
     let thread = answering_for(store, &waiting.thread_id)?.filter(|thread| thread.id == waiting.thread_id);
     let Some(thread) = thread else {
-        return Ok(false);
+        return Ok(None);
     };
     let is_same = |wait: &Wait| {
         wait.kind == waiting.kind
@@ -342,14 +343,15 @@ fn is_still_waiting(store: &Connection, machine_id: &str, waiting: &Waiting) -> 
         || thread.revision != waiting.revision
         || !thread.waiting_on.as_ref().is_some_and(is_same)
     {
-        return Ok(false);
+        return Ok(None);
     }
     let mut linked = store.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM work_thread_links WHERE link_id = ?1 AND detached_at IS NULL AND thread_id IN (
            SELECT ?2 UNION ALL SELECT member_thread_id FROM work_thread_combinations
            WHERE kept_thread_id = ?2 AND separated_at IS NULL))",
     )?;
-    Ok(linked.query_row([&waiting.link_id, &thread.id], |row| row.get(0))?)
+    let is_linked: bool = linked.query_row([&waiting.link_id, &thread.id], |row| row.get(0))?;
+    Ok(is_linked.then_some(thread))
 }
 
 enum Ended {
