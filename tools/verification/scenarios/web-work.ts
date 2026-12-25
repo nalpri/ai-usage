@@ -4,6 +4,7 @@ import type { Scenario } from '../replay/replay';
 import { answersOf, effectsOfActions, pick, type Row } from './projections';
 import { sharedCases } from './shared-cases';
 import { machineFiles } from './synthetic';
+import { MORE_CASES, MORE_READS, readMore } from './web-work-more';
 import { RULES_CASES, RULES_READS, readRules } from './web-work-rules';
 import {
   activityOf,
@@ -70,6 +71,7 @@ export const REFUSED = {
   'a page and a half': () => list({ limit: 1.5 }),
   'a page of nothing': () => list({ limit: 0 }),
   'a page that is too large': () => list({ limit: 101 }),
+  'a search of a hundred and one signs of two units': () => list({ search: '😀'.repeat(101) }),
   'a search that is too long': () => list({ search: 'x'.repeat(201) }),
   'a tab that nobody knows': () => list({ tab: 'waiting' }),
   'a task without an identifier': () => detail('synthetic'),
@@ -94,6 +96,7 @@ const READS = [
   'with a wait nobody can read',
   ...RULES_READS,
   'without a report',
+  ...MORE_READS,
 ];
 
 const openIn = (observation: Observation): JsonValue => answersByName(LISTS, observation, 'listed').open ?? null;
@@ -241,6 +244,7 @@ export const webWork: Scenario = {
         'a page and a half': [400, 'BAD_REQUEST', 'Input validation failed'],
         'a page of nothing': [400, 'BAD_REQUEST', 'Input validation failed'],
         'a page that is too large': [400, 'BAD_REQUEST', 'Input validation failed'],
+        'a search of a hundred and one signs of two units': [400, 'BAD_REQUEST', 'Input validation failed'],
         'a search that is too long': [400, 'BAD_REQUEST', 'Input validation failed'],
         'a tab that nobody knows': [400, 'BAD_REQUEST', 'Input validation failed'],
         'a task without an identifier': [400, 'BAD_REQUEST', 'Input validation failed'],
@@ -737,6 +741,7 @@ export const webWork: Scenario = {
       },
     },
     ...RULES_CASES,
+    ...MORE_CASES,
     {
       expected: READS.map(() => NO_EFFECTS),
       id: 'web.work/reads-change-nothing',
@@ -773,5 +778,6 @@ export const webWork: Scenario = {
     await readRules({ ask, write });
     await write(prepared('work-few', NO_REPORT));
     await ask('without a report', [list(), detail(TASK.few)], 5);
+    await readMore({ ask, write });
   },
 };

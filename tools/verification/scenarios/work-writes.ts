@@ -120,6 +120,7 @@ export interface Task {
   readonly links?: readonly string[];
   readonly machine?: string;
   readonly number: number;
+  readonly objective?: string;
   /** It was not made by hand, but of the first of its links. */
   readonly of?: 'jira-issue' | 'pull-request';
   readonly project?: string;
@@ -138,6 +139,7 @@ export const task = ({
   links = [],
   machine = MACHINE.id,
   number,
+  objective,
   of,
   project,
   title,
@@ -153,7 +155,12 @@ export const task = ({
   const named = { intent: intent ?? null, projectLabel: project ?? null, title };
   const draws = [threadId, ...links.map((_, index) => linkOfTask(number, index))];
   if (of === undefined) {
-    const created = command(0, createdAt, { ...named, links: links.map(linkOf), objective: null, op: 'create' });
+    const created = command(0, createdAt, {
+      ...named,
+      links: links.map(linkOf),
+      objective: objective ?? null,
+      op: 'create',
+    });
     return [{ ...created, draws }, ...changes.map(change)];
   }
   const [origin = '', ...others] = links;
@@ -526,17 +533,20 @@ export interface CodexRequest {
   readonly askedAt: string;
   /** The question has no name, as in the first versions. */
   readonly isUnnamed?: true;
+  /** What was asked in one call, where that is not the text alone. */
+  readonly questions?: readonly Row[];
   readonly rejectedAt?: string;
-  readonly text: string;
+  readonly text?: string;
   readonly tool?: 'request_user_input_async';
 }
 export interface CodexTranscript {
+  readonly change?: Row;
   readonly lastEventAt: string;
   readonly number: number;
   readonly requests?: readonly CodexRequest[];
 }
 
-const transcriptOf = ({ lastEventAt, number, requests = [] }: CodexTranscript): Row => ({
+const transcriptOf = ({ change = {}, lastEventAt, number, requests = [] }: CodexTranscript): Row => ({
   forkedFromId: null,
   format: 'codex-work-v1',
   lastEventAt,
@@ -545,11 +555,16 @@ const transcriptOf = ({ lastEventAt, number, requests = [] }: CodexTranscript): 
   originator: null,
   rejectedRecords: 0,
   requests: requests.map(
-    ({ acknowledgedAt = null, answeredAt = null, askedAt, isUnnamed, rejectedAt = null, text, tool }, index) => ({
+    (
+      { acknowledgedAt = null, answeredAt = null, askedAt, isUnnamed, questions, rejectedAt = null, text = '', tool },
+      index,
+    ) => ({
       acknowledgedAt,
       askedAt,
       callId: `call-${index + 1}`,
-      questions: [{ answeredAt, id: isUnnamed === true ? null : `question-${index + 1}`, text, textTruncated: false }],
+      questions: questions ?? [
+        { answeredAt, id: isUnnamed === true ? null : `question-${index + 1}`, text, textTruncated: false },
+      ],
       rejectedAt,
       tool: tool ?? 'request_user_input',
     }),
@@ -557,6 +572,7 @@ const transcriptOf = ({ lastEventAt, number, requests = [] }: CodexTranscript): 
   source: 'cli',
   sourceSessionId: sessionId(number),
   threadSource: null,
+  ...change,
 });
 
 /** One look at the transcripts of Codex, which read all of them. */

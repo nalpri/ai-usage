@@ -170,6 +170,7 @@ const TREES: readonly Situation[] = [
 
 const PAID = [540, 541, 542, 543] as const;
 const CHAIN = [544, 545, 546] as const;
+const APART = [535, 536] as const;
 
 /** What the Sessions of a task used, where not everything is known. */
 const COSTS: readonly Situation[] = [
@@ -186,6 +187,14 @@ const COSTS: readonly Situation[] = [
       number: 170,
       title: 'Counted by its root',
     }),
+  },
+  // The same without its root, which nothing leads to.
+  {
+    sessions: [
+      session(APART[0], 'Root that nobody follows', {}, 11),
+      session(APART[1], 'Fork without its root', { below: APART[0], usage: 'by its root' }, 11),
+    ],
+    tasks: task({ links: [sessionKey('codex', APART[1])], number: 173, title: 'Counted by a root of nobody' }),
   },
   // The task reaches the second one, and the third is one of the same whole.
   {

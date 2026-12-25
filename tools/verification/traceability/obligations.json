@@ -504,7 +504,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 275,
+      "covered": 279,
       "pending": 0
     },
     "cli.command": {
@@ -3086,7 +3086,11 @@
             "web.work/rules-order",
             "web.work/rules-found",
             "web.work/rules-together",
-            "web.work/rules-sources"
+            "web.work/rules-sources",
+            "web.work/more-order",
+            "web.work/more-readings",
+            "web.work/more-requests",
+            "web.work/more-together"
           ],
           "effects": ["web.work/reads-change-nothing"],
           "refusal": ["web.work/refusals"]

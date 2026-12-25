@@ -244,14 +244,15 @@ const HISTORIES: readonly Situation[] = [
       title: 'More than it tells',
     }),
   },
-  // Three hundred and sixty-seven days before the question, and the question itself, with a minute beside each.
+  // Three hundred and sixty-seven days before the question, which comes two minutes after ten, and the question itself,
+  // with a minute beside each.
   ofRequest(85, 'A year and two days', {
     createdAt: '2025-07-01T00:00:00.000Z',
     history: milestones(
-      ['2025-07-13T09:59:00.000Z', 'approved', 'a'],
-      ['2025-07-13T10:00:00.000Z', 'approved', 'b'],
-      [july(15, '10:00'), 'approved', 'c'],
-      [july(15, '10:01'), 'approved', 'd'],
+      ['2025-07-13T10:01:00.000Z', 'approved', 'a'],
+      ['2025-07-13T10:02:00.000Z', 'approved', 'b'],
+      [july(15, '10:02'), 'approved', 'c'],
+      [july(15, '10:03'), 'approved', 'd'],
     ),
   }),
   {

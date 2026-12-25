@@ -1,6 +1,22 @@
 {
-  "work-few": "ea7ef71d3e83194a02c107e8c6741d6aac2a47e2bf1fcf8e8d76863316abbb4c",
-  "work-old": "865a4cb17eb5fdf62d72615dcf4b80f27f787452a0801508c137c6127d986225",
-  "work-rules": "0ce137ddf5f668edf1f1bdb3a7e2fad7608e27c033a61e7bc9cce9fc5a0d4b23",
-  "work-tasks": "8ab918e3b7696bfd2c2f163c5903b41094f177f5e157496bffc71f3a2d55add2"
+  "work-few": {
+    "store": "0b6e9ef4b10186f5df7ca905faf8733b8becca54c25fc483ba917590bbb33818",
+    "writes": "ea7ef71d3e83194a02c107e8c6741d6aac2a47e2bf1fcf8e8d76863316abbb4c"
+  },
+  "work-more": {
+    "store": "c01ed176eede411d5d0ec6713578a3421a402e17e028ee7e200079944f0b49e2",
+    "writes": "f95520b72c9600a123994af6580f5bc4555ba51d63a798b5130781136e86c09c"
+  },
+  "work-old": {
+    "store": "df465613d7e7c6c2391f60e8948724664fa7d3413858710cf581832ce6aaca51",
+    "writes": "865a4cb17eb5fdf62d72615dcf4b80f27f787452a0801508c137c6127d986225"
+  },
+  "work-rules": {
+    "store": "2fcdaa556638bddc76d60948228f4609c92cbb2e227e0598c9492aedf9c7f335",
+    "writes": "dc4b6ce9b9d5b2e43407ebed00add2e0c4e295ce12dcd6e1c307fe93f9394041"
+  },
+  "work-tasks": {
+    "store": "2756160adc333ccb13557df1f010d6b179a9aaa6efb392fd31360307f3636255",
+    "writes": "8ab918e3b7696bfd2c2f163c5903b41094f177f5e157496bffc71f3a2d55add2"
+  }
 }

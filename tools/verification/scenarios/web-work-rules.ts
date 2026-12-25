@@ -22,7 +22,7 @@ import {
 } from './work-answers';
 import { detail, list } from './work-questions';
 import { prepared, tasksOf } from './work-stores';
-import { NO_REPORT, TASK, UNREADABLE_RUN, unreadableRequest } from './work-tasks';
+import { NO_REPORT, NO_TASK, TASK, UNREADABLE_RUN, unreadableRequest } from './work-tasks';
 
 const LISTS = {
   done: list({ tab: 'done' }),
@@ -60,7 +60,7 @@ export const readRules = async ({
   await ask('an old report', [list(), detail(TASK.few)], 3);
   await write(prepared('work-old', `${UNREADABLE_RUN} ${unreadableRequest(1)}`));
   await ask('with rows nobody can read', [list(), detail(TASK.few)], 4);
-  await write(prepared('work-few', `${NO_REPORT} DELETE FROM work_threads;`));
+  await write(prepared('work-few', `${NO_REPORT} ${NO_TASK}`));
   await ask('without anything', [list()], 5);
 };
 
@@ -88,6 +88,20 @@ const inShort = (told: readonly JsonValue[]): JsonValue[] =>
   (told.length > FEW ? [told.length, told[0] ?? null, told.at(-1) ?? null] : told).map((value) =>
     Array.isArray(value) ? inShort(value) : value,
   );
+/** How many Sessions, what they cost, how much of that is known, and how many were measured, wholly or not. */
+const inOneLine = (figures: JsonValue): string =>
+  [
+    [['sessions']],
+    [
+      ['apiValue', 'knownCost'],
+      ['apiValue', 'state'],
+      ['apiValue', 'unpricedFreshTokens'],
+    ],
+    [['coverage'], ['incomplete']],
+    [['measuredSessions'], ['partialSessions'], ['rootOwnedSessions'], ['unmeasuredSessions']],
+  ]
+    .map((paths) => paths.map((path) => valueAt(figures, path) ?? '-').join(' '))
+    .join(' / ');
 /** One thing of each task by itself. Those that have nothing to tell are left out. */
 const toldIn = (observation: Observation, field: 'detached' | 'facts' | 'sessions', atLeast = 1): Row =>
   Object.fromEntries(
@@ -110,6 +124,7 @@ export const RULES_CASES: readonly Case[] = [
         'Became one 02T09:00 03T09:00 70000000-0000-4000-8000-000000000112',
         'Was one for an hour 02T09:00 02T09:00 70000000-0000-4000-8000-000000000114',
         'By itself again 03T09:00 03T09:00 70000000-0000-4000-8000-000000000115',
+        'Session that committed 12T08:00 14T03:00 90000000-0000-4000-8000-000000000156',
       ],
       open: [
         'Back and forth 10T09:00 14T10:00:30.000Z 70000000-0000-4000-8000-000000000082',
@@ -166,7 +181,7 @@ export const RULES_CASES: readonly Case[] = [
         'Dates that are not whole 12T09:00 13T08:00 70000000-0000-4000-8000-000000000155',
         'A busy branch 12T09:00 13T08:00 70000000-0000-4000-8000-000000000165',
         'Four kinds of Sessions 12T09:00 13T08:00 70000000-0000-4000-8000-000000000166',
-        'Without an upstream 13T07:00 13T08:00 90000000-0000-4000-8000-000000000158',
+        'Without an upstream 13T07:00 13T08:00 90000000-0000-4000-8000-000000000159',
         'ÉTÉ 100% of a_b 12T09:00 12T09:00 70000000-0000-4000-8000-000000000040',
         'Its request was taken away 12T09:00 12T09:00 70000000-0000-4000-8000-000000000041',
         'A Session of another machine 09T09:00 12T09:00 70000000-0000-4000-8000-000000000045',
@@ -176,7 +191,8 @@ export const RULES_CASES: readonly Case[] = [
         'Counts that changed 12T08:00 12T09:00 70000000-0000-4000-8000-000000000088',
         'Counted by its root 10T07:00 12T09:00 70000000-0000-4000-8000-000000000170',
         'Not all of them were read 11T07:00 12T09:00 70000000-0000-4000-8000-000000000171',
-        'Session that committed 12T08:00 12T09:00 90000000-0000-4000-8000-000000000155',
+        'Counted by a root of nobody 11T07:00 12T09:00 70000000-0000-4000-8000-000000000173',
+        'Session that committed 12T08:00 12T09:00 90000000-0000-4000-8000-000000000156',
         'Its owner linked it 01T09:00 10T09:00 70000000-0000-4000-8000-000000000043',
         'Made by its request 09T09:00 10T09:00 70000000-0000-4000-8000-000000000044',
         'Its Session said so later 09T07:00 10T09:00 70000000-0000-4000-8000-000000000049',
@@ -288,7 +304,7 @@ export const RULES_CASES: readonly Case[] = [
       'Back and forth': 'to-tidy ready-to-close merged-complete end-follow-up / 14T10:00 merged',
       'Closed without a history': 'to-tidy ready-to-close closed-unmerged end-follow-up / 13T09:00 closed',
       'More than it tells': '7 / yours to-resume ready-to-merge open-pr / ready-to-merge',
-      'A year and two days': 'yours to-resume ready-to-merge open-pr / 15T10:01 pull-request / ready-to-merge',
+      'A year and two days': 'yours to-resume ready-to-merge open-pr / 15T10:02 pull-request / ready-to-merge',
       'Three of one moment': 'in-flight undecided source-unknown copy-context / 13T08:00 activity / source-unknown',
       'A branch with two tickets': 'yours to-resume ready-to-merge open-pr / 10T09:00 pull-request / ready-to-merge',
       'Counts that changed':
@@ -317,6 +333,8 @@ export const RULES_CASES: readonly Case[] = [
       'Four kinds of Sessions':
         'in-flight undecided source-unknown copy-context / 13T08:00 activity / source-unknown / source-unknown',
       'Counted by its root': 'in-flight undecided source-unknown copy-context / 12T09:00 activity / source-unknown',
+      'Counted by a root of nobody':
+        'in-flight undecided source-unknown copy-context / 12T09:00 activity / source-unknown',
       'Not all of them were read':
         'in-flight undecided source-unknown copy-context / 12T09:00 activity / source-unknown',
       'Told in part': 'in-flight undecided source-unknown copy-context / 14T08:00 activity / source-unknown',
@@ -345,6 +363,10 @@ export const RULES_CASES: readonly Case[] = [
       TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT:
         'yours to-resume jira-open open-jira / 13T09:00 activity / jira-open',
       'Followed on another machine': 'in-flight undecided next-step copy-context / 13T09:00 activity',
+      'Session that committed':
+        'yours to-resume unpushed-commits copy-context / 12T09:00 last-commit / source-unknown / unpushed-commits',
+      'Without an upstream':
+        'in-flight undecided source-unknown copy-context / 13T08:00 activity / source-unknown / source-unknown',
     },
     id: 'web.work/rules-readings',
     project: (observation) => byTitle(rowsIn(observation), (task) => inShort(readingOf(task)).join(' / ')),
@@ -391,6 +413,12 @@ export const RULES_CASES: readonly Case[] = [
       TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT: [
         'jira:default/SHOP-304 observed In Progress',
       ],
+      'Session that committed': [
+        'branch:github.com/example/shop@counts branch-link /work/counts observed counts 1 false 0 0',
+      ],
+      'Without an upstream': [
+        'branch:github.com/example/shop@alone branch-link /work/alone observed alone - false 0 0',
+      ],
     },
     id: 'web.work/rules-checkouts',
     project: (observation) =>
@@ -434,90 +462,13 @@ export const RULES_CASES: readonly Case[] = [
   {
     // Of those that are measured as a whole, and have a price, nothing is said here.
     expected: {
-      'Only in Desktop': {
-        sessions: '1 0 0',
-        apiValue: {
-          knownCost: 0,
-          state: 'zero',
-          unpricedFreshTokens: 0,
-        },
-        coverage: 'partial',
-        incomplete: false,
-        measuredSessions: 0,
-        partialSessions: 0,
-        rootOwnedSessions: 0,
-        unmeasuredSessions: 1,
-      },
-      'Many below one': {
-        sessions: '1 20 0',
-        apiValue: {
-          knownCost: 0.052_920_000_000_000_016,
-          state: 'measured',
-          unpricedFreshTokens: 0,
-        },
-        coverage: 'partial',
-        incomplete: true,
-        measuredSessions: 21,
-        partialSessions: 0,
-        rootOwnedSessions: 0,
-        unmeasuredSessions: 0,
-      },
-      'A busy branch': {
-        sessions: '60 0 0',
-        apiValue: {
-          knownCost: 0.151_199_999_999_999_83,
-          state: 'measured',
-          unpricedFreshTokens: 0,
-        },
-        coverage: 'partial',
-        incomplete: true,
-        measuredSessions: 60,
-        partialSessions: 0,
-        rootOwnedSessions: 0,
-        unmeasuredSessions: 0,
-      },
-      'Counted by its root': {
-        sessions: '2 2 0',
-        apiValue: {
-          knownCost: 0.002_52,
-          state: 'partially measured',
-          unpricedFreshTokens: 1400,
-        },
-        coverage: 'complete',
-        incomplete: false,
-        measuredSessions: 3,
-        partialSessions: 0,
-        rootOwnedSessions: 1,
-        unmeasuredSessions: 0,
-      },
-      'Not all of them were read': {
-        sessions: '1 1 0',
-        apiValue: {
-          knownCost: 0.002_52,
-          state: 'partially measured',
-          unpricedFreshTokens: 700,
-        },
-        coverage: 'partial',
-        incomplete: true,
-        measuredSessions: 2,
-        partialSessions: 0,
-        rootOwnedSessions: 0,
-        unmeasuredSessions: 0,
-      },
-      'Told in part': {
-        sessions: '2 0 0',
-        apiValue: {
-          knownCost: 0.002_52,
-          state: 'measured',
-          unpricedFreshTokens: 0,
-        },
-        coverage: 'partial',
-        incomplete: false,
-        measuredSessions: 2,
-        partialSessions: 1,
-        rootOwnedSessions: 0,
-        unmeasuredSessions: 0,
-      },
+      'Only in Desktop': '1 0 0 / 0 zero 0 / partial false / 0 0 0 1',
+      'Many below one': '1 20 0 / 0.052920000000000016 measured 0 / partial true / 21 0 0 0',
+      'A busy branch': '60 0 0 / 0.15119999999999983 measured 0 / partial true / 60 0 0 0',
+      'Counted by its root': '2 2 0 / 0.00252 partially measured 1400 / complete false / 3 0 1 0',
+      'Counted by a root of nobody': '1 0 0 / 0 zero 0 / partial false / 0 0 0 1',
+      'Not all of them were read': '1 1 0 / 0.00252 partially measured 700 / partial true / 2 0 0 0',
+      'Told in part': '2 0 0 / 0.00252 measured 0 / partial false / 2 1 0 0',
     },
     id: 'web.work/rules-figures',
     project: (observation) =>
@@ -527,7 +478,7 @@ export const RULES_CASES: readonly Case[] = [
           valueAt(figures, ['coverage']) === 'complete' &&
           valueAt(figures, ['rootOwnedSessions']) === 0 &&
           valueAt(figures, ['apiValue', 'unpricedFreshTokens']) === 0;
-        return isPlain ? null : figures;
+        return figures === null || isPlain ? null : inOneLine(figures);
       }),
   },
   {
@@ -736,6 +687,12 @@ export const RULES_CASES: readonly Case[] = [
           '10T07:00 10T08:00 3600000 19000 -',
         ],
       ],
+      'Counted by a root of nobody': [
+        [
+          "Fork without its root codex delegated codex resume '50000000-0000-4000-8000-000000000536' /work/repository",
+          '11T07:00 11T08:00 3600000 19000 -',
+        ],
+      ],
       'Not all of them were read': [
         [
           "First of three codex human codex resume '50000000-0000-4000-8000-000000000544' /work/repository",
@@ -800,6 +757,18 @@ export const RULES_CASES: readonly Case[] = [
           '14T07:00 14T08:00 3600000 19000 -',
         ],
       ],
+      'Session that committed': [
+        [
+          "Session that committed claude human claude --resume '50000000-0000-4000-8000-000000000880' /work/counts",
+          '12T08:00 12T09:00 3600000 19000 -',
+        ],
+      ],
+      'Without an upstream': [
+        [
+          "Without an upstream claude human claude --resume '50000000-0000-4000-8000-000000000730' /work/alone",
+          '13T07:00 13T08:00 3600000 19000 -',
+        ],
+      ],
     },
     id: 'web.work/rules-sessions',
     project: (observation) => toldIn(observation, 'sessions'),
@@ -847,10 +816,10 @@ export const RULES_CASES: readonly Case[] = [
         ],
         'A year and two days': [
           '2025-07-01T00:00 pull-request-opened - PR #85 Change 85',
-          '2025-07-13T09:59 pull-request-approved a PR #85 Change 85',
-          '2025-07-13T10:00 pull-request-approved b PR #85 Change 85',
-          '15T10:00 pull-request-approved c PR #85 Change 85',
-          '15T10:01 pull-request-approved d PR #85 Change 85',
+          '2025-07-13T10:01 pull-request-approved a PR #85 Change 85',
+          '2025-07-13T10:02 pull-request-approved b PR #85 Change 85',
+          '15T10:02 pull-request-approved c PR #85 Change 85',
+          '15T10:03 pull-request-approved d PR #85 Change 85',
         ],
       },
       marks: {
@@ -858,6 +827,10 @@ export const RULES_CASES: readonly Case[] = [
           240,
           '10T09:00 event pull-request-opened PR #101 opened github.com/example/shop#101',
           '13T00:47 event - Following -',
+        ],
+        'A year and two days': [
+          '2025-07-13T10:02 event pull-request-approved PR #85 approved by b github.com/example/shop#85',
+          '15T10:02 event pull-request-approved PR #85 approved by c github.com/example/shop#85',
         ],
         'A busy branch': [60, '13T06:00 session codex Busy 5200 -', '13T06:59 session codex Busy 5259 -'],
       },
@@ -867,7 +840,7 @@ export const RULES_CASES: readonly Case[] = [
       facts: toldIn(observation, 'facts', 3),
       marks: byTitle(rowsIn(observation), (task) => {
         const marks = marksOf(task);
-        return marks.length > FEW ? inShort(marks) : null;
+        return marks.length > FEW || titleOf(task) === 'A year and two days' ? inShort(marks) : null;
       }),
     }),
   },

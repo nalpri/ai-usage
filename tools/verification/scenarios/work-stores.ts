@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { byCodeUnit, canonicalJson, sha256 } from '../digest';
 import { identifiersIn } from '../replay/opaque';
 import type { Fixture } from '../sandbox/fixture';
-import { rowsOf, storeAfter } from './recorded-store';
+import { recordedFile, rowsOf, storeAfter } from './recorded-store';
 import { LINEAGE } from './work-lineage';
+import { MORE } from './work-more';
 import { RULES } from './work-rules';
 import { writesOf } from './work-situations';
 import { FEW_TASKS, OLD_REPORT, TASKS } from './work-tasks';
@@ -13,13 +15,17 @@ const SOURCES = ['checkouts.status', 'github.pull-requests', 'jira.issues'];
 /** The stores that `record-work-stores.ts` keeps in a file each, by its name, and what was written to them. */
 export const RECORDED_WORK = {
   'work-few': FEW_TASKS,
+  'work-more': [...writesOf(MORE), ...SOURCES.map((source) => sourceRun(source))],
   'work-old': OLD_REPORT,
   'work-rules': [...writesOf([...RULES, ...LINEAGE]), ...SOURCES.map((source) => sourceRun(source))],
   'work-tasks': TASKS,
 } as const satisfies Readonly<Record<string, readonly Write[]>>;
 
-/** Tells whether these are the writes that a recorded store has behind it. */
-export const writesDigest = (writes: readonly Write[]): string => sha256(canonicalJson(writes));
+/** Tells whether a recorded store is the one that was made of these writes. */
+export const recordingOf = (name: keyof typeof RECORDED_WORK): { readonly store: string; readonly writes: string } => ({
+  store: sha256(readFileSync(recordedFile(name))),
+  writes: sha256(canonicalJson(RECORDED_WORK[name])),
+});
 
 const STORE = '.config/ai-usage/usage-store.sqlite';
 
@@ -30,8 +36,8 @@ export const prepared = (name: keyof typeof RECORDED_WORK, statements = ''): Fix
   return { [STORE]: { content: store.toString('base64'), encoding: 'base64', identifiers } };
 };
 
-const TASK_IDENTIFIER = /^7/;
-
-/** Every task that was made there, in the order of the writes. */
-export const tasksOf = (name: keyof typeof RECORDED_WORK): string[] =>
-  RECORDED_WORK[name].flatMap(({ draws }) => draws.filter((drawn) => TASK_IDENTIFIER.test(drawn)));
+/** Every task there, also those that the application made of a branch that nobody follows. */
+export const tasksOf = (name: keyof typeof RECORDED_WORK): string[] => {
+  const { work_threads: tasks = [] } = rowsOf(storeAfter('', name));
+  return tasks.map((task) => (task as { readonly thread_id: string }).thread_id);
+};

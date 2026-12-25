@@ -356,6 +356,7 @@ export const unreadableRequest = (number: number): string =>
 
 /** Nobody asked for a report yet. */
 export const NO_REPORT = 'DELETE FROM served_report_current;';
+export const NO_TASK = 'DELETE FROM work_thread_events; DELETE FROM work_thread_links; DELETE FROM work_threads;';
 
 export const TASK = {
   asks: taskId(28),

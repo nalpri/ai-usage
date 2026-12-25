@@ -7,11 +7,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
+import { packageManager } from '../../../package.json' with { type: 'json' };
 import { drawing } from './drawn-identifiers';
 import type { Row } from './projections';
 import { recordedFile, storeAfter } from './recorded-store';
 import { MACHINE } from './synthetic';
-import { RECORDED_WORK, writesDigest } from './work-stores';
+import { RECORDED_WORK, recordingOf } from './work-stores';
 import { WRITERS, type Write } from './work-writes';
 
 type Writer = (input: unknown) => unknown;
@@ -20,6 +21,10 @@ const REFUSALS = ['rejected', 'skipped', 'uncertain', 'unproven'];
 /** Those that draw identifiers, which import nothing else from there. */
 const DRAWING = /usage-store\/src\/work-thread-(?:commands|rows)\.ts$/;
 
+// Another version writes the same rows into other bytes.
+if (packageManager !== `bun@${Bun.version}`) {
+  throw new Error(`The stores are recorded with ${packageManager}, not with ${Bun.version}`);
+}
 const [product = ''] = process.argv.slice(2);
 const load = (file: string): Promise<Record<string, Writer>> => import(path.join(product, file));
 const { runPromise } = await load('node_modules/effect/dist/Effect.js');
@@ -124,9 +129,9 @@ const recorded = async (writes: readonly Write[]): Promise<Uint8Array> => {
   }
 };
 
-const digests: Record<string, string> = {};
-for (const [name, writes] of Object.entries(RECORDED_WORK)) {
-  await Bun.write(recordedFile(name), zstdCompressSync(await recorded(writes), { params: { 100: 19 } }));
-  digests[name] = writesDigest(writes);
+const NAMES = Object.keys(RECORDED_WORK) as (keyof typeof RECORDED_WORK)[];
+for (const name of NAMES) {
+  await Bun.write(recordedFile(name), zstdCompressSync(await recorded(RECORDED_WORK[name]), { params: { 100: 19 } }));
 }
-await Bun.write(new URL('work-stores.json', import.meta.url), `${JSON.stringify(digests, null, 2)}\n`);
+const recordings = Object.fromEntries(NAMES.map((name) => [name, recordingOf(name)]));
+await Bun.write(new URL('work-stores.json', import.meta.url), `${JSON.stringify(recordings, null, 2)}\n`);

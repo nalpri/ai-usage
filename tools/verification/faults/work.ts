@@ -71,7 +71,7 @@ export const WORK_MUTATIONS: readonly Mutation[] = [
       "MAX(observed_at, COALESCE(updated_at, ''), COALESCE(merged_at, '')",
     ),
     id: 'look-at-a-source-counts-as-activity',
-    invariants: ['found', 'order', 'pages', 'readings', 'rules-order', 'seen', 'tabs'],
+    invariants: ['found', 'order', 'pages', 'readings', 'rules-order', 'seen', 'tabs', 'more-order'],
     parity: {
       'parity.result': [
         'an old report',
@@ -82,6 +82,8 @@ export const WORK_MUTATIONS: readonly Mutation[] = [
         'rules listed',
         'searched',
         'with rows nobody can read',
+        'more listed',
+        'more without a report',
       ],
     },
     scenario: webWork,
@@ -238,7 +240,7 @@ export const WORK_MUTATIONS: readonly Mutation[] = [
     fault: inBuilt('work-thread-read', 'var MERGE_CLOSURE_WINDOW_MS = 6e4;', 'var MERGE_CLOSURE_WINDOW_MS = 0;'),
     id: 'merge-is-also-a-closing',
     invariants: ['rules-facts'],
-    parity: RULES,
+    parity: { 'parity.result': [...RULES['parity.result'], 'more listed', 'more seen', 'more without a report'] },
     scenario: webWork,
   },
   {
@@ -261,6 +263,39 @@ export const WORK_MUTATIONS: readonly Mutation[] = [
     id: 'ticket-that-was-taken-away-comes-back-with-the-branch',
     invariants: ['rules-checkouts', 'rules-order'],
     parity: RULES,
+    scenario: webWork,
+  },
+  {
+    fault: inBuilt(
+      'work-thread-read',
+      'requests: observation.requests.flatMap((request) => request.questions.map(',
+      'requests: observation.requests.flatMap((request) => request.questions.slice(0, 1).map(',
+    ),
+    id: 'second-question-of-a-call-is-lost',
+    invariants: ['more-readings', 'more-requests'],
+    parity: { 'parity.result': ['more listed', 'more seen'] },
+    scenario: webWork,
+  },
+  {
+    fault: inBuilt(
+      'reader',
+      "strftime('%Y-%m-%dT%H:%M:%fZ', s.active_time / 1000.0, 'unixepoch')",
+      "strftime('%Y-%m-%dT%H:%M:%S.000Z', s.active_time / 1000.0, 'unixepoch')",
+    ),
+    id: 'milliseconds-of-the-last-activity-are-cut',
+    invariants: ['more-order', 'more-readings'],
+    parity: { 'parity.result': ['more listed'] },
+    scenario: webWork,
+  },
+  {
+    fault: inBuilt(
+      'reader',
+      "AND (t.intent IS NULL OR t.intent != 'review') AND latest.head_ref LIKE ?",
+      'AND latest.head_ref LIKE ?',
+    ),
+    id: 'review-keeps-a-ticket-from-being-offered',
+    invariants: ['more-together'],
+    parity: { 'parity.result': ['more listed', 'more without a report'] },
     scenario: webWork,
   },
   {
