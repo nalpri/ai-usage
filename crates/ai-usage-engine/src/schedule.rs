@@ -196,6 +196,7 @@ impl Schedule {
             closing: setup.closing,
             collecting: setup.collecting,
             failures: BTreeMap::new(),
+            has_held_publication: false,
             lanes: Lane::ALL.map(|_| LaneState::default()),
             log: setup.log,
             progress,
@@ -334,6 +335,8 @@ struct Scheduler {
     collecting: Collecting,
     /// How many times in a row each source got no answer.
     failures: BTreeMap<SourceId, u32>,
+    /// A publication had its turn while RTK was still to be asked, and was taken out of the queue.
+    has_held_publication: bool,
     lanes: [LaneState; Lane::ALL.len()],
     log: EventLog,
     progress: mpsc::Sender<(SourceId, Progress)>,
@@ -586,6 +589,7 @@ impl Scheduler {
 
     /// Starts the next job of each lane where nothing runs.
     fn start_runs(&mut self) {
+        self.release_publication();
         for lane in Lane::ALL {
             while !self.lane(lane).is_running
                 && let Some(queued) = self.lane(lane).queue.pop_front()
@@ -594,6 +598,7 @@ impl Scheduler {
                     Queued::Run(run) => self.start_run(&run, lane),
                     Queued::Publication { patience } => self.start_publication(patience),
                 }
+                self.release_publication();
                 self.tell();
             }
         }
@@ -601,7 +606,9 @@ impl Scheduler {
 
     fn start_run(&mut self, &QueuedRun { job, trigger }: &QueuedRun, lane: Lane) {
         let now = self.clock.now();
-        if self.closing.is_cancelled() && !self.is_awaited(job.source) {
+        // What RTK saved in Sessions that changed belongs to the last publication too.
+        let is_needed = trigger == Trigger::Dependency || self.is_awaited(job.source);
+        if self.closing.is_cancelled() && !is_needed {
             self.state.withdraw(job, now);
             self.release(job.source, None);
             return;
@@ -631,8 +638,9 @@ impl Scheduler {
 
     /// Publishes, unless something else is about to change the report again and nobody asked for it now.
     fn start_publication(&mut self, patience: u8) {
-        if self.waits_for_savings() {
-            self.lane(Lane::Heavy).queue.push_back(Queued::Publication { patience });
+        if self.state.holds_publication() {
+            self.state.withdraw_publication(self.clock.now());
+            self.has_held_publication = true;
             return;
         }
         if let Some(patience) = patience.checked_sub(1)
@@ -666,12 +674,16 @@ impl Scheduler {
         });
     }
 
-    /// Whether RTK is queued to be asked about Sessions that changed. No report shows them without its answer, whoever
-    /// asks for one.
-    fn waits_for_savings(&self) -> bool {
-        let [_, heavy] = &self.lanes;
-        let is_savings = |queued: &Queued| matches!(queued, Queued::Run(run) if run.job.source == SourceId::RtkSavings);
-        self.state.publications().awaits_savings() && heavy.queue.iter().any(is_savings)
+    /// Queues the publication that was held, once RTK was asked or is not to be asked any more. It goes behind what was
+    /// queued in the meantime, whose changes it then has too.
+    fn release_publication(&mut self) {
+        if self.has_held_publication && !self.state.holds_publication() {
+            self.has_held_publication = false;
+            // One that failed and is about to be tried again has the same.
+            if self.publication_due.is_none() {
+                self.queue_publication(PATIENCE);
+            }
+        }
     }
 
     /// How long a publication lets the sources go first that may change the report: not at all when one is queued, for
@@ -787,7 +799,9 @@ impl Scheduler {
         }
         self.tell();
         let changes = self.state.publications().state().dirty_generation;
-        events::end_run(event, &result, request.map(|_| changes));
+        // A run of RTK may let changes through without making one.
+        let has_changed = result.as_ref().is_ok_and(|report| report.has_changed);
+        events::end_run(event, &result, has_changed.then_some(changes));
         // One that failed and is about to be tried again has this too.
         if request.is_some() && self.publication_due.is_none() {
             self.queue_publication(PATIENCE);

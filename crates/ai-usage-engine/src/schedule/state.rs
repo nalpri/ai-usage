@@ -181,8 +181,23 @@ impl State {
         self.changed(now);
     }
 
+    /// Whether Sessions changed of which RTK is still to be asked. No report shows them without its answer, whoever asks
+    /// for one.
+    pub(crate) fn holds_publication(&self) -> bool {
+        self.publications.awaits_savings()
+            && self.is_eligible(SourceId::RtkSavings)
+            && self.is_busy(SourceId::RtkSavings)
+    }
+
     /// Queues a job, unless the source has one or must not run.
     pub(crate) fn admit(&mut self, id: SourceId, now: Timestamp) -> Option<Job> {
+        let job = self.enqueue(id, now)?;
+        self.changed(now);
+        Some(job)
+    }
+
+    /// The same as a part of another step.
+    fn enqueue(&mut self, id: SourceId, now: Timestamp) -> Option<Job> {
         let source = self.source_mut(id);
         if !source.is_eligible() || source.phase != JobPhase::None {
             return None;
@@ -192,7 +207,6 @@ impl State {
         source.reason = none();
         let policy_revision = source.policy_revision;
         self.queue_depth += 1;
-        self.changed(now);
         Some(Job {
             source: id,
             policy_revision,
@@ -213,8 +227,8 @@ impl State {
             } else if source.is_eligible() {
                 source.reason = told(ReasonCode::StalePolicy, "A stale queued job was skipped.");
             }
+            let again = if is_stale { self.enqueue(job.source, now) } else { None };
             self.changed(now);
-            let again = if is_stale { self.admit(job.source, now) } else { None };
             return Start::Skip { again };
         }
         source.phase = JobPhase::Running { since: now };
@@ -306,12 +320,13 @@ impl State {
                 (LastOutcome::Skipped, told(ReasonCode::ShuttingDown, message))
             }
         };
-        self.changed(now);
+        // No state is told in which RTK has to be asked and is not queued.
         let savings = if needs_savings {
-            self.admit(SourceId::RtkSavings, now)
+            self.enqueue(SourceId::RtkSavings, now)
         } else {
             None
         };
+        self.changed(now);
         Finish { request, savings }
     }
 
@@ -676,6 +691,34 @@ mod tests {
         };
         assert_eq!(state.snapshot().queue_depth, 1);
         assert_eq!(state.start(again, at(6)), Start::Run);
+    }
+
+    #[test]
+    fn a_step_that_queues_another_job_is_one_step() {
+        let sessions = SourceId::CodexSessions;
+        let mut state = state();
+        for id in [sessions, SourceId::RtkSavings] {
+            state.detect(id, &Detection::of(true), at(1));
+        }
+        let job = state.admit(sessions, at(2)).unwrap();
+        assert_eq!(state.start(job, at(3)), Start::Run);
+        let before = state.snapshot().generation;
+        let changed = RunReport {
+            has_changed: true,
+            has_stored: true,
+            ..RunReport::default()
+        };
+        let savings = state.finish(sessions, &Ok(changed), at(4)).savings.unwrap();
+        assert_eq!(state.snapshot().generation, before + 1);
+        assert!(state.holds_publication());
+        // Nor is there one in between for a job of an older policy.
+        state.set_enabled(SourceId::RtkSavings, false, at(5));
+        assert!(!state.holds_publication());
+        state.set_enabled(SourceId::RtkSavings, true, at(6));
+        let before = state.snapshot().generation;
+        assert!(matches!(state.start(savings, at(7)), Start::Skip { again: Some(_) }));
+        assert_eq!(state.snapshot().generation, before + 1);
+        assert!(state.holds_publication());
     }
 
     #[test]

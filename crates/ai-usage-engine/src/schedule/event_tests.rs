@@ -122,6 +122,9 @@ async fn a_run_of_rtk_is_told_twice() {
     for (run, enrichment) in runs.iter().zip(&enrichments) {
         assert_eq!(run["services"].as_array().map_or(0, Vec::len), 0, "{run}");
         assert_eq!(run["annotations"]["trigger"], enrichment["annotations"]["trigger"]);
+        // It let the Sessions be published that it was asked about, and changed nothing itself.
+        assert_ne!(run["annotations"]["servedProjectionChanged"], true, "{run}");
+        assert!(run["annotations"]["publicationDataGeneration"].is_null(), "{run}");
         assert_eq!(
             (&run["outcome"], &run["error"]),
             (&enrichment["outcome"], &enrichment["error"])

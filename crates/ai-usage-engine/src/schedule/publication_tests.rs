@@ -1,7 +1,7 @@
 //! When the schedule publishes, with publications that end as a test says.
 #![allow(clippy::unwrap_used, reason = "helpers of the tests below")]
 
-use ai_usage_control::source_control::PublicationOutcome;
+use ai_usage_control::source_control::{Lifecycle, PublicationOutcome};
 
 use super::tests::{Fake, MOMENT, Reports, Scheduled, Start, pass};
 use ai_usage_platform::event_log::Cause;
@@ -281,6 +281,166 @@ async fn sessions_are_published_without_rtk_once_it_is_disabled() {
     scheduled.ask(Demand::SetEnabled(rtk.id, true)).await;
     assert_eq!(rtk.started(), asked + 1);
     assert!(!scheduled.publication().pending_demand);
+}
+
+/// A source that takes so long, changes what is stored when `has_changed` says it, and notes when it begins.
+fn noted(id: SourceId, takes: u64, has_changed: bool, order: &Arc<std::sync::Mutex<Vec<SourceId>>>) -> Arc<Fake> {
+    let order = Arc::clone(order);
+    Fake::new(id, Lane::Heavy, move |_| {
+        order.lock().unwrap().push(id);
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_secs(takes)).await;
+            Ok(RunReport {
+                has_changed,
+                has_stored: has_changed,
+                ..RunReport::default()
+            })
+        })
+    })
+}
+
+/// Its publication goes behind what is due by then, whose changes are part of it.
+#[tokio::test(start_paused = true)]
+async fn a_publication_that_waited_for_rtk_has_what_came_in_the_meantime() {
+    use SourceId::{ClaudeSessions, CodexSessions, RtkSavings};
+    let seconds = Duration::from_secs;
+    let (reports, order) = (reports([]), Arc::default());
+    let sources = vec![
+        noted(RtkSavings, 3, false, &order),
+        noted(ClaudeSessions, 2, true, &order),
+        noted(CodexSessions, 1, true, &order),
+    ];
+    let scheduled = publishing(&reports, sources).await;
+    pass(seconds(30)).await;
+    let published = reports.count();
+    order.lock().unwrap().clear();
+    tokio::join!(
+        scheduled.ask(Demand::Run(ClaudeSessions)),
+        async {
+            pass(seconds(1)).await;
+            scheduled.ask(Demand::Publish).await;
+        },
+        async {
+            // RTK is asked about the Sessions of Claude Code then.
+            pass(seconds(3)).await;
+            assert!(!scheduled.publication().queued);
+            scheduled.ask(Demand::Run(CodexSessions)).await;
+        }
+    );
+    assert_eq!(
+        *order.lock().unwrap(),
+        [ClaudeSessions, RtkSavings, CodexSessions, RtkSavings]
+    );
+    assert_eq!(reports.count(), published + 1);
+    assert!(!scheduled.publication().pending_demand);
+}
+
+/// It is asked for another reason then, and what it answers has the Sessions too.
+#[tokio::test(start_paused = true)]
+async fn sessions_that_change_while_rtk_is_queued_wait_for_it_too() {
+    use SourceId::{CodexSessions, RtkSavings};
+    let seconds = Duration::from_secs;
+    let (reports, order) = (reports([]), Arc::default());
+    let rtk = noted(RtkSavings, 3, false, &order);
+    let sources = vec![Arc::clone(&rtk), noted(CodexSessions, 2, true, &order)];
+    let scheduled = publishing(&reports, sources).await;
+    pass(seconds(30)).await;
+    let (asked, published) = (rtk.started(), reports.count());
+    tokio::join!(
+        scheduled.ask(Demand::Run(CodexSessions)),
+        async {
+            pass(MOMENT).await;
+            scheduled.ask(Demand::Publish).await;
+        },
+        async {
+            pass(2 * MOMENT).await;
+            scheduled.ask(Demand::Run(RtkSavings)).await;
+        },
+        async {
+            pass(seconds(4)).await;
+            assert_eq!((rtk.started(), reports.count()), (asked + 1, published));
+        }
+    );
+    assert_eq!((rtk.started(), reports.count()), (asked + 1, published + 1));
+}
+
+/// The last publication of an engine has the savings too, though nobody waits for RTK.
+#[tokio::test(start_paused = true)]
+async fn an_engine_that_ends_asks_rtk_about_the_sessions_that_changed() {
+    let seconds = Duration::from_secs;
+    let (reports, order) = (reports([]), Arc::default());
+    let rtk = noted(SourceId::RtkSavings, 3, false, &order);
+    // RTK has no job when the Sessions change.
+    let sources = vec![Arc::clone(&rtk), noted(SourceId::CodexSessions, 2, true, &order)];
+    let scheduled = publishing(&reports, sources).await;
+    pass(seconds(3) + MOMENT).await;
+    assert_eq!((rtk.started(), reports.count()), (1, 0));
+    let (_, ()) = tokio::join!(scheduled.ask(Demand::Publish), async {
+        pass(MOMENT).await;
+        scheduled.closing.cancel();
+        // The Sessions have ended, and RTK has not.
+        pass(seconds(4)).await;
+        assert_eq!((rtk.started(), reports.count()), (2, 0));
+    });
+    assert_eq!((rtk.started(), reports.count()), (2, 1));
+}
+
+/// An engine that ends asks nobody who was only due.
+#[tokio::test(start_paused = true)]
+async fn a_publication_that_waited_for_rtk_is_made_when_an_engine_ends_without_it() {
+    let seconds = Duration::from_secs;
+    let (reports, order) = (reports([]), Arc::default());
+    let rtk = noted(SourceId::RtkSavings, 3, false, &order);
+    let sources = vec![Arc::clone(&rtk), noted(SourceId::CodexSessions, 5, true, &order)];
+    let scheduled = publishing(&reports, sources).await;
+    // Each is due as long after its last run: RTK ended the second one after eleven seconds, and Codex its first after
+    // eight. So it is running when RTK is queued.
+    pass(SourceId::CodexSessions.definition().cadence + seconds(9)).await;
+    let (asked, published) = (rtk.started(), reports.count());
+    let publishing = tokio::time::timeout(seconds(20), scheduled.ask(Demand::Publish));
+    let (is_published, ()) = tokio::join!(publishing, async {
+        pass(seconds(3)).await;
+        assert_eq!(scheduled.entry(SourceId::RtkSavings).lifecycle, Lifecycle::Queued);
+        scheduled.closing.cancel();
+    });
+    assert!(is_published.is_ok(), "nobody made it");
+    assert_eq!((rtk.started(), reports.count()), (asked, published + 1));
+}
+
+/// The publication does not wait for a source behind RTK either.
+#[tokio::test(start_paused = true)]
+async fn a_publication_does_not_wait_for_rtk_that_was_disabled_in_the_queue() {
+    use SourceId::{ClaudeSessions, CodexSessions, OpencodeSessions, RtkSavings};
+    let seconds = Duration::from_secs;
+    let (reports, order) = (reports([]), Arc::default());
+    let sources = vec![
+        noted(RtkSavings, 1, false, &order),
+        noted(CodexSessions, 1, true, &order),
+        noted(ClaudeSessions, 5, false, &order),
+        noted(OpencodeSessions, 5, false, &order),
+    ];
+    let scheduled = publishing(&reports, sources).await;
+    pass(seconds(60)).await;
+    let (published, began) = (reports.count(), Instant::now());
+    let ask_after = async |moments: u32, demand| {
+        pass(MOMENT * moments).await;
+        scheduled.ask(demand).await;
+    };
+    tokio::join!(
+        ask_after(0, Demand::Run(CodexSessions)),
+        ask_after(1, Demand::Run(ClaudeSessions)),
+        ask_after(2, Demand::Publish),
+        async {
+            // Codex has ended, so RTK is queued behind the publication, and OpenCode behind RTK.
+            pass(seconds(2)).await;
+            tokio::join!(ask_after(0, Demand::Run(OpencodeSessions)), async {
+                ask_after(1, Demand::SetEnabled(RtkSavings, false)).await;
+                // Those of Codex and of Claude Code took six seconds, and OpenCode has only begun.
+                assert_eq!(reports.count(), published + 1);
+                assert!(began.elapsed() < seconds(7), "{:?}", began.elapsed());
+            });
+        },
+    );
 }
 
 #[tokio::test(start_paused = true)]
