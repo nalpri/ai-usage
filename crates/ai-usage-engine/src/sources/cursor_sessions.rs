@@ -11,12 +11,12 @@ use ai_usage_control::source_control::Availability;
 use ai_usage_domain::instant::Instant;
 use ai_usage_platform::time_zone;
 use ai_usage_sources::cursor_sessions::{self, CursorCollection, CursorExports, CursorPlaces, ReconcileRules};
-use ai_usage_sources::input::HistoryError;
 use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
 use super::session_rows::{Collected, Memory, collect};
-use super::{Detection, Host, Lane, Run, RunResult, Source};
+use super::{Detection, Host, Lane, Run, RunFailure, RunResult, Source};
+use crate::events;
 use crate::kept_exports::KeptExports;
 
 const SOURCE: SourceId = SourceId::CursorSessions;
@@ -36,12 +36,14 @@ impl CursorSessions {
         }
     }
 
-    /// The exports to read, whether they are there or not. `None` when nobody can tell: the configuration makes no sense,
+    /// The exports to read, whether they are there or not. It fails when nobody can tell: the configuration makes no sense,
     /// or the copies of the application are not as it made them.
-    fn exports(&self) -> Option<CursorExports> {
+    fn exports(&self) -> Result<CursorExports, RunFailure> {
         let files = &self.host.files;
-        let settings = files.read_effective().ok()?.cursor.unwrap_or_default();
-        let kept = KeptExports::of(files.installation()).paths().ok()?;
+        let settings = files.read_effective().map_err(|_| RunFailure::Misconfigured)?;
+        let settings = settings.cursor.unwrap_or_default();
+        let kept = KeptExports::of(files.installation()).paths();
+        let kept = kept.map_err(|_| RunFailure::Failed(events::exports_refused()))?;
         let named = settings.usage_export_paths.into_iter().flatten();
         let named = named.map(|path| files.resolve(&path)).chain(kept);
         // A file with two names is read twice.
@@ -50,7 +52,7 @@ impl CursorSessions {
         let without_dots = |path: PathBuf| resolve_from(Path::new("/"), &path);
         let directory = settings.usage_export_dir.filter(|directory| !directory.is_empty());
         let usual = ReconcileRules::default();
-        Some(CursorExports {
+        Ok(CursorExports {
             files: once.map(without_dots).collect(),
             directory: directory.map(|directory| without_dots(files.resolve(&directory))),
             user: settings.user,
@@ -62,12 +64,9 @@ impl CursorSessions {
         })
     }
 
-    fn detection(&self, exports: Option<&CursorExports>) -> Detection {
-        let Some(exports) = exports else {
-            return Detection::with(Availability::Misconfigured);
-        };
+    fn is_there(&self, exports: &CursorExports) -> bool {
         let mut exports = exports.files.iter().chain(&exports.directory);
-        Detection::of(self.places.exists() || exports.any(|path| path.exists()))
+        self.places.exists() || exports.any(|path| path.exists())
     }
 
     /// `None` when there is nothing to read any more.
@@ -75,12 +74,11 @@ impl CursorSessions {
         &self,
         now: Instant,
         cancellation: &CancellationToken,
-    ) -> Result<Option<Collected<CursorCollection>>, HistoryError> {
-        let exports = self.exports();
-        let is_there = self.detection(exports.as_ref()).is_detected();
-        let Some(exports) = exports.filter(|_| is_there) else {
+    ) -> Result<Option<Collected<CursorCollection>>, RunFailure> {
+        let exports = self.exports()?;
+        if !self.is_there(&exports) {
             return Ok(None);
-        };
+        }
         let mut collection =
             cursor_sessions::collect(&self.places, &exports, &time_zone::of_host(), now, cancellation)?;
         Ok(Some(Collected {
@@ -114,7 +112,10 @@ impl Source for CursorSessions {
     }
 
     fn detect(&self) -> Detection {
-        self.detection(self.exports().as_ref())
+        match self.exports() {
+            Ok(exports) => Detection::of(self.is_there(&exports)),
+            Err(_) => Detection::with(Availability::Misconfigured),
+        }
     }
 
     fn run(self: Arc<Self>, run: Run) -> BoxFuture<'static, RunResult> {
@@ -133,7 +134,6 @@ mod tests {
 
     use super::*;
     use crate::private_directory::ensure;
-    use crate::sources::RunFailure;
     use crate::sources::fixture::{Fixture, run_of};
 
     const KEPT: &str = ".ai-usage/cursor-exports";
@@ -423,12 +423,38 @@ mod tests {
         assert_eq!(used.tokens(), stored);
     }
 
+    /// Somebody writes the settings while the engine serves.
+    #[tokio::test]
+    async fn settings_that_make_no_sense_leave_the_source_as_it_was() {
+        let used = Used::new().await;
+        answer(&used.create(), "one", 5);
+        used.run().await.unwrap();
+        for file in [
+            used.machine.host.files.installation_config(),
+            used.machine.path(".config/ai-usage/config.json"),
+        ] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            for text in ["{", r#"{ "cursor": { "user": 5 } }"#] {
+                fs::write(&file, text).unwrap();
+                assert_eq!(used.run().await, Err(RunFailure::Misconfigured), "{text}");
+            }
+            fs::write(&file, "{}").unwrap();
+            assert_eq!(used.run().await.unwrap().output_count, 1);
+        }
+        assert_eq!(used.tokens(), [("one".to_owned(), 5)]);
+        // An export that was not there before is read.
+        write(&used.machine.path("usage.csv"), &export(&[request(0, 7)]));
+        used.configure(&json!({ "usageExportPaths": ["usage.csv"] }));
+        assert_eq!(used.run().await.unwrap().output_count, 2);
+        assert_eq!(used.tokens(), [(at(0), 7), ("one".to_owned(), 5)]);
+    }
+
     #[tokio::test]
     async fn exports_that_cannot_be_looked_for_are_not_said_to_be_missing() {
         type Hide = fn(&Used);
         let hidden: [(&str, Hide); 4] = [
-            ("no configuration", |used| {
-                fs::write(used.machine.host.files.installation_config(), "{").unwrap();
+            ("a file in place of the directory", |used| {
+                write(&used.machine.host.files.resolve(KEPT), "");
             }),
             ("another name", |used| used.keep("usage.csv", "")),
             ("a copy that others may read", |used| {
@@ -447,7 +473,8 @@ mod tests {
             answer(&used.create(), "one", 5);
             hide(&used);
             assert_eq!(used.availability(), Availability::Misconfigured, "{what}");
-            assert_eq!(used.run().await, Err(RunFailure::InputGone), "{what}");
+            let refused = RunFailure::Failed(events::exports_refused());
+            assert_eq!(used.run().await, Err(refused), "{what}");
         }
     }
 

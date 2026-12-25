@@ -82,6 +82,11 @@ pub(crate) const fn configuration_refused() -> Cause {
     Cause::new("LocalHistoryError").with_operation("readAiUsageConfig")
 }
 
+/// The copies of exports that the application keeps are not as it made them.
+pub(crate) const fn exports_refused() -> Cause {
+    Cause::new("SourceRunError")
+}
+
 /// Whether a source is collected cannot be kept.
 pub(crate) const fn policy_refused() -> Cause {
     Cause::new("SourceControlCommandError").with_code("policy-write-failed")
@@ -229,6 +234,11 @@ pub(crate) fn end_run(mut event: Execution, result: &RunResult, data_generation:
             note_counts(&mut event, 0, 0, &[]);
             (Outcome::Degraded, None)
         }
+        Err(RunFailure::Misconfigured) => {
+            note_end(false, LastOutcome::Failed);
+            event.note("failureKind", "config-invalid");
+            (Outcome::Failure, Some(configuration_refused()))
+        }
         Err(RunFailure::Failed(cause)) => {
             note_end(false, LastOutcome::Failed);
             event.note("failureKind", "source-run-error");
@@ -253,6 +263,7 @@ pub(crate) fn end_enrichment(mut event: Execution, result: &RunResult) {
     let (outcome, cause, failure) = match result {
         Ok(report) if report.warnings.is_empty() => (Outcome::Success, None, None),
         Ok(_) | Err(RunFailure::InputGone) => (Outcome::Degraded, None, None),
+        Err(RunFailure::Misconfigured) => (Outcome::Failure, Some(configuration_refused()), Some("config-invalid")),
         Err(RunFailure::Failed(cause)) => (Outcome::Failure, Some(*cause), Some("source-run-error")),
         Err(RunFailure::TimedOut) => (Outcome::TimedOut, None, Some("source-timeout")),
         Err(RunFailure::Stopped) => (Outcome::Interrupted, None, None),

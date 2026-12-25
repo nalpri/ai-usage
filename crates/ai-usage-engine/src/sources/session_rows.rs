@@ -14,7 +14,6 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::launch_evidence::LaunchEvidence;
 use ai_usage_domain::skill_observation::SkillEvidence;
 use ai_usage_domain::source_turn::{HeldRow, ReproducedRow, TurnRules};
-use ai_usage_sources::input::HistoryError;
 use ai_usage_sources::warning::CollectionWarning;
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
@@ -28,7 +27,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::recorded_skills::RecordedSkills;
 use super::{Host, Run, RunFailure, RunReport, RunResult, blocking, warnings};
-use crate::events;
 
 /// Sessions that a collector gives a row to and wants to retire at once.
 pub(super) const EMITTED_AND_RETIRED: &str = "rowRetirement.emittedAndRetired";
@@ -92,10 +90,10 @@ pub(super) struct Collected<Batches> {
 }
 
 /// Reads what is on the disk with `read`, on a thread that may wait.
-pub(super) async fn read_beside<Found: Send + 'static>(
+pub(super) async fn read_beside<Found: Send + 'static, Failure: Into<RunFailure> + Send + 'static>(
     source: SourceId,
     run: &Run,
-    read: impl FnOnce(&CancellationToken) -> Result<Found, HistoryError> + Send + 'static,
+    read: impl FnOnce(&CancellationToken) -> Result<Found, Failure> + Send + 'static,
 ) -> Result<Found, RunFailure> {
     run.progress.tell(Progress {
         completed: None,
@@ -106,21 +104,22 @@ pub(super) async fn read_beside<Found: Send + 'static>(
     let cancellation = run.cancellation.clone();
     let read = blocking(source, move || read(&cancellation)).await?;
     run.go_on()?;
-    read.map_err(|error| RunFailure::Failed(events::of_history(&error)))
+    read.map_err(Into::into)
 }
 
 /// Reads the histories of a harness with `read`, on a thread that may wait, and stores what it gives. It gives nothing when
 /// there is no history any more, and then every row stays.
-pub(super) async fn collect<Row, Batches>(
+pub(super) async fn collect<Row, Batches, Failure>(
     source: SourceId,
     host: &Arc<Host>,
     run: Run,
     memory: &Memory,
-    read: impl FnOnce(Instant, &CancellationToken) -> Result<Option<Collected<Batches>>, HistoryError> + Send + 'static,
+    read: impl FnOnce(Instant, &CancellationToken) -> Result<Option<Collected<Batches>>, Failure> + Send + 'static,
 ) -> RunResult
 where
     Row: Into<HeldRow>,
     Batches: Iterator<Item = Vec<Row>> + Send + 'static,
+    Failure: Into<RunFailure> + Send + 'static,
 {
     let now = Instant::from(host.clock.now());
     let read = move |cancellation: &CancellationToken| read(now, cancellation);
