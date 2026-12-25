@@ -2,6 +2,7 @@
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::pricing::rates_for;
+use ai_usage_domain::text::last_name;
 use ai_usage_domain::usage_row::{
     Cost, Duration, LaunchMode, ModelSegment, OriginProvenance, RowSource, SessionOrigin, TitleSource, TokenCounts,
     UNSEGMENTED_MODELS, UsageRow, UsageRowInput,
@@ -149,13 +150,6 @@ impl Entry {
 )]
 const fn milliseconds(ms: i64) -> f64 {
     ms as f64
-}
-
-/// The last name of a path, or the path when it has none.
-fn last_name(path: &str) -> &str {
-    let named = path.trim_end_matches('/');
-    let name = named.rsplit('/').next().filter(|name| !name.is_empty());
-    name.unwrap_or(path)
 }
 
 /// The work of each model, at the prices of its time.
