@@ -19,6 +19,7 @@
 //! and `bun run check:api` when a page written for an earlier description could no longer use this one.
 
 pub mod answer;
+pub mod bounds;
 pub mod campaign;
 pub mod choice;
 pub mod number;
@@ -33,6 +34,8 @@ pub mod request;
 pub mod session;
 pub mod sync;
 pub mod text;
+pub mod word;
+pub mod work_threads;
 
 /// Gives the list of operations to a macro, as `<namespace module>::<operation type>, ...`.
 #[macro_export]
@@ -54,6 +57,7 @@ macro_rules! for_each_operation {
             session::Page,
             sync::Fleet,
             sync::SetMachineLabel,
+            work_threads::List,
         }
     };
 }

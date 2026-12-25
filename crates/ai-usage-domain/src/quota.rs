@@ -18,38 +18,7 @@ pub mod reading;
 pub mod status;
 pub mod window;
 
-/// Declares a closed vocabulary that the store, the protocols and the providers' observations spell alike.
-macro_rules! vocabulary {
-    ($(#[$documentation:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
-        $(#[$documentation])*
-        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-        pub enum $name {
-            $($variant),+
-        }
-
-        impl $name {
-            pub const fn as_str(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $text),+
-                }
-            }
-
-            pub fn parse(text: &str) -> Option<Self> {
-                match text {
-                    $($text => Some(Self::$variant),)+
-                    _ => None,
-                }
-            }
-        }
-
-        impl serde::Serialize for $name {
-            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(self.as_str())
-            }
-        }
-    };
-}
-use vocabulary;
+use crate::vocabulary::vocabulary;
 
 /// Writes a number as JavaScript does when it is whole: `20`, not `20.0`.
 #[expect(clippy::ref_option, reason = "serde passes the field by reference")]
