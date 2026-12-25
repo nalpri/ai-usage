@@ -106,12 +106,13 @@ const answered = telling(async (route, question, dependencies) => {
 console.error = () => undefined;
 const renames = [];
 for (const [name, engine] of Object.entries(ENGINES)) {
+  const commands = [];
   const setMachineLabel = (input) =>
     setMachineLabelForServer(input, (command, options) =>
-      executeUsageEngineCommandToCompletion(clientOf(engine, []), command, options),
+      executeUsageEngineCommandToCompletion(clientOf(engine, commands), command, options),
     );
   const told = await answered('/sync/setMachineLabel', { label: 'Study desk' }, { sync: { setMachineLabel } });
-  renames.push({ name, engine, ...told });
+  renames.push({ name, engine, commands, ...told });
 }
 const pages = [];
 for (const [name, page] of Object.entries(PAGES)) {

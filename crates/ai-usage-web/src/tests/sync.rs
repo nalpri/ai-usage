@@ -128,6 +128,10 @@ async fn a_name_that_the_engine_did_not_give_is_told_as_by_the_typescript_applic
             "{name}"
         );
         server.told.assert(LABEL, exchange, name);
+        let is_command = |(method, _, _): &(Method, String, Value)| method == Method::POST;
+        let asked = engine.asked().into_iter().filter(is_command);
+        let asked: Vec<Value> = asked.map(|(_, _, command)| command).collect();
+        assert_eq!(json!(asked), exchange["commands"], "{name}");
     }
 }
 

@@ -60,6 +60,9 @@ const KNOWN = [
   },
 ];
 
+/** The log has no other name of a revision, as whoever asks can make one up. The TypeScript application writes all of them. */
+const PUBLISHED = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
 const AT_ONCE = 6;
 /** Enough to see what is wrong. */
 const TOLD = 6;
@@ -85,6 +88,8 @@ const answerOf = async (origin, { body, operation }) => {
   }
 };
 
+/** The fingerprints of questions with half of a surrogate pair, and the ones that the Rust server has for them. */
+const replacedFingerprints = new Map();
 const report = { answers: {}, asked: 0, different: 0, known: KNOWN.map((known) => ({ name: known.name, seen: 0 })) };
 const told = [];
 
@@ -134,6 +139,9 @@ const replacedFingerprintOf = async ({ body, operation }) => {
 const compared = async (asked) => {
   const question = { ...asked, replacedFingerprint: await replacedFingerprintOf(asked) };
   const [reference, candidate] = await Promise.all(origins.map((origin) => answerOf(origin, question)));
+  if (question.replacedFingerprint !== undefined) {
+    replacedFingerprints.set(reference.value.requestFingerprint, question.replacedFingerprint);
+  }
   const all = differences(
     { ...reference.value, 'HTTP status': reference.status },
     { ...candidate.value, 'HTTP status': candidate.status },
@@ -177,13 +185,23 @@ database?.close(true);
 const tallyOf = (events) => {
   const tally = new Map();
   for (const event of events) {
-    const [boundary, outcome, error, { fingerprint, ...notes }, steps] = shortened(event);
-    const { procedure } = event.annotations;
-    // The answers have the fingerprints too, and some of them are known to differ.
-    const text = JSON.stringify([boundary, procedure, outcome, error, notes, typeof fingerprint, steps]);
+    const text = JSON.stringify([event.annotations.procedure, ...shortened(event)]);
     tally.set(text, (tally.get(text) ?? 0) + 1);
   }
   return tally;
+};
+/** An event of the TypeScript application with the notes that the Rust server has for it. */
+const expected = (event) => {
+  const { fingerprint, revision, ...notes } = event.annotations;
+  if (fingerprint === undefined) {
+    return event;
+  }
+  const annotations = {
+    fingerprint: replacedFingerprints.get(fingerprint) ?? fingerprint,
+    ...(PUBLISHED.test(revision) ? { revision } : {}),
+    ...notes,
+  };
+  return { ...event, annotations };
 };
 const eventsOfCandidate = async () => {
   const files = (await readdir(logs, { recursive: true })).filter((file) => file.endsWith('.ndjson'));
@@ -203,7 +221,7 @@ for (let waits = 0; eventsOfRust.length < eventsOfReference.length && waits < 50
   eventsOfRust = await eventsOfCandidate();
 }
 report.events = eventsOfReference.length;
-const [ofReference, ofCandidate] = [eventsOfReference, eventsOfRust].map(tallyOf);
+const [ofReference, ofCandidate] = [eventsOfReference.map(expected), eventsOfRust].map(tallyOf);
 for (const event of new Set([...ofReference.keys(), ...ofCandidate.keys()])) {
   const times = [ofReference, ofCandidate].map((tally) => tally.get(event) ?? 0);
   if (times[0] !== times[1]) {
