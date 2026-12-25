@@ -13,7 +13,7 @@ use ai_usage_domain::pull_request::{PullRequestLink, PullRequestLook};
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::pull_requests::{
-    Declared, Linked, desktop_links, import_looks, reported_links, task_links, without_merged,
+    Declared, Linked, declared_in_both, desktop_links, import_looks, reported_links, task_links, without_merged,
 };
 use jiff::Timestamp;
 use pull_request_looks::Observation;
@@ -163,6 +163,28 @@ fn compare(stores: &str) {
             store.spoiler
         );
     }
+}
+
+#[test]
+fn the_report_says_last_whether_a_session_made_a_pull_request() {
+    let declared = |pull_request: &str, session: &str, is_recorded| Declared {
+        pull_request: pull_request.to_owned(),
+        session: session.to_owned(),
+        is_recorded,
+    };
+    let desktop = vec![declared("one", "a", false), declared("one", "b", false)];
+    let reported = vec![
+        declared("two", "a", true),
+        declared("one", "a", true),
+        declared("ONE", "b", true),
+    ];
+    let expected = [
+        declared("one", "a", true),
+        declared("one", "b", false),
+        declared("two", "a", true),
+        declared("ONE", "b", true),
+    ];
+    assert_eq!(declared_in_both(desktop, reported), expected);
 }
 
 #[test]

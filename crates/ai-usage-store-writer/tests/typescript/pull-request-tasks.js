@@ -398,6 +398,18 @@ const RULES = {
       };
     },
   ],
+  'whoever reviews a pull request does not work on its issue': [
+    (db) => {
+      task(db, 'linked');
+      link(db, 'linked', 'jira-issue', ISSUE);
+      return {
+        looks: [
+          look(1, { discoveryRole: 'review-requested', headRef: 'fix/KEY-12' }),
+          look(2, { discoveryRole: 'team-review-requested', headRef: 'fix/KEY-16' }),
+        ],
+      };
+    },
+  ],
   'the branch comes before the issue': [
     (db) => {
       task(db, 'of-the-branch');

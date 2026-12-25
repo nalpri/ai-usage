@@ -450,11 +450,14 @@ mod tests {
     use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt as _;
 
+    use ai_usage_platform::event_log::EventLog;
     use futures_util::poll;
     use rusqlite::Connection;
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::publication::Publisher;
+    use crate::publication::demand::FirstPublication;
     use crate::sources::desktop_sessions::DesktopSessions;
     use crate::sources::fixture::{Fixture, run_of};
 
@@ -594,6 +597,14 @@ while read -r line; do echo "$line"; done < "$root/$name"
             )
         }
 
+        /// Each login that looked, and the number that it looked at.
+        fn asked_about(&self) -> Vec<String> {
+            let asked = fs::read_to_string(self.machine.path("programs/asked")).unwrap();
+            let looks = asked.lines().filter_map(|line| line.split_once(" pr "));
+            let look = |(token, number): (&str, &str)| format!("{} {number}", token.strip_prefix("token-of-").unwrap());
+            looks.map(look).collect()
+        }
+
         /// What the last run said of itself.
         fn said(&self) -> Rows {
             self.rows(
@@ -607,6 +618,66 @@ while read -r line; do echo "$line"; done < "$root/$name"
         let warned = report.warnings.iter();
         let warned = warned.map(|warning| (&*warning.code, warning.message.as_deref().unwrap_or_default()));
         warned.collect()
+    }
+
+    fn account(login: &str, owner: &str) -> GithubAccount {
+        GithubAccount {
+            gh_user: login.to_owned(),
+            owner: owner.to_owned(),
+        }
+    }
+
+    #[test]
+    fn an_owner_belongs_to_the_first_login_that_has_it() {
+        let accounts = [
+            account("gardener", "Example"),
+            account("farmer", "other"),
+            account("farmer", "example"),
+            account("gardener", "third"),
+        ];
+        let owners = |owners: &[&str]| owners.iter().map(|owner| (*owner).to_owned()).collect();
+        let expected = [
+            (Some("gardener"), owners(&["Example", "third"])),
+            (Some("farmer"), owners(&["other"])),
+        ];
+        assert_eq!(searching(&accounts), expected);
+        assert_eq!(searching(&[]), [(None, Vec::new())]);
+    }
+
+    #[test]
+    fn a_pull_request_that_is_known_keeps_its_place_and_its_login() {
+        let accounts = [account("gardener", "example"), account("farmer", "EXAMPLE")];
+        let link = |host, repository| PullRequestLink::new(host, repository, 1).unwrap();
+        let here = link(GITHUB, "Example/garden");
+        let elsewhere = link("git.example.com", "example/garden");
+        let mut candidates = Candidates::new(&accounts, [here.clone(), elsewhere.clone()]);
+        let again = link(GITHUB, "example/Garden");
+        for (role, known) in [
+            (Role::Reviewer, Role::Reviewer),
+            (Role::TeamReviewer, Role::TeamReviewer),
+            (Role::Author, Role::Author),
+            (Role::Reviewer, Role::Author),
+        ] {
+            candidates.add(again.clone(), Some(role), Some("farmer".to_owned()));
+            let expected = [
+                (Some("gardener"), vec![(here.clone(), Some(known))]),
+                (None, vec![(elsewhere.clone(), None)]),
+            ];
+            assert_eq!(candidates.by_login(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn those_of_tasks_come_before_those_of_claude_desktop() {
+        let work = Work::new().await;
+        work.has("example/garden", 1..=3);
+        work.finds("active", AUTHOR, "example/garden", [2]);
+        work.run().await.unwrap();
+        work.lists("one", "example/garden", &[(3, false)]);
+        work.is_woken().await;
+        work.finds("active", AUTHOR, "example/garden", [1, 2]);
+        work.run().await.unwrap();
+        assert_eq!(work.asked_about(), ["active 2", "active 2", "active 3", "active 1"]);
     }
 
     #[tokio::test]
@@ -642,16 +713,8 @@ while read -r line; do echo "$line"; done < "$root/$name"
         ];
         assert_eq!(work.looks(), rows(&expected));
         assert_eq!(work.said(), rows(&[&["5 0 0", "", ""]]));
-        let asked = fs::read_to_string(work.machine.path("programs/asked")).unwrap();
-        let looked: Vec<&str> = asked.lines().filter(|line| line.contains(" pr ")).collect();
-        let expected = [
-            "token-of-gardener pr 1",
-            "token-of-gardener pr 2",
-            "token-of-gardener pr 3",
-            "token-of-gardener pr 4",
-            "token-of-farmer pr 5",
-        ];
-        assert_eq!(looked, expected);
+        let expected = ["gardener 1", "gardener 2", "gardener 3", "gardener 4", "farmer 5"];
+        assert_eq!(work.asked_about(), expected);
         // The Session of the first one belongs to its task.
         let linked = "SELECT session.link_key, pull_request.link_key FROM work_thread_links session
              JOIN work_thread_links pull_request ON pull_request.thread_id = session.thread_id
@@ -747,6 +810,63 @@ while read -r line; do echo "$line"; done < "$root/$name"
         assert_eq!(warned(&report), expected);
         let message = format!("{unfound} {undeclared}");
         assert_eq!(work.said(), rows(&[&["1 1 0", &message, ""]]));
+    }
+
+    #[tokio::test]
+    async fn branches_that_cannot_be_looked_at_are_told_before_the_tasks() {
+        let work = Work::new().await;
+        let Host {
+            clock,
+            files,
+            home,
+            machine,
+            store,
+            ..
+        } = &*work.host;
+        let publisher = Publisher::new(
+            *clock,
+            files.clone(),
+            home.clone(),
+            EventLog::none(),
+            machine.clone(),
+            store.clone(),
+        );
+        let (own, own_clock) = (machine.clone(), *clock);
+        store.write(move |writer| own.record(writer, &own_clock)).await.unwrap();
+        // There are none to look at without a report.
+        let published = publisher.publish_first().await;
+        assert!(matches!(published, FirstPublication::Published(_)));
+        work.lists("one two", "example/garden", &[(1, true)]);
+        work.is_woken().await;
+        work.has("example/garden", [1]);
+        work.store()
+            .execute_batch("ALTER TABLE work_session_branch_builds RENAME TO away")
+            .unwrap();
+        let report = work.run().await.unwrap();
+        let [(branches, failure), (tasks, undeclared)] = warned(&report)[..] else {
+            unreachable!("{report:?}");
+        };
+        assert_eq!(
+            [branches, tasks],
+            ["work-branches-failed", "declared-sessions-truncated"]
+        );
+        assert!(failure.starts_with("Branch reconciliation failed: "), "{failure}");
+        // The run that is noted is the one of the pull requests.
+        assert_eq!(work.said(), rows(&[&["1 0 0", undeclared, ""]]));
+    }
+
+    #[tokio::test]
+    async fn that_nobody_is_asked_about_another_host_is_no_failure() {
+        let work = Work::new().await;
+        work.lists("one", "example/garden", &[(1, false)]);
+        work.is_woken().await;
+        let change = "UPDATE claude_desktop_sessions SET declared_pull_requests_json =
+             replace(declared_pull_requests_json, 'github.com', 'git.example.com')";
+        assert_eq!(work.store().execute(change, []), Ok(1));
+        let report = work.run().await.unwrap();
+        assert_eq!((report.input_count, report.warnings), (1, Vec::new()));
+        assert_eq!(work.looks(), rows(&[&["1", "active", "none", "disabled"]]));
+        assert_eq!(work.said(), rows(&[&["0 0 0", "", ""]]));
     }
 
     #[tokio::test]
