@@ -4,9 +4,11 @@
 //!
 //! A path or a common name is never a key: each one says where it is from.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use crate::text::{is_blank, is_longer};
+use crate::work_thread::LinkKind;
 
 /// The UTF-16 units a key can have.
 pub const MAX_KEY: usize = 640;
@@ -44,36 +46,125 @@ impl fmt::Display for BranchKey<'_> {
 }
 
 /// `host/owner/repository#number`
-pub fn is_pull_request_key(key: &str) -> bool {
-    let parts = || {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PullRequestKey<'key> {
+    pub host: &'key str,
+    /// `owner/repository`
+    pub repository: &'key str,
+    pub number: u64,
+}
+
+impl<'key> PullRequestKey<'key> {
+    pub fn parse(key: &'key str) -> Option<Self> {
         let (host, rest) = whole(key)?.split_once('/')?;
         let (repository, number) = rest.split_once('#')?;
-        let is_positive = is_digits(number) && {
-            let number = number.trim_start_matches('0').parse::<u64>().ok()?;
-            (1..=LARGEST_INTEGER).contains(&number)
-        };
-        Some(is_host(host) && is_repository(repository) && is_positive)
-    };
-    parts().unwrap_or(false)
+        if !(is_host(host) && is_repository(repository) && is_digits(number)) {
+            return None;
+        }
+        let number = number.trim_start_matches('0').parse().ok()?;
+        (number <= LARGEST_INTEGER).then_some(Self {
+            host,
+            repository,
+            number,
+        })
+    }
+
+    /// The name of the pull request, whichever way its key is written: one is in any case, and may have zeros in front of
+    /// its number.
+    pub fn name(&self) -> String {
+        format!("{}/{}#{}", self.host, self.repository, self.number).to_lowercase()
+    }
 }
 
 /// `jira:site/KEY-number`
-pub fn is_jira_issue_key(key: &str) -> bool {
-    let parts = || {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JiraIssueKey<'key> {
+    pub site: &'key str,
+    /// `KEY-number`
+    pub issue: &'key str,
+}
+
+impl<'key> JiraIssueKey<'key> {
+    /// The site that the command line of Jira is signed in to. No other one is ever read.
+    pub const DEFAULT_SITE: &'static str = "default";
+
+    pub fn parse(key: &'key str) -> Option<Self> {
         let (site, issue) = whole(key)?.strip_prefix("jira:")?.split_once('/')?;
-        Some(is_segment(site) && is_jira_issue(issue))
-    };
-    parts().unwrap_or(false)
+        (is_segment(site) && is_jira_issue(issue)).then_some(Self { site, issue })
+    }
+
+    pub const fn of_default_site(issue: &'key str) -> Self {
+        Self {
+            site: Self::DEFAULT_SITE,
+            issue,
+        }
+    }
+
+    pub fn is_of_default_site(&self) -> bool {
+        self.site == Self::DEFAULT_SITE
+    }
+}
+
+impl fmt::Display for JiraIssueKey<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "jira:{}/{}", self.site, self.issue)
+    }
 }
 
 /// `session:machine/harness/session`
-pub fn is_session_key(key: &str) -> bool {
-    let parts = || {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SessionKey<'key> {
+    pub machine: &'key str,
+    pub harness: &'key str,
+    pub session: &'key str,
+}
+
+impl<'key> SessionKey<'key> {
+    pub fn parse(key: &'key str) -> Option<Self> {
         let (machine, rest) = whole(key)?.strip_prefix("session:")?.split_once('/')?;
         let (harness, session) = rest.split_once('/')?;
-        Some(!machine.is_empty() && !harness.is_empty() && is_segment(session))
-    };
-    parts().unwrap_or(false)
+        (!machine.is_empty() && !harness.is_empty() && is_segment(session)).then_some(Self {
+            machine,
+            harness,
+            session,
+        })
+    }
+}
+
+impl fmt::Display for SessionKey<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "session:{}/{}/{}", self.machine, self.harness, self.session)
+    }
+}
+
+/// The key of a link, read by the kind of it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkKey<'key> {
+    PullRequest(PullRequestKey<'key>),
+    JiraIssue(JiraIssueKey<'key>),
+    Session(SessionKey<'key>),
+    Branch(BranchKey<'key>),
+}
+
+impl<'key> LinkKey<'key> {
+    pub fn parse(kind: LinkKind, key: &'key str) -> Option<Self> {
+        match kind {
+            LinkKind::PullRequest => PullRequestKey::parse(key).map(Self::PullRequest),
+            LinkKind::JiraIssue => JiraIssueKey::parse(key).map(Self::JiraIssue),
+            LinkKind::Session => SessionKey::parse(key).map(Self::Session),
+            LinkKind::Branch => BranchKey::parse(key).map(Self::Branch),
+        }
+    }
+}
+
+/// The one spelling of a key by which two of them compare. A host and a repository are the same in any case, and the name
+/// of a branch is not.
+pub fn canonical(kind: LinkKind, key: &str) -> Cow<'_, str> {
+    match (kind, key.split_once('@')) {
+        (LinkKind::PullRequest, _) => key.to_lowercase().into(),
+        (LinkKind::Branch, Some((repository, branch))) => format!("{}@{branch}", repository.to_lowercase()).into(),
+        (LinkKind::Branch, None) | (LinkKind::JiraIssue | LinkKind::Session, _) => key.into(),
+    }
 }
 
 /// Whether Git takes it for the name of a branch. A harness may record what is none, such as `HEAD`.
@@ -113,7 +204,7 @@ fn whole(key: &str) -> Option<&str> {
 }
 
 /// `KEY-number`
-fn is_jira_issue(text: &str) -> bool {
+pub fn is_jira_issue(text: &str) -> bool {
     text.split_once('-').is_some_and(|(project, number)| {
         project.len() >= 2
             && project.starts_with(|character: char| character.is_ascii_uppercase())
@@ -179,6 +270,61 @@ mod tests {
         let long = format!("branch:github.com/garden/allotment@{}", "a".repeat(MAX_KEY - 35));
         assert!(BranchKey::parse(&long).is_some());
         assert!(BranchKey::parse(&format!("{long}a")).is_none());
+    }
+
+    #[test]
+    fn each_kind_of_link_has_keys_of_its_own() {
+        let all = [
+            (LinkKind::PullRequest, "github.com/garden/allotment#12"),
+            (LinkKind::JiraIssue, "jira:default/PLOT-7"),
+            (LinkKind::Session, "session:desk/codex/a/b"),
+            (LinkKind::Branch, "branch:github.com/garden/allotment@main"),
+        ];
+        for (kind, _) in all {
+            let parsed = all.map(|(_, key)| LinkKey::parse(kind, key).is_some());
+            assert_eq!(parsed, all.map(|(other, _)| other == kind), "{kind:?}");
+        }
+        assert_eq!(
+            PullRequestKey::parse("github.com/garden/allotment#0012").map(|key| key.number),
+            Some(12)
+        );
+        for wrong in [
+            "github.com/garden/allotment#0",
+            "github.com/garden/allotment#9007199254740992",
+            "github.com/garden/allotment#1a",
+            "GitHub.com/garden/allotment#1",
+            "github.com/garden#1",
+        ] {
+            assert_eq!(PullRequestKey::parse(wrong), None, "{wrong}");
+        }
+        for wrong in ["jira:/PLOT-7", "jira:de fault/PLOT-7", "jira:default/plot-7", "PLOT-7"] {
+            assert_eq!(JiraIssueKey::parse(wrong), None, "{wrong}");
+        }
+        for wrong in [
+            "session:desk/codex/",
+            "session:desk/codex/a b",
+            "session:desk/codex//a",
+            "session:/codex/a",
+        ] {
+            assert_eq!(SessionKey::parse(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_repository_is_the_same_in_any_case() {
+        let canonical = |kind, key| canonical(kind, key).into_owned();
+        assert_eq!(
+            canonical(LinkKind::PullRequest, "github.com/Garden/Plot#1"),
+            "github.com/garden/plot#1"
+        );
+        assert_eq!(
+            canonical(LinkKind::Branch, "branch:github.com/Garden/Plot@Fix@A"),
+            "branch:github.com/garden/plot@Fix@A"
+        );
+        assert_eq!(
+            canonical(LinkKind::Session, "session:Desk/codex/A"),
+            "session:Desk/codex/A"
+        );
     }
 
     #[test]
