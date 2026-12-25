@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::instant::Instant;
 use crate::text::{is_blank, is_longer};
+use crate::usage_row::MAX_EXACT_INTEGER;
 
 pub const MAX_REQUESTS: usize = 16;
 pub const MAX_QUESTIONS: usize = 3;
@@ -84,6 +85,7 @@ impl WorkObservation {
         is_id(&self.source_session_id)
             && texts.into_iter().flatten().all(|text| is_id(text))
             && is_past(self.latest_user_message_at)
+            && self.omitted_requests.max(self.rejected_records) <= MAX_EXACT_INTEGER
             && self.requests.len() <= MAX_REQUESTS
             && self.requests.iter().all(|request| {
                 calls.insert(&request.call_id) && request.is_sound() && request.instants().all(|at| is_past(Some(at)))
