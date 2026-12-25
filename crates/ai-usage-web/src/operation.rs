@@ -7,6 +7,7 @@ use ai_usage_contract::answer::{Unwritten, to_json};
 use ai_usage_contract::operation::{Access, MAXIMUM_BODY_BYTES, Operation};
 use ai_usage_contract::refusal::Refusal;
 use ai_usage_contract::request::Request as _;
+use ai_usage_platform::event_log::{Execution, Outcome};
 use axum::body::{Body, Bytes, HttpBody as _};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::CONTENT_TYPE;
@@ -16,11 +17,11 @@ use futures_util::StreamExt as _;
 use serde_json::Value;
 
 use crate::idle::ClientConnection;
-use crate::json_body;
 use crate::listener::{Application, answered, refused, rejected, wrong_method};
 use crate::output::tell_failure;
 use crate::services::Services;
 use crate::trust;
+use crate::{events, json_body};
 
 /// A longer URL is refused. No operation reads anything from it.
 const MAXIMUM_URL_BYTES: usize = 16 * 1024;
@@ -87,10 +88,19 @@ impl Failure {
 }
 
 impl Failure {
-    /// Says why on the output of the server. The client learns no more than a code.
+    /// Says why on the output of the server, unless this was to be expected. The client learns no more than a code.
     pub(crate) fn tell(&self, operation: &str) {
-        if let Some(cause) = &self.cause {
+        let (Stopped::ByListener(refusal) | Stopped::ByOperation(refusal)) = &self.refused_by;
+        if let Some(cause) = self.cause.as_ref().filter(|_| !refusal.is_expected()) {
             tell_failure(operation, &told(cause.as_ref()));
+        }
+    }
+
+    /// An answer that is too large to be sent is one all the same.
+    fn end(&self, event: Execution) {
+        match &self.refused_by {
+            Stopped::ByListener(_) => event.end(Outcome::Success, None),
+            Stopped::ByOperation(refusal) => events::refused(event, refusal, self.cause.as_deref()),
         }
     }
 }
@@ -116,15 +126,25 @@ where
     if request.method() != Method::POST {
         return wrong_method(&Refusal::method_not_allowed(), "POST");
     }
-    let input = match read_request::<O>(&application, request).await {
+    let input = match read_input::<O>(&application, request).await {
         Ok(input) => input,
         Err(stopped) => return stopped.response(),
     };
     // Whatever changes something is done by the engine.
     let _held = (O::ACCESS == Access::Mutation).then(|| connection.hold());
-    match application.services.answer(input).await {
-        Ok(answer) => answered(answer.json),
+    // When the client leaves, nobody ends it, and it tells that.
+    let event = events::begin::<O>(application.services.log());
+    let answer = match O::Request::decode(input) {
+        Ok(request) => application.services.answer(request).await,
+        Err(issues) => Err(Refusal::invalid_request(issues).into()),
+    };
+    match answer {
+        Ok(answer) => {
+            event.end(Outcome::Success, None);
+            answered(answer.json)
+        }
         Err(failure) => {
+            failure.end(event);
             failure.tell(O::ID);
             failure.refused_by.response()
         }
@@ -147,7 +167,8 @@ impl Stopped {
     }
 }
 
-async fn read_request<O: Operation>(application: &Application, request: Request) -> Result<O::Request, Stopped> {
+/// What a request asks, which is not known to be a question of its operation yet.
+async fn read_input<O: Operation>(application: &Application, request: Request) -> Result<Value, Stopped> {
     let headers = request.headers();
     let is_proven = match O::ACCESS {
         Access::Query => is_not_a_form(headers),
@@ -168,12 +189,10 @@ async fn read_request<O: Operation>(application: &Application, request: Request)
     if !is_json {
         return Err(Stopped::ByOperation(Refusal::malformed_body()));
     }
-    let input = if json_body::is_empty(&body) {
-        Value::Null
-    } else {
-        json_body::read(&body).map_err(|_| Stopped::ByOperation(Refusal::malformed_body()))?
-    };
-    O::Request::decode(input).map_err(|issues| Stopped::ByOperation(Refusal::invalid_request(issues)))
+    if json_body::is_empty(&body) {
+        return Ok(Value::Null);
+    }
+    json_body::read(&body).map_err(|_| Stopped::ByOperation(Refusal::malformed_body()))
 }
 
 /// A page of another site can send a form, or a body without a type, and no browser asks this server first. An `Origin`
