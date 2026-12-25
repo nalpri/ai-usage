@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
+use jiff::Timestamp;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -17,6 +18,13 @@ use crate::announcements::tests::reader;
 
 const FLEET: &str = "/api/v1/sync/fleet";
 const LABEL: &str = "/api/v1/sync/setMachineLabel";
+const ANNOUNCEMENTS: &str = "/api/v1/quota/announcements";
+
+/// What the TypeScript application says when the engine or the page of the announcements fails it.
+fn failures() -> Value {
+    serde_json::from_str(include_str!("../../tests/golden/failures.json")).unwrap()
+}
+
 fn golden() -> Value {
     serde_json::from_str(include_str!("../../tests/golden/machine-fleet.json")).unwrap()
 }
@@ -78,6 +86,7 @@ async fn machines_are_those_of_the_typescript_application() {
             (exchange["status"].clone(), &exchange["answer"]),
             "{name}"
         );
+        server.told.assert(FLEET, exchange, &name);
     }
 }
 
@@ -107,44 +116,83 @@ async fn a_machine_has_the_name_that_the_engine_tells() {
 }
 
 #[tokio::test]
-async fn a_name_that_the_engine_did_not_give_is_told_as_one() {
-    let done = || named("machine-one", "Study desk");
-    let failed = json!({ "error": { "code": "command-failed", "message": "in /home/somebody" }, "state": "failed" });
-    for (engine, is_asked) in [
-        (Engine::ending(Some(failed)), true),
-        (Engine::ending(succeeded(&json!({ "kind": "none" }))), true),
-        (Engine::ending(named("machine-one", &"a".repeat(513))), true),
-        (
-            Engine {
-                refusal: Some("engine-busy".to_owned()),
-                ..Engine::ending(None)
-            },
-            true,
-        ),
-        (
-            Engine::ending(done()).with_status("readiness", json!("stopping")),
-            false,
-        ),
-        (
-            Engine::ending(done()).with_status("storeSchemaVersion", json!(6)),
-            false,
-        ),
-    ] {
+async fn a_name_that_the_engine_did_not_give_is_told_as_by_the_typescript_application() {
+    for exchange in failures()["renames"].as_array().unwrap() {
+        let engine = Engine::of(exchange);
         let (server, _directory) = engine.server().await;
         let (status, _, body) = answer_of(renaming(&server, &json!({ "label": "Study desk" }))).await;
-        let refusal = json!({ "error": {
-            "code": "EngineUnavailable",
-            "message": "The machine could not be renamed.",
-            "data": { "reason": "machine-label-unavailable" },
-        } });
+        let name = exchange["name"].as_str().unwrap();
         assert_eq!(
-            (status, body),
-            (StatusCode::INTERNAL_SERVER_ERROR, refusal),
-            "{}",
-            engine.status
+            (json!(status.as_u16()), &body),
+            (exchange["status"].clone(), &exchange["answer"]),
+            "{name}"
         );
-        assert_eq!(!engine.asked().is_empty(), is_asked, "{}", engine.status);
+        server.told.assert(LABEL, exchange, name);
     }
+}
+
+/// A name that is no name, of a machine that the engine did rename.
+#[tokio::test]
+async fn a_name_that_no_answer_can_tell_is_none() {
+    let engine = Engine::ending(named("machine-one", &"a".repeat(513)));
+    let (server, _directory) = engine.server().await;
+    let (_, _, body) = answer_of(renaming(&server, &json!({ "label": "Study desk" }))).await;
+    assert_eq!(code_of(&body), "EngineUnavailable");
+}
+
+#[tokio::test]
+async fn a_page_of_announcements_that_is_of_no_use_is_told_as_by_the_typescript_application() {
+    for exchange in failures()["pages"].as_array().unwrap() {
+        let page = &exchange["page"];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let feed = format!("http://{}/", listener.local_addr().unwrap());
+        if page["isMissing"] == true {
+            drop(listener);
+        } else {
+            tokio::spawn(serve_once(listener, page.clone()));
+        }
+        let server = Server::start("/no-store.sqlite".into(), reader(&feed, now)).await;
+        let (status, _, body) = answer_of(server.post(ANNOUNCEMENTS, "{}")).await;
+        let name = exchange["name"].as_str().unwrap();
+        assert_eq!(
+            (json!(status.as_u16()), &body),
+            (exchange["status"].clone(), &exchange["answer"]),
+            "{name}"
+        );
+        server.told.assert(ANNOUNCEMENTS, exchange, name);
+    }
+}
+
+fn now() -> i64 {
+    "2026-07-15T10:00:00Z".parse::<Timestamp>().unwrap().as_millisecond()
+}
+
+/// Answers one request as the page of `tests/golden/failures.js` does.
+async fn serve_once(listener: TcpListener, page: Value) {
+    let (mut connection, _) = listener.accept().await.unwrap();
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        assert_ne!(connection.read_buf(&mut request).await.unwrap(), 0);
+    }
+    if page["isSilent"] == true {
+        return std::future::pending().await;
+    }
+    let text = match page["repeated"].as_u64() {
+        Some(count) => " ".repeat(count.try_into().unwrap()),
+        None => page["text"].as_str().unwrap().to_owned(),
+    };
+    let location = page["location"]
+        .as_str()
+        .map(|location| format!("location: {location}\r\n"));
+    let head = format!(
+        "HTTP/1.1 {} OK\r\n{}content-length: {}\r\nconnection: close\r\n\r\n",
+        page["status"].as_u64().unwrap_or(200),
+        location.unwrap_or_default(),
+        text.len() + usize::from(page["isCut"] == true),
+    );
+    connection.write_all(head.as_bytes()).await.unwrap();
+    // Whoever has read enough leaves.
+    drop(connection.write_all(text.as_bytes()).await);
 }
 
 #[tokio::test]
@@ -198,7 +246,7 @@ async fn only_a_whole_rename_is_waited_for_on_a_connection_that_is_idle() {
     let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let feed = format!("http://{}/", silent.local_addr().unwrap());
     let server = Server::of_feed_for(SHORT, &feed).await;
-    let late = timeout(LATER, server.post("/api/v1/quota/announcements", "{}").send()).await;
+    let late = timeout(LATER, server.post(ANNOUNCEMENTS, "{}").send()).await;
     assert!(late.expect("a question keeps it open").is_err());
 }
 

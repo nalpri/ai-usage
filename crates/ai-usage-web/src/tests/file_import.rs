@@ -28,25 +28,6 @@ fn exchange(name: &str) -> Value {
     golden().into_iter().find(|exchange| exchange["name"] == name).unwrap()
 }
 
-/// The engine that the exchange tells of.
-fn engine_of(exchange: &Value) -> Engine {
-    let told = &exchange["engine"];
-    let end = match told["code"].as_str() {
-        Some(code) => Some(json!({ "error": { "code": code, "message": "in /home/somebody" }, "state": "failed" })),
-        None => succeeded(&told["output"]),
-    };
-    let engine = Engine {
-        refusal: told["refusal"].as_str().map(str::to_owned),
-        is_of_another_store: told["isOfAnotherStore"] == true,
-        is_unreadable: told["isUnreadable"] == true,
-        ..Engine::ending(end)
-    };
-    let changed = told["status"].as_object().into_iter().flatten();
-    changed.fold(engine, |engine, (member, value)| {
-        engine.with_status(member, value.clone())
-    })
-}
-
 fn body_of(exchange: &Value) -> Vec<u8> {
     let body = &exchange["body"];
     match body["bytes"].as_array() {
@@ -77,7 +58,7 @@ fn waiting(directory: &Path) -> usize {
 async fn a_file_is_answered_as_by_the_typescript_application() {
     for exchange in golden() {
         let name = &exchange["name"];
-        let engine = engine_of(&exchange);
+        let engine = Engine::of(&exchange);
         let (server, directory) = engine.server().await;
         let (status, headers, body) = answer_of(sent(&server, &exchange)).await;
         assert_eq!(
@@ -149,7 +130,7 @@ async fn a_file_that_the_engine_left_is_taken_back() {
 #[tokio::test]
 async fn an_engine_without_an_inbox_gets_no_file() {
     let file = exchange("a file to look at");
-    let engine = engine_of(&file);
+    let engine = Engine::of(&file);
     let (server, directory) = engine.server().await;
     std::fs::remove_dir(directory.path().join(INBOX)).unwrap();
     let (status, _, body) = answer_of(sent(&server, &file)).await;
@@ -203,7 +184,7 @@ async fn an_engine_may_be_busy_for_longer_than_a_connection_may_be_idle() {
     let file = exchange("a file to take in");
     let engine = Engine {
         busy: SHORT * 4,
-        ..engine_of(&file)
+        ..Engine::of(&file)
     };
     let (server, _directory) = engine.server().await;
     let (status, _, body) = answer_of(sent(&server, &file)).await;
@@ -213,7 +194,7 @@ async fn an_engine_may_be_busy_for_longer_than_a_connection_may_be_idle() {
 #[tokio::test]
 async fn a_file_past_the_limit_is_refused_with_or_without_its_length() {
     let file = exchange("a file to look at");
-    let engine = engine_of(&file);
+    let engine = Engine::of(&file);
     let (server, _directory) = engine.server().await;
     let too_large = json!({
         "error": { "message": "The request exceeded its byte limit.", "tag": "RequestTooLarge" },

@@ -105,6 +105,7 @@ async fn answers_are_those_of(operation: &str, golden: &str) {
         let (status, _, body) = answer_of(server.post(operation, question)).await;
         let context = format!("{about}: {question}");
         assert_eq!(status.as_u16(), exchange["status"], "{context}: {body}");
+        server.told.assert(operation, exchange, &context);
         match exchange.get("answer") {
             Some(expected) => assert_eq!(canonical(&body), canonical(expected), "{context}"),
             None => assert_eq!(sha256_hex(&canonical(&body)), exchange["digest"], "{context}: {body}"),

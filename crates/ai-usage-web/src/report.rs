@@ -18,7 +18,6 @@ use ai_usage_store::served::ServedManifest;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 
 use crate::operation::{Answer, Encoded, Failure};
-use crate::output::tell_failure;
 use crate::services::Services;
 
 impl Answer<contract::RevisionManifest> for Services {
@@ -72,15 +71,14 @@ impl Services {
         });
         match read.await? {
             Ok(answer) => answer,
-            Err(error) => Encoded::of(&unavailable(unavailable_revision::<O>(&error))),
+            Err(error) => Encoded::of(&unavailable(unavailable_revision(&error))),
         }
     }
 }
 
-/// A store without a report is an answer too. The page is told the reason, and the output of the server the cause, which
-/// names paths of the machine.
-fn unavailable_revision<O: Operation>(error: &StoreError) -> contract::RevisionUnavailable {
-    tell_failure(O::ID, &error.to_string());
+/// A store without a report is an answer too. The page is told the reason, but not the cause, which names paths of the
+/// machine.
+fn unavailable_revision(error: &StoreError) -> contract::RevisionUnavailable {
     contract::RevisionUnavailable {
         message: "Report data is unavailable.".to_owned(),
         reason: reason_of(error.reason()),

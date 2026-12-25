@@ -1,6 +1,6 @@
 //! `session.page`, `session.campaignChildren`, `session.neighbors` and `session.lookup`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
@@ -21,29 +21,52 @@ use ai_usage_store::session_row::SessionRow;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::events::{ListEvent, Listed};
 use crate::operation::{Answer, Encoded, Failure};
 use crate::question::{Question, filter_of};
 use crate::services::Services;
 
 impl Answer<contract::Page> for Services {
     async fn answer(&self, request: contract::SessionQuery) -> Result<Encoded<contract::Page>, Failure> {
+        let (has_cursor, page_size) = (request.cursor.is_some(), request.page_size);
         let query = query_of(request);
         let question = Question::new(query.page_fingerprint(), query.revision());
+        let event = ListEvent::begin(self.log(), &question);
+        let (reading, describing) = (event.reading(), event.within());
+        let listed = Arc::new(OnceLock::new());
+        let held = Arc::clone(&listed);
         let lists = Arc::clone(&self.sessions);
-        self.read_sessions(
+        let told = self.told_from_revision(
             question,
-            move |snapshot, now| lists.page(snapshot, &query, now),
-            |page, question| {
+            move |snapshot, now| {
+                let page = lists.page(snapshot, &query, now);
+                drop(reading);
+                page
+            },
+            move |page, question| {
+                let parsing = describing.step("revision.parse");
+                let data = page_of(page, question)?;
+                let _is_first = held.set(Listed {
+                    parsing,
+                    has_cursor,
+                    has_more: data.next_cursor.is_some(),
+                    items: data.item_count.get(),
+                    page_size: page_size.into(),
+                    sessions: data.session_count.get(),
+                });
                 Ok(contract::SessionPageResult::Read(contract::ReadSessionPage {
-                    data: page_of(page, question)?,
+                    data,
                     ok: Is,
                     request_fingerprint: question.fingerprint.clone(),
                     revision: question.revision.clone(),
                 }))
             },
             contract::SessionPageResult::Failed,
-        )
-        .await
+            unavailable::<contract::Page>(),
+        );
+        let told = told.await;
+        event.end(Arc::into_inner(listed).and_then(OnceLock::into_inner), &told);
+        told.map(|(answer, _)| answer)
     }
 }
 

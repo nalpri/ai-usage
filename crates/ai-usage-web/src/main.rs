@@ -51,6 +51,7 @@
 
 mod announcements;
 mod campaign;
+mod events;
 mod file_import;
 mod file_transfer;
 mod idle;
@@ -83,7 +84,9 @@ use std::time::Duration;
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_control::client::Client;
 use ai_usage_control::error::ControlError;
+use ai_usage_control::identity::InstanceId;
 use ai_usage_platform::clock::{Clock, ClockError};
+use ai_usage_platform::event_log::{EventLog, Origin};
 use ai_usage_platform::time_zone;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
@@ -92,7 +95,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::announcements::AnnouncementReader;
 use crate::idle::{ClientConnection, IDLE, IdleListener};
-use crate::output::{tell_listening, tell_no_pages};
+use crate::output::{Outputs, tell_listening, tell_no_pages};
 use crate::pages::{Pages, PagesError};
 use crate::services::{Places, Services};
 use crate::settings::{Settings, SettingsError};
@@ -143,7 +146,12 @@ async fn run() -> Result<(), StartError> {
         paths,
         port,
         is_measured,
+        copying,
+        log_directory,
     } = Settings::from_environment()?;
+    let mode = std::env::var("NODE_ENV").ok();
+    let origin = Origin::new("web", InstanceId::random().as_str(), mode.as_deref());
+    let log = EventLog::start(log_directory, Some(copying), origin, clock, Outputs);
     // The application reads the store of the user. It has no synthetic form for a demo yet.
     let pages = match paths {
         Some(_) => {
@@ -171,6 +179,7 @@ async fn run() -> Result<(), StartError> {
                 time_zone::of_host(),
                 AnnouncementReader::of_public_page(clock),
             )?;
+            let services = services.telling(log.clone());
             Some(if is_measured { services.measured() } else { services })
         }
         None => None,
@@ -197,14 +206,19 @@ async fn run() -> Result<(), StartError> {
     }
     stopping.cancel();
     // It depends on nothing that a request may hold: the threads that answer them, or the output.
-    thread::Builder::new().spawn(end_after_drain)?;
-    Ok(server.await?)
+    let of_the_rest = log.clone();
+    thread::Builder::new().spawn(move || end_after_drain(&of_the_rest))?;
+    let ended = server.await;
+    log.finished().await;
+    output::finished().await;
+    Ok(ended?)
 }
 
 /// Ends the process with the requests that are left. What the engine was told to do for one is not taken back, so it does
 /// it, and a file that it has not read stays in its inbox, as they do when the other server ends.
 #[expect(clippy::exit, reason = "whatever main waits for may not end")]
-fn end_after_drain() {
+fn end_after_drain(log: &EventLog) {
     thread::sleep(DRAIN);
+    log.finish();
     exit(0);
 }

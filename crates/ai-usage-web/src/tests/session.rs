@@ -59,6 +59,9 @@ async fn questions_are_answered_as_the_typescript_application_answers_them() {
         let (status, _, body) = answer_of(server.post(&format!("/api/v1/session/{procedure}"), question)).await;
         let context = format!("{about} {procedure}: {question}");
         assert_eq!(status.as_u16(), exchange["status"], "{context}: {body}");
+        server
+            .told
+            .assert(&format!("/api/v1/session/{procedure}"), exchange, &context);
         match exchange.get("answer") {
             Some(expected) => assert_eq!(canonical(&body), canonical(expected), "{context}"),
             None => {

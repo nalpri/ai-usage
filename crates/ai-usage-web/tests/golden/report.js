@@ -10,6 +10,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { telling } from './orpc.js';
 import { CLOCK, damaged, makeSessions, publish } from './sessions.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
@@ -170,7 +171,7 @@ globalThis.Date = new Proxy(RealDate, {
 // The causes of the refusals go to the output of a server.
 console.error = () => undefined;
 
-const answered = async (dbPath, operation, question) => {
+const answered = telling(async (dbPath, operation, question) => {
   process.env.AI_USAGE_DATABASE_PATH = dbPath;
   const data = encodeURIComponent(`{"json":${question}}`);
   const response = await handleWebRpcRequest(
@@ -190,7 +191,7 @@ const answered = async (dbPath, operation, question) => {
       ? { bytes, digest: createHash('sha256').update(canonical).digest('hex'), truncation: answer.bootstrap.truncation }
       : { answer }),
   };
-};
+});
 
 const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-'));
 process.env.HOME = directory;

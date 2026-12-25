@@ -14,6 +14,8 @@ import { chmod, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { telling } from './orpc.js';
+
 // A time without an offset is one of the machine. The tests of the Rust server are in this zone too.
 process.env.TZ = 'America/New_York';
 
@@ -343,6 +345,7 @@ export const DAMAGES = {
     'UPDATE served_report_rows SET campaign_total_count = campaign_total_count + 1 WHERE ordinal = (SELECT MIN(ordinal) FROM served_report_rows WHERE campaign_total_count > 1)',
   'a capture fingerprint that is none': "UPDATE served_report_revisions SET capture_fingerprint = 'broken'",
   'no support': 'DELETE FROM served_report_support',
+  'a store of a newer version': 'PRAGMA user_version = 6',
   'a member the schema does not know':
     "UPDATE served_report_rows SET row_json = json_set(row_json, '$.surprise', 1) WHERE ordinal = :row",
   'segments of no row':
@@ -682,7 +685,7 @@ const main = async () => {
   // The causes of the refusals go to the output of a server.
   console.error = () => undefined;
 
-  const answered = async (procedure, question) => {
+  const answered = telling(async (procedure, question) => {
     const text = typeof question === 'string' ? question : JSON.stringify(question);
     const response = await handleWebRpcRequest(
       new Request(`${ORIGIN}/rpc/session/${procedure === 'campaign-children' ? 'campaignChildren' : procedure}`, {
@@ -703,7 +706,7 @@ const main = async () => {
         ? { digest: createHash('sha256').update(canonical).digest('hex'), bytes }
         : { answer }),
     };
-  };
+  });
 
   const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-'));
   process.env.HOME = directory;

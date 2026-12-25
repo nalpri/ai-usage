@@ -10,7 +10,6 @@ use ai_usage_domain::provenance::{ApiPrice, ApiPriceState};
 use ai_usage_store::report_overview::sums::TimelineDimension;
 
 use crate::operation::Failure;
-use crate::output::tell_failure;
 use crate::question::Question;
 
 /// Why what was read makes no answer.
@@ -38,10 +37,7 @@ pub(super) fn told<O: Operation, T>(
 ) -> Result<O::Answer, Failure> {
     match described {
         Ok(data) => Ok(read(data)),
-        Err(Unanswerable::OutOfBounds) => {
-            tell_failure(O::ID, "a sum of the report is out of its bounds");
-            Ok(failed(question.query_failed()))
-        }
+        Err(Unanswerable::OutOfBounds) => Ok(failed(question.query_failed())),
         Err(Unanswerable::Undescribed(failure)) => Err(failure),
     }
 }

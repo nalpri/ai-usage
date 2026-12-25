@@ -101,9 +101,7 @@ async fn only_a_page_of_this_server_is_given_a_file() {
 
 #[tokio::test]
 async fn a_demo_has_no_file_to_give() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let server = Server::serving(listener, application(None, None, port), port);
+    let server = Server::of_demo().await;
     let (status, _, body) = answer_of(asked(&server)).await;
     assert_eq!((status, body), (StatusCode::NOT_FOUND, Value::String(String::new())));
 }

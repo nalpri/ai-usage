@@ -31,6 +31,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 
+use self::events::Told;
 use crate::announcements::AnnouncementReader;
 use crate::announcements::tests::{page, reader};
 use crate::idle::{ClientConnection, IDLE, IdleListener};
@@ -41,8 +42,10 @@ use crate::services::{Places, Services};
 
 mod campaign;
 mod engine;
+mod events;
 mod file_import;
 mod file_transfer;
+mod pages;
 mod report;
 mod revision;
 mod session;
@@ -162,12 +165,72 @@ fn no_configuration() -> ConfigFiles {
     ConfigFiles::new(Path::new("/no-home"), Path::new("/no-installation"))
 }
 
+/// What a server of these tests is made of, and what it has when a test does not say: no store, no configuration, no
+/// engine, and announcements that fail.
+struct Parts {
+    places: Places,
+    configuration: ConfigFiles,
+    engine: Engine,
+    stopping: CancellationToken,
+    zone: TimeZone,
+    announcements: AnnouncementReader,
+    pages: Option<Pages>,
+    /// How long it keeps a connection that is idle.
+    idle: Duration,
+    longest_read: Duration,
+    is_measured: bool,
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Self {
+            places: places("/no-store.sqlite".into()),
+            configuration: no_configuration(),
+            engine: no_engine(),
+            stopping: CancellationToken::new(),
+            zone: TimeZone::UTC,
+            announcements: reader("http://127.0.0.1:1/", || 0),
+            pages: None,
+            idle: IDLE,
+            longest_read: IDLE,
+            is_measured: false,
+        }
+    }
+}
+
+impl Parts {
+    async fn serve(self) -> Server {
+        let told = Told::default();
+        let services = Services::new(
+            self.places,
+            self.configuration,
+            self.engine,
+            self.stopping,
+            Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
+            self.zone,
+            self.announcements,
+        )
+        .unwrap()
+        .with_longest_read(self.longest_read)
+        .telling(told.log());
+        let services = if self.is_measured {
+            services.measured()
+        } else {
+            services
+        };
+        let server = Server::serving(self.idle, |port| application(Some(services), self.pages, port)).await;
+        Server { told, ..server }
+    }
+}
+
 /// A server of its own on a port of its own. It ends with the runtime of the test.
 pub(crate) struct Server {
     client: Client,
     pub(crate) origin: String,
     /// Kept for as long as the server reads it.
     store: Option<Store>,
+    /// What it tells the log of events.
+    pub(crate) told: Told,
 }
 
 impl Server {
@@ -176,96 +239,49 @@ impl Server {
     }
 
     async fn start_with(database: PathBuf, announcements: AnnouncementReader, longest_read: Duration) -> Self {
-        // The golden answers are made in this zone, which is not the one of the machine that runs the tests.
-        Self::start_in("America/New_York", database, announcements, longest_read).await
-    }
-
-    async fn start_in(
-        zone: &str,
-        database: PathBuf,
-        announcements: AnnouncementReader,
-        longest_read: Duration,
-    ) -> Self {
-        let clock = Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let zone = TimeZone::get(zone).unwrap();
-        let services = Services::new(
-            places(database),
-            no_configuration(),
-            no_engine(),
-            CancellationToken::new(),
-            clock,
-            zone,
+        let parts = Parts {
+            places: places(database),
+            // The golden answers are made in this zone, which is not the one of the machine that runs the tests.
+            zone: TimeZone::get("America/New_York").unwrap(),
             announcements,
-        )
-        .unwrap()
-        .with_longest_read(longest_read);
-        Self::serving(listener, application(Some(services), None, port), port)
+            longest_read,
+            ..Parts::default()
+        };
+        parts.serve().await
     }
 
     /// A server that measures what the lists of Sessions take.
     async fn measured(store: Store) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let services = Services::new(
-            places(store.path()),
-            no_configuration(),
-            no_engine(),
-            CancellationToken::new(),
-            Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
-            TimeZone::UTC,
-            reader("http://127.0.0.1:1/", || 0),
-        )
-        .unwrap()
-        .measured();
-        let started = Self::serving(listener, application(Some(services), None, port), port);
-        Self {
-            store: Some(store),
-            ..started
-        }
+        let parts = Parts {
+            places: places(store.path()),
+            is_measured: true,
+            ..Parts::default()
+        };
+        parts.serve().await.keeping(store)
     }
 
     pub(crate) async fn of_demo() -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        Self::serving(listener, application(None, None, port), port)
+        Self::serving(IDLE, |port| application(None, None, port)).await
     }
 
     /// The pages of [`directory_of_pages`], over a store that does not exist.
     async fn of_pages(directory: &TempDir) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let services = Services::new(
-            places(directory.path().join("no-store.sqlite")),
-            no_configuration(),
-            no_engine(),
-            CancellationToken::new(),
-            Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
-            TimeZone::UTC,
-            reader("http://127.0.0.1:1/", || 0),
-        )
-        .unwrap();
         let pages = Pages::open(directory.path()).unwrap();
         assert!(pages.is_some());
-        Self::serving(listener, application(Some(services), pages, port), port)
+        let parts = Parts {
+            pages,
+            ..Parts::default()
+        };
+        parts.serve().await
     }
 
     /// What this home configures, over a store that does not exist.
     async fn of_configuration(configuration: ConfigFiles) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let services = Services::new(
-            places("/no-store.sqlite".into()),
+        let parts = Parts {
             configuration,
-            no_engine(),
-            CancellationToken::new(),
-            Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
-            TimeZone::UTC,
-            reader("http://127.0.0.1:1/", || 0),
-        )
-        .unwrap();
-        Self::serving(listener, application(Some(services), None, port), port)
+            ..Parts::default()
+        };
+        parts.serve().await
     }
 
     /// The commands and events of this engine, over a store that does not exist.
@@ -275,83 +291,74 @@ impl Server {
 
     /// The same, which keeps a connection that is idle for this long.
     async fn of_engine_for(idle: Duration, engine: Engine, stopping: CancellationToken) -> Self {
-        Self::beside(
-            idle,
-            places("/no-store.sqlite".into()),
+        let parts = Parts {
             engine,
             stopping,
-            "http://127.0.0.1:1/",
-        )
-        .await
+            idle,
+            ..Parts::default()
+        };
+        parts.serve().await
     }
 
     /// The same, which hands its files to the engine there.
     async fn with_inbox(idle: Duration, inbox: PathBuf, engine: Engine, stopping: CancellationToken) -> Self {
-        let places = Places {
-            inbox,
-            ..places("/no-store.sqlite".into())
+        let parts = Parts {
+            places: Places {
+                inbox,
+                ..places("/no-store.sqlite".into())
+            },
+            engine,
+            stopping,
+            idle,
+            ..Parts::default()
         };
-        Self::beside(idle, places, engine, stopping, "http://127.0.0.1:1/").await
+        parts.serve().await
     }
 
     /// A server that keeps a connection that is idle for this long, and has its announcements from this page.
     async fn of_feed_for(idle: Duration, feed: &str) -> Self {
-        Self::beside(
+        let parts = Parts {
+            announcements: reader(feed, || 0),
             idle,
-            places("/no-store.sqlite".into()),
-            no_engine(),
-            CancellationToken::new(),
-            feed,
-        )
-        .await
+            ..Parts::default()
+        };
+        parts.serve().await
     }
 
-    async fn beside(idle: Duration, places: Places, engine: Engine, stopping: CancellationToken, feed: &str) -> Self {
+    async fn serving(idle: Duration, application: impl FnOnce(u16) -> axum::Router) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let services = Services::new(
-            places,
-            no_configuration(),
-            engine,
-            stopping,
-            Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
-            TimeZone::UTC,
-            reader(feed, || 0),
-        )
-        .unwrap();
-        Self::serving_for(idle, listener, application(Some(services), None, port), port)
-    }
-
-    fn serving(listener: tokio::net::TcpListener, application: axum::Router, port: u16) -> Self {
-        Self::serving_for(IDLE, listener, application, port)
-    }
-
-    fn serving_for(limit: Duration, listener: tokio::net::TcpListener, application: axum::Router, port: u16) -> Self {
-        let listener = IdleListener { limit, listener };
-        let application = application.into_make_service_with_connect_info::<ClientConnection>();
+        let listener = IdleListener { limit: idle, listener };
+        let application = application(port).into_make_service_with_connect_info::<ClientConnection>();
         tokio::spawn(axum::serve(listener, application).into_future());
         Self {
             client: Client::builder().no_proxy().build().unwrap(),
             origin: format!("http://127.0.0.1:{port}"),
             store: None,
+            told: Told::default(),
+        }
+    }
+
+    fn keeping(self, store: Store) -> Self {
+        Self {
+            store: Some(store),
+            ..self
         }
     }
 
     /// A server whose announcements fail: no test of it asks for them.
     async fn of(store: Store) -> Self {
         let started = Self::start(store.path(), reader("http://127.0.0.1:1/", || 0)).await;
-        Self {
-            store: Some(store),
-            ..started
-        }
+        started.keeping(store)
     }
 
     async fn of_zone(zone: &str, store: Store) -> Self {
-        let started = Self::start_in(zone, store.path(), reader("http://127.0.0.1:1/", || 0), IDLE).await;
-        Self {
-            store: Some(store),
-            ..started
-        }
+        let parts = Parts {
+            places: places(store.path()),
+            zone: TimeZone::get(zone).unwrap(),
+            ..Parts::default()
+        };
+        parts.serve().await.keeping(store)
     }
 
     pub(crate) fn request(&self, method: Method, path: &str) -> RequestBuilder {
@@ -417,6 +424,7 @@ async fn questions_are_answered_as_the_typescript_application_answers_them() {
                 assert_eq!(sha256_hex(&canonical(&body)), exchange["digest"], "{context}: {body}");
             }
         }
+        server.told.assert(HISTORY, exchange, &context);
     }
 }
 
@@ -637,6 +645,16 @@ async fn a_read_that_nobody_waits_for_is_given_up() {
     let of_nobody = format!("{},\"providerKey\":\"nobody\"}}", RANGE.trim_end_matches('}'));
     let asked = server.post(HISTORY, of_nobody).timeout(Duration::from_secs(4));
     assert_eq!(answer_of(asked).await.0, StatusCode::OK);
+    let outcomes: Vec<_> = server
+        .told
+        .take()
+        .iter()
+        .map(|event| event["outcome"].clone())
+        .collect();
+    assert_eq!(
+        json!(outcomes),
+        json!(["interrupted", "interrupted", "interrupted", "interrupted", "success"])
+    );
 }
 
 #[tokio::test]
@@ -793,205 +811,4 @@ async fn the_description_is_served() {
     let (_, _, body) = answer_of(server.request(Method::GET, "/api/v1/openapi.json")).await;
     let made = serde_json::to_value(ai_usage_contract::openapi::document()).unwrap();
     assert_eq!(body, made);
-}
-
-const SHELL: (&str, Option<&str>) = ("shell.html plain", Some("script-src 'self'"));
-
-#[tokio::test]
-async fn pages_are_one_document_and_files_are_themselves() {
-    let directory = directory_of_pages().unwrap();
-    let server = Server::of_pages(&directory).await;
-    let immutable = Some("public,max-age=31536000,immutable");
-    // What was asked, then the status, the content and the policy, and whether it may be kept.
-    for (path, status, (content, policy), cache_control) in [
-        ("/", 200, SHELL, Some("no-cache")),
-        ("/quotas?provider=codex", 200, SHELL, Some("no-cache")),
-        ("/sessions/a%2Fb", 200, SHELL, Some("no-cache")),
-        ("/quotas/unknown", 404, SHELL, Some("no-cache")),
-        ("/logo.png", 404, SHELL, Some("no-cache")),
-        (
-            "/_app/immutable/a.js",
-            200,
-            ("client/_app/immutable/a.js plain", None),
-            immutable,
-        ),
-        // Its address may be written another way, and it is the same file.
-        (
-            "/%5Fapp/immutable/a.js",
-            200,
-            ("client/_app/immutable/a.js plain", None),
-            immutable,
-        ),
-        (
-            "/favicon.svg",
-            200,
-            ("client/favicon.svg plain", None),
-            Some("no-cache"),
-        ),
-        (
-            "/_app/data.txt",
-            200,
-            ("client/_app/data.txt plain", None),
-            Some("no-cache"),
-        ),
-        ("/_app/immutable/gone.js", 404, ("", None), Some("no-store")),
-        ("/_app/gone.js", 404, ("", None), Some("no-store")),
-        ("/%5Fapp/immutable/gone.js", 404, ("", None), Some("no-store")),
-        ("/_app%2Fgone.js", 404, ("", None), Some("no-store")),
-        ("/_app/immutable", 404, ("", None), Some("no-store")),
-        // What describes the pages is no file of theirs.
-        ("/shell.json", 404, SHELL, Some("no-cache")),
-    ] {
-        for method in [Method::GET, Method::HEAD] {
-            let (answered, headers, body) = answer_of(server.request(method.clone(), path)).await;
-            assert_eq!(answered.as_u16(), status, "{method} {path}");
-            let expected = if method == Method::HEAD { "" } else { content };
-            assert_eq!(body, json!(expected), "{method} {path}");
-            let header = |name: &str| headers.get(name).map(|value| value.to_str().unwrap());
-            assert_eq!(header("content-security-policy"), policy, "{method} {path}");
-            assert_eq!(header("cache-control"), cache_control, "{method} {path}");
-            assert_eq!(header("referrer-policy"), Some("same-origin"), "{path}");
-            assert_eq!(header("x-content-type-options"), Some("nosniff"), "{path}");
-            for date in ["etag", "last-modified", "accept-ranges"] {
-                assert_eq!(header(date), None, "{date} of {path}");
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn an_address_that_cannot_be_decoded_is_a_bad_request() {
-    let directory = directory_of_pages().unwrap();
-    let server = Server::of_pages(&directory).await;
-    // By hand: a client that knows addresses would correct them.
-    for path in ["/%", "/sessions/100%", "/sessions/%E0%A4%A", "/quotas/%ff", "/_app/%ff"] {
-        let mut connection = TcpStream::connect(server.origin.trim_start_matches("http://"))
-            .await
-            .unwrap();
-        let request = format!("GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
-        connection.write_all(request.as_bytes()).await.unwrap();
-        let mut answer = String::new();
-        connection.read_to_string(&mut answer).await.unwrap();
-        assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{path}: {answer}");
-        assert!(answer.contains("cache-control: no-store\r\n"), "{path}: {answer}");
-        assert!(
-            answer.ends_with("\r\n\r\nThis address cannot be read.\n"),
-            "{path}: {answer}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn the_shell_stays_the_one_of_its_policy() {
-    let directory = directory_of_pages().unwrap();
-    let server = Server::of_pages(&directory).await;
-    for name in ["shell.html", "shell.html.br", "shell.html.gz", "shell.json"] {
-        std::fs::write(directory.path().join(name), "another build").unwrap();
-    }
-    for accepted in ["br", "gzip", "identity"] {
-        let request = server
-            .request(Method::GET, "/quotas")
-            .header("accept-encoding", accepted);
-        let content = request.send().await.unwrap().text().await.unwrap();
-        assert!(content.starts_with("shell.html "), "{accepted}: {content}");
-    }
-}
-
-#[tokio::test]
-async fn pages_are_compressed_before_they_are_asked_for() {
-    let directory = directory_of_pages().unwrap();
-    let server = Server::of_pages(&directory).await;
-    for path in ["/quotas", "/_app/immutable/a.js"] {
-        for (accepted, expected) in [
-            ("gzip, deflate, br, zstd", Some("br")),
-            ("gzip, deflate", Some("gzip")),
-            ("br;q=0, gzip", Some("gzip")),
-            ("identity", None),
-        ] {
-            let request = server.request(Method::GET, path).header("accept-encoding", accepted);
-            let response = request.send().await.unwrap();
-            let encoding = response.headers().get("content-encoding").cloned();
-            assert_eq!(
-                encoding.as_ref().map(|value| value.to_str().unwrap()),
-                expected,
-                "{path}: {accepted}"
-            );
-            assert_eq!(response.headers()["vary"], "accept-encoding");
-            let content = response.text().await.unwrap();
-            assert!(content.ends_with(expected.unwrap_or("plain")), "{path}: {content}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_browser_never_keeps_the_shell_of_another_build() {
-    let directory = directory_of_pages().unwrap();
-    let server = Server::of_pages(&directory).await;
-    // Two builds that a package gave one date, with shells of one size.
-    let date = "Thu, 24 Dec 2037 00:00:00 GMT";
-    for (name, value) in [
-        ("if-modified-since", date),
-        ("if-none-match", "*"),
-        ("if-unmodified-since", "Thu, 01 Jan 1970 00:00:01 GMT"),
-        ("range", "bytes=0-1"),
-    ] {
-        let (status, _, body) = answer_of(server.request(Method::GET, "/quotas").header(name, value)).await;
-        assert_eq!((status.as_u16(), body), (200, json!("shell.html plain")), "{name}");
-    }
-}
-
-#[tokio::test]
-async fn pages_take_nothing_from_the_api_nor_from_its_guard() {
-    let directory = directory_of_pages().unwrap();
-    let server = Server::of_pages(&directory).await;
-    for (request, status, code) in [
-        (server.request(Method::GET, "/api/nowhere"), 404, "NotFound"),
-        (server.post("/rpc/quota/history", "{}"), 404, "NotFound"),
-        (server.request(Method::GET, HISTORY), 405, "MethodNotAllowed"),
-        (
-            server
-                .request(Method::GET, "/quotas")
-                .header("sec-fetch-site", "cross-site"),
-            403,
-            "CrossOriginRequest",
-        ),
-        (
-            server.request(Method::GET, "/quotas").header("host", "evil.example"),
-            403,
-            "UntrustedHost",
-        ),
-    ] {
-        let (answered, headers, body) = answer_of(request).await;
-        assert_eq!((answered.as_u16(), code_of(&body)), (status, code));
-        assert_eq!(headers.get("content-security-policy"), None);
-    }
-    for path in ["/quotas", "/quotas/unknown", "/favicon.svg"] {
-        let (status, headers, _) = answer_of(server.post(path, "{}")).await;
-        assert_eq!(status.as_u16(), 405, "{path}");
-        assert_eq!(headers["allow"], "GET,HEAD", "{path}");
-    }
-}
-
-#[tokio::test]
-async fn a_page_leaves_its_closing_slash() {
-    let directory = directory_of_pages().unwrap();
-    let mut server = Server::of_pages(&directory).await;
-    server.client = Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
-    for (path, location) in [
-        ("/quotas/", Some("/quotas")),
-        ("/sessions/a/?tab=b&c=%2F", Some("/sessions/a?tab=b&c=%2F")),
-        ("/unknown/", None),
-        // A browser takes what begins with two slashes for another host.
-        ("//quotas/", None),
-        ("//evil.example/", None),
-    ] {
-        let (status, headers, _) = answer_of(server.request(Method::GET, path)).await;
-        assert_eq!(status.as_u16(), if location.is_some() { 308 } else { 404 }, "{path}");
-        let given = headers.get("location").map(|value| value.to_str().unwrap());
-        assert_eq!(given, location, "{path}");
-    }
 }

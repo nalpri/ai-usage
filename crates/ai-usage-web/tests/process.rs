@@ -54,6 +54,8 @@ fn server_of(program: &Path, home: &TempDir, port: &str) -> Command {
     command
         .env_clear()
         .env("HOME", home.path())
+        // The log would be in this workspace otherwise.
+        .env("AI_USAGE_LOG_DIR", home.path().join("logs"))
         .env("PORT", port)
         // A machine without certificates, which only the announcements need.
         .env("SSL_CERT_FILE", "/dev/null")
@@ -135,6 +137,12 @@ fn it_answers_on_the_loopback_until_it_is_told_to_stop() {
     assert!(answer.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{answer}");
     assert!(answer.contains(r#""code":"MissingHost""#), "{answer}");
 
+    let answer = ask(concat!(
+        "POST /api/v1/campaign/labelOverrides HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n",
+        "content-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+    ));
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+
     let answer = ask("GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
     assert!(answer.ends_with("\r\n\r\nthe pages"), "{answer}");
@@ -150,7 +158,18 @@ fn it_answers_on_the_loopback_until_it_is_told_to_stop() {
 
     running.terminate();
     assert_eq!(running.0.wait().unwrap().code(), Some(0));
-    assert_eq!(home.path().read_dir().unwrap().count(), 0, "it wrote in the home");
+    let written: Vec<_> = home
+        .path()
+        .read_dir()
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(written, ["logs"], "it wrote in the home");
+    let mut files = home.path().join("logs").read_dir().unwrap();
+    let events = fs::read_to_string(files.next().unwrap().unwrap().path()).unwrap();
+    // The last request had its answer before the log had its event.
+    assert!(events.contains(r#""procedure":"/campaign/labelOverrides""#), "{events}");
+    assert_eq!((events.lines().count(), files.count()), (1, 0), "{events}");
 }
 
 #[test]
@@ -221,13 +240,15 @@ fn it_stops_in_the_middle_of_a_read_that_does_not_end() {
 fn it_answers_and_stops_when_nobody_reads_its_output() {
     let home = TempDir::new().unwrap();
     let port = free_port();
-    let mut running = Running::start(&home, port);
+    let mut server = server(&home, &port.to_string());
+    server.env("LOG_LEVEL", "debug");
+    let mut running = Running::spawn(server, port);
     let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     connection.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let body = r#"{"from":"2026-07-15T09:00:00.000Z","to":"2026-07-15T11:00:00.000Z"}"#;
     let head = "POST /api/v1/quota/history HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json";
     let request = format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
-    // There is no store, and the server says so each time. Its output holds less than all of that.
+    // There is no store, and the copy of the log says so each time. The output holds less than all of that.
     for _ in 0..2000 {
         connection.write_all(request.as_bytes()).unwrap();
         let mut answer = [0; 512];
@@ -240,9 +261,12 @@ fn it_answers_and_stops_when_nobody_reads_its_output() {
     assert_eq!(running.end().code(), Some(0));
     let mut told = String::new();
     running.0.stderr.take().unwrap().read_to_string(&mut told).unwrap();
-    assert!(told.starts_with("Operation quota.history failed: "), "{told}");
-    // The pipe holds 64 KiB. A line that does not fit waits.
-    assert!(told.len() > 60 * 1024, "nothing held the output: {} bytes", told.len());
+    assert!(
+        told.starts_with(r#"{"schemaVersion":2,"event":"wide-event","boundary":"web.rpc""#),
+        "{told}"
+    );
+    // The pipe holds 64 KiB, in pages that a line may not fill. One that does not fit waits.
+    assert!(told.len() > 48 * 1024, "nothing held the output: {} bytes", told.len());
 }
 
 #[test]

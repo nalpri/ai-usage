@@ -12,6 +12,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { telling } from './orpc.js';
+
 // A time without an offset is one of the machine. The tests of the Rust server are in this zone too.
 process.env.TZ = 'America/New_York';
 
@@ -231,7 +233,7 @@ const TABLES = [
 /** An answer this large is told by its digest. */
 const MAXIMUM_WRITTEN_BYTES = 6000;
 
-const answered = async (dbPath, question) => {
+const answered = telling(async (dbPath, question) => {
   const handler = createWebRpcHttpHandler({
     createDependencies: async () => ({
       // The router takes these two apart when it is made. No question here reaches them.
@@ -260,7 +262,7 @@ const answered = async (dbPath, question) => {
       ? { digest: createHash('sha256').update(text).digest('hex'), points: answer.points.length }
       : { answer }),
   };
-};
+});
 
 const lines = (items) => `[\n${items.map((item) => JSON.stringify(item)).join(',\n')}\n]`;
 
