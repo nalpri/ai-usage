@@ -11,6 +11,7 @@ use ai_usage_control::output::Output;
 use ai_usage_domain::work_command::{Link, Participant, WorkThreadCommand, WorkThreadFailure, WorkThreadResult};
 use ai_usage_domain::work_thread::LinkKind;
 use rusqlite::Connection;
+use serde_json::{Value, json};
 use support::Machine;
 use tokio_util::sync::CancellationToken;
 
@@ -57,6 +58,15 @@ async fn created(machine: &Machine, command: u32, title: &str) -> String {
     }
 }
 
+/// How each command about a task ended, for the log of events.
+fn told(machine: &Machine) -> Vec<Value> {
+    let events = story::events(machine).into_iter();
+    events
+        .filter(|event| event["annotations"]["command"] == "work-thread")
+        .map(|mut event| event["error"].take())
+        .collect()
+}
+
 /// Every command that the store keeps, the first one first.
 fn kept(machine: &Machine) -> Vec<String> {
     let store = Connection::open(machine.path(machine.database)).unwrap();
@@ -99,12 +109,46 @@ async fn a_command_that_comes_again_changes_nothing_more() {
     assert_eq!(engine.stop().await, (Some(0), String::new()));
     assert_eq!(kept(&machine), [identity(1), identity(2)]);
 
-    let events = story::events(&machine).into_iter();
-    let told: Vec<String> = events
-        .filter(|event| event["annotations"]["command"] == "work-thread")
-        .map(|event| event["outcome"].to_string())
-        .collect();
-    assert_eq!(told, vec![r#""success""#; 5], "a refusal is an answer");
+    assert_eq!(told(&machine), vec![Value::Null; 5], "a refusal is an answer");
+}
+
+/// It belongs to this machine, and has the time of the command.
+#[tokio::test]
+async fn a_task_is_of_the_machine_that_the_engine_runs_on() {
+    let machine = Machine::new(CLIENT);
+    let engine = machine.serve().await;
+    let task = created(&machine, 1, "Beans").await;
+    let known = std::fs::read_to_string(machine.path("home/.config/ai-usage/machine.json")).unwrap();
+    let known: Value = serde_json::from_str(&known).unwrap();
+    let store = Connection::open(machine.path(machine.database)).unwrap();
+    let (owner, age): (String, i64) = store
+        .query_row(
+            "SELECT machine_id, unixepoch() - unixepoch(created_at) FROM work_threads WHERE thread_id = ?",
+            [task],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    drop(store);
+    assert_eq!(known["id"], json!(owner));
+    assert!((0..60).contains(&age), "made {age} s ago");
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+}
+
+/// A client hears no more than that it failed. The log says what the store refused.
+#[tokio::test]
+async fn an_answer_that_cannot_be_read_again_is_told_as_a_failure_of_the_store() {
+    let machine = Machine::new(CLIENT);
+    let engine = machine.serve().await;
+    created(&machine, 1, "Beans").await;
+    let store = Connection::open(machine.path(machine.database)).unwrap();
+    store
+        .execute("UPDATE work_thread_commands SET result_json = 'Beans'", [])
+        .unwrap();
+    drop(store);
+    assert_eq!(ask(&machine, &create(1, "Beans")).await, Err(ErrorCode::CommandFailed));
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
+    let corrupt = json!({ "tag": "UsageStoreError", "code": "corrupt", "operation": "work-thread" });
+    assert_eq!(told(&machine), [Value::Null, corrupt]);
 }
 
 /// No client reads an answer with more words than the protocol allows. The store keeps it, as it was decided.
@@ -148,4 +192,10 @@ async fn a_refusal_with_too_many_words_is_a_failure() {
     }
     assert_eq!(engine.stop().await, (Some(0), String::new()));
     assert_eq!(kept(&machine), (1..=5).map(identity).collect::<Vec<_>>());
+    let failed = json!({ "tag": "Error" });
+    let nothing = Value::Null;
+    assert_eq!(
+        told(&machine),
+        [&nothing, &nothing, &nothing, &nothing, &failed, &failed].map(Clone::clone)
+    );
 }
