@@ -7,7 +7,7 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input;
 use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::{is_longer, trimmed};
-use ai_usage_domain::work_link::{self, BranchKey, jira_issues_in};
+use ai_usage_domain::work_link::{self, jira_issues_in};
 use ai_usage_platform::time_zone;
 use ai_usage_store::{StoreErrorReason, StoreFailure};
 use jiff::tz::TimeZone;
@@ -35,11 +35,31 @@ const LARGEST_INTEGER: i64 = 9_007_199_254_740_991;
 #[derive(Clone, Debug)]
 pub(super) struct Thread {
     pub(super) id: String,
+    pub(super) machine_id: String,
     pub(super) is_done: bool,
+    /// It counts what the operator and the engine did about its state.
+    pub(super) revision: i64,
+    /// What it waits for, while it waits for something that the engine sees.
+    pub(super) wait: Option<Wait>,
+}
+
+/// What a task waits for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct Wait {
+    pub(super) kind: WaitKind,
+    /// What it is linked to, as the operator chose it.
+    pub(super) key: String,
+    pub(super) since: Instant,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum WaitKind {
+    JiraUpdate,
+    PullRequestReview,
 }
 
 impl Thread {
-    fn read(store: &Connection, id: &str) -> Result<Option<Self>, StoreFailure> {
+    pub(super) fn read(store: &Connection, id: &str) -> Result<Option<Self>, StoreFailure> {
         store
             .prepare_cached("SELECT * FROM work_threads WHERE thread_id = ?")?
             .query_row([id], |row| Ok(Self::of_row(row)))
@@ -53,41 +73,51 @@ impl Thread {
         thread.or_kept(store)
     }
 
-    fn or_kept(self, store: &Connection) -> Result<Self, StoreFailure> {
+    pub(super) fn or_kept(self, store: &Connection) -> Result<Self, StoreFailure> {
         let Some(kept) = kept_id(store, &self.id)? else {
             return Ok(self);
         };
         Ok(Self::read(store, &kept)?.unwrap_or(self))
     }
 
-    fn of_row(row: &Row<'_>) -> Result<Self, StoreFailure> {
+    pub(super) fn of_row(row: &Row<'_>) -> Result<Self, StoreFailure> {
         let columns = Columns {
             row,
             zone: time_zone::of_host(),
         };
         let (id, state) = (columns.text("thread_id", 36)?, columns.text("follow_state", 9)?);
+        let machine_id = columns.text("machine_id", work_link::MAX_KEY)?;
+        let ValueRef::Integer(revision @ 1..=LARGEST_INTEGER) = columns.get("follow_revision")? else {
+            return Err(refused("row"));
+        };
         let is_judged = is_id(&id)
             && columns.is_instant("created_at")?
             && columns.is_instant("updated_at")?
-            && columns.is_named("machine_id", work_link::MAX_KEY)?
+            && !machine_id.is_empty()
             && columns.is_named("title", MAX_TITLE)?
             && ["following", "waiting", "done"].contains(&state.as_str())
-            && matches!(columns.get("follow_revision")?, ValueRef::Integer(1..=LARGEST_INTEGER))
             && (columns.is_null("done_at")? || columns.is_instant("done_at")?)
             && columns.is_named_or_null("done_reason", MAX_REASON)?
             && columns.is_named_or_null("note", MAX_NOTE)?
             && columns.is_named_or_null("objective", MAX_OBJECTIVE)?
             && columns.is_named_or_null("origin_key", work_link::MAX_KEY)?
             && columns.is_named_or_null("project_label", MAX_TITLE)?
-            && columns.is_named_or_null("waiting_for", MAX_WAITING_FOR)?
-            && (columns.is_null("waiting_on_json")? || columns.is_expectation("waiting_on_json")?);
+            && columns.is_named_or_null("waiting_for", MAX_WAITING_FOR)?;
+        let wait = if columns.is_null("waiting_on_json")? {
+            None
+        } else {
+            Some(columns.wait("waiting_on_json")?)
+        };
         // The schema checks the rest: the words of the intent and of the origin, and which column needs which.
         if !is_judged {
             return Err(refused("row"));
         }
         Ok(Self {
             id,
+            machine_id,
             is_done: state == "done",
+            revision,
+            wait: wait.filter(|_| state == "waiting"),
         })
     }
 }
@@ -136,25 +166,33 @@ impl<'row> Columns<'row, '_> {
     }
 
     /// What a task waits for: an update of something it is linked to.
-    fn is_expectation(&self, column: &str) -> Result<bool, StoreFailure> {
+    fn wait(&self, column: &str) -> Result<Wait, StoreFailure> {
         let ValueRef::Text(text) = self.get(column)? else {
             return Err(refused(column));
         };
         let value = json_input::from_str::<Value>(&String::from_utf8_lossy(text)).ok();
         let value = value.filter(|value| !value.is_null()).ok_or_else(|| refused(column))?;
-        let Some(members) = value.as_object() else {
-            return Ok(false);
+        let wait = || {
+            let members = value.as_object().filter(|members| members.len() == 3)?;
+            let of = |name: &str| members.get(name).and_then(Value::as_str);
+            let kind = match of("kind")? {
+                "jira-update" => WaitKind::JiraUpdate,
+                "pull-request-review" => WaitKind::PullRequestReview,
+                _ => return None,
+            };
+            Some(Wait {
+                kind,
+                key: of("linkKey")
+                    .filter(|key| is_named(key, work_link::MAX_KEY))?
+                    .to_owned(),
+                since: instant_ms_in(of("since")?, &self.zone).and_then(Instant::from_ms)?,
+            })
         };
-        let of = |name: &str| members.get(name).and_then(Value::as_str);
-        let is_key = |key: &str| is_named(key, work_link::MAX_KEY);
-        Ok(members.len() == 3
-            && of("kind").is_some_and(|kind| ["pull-request-review", "jira-update"].contains(&kind))
-            && of("linkKey").is_some_and(is_key)
-            && of("since").is_some_and(|since| instant_ms_in(since, &self.zone).is_some()))
+        wait().ok_or_else(|| refused("row"))
     }
 }
 
-fn refused(what: &str) -> StoreFailure {
+pub(super) fn refused(what: &str) -> StoreFailure {
     broken(StoreErrorReason::Corrupt, format!("Invalid stored work thread {what}"))
 }
 
@@ -180,30 +218,42 @@ fn is_id(text: &str) -> bool {
 }
 
 /// The task that another one is combined into, while it is.
-fn kept_id(store: &Connection, id: &str) -> Result<Option<String>, StoreFailure> {
+pub(super) fn kept_id(store: &Connection, id: &str) -> Result<Option<String>, StoreFailure> {
     let mut kept = store.prepare_cached(
         "SELECT kept_thread_id FROM work_thread_combinations WHERE member_thread_id = ? AND separated_at IS NULL",
     )?;
     Ok(kept.query_row([id], |row| row.get(0)).optional()?)
 }
 
-/// Whether a task was made from the branch, or holds it, or held it until somebody detached it.
-pub(super) fn is_known(store: &Connection, branch: &str) -> Result<bool, StoreFailure> {
-    let mut known = store.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM work_threads WHERE origin_key = ?1) OR EXISTS (
-           SELECT 1 FROM work_thread_links WHERE kind = 'branch'
-             AND lower(substr(link_key, 1, instr(link_key, '@') - 1)) || substr(link_key, instr(link_key, '@')) = ?1
-         )",
-    )?;
-    Ok(known.query_row([branch], |row| row.get(0))?)
+/// Whether a task was made from it, or is linked to it, or was until somebody detached it.
+pub(super) fn is_known(store: &Connection, linked: Linked<'_>) -> Result<bool, StoreFailure> {
+    let (kind, key) = linked.kind_and_key();
+    // GitHub tells no capitals of a repository apart, and those of a branch it does.
+    let (origin, link) = match linked {
+        Linked::PullRequest(_) => ("lower(origin_key)", "lower(link_key)"),
+        Linked::Branch(_) => (
+            "origin_key",
+            "lower(substr(link_key, 1, instr(link_key, '@') - 1)) || substr(link_key, instr(link_key, '@'))",
+        ),
+        Linked::JiraIssue(_) | Linked::Session(_) => ("origin_key", "link_key"),
+    };
+    let mut known = store.prepare_cached(&format!(
+        "SELECT EXISTS (SELECT 1 FROM work_threads WHERE {origin} = ?1)
+           OR EXISTS (SELECT 1 FROM work_thread_links WHERE kind = ?2 AND {link} = ?1)",
+    ))?;
+    Ok(known.query_row([key, kind], |row| row.get(0))?)
 }
 
 /// Whether the task can have another link.
 pub(super) fn has_room(store: &Connection, id: &str) -> Result<bool, StoreFailure> {
+    Ok(link_count(store, id)? < MAX_LINKS)
+}
+
+/// The links that a task has now.
+pub(super) fn link_count(store: &Connection, id: &str) -> Result<u64, StoreFailure> {
     let mut links =
         store.prepare_cached("SELECT COUNT(*) FROM work_thread_links WHERE thread_id = ? AND detached_at IS NULL")?;
-    let count: u64 = links.query_row([id], |row| row.get(0))?;
-    Ok(count < MAX_LINKS)
+    Ok(links.query_row([id], |row| row.get(0))?)
 }
 
 /// Why a task has a link.
@@ -220,6 +270,20 @@ pub(super) enum Provenance {
 pub(super) enum Linked<'key> {
     Branch(&'key str),
     JiraIssue(&'key str),
+    /// In lower case.
+    PullRequest(&'key str),
+    Session(&'key str),
+}
+
+impl<'key> Linked<'key> {
+    pub(super) const fn kind_and_key(self) -> (&'static str, &'key str) {
+        match self {
+            Self::Branch(key) => ("branch", key),
+            Self::JiraIssue(key) => ("jira-issue", key),
+            Self::PullRequest(key) => ("pull-request", key),
+            Self::Session(key) => ("session", key),
+        }
+    }
 }
 
 pub(super) fn link(
@@ -229,10 +293,7 @@ pub(super) fn link(
     provenance: Provenance,
     at: Instant,
 ) -> Result<(), StoreFailure> {
-    let (kind, key) = match linked {
-        Linked::Branch(key) => ("branch", key),
-        Linked::JiraIssue(key) => ("jira-issue", key),
-    };
+    let (kind, key) = linked.kind_and_key();
     let provenance = match provenance {
         Provenance::Origin => "origin",
         Provenance::Declared => "declared",
@@ -249,8 +310,18 @@ pub(super) fn link(
 /// What happened to a task, for its history.
 #[derive(Clone, Copy)]
 pub(super) enum Happened<'text> {
-    Created { reason: &'text str },
-    Linked { key: &'text str, reason: &'text str },
+    Created {
+        reason: Option<&'text str>,
+    },
+    Linked {
+        key: &'text str,
+        reason: Option<&'text str>,
+    },
+    /// What it waited for is there, so that it is followed again.
+    WaitedLongEnough {
+        key: &'text str,
+        reason: &'text str,
+    },
 }
 
 pub(super) fn note(store: &Connection, thread: &str, happened: Happened<'_>, at: Instant) -> Result<(), StoreFailure> {
@@ -264,20 +335,26 @@ pub(super) fn note(store: &Connection, thread: &str, happened: Happened<'_>, at:
         from_state: Option<&'text str>,
         kind: &'text str,
         link_key: Option<&'text str>,
-        reason: &'text str,
+        reason: Option<&'text str>,
         thread_id: &'text str,
         to_state: Option<&'text str>,
     }
     let id = new_id();
-    let (kind, link_key, to_state, reason) = match happened {
-        Happened::Created { reason } => ("created", None, Some("following"), reason),
-        Happened::Linked { key, reason } => ("link-added", Some(key), None, reason),
+    let (kind, link_key, reason) = match happened {
+        Happened::Created { reason } => ("created", None, reason),
+        Happened::Linked { key, reason } => ("link-added", Some(key), reason),
+        Happened::WaitedLongEnough { key, reason } => ("wait-satisfied", Some(key), Some(reason)),
+    };
+    let (from_state, to_state) = match happened {
+        Happened::Created { .. } => (None, Some("following")),
+        Happened::Linked { .. } => (None, None),
+        Happened::WaitedLongEnough { .. } => (Some("waiting"), Some("following")),
     };
     let event = serde_json::to_string(&Event {
         acknowledged_remainders: [],
         at,
         event_id: &id,
-        from_state: None,
+        from_state,
         kind,
         link_key,
         reason,
@@ -291,12 +368,33 @@ pub(super) fn note(store: &Connection, thread: &str, happened: Happened<'_>, at:
     Ok(())
 }
 
-/// A task that is made from a branch.
+/// Notes that something happened to the task, as the last thing that did.
+pub(super) fn touch(store: &Connection, thread: &str, now: Instant) -> Result<(), StoreFailure> {
+    store
+        .prepare_cached(
+            "UPDATE work_threads SET updated_at = ?2, last_activity_at = MAX(last_activity_at, ?2) WHERE thread_id = ?1",
+        )?
+        .execute([thread, &now.to_string()])?;
+    Ok(())
+}
+
+/// What the operator has to do with a task.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Intent {
+    /// It is the operator's own work.
+    Change,
+    /// Others work on it, and the operator is asked what to think of it.
+    Review,
+}
+
+/// A task that is made from something.
 pub(super) struct NewThread<'text> {
     pub(super) machine_id: &'text str,
     pub(super) title: &'text str,
     pub(super) project: &'text str,
-    pub(super) branch: BranchKey<'text>,
+    pub(super) intent: Intent,
+    /// A branch that a Session worked on, or a pull request.
+    pub(super) origin: Linked<'text>,
     /// When the work began.
     pub(super) began_at: Instant,
 }
@@ -304,11 +402,16 @@ pub(super) struct NewThread<'text> {
 impl NewThread<'_> {
     /// Stores the task, and gives its id. One that no reader would take is refused.
     pub(super) fn store(&self, store: &Connection, now: Instant) -> Result<String, StoreFailure> {
-        let (id, key) = (new_id(), self.branch.to_string());
+        let (id, (kind, key)) = (new_id(), self.origin.kind_and_key());
+        let origin = if kind == "branch" { "session" } else { kind };
+        let intent = match self.intent {
+            Intent::Change => "change",
+            Intent::Review => "review",
+        };
         let is_sound = is_named(self.machine_id, work_link::MAX_KEY)
             && is_named(self.title, MAX_TITLE)
             && is_named(self.project, MAX_TITLE)
-            && is_named(&key, work_link::MAX_KEY);
+            && is_named(key, work_link::MAX_KEY);
         if !is_sound {
             let message = "Invalid new work thread".to_owned();
             return Err(broken(StoreErrorReason::InvalidInput, message));
@@ -318,13 +421,15 @@ impl NewThread<'_> {
                 "INSERT INTO work_threads (
                    thread_id, machine_id, title, project_label, intent, origin, origin_key, follow_state,
                    follow_revision, created_at, updated_at, last_activity_at
-                 ) VALUES (?1, ?2, ?3, ?4, 'change', 'session', ?5, 'following', 1, ?6, ?7, ?7)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'following', 1, ?8, ?9, ?9)",
             )?
             .execute(params![
                 id,
                 self.machine_id,
                 self.title,
                 self.project,
+                intent,
+                origin,
                 key,
                 self.began_at.to_string(),
                 now.to_string()

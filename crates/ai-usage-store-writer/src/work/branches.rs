@@ -16,14 +16,14 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::session_branches::{Indexed, index};
-use super::threads::{Followers, Happened, Linked, MAX_TITLE, NewThread, Provenance, Thread};
+use super::threads::{Followers, Happened, Intent, Linked, MAX_TITLE, NewThread, Provenance, Thread};
 use super::threads::{has_room, is_known, link, note};
 use crate::StoreWriter;
 
 const RECONCILE: &str = "reconcileWorkBranches";
 
 /// Branches that many people merge into, so that none is the work of one task.
-const SHARED_BRANCHES: [&str; 5] = ["main", "master", "develop", "development", "trunk"];
+pub(super) const SHARED_BRANCHES: [&str; 5] = ["main", "master", "develop", "development", "trunk"];
 
 /// Work that began longer than this before the first run makes no task, then or later.
 const NEW_TASK_WINDOW_MS: i64 = 21 * 24 * 60 * 60 * 1000;
@@ -173,7 +173,7 @@ impl Reconciliation<'_> {
             if !is_branch_name(&head.branch)
                 || self.is_shared(&head.branch)
                 || BranchKey::parse(&key).is_none()
-                || is_known(self.store, &key)?
+                || is_known(self.store, Linked::Branch(&key))?
             {
                 continue;
             }
@@ -192,7 +192,15 @@ impl Reconciliation<'_> {
     fn declare(&mut self, thread: &Thread, key: &str, reason: &str) -> Result<(), StoreFailure> {
         let linked = Linked::Branch(key);
         link(self.store, &thread.id, linked, Provenance::Declared, self.now)?;
-        note(self.store, &thread.id, Happened::Linked { key, reason }, self.now)?;
+        note(
+            self.store,
+            &thread.id,
+            Happened::Linked {
+                key,
+                reason: Some(reason),
+            },
+            self.now,
+        )?;
         self.done.linked += 1;
         Ok(())
     }
@@ -250,7 +258,7 @@ impl Reconciliation<'_> {
             let Some(branch) = BranchKey::parse(&candidate.key) else {
                 continue;
             };
-            if is_known(self.store, &candidate.key)? {
+            if is_known(self.store, Linked::Branch(&candidate.key))? {
                 continue;
             }
             let mut is_default = || {
@@ -332,20 +340,26 @@ impl Reconciliation<'_> {
             machine_id: self.facts.machine_id,
             title: &cut(title.unwrap_or(branch.branch), MAX_TITLE),
             project: &cut(&candidate.repository, MAX_TITLE),
-            branch,
+            intent: Intent::Change,
+            origin: Linked::Branch(&candidate.key),
             began_at,
         }
         .store(self.store, self.now)?;
         let key = &candidate.key;
         link(self.store, &thread, Linked::Branch(key), Provenance::Origin, began_at)?;
         let reason = format!("Sessions recorded branch {}", branch.branch);
-        note(self.store, &thread, Happened::Created { reason: &reason }, began_at)?;
+        note(
+            self.store,
+            &thread,
+            Happened::Created { reason: Some(&reason) },
+            began_at,
+        )?;
         if let Some(issue) = issue {
             let linked = Linked::JiraIssue(&issue.key);
             link(self.store, &thread, linked, Provenance::Declared, began_at)?;
             let happened = Happened::Linked {
                 key: &issue.key,
-                reason: &issue.reason(),
+                reason: Some(&issue.reason()),
             };
             note(self.store, &thread, happened, began_at)?;
         }
