@@ -155,8 +155,11 @@ const DETECTED = { availability: 'detected', outcome: 'warning', reason: 'none' 
 const NOT_FOUND = { availability: 'not-detected', outcome: 'not-run', reason: 'input-missing', sessions: ABSENT };
 const REFUSED = ['metricValidation: 11'];
 const DATABASE_OF_CURSOR = `<home>/${STATE}`;
-/** Cursor's own databases have every word by right. */
-const KEPT_BY_CURSOR: readonly string[] = [DATABASE_OF_CURSOR, `<home>/${STATE_ELSEWHERE}`];
+/** Cursor's own databases have every word by right, and so have their logs. */
+const KEPT_BY_CURSOR: readonly string[] = [DATABASE_OF_CURSOR, `<home>/${STATE_ELSEWHERE}`].flatMap((file) => [
+  file,
+  `${file}-wal`,
+]);
 
 export const collectionCursorHistories: Scenario = {
   cases: [

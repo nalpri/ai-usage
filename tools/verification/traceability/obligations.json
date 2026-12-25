@@ -506,7 +506,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 267,
+      "covered": 270,
       "pending": 0
     },
     "cli.command": {
@@ -994,6 +994,7 @@
             "collection.cursor-histories/counts-that-are-none",
             "collection.cursor-histories/nobody-is-told-what-was-said",
             "collection.cursor-histories/names-models-and-places",
+            "collection.cursor-histories/prices-of-a-conversation",
             "collection.cursor-histories/conversation-that-goes-on",
             "collection.cursor-histories/log-of-a-running-cursor",
             "collection.cursor-histories/database-at-another-place",
