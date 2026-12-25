@@ -11,7 +11,7 @@ use crate::instant::Instant;
 use crate::json_output;
 use crate::text::{CutText, is_longer, trimmed};
 use crate::unseen::Unseen;
-use crate::work_link::names_an_issue;
+use crate::work_link::{JiraIssueKey, names_an_issue};
 
 /// The issues that one run looks at.
 pub const MAX_LOOKS: usize = 20;
@@ -49,12 +49,13 @@ impl IssueKey {
 
     /// From the key of a link of a task. Only the site that `acli` is signed in to can be asked.
     pub fn of_link(link: &str) -> Option<Self> {
-        link.strip_prefix("jira:default/").and_then(Self::new)
+        let link = JiraIssueKey::parse(link).filter(JiraIssueKey::is_of_default_site)?;
+        Self::new(link.issue)
     }
 
     /// As the link of a task names it.
     pub fn link(&self) -> String {
-        format!("jira:default/{self}")
+        JiraIssueKey::of_default_site(&self.0).to_string()
     }
 
     pub fn as_str(&self) -> &str {

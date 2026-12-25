@@ -11,12 +11,15 @@ use ai_usage_domain::jira_issue::{IssueKey, IssueLook};
 use ai_usage_domain::pull_request::{PullRequestLink, PullRequestLook, State};
 use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::cut;
+use ai_usage_domain::work_link::canonical;
+use ai_usage_domain::work_thread::{LinkKind, Wait, WaitKind};
 use ai_usage_platform::time_zone;
+use ai_usage_store::work::threads::{OPERATION, answering_for, invalid};
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::Timestamp;
 use rusqlite::{Connection, Rows, params};
 
-use super::threads::{Happened, Thread, Wait, WaitKind, broken, kept_id, note, refused, touch};
+use super::threads::{Happened, note, touch};
 use crate::StoreWriter;
 
 const READ_WAITS: &str = "queryWorkThreadWaitCandidates";
@@ -36,11 +39,11 @@ const MAX_STATUS: usize = 96;
 #[derive(Clone, Debug)]
 pub struct Waiting {
     thread_id: String,
-    revision: i64,
+    revision: u64,
     /// The link to what it waits for.
     link_id: String,
     kind: WaitKind,
-    /// The key of what it waits for, as [`canonical`] writes it.
+    /// The canonical key of what it waits for.
     key: String,
     since: Instant,
     /// What was known until then, the latest look first.
@@ -59,11 +62,11 @@ struct Fact {
     says: Option<String>,
 }
 
-/// GitHub tells no capitals apart, and Jira does.
-fn canonical(kind: WaitKind, key: &str) -> String {
+/// What a task is linked to that waits like this.
+const fn awaited(kind: WaitKind) -> LinkKind {
     match kind {
-        WaitKind::JiraUpdate => key.to_owned(),
-        WaitKind::PullRequestReview => key.to_ascii_lowercase(),
+        WaitKind::JiraUpdate => LinkKind::JiraIssue,
+        WaitKind::PullRequestReview => LinkKind::PullRequest,
     }
 }
 
@@ -93,19 +96,15 @@ fn waiting_for(
     kind: WaitKind,
     keys: impl Iterator<Item = String>,
 ) -> Result<(Vec<Waiting>, bool), StoreError> {
-    let keys: Vec<String> = keys.map(|key| canonical(kind, &key)).collect();
+    let link_kind = awaited(kind);
+    let keys: Vec<String> = keys.map(|key| canonical(link_kind, &key).into_owned()).collect();
     if keys.is_empty() {
         return Ok((Vec::new(), false));
     }
     let keys = serde_json::Value::from(keys).to_string();
-    let (link_kind, link_key, awaited_key) = match kind {
-        WaitKind::JiraUpdate => (
-            "jira-issue",
-            "link.link_key",
-            "json_extract(thread.waiting_on_json, '$.linkKey')",
-        ),
+    let (link_key, awaited_key) = match kind {
+        WaitKind::JiraUpdate => ("link.link_key", "json_extract(thread.waiting_on_json, '$.linkKey')"),
         WaitKind::PullRequestReview => (
-            "pull-request",
             "lower(link.link_key)",
             "lower(json_extract(thread.waiting_on_json, '$.linkKey'))",
         ),
@@ -113,7 +112,7 @@ fn waiting_for(
     writer.transaction(READ_WAITS, |store| {
         let mut statement = store.prepare(&format!(
             "SELECT * FROM (
-               SELECT thread.*, link.link_id AS waited_link_id, ROW_NUMBER() OVER (
+               SELECT thread.thread_id, thread.updated_at, link.link_id, ROW_NUMBER() OVER (
                  PARTITION BY thread.thread_id ORDER BY link.created_at, link.link_id) AS candidate_rank
                FROM work_threads thread JOIN work_thread_links link ON link.thread_id IN (
                  SELECT thread.thread_id UNION ALL SELECT member_thread_id FROM work_thread_combinations
@@ -126,16 +125,22 @@ fn waiting_for(
                  AND {link_key} = {awaited_key} AND {link_key} IN (SELECT value FROM json_each(?4))
              ) WHERE candidate_rank = 1 ORDER BY updated_at, thread_id LIMIT ?5",
         ))?;
-        let mut rows = statement.query(params![machine_id, kind.as_str(), link_kind, keys, MAX_WAITS + 1])?;
+        let mut rows = statement.query(params![
+            machine_id,
+            kind.as_str(),
+            link_kind.as_str(),
+            keys,
+            MAX_WAITS + 1
+        ])?;
         let mut waiting = Vec::new();
         let mut known: HashMap<String, Vec<Fact>> = HashMap::new();
         while let Some(row) = rows.next()? {
             if waiting.len() == MAX_WAITS {
                 return Ok((waiting, true));
             }
-            let thread = Thread::of_row(row)?;
-            let wait = thread.wait.ok_or_else(|| refused("wait candidate"))?;
-            let key = canonical(kind, &wait.key);
+            let thread = answering_for(store, &row.get::<_, String>("thread_id")?)?.ok_or_else(|| invalid("row"))?;
+            let wait = thread.waiting_on.ok_or_else(|| invalid("wait candidate"))?;
+            let key = canonical(link_kind, &wait.link_key).into_owned();
             let facts = match known.get(&key) {
                 Some(facts) => facts.clone(),
                 None => stored_facts(store, machine_id, kind, &key, None)?,
@@ -144,7 +149,7 @@ fn waiting_for(
             waiting.push(Waiting {
                 thread_id: thread.id,
                 revision: thread.revision,
-                link_id: row.get("waited_link_id")?,
+                link_id: row.get("link_id")?,
                 kind,
                 key,
                 since: wait.since,
@@ -200,13 +205,13 @@ fn facts_of(mut rows: Rows<'_>) -> Result<Vec<Fact>, StoreFailure> {
     let zone = time_zone::of_host();
     let date = |text: Option<String>| {
         let read = |text: String| instant_ms_in(&text, &zone).and_then(Instant::from_ms);
-        text.map(|text| read(text).ok_or_else(|| refused("wait fact date")))
+        text.map(|text| read(text).ok_or_else(|| invalid("wait fact date")))
             .transpose()
     };
     let mut facts = Vec::new();
     while let Some(row) = rows.next()? {
         facts.push(Fact {
-            looked_at: date(row.get(0)?)?.ok_or_else(|| refused("wait fact observation date"))?,
+            looked_at: date(row.get(0)?)?.ok_or_else(|| invalid("wait fact observation date"))?,
             updated_at: date(row.get(1)?)?,
             merged_at: date(row.get(2)?)?,
             state: row.get(3)?,
@@ -237,7 +242,7 @@ pub fn end_waits_for_reviews(
             state: Some(found.state.as_str().to_owned()),
             says: found.review_decision.clone(),
         };
-        Some((canonical(WaitKind::PullRequestReview, &look.link.key()), fact))
+        Some((canonical(LinkKind::PullRequest, &look.link.key()).into_owned(), fact))
     });
     end_waits(writer, machine_id, waiting, &seen.collect::<Vec<_>>(), now)
 }
@@ -253,8 +258,12 @@ pub fn end_waits_for_issues(
     now: Timestamp,
 ) -> Result<u64, StoreError> {
     if !waiting.is_empty() && !looks.iter().all(IssueLook::is_storable) {
-        let message = "Invalid Jira wait observation".to_owned();
-        return writer.transaction(END_WAITS, |_| Err(broken(StoreErrorReason::InvalidInput, message)));
+        let refused = StoreFailure::Stated {
+            reason: StoreErrorReason::InvalidInput,
+            message: "Invalid Jira wait observation".to_owned(),
+            operation: Some(OPERATION),
+        };
+        return writer.transaction(END_WAITS, |_| Err(refused));
     }
     let seen = looks.iter().filter_map(|look| {
         let found = look.found.as_ref().ok()?;
@@ -319,16 +328,19 @@ fn end_waits(
 }
 
 fn is_still_waiting(store: &Connection, machine_id: &str, waiting: &Waiting) -> Result<bool, StoreFailure> {
-    let Some(thread) = Thread::read(store, &waiting.thread_id)? else {
+    // One that was combined into another one since is not the task that answers for it.
+    let thread = answering_for(store, &waiting.thread_id)?.filter(|thread| thread.id == waiting.thread_id);
+    let Some(thread) = thread else {
         return Ok(false);
     };
     let is_same = |wait: &Wait| {
-        wait.kind == waiting.kind && wait.since == waiting.since && canonical(wait.kind, &wait.key) == waiting.key
+        wait.kind == waiting.kind
+            && wait.since == waiting.since
+            && canonical(awaited(wait.kind), &wait.link_key) == waiting.key
     };
     if thread.machine_id != machine_id
         || thread.revision != waiting.revision
-        || !thread.wait.as_ref().is_some_and(is_same)
-        || kept_id(store, &thread.id)?.is_some()
+        || !thread.waiting_on.as_ref().is_some_and(is_same)
     {
         return Ok(false);
     }

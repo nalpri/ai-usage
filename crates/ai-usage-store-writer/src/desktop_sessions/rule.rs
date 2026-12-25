@@ -5,7 +5,7 @@ use ai_usage_domain::desktop_session::{MAX_DETAIL, MAX_ID, MAX_LIST, MAX_PATH, M
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::trimmed;
-use ai_usage_domain::work_link::is_jira_issue_key;
+use ai_usage_domain::work_link::is_jira_issue;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rusqlite::Row;
@@ -68,7 +68,7 @@ impl Rule {
             }
             Self::Word(words) => value.as_str().is_some_and(|text| words.contains(&text)),
             Self::IssueKey => {
-                let is_key = |key: &str| units(key) <= MAX_SHORT && is_jira_issue_key(&format!("jira:default/{key}"));
+                let is_key = |key: &str| units(key) <= MAX_SHORT && is_jira_issue(key);
                 value.as_str().is_some_and(is_key)
             }
             // Only 1 says yes, and any other number says no.

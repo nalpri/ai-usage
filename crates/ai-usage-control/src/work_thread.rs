@@ -5,7 +5,8 @@ use std::collections::HashSet;
 use serde::ser::SerializeMap as _;
 use serde::{Serialize, Serializer};
 
-use ai_usage_domain::work_link::{self, BranchKey};
+use ai_usage_domain::work_link::LinkKey;
+use ai_usage_domain::work_thread::{FollowState, LinkKind, TaskIntent, WaitKind};
 
 use crate::bounds::{self, LARGEST_INTEGER};
 use crate::identity::{Instant, WorkThreadId};
@@ -21,38 +22,6 @@ const WAITING_FOR: usize = 256;
 const LINKS: usize = 64;
 const REMAINDERS: usize = 16;
 const COMBINED: usize = 8;
-
-vocabulary! {
-    pub enum FollowState {
-        Following = "following",
-        Waiting = "waiting",
-        Done = "done",
-    }
-}
-
-vocabulary! {
-    pub enum Intent {
-        Analysis = "analysis",
-        Change = "change",
-        Review = "review",
-    }
-}
-
-vocabulary! {
-    pub enum LinkKind {
-        PullRequest = "pull-request",
-        JiraIssue = "jira-issue",
-        Session = "session",
-        Branch = "branch",
-    }
-}
-
-vocabulary! {
-    pub enum WaitKind {
-        PullRequestReview = "pull-request-review",
-        JiraUpdate = "jira-update",
-    }
-}
 
 vocabulary! {
     pub enum WorkThreadFailure {
@@ -99,7 +68,7 @@ pub struct Participant {
 pub enum WorkThreadCommand {
     Create {
         command_id: WorkThreadId,
-        intent: Option<Intent>,
+        intent: Option<TaskIntent>,
         links: Vec<Link>,
         objective: Option<String>,
         project_label: Option<String>,
@@ -356,20 +325,11 @@ fn wait(field: &Field<'_>) -> Read<Wait> {
 fn key_of(kind: LinkKind) -> impl Fn(&Field<'_>) -> Read<String> {
     move |field| {
         let key = written(KEY)(field)?;
-        if is_key(kind, &key) {
+        if LinkKey::parse(kind, &key).is_some() {
             Ok(key)
         } else {
-            field.refused(format!("Expected the key of a {kind}"))
+            field.refused(format!("Expected the key of a {}", kind.as_str()))
         }
-    }
-}
-
-fn is_key(kind: LinkKind, key: &str) -> bool {
-    match kind {
-        LinkKind::PullRequest => work_link::is_pull_request_key(key),
-        LinkKind::JiraIssue => work_link::is_jira_issue_key(key),
-        LinkKind::Session => work_link::is_session_key(key),
-        LinkKind::Branch => BranchKey::parse(key).is_some(),
     }
 }
 

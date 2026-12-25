@@ -12,6 +12,7 @@ use ai_usage_domain::pull_request::PullRequestLink;
 use ai_usage_domain::work_link::jira_issues_in;
 use ai_usage_platform::time_zone;
 use ai_usage_store::StoreError;
+use ai_usage_store::work::threads::{OpenLinks, open_link_keys};
 use jiff::Timestamp;
 use rusqlite::OptionalExtension as _;
 use serde_json::Value;
@@ -21,7 +22,6 @@ use crate::checkouts::known::LATELY;
 use crate::desktop_sessions::rule::{MAYBE_DETAIL, MAYBE_INSTANT, MAYBE_SHORT, Rule, keeps, value_of};
 use crate::desktop_sessions::stored::sessions_since;
 use crate::pull_requests::last_head;
-use crate::work::{OpenLinks, open_link_keys};
 
 const READ_TASKS: &str = "queryActiveWorkThreadLinks";
 const READ_DESKTOP: &str = "queryClaudeDesktopSessions";

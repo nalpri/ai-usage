@@ -9,14 +9,17 @@ use std::collections::HashMap;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::pull_request::{PullRequest, PullRequestLink, PullRequestLook, Role};
 use ai_usage_domain::text::{cut, trimmed};
-use ai_usage_domain::work_link::{BranchKey, is_branch_name, jira_issues_in};
+use ai_usage_domain::work_link::{BranchKey, JiraIssueKey, is_branch_name, jira_issues_in};
+use ai_usage_domain::work_thread::{FollowState, LinkProvenance, MAX_LINKS, MAX_TITLE, TaskIntent, WorkThread};
+use ai_usage_store::work::threads::{answering_for, invalid};
+use ai_usage_store::work::tickets::Followers;
 use ai_usage_store::{StoreError, StoreFailure};
 use jiff::Timestamp;
 use rusqlite::{Connection, params};
 
 use super::branches::SHARED_BRANCHES;
-use super::threads::{Followers, Happened, Intent, Linked, MAX_LINKS, MAX_TITLE, NewThread, Provenance};
-use super::threads::{Thread, has_room, is_known, link, link_count, note, refused, touch};
+use super::threads::{Happened, Linked, NewThread};
+use super::threads::{has_room, is_known, link, link_count, note, touch};
 use crate::StoreWriter;
 use crate::pull_requests::Declared;
 
@@ -29,6 +32,11 @@ const MAX_DECLARED: usize = 500;
 /// As the links of tasks spell it: GitHub tells no capitals apart.
 fn key_of(link: &PullRequestLink) -> String {
     link.key().to_ascii_lowercase()
+}
+
+/// The task that answers for this one, which is stored.
+fn task(store: &Connection, id: &str) -> Result<WorkThread, StoreFailure> {
+    answering_for(store, id)?.ok_or_else(|| invalid("row"))
 }
 
 /// The Sessions that say which pull requests are their own.
@@ -105,7 +113,7 @@ fn join(
     reason: Option<&str>,
     now: Instant,
 ) -> Result<(), StoreFailure> {
-    link(store, task, linked, Provenance::Declared, now)?;
+    link(store, task, linked, LinkProvenance::Declared, now)?;
     touch(store, task, now)?;
     let (_, key) = linked.kind_and_key();
     note(store, task, Happened::Linked { key, reason }, now)
@@ -130,7 +138,7 @@ fn tasks_by_session(
         }
     }
     let mut holders = store.prepare_cached(
-        "SELECT * FROM work_threads thread WHERE machine_id = ?1 AND EXISTS (
+        "SELECT thread_id FROM work_threads thread WHERE machine_id = ?1 AND EXISTS (
            SELECT 1 FROM work_thread_links link WHERE link.thread_id = thread.thread_id AND link.kind = 'session'
              AND link.link_key = ?2 AND link.detached_at IS NULL)
          ORDER BY thread_id LIMIT 2",
@@ -145,7 +153,7 @@ fn tasks_by_session(
         for declared in sessions {
             let mut rows = holders.query([machine_id, &declared.session])?;
             while let Some(row) = rows.next()? {
-                let task = Thread::of_row(row)?.or_kept(store)?;
+                let task = task(store, &row.get::<_, String>(0)?)?;
                 *holding.entry(task.id).or_default() |= declared.is_recorded;
             }
         }
@@ -158,7 +166,7 @@ fn tasks_by_session(
         tasks.push((key, task));
     }
     // A task takes all of those that are its own, or none of them when it has no place for all.
-    let mut additions: HashMap<String, u64> = HashMap::new();
+    let mut additions: HashMap<String, usize> = HashMap::new();
     for task in tasks.iter().filter_map(|(_, task)| task.as_ref()) {
         *additions.entry(task.clone()).or_default() += 1;
     }
@@ -208,11 +216,11 @@ impl Found<'_> {
         }
         // Whoever reviews it does not work on its issue.
         let issue = match jira_issues_in(head)[..] {
-            [issue] if is_author => Some((issue, format!("jira:default/{issue}"))),
+            [issue] if is_author => Some((issue, JiraIssueKey::of_default_site(issue).to_string())),
             _ => None,
         };
         let followers = match &issue {
-            Some((issue, key)) => Followers::of_issue(self.store, self.machine_id, issue, key)?,
+            Some((_, key)) => Followers::of_issue(self.store, self.machine_id, key)?,
             None => Followers::default(),
         };
         let reason = issue.as_ref().map(|(issue, _)| format!("Head branch names {issue}"));
@@ -226,17 +234,21 @@ impl Found<'_> {
             machine_id: self.machine_id,
             title: &self.title(),
             project: &self.look.link.repository,
-            intent: if is_author { Intent::Change } else { Intent::Review },
+            intent: if is_author {
+                TaskIntent::Change
+            } else {
+                TaskIntent::Review
+            },
             origin: linked,
             began_at: found_at,
         }
         .store(self.store, self.now)?;
-        link(self.store, &task, linked, Provenance::Origin, found_at)?;
+        link(self.store, &task, linked, LinkProvenance::TaskOrigin, found_at)?;
         note(self.store, &task, Happened::Created { reason: None }, found_at)?;
         if let Some(branch) = branch.as_deref().map(Linked::Branch)
             && !is_known(self.store, branch)?
         {
-            link(self.store, &task, branch, Provenance::Declared, found_at)?;
+            link(self.store, &task, branch, LinkProvenance::Declared, found_at)?;
         }
         // What comes later finds the task by the issue. One that was ended is not opened again.
         if let Some((_, key)) = &issue
@@ -247,7 +259,7 @@ impl Found<'_> {
                 self.store,
                 &task,
                 Linked::JiraIssue(key),
-                Provenance::Declared,
+                LinkProvenance::Declared,
                 found_at,
             )?;
             let reason = reason.as_deref();
@@ -273,7 +285,7 @@ impl Found<'_> {
         .to_string();
         match BranchKey::parse(&key) {
             Some(_) => Ok(Some(key)),
-            None => Err(refused("pull request branch")),
+            None => Err(invalid("pull request branch")),
         }
     }
 
@@ -288,22 +300,24 @@ impl Found<'_> {
 }
 
 /// The one task that holds a branch, unless it was ended.
-fn holder_of(store: &Connection, branch: &str) -> Result<Option<Thread>, StoreFailure> {
+fn holder_of(store: &Connection, branch: &str) -> Result<Option<WorkThread>, StoreFailure> {
     let mut holders = store.prepare_cached(
-        "SELECT * FROM work_threads thread WHERE origin_key = ?1 OR EXISTS (
+        "SELECT thread_id FROM work_threads thread WHERE origin_key = ?1 OR EXISTS (
            SELECT 1 FROM work_thread_links link WHERE link.thread_id = thread.thread_id AND link.kind = 'branch'
              AND lower(substr(link_key, 1, instr(link_key, '@') - 1)) || substr(link_key, instr(link_key, '@')) = ?1
              AND link.detached_at IS NULL)",
     )?;
     let mut rows = holders.query([branch])?;
-    let mut holding: Vec<Thread> = Vec::new();
+    let mut holding: Vec<WorkThread> = Vec::new();
     while let Some(row) = rows.next()? {
-        let task = Thread::of_row(row)?.or_kept(store)?;
+        let task = task(store, &row.get::<_, String>(0)?)?;
         if !holding.iter().any(|known| known.id == task.id) {
             holding.push(task);
         }
     }
-    let task = holding.pop().filter(|task| holding.is_empty() && !task.is_done);
+    let task = holding
+        .pop()
+        .filter(|task| holding.is_empty() && task.follow_state != FollowState::Done);
     Ok(task)
 }
 
@@ -327,7 +341,7 @@ pub fn attach_sessions(
         let mut left = MAX_DECLARED;
         // The tasks of the pull request that never had the Session, and whether each one has a place for it.
         let mut lacking = store.prepare(
-            "SELECT thread.*, (
+            "SELECT thread_id, (
                SELECT COUNT(*) FROM work_thread_links link
                WHERE link.thread_id = thread.thread_id AND link.detached_at IS NULL) < ?4 AS has_room
              FROM work_threads thread WHERE machine_id = ?1 AND EXISTS (
@@ -351,11 +365,10 @@ pub fn attach_sessions(
                     is_truncated = true;
                     continue;
                 }
-                tasks.push(Thread::of_row(row)?);
+                // The Sessions of a combination are those of the task that is kept.
+                tasks.push(task(store, &row.get::<_, String>("thread_id")?)?);
             }
             for task in tasks {
-                // The Sessions of a combination are those of the task that is kept.
-                let task = task.or_kept(store)?;
                 if had.query_row([&task.id, *session], |row| row.get(0))? {
                     continue;
                 }

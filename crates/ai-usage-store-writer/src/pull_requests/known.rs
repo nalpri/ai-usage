@@ -7,8 +7,9 @@ use ai_usage_domain::desktop_session::{MAX_ID, MAX_SHORT};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input;
 use ai_usage_domain::pull_request::{MAX_MILESTONES, PullRequestLink, State};
-use ai_usage_domain::work_link;
+use ai_usage_domain::work_link::{PullRequestKey, SessionKey};
 use ai_usage_platform::time_zone;
+use ai_usage_store::work::threads::{OpenLinks, open_link_keys};
 use ai_usage_store::{StoreError, StoreFailure};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -22,7 +23,6 @@ use crate::desktop_sessions::rule::{
     MAYBE_DETAIL, MAYBE_INSTANT, MAYBE_PATH, MAYBE_SHORT, MAYBE_UTC, Rule, keeps, value_of,
 };
 use crate::desktop_sessions::stored::{ListedPullRequest, sessions_since};
-use crate::work::{self, OpenLinks};
 
 const READ_TASKS: &str = "queryActiveWorkThreadLinks";
 const READ_DESKTOP: &str = "queryClaudeDesktopSessions";
@@ -56,7 +56,7 @@ impl Declared {
     fn new(link: &PullRequestLink, [machine_id, harness, session_id]: [&str; 3]) -> Option<Self> {
         let session = format!("session:{machine_id}/{harness}/{session_id}");
         let pull_request = link.key();
-        let is_named = work_link::is_session_key(&session) && work_link::is_pull_request_key(&pull_request);
+        let is_named = SessionKey::parse(&session).is_some() && PullRequestKey::parse(&pull_request).is_some();
         is_named.then_some(Self {
             pull_request,
             session,
@@ -73,7 +73,7 @@ impl Declared {
 /// with everything that happened to it, unless a task still waits for its review.
 pub fn task_links(writer: &mut StoreWriter, machine_id: &str, most: usize) -> Result<Linked, StoreError> {
     writer.transaction(READ_TASKS, |store| {
-        let (keys, is_truncated) = work::open_link_keys(store, machine_id, OpenLinks::PullRequestsToRead, most)?;
+        let (keys, is_truncated) = open_link_keys(store, machine_id, OpenLinks::PullRequestsToRead, most)?;
         Ok(Linked {
             links: keys.iter().filter_map(|key| PullRequestLink::of_key(key)).collect(),
             is_truncated,
