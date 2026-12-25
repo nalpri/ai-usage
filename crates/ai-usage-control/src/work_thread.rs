@@ -248,3 +248,31 @@ pub(crate) fn result(field: &Field<'_>) -> Read<WorkThreadResult> {
         message: members.required("message", text(bounds::MESSAGE))?,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use ai_usage_domain::json_input;
+    use ai_usage_domain::work_command::WorkThreadCommand;
+
+    use crate::command::Command;
+
+    /// The page cuts what it says of the open end of a task after 512 units, which can leave half of its last letter.
+    #[test]
+    fn half_of_a_letter_at_the_end_of_a_text_is_read_as_the_sign_for_an_unknown_one() {
+        let read = |open: &str| {
+            let command = format!(
+                r#"{{"command":"work-thread","input":{{"acknowledgedRemainders":["{open}"],"commandId":"00000000-0000-4000-8000-000000000001","expectedRevision":1,"op":"set-follow-state","reason":null,"threadId":"00000000-0000-4000-8000-000000000002","to":"done","waitingFor":null,"waitingOn":null}}}}"#
+            );
+            Command::read_from_web(&json_input::from_str(&command).unwrap())
+        };
+        let begun = "x".repeat(511);
+        let Command::WorkThread {
+            input: WorkThreadCommand::SetFollowState(change),
+        } = read(&format!(r"{begun}\ud83c")).unwrap()
+        else {
+            panic!("another command");
+        };
+        assert_eq!(change.acknowledged_remainders, [format!("{begun}\u{fffd}")]);
+        assert!(read(&format!(r"{begun}\ud83c\udf3f")).is_err(), "513 units");
+    }
+}
