@@ -186,7 +186,11 @@ fn stored_facts(
                    AND outcome = 'observed' AND (?5 IS NULL OR observed_at = ?5)
                  ORDER BY observed_at DESC, id DESC LIMIT ?6",
             )?;
-            let PullRequestLink { host, repository, number } = link;
+            let PullRequestLink {
+                host,
+                repository,
+                number,
+            } = link;
             facts_of(statement.query(params![machine_id, host, repository, number, at, MAX_FACTS])?)
         }
     }
@@ -314,9 +318,7 @@ fn is_still_waiting(store: &Connection, machine_id: &str, waiting: &Waiting) -> 
         return Ok(false);
     };
     let is_same = |wait: &Wait| {
-        wait.kind == waiting.kind
-            && wait.since == waiting.since
-            && canonical(wait.kind, &wait.key) == waiting.key
+        wait.kind == waiting.kind && wait.since == waiting.since && canonical(wait.kind, &wait.key) == waiting.key
     };
     if thread.machine_id != machine_id
         || thread.revision != waiting.revision

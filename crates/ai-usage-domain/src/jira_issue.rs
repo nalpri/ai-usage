@@ -200,7 +200,9 @@ mod tests {
         for text in ["KEY-1", "K2-10", "KEY-007"] {
             assert_eq!(IssueKey::new(text).unwrap().as_str(), text);
         }
-        for text in ["", "KEY", "K-1", "key-1", "2KEY-1", "KEY-0", "KEY-00", "KEY-1a", "KEY--1", " KEY-1", "É1-1"] {
+        for text in [
+            "", "KEY", "K-1", "key-1", "2KEY-1", "KEY-0", "KEY-00", "KEY-1a", "KEY--1", " KEY-1", "É1-1",
+        ] {
             assert_eq!(IssueKey::new(text), None, "{text}");
         }
         let long = |units: usize| format!("{}-1", "K".repeat(units - 2));
@@ -223,10 +225,22 @@ mod tests {
     fn a_page_is_at_the_site_that_jira_names() {
         let key = IssueKey::new("KEY-1").unwrap();
         for (address, page) in [
-            ("https://jira.example.com/rest/api/2/issue/10001", "https://jira.example.com/browse/KEY-1"),
-            ("http://jira.example.com:80/browse/KEY-9?a=b#c", "http://jira.example.com/browse/KEY-1"),
-            ("https://Example.com/a/rest/api/3/issue/1", "https://example.com/a/browse/KEY-1"),
-            ("https://example.com/browse/browse/KEY-1", "https://example.com/browse/browse/KEY-1"),
+            (
+                "https://jira.example.com/rest/api/2/issue/10001",
+                "https://jira.example.com/browse/KEY-1",
+            ),
+            (
+                "http://jira.example.com:80/browse/KEY-9?a=b#c",
+                "http://jira.example.com/browse/KEY-1",
+            ),
+            (
+                "https://Example.com/a/rest/api/3/issue/1",
+                "https://example.com/a/browse/KEY-1",
+            ),
+            (
+                "https://example.com/browse/browse/KEY-1",
+                "https://example.com/browse/browse/KEY-1",
+            ),
             ("https://example.com//browse/KEY-1", "https://example.com//browse/KEY-1"),
             ("https://@example.com/browse/KEY-1", "https://example.com/browse/KEY-1"),
         ] {

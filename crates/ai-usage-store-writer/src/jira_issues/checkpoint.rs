@@ -48,7 +48,10 @@ pub fn checkpoint(writer: &mut StoreWriter, machine_id: &str) -> Result<Left, St
             .optional()?;
         Ok(match stored {
             None => Left::Nothing,
-            Some(stored) => stored.as_str().and_then(read).map_or(Left::Unreadable, Left::Checkpoint),
+            Some(stored) => stored
+                .as_str()
+                .and_then(read)
+                .map_or(Left::Unreadable, Left::Checkpoint),
         })
     })
 }

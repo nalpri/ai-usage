@@ -116,7 +116,9 @@ impl Scope {
     pub fn plan(self, question: Question, changes: &Changes, last: &LastLooks, now: Instant) -> Checkpoint {
         let Self { previous, followed, .. } = self;
         let is_known = |key: &IssueKey| previous.as_ref().is_some_and(|previous| previous.known.contains(key));
-        let missing = followed.iter().filter(|key| !(last.told.contains(key) && is_known(key)));
+        let missing = followed
+            .iter()
+            .filter(|key| !(last.told.contains(key) && is_known(key)));
         let missing: Vec<&IssueKey> = missing.collect();
         let pending = previous.as_ref().map_or(&[][..], |previous| &*previous.pending);
         let has_failed = |key: &&IssueKey| last.failed.contains(key);
@@ -226,7 +228,10 @@ mod tests {
         ] {
             assert_eq!(scope(pending).question(now, CADENCE), expected, "{pending:?} {now}");
         }
-        assert_eq!(Scope::new(None, &keys(&[1]), true).question(at(0), CADENCE), Question::All);
+        assert_eq!(
+            Scope::new(None, &keys(&[1]), true).question(at(0), CADENCE),
+            Question::All
+        );
         // The clock was set back behind the last full check alone.
         let odd = Checkpoint {
             full_check_at: at(10),
@@ -241,7 +246,13 @@ mod tests {
             told: keys(&[1, 4, 5]).into_iter().collect(),
             failed: keys(&[2, 6]).into_iter().collect(),
         };
-        let scope = || Scope::new(Some(checkpoint(&[1, 2, 3, 4, 6], &[2, 3])), &keys(&[1, 2, 3, 4, 5, 6, 7]), true);
+        let scope = || {
+            Scope::new(
+                Some(checkpoint(&[1, 2, 3, 4, 6], &[2, 3])),
+                &keys(&[1, 2, 3, 4, 5, 6, 7]),
+                true,
+            )
+        };
         let changes = |are_incomplete| Changes {
             changed: keys(&[6, 4]),
             are_incomplete,

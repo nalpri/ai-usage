@@ -111,7 +111,9 @@ fn whole(key: &str) -> Option<&str> {
 /// `KEY-number`
 /// Whether it is the key of an issue. `KEY-0` stands for none.
 pub(crate) fn names_an_issue(text: &str) -> bool {
-    let is_none = text.rsplit_once('-').is_none_or(|(_, number)| number.bytes().all(|digit| digit == b'0'));
+    let is_none = text
+        .rsplit_once('-')
+        .is_none_or(|(_, number)| number.bytes().all(|digit| digit == b'0'));
     is_jira_issue(text) && !is_none
 }
 

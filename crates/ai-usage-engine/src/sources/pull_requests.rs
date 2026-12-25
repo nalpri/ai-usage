@@ -20,7 +20,9 @@ use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::pull_requests::{
     Declared, declared_in_both, desktop_links, import_looks, reported_links, task_links, without_merged,
 };
-use ai_usage_store_writer::work::{Declarations, Waiting, attach_sessions, end_waits_for_reviews, follow, waiting_for_reviews};
+use ai_usage_store_writer::work::{
+    Declarations, Waiting, attach_sessions, end_waits_for_reviews, follow, waiting_for_reviews,
+};
 use ai_usage_store_writer::work_runs::{WorkFactRun, record_run};
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;

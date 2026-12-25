@@ -136,7 +136,10 @@ fn status_of(status: &Value) -> Option<Status> {
         Value::String(name) => (&**name, StatusCategory::Unknown),
         Value::Object(status) => {
             let category = status.get("statusCategory").and_then(Value::as_object);
-            (status.get("name")?.as_str()?, category.map_or(StatusCategory::Unknown, category_of))
+            (
+                status.get("name")?.as_str()?,
+                category.map_or(StatusCategory::Unknown, category_of),
+            )
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => return None,
     };
@@ -184,7 +187,10 @@ fn comments_of(container: &Value) -> Option<(Vec<Comment>, u64)> {
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => return None,
     };
     let given = u64::try_from(comments.len()).ok()?;
-    let comments = comments.iter().enumerate().map(|(at, comment)| comment_of(at, comment.as_object()?));
+    let comments = comments
+        .iter()
+        .enumerate()
+        .map(|(at, comment)| comment_of(at, comment.as_object()?));
     let mut comments = comments.collect::<Option<Vec<_>>>()?;
     comments.sort_by_key(|comment| std::cmp::Reverse(comment.created_at));
     comments.truncate(MAX_COMMENTS);
@@ -259,11 +265,18 @@ impl<'a> Document<'a> {
 pub(super) fn site_of(status: &str) -> Option<String> {
     status.match_indices("Site:").find_map(|(at, label)| {
         let (before, rest) = (status.get(..at)?, status.get(at + label.len()..)?);
-        let is_at_start = |text: &str| text.rsplit(is_line_end).next().is_some_and(|line| trimmed(line).is_empty());
+        let is_at_start = |text: &str| {
+            text.rsplit(is_line_end)
+                .next()
+                .is_some_and(|line| trimmed(line).is_empty())
+        };
         let rest = rest.trim_start_matches(is_blank);
         let is_of_host = |character: char| character.is_ascii_alphanumeric() || matches!(character, '.' | '-');
         let (host, after) = rest.split_at(rest.find(|character| !is_of_host(character)).unwrap_or(rest.len()));
-        let is_alone = after.split(is_line_end).next().is_some_and(|line| trimmed(line).is_empty());
+        let is_alone = after
+            .split(is_line_end)
+            .next()
+            .is_some_and(|line| trimmed(line).is_empty());
         let is_site = host.strip_suffix(SITES).is_some_and(|name| !name.is_empty());
         (is_at_start(before) && is_alone && is_site).then(|| format!("https://{}", host.to_ascii_lowercase()))
     })

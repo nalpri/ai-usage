@@ -54,7 +54,10 @@ pub async fn changed_since(
         if cancellation.is_cancelled() {
             return None;
         }
-        match found.map_err(ChangesUnknown::Failed).and_then(|found| of_these(found, asked)) {
+        match found
+            .map_err(ChangesUnknown::Failed)
+            .and_then(|found| of_these(found, asked))
+        {
             Ok(found) => changed.extend(found),
             Err(unknown) => return Some((changed, Some(unknown))),
         }
@@ -98,7 +101,9 @@ fn question(keys: &[IssueKey], minutes: i64) -> String {
 
 async fn search(acli: &Acli<'_>, question: &str) -> Result<Found, SearchFailure> {
     let limit = MAX_RESULTS.to_string();
-    let arguments = ["jira", "workitem", "search", "--jql", question, "--json", "--limit", &limit];
+    let arguments = [
+        "jira", "workitem", "search", "--jql", question, "--json", "--limit", &limit,
+    ];
     let answer = acli.ask(&arguments).await.map_err(|error| {
         let failure = SearchFailure::of_call(ACLI, error);
         if failure.outcome == SearchOutcome::Unavailable {
@@ -134,7 +139,11 @@ pub(super) fn found_in(answer: &str) -> Option<Found> {
             let rows = members.get("issues")?.as_array()?;
             let total = match members.get("total") {
                 None => None,
-                Some(total) => Some(usize::try_from(whole_number(total)?).ok().filter(|total| *total >= rows.len())?),
+                Some(total) => Some(
+                    usize::try_from(whole_number(total)?)
+                        .ok()
+                        .filter(|total| *total >= rows.len())?,
+                ),
             };
             (rows, total)
         }
@@ -144,7 +153,10 @@ pub(super) fn found_in(answer: &str) -> Option<Found> {
     let keys = keys.collect::<Option<Vec<_>>>()?;
     let is_truncated = keys.len() >= MAX_RESULTS || total.is_some_and(|total| total > keys.len());
     let mut seen = HashSet::new();
-    let keys = keys.into_iter().take(MAX_RESULTS).filter(|key| seen.insert(key.clone()));
+    let keys = keys
+        .into_iter()
+        .take(MAX_RESULTS)
+        .filter(|key| seen.insert(key.clone()));
     Some(Found {
         keys: keys.collect(),
         is_truncated,

@@ -2,8 +2,7 @@
 
 use ai_usage_domain::json_input;
 use ai_usage_domain::pull_request::{
-    Checks, History, MAX_ADDRESS, MAX_NAME, Milestone, MilestoneKind, PullRequest, PullRequestLink,
-    State,
+    Checks, History, MAX_ADDRESS, MAX_NAME, Milestone, MilestoneKind, PullRequest, PullRequestLink, State,
 };
 use ai_usage_domain::text::{cut, is_longer};
 use serde_json::Value;

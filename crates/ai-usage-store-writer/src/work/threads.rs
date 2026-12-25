@@ -549,7 +549,11 @@ pub(crate) fn open_link_keys(
     most: usize,
 ) -> Result<(Vec<String>, bool), StoreFailure> {
     let is_pull_request = links != OpenLinks::JiraIssues;
-    let key = if is_pull_request { "lower(link.link_key)" } else { "link.link_key" };
+    let key = if is_pull_request {
+        "lower(link.link_key)"
+    } else {
+        "link.link_key"
+    };
     let which = match links {
         OpenLinks::JiraIssues => "link.kind = 'jira-issue' AND instr(link.link_key, 'jira:default/') = 1",
         OpenLinks::PullRequests => "link.kind = 'pull-request'",
@@ -597,7 +601,11 @@ pub(crate) fn open_link_keys(
         if is_pull_request {
             key.make_ascii_lowercase();
         }
-        let is_key = if is_pull_request { work_link::is_pull_request_key } else { work_link::is_jira_issue_key };
+        let is_key = if is_pull_request {
+            work_link::is_pull_request_key
+        } else {
+            work_link::is_jira_issue_key
+        };
         let is_judged = is_key(&key)
             && is_id(&columns.text("link_id", 36)?)
             && is_id(&columns.text("thread_id", 36)?)

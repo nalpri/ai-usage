@@ -348,7 +348,10 @@ fn stored_look(
              WHERE machine_id = ? AND host = ? AND repository = ? AND number = ? AND (NOT ? OR outcome = 'observed')
              ORDER BY observed_at DESC, id DESC LIMIT 1",
         )?
-        .query_row(params![machine_id, link.host, link.repository, link.number, has_told], look)
+        .query_row(
+            params![machine_id, link.host, link.repository, link.number, has_told],
+            look,
+        )
         .optional()
         .map(Option::flatten)
 }
