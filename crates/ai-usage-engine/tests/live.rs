@@ -10,6 +10,8 @@
 #[path = "live/exports.rs"]
 mod exports;
 mod handed;
+#[path = "live/locks.rs"]
+mod locks;
 #[path = "live/merges.rs"]
 mod merges;
 #[path = "../../ai-usage-store-writer/tests/older_stores/mod.rs"]
