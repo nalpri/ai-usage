@@ -1,3 +1,4 @@
+import { workPullRequestWaits } from '../scenarios/work-pull-request-waits';
 import { workPullRequests } from '../scenarios/work-pull-requests';
 import type { Mutation } from './mutation';
 
@@ -50,7 +51,7 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       file: STORE,
       from: 'if (branchHolder !== null &&',
       kind: 'source',
-      to: 'if (branchHolder !== null && !seed.routingJiraKey &&',
+      to: 'if (branchHolder !== null && !(seed.routingJiraKey && jiraKeyFollowers(db, input.machineId, seed.routingJiraKey).open.length > 0) &&',
     },
     id: 'a-ticket-says-more-than-a-branch',
     invariants: ['which-tasks-they-belong-to'],
@@ -127,23 +128,23 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       to: 'fact.mergedAt !== null &&',
     },
     id: 'a-merge-before-the-wait-ends-it',
-    invariants: ['which-tasks-they-belong-to', 'which-waits-end'],
+    invariants: ['which-end', 'why-they-end'],
     parity: { 'parity.stored': BOTH },
-    scenario: workPullRequests,
+    scenario: workPullRequestWaits,
   },
   {
     fault: { file: WAITS, from: 'item.observedAt >= wait.since &&\n', kind: 'source', to: '' },
     id: 'a-look-before-the-wait-counts',
-    invariants: ['what-a-run-says', 'which-tasks-they-belong-to', 'which-waits-end'],
+    invariants: ['what-a-run-says', 'which-end', 'why-they-end'],
     parity: { 'parity.result': BOTH, 'parity.stored': BOTH },
-    scenario: workPullRequests,
+    scenario: workPullRequestWaits,
   },
   {
     fault: { file: WAITS, from: 'item.value !== fact.value &&\n', kind: 'source', to: '' },
     id: 'the-same-review-is-another-one',
-    invariants: ['nothing-is-made-twice', 'what-a-run-says', 'which-waits-end'],
+    invariants: ['what-a-run-says', 'which-end', 'why-they-end'],
     parity: { 'parity.result': ['later'], 'parity.stored': ['later'] },
-    scenario: workPullRequests,
+    scenario: workPullRequestWaits,
   },
   {
     fault: {
@@ -237,9 +238,9 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       to: '',
     },
     id: 'whoever-asks-for-changes-ends-no-wait',
-    invariants: ['what-a-run-says', 'which-tasks-they-belong-to', 'which-waits-end'],
+    invariants: ['what-a-run-says', 'which-end', 'why-they-end'],
     parity: { 'parity.result': BOTH, 'parity.stored': BOTH },
-    scenario: workPullRequests,
+    scenario: workPullRequestWaits,
   },
   {
     fault: {
@@ -249,9 +250,9 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       to: '        if (\n          stored.length >= 0 || stored.some(',
     },
     id: 'a-look-that-was-not-stored-counts',
-    invariants: ['nothing-is-made-twice', 'which-tasks-they-belong-to', 'which-waits-end'],
+    invariants: ['which-end', 'why-they-end'],
     parity: { 'parity.stored': BOTH },
-    scenario: workPullRequests,
+    scenario: workPullRequestWaits,
   },
   {
     fault: {
@@ -261,8 +262,8 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       to: "observation.merged_at < json_extract(threads.waiting_on_json, '$.since')",
     },
     id: 'a-merge-that-is-known-is-not-looked-at',
-    invariants: ['what-a-run-says', 'which-tasks-they-belong-to', 'which-waits-end'],
-    parity: { 'parity.calls': BOTH, 'parity.result': ['first'], 'parity.stored': BOTH },
-    scenario: workPullRequests,
+    invariants: ['what-a-run-says', 'which-end', 'why-they-end'],
+    parity: { 'parity.calls': BOTH, 'parity.result': BOTH, 'parity.stored': BOTH },
+    scenario: workPullRequestWaits,
   },
 ];

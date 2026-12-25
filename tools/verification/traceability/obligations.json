@@ -1126,7 +1126,9 @@
             "work.pull-requests/which-tasks-they-belong-to",
             "work.pull-requests/what-is-told-of-a-new-task",
             "work.pull-requests/what-a-run-says",
-            "work.pull-requests/nobody-is-told-a-secret"
+            "work.pull-requests/nobody-is-told-a-secret",
+            "work.pull-request-waits/what-a-run-says",
+            "work.pull-request-waits/nobody-is-told-a-secret"
           ],
           "disabled": ["collection.pull-requests/what-a-run-says"],
           "healthy": [
@@ -1145,8 +1147,10 @@
             "collection.pull-requests/what-a-run-says",
             "collection.pull-requests/which-are-asked-about",
             "collection.pull-requests/as-they-are-spelled",
-            "work.pull-requests/which-waits-end",
-            "work.pull-requests/nothing-is-made-twice"
+            "work.pull-requests/a-new-request-ends-no-wait",
+            "work.pull-requests/nothing-is-made-twice",
+            "work.pull-request-waits/which-end",
+            "work.pull-request-waits/why-they-end"
           ]
         },
         "packet": "C3"
