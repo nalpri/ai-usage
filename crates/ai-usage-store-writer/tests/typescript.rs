@@ -308,7 +308,7 @@ fn import(store: &Path, is_rust: bool, readings: &[Value]) -> [u64; 3] {
             items: readings
                 .iter()
                 .map(|reading| QuotaItem {
-                    observation: reading["observation"].clone(),
+                    observation: reading["observation"].clone().into(),
                     source_event_key: reading["sourceEventKey"].as_str().map(str::to_owned),
                 })
                 .collect(),
@@ -381,7 +381,7 @@ fn a_text_cut_inside_a_character_is_stored_as_the_typescript_application_stores_
     let text = |key: &str| cursor[key].as_str().unwrap().to_owned();
     let batch = QuotaBatch {
         items: vec![QuotaItem {
-            observation: batch["items"][0]["observation"].clone(),
+            observation: batch["items"][0]["observation"].clone().into(),
             source_event_key: batch["items"][0]["sourceEventKey"].as_str().map(str::to_owned),
         }],
         cursors: vec![QuotaCursorUpdate {

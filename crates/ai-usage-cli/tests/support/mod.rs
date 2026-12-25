@@ -230,7 +230,7 @@ impl Machine {
             items: readings
                 .into_iter()
                 .map(|observation| QuotaItem {
-                    observation,
+                    observation: observation.into(),
                     source_event_key: None,
                 })
                 .collect(),

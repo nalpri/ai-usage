@@ -191,7 +191,9 @@ impl Publisher {
 /// Deletes the revisions no reader can use any more, and gives back the memory that this took and a publication before
 /// it. They only take room, so nothing waits for them.
 pub(crate) fn remove_expired(writer: &mut StoreWriter, now: Timestamp) -> Result<RetainedRevisions, StoreError> {
-    served::retain(writer, now).and_then(|removed| writer.release_memory().map(|()| removed))
+    let removed = served::retain(writer, now);
+    writer.release_memory()?;
+    removed
 }
 
 /// A publication that failed, and why, for the log of events.
