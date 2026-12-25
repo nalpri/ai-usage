@@ -71,6 +71,7 @@ const keptIn = (observation: Observation): ReadonlyMap<JsonValue, string> =>
 /** The tasks that are looked at, by their names. */
 const LOOKED_AT = [
   'Change of a ticket',
+  'Combined into it',
   'Files in a checkout',
   'Full',
   LONG_NAME_OF_KEPT,
@@ -161,6 +162,7 @@ export const engineWorkCommands: Scenario = {
         'no word of a note': 'done, 1',
         'no note where there is none': 'nothing to do, 1',
         'a request that an old version wrote': 'nothing to do, 1',
+        'a wait for somebody, without a link': 'done, 2',
         'a task of another machine': 'done, 1',
         'a link that the full task has': 'nothing to do, 2',
         'one link less': 'done, 1',
@@ -207,12 +209,16 @@ export const engineWorkCommands: Scenario = {
           'invalid-transition, 1, “Ticket of a change” has a note; move or clear it first. “Change of a ticket” is Waiting; resume following it first.',
         'it waits no more': 'done, 3',
         'the note is gone': 'done, 1',
+        'as the one that keeps the other was not':
+          'revision-conflict, 1, “Ticket of a change” changed since the preview',
         'as they are': 'done, 2',
         'the one that is kept in the other':
           'task-combined, 4, This task was combined into “Ticket of a change”; act on that task or separate it first.',
         'a wait for what the other one brought': 'done, 3',
         'apart as it was not': 'revision-conflict, 3, The task changed since this command was prepared',
         'apart while it waits':
+          'invalid-transition, 3, This task waits on a link that would leave with a separated task; change the wait first.',
+        'apart while it waits, again':
           'invalid-transition, 3, This task waits on a link that would leave with a separated task; change the wait first.',
         'no wait': 'done, 4',
         'a link of both': 'done, 2',
@@ -228,7 +234,8 @@ export const engineWorkCommands: Scenario = {
         'with one more than follow it':
           'stale-preview, 1, The tasks following this ticket changed since the preview; review the combination again.',
         // The first of them that changed is named, with its own revision, before anybody asks who keeps the others.
-        'as two of them were not, into another one': 'revision-conflict, 3, “Ready to merge” changed since the preview',
+        'as two of them were not, into another one':
+          'revision-conflict, 1, “Ticket with the testers” changed since the preview',
         'three of them, as one was not': 'revision-conflict, 3, “Ready to merge” changed since the preview',
         'three of them, into another one':
           'stale-preview, 1, Another task now keeps this combination; review it again.',
@@ -251,6 +258,7 @@ export const engineWorkCommands: Scenario = {
         'with the Session that only one wants': `invalid-transition, 1, ${sessionKey('codex', 4)} is detached from one task but active on another.`,
         'the Session that nobody wants': 'done, 1',
         'into the older one': 'done, 2',
+        'that Session for both': 'done, 2',
         'a Session of the other one': 'done, 2',
         'a wait for the ticket': 'done, 3',
         'two apart': 'done, 4',
@@ -273,6 +281,7 @@ export const engineWorkCommands: Scenario = {
         'refused in as many words as an answer can have': `task-combined, 2, This task was combined into “${NAMES_AT_THE_LIMIT[0]}”; act on that task or separate it first.`,
         'a name of one letter more': 'done, 2',
         'refused in one word too many': 'command-failed',
+        'apart after a day': 'done, 3',
       },
       id: 'engine.work-commands/together',
       project: (observation) => Object.assign({}, ...COMBINED.map((part) => toldOf(observation, 'together', part))),
@@ -311,6 +320,17 @@ export const engineWorkCommands: Scenario = {
         'Ticket of a change': {
           follow_state: 'following',
           follow_revision: 5,
+          done_at: null,
+          done_reason: null,
+          objective: null,
+          updated_at: '2026-07-15T10:02:00.000Z',
+          waiting_for: null,
+          waiting_on_json: null,
+        },
+        // It was combined the day before.
+        'Combined into it': {
+          follow_state: 'following',
+          follow_revision: 3,
           done_at: null,
           done_reason: null,
           objective: null,
@@ -427,9 +447,10 @@ export const engineWorkCommands: Scenario = {
         '17: session:10000000-0000-4000-8000-000000000001/codex/50000000-0000-4000-8000-000000000010, user, until 2026-07-15T10:02:00.000Z',
         '19: session:10000000-0000-4000-8000-000000000001/codex/folder/50000000-0000-4000-8000-000000000005, user, until 2026-07-15T10:01:00.000Z',
         '21: jira:default/SHOP-21, origin, until 2026-07-15T10:02:00.000Z',
-        '22: jira:default/SHOP-21, user, until 2026-07-15T10:02:00.000Z',
         '25: session:10000000-0000-4000-8000-000000000001/codex/50000000-0000-4000-8000-000000000006, user, until 2026-07-15T10:01:00.000Z',
         '27: session:10000000-0000-4000-8000-000000000001/codex/50000000-0000-4000-8000-000000000004, user, until 2026-07-15T10:02:00.000Z',
+        '27: session:10000000-0000-4000-8000-000000000001/codex/50000000-0000-4000-8000-000000000010, user, until 2026-07-15T10:02:00.000Z',
+        'Combined into it: jira:default/SHOP-21, user, until 2026-07-15T10:02:00.000Z',
         'Nearly full: session:10000000-0000-4000-8000-000000000001/codex/50000000-0000-4000-8000-000000000009, user, until 2026-07-15T10:01:00.000Z',
         'Written again: branch:github.com/example/shop@Feature/One, user',
         'Written again: branch:github.com/example/shop@feature/one, user',
@@ -460,6 +481,7 @@ export const engineWorkCommands: Scenario = {
         'Change of a ticket: follow-state, waiting to following',
         'Change of a ticket: link-added, branch:github.com/example/shop@change-23, Head branch of github.com/example/shop#23',
         'Change of a ticket: separated, Separated from “Ticket of a change”',
+        `Combined into it: separated, Separated from “${NAMES_AT_THE_LIMIT[1]}”`,
         `${LONG_NAME_OF_KEPT}: combined, jira:default/SHOP-15, Combined 2 tasks: “Ticket with the testers”, “Ready to merge”`,
         `${LONG_NAME_OF_KEPT}: follow-state, following to waiting`,
         `${LONG_NAME_OF_KEPT}: link-added, branch:github.com/example/shop@change-3, Head branch of github.com/example/shop#3`,
@@ -542,7 +564,7 @@ export const engineWorkCommands: Scenario = {
     {
       expected: {
         combinations: [
-          'jira:default/SHOP-21, 2026-07-14T10:00:00.000Z, null',
+          'jira:default/SHOP-21, 2026-07-14T10:00:00.000Z, 2026-07-15T10:02:00.000Z',
           'jira:default/SHOP-24, 2026-07-15T10:02:00.000Z, 2026-07-15T10:02:00.000Z',
           'jira:default/SHOP-15, 2026-07-15T10:02:00.000Z, 2026-07-15T10:02:00.000Z',
           'jira:default/SHOP-15, 2026-07-15T10:02:00.000Z, 2026-07-15T10:02:00.000Z',
@@ -580,9 +602,10 @@ export const engineWorkCommands: Scenario = {
         'a right one under the same identifiers': 'done, 1',
         'the same request once more': 'one with it: done, 1',
         'another command in the same request': '200, command-rejected',
+        'the same command for something else': '200, command-rejected',
         'the same command in another request': 'nothing to do, 1',
         'the longest request': 'done, 1',
-        'one blank more': '413, request-too-large',
+        'one byte more': '413, request-too-large',
       },
       id: 'engine.work-commands/identified',
       project: (observation) => toldOf(observation, 'each', 'identified'),

@@ -40,8 +40,8 @@ export const LONG_NAME_OF_KEPT = long(100, 'Failing checks ');
 export const LONG_OPEN_THINGS = Array.from({ length: 16 }, (_, index) =>
   index === 0 ? long(512) : `${index} is open`,
 );
-/** Two thousand code units, of which nobody takes the blanks away. */
-const NOTE = `  The first line\r\nand the second ${long(1966)} `;
+/** Two thousand code units, which are one byte more, and of which nobody takes the blanks away. */
+const NOTE = `  The first line\r\nand the second é${long(1965)} `;
 /** The request of another spelling, as somebody copies it. */
 export const pullInCapitals = (number: number): string => `github.com/Example/Shop#${number}`;
 const sessionBelow = (folder: string, length: number): string => long(length, `session:${MACHINE.id}/codex/${folder}/`);
@@ -183,6 +183,7 @@ const EVERYWHERE = {
   'no word of a note': onTask('set-note', TASK.cost),
   'no note where there is none': note(TASK.cost, null),
   'a request that an old version wrote': link(taskId(11), 'pull-request', pullKey(11)),
+  'a wait for somebody, without a link': follow(taskId(11), 1, 'waiting', { waitingFor: 'Somebody' }),
   'a task of another machine': rename(TASK.asks, 'Of another machine'),
   'a link that the full task has': link(FULL, 'pull-request', pullKey(100)),
   'one link less': detachSession(NEARLY_FULL, sessionKey('codex', 9)),
@@ -246,6 +247,10 @@ const TOGETHER = {
   ]),
   'it waits no more': follow(taskId(23), 2, 'following'),
   'the note is gone': note(taskId(24), null),
+  'as the one that keeps the other was not': combine('SHOP-24', [
+    [24, 2],
+    [23, 3],
+  ]),
   'as they are': combine('SHOP-24', [
     [24, 1],
     [23, 3],
@@ -257,6 +262,8 @@ const TOGETHER = {
   }),
   'apart as it was not': separate(taskId(24), 2),
   'apart while it waits': separate(taskId(24), 3),
+  // It waits all the same after that.
+  'apart while it waits, again': separate(taskId(24), 3),
   'no wait': follow(taskId(24), 3, 'following'),
   'a link of both': detach(TASK.kept, linkOfTask(22, 1)),
   apart: separate(taskId(24), 4),
@@ -281,8 +288,8 @@ const OF_MORE = {
     [18, 1],
   ]),
   'as two of them were not, into another one': combineInto(15, 'SHOP-15', [
-    [4, 1],
     [15, 2],
+    [4, 1],
     [3, 1],
   ]),
   // Each of the next two is one that would be right, but for what it says.
@@ -340,6 +347,7 @@ const OF_MORE = {
     [17, 1],
     [27, 1],
   ]),
+  'that Session for both': link(taskId(27), 'session', sessionKey('codex', 10)),
   'a Session of the other one': detachSession(taskId(27), sessionKey('codex', 10)),
   'a wait for the ticket': follow(taskId(27), 2, 'waiting', {
     waitingOn: { kind: 'jira-update', linkKey: issueKey('SHOP-60'), since: july(15) },
@@ -379,6 +387,7 @@ const LASTLY = {
   'a name of one letter more': rename(TASK.kept, NAMES_AT_THE_LIMIT[1]),
   // The refusal is kept as the others are. The engine tells of a command that failed, because an answer cannot say more.
   'refused in one word too many': note(TASK.combined, 'Nobody reads this'),
+  'apart after a day': separate(TASK.kept, 2),
 } as const satisfies Asked;
 
 /** None of these is a command: the engine takes none of them, and no one can ask for it again. */
@@ -417,6 +426,7 @@ const REFUSED = {
   'a hundred and one letters of two code units': rename(taskId(24), '🧵'.repeat(101)),
   'a name of blanks': rename(taskId(24), ' \n'),
   'a note that is too long': note(taskId(24), long(2001)),
+  'a note of a blank': note(taskId(24), ' '),
   'an objective that is too long': { objective: long(513), op: 'create', title: 'Other' },
   'a reason that is too long': follow(taskId(24), 5, 'done', { reason: long(513) }),
   'more open things than an end can have': follow(taskId(24), 5, 'done', {
@@ -444,10 +454,14 @@ const REFUSED = {
   'a link to a checkout': link(taskId(24), 'checkout', branchKey('change-24')),
 } as const satisfies Asked;
 
-/** A link in the letters of the first versions, and a task that this machine made when it had another identifier. */
+/**
+ * A link in the letters of the first versions, a task that this machine made when it had another identifier, and a branch
+ * that names two tickets, of which its task follows none.
+ */
 export const AS_OTHERS_WROTE = `
   UPDATE work_thread_links SET link_key = '${pullInCapitals(11)}' WHERE link_id = '${linkOfTask(11, 0)}';
   UPDATE work_threads SET machine_id = '${OTHER}' WHERE thread_id = '${TASK.asks}';
+  UPDATE pull_request_observations SET head_ref = 'fix/SHOP-60/SHOP-15' WHERE number = 16;
 `;
 
 /** The number of the first command of each. */
@@ -488,9 +502,11 @@ const IDENTIFIED = {
   'a right one under the same identifiers': RIGHT,
   'the same request once more': RIGHT,
   'another command in the same request': { ...RIGHT, command: 702, input: rename(taskId(20), 'Other') },
+  'the same command for something else': { ...RIGHT, input: rename(taskId(20), 'Other') },
   'the same command in another request': { ...RIGHT, request: 703 },
   'the longest request': { input: note(taskId(20), 'Synthetic note'), length: LONGEST_REQUEST },
-  'one blank more': { input: note(taskId(20), null), length: LONGEST_REQUEST + 1 },
+  // It has as many letters as the longest one.
+  'one byte more': { input: note(taskId(20), 'é'), length: LONGEST_REQUEST + 1 },
 } as const satisfies AllSent;
 
 /** The engine that answers is another one, and what is asked under the same identifier is another thing. */

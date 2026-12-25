@@ -159,7 +159,7 @@ the server. That includes those of commands that others sent, such as a command
 line beside the engine, and one that is told again later with another result.
 What the engine tells after that is not looked at. The reference tells a new
 listener the ends among its last 128 events, and the longest action with commands
-has 53. An end that never comes is waited for once in a replay and is then a
+has 76. An end that never comes is waited for once in a replay and is then a
 difference like any other. What an engine owes to a command that it is still at
 has a scenario of its own,
 `engine.told-to-end`. There the harness holds the lock of a file which the first

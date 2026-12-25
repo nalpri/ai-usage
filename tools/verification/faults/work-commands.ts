@@ -205,7 +205,7 @@ export const WORK_COMMAND_MUTATIONS: readonly Mutation[] = [
   },
   {
     fault: inCombination('group.delete(threadId);', 'group.add(threadId);'),
-    id: 'work-command-combines-a-task-that-its-ticket-was-taken-from',
+    id: 'work-command-refuses-a-task-that-its-ticket-was-taken-from-in-other-words',
     invariants: ['together'],
     parity: TOLD_TOGETHER,
     scenario: engineWorkCommands,
