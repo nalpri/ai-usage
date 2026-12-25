@@ -134,7 +134,8 @@
         "collection.rtk-savings/many-commands-that-are-alike",
         "collection.rtk-savings/shorter-session-that-comes-later",
         "collection.rtk-savings/session-that-is-retired",
-        "collection.rtk-savings/counts-that-are-none"
+        "collection.rtk-savings/counts-that-are-none",
+        "collection.cursor-histories/savings-in-a-conversation-without-an-end"
       ],
       "packet": "C1",
       "source": "packages/local-collectors/src/rtk-enrichment.ts",
@@ -145,6 +146,7 @@
         "collection.claude-histories/unchanged-histories-write-nothing",
         "collection.codex-histories/unchanged-histories-write-nothing",
         "collection.opencode-histories/unchanged-histories-write-nothing",
+        "collection.cursor-histories/unchanged-histories-write-nothing",
         "collection.rtk-savings/unchanged-histories-write-nothing"
       ],
       "packet": "P",
@@ -504,7 +506,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 298,
+      "covered": 317,
       "pending": 0
     },
     "cli.command": {
@@ -512,8 +514,8 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 37,
-      "pending": 28
+      "covered": 41,
+      "pending": 24
     },
     "engine.command": {
       "covered": 13,
@@ -975,14 +977,31 @@
       },
       "cursor.sessions": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
+          "absent": ["collection.cursor-histories/source-states"],
+          "degraded": [
+            "collection.cursor-histories/what-was-left-out-is-said",
+            "collection.cursor-histories/conversations-that-stay",
+            "collection.cursor-histories/folder-opened-later",
+            "collection.cursor-histories/answers-without-a-record"
+          ],
+          "disabled": ["collection.cursor-histories/source-states"],
           "healthy": [
             "config.effective-values/both-files",
-            "config.effective-values/after-the-import"
+            "config.effective-values/after-the-import",
+            "collection.cursor-histories/source-states",
+            "collection.cursor-histories/counts-of-a-conversation",
+            "collection.cursor-histories/conversation-without-counts",
+            "collection.cursor-histories/counts-that-are-none",
+            "collection.cursor-histories/nobody-is-told-what-was-said",
+            "collection.cursor-histories/names-models-and-places",
+            "collection.cursor-histories/prices-of-a-conversation",
+            "collection.cursor-histories/conversation-that-goes-on",
+            "collection.cursor-histories/log-of-a-running-cursor",
+            "collection.cursor-histories/database-at-another-place",
+            "collection.cursor-histories/asked-for-without-cursor",
+            "collection.cursor-histories/engine-that-serves"
           ],
-          "resumed": []
+          "resumed": ["collection.cursor-histories/new-while-disabled"]
         },
         "packet": "C1"
       },
@@ -1005,6 +1024,7 @@
             "collection.pull-requests/what-cannot-be-told",
             "collection.pull-requests/what-a-run-says",
             "collection.pull-requests-refused/what-ends-the-questions",
+            "collection.pull-requests-refused/how-many-looks-are-kept",
             "collection.pull-requests-refused/what-a-run-says",
             "collection.pull-requests-refused/which-are-asked-about",
             "collection.pull-requests-refused/nobody-is-told-a-secret",
