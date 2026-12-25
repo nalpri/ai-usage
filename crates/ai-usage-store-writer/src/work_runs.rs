@@ -57,3 +57,67 @@ pub fn record_run(writer: &mut StoreWriter, source_id: &str, run: &WorkFactRun) 
         Ok(())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use ai_usage_platform::clock::Clock;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// Two runs of one second, and one of a clock that was set back: the last one that was kept is told.
+    #[test]
+    fn the_last_run_takes_the_place_of_the_one_before_whatever_the_clock_says() {
+        let directory = TempDir::new().unwrap();
+        let clock = Clock::from_environment().unwrap();
+        let mut writer = StoreWriter::open(&directory.path().join("usage-store.sqlite"), &clock).unwrap();
+        let run = |ran_at: &str, observed: u64| WorkFactRun {
+            machine_id: format!("machine-{observed}"),
+            ran_at: Instant::parse(ran_at).unwrap(),
+            observed,
+            failed: 10 - observed,
+            is_disabled: observed == 2,
+            message: (observed != 2).then(|| format!("Found {observed}.")),
+            outcome_code: (observed == 2).then_some("unauthenticated"),
+        };
+        let kept = |writer: &mut StoreWriter| {
+            writer
+                .transaction("read a run", |store| {
+                    let row = store.query_row(
+                        "SELECT machine_id, ran_at, observed, failed, disabled, message, outcome_code FROM work_fact_run_state",
+                        [],
+                        |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                (row.get::<_, u64>(2)?, row.get::<_, u64>(3)?, row.get::<_, bool>(4)?),
+                                row.get::<_, Option<String>>(5)?,
+                                row.get::<_, Option<String>>(6)?,
+                            ))
+                        },
+                    )?;
+                    Ok(row)
+                })
+                .unwrap()
+        };
+        record_run(&mut writer, "github.pull-requests", &run("2026-07-15T10:30:00.900Z", 1)).unwrap();
+        record_run(&mut writer, "github.pull-requests", &run("2026-07-15T10:30:00.100Z", 2)).unwrap();
+        let second = (
+            "machine-2".to_owned(),
+            "2026-07-15T10:30:00.000Z".to_owned(),
+            (2, 8, true),
+            None,
+            Some("unauthenticated".to_owned()),
+        );
+        assert_eq!(kept(&mut writer), second);
+        record_run(&mut writer, "github.pull-requests", &run("2026-07-15T10:02:00.123Z", 3)).unwrap();
+        let of_the_past = (
+            "machine-3".to_owned(),
+            "2026-07-15T10:02:00.000Z".to_owned(),
+            (3, 7, false),
+            Some("Found 3.".to_owned()),
+            None,
+        );
+        assert_eq!(kept(&mut writer), of_the_past);
+    }
+}
