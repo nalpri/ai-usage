@@ -8,19 +8,21 @@
 
 pub mod copy;
 mod files;
+pub mod settings;
 mod text;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde::ser::{Serialize, SerializeMap as _, Serializer};
 use uuid::Uuid;
 
+use crate::aside::aside;
 use crate::clock::Clock;
 use copy::Copying;
 use files::{AppendError, Files};
@@ -30,6 +32,8 @@ use text::Text;
 const WAITING: usize = 128;
 /// How long the end of a program waits for its last events to be written.
 const LAST_EVENTS: Duration = Duration::from_secs(2);
+/// The same for the copies of them, in the same time.
+const LAST_COPIES: Duration = Duration::from_secs(1);
 /// The same loss is not told again before.
 const TOLD_AGAIN: Duration = Duration::from_secs(30);
 /// The most texts of a list.
@@ -69,6 +73,8 @@ pub enum Note {
     Flag(bool),
     Count(u64),
     Change(i64),
+    /// In milliseconds.
+    Took(Duration),
     Word(&'static str),
     Text(Text),
     Texts {
@@ -97,7 +103,7 @@ impl Note {
 
     fn is_cut(&self) -> bool {
         match self {
-            Self::Flag(_) | Self::Count(_) | Self::Change(_) | Self::Word(_) => false,
+            Self::Flag(_) | Self::Count(_) | Self::Change(_) | Self::Took(_) | Self::Word(_) => false,
             Self::Text(text) => text.is_cut(),
             Self::Texts { texts, is_cut } => *is_cut || texts.iter().any(Text::is_cut),
         }
@@ -107,6 +113,12 @@ impl Note {
 impl From<bool> for Note {
     fn from(flag: bool) -> Self {
         Self::Flag(flag)
+    }
+}
+
+impl From<Duration> for Note {
+    fn from(duration: Duration) -> Self {
+        Self::Took(duration)
     }
 }
 
@@ -134,6 +146,7 @@ impl Serialize for Note {
             Self::Flag(flag) => serializer.serialize_bool(*flag),
             Self::Count(count) => serializer.serialize_u64(*count),
             Self::Change(change) => serializer.serialize_i64(*change),
+            Self::Took(duration) => in_milliseconds(duration, serializer),
             Self::Word(word) => serializer.serialize_str(word),
             Self::Text(text) => text.serialize(serializer),
             Self::Texts { texts, is_cut: _ } => texts.serialize(serializer),
@@ -151,6 +164,10 @@ impl Notes {
             Some((_, known)) => *known = note,
             None => self.0.push((name, note)),
         }
+    }
+
+    fn get(&self, name: &str) -> Option<&Note> {
+        self.0.iter().find_map(|(known, note)| (*known == name).then_some(note))
     }
 
     fn is_empty(&self) -> bool {
@@ -251,6 +268,11 @@ impl Execution {
         self.steps.step(name)
     }
 
+    /// For whoever does a part of it elsewhere.
+    pub fn within(&self) -> Within {
+        self.steps.clone()
+    }
+
     pub fn end(mut self, outcome: Outcome, cause: Option<Cause>) {
         self.ended = Some((outcome, cause));
     }
@@ -289,7 +311,7 @@ impl Drop for Execution {
                 writing.add(line);
             }
             if let Some(copy) = copy {
-                log.journal.add(&copy);
+                log.journal.add(&copy, outcome);
             }
         }
     }
@@ -505,22 +527,23 @@ impl fmt::Display for LossReason {
 
 /// How many events were lost since the start.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct Losses {
+pub struct Losses {
     /// They were not tried.
-    dropped: u64,
-    failed: u64,
+    pub dropped: u64,
+    pub failed: u64,
 }
 
 /// Where a program says something while it works, such as its standard error. Nothing here waits.
 pub trait Console: Send + Sync {
-    /// Takes the lines of an event, and answers with `false` when there is no room for them.
-    fn copy(&self, lines: &str) -> bool;
+    /// Takes the lines of an event that ended so, and answers with `false` when there is no room for them.
+    fn copy(&self, lines: &str, outcome: Outcome) -> bool;
 
     /// Takes a line about the log.
     fn say(&self, line: &str);
 
-    /// How many events it took and could not write.
-    fn failed(&self) -> u64;
+    /// Waits for the events that it took to be written, but not beyond `until`. It gives up those that are left, and answers
+    /// with how many it lost of all that it took.
+    fn lost(&self, until: Instant) -> Losses;
 }
 
 struct Journal {
@@ -529,8 +552,8 @@ struct Journal {
 }
 
 impl Journal {
-    fn add(&self, copy: &str) {
-        if !self.console.copy(copy) {
+    fn add(&self, copy: &str, outcome: Outcome) {
+        if !self.console.copy(copy, outcome) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -551,6 +574,7 @@ struct Log {
     files: Option<Arc<Writing>>,
     journal: Arc<Journal>,
     origin: Origin,
+    over: Once,
 }
 
 impl fmt::Debug for Log {
@@ -602,6 +626,7 @@ impl EventLog {
             files,
             journal,
             origin,
+            over: Once::new(),
         })))
     }
 
@@ -620,14 +645,24 @@ impl EventLog {
 
     /// Takes no more events, waits a moment for those that were told to be written, and tells what was lost.
     pub fn finish(&self) {
-        let Some(log) = &self.0 else {
-            return;
-        };
-        let losses = log.files.as_ref().map(|writing| writing.finish(LAST_EVENTS));
-        let unsaid = Losses {
-            dropped: log.journal.dropped.load(Ordering::Relaxed),
-            failed: log.journal.console.failed(),
-        };
+        if let Some(log) = &self.0 {
+            log.over.call_once(|| log.finish());
+        }
+    }
+
+    /// The same for a program that listens to signals meanwhile.
+    pub async fn finished(&self) {
+        let log = self.clone();
+        aside(move || log.finish()).await;
+    }
+}
+
+impl Log {
+    fn finish(&self) {
+        let last_copies = Instant::now() + LAST_COPIES;
+        let losses = self.files.as_ref().map(|writing| writing.finish(LAST_EVENTS));
+        let mut unsaid = self.journal.console.lost(last_copies);
+        unsaid.dropped += self.journal.dropped.load(Ordering::Relaxed);
         if [losses.unwrap_or_default(), unsaid] == [Losses::default(); 2] {
             return;
         }
@@ -638,7 +673,7 @@ impl EventLog {
             dropped: unsaid,
             failed: unwritten,
         } = unsaid;
-        log.journal.console.say(&format!(
+        self.journal.console.say(&format!(
             "[wide-event] delivery summary file(dropped={dropped},failed={failed}{circuit}) \
              console(dropped={unsaid},failed={unwritten})"
         ));
@@ -744,7 +779,7 @@ mod tests {
     use super::*;
 
     impl<Say: Fn(&str) -> bool + Send + Sync> Console for Say {
-        fn copy(&self, lines: &str) -> bool {
+        fn copy(&self, lines: &str, _: Outcome) -> bool {
             self(lines)
         }
 
@@ -752,8 +787,8 @@ mod tests {
             self(line);
         }
 
-        fn failed(&self) -> u64 {
-            0
+        fn lost(&self, _: Instant) -> Losses {
+            Losses::default()
         }
     }
 
@@ -954,6 +989,8 @@ mod tests {
         begin_and_end(&log);
         log.finish();
         begin_and_end(&log);
+        // It has said what was lost.
+        log.finish();
         assert_eq!(
             told.try_iter().collect::<Vec<_>>(),
             [

@@ -119,7 +119,7 @@ const detail = ({ events, reviews, threads }: Detail): Members => ({
 export const known = (number: number, what: Detail = {}, repository = POND): Files =>
   said(`${placeOf(repository)}number=${number}.json`, detail(what));
 
-const review = (state: string, login: string | null, submittedAt: string | null): Members => ({
+export const review = (state: string, login: string | null, submittedAt: string | null): Members => ({
   author: login === null ? null : { login },
   state,
   submittedAt,

@@ -558,7 +558,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 409,
+      "covered": 410,
       "pending": 0
     },
     "cli.command": {
@@ -1150,6 +1150,7 @@
             "work.pull-requests/a-new-request-ends-no-wait",
             "work.pull-requests/nothing-is-made-twice",
             "work.pull-request-waits/which-end",
+            "work.pull-request-waits/what-is-found-as-they-end",
             "work.pull-request-waits/why-they-end"
           ]
         },

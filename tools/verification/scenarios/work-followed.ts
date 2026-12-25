@@ -29,6 +29,15 @@ export const titlesIn = (observation: Observation, action: string): ((thread: Js
   return (thread) => String(tasks.find(({ thread_id }) => thread_id === thread)?.title);
 };
 
+const linkOf = ({ detached_at, link_key, provenance }: Row): string =>
+  `${shortly(link_key)} ${provenance}${detached_at === null ? '' : ', taken away'}`;
+/** The links of a task, with the reason for each. */
+export const linksOf = (observation: Observation, action: string, thread: JsonValue | undefined): string[] =>
+  rowsOf(observation, action, 'work_thread_links')
+    .filter(({ thread_id }) => thread_id === thread)
+    .map(linkOf)
+    .sort();
+
 /** What became of the tasks that a recorded store has, and of those that were made since. */
 export const followedIn = (store: keyof typeof RECORDED_WORK) => {
   const recorded: ReadonlySet<JsonValue | undefined> = new Set(tasksOf(store));
@@ -68,6 +77,9 @@ export const waitsIn = (observation: Observation): Readonly<Record<string, reado
 export const MANY_BRANCHES = {
   'work-branches-truncated': 'Some branches exceeded the bounded branch reconciliation.',
 };
+export const notProven = (waits: number) => ({
+  'pull-request-wait-unproven': `Stored observations cannot prove a new review decision for ${waits} identified waits; they remain waiting.`,
+});
 /** What a run says that asked about so many requests. The run that is stored has nothing about branches. */
 export const saying = (
   time: string,

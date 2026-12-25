@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Finite;
 use ai_usage_contract::operation::Operation;
-use ai_usage_contract::refusal::{Family, Refusal};
+use ai_usage_contract::refusal::Refusal;
 use ai_usage_contract::report as contract;
 use ai_usage_contract::session as session_contract;
 use ai_usage_contract::text::Instant;
@@ -21,6 +21,7 @@ use ai_usage_reports::scope::ReportScope;
 use super::figures::{
     Described, Unanswerable, all, amount, count, dimension_of, part_of, price, some_of, tokens, told,
 };
+use super::too_large;
 use crate::operation::{Answer, Encoded, Failure};
 use crate::question::{Question, filter_of};
 use crate::services::Services;
@@ -62,11 +63,7 @@ impl Answer<Id> for Services {
             move |snapshot, now| overview(snapshot, &query, &zone, now),
             move |read, question| described(read, timeline, question),
             contract::OverviewResult::Failed,
-            Refusal::of_operation::<Id>(
-                Family::IncompatibleStore,
-                "The requested report overview is unavailable.",
-                None,
-            ),
+            too_large::<Id>("The requested report overview is unavailable."),
         )
         .await
     }

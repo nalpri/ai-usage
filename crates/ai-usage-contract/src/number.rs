@@ -120,6 +120,10 @@ impl Count {
     pub fn new(value: u64) -> Option<Self> {
         (value <= MAXIMUM_COUNT).then_some(Self(value))
     }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
 }
 
 impl<'de> Deserialize<'de> for Count {

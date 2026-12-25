@@ -83,6 +83,25 @@ impl Engine {
         }
     }
 
+    /// The engine that an exchange of `tests/golden` tells of.
+    pub(super) fn of(exchange: &Value) -> Self {
+        let told = &exchange["engine"];
+        let end = match told["code"].as_str() {
+            Some(code) => Some(json!({ "error": { "code": code, "message": "in /home/somebody" }, "state": "failed" })),
+            None => succeeded(&told["output"]),
+        };
+        let engine = Self {
+            refusal: told["refusal"].as_str().map(str::to_owned),
+            is_of_another_store: told["isOfAnotherStore"] == true,
+            is_unreadable: told["isUnreadable"] == true,
+            ..Self::ending(end)
+        };
+        let changed = told["status"].as_object().into_iter().flatten();
+        changed.fold(engine, |engine, (member, value)| {
+            engine.with_status(member, value.clone())
+        })
+    }
+
     pub(super) fn with_status(mut self, member: &str, value: Value) -> Self {
         self.status[member] = value;
         self

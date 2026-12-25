@@ -46,6 +46,15 @@ struct State {
     retry_at_ms: i64,
 }
 
+/// The answers that send a reader to another page.
+const FOLLOWED: [StatusCode; 5] = [
+    StatusCode::MOVED_PERMANENTLY,
+    StatusCode::FOUND,
+    StatusCode::SEE_OTHER,
+    StatusCode::TEMPORARY_REDIRECT,
+    StatusCode::PERMANENT_REDIRECT,
+];
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AnnouncementError {
     #[error("the page of the announcements could not be read: {0}")]
@@ -57,8 +66,10 @@ pub(crate) enum AnnouncementError {
     },
     #[error("the page of the announcements is too large")]
     TooLarge,
+    #[error("the page of the announcements is no JSON")]
+    NoJson,
     #[error("the page of the announcements holds no list of events")]
-    Unreadable,
+    NoEvents,
     #[error("no event of the page of the announcements can be read")]
     NoReadableEvent,
     #[error("the page of the announcements failed a moment ago")]
@@ -67,6 +78,25 @@ pub(crate) enum AnnouncementError {
     Clock,
     #[error("the reading of the announcements ended early: {0}")]
     Stopped(#[from] tokio::task::JoinError),
+}
+
+impl AnnouncementError {
+    /// What the application calls it, which follows no page and has no name for most of the rest.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Request(error) if error.is_timeout() => "TimeoutError",
+            Self::Status { status, .. } if FOLLOWED.contains(status) => "TypeError",
+            Self::Request(_) => "TypeError",
+            Self::NoJson => "SyntaxError",
+            Self::Status { .. }
+            | Self::TooLarge
+            | Self::NoEvents
+            | Self::NoReadableEvent
+            | Self::Waiting
+            | Self::Clock
+            | Self::Stopped(_) => "Error",
+        }
+    }
 }
 
 impl AnnouncementReader {
@@ -181,11 +211,11 @@ fn retry_delay_ms(retry_after: Option<&str>, now_ms: i64) -> i64 {
 /// The announcements among the events of the page, latest first. The others are forecasts, or of a kind that is not
 /// known here.
 fn events_of(body: &[u8]) -> Result<Vec<ResetAnnouncement>, AnnouncementError> {
-    let page = json_body::read(body).map_err(|_| AnnouncementError::Unreadable)?;
+    let page = json_body::read(body).map_err(|_| AnnouncementError::NoJson)?;
     let listed = page
         .get("events")
         .and_then(Value::as_array)
-        .ok_or(AnnouncementError::Unreadable)?;
+        .ok_or(AnnouncementError::NoEvents)?;
     let mut events: Vec<ResetAnnouncement> = Vec::new();
     for event in listed.iter().filter_map(announcement_of) {
         // An event that comes twice stays where it was, as it was told last.

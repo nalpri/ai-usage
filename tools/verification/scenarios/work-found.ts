@@ -140,11 +140,17 @@ export const BEFORE_REQUESTS: readonly Write[] = [
   ...task({ links: branches(MOST_LINKS, 'full'), number: 6, title: 'Has the branch, and no room' }),
   ...task({ links: [own(8), branchKey('fix/SHOP-38/door')], number: 7, title: 'Has a Session and a branch' }),
   ...task({
+    changes: [ended(july(13))],
     links: [own(8), branchKey('fix/SHOP-38/door')],
     number: 8,
-    title: 'Has the same Session and the same branch',
+    title: 'Had the same Session and the same branch, and ended',
   }),
-  ...task({ links: [branchKey('change-26')], machine: OTHER, number: 26, title: 'Has the branch on another machine' }),
+  ...task({
+    links: [branchKey('SHOP-26/change')],
+    machine: OTHER,
+    number: 26,
+    title: 'Has the branch on another machine, and nobody follows its ticket',
+  }),
   ...task({ links: [branchKey('shop-14')], number: 29, title: 'Has a branch of small letters' }),
   ...task({
     changes: [detached(july(13), linkOfTask(70, 0))],
@@ -175,8 +181,10 @@ export const BEFORE_REQUESTS: readonly Write[] = [
     title: 'Reviewed one of the ticket',
   }),
   wasMerged(94, 'SHOP-9/look', { discoveryRole: 'review-requested' }),
-  ...task({ links: [issueKey('SHOP-10')], number: 10, title: 'Has the ticket of a review' }),
+  ...task({ links: [issueKey('SHOP-10')], number: 10, title: 'Has the ticket of a review, and one of two' }),
   ...task({ links: [issueKey('SHOP-11')], machine: OTHER, number: 11, title: 'Has the ticket on another machine' }),
+  ...task({ links: [pullKey(95)], machine: OTHER, number: 12, title: 'Has a request of the ticket there' }),
+  wasMerged(95, 'SHOP-11/old'),
   ...task({ changes: [ended(july(13))], links: [issueKey('SHOP-13')], number: 13, title: 'Had the ticket, and ended' }),
   ...task({ links: [issueKey('SHOP-14')], number: 14, title: 'Has a ticket' }),
   ...task({ links: [issueKey('SHOP-14')], number: 15, title: 'Has the same ticket' }),
@@ -230,12 +238,25 @@ export const BEFORE_REQUESTS: readonly Write[] = [
   // Those that have the request, or had it.
   ...task({
     changes: [detached(july(13), linkOfTask(23, 0))],
-    links: [pullKey(23)],
+    links: [pullKey(23), branchKey('SHOP-9/lamp')],
     number: 23,
-    title: 'Had the request, which somebody took away',
+    title: 'Had the request, which somebody took away, and has its branch',
   }),
   ...task({ links: [pullKey(37)], number: 37, title: 'Has the request, and not its Session' }),
-  ...task({ links: [pullKey(37)], number: 71, title: 'Has the same request' }),
+  ...task({
+    changes: [waits(july(13), 'A review', { kind: 'pull-request-review', linkKey: pullKey(37), since: july(13) })],
+    links: [pullKey(37)],
+    number: 71,
+    title: 'Has the same request, and waits for its review',
+  }),
+  // It had the request first, so that the branch would be its own if the machine did not count.
+  ...task({
+    createdAt: july(11),
+    links: [pullKey(51)],
+    machine: OTHER,
+    number: 46,
+    title: 'Has a request on another machine',
+  }),
   ...task({
     changes: [takenAway(july(13), own(38)), ...[2, 3].map((link) => detached(july(13), linkOfTask(38, link)))],
     links: [pullKey(38), own(38), issueKey('SHOP-38'), branchKey('SHOP-38/change')],
@@ -257,11 +278,12 @@ export const seen = (number: number, more = {}): Files => ({
 export const mergedAt = (at: string) => ({ closedAt: at, mergedAt: at, state: 'MERGED' });
 /** A request from a branch, and what else is known of it. */
 export const from = (headRefName: string, more = {}) => ({ headRefName, ...more });
-/** The gardener asks about the shop, in which one more branch is everybody's. */
+/** The gardener asks about the shop, in which two more branches are everybody's. */
 export const LOGIN: Files = configuration(
   configured({
     accounts: [{ ghUser: 'gardener', host: 'github.com', owner: 'example' }],
-    sharedBranches: ['release'],
+    // The second one is asked about where a task gets a branch later, and not where it is made with one.
+    sharedBranches: ['release', 'SHOP-0/paint'],
   }),
 );
 /** The name of a branch has so many letters at most. */
@@ -282,7 +304,7 @@ export const REQUESTS: Files = {
   ...found('example', 'team', [SHOP, 22, 4]),
   // The search still has two that are no longer open.
   ...seen(1, from('SHOP-9-door', { title: '  Paint the shop  ', ...mergedAt('2026-07-14T18:00:00Z') })),
-  ...seen(2, from('other/SHOP-11', { closedAt: '2026-07-14T18:00:00Z', state: 'CLOSED' })),
+  ...seen(2, from('SHOP-11', { closedAt: '2026-07-14T18:00:00Z', state: 'CLOSED' })),
   ...shown(TILL, 27, from('change-4')),
   ...known(27, {}, TILL),
   ...seen(3, from('SHOP-13', { title: `é${'t'.repeat(198)}\u{1f331} and more` })),
@@ -292,18 +314,17 @@ export const REQUESTS: Files = {
   // The branch of a fork is no branch of a task, whoever has one of its name, and names a ticket all the same.
   ...seen(7, from('SHOP-9/fork', { isCrossRepository: true })),
   ...seen(61, from('SHOP-47/roof', { isCrossRepository: true })),
-  ...seen(8, from('main')),
+  // This one is everybody's by the settings alone, and says all the same where a new task comes from.
+  ...seen(8, from('release')),
   ...seen(9, from('SHOP-9/SHOP-9')),
   ...seen(13, from('change-13')),
-  ...seen(16, from('SHOP-16/SHOP-17')),
-  // One task has a request whose branch names this ticket, among others.
-  ...seen(18, from('fix/SHOP-16')),
+  ...seen(16, from('SHOP-16/SHOP-10')),
   ...seen(19, from('SHOP-0/paint')),
   ...seen(24, from('SHOP-24/change')),
-  ...seen(26, from('change-26')),
+  ...seen(26, from('SHOP-26/change')),
   ...seen(52, from('change-52')),
   ...seen(60, from('change-60')),
-  // The first one in the order of their names makes the task of the ticket, and the others belong to it.
+  // The first one in the order of their names makes the task of the ticket, and the others belong to it. #2 has its branch.
   ...seen(11, from('SHOP-11')),
   ...seen(15, from('again/SHOP-11')),
   ...seen(14, from('SHOP-14')),
@@ -312,16 +333,21 @@ export const REQUESTS: Files = {
   ...seen(23, from('SHOP-9/lamp')),
   // The Session of this one says more than the branch and the ticket, which others have.
   ...seen(32, from('SHOP-10/shelf')),
-  ...seen(33, from('HEAD')),
+  // Two tasks have the Sessions of this one, so its branch decides.
+  ...seen(33, from('change-4')),
   ...seen(35, from('b'.repeat(LONGEST_BRANCH + 1))),
   ...seen(36, from('fix/SHOP-38/door')),
-  ...seen(37, from('release')),
+  // Nobody looked at it before, so that nobody can tell whether its review is a new one.
+  ...seen(37, from('release', { reviewDecision: 'APPROVED' })),
   ...seen(38, from('SHOP-38/change')),
   ...seen(49, from('b'.repeat(LONGEST_BRANCH))),
-  ...Object.assign({}, ...[31, 39, 50, 51, 57].map((number) => seen(number))),
+  ...Object.assign({}, ...[31, 39, 50, 57].map((number) => seen(number))),
 };
-/** What GitHub says after five minutes: one has a title now, and three are there that were not. */
+/** What GitHub says after five minutes: one has a title now, five are there that were not, and one is gone. */
 export const LATER_REQUESTS: Files = {
+  // The first look at #16 told that its branch names this ticket, among others. This one tells nothing.
+  '<work>/gh/16.json': { content: 'nothing\n' },
+  ...seen(18, from('fix/SHOP-16')),
   ...seen(5, from('SHOP-5/door', { title: 'Paint the door' })),
-  ...Object.assign({}, ...[40, 54, 56].map((number) => seen(number))),
+  ...Object.assign({}, ...[40, 51, 54, 56].map((number) => seen(number))),
 };
