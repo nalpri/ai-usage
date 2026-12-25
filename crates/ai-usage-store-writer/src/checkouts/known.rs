@@ -10,11 +10,12 @@ use ai_usage_domain::text_order::TextOrder;
 use ai_usage_store::projects::git_files::resolve;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::{SignedDuration, Timestamp};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 use serde::Deserialize;
 
 use crate::StoreWriter;
 use crate::desktop_sessions::stored::checkouts_since;
+use crate::served::{MAX_SESSIONS, PROJECTION_SCHEMA_VERSION};
 
 const READ_REPORTED: &str = "queryCurrentServedLocalProjectSources";
 const READ_DESKTOP: &str = "queryClaudeDesktopSessions";
@@ -114,15 +115,39 @@ struct RowSource {
     source_path: Option<String>,
 }
 
+/// The report that readers get. One that none of them would take is refused, for as much as counting tells: whether it is
+/// of this version, holds as many Sessions as it says, and no more of this machine than a report can have.
+fn report_in_use(store: &Connection) -> Result<Option<String>, StoreFailure> {
+    let query = "SELECT revision, projection_schema_version, row_count,
+           (SELECT COUNT(*) FROM served_report_rows AS rows WHERE rows.revision = current.revision),
+           (SELECT COUNT(*) FROM served_report_rows AS rows
+            WHERE rows.revision = current.revision AND source_authority = 'local-observed')
+         FROM served_report_current AS current JOIN served_report_revisions USING (revision)
+         WHERE singleton = 1 AND complete = 1";
+    let found = store.query_row(query, [], |row| {
+        let counts: [u64; 3] = [row.get(2)?, row.get(3)?, row.get(4)?];
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, counts))
+    });
+    let Some((revision, version, [promised, stored, own])) = found.optional()? else {
+        return Ok(None);
+    };
+    if version != PROJECTION_SCHEMA_VERSION || promised != stored || own > MAX_SESSIONS {
+        return Err(StoreFailure::corrupt("The served report is not one that can be read"));
+    }
+    Ok(Some(revision))
+}
+
 fn places_of(store: &Connection, machine_id: &str) -> Result<Vec<Place>, StoreFailure> {
+    let Some(revision) = report_in_use(store)? else {
+        return Ok(Vec::new());
+    };
     let order =
         TextOrder::new().map_err(|error| StoreFailure::stated(StoreErrorReason::StorageFailure, error.to_string()))?;
     let mut statement = store.prepare(
-        "SELECT source_row_json FROM served_report_current
-         JOIN served_report_revisions USING (revision) JOIN served_report_rows USING (revision)
-         WHERE singleton = 1 AND complete = 1 AND source_authority = 'local-observed' ORDER BY ordinal",
+        "SELECT source_row_json FROM served_report_rows
+         WHERE revision = ? AND source_authority = 'local-observed' ORDER BY ordinal",
     )?;
-    let mut rows = statement.query([])?;
+    let mut rows = statement.query([revision])?;
     let mut places: Vec<Place> = Vec::new();
     let mut known: HashMap<(String, String), usize> = HashMap::new();
     while let Some(row) = rows.next()? {
@@ -168,6 +193,8 @@ fn said(text: Option<&str>) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
     use rusqlite::params;
     use serde_json::{Value, json};
 
@@ -179,13 +206,19 @@ mod tests {
         store
             .execute_batch(
                 "CREATE TABLE served_report_current (singleton INTEGER, revision TEXT);
-                 CREATE TABLE served_report_revisions (revision TEXT, complete INTEGER);
+                 CREATE TABLE served_report_revisions
+                   (revision TEXT, complete INTEGER, projection_schema_version INTEGER, row_count INTEGER);
                  CREATE TABLE served_report_rows
                    (revision TEXT, ordinal INTEGER, source_authority TEXT, source_row_json TEXT);
-                 INSERT INTO served_report_current VALUES (1, 'new');
-                 INSERT INTO served_report_revisions VALUES ('old', 1), ('new', 1);",
+                 INSERT INTO served_report_current VALUES (1, 'new');",
             )
             .unwrap();
+        for (revision, sessions) in [("old", 1), ("new", rows.len() + 1)] {
+            let report = params![revision, PROJECTION_SCHEMA_VERSION, sessions];
+            store
+                .execute("INSERT INTO served_report_revisions VALUES (?, 1, ?, ?)", report)
+                .unwrap();
+        }
         let insert = |revision: &str, ordinal: usize, authority: &str, row: &Value| {
             let row = params![revision, ordinal, authority, row.to_string()];
             store
@@ -275,6 +308,39 @@ mod tests {
         let store = report(&[json!({ "project": 1 })]);
         assert!(reported(&store, "desk").is_err());
         store.execute("DELETE FROM served_report_current", []).unwrap();
+        assert_eq!(reported(&store, "desk").unwrap(), [""; 0]);
+    }
+
+    #[test]
+    fn a_report_that_no_reader_takes_names_nothing() {
+        let own = session("p", "/work/one");
+        let full = |rows: u64| {
+            let store = report(slice::from_ref(&own));
+            let more =
+                "WITH RECURSIVE more (ordinal) AS (SELECT 2 UNION ALL SELECT ordinal + 1 FROM more WHERE ordinal < ?)
+                 INSERT INTO served_report_rows SELECT 'new', ordinal, 'local-observed', ? FROM more";
+            store.execute(more, params![rows, own.to_string()]).unwrap();
+            let count = "UPDATE served_report_revisions SET row_count = ? WHERE revision = 'new'";
+            store.execute(count, [rows + 1]).unwrap();
+            store
+        };
+        assert_eq!(reported(&full(MAX_SESSIONS), "desk").unwrap(), ["/work/one"]);
+        assert!(reported(&full(MAX_SESSIONS + 1), "desk").is_err());
+        for change in [
+            "projection_schema_version = projection_schema_version - 1",
+            "row_count = row_count + 1",
+        ] {
+            let store = report(slice::from_ref(&own));
+            assert_eq!(reported(&store, "desk").unwrap(), ["/work/one"]);
+            store
+                .execute(&format!("UPDATE served_report_revisions SET {change}"), [])
+                .unwrap();
+            assert!(reported(&store, "desk").is_err(), "{change}");
+        }
+        let store = report(slice::from_ref(&own));
+        store
+            .execute("UPDATE served_report_revisions SET complete = 0", [])
+            .unwrap();
         assert_eq!(reported(&store, "desk").unwrap(), [""; 0]);
     }
 
