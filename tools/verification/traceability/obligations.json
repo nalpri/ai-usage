@@ -1006,6 +1006,8 @@
             "collection.pull-requests/what-a-run-says",
             "collection.pull-requests-refused/what-ends-the-questions",
             "collection.pull-requests-refused/what-a-run-says",
+            "collection.pull-requests-refused/which-are-asked-about",
+            "collection.pull-requests-refused/nobody-is-told-a-secret",
             "collection.pull-requests-too-slow/it-is-not-waited-for"
           ],
           "disabled": ["collection.pull-requests/what-a-run-says"],
