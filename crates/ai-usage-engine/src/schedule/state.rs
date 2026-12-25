@@ -307,7 +307,9 @@ impl State {
                 (LastOutcome::Skipped, told(*code, message))
             }
             // It sends the person to the settings, and not to a run that failed.
-            Err(RunFailure::Misconfigured) => (LastOutcome::Failed, Detection::reason_for(Availability::Misconfigured)),
+            Err(RunFailure::Misconfigured(_)) => {
+                (LastOutcome::Failed, Detection::reason_for(Availability::Misconfigured))
+            }
             Err(RunFailure::Failed(_)) => {
                 let message = "The source run failed; previously stored data was preserved.";
                 (LastOutcome::Failed, told(ReasonCode::RunFailed, message))
@@ -517,6 +519,8 @@ fn told(code: ReasonCode, message: &str) -> Reason {
 mod tests {
     use ai_usage_control::document::Document as _;
 
+    use ai_usage_config::error::Operation;
+
     use super::*;
     use crate::events;
     use crate::sources::RunReport;
@@ -656,7 +660,7 @@ mod tests {
             ),
             (
                 "misconfigured",
-                finished(&Err(RunFailure::Misconfigured)),
+                finished(&Err(RunFailure::Misconfigured(Operation::ReadHome))),
                 (Scheduled, ReasonCode::Misconfigured, Failed, 0, true),
             ),
             (

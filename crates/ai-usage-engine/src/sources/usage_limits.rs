@@ -74,7 +74,7 @@ impl UsageLimits {
         let refreshed = self.refresh(&run, &mut step).await;
         match &refreshed {
             Ok(refreshed) => step.end(refreshed.outcome()),
-            Err(RunFailure::Failed(_) | RunFailure::Misconfigured) => step.end(Outcome::Failure),
+            Err(RunFailure::Failed(_) | RunFailure::Misconfigured(_)) => step.end(Outcome::Failure),
             // It was interrupted.
             Err(RunFailure::Unavailable(..) | RunFailure::TimedOut | RunFailure::Stopped) => drop(step),
         }

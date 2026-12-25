@@ -42,7 +42,7 @@ impl CursorSessions {
     /// be told.
     fn has_export(&self) -> Result<bool, RunFailure> {
         let files = &self.host.files;
-        let settings = files.read_effective().map_err(|_| RunFailure::Misconfigured)?;
+        let settings = files.read_effective()?;
         let has_kept_one = has_export(&files.resolve(".ai-usage/cursor-exports"))
             .map_err(|_| RunFailure::Failed(events::exports_refused()))?;
         let settings = settings.cursor.unwrap_or_default();
@@ -151,6 +151,8 @@ mod tests {
 
     use rusqlite::Connection;
     use serde_json::json;
+
+    use ai_usage_config::error::Operation;
 
     use super::*;
     use crate::sources::fixture::{Fixture, run_of};
@@ -324,14 +326,26 @@ mod tests {
         let used = Used::new().await;
         answer(&used.create(), "one", 5);
         used.run().await.unwrap();
-        for file in [
-            used.machine.host.files.installation_config(),
-            used.machine.path(".config/ai-usage/config.json"),
+        for (file, operation) in [
+            (
+                used.machine.host.files.installation_config(),
+                Operation::ReadInstallation,
+            ),
+            (used.machine.path(".config/ai-usage/config.json"), Operation::ReadHome),
         ] {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
-            for text in ["{", r#"{ "cursor": { "user": 5 } }"#] {
+            for (text, operation) in [
+                (&b"{"[..], operation),
+                (br#"{ "cursor": { "user": 5 } }"#, operation),
+                (b"{ \"a\": \"\xff\" }", Operation::ReadText),
+            ] {
                 fs::write(&file, text).unwrap();
-                assert_eq!(used.run().await, Err(RunFailure::Misconfigured), "{text}");
+                assert_eq!(
+                    used.run().await,
+                    Err(RunFailure::Misconfigured(operation)),
+                    "{}",
+                    text.escape_ascii()
+                );
             }
             fs::write(&file, "{}").unwrap();
             assert_eq!(used.run().await.unwrap().output_count, 1);

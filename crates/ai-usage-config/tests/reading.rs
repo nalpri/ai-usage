@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::config::Config;
-use ai_usage_config::error::ConfigFault;
+use ai_usage_config::error::{ConfigFault, Operation};
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_config::paths::{Environment, RuntimePaths};
@@ -369,6 +369,31 @@ fn a_file_that_is_not_text_is_refused() {
             "readText {}: The encoded data was not valid for encoding utf-8",
             path.display()
         )
+    );
+}
+
+/// The log of events names what failed: here the reading, and not what the text says.
+#[test]
+fn a_file_that_nobody_may_read_is_refused_by_the_reading() {
+    let places = Places::new();
+    let files = places.files();
+    for file in [files.home_config(), files.machine_file()] {
+        fs::write(&file, "{}").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        // Permissions mean nothing to an administrator.
+        if fs::read(&file).is_ok() {
+            return;
+        }
+    }
+    let refused = [files.read_home().unwrap_err(), files.read_machine().unwrap_err()];
+    for error in refused {
+        assert!(matches!(error.fault(), ConfigFault::Io(_)), "{error:?}");
+        assert_eq!(error.operation(), Operation::ReadText);
+    }
+    fs::write(files.installation_config(), "{").unwrap();
+    assert_eq!(
+        files.read_installation().unwrap_err().operation(),
+        Operation::ReadInstallation
     );
 }
 

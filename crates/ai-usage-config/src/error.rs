@@ -27,16 +27,22 @@ pub enum Operation {
     WriteMachine,
 }
 
-impl std::fmt::Display for Operation {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
+impl Operation {
+    pub const fn as_str(self) -> &'static str {
+        match self {
             Self::ReadHome => "readAiUsageConfig",
             Self::ReadInstallation => "importAiUsageConfig",
             Self::ReadMachine => "readMachineConfig",
             Self::ReadText => "readText",
             Self::UpdateHome => "updateAiUsageConfig",
             Self::WriteMachine => "writeMachineConfig",
-        })
+        }
+    }
+}
+
+impl std::fmt::Display for Operation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
     }
 }
 
@@ -96,11 +102,18 @@ fn place(field: &str) -> String {
 
 impl ConfigError {
     pub(crate) fn new(operation: Operation, path: &Path, fault: ConfigFault) -> Self {
+        // The system refused to open a private file, or to read it.
+        let is_unreadable =
+            matches!(operation, Operation::ReadHome | Operation::ReadMachine) && matches!(fault, ConfigFault::Io(_));
         let is_of_the_text = matches!(
             fault,
             ConfigFault::Changed { .. } | ConfigFault::TooLarge { .. } | ConfigFault::NotText
         );
-        let operation = if is_of_the_text { Operation::ReadText } else { operation };
+        let operation = if is_unreadable || is_of_the_text {
+            Operation::ReadText
+        } else {
+            operation
+        };
         Self {
             operation,
             path: path.to_path_buf(),
@@ -111,6 +124,10 @@ impl ConfigError {
     /// The file to repair.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn operation(&self) -> Operation {
+        self.operation
     }
 
     pub fn fault(&self) -> &ConfigFault {

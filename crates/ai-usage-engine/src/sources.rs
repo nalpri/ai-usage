@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::error::{ConfigError, Operation};
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_control::source_control::{Availability, Progress, Reason, ReasonCode, Warning};
@@ -219,8 +220,9 @@ pub(crate) struct RunReport {
 pub(crate) enum RunFailure {
     /// There is nothing to collect, and why.
     Unavailable(ReasonCode, &'static str),
-    /// The run reads settings that make no sense. Somebody has to put them right.
-    Misconfigured,
+    /// The run reads settings that make no sense, or cannot be read. Somebody has to put them right. The operation that
+    /// failed is for the log of events.
+    Misconfigured(Operation),
     /// Why, for the log of events. The journal knows it already.
     Failed(Cause),
     TimedOut,
@@ -234,6 +236,12 @@ impl RunFailure {
         ReasonCode::RunUnavailable,
         "The supported local input is no longer available.",
     );
+}
+
+impl From<ConfigError> for RunFailure {
+    fn from(error: ConfigError) -> Self {
+        Self::Misconfigured(error.operation())
+    }
 }
 
 impl From<HistoryError> for RunFailure {
