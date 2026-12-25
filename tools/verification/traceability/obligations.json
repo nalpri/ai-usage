@@ -395,16 +395,26 @@
       "statement": "What a Skill was asked, and what else a command did that read one, is in no output, log, cache or store"
     },
     "skills.preview-changes-nothing": {
-      "evidence": [],
+      "evidence": ["web.skill-changes/preview-changes-nothing"],
       "packet": "C4",
       "source": "docs/skills-management.md",
-      "statement": "A preview has no effect, and applying it checks paths and owners again"
+      "statement": "A preview completes or undoes edits that were cut off, as every look at the Skills does, and has no other effect. Applying it checks paths and owners again"
     },
     "skills.concurrent-edit-is-refused": {
-      "evidence": [],
+      "evidence": [
+        "web.skill-changes/concurrent-edit-is-refused",
+        "web.skill-changes/left-behind"
+      ],
       "packet": "C4",
       "source": "docs/skills-management.md",
       "statement": "A file changed since it was read is not overwritten"
+    },
+    "skills.changes-between-two-steps-are-refused": {
+      "evidence": [],
+      "packet": "C4",
+      "pendingBecause": "No play from outside comes between two steps of one request. The tests of the implementation do",
+      "source": "packages/skills/src/skill-markdown-io.ts",
+      "statement": "What another program changes between two steps of one request, a link, its directory or a text, is not overwritten"
     },
     "web.navigation-is-restored": {
       "evidence": [],
@@ -561,7 +571,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 419,
+      "covered": 456,
       "pending": 0
     },
     "cli.command": {
@@ -569,8 +579,8 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 44,
-      "pending": 21
+      "covered": 49,
+      "pending": 16
     },
     "engine.command": {
       "covered": 30,
@@ -593,8 +603,8 @@
       "pending": 4
     },
     "store.object": {
-      "covered": 157,
-      "pending": 4
+      "covered": 159,
+      "pending": 2
     },
     "store.query": {
       "covered": 0,
@@ -629,8 +639,8 @@
       "pending": 3
     },
     "web.rpc": {
-      "covered": 75,
-      "pending": 75
+      "covered": 105,
+      "pending": 45
     },
     "web.server-load": {
       "covered": 0,
@@ -645,8 +655,8 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 37,
-      "pending": 31
+      "covered": 39,
+      "pending": 30
     }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
@@ -1161,11 +1171,47 @@
       },
       "jira.issues": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": [
+            "collection.jira-issues-without-acli/nothing-is-looked-at"
+          ],
+          "degraded": [
+            "collection.jira-issues/what-cannot-be-told",
+            "collection.jira-issues/what-a-run-says",
+            "collection.jira-issues-refused/what-ends-the-questions",
+            "collection.jira-issues-refused/which-are-asked-about",
+            "collection.jira-issues-refused/since-when-changes-are-asked-for",
+            "collection.jira-issues-refused/how-many-looks-are-kept",
+            "collection.jira-issues-refused/which-are-ours",
+            "collection.jira-issues-refused/what-a-run-says",
+            "collection.jira-issues-too-slow/it-is-not-waited-for",
+            "work.jira-issues-many/two-hundred-are-followed"
+          ],
+          "disabled": ["collection.jira-issues/what-a-run-says"],
+          "healthy": [
+            "collection.jira-issues/what-jira-says",
+            "collection.jira-issues/which-are-asked-about",
+            "collection.jira-issues/in-which-order",
+            "collection.jira-issues/how-acli-is-asked",
+            "collection.jira-issues/which-are-ours",
+            "collection.jira-issues/looks-of-one-moment",
+            "collection.jira-issues/what-a-run-says",
+            "collection.jira-issues/no-look-makes-another-report",
+            "collection.jira-issues/nobody-is-told-an-address",
+            "work.jira-issues/which-are-asked-about",
+            "work.jira-issues/in-which-order",
+            "work.jira-issues/which-waits-end",
+            "work.jira-issues/what-is-told-of-the-tasks",
+            "work.jira-issues/which-are-ours",
+            "work.jira-issues/what-a-run-says"
+          ],
+          "resumed": [
+            "collection.jira-issues/what-is-left-to-do",
+            "collection.jira-issues/in-which-order",
+            "collection.jira-issues-refused/in-which-order",
+            "collection.jira-issues-refused/since-when-changes-are-asked-for",
+            "collection.jira-issues-killed/a-change-is-not-forgotten",
+            "work.jira-issues/which-waits-end"
+          ]
         },
         "packet": "C3"
       },
@@ -2126,14 +2172,14 @@
       "table jira_issue_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.jira-issues/parity/first"]
         },
         "packet": "B3"
       },
       "table jira_sync_state": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.jira-issues/parity/first"]
         },
         "packet": "B3"
       },
@@ -3076,9 +3122,13 @@
       },
       "skills.createTargetDirectory": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.skill-changes/targets"],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/targets",
+            "web.skill-changes/unreadable-settings"
+          ]
         },
         "packet": "C4"
       },
@@ -3092,9 +3142,18 @@
       },
       "skills.managedMarkdown": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/concurrent-edit-is-refused",
+            "web.skill-changes/left-behind"
+          ],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/concurrent-edit-is-refused",
+            "web.skill-changes/left-behind",
+            "web.skill-changes/another-library"
+          ]
         },
         "packet": "C4"
       },
@@ -3108,9 +3167,12 @@
       },
       "skills.previewReconcileAll": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.skill-changes/preview-changes-nothing"],
+          "effects": [
+            "web.skill-changes/preview-changes-nothing",
+            "web.skill-changes/public-files"
+          ],
+          "refusal": ["web.skill-changes/unreadable-settings"]
         },
         "packet": "C4"
       },
@@ -3132,57 +3194,87 @@
       },
       "skills.reconcileAll": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/preview-changes-nothing",
+            "web.skill-changes/another-library"
+          ],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": [
+            "web.skill-changes/unreadable-settings",
+            "web.skill-changes/left-behind"
+          ]
         },
         "packet": "C4"
       },
       "skills.reconcileOne": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/switches"
+          ],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": ["web.skill-changes/unreadable-settings"]
         },
         "packet": "C4"
       },
       "skills.refreshSnapshot": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.skill-changes/first-look"],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": ["web.skill-changes/unreadable-settings"]
         },
         "packet": "C4"
       },
       "skills.saveConfig": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/another-library",
+            "web.skill-changes/left-behind"
+          ],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": [
+            "web.skill-changes/another-library",
+            "web.skill-changes/unreadable-settings"
+          ]
         },
         "packet": "C4"
       },
       "skills.saveManagedMarkdown": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/concurrent-edit-is-refused"
+          ],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/concurrent-edit-is-refused",
+            "web.skill-changes/left-behind"
+          ]
         },
         "packet": "C4"
       },
       "skills.snapshot": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.skill-changes/first-look"],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": ["web.skill-changes/unreadable-settings"]
         },
         "packet": "C4"
       },
       "skills.toggleProjection": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/switches"
+          ],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/left-behind"
+          ]
         },
         "packet": "C4"
       },

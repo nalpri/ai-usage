@@ -157,7 +157,7 @@ export const workPullRequests: Scenario = askedTwice({
     {
       // Nobody can look at what two of these wait for, and a request that they get does not end it.
       expected: {
-        'Has the same request, and waits for its review': ['waiting 2, for a review', 'waiting 2, for a review'],
+        'Has the same request, and waits for its review': ['waiting 2, for something', 'waiting 2, for something'],
         'Waits, and has the branch, which names a ticket': ['waiting 2', 'waiting 2'],
         'Waits, and has two tickets': ['waiting 2', 'waiting 2'],
       },

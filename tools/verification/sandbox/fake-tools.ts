@@ -4,11 +4,17 @@ import { INNER } from './environment';
 const ScriptedAnswer = Schema.Struct({
   /** Words that stand side by side among the arguments. None stands for any. */
   asked: Schema.Array(Schema.String),
-  /** How long it takes to answer, for a caller that goes on meanwhile. */
+  /** How long it takes to answer, for a caller that goes on meanwhile. It counts from when others let it answer. */
   afterMs: Schema.optionalKey(Schema.Int),
   code: Schema.optionalKey(Schema.Int),
+  /** It kills the process that started it, once it reported its call. Whoever was to hear the answer is gone. */
+  endsCaller: Schema.optionalKey(Schema.Boolean),
   /** The signal that ends it once it has spoken, as another program would. */
   endsBy: Schema.optionalKey(Schema.Literal('SIGTERM')),
+  /** Words that others are asked with. It answers once each of these is on its way too. */
+  onceAsked: Schema.optionalKey(Schema.Array(Schema.Array(Schema.String))),
+  /** Words that another one is asked with. It answers once none of these is on its way any more. */
+  onceDone: Schema.optionalKey(Schema.Array(Schema.String)),
   /** It reads its standard input to the end first, and reports what it was, by a digest where that is long. */
   reads: Schema.optionalKey(Schema.Boolean),
   /** It converses before anything else: line-delimited JSON-RPC, as the kind of that name does. */
