@@ -2,13 +2,16 @@
  * Asks the TypeScript application and the Rust server the same questions about one store, and tells where the answers
  * differ:
  *
- *   SEED=<whole number> COUNT=<whole number> bun compare.js <index.json of stores.js> <name> <reference> <candidate>
+ *   SEED=<whole number> COUNT=<whole number> bun compare.js <index.json of stores.js> <name> <logs> <reference> <candidate>
  *
- * The last two are the origins of the servers, which read the store of that name. The report goes to the output as one
- * line of JSON.
+ * The last two are the origins of the servers, which read the store of that name, and `logs` is where the Rust server
+ * keeps its events. The report goes to the output as one line of JSON.
  */
 import { Database } from 'bun:sqlite';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 
+import { shortened } from '../golden/orpc.js';
 import { activityConversations } from './activity.js';
 import { breakdownConversations } from './breakdown.js';
 import { differences } from './differences.js';
@@ -62,7 +65,7 @@ const AT_ONCE = 6;
 const TOLD = 6;
 const LONGEST_MS = 60_000;
 
-const [indexFile, name, ...origins] = process.argv.slice(2);
+const [indexFile, name, logs, ...origins] = process.argv.slice(2);
 const store = (await Bun.file(indexFile).json()).find((candidate) => candidate.name === name);
 const count = Number(process.env.COUNT);
 const random = randomOf(Number(process.env.SEED), 1 + store.number);
@@ -115,14 +118,17 @@ const tell = (question, found) => {
   }
 };
 
-/** The fingerprint of the same question to the TypeScript application with U+FFFD in place of half of a surrogate pair. */
+/**
+ * The fingerprint of the same question to the TypeScript application with U+FFFD in place of half of a surrogate pair. Both
+ * are asked, so that both have as much to log.
+ */
 const replacedFingerprintOf = async ({ body, operation }) => {
   if (!body.includes(HALF_OF_A_PAIR)) {
     return;
   }
   const replaced = { body: body.replace(HALF_OF_A_PAIR, '"\\ufffd"'), operation };
-  const { value } = await answerOf(origins[0], replaced);
-  return value.requestFingerprint;
+  const [reference] = await Promise.all(origins.map((origin) => answerOf(origin, replaced)));
+  return reference.value.requestFingerprint;
 };
 
 const compared = async (asked) => {
@@ -166,4 +172,45 @@ const converse = async () => {
 };
 await Promise.all(Array.from({ length: AT_ONCE }, converse));
 database?.close(true);
+
+/** How often each event was told. The questions of different conversations come in any order. */
+const tallyOf = (events) => {
+  const tally = new Map();
+  for (const event of events) {
+    const [boundary, outcome, error, { fingerprint, ...notes }, steps] = shortened(event);
+    const { procedure } = event.annotations;
+    // The answers have the fingerprints too, and some of them are known to differ.
+    const text = JSON.stringify([boundary, procedure, outcome, error, notes, typeof fingerprint, steps]);
+    tally.set(text, (tally.get(text) ?? 0) + 1);
+  }
+  return tally;
+};
+const eventsOfCandidate = async () => {
+  const files = (await readdir(logs, { recursive: true })).filter((file) => file.endsWith('.ndjson'));
+  const texts = await Promise.all(files.map((file) => Bun.file(join(logs, file)).text()));
+  return texts.flatMap((text) =>
+    text
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line)),
+  );
+};
+const eventsOfReference = await (await fetch(`${origins[0]}events`)).json();
+let eventsOfRust = await eventsOfCandidate();
+// It answers before the last ones are written.
+for (let waits = 0; eventsOfRust.length < eventsOfReference.length && waits < 50; waits += 1) {
+  await Bun.sleep(100);
+  eventsOfRust = await eventsOfCandidate();
+}
+report.events = eventsOfReference.length;
+const [ofReference, ofCandidate] = [eventsOfReference, eventsOfRust].map(tallyOf);
+for (const event of new Set([...ofReference.keys(), ...ofCandidate.keys()])) {
+  const times = [ofReference, ofCandidate].map((tally) => tally.get(event) ?? 0);
+  if (times[0] !== times[1]) {
+    report.different += 1;
+    if (told.length < TOLD) {
+      told.push(`[${name}] told ${times[0]} times by TypeScript and ${times[1]} times by Rust: ${event}`);
+    }
+  }
+}
 console.log(JSON.stringify({ ...report, told }));
