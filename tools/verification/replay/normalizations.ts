@@ -11,7 +11,7 @@ import { comparedFiles } from './comparison';
 import { conversationsOf } from './conversations';
 import { withCorrespondingIdentifiers } from './correspondence';
 import { differences } from './difference';
-import { type FileIdentities, nameFileIdentities } from './file-identity';
+import { type FileIdentities, storedFiles } from './file-identity';
 import { fileRecords } from './files';
 import { comparedHeaders } from './headers';
 import { createLabeller } from './opaque';
@@ -436,7 +436,11 @@ export const NORMALIZATIONS: readonly Normalization[] = [
         'the same file read less far': stored(10, 893),
         'the same file under two texts': { dev: '65024', ino: '10', offset: 894 },
       },
-      normalize: (value: JsonValue) => nameFileIdentities(value, names, HERE),
+      normalize: (value: JsonValue) => {
+        const files = storedFiles(HERE);
+        files.seen(names);
+        return files.named({ exists: true, tables: { places: [{ value }] } }).tables?.places?.[0] ?? null;
+      },
       permitted: { 'the same file under another number': stored(11, 894, 65_025) },
     };
   }),

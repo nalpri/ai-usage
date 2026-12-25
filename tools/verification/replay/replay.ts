@@ -22,7 +22,7 @@ import { type Companion, type CompanionProgram, type Companions, companionsIn } 
 import { listenFor, overheard } from './confidential';
 import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
-import { type FileIdentities, namesOfStoredFiles } from './file-identity';
+import { storedFiles } from './file-identity';
 import {
   type ChangedFiles,
   type FileRecord,
@@ -301,7 +301,12 @@ const record = async (
   const { work } = sandbox.world;
   const { configuration } = scenario;
   const sources = new Set(Object.keys(scenario.fixture.files).map((file) => fileBelowWork(file, places)));
-  const look = () => captureTree(work, isHarnessFile);
+  const pointedTo = storedFiles(places);
+  const look = async () => {
+    const tree = await captureTree(work, isHarnessFile);
+    pointedTo.seen(tree.identities);
+    return tree;
+  };
   const companions = companionsIn(sandbox);
   const actions: Seen[] = [];
   const results: Record<string, JsonValue> = {};
@@ -330,11 +335,12 @@ const record = async (
   if (configuration !== undefined) {
     await configure(configuration);
   }
-  const nameFiles = namesOfStoredFiles(places);
-  const lookIntoStore = async (identities: FileIdentities): Promise<StoreDump> =>
-    nameFiles(await readStore(sandbox, places), identities);
+  const lookIntoStore = async () => {
+    const held = await readStore(sandbox, places);
+    return { held, told: pointedTo.named(held) };
+  };
   let before = await look();
-  let stored = await lookIntoStore(before.identities);
+  let stored = await lookIntoStore();
   await scenario.perform({
     configure: async (configured) => {
       if (configuration === undefined) {
@@ -374,11 +380,12 @@ const record = async (
       const touched = [...sources].filter((file) => before.modified.get(file) !== after.modified.get(file));
       const states = { after: after.manifest, before: before.manifest, touched };
       const changed = await fileRecords(work, states, places);
-      const latest = changed.touchesStore ? await lookIntoStore(after.identities) : stored;
-      const hasStored = canonicalJson(latest) !== canonicalJson(stored);
-      const { exists, integrity = null, userVersion = null } = latest;
+      // The files that it points to may have come and gone meanwhile, which changes nothing in the store.
+      const latest = changed.touchesStore ? await lookIntoStore() : stored;
+      const hasStored = canonicalJson(latest.held) !== canonicalJson(stored.held);
+      const { exists, integrity = null, userVersion = null } = latest.told;
       actions.push({
-        ...(isStore || hasStored ? { content: latest } : {}),
+        ...(isStore || hasStored ? { content: latest.told } : {}),
         record: {
           ...(await listening.betrayed(work, states, places)),
           calls: conversationsOf(sandbox.calls().slice(callsBefore)),
@@ -391,10 +398,10 @@ const record = async (
           stored: hasStored ? 'changed' : 'unchanged',
         },
       });
-      for (const identifier of identifiersIn([outcome, latest as unknown as JsonValue])) {
+      for (const identifier of identifiersIn([outcome, latest.told as unknown as JsonValue])) {
         observed.add(identifier);
       }
-      for (const object of storeObjectsRead(latest)) {
+      for (const object of storeObjectsRead(latest.told)) {
         exercised.add(object);
       }
       stored = latest;
@@ -439,7 +446,7 @@ const record = async (
       before = await look();
       // What the application then makes of a store that was put in its place is told from that store, and not from none.
       if (Object.keys(files).some((file) => file.startsWith(`${APPLICATION_STATE}usage-store.sqlite`))) {
-        stored = await lookIntoStore(before.identities);
+        stored = await lookIntoStore();
       }
     },
   });
