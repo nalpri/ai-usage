@@ -3,7 +3,7 @@
 //! What is asked of it runs in the order it came in, one piece at a time, and a piece is one transaction at most. The
 //! longest one is the collection of a source, which readers see whole or not at all.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -43,6 +43,7 @@ impl WriteError {
 
 #[derive(Clone)]
 pub(crate) struct Store {
+    database: Arc<Path>,
     requests: mpsc::Sender<Request>,
     is_refusing: Arc<AtomicBool>,
 }
@@ -50,6 +51,7 @@ pub(crate) struct Store {
 impl Store {
     /// Opens the store, and makes or migrates it when that is needed. The caller holds its lease.
     pub(crate) async fn open(database: PathBuf, clock: Clock) -> Result<Self, WriteError> {
+        let place = Arc::from(database.as_path());
         let (requests, received) = mpsc::channel(WAITING);
         let (opened, is_open) = oneshot::channel();
         let serve = move || match StoreWriter::open(&database, &clock) {
@@ -66,9 +68,15 @@ impl Store {
             .map_err(|_| WriteError::Closed)?;
         is_open.await.map_err(|_| WriteError::Closed)??;
         Ok(Self {
+            database: place,
             requests,
             is_refusing: Arc::default(),
         })
+    }
+
+    /// Where it was opened.
+    pub(crate) fn database(&self) -> &Path {
+        &self.database
     }
 
     /// Writes nothing any more, not even what was asked before. Only [`Self::close`] is left.

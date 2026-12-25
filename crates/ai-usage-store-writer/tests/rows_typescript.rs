@@ -45,75 +45,114 @@ enum Line {
     },
 }
 
-/// `typescript/rows.js`, with a home of its own.
-fn bun(home: &Path) -> Command {
+/// A script of `typescript`, with a home of its own.
+fn bun(home: &Path, script: &str) -> Command {
     let mut bun = Command::new("bun");
-    bun.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/typescript/rows.js"))
-        .env("HOME", home);
+    bun.arg(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/typescript")
+            .join(script),
+    )
+    .env("HOME", home);
     bun
 }
 
-/// Every row of every table is the same in both stores, and so is every answer, after each operation.
 #[test]
 #[ignore = "needs the dependencies of the TypeScript application"]
 fn stores_hold_what_the_typescript_store_would_hold() {
-    let seed = std::env::var("SEED").unwrap_or_else(|_| std::process::id().to_string());
-    let stores = std::env::var("STORES").unwrap_or_else(|_| "20".to_owned());
-    eprintln!("SEED={seed} STORES={stores}");
-    let directory = TempDir::new().unwrap();
-    let home = directory.path().canonicalize().unwrap();
-    let mut typescript = bun(&home)
-        .arg("compare")
-        .arg(home.join("stores"))
-        .args([seed, stores])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut go_on = typescript.stdin.take().unwrap();
-    let mut stores = None;
-    let mut filled = 0;
-    let mut met = BTreeMap::new();
-    let mut is_finished = false;
-    for line in BufReader::new(typescript.stdout.take().unwrap()).lines() {
-        let line = line.unwrap();
-        match serde_json::from_str(&line).unwrap() {
-            Line::Filled { sequence, store, copy } => {
-                stores = Some((sequence, store, StoreWriter::open(&copy, &clock()).unwrap()));
-                filled += 1;
-            }
-            Line::Done { step, answer } => {
-                let (sequence, store, copy) = stores.as_mut().unwrap();
-                assert_eq!(step.run(copy), answer, "the answer in sequence {sequence} to {line}");
-                let (rust, typescript) = (contents_of(copy.path()), contents_of(store));
-                for (table, rows) in &typescript.rows {
-                    assert_eq!(
-                        rust.rows.get(table),
-                        Some(rows),
-                        "{table} in sequence {sequence} after {line}"
-                    );
-                }
-                assert_eq!(rust, typescript, "sequence {sequence} after {line}");
-                count(&mut met, &answer);
-            }
-            Line::Finished { outcome } => {
-                assert_eq!(outcome, "finished");
-                is_finished = true;
-                break;
-            }
+    let asked = Asked::by_the_environment();
+    eprintln!("{asked:?}");
+    println!("{:#?}", asked.compare("rows.js"));
+}
+
+#[test]
+#[ignore = "needs the dependencies of the TypeScript application"]
+fn a_file_of_another_machine_is_taken_in_as_the_typescript_application_takes_it() {
+    let asked = Asked::by_the_environment();
+    eprintln!("{asked:?}");
+    println!("{:#?}", asked.compare("merges.js"));
+}
+
+/// Which stores are made, and how many.
+#[derive(Debug)]
+struct Asked {
+    seed: String,
+    stores: String,
+}
+
+impl Asked {
+    fn by_the_environment() -> Self {
+        Self {
+            seed: std::env::var("SEED").unwrap_or_else(|_| std::process::id().to_string()),
+            stores: std::env::var("STORES").unwrap_or_else(|_| "20".to_owned()),
         }
-        go_on.write_all(b"\n").unwrap();
     }
-    drop(go_on);
-    assert!(typescript.wait().unwrap().success());
-    assert!(is_finished);
-    println!("{filled} stores: {met:#?}");
+
+    /// Every row of every table is the same in both stores, and so is every answer, after each operation of the script.
+    /// Gives how often the operations did what.
+    fn compare(&self, script: &str) -> BTreeMap<String, u64> {
+        let directory = TempDir::new().unwrap();
+        let home = directory.path().canonicalize().unwrap();
+        let mut typescript = bun(&home, script)
+            .arg("compare")
+            .arg(home.join("stores"))
+            .args([&self.seed, &self.stores])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut go_on = typescript.stdin.take().unwrap();
+        let mut stores = None;
+        let mut filled = 0;
+        let mut met = BTreeMap::new();
+        let mut is_finished = false;
+        for line in BufReader::new(typescript.stdout.take().unwrap()).lines() {
+            let line = line.unwrap();
+            match serde_json::from_str(&line).unwrap() {
+                Line::Filled { sequence, store, copy } => {
+                    stores = Some((sequence, store, StoreWriter::open(&copy, &clock()).unwrap()));
+                    filled += 1;
+                }
+                Line::Done { step, answer } => {
+                    let (sequence, store, copy) = stores.as_mut().unwrap();
+                    assert_eq!(step.run(copy), answer, "the answer in sequence {sequence} to {line}");
+                    let (rust, typescript) = (contents_of(copy.path()), contents_of(store));
+                    for (table, rows) in &typescript.rows {
+                        assert_eq!(
+                            rust.rows.get(table),
+                            Some(rows),
+                            "{table} in sequence {sequence} after {line}"
+                        );
+                    }
+                    assert_eq!(rust, typescript, "sequence {sequence} after {line}");
+                    count(&mut met, &answer);
+                }
+                Line::Finished { outcome } => {
+                    assert_eq!(outcome, "finished");
+                    is_finished = true;
+                    break;
+                }
+            }
+            go_on.write_all(b"\n").unwrap();
+        }
+        drop(go_on);
+        assert!(typescript.wait().unwrap().success());
+        assert!(is_finished);
+        met.insert("stores".to_owned(), filled);
+        met
+    }
 }
 
 /// Counts what the operations did, to see that every rule was met.
 fn count(met: &mut BTreeMap<String, u64>, answer: &Value) {
+    const TEXTS: [&str; 4] = ["confirmationToken", "documentDigest", "generatedAt", "machine"];
+    if let Some(result) = answer.get("result") {
+        return count(met, result);
+    }
     for (name, value) in answer.as_object().into_iter().flatten() {
-        let (name, times) = if let Some(message) = value.as_str() {
+        let (name, times) = if TEXTS.contains(&name.as_str()) || value.is_array() {
+            continue;
+        } else if let Some(message) = value.as_str() {
             (message, 1)
         } else if let Some(is_so) = value.as_bool() {
             (name.as_str(), u64::from(is_so))
@@ -158,7 +197,7 @@ fn a_report_is_the_same_however_many_batches_a_pass_had() {
         }
         path
     });
-    let published = bun(&home)
+    let published = bun(&home, "rows.js")
         .args(["publish".as_ref(), home.as_os_str()])
         .arg(AT)
         .args(&stores)

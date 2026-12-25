@@ -10,6 +10,7 @@ pub mod executors;
 mod fleet_order;
 pub mod launches;
 mod lease;
+pub mod merge;
 mod migration;
 mod private_store;
 mod projection;
