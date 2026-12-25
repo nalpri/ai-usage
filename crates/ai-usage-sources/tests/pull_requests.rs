@@ -1,10 +1,10 @@
-//! How `gh` is asked about pull requests, with a program in its place that says how it was asked. What it answers is read
-//! in `../src/pull_requests/answers.rs`.
+//! How `gh` is asked about pull requests, with a program in its place that says how it was asked: `clients/gh`. What it
+//! answers is read in `../src/pull_requests/answers.rs`.
 #![allow(clippy::unwrap_used, reason = "the helpers of these tests fail with the test")]
 
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ai_usage_domain::pull_request::{PullRequestLink, PullRequestLook, Role};
@@ -17,25 +17,6 @@ use tokio_util::sync::CancellationToken;
 
 /// The token that it gives, which is one of no account.
 const TOKEN: &str = "a-word-that-opens-nothing";
-/// It keeps the arguments and the variables of each call, and answers with the file named after it.
-const GH: &str = r#"#!/bin/sh
-root=${0%/*}
-for last in "$@"; do :; done
-case "$1 $2" in
-  "auth token") name=token ;;
-  "pr view") name=view-$3 ;;
-  "api graphql") name=detail-${last#number=} ;;
-  "search prs") name=search-$3 ;;
-  *) name=rest-${2##*/} ;;
-esac
-{ printf '%s' "$name"; for argument in "$@"; do printf '\t%s' "$argument"; done; printf '\n'; } >> "$root/asked"
-{ echo "of $name"; env | sort; } >> "$root/variables"
-[ -e "$root/$name.stays" ] && { echo $$ > "$root/stays"; exec sleep 60; }
-echo "it says $GH_TOKEN aloud" >&2
-[ -e "$root/$name" ] && cat "$root/$name"
-[ -e "$root/$name.code" ] && exit "$(cat "$root/$name.code")"
-exit 0
-"#;
 
 struct Machine {
     directory: TempDir,
@@ -56,8 +37,8 @@ impl Machine {
             directory: TempDir::new().unwrap(),
             more: Vec::new(),
         };
-        fs::write(machine.path("gh"), GH).unwrap();
-        fs::set_permissions(machine.path("gh"), Permissions::from_mode(0o755)).unwrap();
+        let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clients/gh");
+        symlink(program, machine.path("gh")).unwrap();
         machine
     }
 
@@ -370,6 +351,35 @@ async fn nobody_is_asked_without_a_token_or_without_the_program() {
 }
 
 #[tokio::test]
+async fn details_beside_a_failure_are_none() {
+    let machine = Machine::new();
+    machine.has(7);
+    machine.answers("detail-7", 1, &machine.text("detail-7"));
+    let message = "Review threads unavailable: gh exited 1; Status history unavailable: gh exited 1";
+    assert_eq!(machine.endings(&[7]).await, [("observed", Some(message.to_owned()))]);
+}
+
+/// Without waiting for it: once the program does nothing any more, the clock leaps to the next deadline.
+#[tokio::test]
+async fn a_program_that_says_nothing_is_given_up_after_ten_seconds() {
+    let machine = Machine::new();
+    fs::write(machine.path("view-7.stays"), "").unwrap();
+    let started = tokio::time::Instant::now();
+    let (endings, ()) = tokio::join!(machine.endings(&[7, 8]), async {
+        while machine.text("stays").is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::pause();
+    });
+    let seconds = started.elapsed().as_secs();
+    assert!((10..12).contains(&seconds), "{seconds}");
+    let skipped = "not attempted: gh timed out".to_owned();
+    let expected = [("timeout", Some("gh timed out".to_owned())), ("timeout", Some(skipped))];
+    assert_eq!(endings, expected);
+    assert_eq!(machine.calls(), ["token", "view-7"]);
+}
+
+#[tokio::test]
 async fn a_look_that_is_stopped_ends_the_program_and_tells_nothing() {
     let machine = Machine::new();
     fs::write(machine.path("view-7.stays"), "").unwrap();
@@ -400,12 +410,16 @@ async fn three_searches_say_what_a_login_has_to_do_with_a_pull_request() {
         rows.collect::<Value>().to_string()
     };
     machine.answers(AUTHOR, 0, &rows(&[("example/garden", 1), ("Elsewhere/shed", 2)]));
-    machine.answers(REVIEWER, 0, &rows(&[("Example/Garden", 1), ("example/garden", 3)]));
+    let others = [("Example/Garden", 1), ("Orchard/wall", 1), ("example/garden", 3)];
+    machine.answers(REVIEWER, 0, &rows(&others));
     machine.answers(TEAM, 0, &rows(&[("example/garden", 3), ("example/garden", 4)]));
     let owners = ["Example".to_owned(), "orchard".to_owned()];
     let found = machine.search(Some("planter"), &owners).await;
+    // The number alone says nothing.
+    let of_another = PullRequestLink::new("github.com", "Orchard/wall", 1).unwrap();
     let expected = [
         (link(1), Role::Author),
+        (of_another, Role::Reviewer),
         (link(3), Role::Reviewer),
         (link(4), Role::TeamReviewer),
     ];
@@ -434,7 +448,7 @@ async fn three_searches_say_what_a_login_has_to_do_with_a_pull_request() {
 
     // Without an owner all of them count.
     let all = machine.search(None, &[]).await;
-    assert_eq!(all.links.len(), 4);
+    assert_eq!(all.links.len(), 5);
     assert!(!machine.text("asked").lines().last().unwrap().contains("--owner"));
 }
 

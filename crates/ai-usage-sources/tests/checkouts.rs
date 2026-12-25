@@ -1,9 +1,9 @@
-//! How Git is asked about directories, with a program in its place that says how it was asked.
+//! How Git is asked about directories, with a program in its place that says how it was asked: `clients/git`.
 #![allow(clippy::unwrap_used, reason = "the helpers of these tests fail with the test")]
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ai_usage_domain::checkout::{Checkout, CheckoutLook, Untold};
@@ -14,28 +14,14 @@ use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
 const HEAD: &str = "0123456789012345678901234567890123456789";
-/// It answers with the files of the directory that it is asked about, whose name starts with the word of the question.
-const GIT: &str = r#"#!/bin/sh
-root=${0%/*}
-{ for argument in "$@"; do echo "$argument"; done; } >> "$root/asked"
-env | sort > "$root/variables"
-pwd > "$root/place"
-while [ "$1" != -C ]; do shift; done
-cd "$2" || exit 9
-[ -e "$3.stays" ] && { echo $$ > "$root/stays"; exec sleep 60; }
-[ -e "$3" ] && cat "$3"
-[ -e "$3.code" ] && exit "$(cat "$3.code")"
-exit 0
-"#;
 
 struct Machine(TempDir);
 
 impl Machine {
     fn new() -> Self {
         let directory = TempDir::new().unwrap();
-        let program = directory.path().join("git");
-        fs::write(&program, GIT).unwrap();
-        fs::set_permissions(program, Permissions::from_mode(0o755)).unwrap();
+        let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clients/git");
+        symlink(program, directory.path().join("git")).unwrap();
         Self(directory)
     }
 

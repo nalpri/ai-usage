@@ -1,5 +1,6 @@
 //! A machine with a store of its own, for the tests of the sources.
 
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -71,6 +72,15 @@ impl Fixture {
     /// The same machine with another clock.
     pub(super) fn with(&self, clock: Clock) -> Arc<Host> {
         self.changed(|host| host.clock = clock)
+    }
+
+    /// The same machine with one of `tests/programs`. No test writes it: while another one starts a program, nothing that is
+    /// being written can be started.
+    pub(super) fn with_program(&self, name: &str) -> Arc<Host> {
+        let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs").join(name);
+        std::fs::create_dir(self.path("programs")).unwrap();
+        symlink(program, self.path("programs").join(name)).unwrap();
+        self.with_programs("programs")
     }
 
     /// The same machine with the programs of this directory.

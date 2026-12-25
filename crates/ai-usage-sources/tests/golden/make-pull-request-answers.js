@@ -108,6 +108,9 @@ const MEMBERS = {
     [...check('PENDING'), ...run('COMPLETED', 'FAILURE')],
     [{ conclusion: 'SUCCESS', state: 'FAILURE', status: 'COMPLETED' }],
     [null, 1, 'SUCCESS', []],
+    // More than the last fifty, or the first ones.
+    [...Array.from({ length: 50 }, () => check('SUCCESS')[0]), ...run('COMPLETED', 'FAILURE')],
+    [...run('COMPLETED', 'FAILURE'), ...Array.from({ length: 50 }, () => check('SUCCESS')[0])],
   ],
   submittedAt: DATES,
   title: TEXTS,
@@ -162,6 +165,21 @@ const events = [
   createdAt,
 }));
 const threads = (count) => Array.from({ length: count }, (_, index) => ({ isResolved: index % 2 === 0 }));
+/** As many of each as are asked for, one a second. */
+const secondOf = (index) => `2026-07-14T10:00:${String(index).padStart(2, '0')}Z`;
+const many = {
+  reviews: Array.from({ length: 50 }, (_, index) => ({
+    ...PULL_REQUEST.reviews.nodes[0],
+    submittedAt: secondOf(index),
+  })),
+  timelineItems: Array.from({ length: 30 }, (_, index) => ({ ...events[1], createdAt: secondOf(index) })),
+};
+const manyOf = (reviews, timelineItems) =>
+  answerOf({
+    ...PULL_REQUEST,
+    reviews: { nodes: many.reviews, totalCount: reviews },
+    timelineItems: { nodes: many.timelineItems, totalCount: timelineItems },
+  });
 const VIEWS = [VIEW, ...singleMutations(VIEW).map(([, body]) => body), ...variantsOf(VIEW)];
 const DETAILS = [
   ...[PULL_REQUEST, ...singleMutations(PULL_REQUEST).map(([, body]) => body), ...variantsOf(PULL_REQUEST)].map(
@@ -171,6 +189,11 @@ const DETAILS = [
   ...[null, [], {}, 'x'].flatMap((other) => [other, { data: other }, { data: { repository: other } }, answerOf(other)]),
   answerOf({ ...PULL_REQUEST, timelineItems: { nodes: events, totalCount: 4 } }),
   answerOf({ ...PULL_REQUEST, timelineItems: { nodes: events, totalCount: 40 } }),
+  ...[
+    [50, 30],
+    [51, 30],
+    [50, 31],
+  ].map(([reviews, timelineItems]) => manyOf(reviews, timelineItems)),
   answerOf({ ...PULL_REQUEST, reviewThreads: { nodes: threads(100), totalCount: 100 } }),
   answerOf({ ...PULL_REQUEST, reviewThreads: { nodes: threads(100), totalCount: 101 } }),
 ];
