@@ -1025,7 +1025,9 @@
             "collection.pull-requests/nobody-is-told-a-secret"
           ],
           "resumed": [
-            "collection.pull-requests-refused/how-many-looks-are-kept"
+            "collection.pull-requests/what-a-run-says",
+            "collection.pull-requests/which-are-asked-about",
+            "collection.pull-requests/as-they-are-spelled"
           ]
         },
         "packet": "C3"

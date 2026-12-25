@@ -94,6 +94,7 @@ const SURROUNDINGS = {
   LANG: 'C.UTF-8',
   NO_COLOR: '1',
   TMPDIR: null,
+  // The zone in which every replay runs. A child is given that of its parent.
   TZ: 'UTC',
   XDG_CONFIG_HOME: '<home>/.config',
   directory: '/work',
@@ -251,9 +252,9 @@ export const collectionPullRequests: Scenario = {
     },
     {
       expected: {
-        // What is no longer said of it is forgotten, and one that is closed may be opened again.
+        // What is no longer said is forgotten, and one that is closed may be opened again.
         later: {
-          1: { complete: true, items: ['2026-07-11T08:00:00 ready-for-review by gardener'] },
+          1: { complete: true, items: [] },
           3: ['OPEN', 'CLOSED', 'CLOSED', 'OPEN'],
         },
         first: {

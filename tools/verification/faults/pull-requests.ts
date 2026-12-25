@@ -15,22 +15,22 @@ const REPORT = 'packages/usage-store/src/served-report-store.ts';
 const TASKS = 'packages/usage-store/src/work-thread-reads.ts';
 const DETECTION = 'packages/usage-engine-runtime/src/source-adapters.ts';
 
-/** Every action in which `gh` is asked about pull requests that somebody follows, and those that store something. */
+/** Every action in which a login that somebody named is asked, those in which any is, and those with something in the store. */
 const ASKED = ['first', 'later', 'enable'];
-const STORED = ['first', 'later', 'disable', 'disabled', 'enable', 'switched off'];
-/** The same of what GitHub refuses. */
+const ASKED_ALL = [...ASKED, 'without logins'];
+const STORED = ['first', 'later', 'disable', 'disabled', 'enable', 'switched off', 'without logins', 'many logins'];
+/** Every action in which GitHub refuses something. */
 const REFUSED = ['signed out', 'rejected', 'offline', 'at once again', 'still offline', 'set back'];
-const REFUSALS_STORED = REFUSED.filter((action) => action !== 'at once again');
 
 export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
       file: LOOK,
-      from: "      return 'failure';\n    } else if (CHECK_PENDING",
+      from: '  for (const item of items) {\n    const status = checkItemStatus',
       kind: 'source',
-      to: "      if (pending) return 'pending'; return 'failure';\n    } else if (CHECK_PENDING",
+      to: '  for (const item of items.slice(0, 50)) {\n    const status = checkItemStatus',
     },
-    id: 'pending-check-hides-one-that-failed',
+    id: 'only-fifty-checks-are-read',
     invariants: ['what-github-says'],
     parity: { 'parity.stored': STORED },
     scenario: collectionPullRequests,
@@ -38,19 +38,24 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
       file: LOOK,
-      from: "{ haltsRun: false, message: 'GitHub returned HTTP 403",
+      from: 'const REPOSITORY_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\\/[A-Za-z0-9._-]+$/;',
       kind: 'source',
-      to: "{ haltsRun: true, message: 'GitHub returned HTTP 403",
+      to: 'const REPOSITORY_PATTERN = /^[A-Za-z0-9-]+\\/[A-Za-z0-9-]+$/;',
     },
-    id: 'one-refusal-ends-the-questions',
+    id: 'repository-with-a-point-in-its-name-is-none',
     invariants: [
+      'how-gh-is-asked',
+      'in-which-order',
       'what-a-run-says',
-      'what-became-of-them',
       'what-cannot-be-told',
-      'what-github-says',
       'which-are-asked-about',
+      'who-asked',
     ],
-    parity: { 'parity.calls': ASKED, 'parity.result': ['later', 'enable'], 'parity.stored': STORED },
+    parity: {
+      'parity.calls': ASKED_ALL,
+      'parity.result': ['first', 'later', 'enable', 'without logins', 'many logins'],
+      'parity.stored': STORED,
+    },
     scenario: collectionPullRequests,
   },
   {
@@ -70,21 +75,11 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       file: LOOK,
       from: 'context.run({ ...context.base, args, command',
       kind: 'source',
-      to: "context.run({ ...context.base, args: context.environment.GH_TOKEN === undefined ? args : [...args.slice(0, 1), '--token=' + context.environment.GH_TOKEN, ...args.slice(1)], command",
+      to: "context.run({ ...context.base, args: context.environment.GH_TOKEN === undefined ? args : [...args, '--token=' + context.environment.GH_TOKEN], command",
     },
     id: 'token-is-an-argument',
-    invariants: [
-      'as-they-are-spelled',
-      'how-gh-is-asked',
-      'nobody-is-told-a-secret',
-      'what-a-run-says',
-      'what-became-of-them',
-      'what-cannot-be-told',
-      'what-github-says',
-      'which-are-asked-about',
-      'who-asked',
-    ],
-    parity: { 'parity.calls': ASKED, 'parity.result': ['later', 'enable'], 'parity.stored': STORED },
+    invariants: ['how-gh-is-asked', 'nobody-is-told-a-secret', 'which-are-asked-about'],
+    parity: { 'parity.calls': ASKED_ALL },
     scenario: collectionPullRequests,
   },
   {
@@ -138,25 +133,33 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
       file: TASKS,
-      from: '          AND observation.history IS NOT NULL\n',
+      from: "observation.state = 'MERGED'",
       kind: 'source',
-      to: '',
+      to: "observation.state IN ('MERGED', 'CLOSED')",
     },
-    id: 'merged-one-without-its-history-is-let-go',
-    invariants: ['what-a-run-says', 'which-are-asked-about'],
-    parity: { 'parity.calls': ['enable'], 'parity.result': ['enable'], 'parity.stored': ['enable', 'switched off'] },
+    id: 'closed-one-is-let-go',
+    invariants: ['what-a-run-says', 'what-became-of-them', 'which-are-asked-about'],
+    parity: {
+      'parity.calls': ['enable', 'without logins'],
+      'parity.result': ['enable', 'without logins', 'many logins'],
+      'parity.stored': ['enable', 'switched off', 'without logins', 'many logins'],
+    },
     scenario: collectionPullRequests,
   },
   {
     fault: {
       file: SOURCE,
-      from: 'if (config.github?.enabled === false) {',
+      from: '      mergeDiscoveredPullRequests(unique, discovery.links, account);',
       kind: 'source',
-      to: 'if (config.github?.enabled === undefined && false) {',
+      to: '      if (account !== null) mergeDiscoveredPullRequests(unique, discovery.links, account);',
     },
-    id: 'configuration-does-not-switch-it-off',
+    id: 'login-in-use-finds-nothing',
     invariants: ['what-a-run-says', 'which-are-asked-about'],
-    parity: { 'parity.calls': ['switched off'], 'parity.result': ['switched off'], 'parity.stored': ['switched off'] },
+    parity: {
+      'parity.calls': ['without logins'],
+      'parity.result': ['without logins', 'many logins'],
+      'parity.stored': ['without logins', 'many logins'],
+    },
     scenario: collectionPullRequests,
   },
   {
@@ -181,7 +184,7 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
     id: 'every-look-at-a-pull-request-is-news-to-the-store',
     invariants: ['no-look-makes-another-report'],
     parity: {
-      'parity.result': ['nothing', 'first', 'later', 'enable'],
+      'parity.result': ['nothing', 'first', 'later', 'enable', 'without logins', 'many logins'],
       'parity.stored': ['nothing', 'histories', 'registry', ...STORED],
     },
     scenario: collectionPullRequests,
@@ -195,7 +198,7 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
     },
     id: 'rejected-login-goes-on-asking',
     invariants: ['what-ends-the-questions', 'which-are-asked-about'],
-    parity: { 'parity.calls': ['rejected', 'at once again'], 'parity.stored': REFUSALS_STORED.slice(1) },
+    parity: { 'parity.calls': ['rejected'], 'parity.stored': REFUSED.slice(1) },
     scenario: collectionPullRequestsRefused,
   },
   {
@@ -207,7 +210,11 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
     },
     id: 'rejected-login-silences-the-others',
     invariants: ['how-many-looks-are-kept', 'what-a-run-says', 'what-ends-the-questions', 'which-are-asked-about'],
-    parity: { 'parity.calls': REFUSED, 'parity.result': REFUSED, 'parity.stored': REFUSALS_STORED },
+    parity: {
+      'parity.calls': ['signed out', 'rejected', 'offline', 'still offline', 'set back'],
+      'parity.result': ['signed out', 'rejected', 'offline', 'still offline', 'set back'],
+      'parity.stored': REFUSED,
+    },
     scenario: collectionPullRequestsRefused,
   },
   {
@@ -219,7 +226,7 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
     },
     id: 'token-is-told-with-a-refusal',
     invariants: ['nobody-is-told-a-secret', 'what-ends-the-questions'],
-    parity: { 'parity.stored': ['later', 'histories', 'registry', ...REFUSALS_STORED] },
+    parity: { 'parity.stored': ['histories', 'registry', 'later', ...REFUSED] },
     scenario: collectionPullRequestsRefused,
   },
   {
@@ -231,7 +238,7 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
     },
     id: 'followed-ones-come-last',
     invariants: ['how-many-looks-are-kept', 'what-a-run-says', 'what-ends-the-questions', 'which-are-asked-about'],
-    parity: { 'parity.calls': REFUSED, 'parity.stored': REFUSALS_STORED },
+    parity: { 'parity.calls': REFUSED, 'parity.stored': REFUSED },
     scenario: collectionPullRequestsRefused,
   },
   {
@@ -243,19 +250,19 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
     },
     id: 'search-that-fails-is-not-counted',
     invariants: ['what-a-run-says'],
-    parity: { 'parity.stored': ['signed out', 'rejected'] },
+    parity: { 'parity.stored': ['signed out', 'rejected', 'set back'] },
     scenario: collectionPullRequestsRefused,
   },
   {
     fault: {
       file: STORE,
-      from: 'AND number = ?\n          ORDER BY observed_at DESC, id DESC',
+      from: 'INSERT OR IGNORE INTO pull_request_observations',
       kind: 'source',
-      to: 'AND number = ?\n          ORDER BY id DESC',
+      to: 'INSERT OR REPLACE INTO pull_request_observations',
     },
-    id: 'last-written-looks-are-kept',
+    id: 'second-look-at-one-moment-replaces-the-first',
     invariants: ['how-many-looks-are-kept'],
-    parity: { 'parity.stored': ['set back'] },
+    parity: { 'parity.stored': ['at once again', 'still offline', 'set back'] },
     scenario: collectionPullRequestsRefused,
   },
   {
@@ -285,19 +292,25 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
       file: LOOK,
-      from: 'statusCheckRollup: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown)))',
+      from: 'mergeStateStatus: Schema.optional(Schema.NullOr(Schema.String)),',
       kind: 'source',
-      to: 'statusCheckRollup: Schema.optional(Schema.Array(Schema.Unknown))',
+      to: "mergeStateStatus: Schema.optional(Schema.NullOr(Schema.Literals(['BEHIND', 'BLOCKED', 'CLEAN', 'DIRTY', 'DRAFT', 'HAS_HOOKS', 'UNKNOWN', 'UNSTABLE']))),",
     },
-    id: 'commit-that-nobody-checks-is-refused',
+    id: 'word-that-nobody-knows-is-refused',
     invariants: [
+      'as-they-are-spelled',
+      'how-gh-is-asked',
       'what-a-run-says',
       'what-became-of-them',
       'what-cannot-be-told',
       'what-github-says',
       'which-are-asked-about',
     ],
-    parity: { 'parity.calls': ASKED, 'parity.result': ['later', 'enable'], 'parity.stored': STORED },
+    parity: {
+      'parity.calls': ASKED_ALL,
+      'parity.result': ['later', 'enable', 'without logins', 'many logins'],
+      'parity.stored': STORED,
+    },
     scenario: collectionPullRequests,
   },
   {
@@ -315,11 +328,11 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
       file: SOURCE,
-      from: '    host: link.host.trim().toLowerCase(),',
+      from: '    repository: link.repository.trim().toLowerCase(),\n  });',
       kind: 'source',
-      to: "    host: 'github.com',",
+      to: "    repository: 'one',\n  });",
     },
-    id: 'same-number-on-another-host-is-the-same-one',
+    id: 'same-number-in-another-repository-is-the-same-one',
     invariants: [
       'in-which-order',
       'what-a-run-says',
@@ -328,7 +341,7 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       'which-are-asked-about',
       'who-asked',
     ],
-    parity: { 'parity.calls': ASKED, 'parity.result': ASKED, 'parity.stored': STORED },
+    parity: { 'parity.calls': ['first', 'later'], 'parity.result': ['first', 'later'], 'parity.stored': STORED },
     scenario: collectionPullRequests,
   },
   {

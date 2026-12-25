@@ -429,12 +429,12 @@ export const FIRST: Files = {
 
 /**
  * Two are merged now, and of one of these GitHub still does not say what became of it. Another one is no longer shown. Each
- * login finds one more, and the one of the login in use is shown to it: the newest of the followed ones is asked about first, and which of those that were found together
- * comes before the others is left to chance.
+ * login finds one more, and the one of the login in use is shown to it: the newest of the followed ones is asked about
+ * first, and which of those that were found together comes before the others is left to chance.
  */
 export const LATER: Files = {
-  // One of the merged ones has lost its reviews. All that happened to the other one is known, as before.
-  ...known(1, { events: { nodes: [event('ReadyForReviewEvent', 'gardener', '2026-07-11T08:00:00Z')] } }),
+  // Nothing is said any more of what became of one of the merged ones, and all of it of the other one.
+  ...known(1),
   ...shown(REED, 1, {
     closedAt: '2026-07-15T10:18:00Z',
     mergedAt: '2026-07-15T10:18:00Z',
