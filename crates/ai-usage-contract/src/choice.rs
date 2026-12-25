@@ -5,9 +5,11 @@ use utoipa::openapi::schema::{ObjectBuilder, Type};
 use utoipa::openapi::{RefOr, Schema};
 use utoipa::{PartialSchema, ToSchema};
 
-/// Declares the choice: the name of the member, and the type for each of its values.
+/// Declares the choice: the name of the member, and the type for its values, each of which is of one type.
 macro_rules! choice {
-    ($(#[$attribute:meta])* $name:ident by $tag:literal { $($value:literal => $variant:ident($type:ty)),+ $(,)? }) => {
+    ($(#[$attribute:meta])* $name:ident by $tag:literal {
+        $($($value:literal)|+ => $variant:ident($type:ty)),+ $(,)?
+    }) => {
         $(#[$attribute])*
         #[derive(Clone, Debug, PartialEq, serde::Serialize)]
         #[serde(untagged)]
@@ -18,10 +20,10 @@ macro_rules! choice {
         impl utoipa::PartialSchema for $name {
             fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::Schema> {
                 use utoipa::ToSchema as _;
-                let variants = [$(($value, <$type>::name())),+];
-                let mapping = variants
-                    .iter()
-                    .map(|(value, name)| (*value, format!("#/components/schemas/{name}")));
+                let variants = [$((&[$($value),+][..], <$type>::name())),+];
+                let mapping = variants.iter().flat_map(|(values, name)| {
+                    values.iter().map(move |value| (*value, format!("#/components/schemas/{name}")))
+                });
                 variants
                     .iter()
                     .fold(utoipa::openapi::schema::OneOfBuilder::new(), |choices, (_, name)| {

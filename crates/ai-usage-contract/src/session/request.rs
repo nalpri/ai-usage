@@ -279,7 +279,7 @@ impl Request for SessionLookupRequest {
             let mut members = reader.object(value, &["harness", "machineId", "sourceSessionId"])?;
             let mut name = |member: &str| {
                 reader.member(&mut members, member, |reader, value| {
-                    bounded_text(reader, value, 1, MAX_IDENTITY_UNITS)
+                    reader.bounded_text(value, 1, MAX_IDENTITY_UNITS)
                 })
             };
             let (harness, machine_id, source_session_id) =
@@ -305,13 +305,7 @@ fn query(reader: &mut Reader, value: Value) -> Option<SessionQuery> {
     let mut members = reader.object(value, &["cursor", "filters", "pageSize", "range", "revision", "sort"])?;
     // Each is read before any of them ends the reading: a refusal names all that is wrong.
     let cursor = reader.member(&mut members, "cursor", |reader, value| {
-        if value.is_null() {
-            return Some(None);
-        }
-        if !value.is_string() {
-            return reader.refuse("string | null");
-        }
-        bounded_text(reader, value, 1, MAX_IDENTITY_UNITS).map(Some)
+        reader.text_or_null(value, 1, MAX_IDENTITY_UNITS)
     });
     let filters = reader.member(&mut members, "filters", filters);
     let page_size = reader.member(&mut members, "pageSize", |reader, value| {
@@ -402,7 +396,7 @@ pub(crate) fn local_time_cell(reader: &mut Reader, value: Value) -> Option<Local
 
 /// The text that is looked for.
 pub(crate) fn text_query(reader: &mut Reader, value: Value) -> Option<String> {
-    bounded_text(reader, value, 0, MAX_VALUE_UNITS)
+    reader.bounded_text(value, 0, MAX_VALUE_UNITS)
 }
 
 fn exact_values(reader: &mut Reader, value: Value) -> Option<ExactValues> {
@@ -486,18 +480,6 @@ fn trimmed_text(reader: &mut Reader, value: Value, maximum: usize) -> Option<Str
         return Some(text);
     }
     reader.refuse(&format!("a non-empty trimmed string of at most {maximum} characters"))
-}
-
-fn bounded_text(reader: &mut Reader, value: Value, minimum: usize, maximum: usize) -> Option<String> {
-    let text = reader.text(value)?;
-    let length = units(&text);
-    if length < minimum {
-        return reader.refuse(&format!("a value with a length of at least {minimum}"));
-    }
-    if length > maximum {
-        return reader.refuse(&format!("a value with a length of at most {maximum}"));
-    }
-    Some(text)
 }
 
 fn whole_number<T: TryFrom<u32>>(
