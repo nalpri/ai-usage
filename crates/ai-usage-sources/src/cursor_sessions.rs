@@ -429,6 +429,31 @@ mod tests {
             found.unwrap().flatten().next().unwrap().row.cost_approx
         }
 
+        /// With an export of so many requests of one token, a millisecond after each other.
+        fn collected_with_export(&self, requests: usize, note: &str) -> CursorCollection {
+            let path = self.database().with_file_name("a.csv");
+            let columns = "Date,User,Kind,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost,Note";
+            let mut text = format!("{columns}\n");
+            for index in 0..requests {
+                let (minute, second, millisecond) = (index / 60_000, index / 1000 % 60, index % 1000);
+                let date = format!("2026-07-14T08:{minute:02}:{second:02}.{millisecond:03}Z");
+                text.push_str(&format!("{date},u,Included,gpt-5,0,1,0,0,0,{note}\n"));
+            }
+            fs::write(&path, text).unwrap();
+            let exports = CursorExports {
+                files: vec![path],
+                ..CursorExports::default()
+            };
+            collect(
+                &self.places,
+                &exports,
+                &TimeZone::UTC,
+                long_after(),
+                &CancellationToken::new(),
+            )
+            .unwrap()
+        }
+
         fn collected(&self) -> CursorCollection {
             self.collect(&CancellationToken::new()).unwrap()
         }
@@ -451,6 +476,32 @@ mod tests {
         assert_eq!(found.row_count(), 1);
         assert_eq!(found.next().unwrap().len(), 1);
         assert!(found.next().is_none());
+    }
+
+    /// The application takes in 64 MiB, and nothing but that bounds a line.
+    #[test]
+    fn a_large_export_of_long_lines_is_read_whole() {
+        const LINES: usize = 33;
+        let home = Home::with_sessions(1);
+        let found = home.collected_with_export(LINES, &"a".repeat(1 << 20));
+        assert!(found.warnings.is_empty());
+        let tokens = found.flatten().map(|held| held.row.tok_in);
+        // One of them is of the conversation.
+        assert_eq!(tokens.sum::<u64>(), 1 + LINES as u64);
+    }
+
+    #[test]
+    fn as_many_requests_as_the_store_remembers_of_a_row_are_told() {
+        for (count, told, warnings) in [
+            (MAX_TURNS_OF_A_ROW, MAX_TURNS_OF_A_ROW, 0),
+            (MAX_TURNS_OF_A_ROW + 1, 0, 1),
+        ] {
+            let found = Home::with_sessions(1).collected_with_export(count, "");
+            assert_eq!(found.warnings.len(), warnings);
+            // The one of the conversation comes first.
+            let HeldRow { row, turns } = found.flatten().last().unwrap();
+            assert_eq!((row.calls, turns.len()), (count as u64, told));
+        }
     }
 
     #[test]

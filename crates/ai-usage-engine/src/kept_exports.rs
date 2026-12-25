@@ -655,6 +655,24 @@ mod tests {
     }
 
     #[test]
+    fn as_many_files_as_a_directory_may_have_are_read() {
+        let installation = Installation::with("0123456789ab-usage.csv");
+        for index in 1..LARGEST_DIRECTORY {
+            installation.write(&format!("{index}"), "");
+        }
+        assert_eq!(installation.exports.paths().unwrap().len(), 1);
+    }
+
+    /// The first one that tells of a request gives its row the name of its file, which is a part of the key of the row.
+    #[test]
+    fn the_copies_are_in_the_order_of_the_typescript_application() {
+        let installation = Installation::with("0123456789ab-B.csv");
+        installation.write("0123456789ab-a.csv", HEADER);
+        let expected = ["0123456789ab-a.csv", "0123456789ab-B.csv"].map(|name| installation.at(name));
+        assert_eq!(installation.exports.paths().unwrap(), expected);
+    }
+
+    #[test]
     fn nothing_takes_the_place_of_another_file() {
         let name = format!("{}-usage.csv", id_of(HEADER));
         let installation = Installation::with(&name);
@@ -666,6 +684,18 @@ mod tests {
         assert_eq!(installation.names(), std::slice::from_ref(&name));
         assert_eq!(fs::read_to_string(installation.at(&name)).unwrap(), "something else");
         assert!(!installation.keep_file(HEADER, "other.csv").unwrap().is_known);
+    }
+
+    #[test]
+    fn a_copy_that_fails_leaves_nothing() {
+        let installation = Installation::new();
+        // No file may have such a name.
+        let path = format!("/work/{}.csv", "a".repeat(300));
+        assert!(matches!(
+            installation.keep_file(HEADER, &path),
+            Err(KeptExportError::Io(_))
+        ));
+        assert!(installation.names().is_empty());
     }
 
     /// It can be given its size and its date back.

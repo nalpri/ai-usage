@@ -523,6 +523,38 @@ export const fixedHomes = () => [
     ),
     pass([], { files: named(...Array.from({ length: 65 }, (_none, index) => `${index}`)) }),
   ),
+  one(
+    'a line of somebody else that says nonsense',
+    [line({ User: 'one' }), line({ Cost: 'free', User: 'two' }), line({ Date: 'then', User: 'two' })],
+    [],
+    { user: 'one' },
+  ),
+  one('a kind in other letters', [
+    line({ Cost: '1', Kind: 'included' }),
+    line({ Cost: '2', Date: at(1), Kind: 'ON-DEMAND' }),
+    line({ Cost: '3', Date: at(2), Kind: ' Included' }),
+  ]),
+  home(
+    'an export with its extension in other letters',
+    pass([database(), { ...file('a', csv(line())), path: 'exports/A.CSV' }], { directory: '{home}/exports' }),
+  ),
+  one(
+    'another conversation that began as long before as is still nearby',
+    [line({ Date: at(5) })],
+    [asked('a', 0), asked('b', 5)],
+    { rules: { clusterGapMs: MINUTE, maxSessionSpanMs: 60 * MINUTE, reconcileWindowMs: 5 * MINUTE } },
+  ),
+  home(
+    'an earlier Session of nobody that ended shortly before a conversation',
+    pass(
+      [
+        database(...asked('a', 10)),
+        file('a', csv(line({ Date: at(5) }), line({ Date: at(8) })), 1),
+        file('b', csv(line({ Date: at(1) })), 2),
+      ],
+      { files: named('a', 'b') },
+    ),
+  ),
 ];
 function damagedCounter() {
   return entry('bubbleId:damaged:a', JSON.stringify({ tokenCount: { inputTokens: -1 }, type: 2 }));

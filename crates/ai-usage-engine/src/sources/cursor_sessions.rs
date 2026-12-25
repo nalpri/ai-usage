@@ -259,6 +259,48 @@ mod tests {
         assert_eq!(used.stored(), [("one".to_owned(), 5)]);
     }
 
+    /// Two exports one after the other, and then the Sessions of the first one again, as a version left them that did not
+    /// note their requests: they count beside the ones of both exports.
+    async fn counted_twice(first: &[String], second: &[String]) -> Used {
+        let used = Used::new().await;
+        drop(used.create());
+        let paths = ["a.csv", "b.csv"].map(|name| used.machine.path(name));
+        write(&paths[0], &export(first));
+        write(&paths[1], &export(second));
+        used.configure(&json!({ "usageExportPaths": &paths[..1] }));
+        used.run().await.unwrap();
+        let store = Connection::open(used.machine.path("store/usage.sqlite")).unwrap();
+        store
+            .execute_batch("CREATE TEMP TABLE first AS SELECT * FROM usage_rows")
+            .unwrap();
+        used.configure(&json!({ "usageExportPaths": paths }));
+        used.run().await.unwrap();
+        assert_eq!(used.tokens().len(), 1);
+        store
+            .execute_batch("DELETE FROM usage_row_source_turns; REPLACE INTO usage_rows SELECT * FROM first")
+            .unwrap();
+        assert_eq!(used.tokens().len(), 2);
+        used
+    }
+
+    /// Nothing is new then but that they no longer count.
+    #[tokio::test]
+    async fn a_session_that_no_longer_counts_asks_for_a_report() {
+        let used = counted_twice(&[request(0, 5)], &[request(2, 7)]).await;
+        assert!(used.run().await.unwrap().has_changed);
+        assert_eq!(used.tokens(), [("2026-07-14T08:00:00.000Z".to_owned(), 12)]);
+        assert!(!used.run().await.unwrap().has_changed);
+    }
+
+    /// Its tokens prove nothing here, since another request came between its own. It is made again of the first export.
+    #[tokio::test]
+    async fn a_session_that_is_made_again_no_longer_counts() {
+        let used = counted_twice(&[request(0, 5), request(4, 6)], &[request(2, 7), request(6, 8)]).await;
+        assert!(used.run().await.unwrap().has_changed);
+        assert_eq!(used.tokens(), [("2026-07-14T08:00:00.000Z".to_owned(), 26)]);
+        assert!(!used.run().await.unwrap().has_changed);
+    }
+
     /// A database may take long to read, and quotas are asked for beside it.
     #[tokio::test]
     async fn no_provider_waits_for_a_database() {
