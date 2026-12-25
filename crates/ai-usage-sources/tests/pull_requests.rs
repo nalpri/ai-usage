@@ -7,7 +7,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ai_usage_domain::pull_request::{PullRequestLink, PullRequestLook, Role};
+use ai_usage_domain::pull_request::{GITHUB, PullRequestLink, PullRequestLook, Role};
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_sources::pull_requests::{Found, SearchOutcome, look_at, search};
@@ -39,6 +39,8 @@ impl Machine {
         };
         let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clients/gh");
         symlink(program, machine.path("gh")).unwrap();
+        let tools = std::env::var("PATH").unwrap();
+        fs::write(machine.path("tools"), format!("PATH='{tools}'\n")).unwrap();
         machine
     }
 
@@ -64,10 +66,10 @@ impl Machine {
         self.answers(&format!("detail-{number}"), 0, &detail.to_string());
     }
 
+    /// It finds no program of the machine that runs the tests, which may have a `gh` of its own.
     fn environment(&self) -> Environment {
-        let programs = std::env::var("PATH").unwrap();
         let own = [
-            ("PATH", format!("{}:{programs}", self.directory.path().display())),
+            ("PATH", self.directory.path().display().to_string()),
             ("HOME", "/nowhere".to_owned()),
             ("GH_TOKEN", "of-another-program".to_owned()),
             ("GITHUB_TOKEN", "of-another-program".to_owned()),
@@ -219,6 +221,30 @@ async fn another_host_comes_first_and_needs_no_program() {
 }
 
 #[tokio::test]
+async fn no_more_than_forty_are_looked_at_and_none_that_has_no_name() {
+    let machine = Machine::new();
+    let other = |number| {
+        (
+            PullRequestLink::new("git.example.com", "example/garden", number).unwrap(),
+            None,
+        )
+    };
+    let listed = (PullRequestLink::listed(GITHUB, "garden", 1), None);
+    let mut links: Vec<_> = (1..=39).map(other).collect();
+    links.insert(0, listed.clone());
+    links.extend([(link(7), None), (link(8), None)]);
+    machine.has(7);
+    let looks = machine.look_at(&links, None).await;
+    assert_eq!((looks.len(), &looks[39].link), (40, &link(7)));
+    assert_eq!(machine.calls(), ["token", "view-7", "detail-7"]);
+    let machine = Machine::new();
+    assert_eq!(machine.look_at(&[listed], None).await, []);
+    links.insert(0, other(40));
+    assert_eq!(machine.look_at(&links, None).await.len(), 40);
+    assert_eq!(machine.text("asked"), "");
+}
+
+#[tokio::test]
 async fn what_is_wrong_with_one_pull_request_stops_no_other() {
     for (view, rest, outcome, message) in [
         (
@@ -300,6 +326,12 @@ async fn what_the_next_ones_would_meet_too_ends_the_questions() {
         (
             1,
             Some(r#"{"status":"401"}"#),
+            "unauthenticated",
+            "GitHub rejected the credentials (HTTP 401)",
+        ),
+        (
+            1,
+            Some("\u{a0}{\"status\":\"401\"}"),
             "unauthenticated",
             "GitHub rejected the credentials (HTTP 401)",
         ),

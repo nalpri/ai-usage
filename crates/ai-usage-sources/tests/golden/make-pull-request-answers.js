@@ -20,6 +20,8 @@ const [{ observePullRequests }, { parsePullRequestSearch }, { answeringRunner, s
     load('node_modules/effect/dist/Effect.js'),
   ]);
 
+const [seed, amount = '0'] = process.argv.slice(2);
+
 const VIEW = {
   baseRefName: 'main',
   closedAt: null,
@@ -62,7 +64,8 @@ const ROW = {
 const DATES = [
   '2026-07-14T10:00:00+02:00',
   '2026-07-14T10:00:00.123456Z',
-  '2026-07-14T10:00:00',
+  // The zone of the machine says which instant this is, so it is in no recorded answer.
+  ...(seed === undefined ? [] : ['2026-07-14T10:00:00']),
   '2026-07-14T10:00Z',
   '2026-07-14',
   '2026-02-30T10:00:00Z',
@@ -212,7 +215,6 @@ const SEARCHES = [
 ];
 const BODIES = ['', ' \n', 'not json', '{"a":', 'null', '"x"', '7', '[]', '{}', '[7]', '[null]'];
 
-const [seed, amount = '0'] = process.argv.slice(2);
 let state = seed ?? '';
 const random = () => {
   state = createHash('sha256').update(state).digest('hex');

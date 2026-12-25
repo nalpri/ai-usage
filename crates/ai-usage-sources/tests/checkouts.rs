@@ -22,6 +22,8 @@ impl Machine {
         let directory = TempDir::new().unwrap();
         let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clients/git");
         symlink(program, directory.path().join("git")).unwrap();
+        let tools = std::env::var("PATH").unwrap();
+        fs::write(directory.path().join("tools"), format!("PATH='{tools}'\n")).unwrap();
         Self(directory)
     }
 
@@ -39,10 +41,10 @@ impl Machine {
         directory.to_str().unwrap().to_owned()
     }
 
+    /// It finds no program of the machine that runs the tests.
     fn environment(&self) -> Environment {
-        let programs = std::env::var("PATH").unwrap();
         [
-            ("PATH", format!("{}:{programs}", self.0.path().display())),
+            ("PATH", self.0.path().display().to_string()),
             ("HOME", "/nowhere".to_owned()),
             ("LC_ALL", "fr_FR.UTF-8".to_owned()),
             ("XDG_CONFIG_HOME", "/nowhere/config".to_owned()),

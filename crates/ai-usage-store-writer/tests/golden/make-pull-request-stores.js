@@ -67,6 +67,9 @@ const HISTORIES = [
   { complete: false, items: [{ actor: null, at: '2026-07-14T10:00:00.000Z', kind: 'closed' }] },
   { complete: true, items: [{ actor: 'gardener', at: '2026-07-14T09:00:00.000Z', kind: 'approved' }] },
 ];
+/** One look can tell of 80 things that happened. One that tells of more is not stored, and no row that does is taken. */
+const HAPPENED = { actor: null, at: '2026-07-14T10:00:00.000Z', kind: 'closed' };
+const MANY = [80, 81].map((count) => ({ complete: true, items: times(count, () => HAPPENED) }));
 const UNSEEN = ['disabled', 'invalid', 'network', 'not-found', 'timeout', 'unauthenticated'];
 const NOTHING = {
   baseRef: null,
@@ -114,12 +117,14 @@ const looks = (step) => {
   }
   clock -= step % 12 === 11 ? pick([0, 3_600_000]) : 0;
   const links = new Map(times(1 + below(4), link).map((one) => [keyOf(one).toLowerCase(), one]));
-  last = [...links.values()].map((one) => {
+  last = [...links.values()].map((one, place) => {
     clock += pick([0, 1, 1, 1, 3, 9, -2, -30]) * 1000;
     const outcome = random() < 0.65 ? 'observed' : pick(UNSEEN);
+    const history = step % 12 === 8 && place === 0 && outcome === 'observed' ? { history: pick(MANY) } : {};
     return {
       ...one,
       ...(outcome === 'observed' ? seen() : NOTHING),
+      ...history,
       accountLabel: pick([null, 'planter']),
       discoveryRole: pick([null, 'author', 'review-requested', 'team-review-requested']),
       machineId: pick(MACHINES),
@@ -318,6 +323,8 @@ const desktop = () => ({
       state: 'open',
       url: null,
       ...link(),
+      // Claude Desktop may list what names no pull request.
+      ...(random() < 0.15 ? { repository: pick(['garden', '-example/garden', 'example/garden/plot']) } : {}),
     }));
     return {
       account_directory: 'one',
@@ -379,12 +386,14 @@ const SPOILERS = [
   'DELETE FROM served_report_current',
   "UPDATE claude_desktop_sessions SET declared_pull_requests_json = '[{}]' WHERE id = 1",
 ];
-/** One look can tell of 80 things that happened, and no row has more. */
-const HAPPENED = JSON.stringify({ actor: null, at: '2026-07-14T10:00:00.000Z', kind: 'closed' });
-const MANY = [80, 81].map(
-  (count) =>
-    `UPDATE pull_request_observations SET history = '{"complete":true,"items":[' ||
-       substr(replace(printf('%.${String(count)}c', 'x'), 'x', ',' || '${HAPPENED}'), 2) || ']}'`,
+/** All of them were merged when they were looked at last. No date is written as in the last of these. */
+const ENDED = [
+  ...MANY.map((history) => [history, '2026-07-14T08:00:00Z']),
+  [HISTORIES[0], '2026-07-14T08:00:00.123+00:00'],
+].map(
+  ([history, created]) =>
+    `UPDATE pull_request_observations SET outcome = 'observed', state = 'MERGED', created_at = '${created}',
+       history = '${JSON.stringify(history)}'`,
 );
 
 const answerTo = async (effect, told) => {
@@ -458,7 +467,7 @@ try {
         insert(database, table, row);
       }
     }
-    const spoiler = MANY[index - 6] ?? (random() < 0.4 ? pick(SPOILERS) : null);
+    const spoiler = ENDED[index - 5] ?? (random() < 0.4 ? pick(SPOILERS) : null);
     if (spoiler !== null) {
       database.exec(spoiler);
     }
