@@ -242,7 +242,9 @@ export const SILENT_LINES: readonly string[] = [
   '["rate_limits"]',
   JSON.stringify({ payload: { rate_limits: LIMITS }, type: 'event_msg' }),
   limitsLine('one of these days', LIMITS),
+  // After the year 9999, where nothing can be over that does not say when.
   limitsLine('+010000-01-01T00:00:00.000Z', withPrimary({ resets_at: 1e13 })),
+  limitsLine('+010000-01-01T00:00:00.000Z', { plan_type: 'late', primary: { used_percent: 10 } }),
   rolloutLine(AT, 'event_msg', { rate_limits: null, type: 'token_count' }),
   rolloutLine(AT, 'event_msg', { rate_limits: [LIMITS], type: 'token_count' }),
   asking(AT, JSON.stringify({ rate_limits: LIMITS })),

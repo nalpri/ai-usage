@@ -3,9 +3,11 @@ import type { Mutation } from './mutation';
 
 const DECODE = 'packages/local-machine/src/internal/codex-history.ts';
 const HISTORY = 'packages/local-collectors/src/codex-quota-history.ts';
+const POLICY = 'packages/report-core/src/source-control.ts';
 const REFRESH = 'packages/usage-engine-runtime/src/provider-quota-refresh.ts';
 const STATUS = 'packages/report-core/src/provider-status.ts';
 const STORAGE = 'packages/local-machine/src/local-history.ts';
+const STORE = 'packages/usage-store/src/provider-quota-store.ts';
 
 export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
   {
@@ -16,44 +18,24 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
       to: 'record.observedAt.getTime() > from.getTime()',
     },
     id: 'quota-window-of-a-history-is-open',
-    invariants: ['as-old-as-is-read'],
-    parity: { 'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest'] },
+    invariants: ['as-old-as-is-read', 'one-old-reading-of-each-hour-is-kept'],
+    parity: {
+      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
+    },
     scenario: collectionCodexQuotas,
   },
   {
     fault: {
-      file: HISTORY,
-      from: 'metadata.mtimeMs > 0 && metadata.mtimeMs < from.getTime()',
+      file: DECODE,
+      from: 'const time = date.getTime();',
       kind: 'source',
-      to: 'false',
+      to: `const time = String(value).endsWith('Z') ? date.getTime() : Number.NaN;`,
     },
-    id: 'quota-of-an-old-rollout-is-read',
-    invariants: ['as-old-as-is-read', 'twenty-rollouts-at-a-time'],
-    parity: { 'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest'] },
-    scenario: collectionCodexQuotas,
-  },
-  {
-    fault: {
-      file: HISTORY,
-      from: 'const offset = cursor && metadata.size >= cursor.offset ? cursor.offset : 0;',
-      kind: 'source',
-      to: 'const offset = 0;',
+    id: 'quota-of-an-instant-elsewhere-is-missed',
+    invariants: ['lines-without-a-reading', 'when-a-reading-was'],
+    parity: {
+      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
     },
-    id: 'quota-history-is-read-from-the-start',
-    invariants: ['rollout-written-anew', 'two-mebibytes-at-a-time'],
-    parity: { 'parity.stored': ['grown', 'damaged', 'long', 'rest'] },
-    scenario: collectionCodexQuotas,
-  },
-  {
-    fault: {
-      file: HISTORY,
-      from: 'const offset = cursor && metadata.size >= cursor.offset ? cursor.offset : 0;',
-      kind: 'source',
-      to: 'const offset = cursor?.offset ?? 0;',
-    },
-    id: 'quota-of-a-shorter-rollout-is-missed',
-    invariants: ['rollout-written-anew'],
-    parity: { 'parity.stored': ['grown', 'damaged', 'long', 'rest'] },
     scenario: collectionCodexQuotas,
   },
   {
@@ -64,8 +46,10 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
       to: 'if (reachedEnd) {',
     },
     id: 'quota-line-without-an-end-is-taken',
-    invariants: ['growing-rollout'],
-    parity: { 'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest'] },
+    invariants: ['growing-rollout', 'nothing-new-changes-nothing', 'rollout-written-anew', 'two-mebibytes-at-a-time'],
+    parity: {
+      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
+    },
     scenario: collectionCodexQuotas,
   },
   {
@@ -76,8 +60,17 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
       to: 'relativeOffset += line.length + 1;',
     },
     id: 'quota-lines-are-counted-in-letters',
-    invariants: ['compressed-rollout', 'growing-rollout', 'rollout-written-anew', 'two-mebibytes-at-a-time'],
-    parity: { 'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest'] },
+    invariants: [
+      'compressed-rollout',
+      'growing-rollout',
+      'rollout-written-anew',
+      'switched-off-and-on-again',
+      'two-mebibytes-at-a-time',
+      'what-a-reading-says',
+    ],
+    parity: {
+      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
+    },
     scenario: collectionCodexQuotas,
   },
   {
@@ -94,13 +87,16 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
       'compressed-rollout',
       'growing-rollout',
       'lines-without-a-reading',
+      'one-old-reading-of-each-hour-is-kept',
+      'readings-that-say-the-same',
       'rollout-written-anew',
       'twenty-rollouts-at-a-time',
       'what-a-reading-says',
+      'when-codex-is-asked',
     ],
     parity: {
       'parity.result': ['first', 'shown-without-answer'],
-      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest'],
+      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
     },
     scenario: collectionCodexQuotas,
   },
@@ -112,8 +108,39 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
       to: 'const plainPath = filePath;',
     },
     id: 'quota-of-a-compressed-rollout-is-new',
-    invariants: ['compressed-rollout'],
-    parity: { 'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest'] },
+    invariants: [
+      'compressed-rollout',
+      'place-that-another-version-left',
+      'rollout-written-anew',
+      'two-mebibytes-at-a-time',
+    ],
+    parity: {
+      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
+    },
+    scenario: collectionCodexQuotas,
+  },
+  {
+    fault: {
+      file: HISTORY,
+      from: 'if (unchanged && cursor.decodedBytes !== undefined) {',
+      kind: 'source',
+      to: 'if (cursor?.decodedBytes !== undefined) {',
+    },
+    id: 'quota-archive-is-read-once',
+    invariants: ['rollout-written-anew'],
+    parity: { 'parity.stored': ['later', 'half', 'cut', 'off', 'on'] },
+    scenario: collectionCodexQuotas,
+  },
+  {
+    fault: {
+      file: HISTORY,
+      from: `typeof cursor.mtimeMs === 'number' &&`,
+      kind: 'source',
+      to: `typeof cursor.dev === 'number' &&`,
+    },
+    id: 'quota-place-without-a-device-is-none',
+    invariants: ['place-that-another-version-left'],
+    parity: { 'parity.stored': ['mixed', 'later', 'half', 'cut', 'off', 'on'] },
     scenario: collectionCodexQuotas,
   },
   {
@@ -124,8 +151,18 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
       to: `if ((yield* collectRolloutFile(storage, filePath, cursors[filePath], from, request, state).pipe(Effect.catch(() => Effect.succeed('continue' as const)))) === 'stop') {`,
     },
     id: 'quota-damage-costs-only-its-archive',
-    invariants: ['archive-that-cannot-be-read', 'two-mebibytes-at-a-time'],
-    parity: { 'parity.result': ['damaged'], 'parity.stored': ['damaged', 'long', 'rest'] },
+    invariants: ['archive-that-cannot-be-read', 'two-mebibytes-at-a-time', 'when-codex-is-asked'],
+    parity: {
+      'parity.result': ['damaged', 'cut'],
+      'parity.stored': ['damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
+    },
+    scenario: collectionCodexQuotas,
+  },
+  {
+    fault: { file: DECODE, from: 'rank(filePath) < rank(kept)', kind: 'source', to: 'rank(filePath) <= rank(kept)' },
+    id: 'quota-of-the-last-copy',
+    invariants: ['which-rollouts-are-read'],
+    parity: { 'parity.stored': ['mixed', 'later', 'half', 'cut', 'off', 'on'] },
     scenario: collectionCodexQuotas,
   },
   {
@@ -139,45 +176,55 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
     invariants: [
       'archive-that-cannot-be-read',
       'codex-itself-comes-first',
+      'history-of-the-readings',
+      'nothing-new-changes-nothing',
+      'place-that-another-version-left',
+      'rollout-written-anew',
       'twenty-rollouts-at-a-time',
       'two-mebibytes-at-a-time',
+      'when-a-reading-was',
+      'when-codex-is-asked',
+      'which-rollouts-are-read',
     ],
-    parity: { 'parity.result': ['damaged', 'rest'], 'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest'] },
+    parity: {
+      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
+      'parity.result': [
+        'damaged',
+        'rest',
+        'mixed',
+        'later',
+        'shown-confirmed',
+        'half',
+        'nothing',
+        'cut',
+        'on',
+        'history',
+      ],
+    },
     scenario: collectionCodexQuotas,
   },
   {
     fault: {
       file: HISTORY,
-      from: 'for (const [index, filePath] of files.entries()) {',
+      from: 'bytesRemaining: options.maximumBytes ?? DEFAULT_MAXIMUM_BYTES,',
       kind: 'source',
-      to: `files.reverse();
-    for (const [index, filePath] of files.entries()) {`,
+      to: 'bytesRemaining: DEFAULT_MAXIMUM_BYTES + 1,',
     },
-    id: 'quota-of-the-newest-rollouts-first',
-    invariants: [
-      'archive-that-cannot-be-read',
-      'codex-itself-comes-first',
-      'lines-without-a-reading',
-      'twenty-rollouts-at-a-time',
-      'two-mebibytes-at-a-time',
-      'what-a-reading-says',
-    ],
-    parity: {
-      'parity.result': ['shown-without-answer'],
-      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest'],
-    },
+    id: 'quota-of-one-byte-more',
+    invariants: ['two-mebibytes-at-a-time'],
+    parity: { 'parity.stored': ['on'] },
     scenario: collectionCodexQuotas,
   },
   {
     fault: {
-      file: REFRESH,
-      from: '    if (backfillSource) {',
+      file: HISTORY,
+      from: '(cursor.offset >= metadata.size || cursor.awaitingAppend === true);',
       kind: 'source',
-      to: `    if (backfillSource && live !== 'skipped') {`,
+      to: 'cursor.offset >= metadata.size;',
     },
-    id: 'quota-histories-wait-for-the-clock',
-    invariants: ['codex-itself-comes-first', 'two-mebibytes-at-a-time'],
-    parity: { 'parity.result': ['rest'], 'parity.stored': ['rest'] },
+    id: 'quota-line-that-waits-is-read-each-time',
+    invariants: ['nothing-new-changes-nothing'],
+    parity: { 'parity.result': ['nothing', 'cut'], 'parity.stored': ['nothing', 'cut', 'off', 'on'] },
     scenario: collectionCodexQuotas,
   },
   {
@@ -189,7 +236,9 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
     },
     id: 'quota-with-one-window-over-is-over',
     invariants: ['lines-without-a-reading'],
-    parity: { 'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest'] },
+    parity: {
+      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
+    },
     scenario: collectionCodexQuotas,
   },
   {
@@ -203,7 +252,91 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
     },
     id: 'quota-without-a-share-is-nothing-used',
     invariants: ['what-a-reading-says'],
-    parity: { 'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest'] },
+    parity: {
+      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
+    },
+    scenario: collectionCodexQuotas,
+  },
+  {
+    fault: {
+      file: STORE,
+      from: `        ORDER BY first_observed_at DESC, id DESC
+        LIMIT 1
+      \`)
+    .get(`,
+      kind: 'source',
+      to: `        ORDER BY id DESC
+        LIMIT 1
+      \`)
+    .get(`,
+    },
+    id: 'quota-that-came-last-is-the-latest',
+    invariants: ['history-of-the-readings', 'readings-that-say-the-same'],
+    parity: {
+      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
+      'parity.result': ['history'],
+    },
+    scenario: collectionCodexQuotas,
+  },
+  {
+    fault: {
+      file: STORE,
+      from: 'SELECT MIN(id) FROM provider_quota_observations',
+      kind: 'source',
+      to: 'SELECT MAX(id) FROM provider_quota_observations',
+    },
+    id: 'quota-of-each-hour-is-its-last',
+    invariants: ['one-old-reading-of-each-hour-is-kept'],
+    parity: { 'parity.stored': ['grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'] },
+    scenario: collectionCodexQuotas,
+  },
+  {
+    fault: {
+      file: STORE,
+      from: 'result.inserted > 0 || result.coalesced > 0 || input.checkpointUpdates.length > 0',
+      kind: 'source',
+      to: 'result.inserted > 0 || result.coalesced > 0',
+    },
+    id: 'quota-place-alone-is-no-news',
+    invariants: ['nothing-new-changes-nothing'],
+    parity: { 'parity.result': ['half', 'nothing', 'cut'], 'parity.stored': ['half', 'cut', 'off', 'on'] },
+    scenario: collectionCodexQuotas,
+  },
+  {
+    fault: {
+      file: REFRESH,
+      from: 'const lastSuccess = liveState?.lastSuccessAt ? Date.parse(liveState.lastSuccessAt) : Number.NEGATIVE_INFINITY;',
+      kind: 'source',
+      to: 'const lastSuccess = liveState?.lastAttemptAt ? Date.parse(liveState.lastAttemptAt) : Number.NEGATIVE_INFINITY;',
+    },
+    id: 'quota-is-asked-after-a-failure-only-in-time',
+    invariants: ['switched-off-and-on-again', 'when-codex-is-asked'],
+    parity: { 'parity.calls': ['on'], 'parity.stored': ['on'] },
+    scenario: collectionCodexQuotas,
+  },
+  {
+    fault: {
+      file: REFRESH,
+      from: '    if (backfillSource) {',
+      kind: 'source',
+      to: `    if (backfillSource && live !== 'skipped') {`,
+    },
+    id: 'quota-histories-wait-for-the-clock',
+    invariants: [
+      'archive-that-cannot-be-read',
+      'codex-itself-comes-first',
+      'nothing-new-changes-nothing',
+      'place-that-another-version-left',
+      'rollout-written-anew',
+      'two-mebibytes-at-a-time',
+      'when-a-reading-was',
+      'when-codex-is-asked',
+      'which-rollouts-are-read',
+    ],
+    parity: {
+      'parity.result': ['rest', 'later', 'shown-confirmed', 'half', 'nothing', 'cut'],
+      'parity.stored': ['rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
+    },
     scenario: collectionCodexQuotas,
   },
   {
@@ -219,13 +352,30 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
       'codex-itself-comes-first',
       'compressed-rollout',
       'growing-rollout',
+      'history-of-the-readings',
+      'nothing-new-changes-nothing',
+      'place-that-another-version-left',
       'rollout-written-anew',
+      'switched-off-and-on-again',
       'twenty-rollouts-at-a-time',
       'two-mebibytes-at-a-time',
+      'when-a-reading-was',
+      'which-rollouts-are-read',
     ],
     parity: {
-      'parity.result': ['grown', 'shown-with-answer', 'damaged'],
-      'parity.stored': ['grown', 'damaged', 'long', 'rest'],
+      'parity.result': [
+        'grown',
+        'shown-with-answer',
+        'damaged',
+        'mixed',
+        'later',
+        'shown-confirmed',
+        'half',
+        'nothing',
+        'cut',
+        'history',
+      ],
+      'parity.stored': ['grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'nothing', 'cut', 'off', 'on'],
     },
     scenario: collectionCodexQuotas,
   },
@@ -237,23 +387,45 @@ export const CODEX_QUOTA_MUTATIONS: readonly Mutation[] = [
       to: `source: { confidence: 'authoritative', key: 'codex-rollout', mode: 'backfill' }`,
     },
     id: 'quota-of-a-history-says-as-much-as-codex',
-    invariants: ['codex-itself-comes-first'],
+    invariants: ['codex-itself-comes-first', 'history-of-the-readings'],
     parity: {
-      'parity.result': ['shown-without-answer', 'shown-with-answer'],
-      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest'],
+      'parity.stored': ['first', 'grown', 'damaged', 'long', 'rest', 'mixed', 'later', 'half', 'cut', 'off', 'on'],
+      'parity.result': ['shown-without-answer', 'shown-with-answer', 'shown-confirmed', 'history'],
     },
     scenario: collectionCodexQuotas,
   },
   {
     fault: {
-      file: DECODE,
-      from: 'mayHoldCodexRateLimitRecord(line) ? decodeCodexRateLimitRecord(safeJSON(line)) : null',
+      file: POLICY,
+      from: 'overrides?.[id]?.enabled ?? getCollectionSourceDefinition(id).defaultEnabled;',
       kind: 'source',
-      to: 'mayHoldCodexRateLimitRecord(line) ? (decodeCodexRateLimitRecord(safeJSON(line)) ?? (console.error(line), null)) : null',
+      to: `id === 'codex.usage-limits' || (overrides?.[id]?.enabled ?? getCollectionSourceDefinition(id).defaultEnabled);`,
     },
-    id: 'quota-line-is-repeated',
+    id: 'quota-is-collected-in-any-case',
+    invariants: [
+      'history-of-the-readings',
+      'switched-off-and-on-again',
+      'two-mebibytes-at-a-time',
+      'when-codex-is-asked',
+    ],
+    parity: {
+      'parity.calls': ['off', 'on'],
+      'parity.result': ['off', 'on', 'history'],
+      'parity.stored': ['off', 'on'],
+    },
+    scenario: collectionCodexQuotas,
+  },
+  {
+    fault: {
+      file: HISTORY,
+      from: 'const record = decodeCodexRateLimitLine(line);',
+      kind: 'source',
+      to: `const record = decodeCodexRateLimitLine(line);
+  if (record && line.includes('willow')) console.error(line);`,
+    },
+    id: 'quota-line-of-an-archive-is-repeated',
     invariants: ['what-was-asked-is-not-repeated'],
-    parity: { 'parity.result': ['first', 'damaged'] },
+    parity: { 'parity.result': ['first', 'grown'] },
     scenario: collectionCodexQuotas,
   },
 ];

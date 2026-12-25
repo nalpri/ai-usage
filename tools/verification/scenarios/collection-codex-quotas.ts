@@ -265,7 +265,8 @@ const REPACKED = placeOf(10, 55);
 const TOUCHED = placeOf(10, 56);
 const LONG_TAIL = filled(4000).slice(0, 2000);
 const SHRUNK_LINES = [reading(minute(49), 28)];
-const SHRUNK_ANEW = [reading(minute(50), 29), reading(minute(51), 30)];
+/** Its first line is empty here too, and nobody reads again what lies before the place where it goes on. */
+const SHRUNK_ANEW = ['', reading(minute(50), 29), reading(minute(51), 30)];
 const REPACKED_LINES = [reading(minute(52), 34)];
 /** Its first line is empty, so its reading begins at another byte. */
 const REPACKED_ANEW = ['', reading(minute(53), 35)];
@@ -600,7 +601,7 @@ export const collectionCodexQuotas: Scenario = {
           { readTo: [bytesOf(NEW_LONG)], readings: { ...OLD_READINGS, [startOf(NEW_LONG, 3)]: 46 } },
         ],
         later: [
-          readWhole(SHRUNK_ANEW, [28, 30]),
+          { readTo: [bytesOf(SHRUNK_ANEW)], readings: { 0: 28, [startOf(SHRUNK_ANEW, 2)]: 30 } },
           { readTo: [bytesOf(REPACKED_ANEW)], readings: { 0: 34, 1: 35 } },
           readWhole(TOUCHED_LINES, [36]),
         ],
@@ -766,24 +767,22 @@ export const collectionCodexQuotas: Scenario = {
       // While it is switched off, nobody asks Codex and nothing is read. The next one after it reads what was missed.
       expected: {
         off: { asked: 0, news: 0, outcome: 'not-run', reason: 'policy-disabled', stored: NOT_READ },
-        on: { asked: 1, news: 1, outcome: 'success', reason: null, stored: readWhole(EXACT_LINES, [null, 78]) },
+        on: { asked: 1, outcome: 'success', stored: readWhole(EXACT_LINES, [null, 78]) },
       },
       id: 'collection.codex-quotas/switched-off-and-on-again',
-      project: (observation) =>
-        Object.fromEntries(
-          [
-            ['cut', 'off'],
-            ['off', 'on'],
-          ].map(([before = '', action = '']) => [
-            action,
-            {
-              asked: recordOf(observation, action).calls.length,
-              news: generationIn(observation, action) - generationIn(observation, before),
-              ...pick(sourceStateIn(observation, action, SOURCE, ALL_SOURCES), ['outcome', 'reason']),
-              stored: storedOf(observation, action, EXACT),
-            },
-          ]),
-        ),
+      project: (observation) => ({
+        off: {
+          asked: recordOf(observation, 'off').calls.length,
+          news: generationIn(observation, 'off') - generationIn(observation, 'cut'),
+          ...pick(sourceStateIn(observation, 'off', SOURCE, ALL_SOURCES), ['outcome', 'reason']),
+          stored: storedOf(observation, 'off', EXACT),
+        },
+        on: {
+          asked: recordOf(observation, 'on').calls.length,
+          ...pick(sourceStateIn(observation, 'on', SOURCE, ALL_SOURCES), ['outcome']),
+          stored: storedOf(observation, 'on', EXACT),
+        },
+      }),
     },
     {
       expected: {

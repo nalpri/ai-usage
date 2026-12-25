@@ -555,7 +555,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 262,
+      "covered": 271,
       "pending": 0
     },
     "cli.command": {
@@ -563,8 +563,8 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 33,
-      "pending": 32
+      "covered": 35,
+      "pending": 30
     },
     "engine.command": {
       "covered": 13,
@@ -639,7 +639,7 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 35,
+      "covered": 36,
       "pending": 32
     }
   },
