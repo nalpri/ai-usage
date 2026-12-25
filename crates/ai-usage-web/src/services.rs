@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::announcements::AnnouncementReader;
 use crate::idle::IDLE;
+use crate::inbox::Inbox;
 use crate::operation::Failure;
 use crate::source_control::following::Follower;
 use crate::store_readers::StoreReaders;
@@ -23,12 +24,20 @@ use crate::store_readers::StoreReaders;
 /// How often the engine is asked whether it is there, for as long as a page wants to know.
 const PROBE: Duration = Duration::from_secs(5);
 
+/// The directories and files of this machine that the server uses.
+pub(crate) struct Places {
+    pub(crate) database: PathBuf,
+    /// Where the engine looks for the files of the pages.
+    pub(crate) inbox: PathBuf,
+}
+
 pub(crate) struct Services {
     pub(crate) announcements: AnnouncementReader,
     pub(crate) clock: Clock,
     pub(crate) configuration: ConfigFiles,
     pub(crate) sessions: Arc<SessionLists>,
     pub(crate) engine: Client,
+    pub(crate) inbox: Arc<Inbox>,
     pub(crate) follower: Arc<Follower>,
     /// Once the server has to stop. What has no end of its own ends then.
     pub(crate) stopping: CancellationToken,
@@ -42,7 +51,7 @@ pub(crate) struct Services {
 
 impl Services {
     pub(crate) fn new(
-        database: PathBuf,
+        Places { database, inbox }: Places,
         configuration: ConfigFiles,
         engine: Client,
         stopping: CancellationToken,
@@ -57,6 +66,7 @@ impl Services {
             sessions: Arc::default(),
             follower: Arc::new(Follower::new(engine.clone(), PROBE)),
             engine,
+            inbox: Arc::new(Inbox::new(inbox)),
             stopping,
             longest_read: IDLE,
             zone,

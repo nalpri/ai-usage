@@ -35,7 +35,8 @@
     "stand-in/plot.js",
     "stand-in/question.ts",
     "stand-in/web.ts",
-    "traceability/approved-changes.json"
+    "traceability/approved-changes.json",
+    "scenarios/recorded-store.db.zst"
   ],
   "forbiddenEffects": [
     "reading operator data",

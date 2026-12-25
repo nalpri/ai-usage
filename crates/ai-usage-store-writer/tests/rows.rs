@@ -5,7 +5,9 @@
 mod older_stores;
 mod rows_steps;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fs::{self, Permissions};
 use std::ops::ControlFlow;
 use std::os::unix::fs::PermissionsExt as _;
@@ -16,8 +18,10 @@ use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
 use ai_usage_store::StoreErrorReason;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::rows::import::{RowImport, import_batch, import_collection};
+use ai_usage_store_writer::rows::local::{list_local_rows, read_local_rows};
 use ai_usage_store_writer::rows::relabel::update_machine_label;
 use ai_usage_store_writer::rows::retire::{Retired, retire_sessions};
+use ai_usage_store_writer::rows::savings::{SavingsImport, store_savings};
 use jiff::Timestamp;
 use older_stores::{Contents, contents_of};
 use rows_steps::{Step, clock, collected};
@@ -439,6 +443,107 @@ fn a_collection_that_is_given_up_leaves_the_store_as_it_was() {
     let import = import_collection(&mut store.writer, &desk(), batches, instant(MORNING)).unwrap();
     assert_eq!(import, ControlFlow::Break("told to stop"));
     assert_eq!(tables.map(|table| store.rows(table)), before);
+}
+
+#[test]
+fn a_row_that_changed_since_it_was_listed_is_read_as_it_is_now() {
+    let mut store = Store::new();
+    store.import(
+        &["changed", "damaged", "received", "retired"].map(|id| session(id, 1)),
+        MORNING,
+    );
+    // It has the identifier of this machine, which did not observe it itself.
+    let received = "UPDATE usage_rows SET source_authority = 'portable-opaque' WHERE source_session_id = 'received'";
+    Connection::open(&store.path).unwrap().execute_batch(received).unwrap();
+    let listed = list_local_rows(&mut store.writer, "desk").unwrap();
+    let mut row_keys: Vec<String> = listed.iter().map(|version| version.row_key.clone()).collect();
+    assert_eq!(
+        row_keys,
+        ["changed", "damaged", "retired"].map(|id| format!("v1:desk:codex:{id}"))
+    );
+    assert_eq!(list_local_rows(&mut store.writer, "laptop").unwrap(), []);
+
+    store.import(&[session("changed", 2)], NEXT_HOUR);
+    let retired = ["retired".to_owned()];
+    retire_sessions(&mut store.writer, &desk(), "codex", &retired, instant(NEXT_HOUR)).unwrap();
+    let damage = "UPDATE usage_rows SET row_json = '{}' WHERE source_session_id = 'damaged'";
+    Connection::open(&store.path).unwrap().execute_batch(damage).unwrap();
+    row_keys.push("v1:desk:codex:received".to_owned());
+    let read = read_local_rows(&mut store.writer, "desk", &row_keys, |row| row.source_path().is_some()).unwrap();
+    let found: Vec<_> = read.iter().map(|(version, row)| (&*version.row_key, *row)).collect();
+    assert_eq!(
+        found,
+        [("v1:desk:codex:changed", Some(false)), ("v1:desk:codex:damaged", None)]
+    );
+    assert_ne!(read[0].0.content_hash, listed[0].content_hash);
+    assert_eq!(read[1].0, listed[1]);
+}
+
+/// The savings of a Session that was retired are kept, and no report shows them.
+#[test]
+fn savings_change_the_report_when_their_session_counts() {
+    let mut store = Store::new();
+    store.import(&[session("one", 1), session("two", 1)], MORNING);
+    retire_sessions(
+        &mut store.writer,
+        &desk(),
+        "codex",
+        &["two".to_owned()],
+        instant(MORNING),
+    )
+    .unwrap();
+    let mut save = |id: &str, saved| {
+        let savings = [(format!("v1:desk:codex:{id}"), savings(saved))];
+        let go_on = || ControlFlow::<Infallible>::Continue(());
+        let ControlFlow::Continue(done) =
+            store_savings(&mut store.writer, &savings, instant(NEXT_HOUR), go_on).unwrap();
+        (done, store.generation())
+    };
+    let done = |inserted, unchanged, updated, is_report_changed| SavingsImport {
+        inserted,
+        unchanged,
+        updated,
+        is_report_changed,
+    };
+    let (first, generation) = save("one", 5);
+    assert_eq!(first, done(1, 0, 0, true));
+    assert_eq!(save("one", 5), (done(0, 1, 0, false), generation));
+    assert_eq!(save("two", 5), (done(1, 0, 0, false), generation));
+    assert_eq!(save("one", 6), (done(0, 0, 1, true), generation + 1));
+}
+
+#[test]
+fn savings_are_stored_together_or_not_at_all() {
+    let mut store = Store::new();
+    store.import(&["one", "two", "three"].map(|id| session(id, 1)), MORNING);
+    let all = ["one", "two", "three"].map(|id| (format!("v1:desk:codex:{id}"), savings(5)));
+    let generation = store.generation();
+    let left = Cell::new(2);
+    let go_on = || {
+        left.set(left.get() - 1);
+        if left.get() == 0 {
+            return ControlFlow::Break("told to stop");
+        }
+        ControlFlow::Continue(())
+    };
+    let stored = store_savings(&mut store.writer, &all, instant(MORNING), go_on).unwrap();
+    assert_eq!(stored, ControlFlow::Break("told to stop"));
+    let refuse = "CREATE TRIGGER refused BEFORE INSERT ON usage_row_enrichments WHEN NEW.row_key LIKE '%:three'
+                  BEGIN SELECT RAISE(ABORT, 'refused'); END";
+    Connection::open(&store.path).unwrap().execute_batch(refuse).unwrap();
+    let go_on = || ControlFlow::<Infallible>::Continue(());
+    store_savings(&mut store.writer, &all, instant(MORNING), go_on).unwrap_err();
+    assert_eq!(store.rows("usage_row_enrichments").len(), 0);
+    assert_eq!(store.generation(), generation);
+
+    // One step for the report, however many Sessions have savings.
+    Connection::open(&store.path)
+        .unwrap()
+        .execute_batch("DROP TRIGGER refused")
+        .unwrap();
+    store_savings(&mut store.writer, &all, instant(MORNING), go_on).unwrap();
+    assert_eq!(store.rows("usage_row_enrichments").len(), 3);
+    assert_eq!(store.generation(), generation + 1);
 }
 
 #[test]

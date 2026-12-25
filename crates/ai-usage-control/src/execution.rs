@@ -1,5 +1,6 @@
 //! A command from the moment it is sent to the moment it ended.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use tokio::time::{sleep, timeout};
@@ -40,6 +41,33 @@ pub struct Completed {
     pub completed_at: Instant,
     /// The answer to the command that was sent, never one to another command.
     pub output: Output,
+}
+
+/// Why a command did not end well.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum CompletionError {
+    /// The engine refused it or failed at it, was not in a state to take it, or nobody waited for its end any longer.
+    #[error(transparent)]
+    Command(ControlError),
+    /// The engine was not reached, or what it answered cannot be read.
+    #[error(transparent)]
+    Engine(#[from] ControlError),
+}
+
+impl CompletionError {
+    fn command(code: ErrorCode, message: impl Into<Cow<'static, str>>) -> Self {
+        Self::Command(ControlError::new(code, OPERATION, message))
+    }
+
+    pub fn code(&self) -> ErrorCode {
+        let (Self::Command(error) | Self::Engine(error)) = self;
+        error.code()
+    }
+
+    pub fn into_inner(self) -> ControlError {
+        let (Self::Command(error) | Self::Engine(error)) = self;
+        error
+    }
 }
 
 /// How far a command came, which decides whether there is something to cancel.
@@ -88,22 +116,22 @@ impl Client {
         &self,
         execution: &Execution,
         cancelled: &CancellationToken,
-    ) -> Result<Completed, ControlError> {
+    ) -> Result<Completed, CompletionError> {
         if execution.timeout.is_zero()
             || execution.timeout > Execution::longest(&execution.command)
             || execution.store_schema_version == 0
         {
             let message = "Usage engine command completion options are invalid.";
-            return Err(ControlError::new(ErrorCode::CommandRejected, OPERATION, message));
+            return Err(ControlError::new(ErrorCode::CommandRejected, OPERATION, message).into());
         }
         let mut progress = Progress::Unsent;
         let outcome = tokio::select! {
             biased;
             () = cancelled.cancelled() => {
-                Err(ControlError::new(ErrorCode::Aborted, OPERATION, "Usage engine command was cancelled."))
+                Err(CompletionError::command(ErrorCode::Aborted, "Usage engine command was cancelled."))
             }
             () = sleep(execution.timeout) => {
-                Err(ControlError::new(ErrorCode::Timeout, OPERATION, "Usage engine command completion timed out."))
+                Err(CompletionError::command(ErrorCode::Timeout, "Usage engine command completion timed out."))
             }
             outcome = self.follow(execution, &mut progress) => outcome,
         };
@@ -114,8 +142,8 @@ impl Client {
         outcome
     }
 
-    async fn follow(&self, execution: &Execution, progress: &mut Progress) -> Result<Completed, ControlError> {
-        let invalid = |message| Err(ControlError::invalid(OPERATION, message));
+    async fn follow(&self, execution: &Execution, progress: &mut Progress) -> Result<Completed, CompletionError> {
+        let invalid = |message: &'static str| Err(CompletionError::command(ErrorCode::InvalidResponse, message));
         // The engine may be done before it answers the request, so the events come first.
         let mut changes = self.changes();
         let first = changes.next().await?;
@@ -127,7 +155,7 @@ impl Client {
         let result = self.execute(&execution.command, &execution.command_id).await?;
         if let Err(error) = result.admission {
             *progress = Progress::Ended;
-            return Err(ControlError::new(error.code, OPERATION, error.message));
+            return Err(CompletionError::command(error.code, error.message));
         }
         if result.instance_id != first.instance_id {
             return invalid("The usage engine instance changed during command admission.");
@@ -153,28 +181,26 @@ impl Client {
                     completed_at: completion.completed_at,
                     output,
                 }),
-                Err(error) => Err(ControlError::new(error.code, OPERATION, error.message)),
+                Err(error) => Err(CompletionError::command(error.code, error.message)),
             };
         }
         invalid("Usage engine emitted too many unrelated events.")
     }
 }
 
-fn require_ready(status: &Status, store_schema_version: u64) -> Result<(), ControlError> {
+fn require_ready(status: &Status, store_schema_version: u64) -> Result<(), CompletionError> {
     if status
         .store_schema_version
         .is_some_and(|version| version != store_schema_version)
     {
-        return Err(ControlError::new(
+        return Err(CompletionError::command(
             ErrorCode::ProtocolMismatch,
-            OPERATION,
             "The usage engine store schema is incompatible.",
         ));
     }
     if status.readiness != Readiness::Ready {
-        return Err(ControlError::new(
+        return Err(CompletionError::command(
             ErrorCode::EngineUnavailable,
-            OPERATION,
             "The usage engine is not ready for mutations.",
         ));
     }
