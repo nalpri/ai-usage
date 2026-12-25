@@ -45,6 +45,7 @@ impl ClaudeSessions {
             retired_session_ids: std::mem::take(&mut collection.retired_session_ids),
             launches: std::mem::take(&mut collection.launch_evidence),
             skills: Some(std::mem::take(&mut collection.skill_evidence)),
+            work: None,
             warnings: std::mem::take(&mut collection.warnings),
             batches: collection,
         }))
