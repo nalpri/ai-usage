@@ -457,7 +457,8 @@ const spoilAtRandom = (database) => {
       ['parent_key', 'key-1'],
       ['observed_at', '2026-06-20 10:00'],
     ]);
-    database.run(`UPDATE jira_issue_observations SET ${column} = ? WHERE id % 5 = 0`, [value]);
+    // Two looks at one ticket cannot have the same time, so only the first one gets it.
+    database.run(`UPDATE OR IGNORE jira_issue_observations SET ${column} = ? WHERE id % 5 = 0`, [value]);
   }
   if (chance(0.05)) {
     database.run("UPDATE jira_sync_state SET state_json = '[]'");
