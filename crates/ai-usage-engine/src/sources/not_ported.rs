@@ -38,7 +38,7 @@ impl Source for NotPorted {
 
     /// Nobody asks for it, since the source is never detected.
     fn run(self: Arc<Self>, _run: Run) -> BoxFuture<'static, RunResult> {
-        Box::pin(async { Err(RunFailure::InputGone) })
+        Box::pin(async { Err(RunFailure::INPUT_GONE) })
     }
 }
 
@@ -62,11 +62,6 @@ fn program(host: &Host, name: &str, missing: &str) -> Detection {
             message: Some(missing.to_owned()),
         },
     }
-}
-
-pub(super) fn pull_requests(host: &Host) -> Detection {
-    let missing = "The GitHub CLI (gh) was not found on PATH, so pull requests cannot be observed.";
-    program(host, "gh", missing)
 }
 
 pub(super) fn jira_issues(host: &Host) -> Detection {
@@ -97,16 +92,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_source_is_only_left_out_where_its_input_is() {
-        for (id, input) in [
-            (SourceId::GithubPullRequests, "programs/gh"),
-            (SourceId::JiraIssues, "programs/acli"),
-        ] {
-            let machine = Fixture::new().await;
-            let host = machine.with_programs("programs");
-            assert_eq!(availability(&host, id), Availability::NotDetected, "{id}");
-            write(&machine.path(input));
-            assert_eq!(availability(&host, id), Availability::Unsupported, "{input}");
-        }
+        let machine = Fixture::new().await;
+        let host = machine.with_programs("programs");
+        assert_eq!(availability(&host, SourceId::JiraIssues), Availability::NotDetected);
+        write(&machine.path("programs/acli"));
+        assert_eq!(availability(&host, SourceId::JiraIssues), Availability::Unsupported);
     }
 
     #[tokio::test]
@@ -125,6 +115,6 @@ mod tests {
         let machine = Fixture::new().await;
         let source = NotPorted::new(SourceId::JiraIssues, Arc::clone(&machine.host), jira_issues);
         let (run, _progress) = run_of(SourceId::JiraIssues);
-        assert_eq!(Arc::new(source).run(run).await, Err(RunFailure::InputGone));
+        assert_eq!(Arc::new(source).run(run).await, Err(RunFailure::INPUT_GONE));
     }
 }
