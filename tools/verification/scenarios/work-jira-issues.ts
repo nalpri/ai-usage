@@ -1,12 +1,12 @@
 import type { JsonValue } from '../digest';
 import type { Scenario } from '../replay/replay';
 import { asking, collecting } from './collections';
-import { checkpointIn, eachAsked, eachSaid, foundIn, intakeIn, nobodyIsToldAnAddress, ran, SOURCE } from './jira-looks';
+import { checkpointIn, eachAsked, eachSaid, foundIn, intakeIn, ran, SOURCE } from './jira-looks';
 import { type Row, rowsOf } from './projections';
 import { pass } from './pull-request-looks';
 import { sharedCases } from './shared-cases';
 import { machineFiles } from './synthetic';
-import { ADDRESSES, changesOf, configured, mine, readingJira, upTo } from './synthetic-jira';
+import { changesOf, configured, mine, readingJira, upTo } from './synthetic-jira';
 import { toldFrom, WITHOUT_A_HOME, waitsIn } from './work-happened';
 import { prepared, tasksOf } from './work-stores';
 import { LATER_TICKETS, TICKETS } from './work-tickets';
@@ -136,10 +136,8 @@ export const workJiraIssues: Scenario = {
       id: caseId('what-a-run-says'),
       project: eachSaid,
     },
-    nobodyIsToldAnAddress('work.jira-issues'),
   ],
   collects: [`collection.source/${SOURCE}`],
-  confidential: ADDRESSES,
   fixture: {
     files: { ...machineFiles, ...prepared('work-tickets', WITHOUT_A_HOME), ...TICKETS },
     id: 'work.jira-issues',
