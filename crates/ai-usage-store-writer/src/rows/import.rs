@@ -103,7 +103,7 @@ struct Known {
 }
 
 /// A collection on its way into the store.
-struct Import<'a> {
+pub(super) struct Import<'a> {
     store: &'a Connection,
     machine: &'a RowMachine,
     now: String,
@@ -114,7 +114,11 @@ struct Import<'a> {
 }
 
 impl<'a> Import<'a> {
-    fn begin(store: &'a Connection, machine: &'a RowMachine, imported_at: Timestamp) -> Result<Self, StoreFailure> {
+    pub(super) fn begin(
+        store: &'a Connection,
+        machine: &'a RowMachine,
+        imported_at: Timestamp,
+    ) -> Result<Self, StoreFailure> {
         if machine.id.is_empty() {
             return Err(invalid_input("Machine identity must be non-empty."));
         }
@@ -129,11 +133,17 @@ impl<'a> Import<'a> {
     }
 
     fn write(&mut self, rows: Vec<UsageRow>) -> Result<(), StoreFailure> {
-        rows.into_iter().try_for_each(|row| self.write_row(row))
+        rows.into_iter().try_for_each(|row| self.write_row(row).map(drop))
     }
 
-    fn write_row(&mut self, row: UsageRow) -> Result<(), StoreFailure> {
-        let Incoming { row, savings } = &Incoming::of(row, self.machine)?;
+    /// Gives the row as it was to be stored. The store may have kept what it had.
+    pub(super) fn write_row(&mut self, row: UsageRow) -> Result<StoredRow, StoreFailure> {
+        let incoming = Incoming::of(row, self.machine)?;
+        self.write_incoming(&incoming)?;
+        Ok(incoming.row)
+    }
+
+    fn write_incoming(&mut self, Incoming { row, savings }: &Incoming) -> Result<(), StoreFailure> {
         let Self {
             store,
             machine,
@@ -193,7 +203,7 @@ impl<'a> Import<'a> {
         Ok(())
     }
 
-    fn finish(self) -> Result<RowImport, StoreFailure> {
+    pub(super) fn finish(self) -> Result<RowImport, StoreFailure> {
         if self.is_report_changed {
             advance_generation(self.store)?;
         }
@@ -252,7 +262,7 @@ fn active_date(row: &StoredRow) -> Option<String> {
     row.row().active_at().map(|instant| instant.to_string())
 }
 
-fn unwritable(error: &dyn std::error::Error) -> StoreFailure {
+pub(super) fn unwritable(error: &dyn std::error::Error) -> StoreFailure {
     StoreFailure::stated(
         StoreErrorReason::StorageFailure,
         format!("The usage row cannot be stored: {error}"),

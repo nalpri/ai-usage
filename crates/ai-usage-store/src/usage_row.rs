@@ -158,6 +158,10 @@ impl UsageRow {
         text_in(self.source(), "machineId")
     }
 
+    pub fn harness_key(&self) -> &str {
+        text_in(self.source(), "harnessKey")
+    }
+
     /// The name of the machine as SQLite holds it, or its identity when it has none.
     pub fn machine_name(&self) -> String {
         let label = text_in(self.source(), "machineLabel");
