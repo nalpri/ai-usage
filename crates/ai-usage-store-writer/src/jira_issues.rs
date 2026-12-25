@@ -7,7 +7,7 @@
 mod checkpoint;
 mod known;
 
-use ai_usage_domain::jira_issue::{Comment, IssueKey, IssueLook, comments_json};
+use ai_usage_domain::jira_issue::{IssueKey, IssueLook, comments_json};
 use ai_usage_store::{StoreError, StoreFailure};
 use rusqlite::{Connection, params};
 
@@ -22,11 +22,7 @@ const RETAINED: u32 = 5;
 /// Stores looks at issues, no two at the same one, in one transaction. One with a comment whose name has no room, or that
 /// has none, leaves everything as it is.
 pub fn import_looks(writer: &mut StoreWriter, looks: &[IssueLook]) -> Result<(), StoreError> {
-    let is_storable = |look: &&IssueLook| {
-        let found = look.found.as_ref().ok();
-        found.is_none_or(|found| found.comments.iter().all(Comment::is_storable))
-    };
-    let looks: Vec<_> = looks.iter().filter(is_storable).collect();
+    let looks: Vec<_> = looks.iter().filter(|look| look.is_storable()).collect();
     writer.transaction(IMPORT, |store| {
         for look in &looks {
             insert(store, look)?;

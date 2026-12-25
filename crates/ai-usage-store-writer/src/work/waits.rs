@@ -12,11 +12,11 @@ use ai_usage_domain::pull_request::{PullRequestLink, PullRequestLook, State};
 use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::cut;
 use ai_usage_platform::time_zone;
-use ai_usage_store::{StoreError, StoreFailure};
+use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::Timestamp;
 use rusqlite::{Connection, Rows, params};
 
-use super::threads::{Happened, Thread, Wait, WaitKind, kept_id, note, refused, touch};
+use super::threads::{Happened, Thread, Wait, WaitKind, broken, kept_id, note, refused, touch};
 use crate::StoreWriter;
 
 const READ_WAITS: &str = "queryWorkThreadWaitCandidates";
@@ -243,7 +243,8 @@ pub fn end_waits_for_reviews(
 }
 
 /// The same for the tasks that wait for another status of an issue. One whose status is told without a look from the time
-/// of the wait that shows another one is among those of which nobody can tell.
+/// of the wait that shows another one is among those of which nobody can tell. While one waits, all of
+/// them are refused with a look that the store does not take.
 pub fn end_waits_for_issues(
     writer: &mut StoreWriter,
     machine_id: &str,
@@ -251,6 +252,10 @@ pub fn end_waits_for_issues(
     looks: &[IssueLook],
     now: Timestamp,
 ) -> Result<u64, StoreError> {
+    if !waiting.is_empty() && !looks.iter().all(IssueLook::is_storable) {
+        let message = "Invalid Jira wait observation".to_owned();
+        return writer.transaction(END_WAITS, |_| Err(broken(StoreErrorReason::InvalidInput, message)));
+    }
     let seen = looks.iter().filter_map(|look| {
         let found = look.found.as_ref().ok()?;
         let fact = Fact {

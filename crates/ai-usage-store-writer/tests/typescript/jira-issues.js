@@ -275,7 +275,13 @@ const RULES = {
         'KEY-1': { comments: [{ ...COMMENT, id: 'x'.repeat(256) }] },
         'KEY-2': { comments: [{ ...COMMENT, id: 'x'.repeat(257) }] },
         'KEY-3': { comments: [COMMENT, { ...COMMENT, id: ' ' }] },
-        'KEY-4': { comments: [], handedOff: true, parentKey: 'KEY-1', sprint: 'Spring', url: 'https://jira/KEY-4' },
+        'KEY-4': {
+          comments: [],
+          handedOff: true,
+          parentKey: 'KEY-1',
+          sprint: 'Spring',
+          url: 'https://garden.atlassian.net/browse/KEY-4',
+        },
       },
     }),
   ],
@@ -332,6 +338,16 @@ const RULES = {
       waits(db, 'a', linkOf('KEY-12'));
       showed(db, 30, 'To do');
       return { ...showing({ status: 'Done' }), meanwhile: 'UPDATE work_threads SET follow_revision = 2' };
+    },
+  ],
+  'while a task waits, a look that is left out stops the run': [
+    (db) => {
+      waits(db, 'a', linkOf('KEY-12'));
+      showed(db, 30, 'To do');
+      return {
+        assigned: keyed(1),
+        shows: { 'KEY-1': { comments: [{ ...COMMENT, id: '' }] }, 'KEY-12': { status: 'Done' } },
+      };
     },
   ],
   'a wait that cannot be read stops everything': [
@@ -489,7 +505,7 @@ const linkedIssues = async (dbPath, most) => {
   if ('failure' in pullRequests) {
     return pullRequests;
   }
-  const parsed = ({ links }) => links.flatMap(({ key, kind }) => parseWorkThreadLinkKey(kind, key) ?? []);
+  const parsed = (listed) => listed.links.flatMap(({ key, kind }) => parseWorkThreadLinkKey(kind, key) ?? []);
   const links = parsed(pullRequests);
   let items = [];
   if (links.length > 0) {
@@ -508,13 +524,11 @@ const linkedIssues = async (dbPath, most) => {
   };
 };
 
-const lookAt = (key, { now, shows }) => ({
-  ...SHOWN,
-  ...shows[key],
-  key,
-  machineId: DESK,
-  observedAt: iso(now),
-});
+const lookAt = (key, { now, shows }) => {
+  const shown = { ...SHOWN, ...shows[key], key, machineId: DESK, observedAt: iso(now) };
+  // The source knows no category of an issue without a status.
+  return shown.status === null ? { ...shown, statusCategory: null } : shown;
+};
 
 /** Does what a run does, one step after another, and gives what each one found. */
 const act = async (dbPath, facts) => {
@@ -566,8 +580,18 @@ const act = async (dbPath, facts) => {
   let unproven = 0;
   const steps = [
     () => importJiraIssueObservations({ dbPath, observations: looks }),
-    () =>
-      applyWorkThreadWaitObservations({ candidates: waiting.candidates, dbPath, jiraIssues: looks, machineId, now }),
+    ...(waiting.candidates.length === 0
+      ? []
+      : [
+          () =>
+            applyWorkThreadWaitObservations({
+              candidates: waiting.candidates,
+              dbPath,
+              jiraIssues: looks,
+              machineId,
+              now,
+            }),
+        ]),
     () => settleJiraSync({ dbPath, machineId, pendingKeys, state: sync.state }),
     ...(facts.assigned === null
       ? []

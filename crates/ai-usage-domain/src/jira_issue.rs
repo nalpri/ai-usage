@@ -102,6 +102,12 @@ pub struct IssueLook {
 }
 
 impl IssueLook {
+    /// Whether a reader of the store takes it: one with a comment whose name is too long, or says nothing, has none.
+    pub fn is_storable(&self) -> bool {
+        let found = self.found.as_ref().ok();
+        found.is_none_or(|found| found.comments.iter().all(Comment::has_a_name))
+    }
+
     pub const fn outcome(&self) -> &'static str {
         match &self.found {
             Ok(_) => "observed",
@@ -165,8 +171,7 @@ pub struct Comment {
 }
 
 impl Comment {
-    /// Whether the store has room for its name.
-    pub fn is_storable(&self) -> bool {
+    fn has_a_name(&self) -> bool {
         !is_longer(&self.id, MAX_COMMENT_ID) && !trimmed(&self.id).is_empty()
     }
 }

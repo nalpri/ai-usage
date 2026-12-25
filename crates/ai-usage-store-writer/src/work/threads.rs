@@ -205,7 +205,7 @@ pub(super) fn refused(what: &str) -> StoreFailure {
     broken(StoreErrorReason::Corrupt, format!("Invalid stored work thread {what}"))
 }
 
-fn broken(reason: StoreErrorReason, message: String) -> StoreFailure {
+pub(super) fn broken(reason: StoreErrorReason, message: String) -> StoreFailure {
     StoreFailure::Stated {
         reason,
         message,
