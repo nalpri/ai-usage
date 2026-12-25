@@ -99,7 +99,8 @@ fn of_exports(home: &Path, now: Instant, exports: &CursorExports) -> Collected {
     Collected {
         row_count,
         rows,
-        retired: Vec::new(),
+        // The engine retires none, which its own tests hold it to.
+        retired: None,
         warnings,
         told: json!({"reproduced": reproduced, "turns": turns}),
     }

@@ -320,16 +320,19 @@ impl Session {
     }
 
     /// The row, with the requests that it holds, unless there are too many.
-    pub(super) fn held_row(self, now: Instant) -> HeldRow {
+    pub(super) fn held_row(self, folders: &[String], read_at: Instant) -> HeldRow {
         let has_too_many_turns = self.has_too_many_turns();
         let (row, turns) = match self {
-            Self::Conversation(conversation) => (conversation.row(now), None),
+            Self::Conversation(conversation) => (conversation.row(folders, read_at), None),
             Self::Exported {
                 conversation,
                 turns,
                 is_ambiguous,
-            } => (turns.row_of(conversation.row(now), is_ambiguous, now), Some(turns)),
-            Self::Orphan(turns) => (turns.row(now), Some(turns)),
+            } => {
+                let row = conversation.row(folders, read_at);
+                (turns.row_of(row, is_ambiguous, read_at), Some(turns))
+            }
+            Self::Orphan(turns) => (turns.row(read_at), Some(turns)),
         };
         let turns = turns.filter(|_| !has_too_many_turns);
         HeldRow {

@@ -26,7 +26,7 @@ fn collected(home: &Path, now: Instant, _: &Value) -> Collected {
     });
     Collected {
         row_count: found.row_count(),
-        retired: std::mem::take(&mut found.retired_session_ids),
+        retired: Some(std::mem::take(&mut found.retired_session_ids)),
         warnings: warnings.collect(),
         rows: found.flatten().collect(),
         told: Value::Null,

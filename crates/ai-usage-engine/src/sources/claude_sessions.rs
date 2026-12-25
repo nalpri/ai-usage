@@ -83,6 +83,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
+    use ai_usage_platform::event_log::Cause;
     use rusqlite::Connection;
     use serde_json::{Value, json};
 
@@ -273,10 +274,15 @@ mod tests {
                 holder.execute_batch("ROLLBACK").unwrap();
             };
             let (result, ()) = tokio::join!(used.run(), leaving);
-            // When it is seen at all, it is told.
+            // The home is gone, or it went away while it was listed. A report always has a warning, be it the one about the
+            // settings alone.
+            let unlisted = Cause::new("LocalHistoryError").with_operation("readDir");
             match result {
                 Ok(report) => assert_ne!(report.warnings, []),
-                Err(failure) => assert_eq!(failure, RunFailure::InputGone),
+                Err(failure) => assert!(
+                    [RunFailure::InputGone, RunFailure::Failed(unlisted)].contains(&failure),
+                    "{failure:?}"
+                ),
             }
             assert_eq!(used.stored(), stored);
             fs::rename(used.machine.path("elsewhere"), used.machine.path(".claude")).unwrap();

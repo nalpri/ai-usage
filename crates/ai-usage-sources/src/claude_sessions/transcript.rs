@@ -146,8 +146,9 @@ impl Session {
 
     /// The tokens of its row, which are the ones of its models. Unlike `tokens` they leave out no answer, however large.
     pub(super) fn tokens_of_row(&self) -> u64 {
-        let tokens = self.segments.iter().map(|segment| segment.tokens().total());
-        tokens.fold(0, u64::saturating_add)
+        let mut all = ModelSegment::empty(String::new());
+        self.segments.iter().for_each(|segment| all.add(segment));
+        all.tokens().total()
     }
 }
 
@@ -493,6 +494,32 @@ mod tests {
             (segment.tokens().fresh(), segment.tokens().total()),
             (u64::MAX, u64::MAX)
         );
+    }
+
+    /// What the TypeScript application ranks two copies of these by, of which the second has one answer more.
+    #[test]
+    fn the_tokens_of_a_row_are_added_as_its_counters_are() {
+        let answer = |id: &str, model: &str, input: u64, output: u64| {
+            ANSWER
+                .replace("\"id\":\"m\"", &format!("\"id\":\"{id}\""))
+                .replace("opus-4-8", model)
+                .replace("\"input_tokens\":1", &format!("\"input_tokens\":{input}"))
+                .replace("\"output_tokens\":2", &format!("\"output_tokens\":{output}"))
+        };
+        let mut answers = vec![
+            answer("one", "opus-4-8", 9_007_199_254_740_991, 0),
+            answer("two", "opus-4-8", 0, 1),
+            answer("three", "sonnet-5", 0, 1),
+        ];
+        let tokens = |answers: &[String]| {
+            let lines: Vec<&str> = std::iter::once(REQUEST)
+                .chain(answers.iter().map(String::as_str))
+                .collect();
+            session(&lines, &TimeZone::UTC).tokens_of_row()
+        };
+        assert_eq!(tokens(&answers), 9_007_199_254_740_992);
+        answers.push(answer("four", "opus-4-8", 0, 1));
+        assert_eq!(tokens(&answers), 9_007_199_254_740_994);
     }
 
     /// JSON can say it, and the golden transcripts cannot.

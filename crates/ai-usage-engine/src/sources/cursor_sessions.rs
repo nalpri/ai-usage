@@ -304,6 +304,16 @@ mod tests {
         let stopped = Arc::clone(&used.source).run(run).await;
         assert_eq!(stopped, Err(RunFailure::Stopped));
         assert_eq!(used.stored(), []);
+
+        // The rows are made, and wait for the store.
+        let (run, mut progress) = run_of(SOURCE);
+        let cancellation = run.cancellation.clone();
+        let mut running = Arc::clone(&used.source).run(run);
+        let turn = used.machine.until_it_imports(&mut running, &mut progress).await;
+        cancellation.cancel();
+        turn.end().await;
+        assert_eq!(running.await, Err(RunFailure::Stopped));
+        assert_eq!(used.stored(), []);
         assert_eq!(used.run().await.unwrap().output_count, 1);
     }
 
@@ -332,8 +342,9 @@ mod tests {
     async fn every_export_is_read_once_and_in_its_turn() {
         let used = Used::new().await;
         let resolve = |name: &str| used.machine.host.files.resolve(name);
-        // The same place, and a third name for it that the application takes for another one.
-        let absolute = format!("{}/./one.csv", resolve("").display());
+        // The same place, and a third name for it that the application takes for another one. The directory that it goes
+        // through is not there.
+        let absolute = format!("{}/gone/../one.csv", resolve("").display());
         used.configure(&json!({
             "usageExportDir": "exports",
             "usageExportPaths": ["one.csv", "./one.csv", absolute, absolute],

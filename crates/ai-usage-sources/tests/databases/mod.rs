@@ -27,7 +27,8 @@ pub(crate) struct Collected {
     /// How many rows were announced.
     pub(crate) row_count: usize,
     pub(crate) rows: Vec<UsageRow>,
-    pub(crate) retired: Vec<String>,
+    /// `None` for a harness of which nothing is ever retired.
+    pub(crate) retired: Option<Vec<String>>,
     /// Of each its operation, its records and the unknown types that it names.
     pub(crate) warnings: Vec<Value>,
     /// What only this harness tells.
@@ -50,7 +51,7 @@ struct Pass {
     #[serde(default)]
     asked: Value,
     changes: Vec<Change>,
-    retired: Vec<String>,
+    retired: Option<Vec<String>>,
     rows: Vec<String>,
     #[serde(default)]
     told: Value,
@@ -183,7 +184,7 @@ impl Pass {
         let warnings: Vec<String> = warnings.iter().map(Value::to_string).collect();
         let expected: Vec<String> = self.warnings.iter().map(Value::to_string).collect();
         first_difference("row", &self.rows, &rows)
-            .or_else(|| first_difference("retired", &self.retired, &retired))
+            .or_else(|| (self.retired != retired).then(|| format!("retired {retired:?}, not {:?}", self.retired)))
             .or_else(|| first_difference("warning", &expected, &warnings))
             .or_else(|| (told != self.told).then(|| format!("told: expected {}, found {told}", self.told)))
             .or_else(|| (row_count != rows.len()).then(|| format!("{row_count} rows were announced")))

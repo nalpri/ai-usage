@@ -63,8 +63,10 @@ const collect = async (home, changes) => {
     collectCursorResult().pipe(Effect.provideService(LocalHistoryStorage, storage)),
   );
   const { retiredSourceSessionIds, rows, warnings } = collected;
+  if (retiredSourceSessionIds.length > 0) {
+    throw new Error('A Session of Cursor was retired');
+  }
   return {
-    retired: retiredSourceSessionIds,
     // As the engine imports them.
     rows: rows
       .map(stripProjectPath)

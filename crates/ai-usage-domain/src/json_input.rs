@@ -25,7 +25,8 @@ use std::hash::{BuildHasher as _, RandomState};
 use std::sync::LazyLock;
 
 use serde::de::{
-    DeserializeOwned, DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor,
+    self, DeserializeOwned, DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Unexpected,
+    Visitor,
 };
 use serde_json::{Map, Value};
 
@@ -125,7 +126,10 @@ impl<'names> Visitor<'_> for OneOf<'names> {
         formatter.write_str("a name")
     }
 
-    fn visit_str<E>(self, name: &str) -> Result<Self::Value, E> {
+    fn visit_str<E: de::Error>(self, name: &str) -> Result<Self::Value, E> {
+        if name == *OUT_OF_RANGE {
+            return Err(E::invalid_type(Unexpected::Float(f64::INFINITY), &"an object"));
+        }
         Ok(self.0.iter().copied().find(|known| *known == name))
     }
 }
@@ -574,6 +578,7 @@ mod tests {
         assert_eq!(members(&whole.to_string(), &["a"], 3).unwrap(), whole);
         assert_eq!(members(&whole.to_string(), &["a"], 0).unwrap(), json!({ "a": [] }));
         assert!(is_out_of_range(&members(r#"{"a":1e999}"#, &["a"], 1).unwrap()["a"]));
+        assert!(members("1e999", &["a"], 1).is_err());
         for text in [
             "[]",
             "1",

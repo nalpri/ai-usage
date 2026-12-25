@@ -131,7 +131,8 @@ pub struct CursorCollection {
     /// Rows that a collection before this one gave, and whose requests are in others now.
     pub reproduced: Vec<ReproducedRow>,
     sessions: std::vec::IntoIter<Session>,
-    now: Instant,
+    folders: Vec<String>,
+    read_at: Instant,
 }
 
 impl CursorCollection {
@@ -146,21 +147,24 @@ impl Iterator for CursorCollection {
 
     fn next(&mut self) -> Option<Vec<HeldRow>> {
         let sessions = self.sessions.by_ref().take(ROWS_IN_A_BATCH);
-        let rows: Vec<HeldRow> = sessions.map(|session| session.held_row(self.now)).collect();
+        let rows: Vec<HeldRow> = sessions
+            .map(|session| session.held_row(&self.folders, self.read_at))
+            .collect();
         (!rows.is_empty()).then_some(rows)
     }
 }
 
 impl CursorCollection {
     /// Of which nothing is known but what the database says.
-    fn of(conversations: Vec<Conversation>, now: Instant) -> Self {
+    fn of(conversations: Vec<Conversation>, read_at: Instant) -> Self {
         let sessions: Vec<Session> = conversations.into_iter().map(Session::Conversation).collect();
         Self {
             warnings: Vec::new(),
             turns: None,
             reproduced: Vec::new(),
             sessions: sessions.into_iter(),
-            now,
+            folders: Vec::new(),
+            read_at,
         }
     }
 
@@ -169,7 +173,7 @@ impl CursorCollection {
         conversations: Vec<Conversation>,
         files: &[ExportFile],
         rules: ReconcileRules,
-        now: Instant,
+        read_at: Instant,
         cancellation: &CancellationToken,
     ) -> Result<Self, HistoryFault> {
         let windows = Windows::of(&conversations, rules);
@@ -177,7 +181,7 @@ impl CursorCollection {
         let sessions = reconcile(conversations, requests, &windows, rules, cancellation)?;
         let mut warnings = Vec::new();
         let of_nobody = sessions.iter().filter_map(Session::of_nobody);
-        let reproduced = earlier_rows(files, of_nobody, &windows, rules, now, cancellation);
+        let reproduced = earlier_rows(files, of_nobody, &windows, rules, read_at, cancellation);
         let reproduced = reproduced.unwrap_or_else(|skipped| {
             warnings.push(skipped);
             Vec::new()
@@ -197,7 +201,8 @@ impl CursorCollection {
             }),
             reproduced,
             sessions: sessions.into_iter(),
-            now,
+            folders: Vec::new(),
+            read_at,
         })
     }
 }
@@ -267,30 +272,32 @@ pub fn collect(
     // Nothing that is kept depends on the zone of a date, as Cursor writes none.
     let mut known = KnownDatabases::open(&places.cache, CACHE_VERSION, &TimeZone::UTC, database.is_some());
     let mut warnings = Vec::new();
-    let mut reading = Some(Reading::default());
+    let mut reading = Some(Reading::of_nothing(now));
     if let Some(database) = database {
         // What failed there may not fail the next time, and nothing of the database tells.
         let is_whole = |reading: &Reading| reading.unread_folders.is_empty();
-        match known.reading_of(database, now, is_whole, |path| read(path, places, cancellation)) {
-            Ok(found) => reading = Some(found),
+        reading = match known.reading_of(database, now, is_whole, |path| read(path, places, now, cancellation)) {
+            Ok(found) => Some(found),
             Err(unread) => {
-                reading = None;
                 warnings.push(CollectionWarning {
                     operation: unread.operation(),
                     detail: format!("the database {}: {unread}", database.display()),
                     ..CollectionWarning::default()
                 });
+                None
             }
-        }
+        };
     }
     known.finish(|path| database != Some(path));
     let is_database_read = reading.is_some();
     let Reading {
+        at: read_at,
         conversations,
+        folders,
         mut refused_records,
         folders_beyond,
         unread_folders,
-    } = reading.unwrap_or_default();
+    } = reading.unwrap_or_else(|| Reading::of_nothing(now));
     warnings.extend(folders_beyond.map(|detail| CollectionWarning {
         operation: "cursor.workspaceStorage",
         detail,
@@ -301,8 +308,8 @@ pub fn collect(
     refused_records += requests.refused_lines;
     warnings.extend(requests.warnings);
     let collection = match requests.files {
-        None => CursorCollection::of(conversations, now),
-        Some(files) => CursorCollection::with_requests(conversations, &files, exports.rules, now, cancellation)
+        None => CursorCollection::of(conversations, read_at),
+        Some(files) => CursorCollection::with_requests(conversations, &files, exports.rules, read_at, cancellation)
             .map_err(|fault| fault.at(&places.cache))?,
     };
     warnings.extend(collection.warnings);
@@ -313,20 +320,29 @@ pub fn collect(
         ..CollectionWarning::default()
     }));
     // It costs nothing but time.
-    warnings.extend(known.warning());
+    warnings.extend(known.warning().filter(|_| is_database_read));
     // Whatever failed, it may have failed for that.
     go_on(cancellation).map_err(|fault| fault.at(&places.cache))?;
-    Ok(CursorCollection { warnings, ..collection })
+    Ok(CursorCollection {
+        warnings,
+        folders,
+        ..collection
+    })
 }
 
-fn read(database: &Path, places: &CursorPlaces, cancellation: &CancellationToken) -> Result<Reading, Unread> {
+fn read(
+    database: &Path,
+    places: &CursorPlaces,
+    now: Instant,
+    cancellation: &CancellationToken,
+) -> Result<Reading, Unread> {
     let look = |connection: &_| reading::read(connection, cancellation);
     let records = foreign_database::read(database, cancellation, look)?;
     let folders = match first_of(&places.folders) {
-        Some(storage) => Folders::below(storage, cancellation)?,
+        Some(storage) => Folders::below(storage, &|id| records.has(id), cancellation)?,
         None => Folders::default(),
     };
-    Ok(records.reading(folders))
+    Ok(records.reading(folders, now))
 }
 
 #[cfg(test)]
@@ -404,6 +420,14 @@ mod tests {
             collect(&self.places, &exports, &TimeZone::UTC, long_after(), cancellation)
         }
 
+        /// The price of its only Session, collected so many hours after the moment of the other tests.
+        fn price_after(&self, hours: i64) -> f64 {
+            let now = Instant::from_ms(long_after().ms() + hours * 3_600_000).unwrap();
+            let exports = CursorExports::default();
+            let found = collect(&self.places, &exports, &TimeZone::UTC, now, &CancellationToken::new());
+            found.unwrap().flatten().next().unwrap().row.cost_approx
+        }
+
         fn collected(&self) -> CursorCollection {
             self.collect(&CancellationToken::new()).unwrap()
         }
@@ -455,7 +479,7 @@ mod tests {
             reading::read(&connection, &cancellation),
             Err(Unread::Cancelled)
         ));
-        let folders = Folders::below(&home.places.folders[0], &cancellation);
+        let folders = Folders::below(&home.places.folders[0], &|_| true, &cancellation);
         assert!(matches!(folders, Err(Unread::Cancelled)));
     }
 
@@ -475,6 +499,45 @@ mod tests {
         let found = home.collected();
         assert_eq!((found.row_count(), found.warnings.as_slice()), (2, [].as_slice()));
         assert_eq!(home.projects(), ["one", ""]);
+    }
+
+    /// Nobody knows when it was held, and this model costs twice as much at some hours.
+    #[test]
+    fn a_conversation_without_a_date_keeps_its_first_price() {
+        let undated = || {
+            let home = Home::with_sessions(1);
+            home.write(
+                r#"INSERT INTO cursorDiskKV VALUES
+                ('composerData:s00001', '{"modelConfig":{"modelName":"deepseek-flash"}}'),
+                ('bubbleId:s00001:b', '{"tokenCount":{"inputTokens":999999}}');"#,
+            );
+            home
+        };
+        let (at_the_peak, later) = (undated(), undated());
+        let (peak_price, price) = (at_the_peak.price_after(6), later.price_after(10));
+        assert!(peak_price > price, "{peak_price} {price}");
+        assert_eq!(at_the_peak.price_after(10).to_bits(), peak_price.to_bits());
+        assert_eq!(later.price_after(6).to_bits(), price.to_bits());
+        // It is read again, and priced as of now.
+        at_the_peak.write("CREATE TABLE other (value)");
+        assert_eq!(at_the_peak.price_after(10).to_bits(), price.to_bits());
+    }
+
+    /// The path of a folder can be long, and its list can name every conversation that there ever was.
+    #[test]
+    fn a_folder_is_kept_once_and_only_for_known_conversations() {
+        let home = Home::with_sessions(3);
+        home.open_folder("a", "none");
+        home.open_folder("b", "s00001");
+        let list = r#"{"allComposers":[{"composerId":"s00001"},{"composerId":"s00002"},{"composerId":"s00003"}]}"#;
+        Home::write_to(
+            &home.open_folder("c", "s00002").join("state.vscdb"),
+            &format!("UPDATE ItemTable SET value = '{list}';"),
+        );
+        let found = home.collected();
+        assert_eq!(found.folders, ["/work/b", "/work/c"]);
+        let projects: Vec<_> = found.flatten().map(|held| held.row.project).collect();
+        assert_eq!(projects, ["b", "c", "c"]);
     }
 
     #[test]
@@ -531,6 +594,9 @@ mod tests {
         let home = Home::with_sessions(1);
         fs::create_dir_all(&home.places.cache).unwrap();
         assert_eq!(home.operations(), ["collectionCache.unreadable"]);
+        // It has nothing to do with a database that cannot be read.
+        fs::write(home.database(), "no database").unwrap();
+        assert_eq!(home.operations(), ["openDatabase"]);
         fs::remove_file(home.database()).unwrap();
         assert!(!home.places.exists());
         assert!(home.operations().is_empty());
