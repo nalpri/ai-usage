@@ -10,6 +10,8 @@ import {
 } from '@ai-usage/api-client/report';
 import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
 import { fleet, setMachineLabel } from '@ai-usage/api-client/sync';
+import { detail, list } from '@ai-usage/api-client/workThreads';
+import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { ReportActivityCell } from '@ai-usage/report-core/report-activity-range';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
 import type { SessionOrigin } from '@ai-usage/report-core/session-query';
@@ -53,12 +55,15 @@ type Asked<Value> = {
 };
 
 /**
- * The API bounds a version to the one there is, and gives a cell of the activity (day, hour, Sessions) as a list of three
- * numbers. A type tells neither, so they are a number and a list of numbers here. The client checks both.
+ * The API bounds a version to the one there is, gives a cell of the activity (day, hour, Sessions) as a list of three
+ * numbers, and writes a moment in one form. A type tells none of it, so they are a number, a list of numbers and a text
+ * here. The client checks them.
  */
 type Told<Value> = Value extends ReportActivityCell
   ? readonly number[]
-  : { readonly [Key in keyof Value]: Key extends 'schemaVersion' ? number : Told<Value[Key]> };
+  : Value extends CanonicalInstant
+    ? string
+    : { readonly [Key in keyof Value]: Key extends 'schemaVersion' ? number : Told<Value[Key]> };
 
 /** Each procedure of the contract that is there takes the same input and gives the same answer. */
 type Served<Procedure> = Procedure extends (input: infer Input, ...rest: never[]) => Promise<infer Answer>
@@ -72,6 +77,7 @@ const served = {
   report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
   session: { campaignChildren, lookup, neighbors, page },
   sync: { fleet, setMachineLabel },
+  workThreads: { detail, list },
 } satisfies Served<WebContractClient>;
 
 const decodePublicErrorData = decodeOwned(PublicErrorData);

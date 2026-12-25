@@ -11,7 +11,7 @@ import { runPromise } from 'effect/Effect';
 const MINUTE_MS = 60 * 1000;
 const HOUR = 60;
 const DAY = 24 * HOUR;
-const LOCAL_MACHINE = { id: 'machine-one', label: 'Machine one' };
+export const LOCAL_MACHINE = { id: 'machine-one', label: 'Machine one' };
 const OTHER_MACHINE = { id: 'machine-two', label: 'Machine two' };
 
 /** More than the one page of a campaign that a browser asks for at first. */
