@@ -192,7 +192,7 @@ const SUGGESTED = [
 const LOOKED_AT = '2026-07-08T10:08:00.000Z';
 /** What was found, and what follows from it. */
 const FOUND = [
-  // One pull request by two spellings of its number: its steps are there once, and it counts once after the end.
+  // One pull request by two spellings of its number: its steps are there once.
   task(1001, { pulls: [pull('02113'), pull(2113)] }),
   task(1002, { pulls: [pull('02100')] }),
   // Its merge closed it a minute later at most.
@@ -342,6 +342,13 @@ const STARTED = [
   served(3161, { harness: 'claude' }),
 ].join('\n');
 
+/** One pull request by two spellings of its number counts once after the end. */
+export const ENDED = task(1001, {
+  done_at: '2026-07-01T09:00:00.000Z',
+  follow_state: 'done',
+  pulls: [pull('011'), pull(11)],
+});
+
 export const CASES = [SUGGESTED, FOUND, STARTED].join('\n');
 
 const members = (count) =>
@@ -358,9 +365,20 @@ const markers = (count) =>
     pullRequest(3100, { head_ref: 'SHOP-3001/SHOP-3002' }),
   ].join('\n');
 /** At a bound of the contract, and past it. */
+/** A pull request whose host or whose repository is this long. A command takes a link to it. */
+const longPull = (host, repository) =>
+  `${'h'.repeat(host) || 'github.com'}/example/${'r'.repeat(repository && repository - 8) || 'shop'}#1`;
 export const BOUNDS = {
   // Without a report, the last look at Claude Desktop is the only one at a Session.
-  fits: [NO_REPORT, OF_DESKTOP, members(8), markers(62).replaceAll(taskId(1100), taskId(1200))].join('\n'),
+  fits: [
+    NO_REPORT,
+    OF_DESKTOP,
+    members(8),
+    markers(62).replaceAll(taskId(1100), taskId(1200)),
+    task(1201, { pulls: [longPull(512, 0), longPull(0, 512)] }),
+  ].join('\n'),
+  'a host of 513 units': task(1201, { pulls: [longPull(513, 0)] }),
+  'a repository of 513 units': task(1201, { pulls: [longPull(0, 513)] }),
   'a member without a title': `${members(1)} UPDATE work_threads SET title = '' WHERE thread_id = '${taskId(1101)}';`,
   'a merge state without a word': "UPDATE pull_request_observations SET merge_state_status = '';",
   'a message of 513 units': `UPDATE work_fact_run_state SET message = '${'é'.repeat(513)}';`,
