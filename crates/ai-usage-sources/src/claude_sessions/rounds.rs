@@ -388,10 +388,7 @@ impl Answers {
             // One answer after the other, for a sum of doubles depends on its order.
             segment.cost_approx += rates.map_or(0.0, |rates| rates.cost(&answer.tokens));
             segment.cost_known &= rates.is_some();
-            segment.tok_cr = segment.tok_cr.saturating_add(answer.tokens.cache_read);
-            segment.tok_cw = segment.tok_cw.saturating_add(answer.tokens.cache_write);
-            segment.tok_in = segment.tok_in.saturating_add(answer.tokens.input);
-            segment.tok_out = segment.tok_out.saturating_add(answer.tokens.output);
+            segment.count(&answer.tokens);
         }
         segments
     }

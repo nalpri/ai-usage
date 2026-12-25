@@ -6,6 +6,8 @@
 mod checkouts;
 mod claude_sessions;
 mod codex_sessions;
+mod codex_work;
+mod cursor_sessions;
 mod desktop_sessions;
 mod executor_capabilities;
 #[cfg(test)]
@@ -27,6 +29,7 @@ use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_control::source_control::{Availability, Progress, Reason, ReasonCode, Warning};
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::event_log::{Cause, Within};
+use ai_usage_sources::input::HistoryError;
 use ai_usage_sources::quota::{LiveQuota, QuotaHost};
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
@@ -40,6 +43,7 @@ use crate::{events, report};
 use checkouts::{Checkouts, LookedAt};
 use claude_sessions::ClaudeSessions;
 use codex_sessions::CodexSessions;
+use cursor_sessions::CursorSessions;
 use desktop_sessions::DesktopSessions;
 use executor_capabilities::ExecutorCapabilities;
 use not_ported::NotPorted;
@@ -71,6 +75,7 @@ fn source(id: SourceId, host: Arc<Host>, looked_at: LookedAt) -> Arc<dyn Source>
         SourceId::ClaudeSessions => return Arc::new(ClaudeSessions::new(host)),
         SourceId::CodexSessions => return Arc::new(CodexSessions::new(host)),
         SourceId::OpencodeSessions => return Arc::new(OpencodeSessions::new(host)),
+        SourceId::CursorSessions => return Arc::new(CursorSessions::new(host)),
         SourceId::ClaudeDesktopSessions => return Arc::new(DesktopSessions::new(host, looked_at)),
         SourceId::CodexUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Codex, host)),
         SourceId::ClaudeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Claude, host)),
@@ -78,7 +83,6 @@ fn source(id: SourceId, host: Arc<Host>, looked_at: LookedAt) -> Arc<dyn Source>
         SourceId::ExecutorsCapabilities => return Arc::new(ExecutorCapabilities::new(host)),
         SourceId::RtkSavings => return Arc::new(RtkSource::new(host)),
         SourceId::CheckoutsStatus => return Arc::new(Checkouts::new(host, looked_at)),
-        SourceId::CursorSessions => not_ported::cursor,
         SourceId::GithubPullRequests => not_ported::pull_requests,
         SourceId::JiraIssues => not_ported::jira_issues,
     };
@@ -212,11 +216,19 @@ pub(crate) struct RunReport {
 pub(crate) enum RunFailure {
     /// The input was there when the source was detected, and is not any more.
     InputGone,
+    /// The run reads settings that make no sense. Somebody has to put them right.
+    Misconfigured,
     /// Why, for the log of events. The journal knows it already.
     Failed(Cause),
     TimedOut,
     /// The run was cancelled.
     Stopped,
+}
+
+impl From<HistoryError> for RunFailure {
+    fn from(error: HistoryError) -> Self {
+        Self::Failed(events::of_history(&error))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
