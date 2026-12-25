@@ -147,6 +147,12 @@ export const array =
     return null;
   };
 
+/** The check of a type inside itself. */
+export const later =
+  <T>(check: () => Check<T>): Check<T> =>
+  (value) =>
+    check()(value);
+
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
