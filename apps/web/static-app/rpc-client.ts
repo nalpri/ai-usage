@@ -96,18 +96,29 @@ export class UnreachableServerError extends TypeError {
   }
 }
 
+/** An answer that is not of the shape that the API describes. No server told a failure, so the pages must not say that one did. */
+export class UnreadableAnswerError extends Error {
+  override readonly name = 'UnreadableAnswerError';
+
+  constructor({ message }: Failure) {
+    super(message);
+  }
+}
+
 /** What the current client rejects with, for the same thing seen by the pages. */
 const rejectionOf = (path: readonly string[], failure: Failure, status: number | null): Error => {
   if (status === null) {
     return new UnreachableServerError(failure);
+  }
+  if (status < 400) {
+    return new UnreadableAnswerError(failure);
   }
   const { code, data, message } = failure;
   return new ORPCError(code, {
     data,
     defined: isDeclared(path, failure),
     message,
-    // An answer of another shape may come with a status that is none of an error.
-    ...(status < 400 ? {} : { status }),
+    status,
   });
 };
 
