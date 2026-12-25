@@ -26,8 +26,9 @@ const MAX_BLOCKERS: usize = 12;
 /// The UTF-16 units of a title inside a sentence.
 const MAX_TITLE_IN_SENTENCE: usize = 60;
 
-/// The branch of each pull request, as the last look that succeeded found it.
-const LATEST_HEADS: &str = "latest AS (
+/// The branch of each pull request, as the last look that succeeded found it. They are found once, and a cross join looks
+/// each link up in them.
+const LATEST_HEADS: &str = "latest AS MATERIALIZED (
   SELECT lower(host) || '/' || lower(repository) || '#' || number AS link_key, head_ref,
     ROW_NUMBER() OVER (PARTITION BY lower(host), lower(repository), number ORDER BY observed_at DESC, id DESC) AS rank
   FROM pull_request_observations WHERE machine_id = ?1 AND outcome = 'observed'
@@ -67,7 +68,7 @@ impl Followers {
                  SELECT t.*, latest.head_ref AS routed_head_ref FROM work_threads t
                  JOIN work_thread_links l
                    ON l.thread_id = t.thread_id AND l.kind = 'pull-request' AND l.detached_at IS NULL
-                 JOIN latest ON latest.link_key = lower(l.link_key) AND latest.rank = 1
+                 CROSS JOIN latest ON latest.link_key = lower(l.link_key) AND latest.rank = 1
                  WHERE t.machine_id = ?1 AND (t.intent IS NULL OR t.intent != 'review')
                    AND latest.head_ref LIKE '%' || ?2 || '%'"
             ),
@@ -334,7 +335,7 @@ fn by_ticket(store: &Connection, machine_id: &str) -> Result<Vec<(String, Vec<St
         "WITH {LATEST_HEADS}
          SELECT t.thread_id, latest.head_ref FROM work_threads t
          JOIN work_thread_links l ON l.thread_id = t.thread_id AND l.kind = 'pull-request' AND l.detached_at IS NULL
-         JOIN latest ON latest.link_key = lower(l.link_key) AND latest.rank = 1
+         CROSS JOIN latest ON latest.link_key = lower(l.link_key) AND latest.rank = 1
          WHERE t.machine_id = ?1 AND (t.intent IS NULL OR t.intent != 'review')
          ORDER BY t.thread_id, l.link_key LIMIT ?2"
     ))?;
