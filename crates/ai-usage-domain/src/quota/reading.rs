@@ -28,6 +28,13 @@ pub struct Provider {
     pub source_key: &'static str,
 }
 
+impl Reading {
+    /// When it was made, to the second: the TypeScript application loses the fraction of the date on its way to the store.
+    pub(super) fn observed_ms(&self) -> i64 {
+        self.observed_at.as_millisecond().div_euclid(1000) * 1000
+    }
+}
+
 impl Provider {
     /// An observation without a measure yet: a live reading of the provider's own client. `None` for a machine without a
     /// name, whose readings nobody could tell from those of another one.
@@ -35,11 +42,12 @@ impl Provider {
         if is_blank(&reading.machine_id) {
             return None;
         }
+        let observed_at = instant_text(reading.observed_ms()).unwrap_or_default();
         Some(QuotaObservation {
             account_scope: reading.account_scope,
             machine_id: reading.machine_id,
             machine_label: reading.machine_label,
-            observed_at: instant_text(reading.observed_at.as_millisecond()).unwrap_or_default(),
+            observed_at,
             plan: None,
             provider_generated_at: None,
             provider_key: self.key.to_owned(),

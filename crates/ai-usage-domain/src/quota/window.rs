@@ -40,8 +40,11 @@ pub(super) struct WindowDuration(f64);
 impl WindowDuration {
     /// Minutes whose count of seconds is finite: `1e308` minutes is a number and no duration.
     pub(super) fn of_minutes(minutes: Option<f64>) -> Option<Self> {
-        minutes
-            .map(|minutes| minutes * 60.0)
+        Self::of_seconds(minutes.map(|minutes| minutes * 60.0))
+    }
+
+    pub(super) fn of_seconds(seconds: Option<f64>) -> Option<Self> {
+        seconds
             .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
             .map(Self)
     }

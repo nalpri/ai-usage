@@ -58,6 +58,20 @@ pub(super) struct Reading {
     pub(super) unread_folders: Vec<CollectionWarning>,
 }
 
+impl Reading {
+    /// Of a machine without a database.
+    pub(super) fn of_nothing(at: Instant) -> Self {
+        Self {
+            at,
+            conversations: Vec::new(),
+            folders: Vec::new(),
+            refused_records: 0,
+            folders_beyond: None,
+            unread_folders: Vec::new(),
+        }
+    }
+}
+
 /// Everything that the database says, before it is known which conversations are Sessions.
 #[derive(Default)]
 pub(super) struct Records {

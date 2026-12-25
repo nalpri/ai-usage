@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_control::bounds;
-use ai_usage_control::command::{Command, fresh_report_sources};
+use ai_usage_control::command::{Command, FileInput, fresh_report_sources};
 use ai_usage_control::output::{MachineIdentity, Output, Publication};
 use ai_usage_control::source_control::SourceEntry;
 use ai_usage_control::status::Status;
@@ -22,15 +22,17 @@ use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{ConfigurationError, ConfigurationWriter};
 use crate::events;
 use crate::handed_files::HandedFiles;
+use crate::kept_exports::{Kept, KeptExports};
 use crate::merges::Merges;
 use crate::own_machine::OwnMachine;
-use crate::schedule::{Demand, Ended, Schedule, Unanswered, is_left_out};
+use crate::schedule::{Demand, Ended, Schedule, Unanswered};
 use crate::store::{Store, WriteError};
 
 pub(crate) struct Executor {
     pub(crate) board: Arc<Board>,
     pub(crate) clock: Clock,
     pub(crate) configuration: ConfigurationWriter,
+    pub(crate) exports: KeptExports,
     pub(crate) files: Arc<HandedFiles>,
     pub(crate) machine: OwnMachine,
     pub(crate) merges: Merges,
@@ -73,17 +75,32 @@ impl Executor {
 
     async fn execute(&self, command: &Command, event: &mut Execution) -> Outcome {
         match command {
-            Command::PreviewMerge { .. } => self.merges.preview(command).await.map(Output::MergePreview),
+            Command::PreviewMerge { .. } => {
+                let turn = self.schedule.turn().await?;
+                self.merges.preview(command, turn).await.map(Output::MergePreview)
+            }
             Command::ConfirmMerge {
                 confirmation_token,
                 document_digest,
                 ..
             } => {
-                let confirming = self.merges.confirm(command, confirmation_token, document_digest, event);
+                let turn = self.schedule.turn().await?;
+                let confirming = self
+                    .merges
+                    .confirm(command, confirmation_token, document_digest, event, turn);
                 confirming.await?;
                 // What was taken in stays, and is in the next report.
                 drop(self.schedule.ask(Demand::Publish).await);
                 Ok(Output::None)
+            }
+            Command::ImportCursor { input } => {
+                let kept = self.keep_export(command, input).await?;
+                // The copy stays, and every collection from now on finds it, whatever becomes of this one.
+                drop(self.schedule.ask(Demand::DetectAndRun(SourceId::CursorSessions)).await);
+                Ok(Output::CursorImport {
+                    already_imported: kept.is_known,
+                    artifact_name: kept.name,
+                })
             }
             Command::CollectFreshQuota => {
                 let is_quota = |source: &SourceId| source.definition().group == SourceGroup::ProviderUsage;
@@ -150,7 +167,6 @@ impl Executor {
             }
             Command::WorkThread { input } => self.change_task(input).await,
             Command::CancelDelegation { .. }
-            | Command::ImportCursor { .. }
             | Command::QualifyDelegation { .. }
             | Command::QualifyReviewRouting { .. }
             | Command::RecordDelegationEvaluation { .. }
@@ -182,23 +198,31 @@ impl Executor {
         Ok(Output::WorkThread { result })
     }
 
+    /// Has a turn of its own until the copy is there, so that the collection which follows cannot be one that began before.
+    async fn keep_export(&self, command: &Command, input: &FileInput) -> Result<Kept, CommandFailure> {
+        let turn = self.schedule.turn().await?;
+        let read = self.files.take(command, turn).await;
+        let (export, turn) = read.map_err(|_| CommandFailure::FileNotRead)?;
+        let (exports, input, now) = (self.exports.clone(), input.clone(), self.merges.clock.now());
+        let keep = move || {
+            let kept = exports.keep(&export, &input, now);
+            // Also when nobody waits for this any more. Until then nobody else has a file in memory.
+            drop((export, turn));
+            kept
+        };
+        let kept = tokio::task::spawn_blocking(keep)
+            .await
+            .map_err(|_| CommandFailure::Panicked)?;
+        kept.map_err(|_| CommandFailure::ExportNotKept)
+    }
+
     /// Reads the sources one after the other, and says how each one is then. One that cannot be read, or fails, does not
-    /// keep the others from being read. The command fails when this engine leaves out one of the sources: a report without
-    /// it is not the one that was asked for. Nothing is read then, unless the input of that source came meanwhile.
+    /// keep the others from being read.
     async fn collect(&self, ids: Vec<SourceId>) -> Result<Vec<SourceEntry>, CommandFailure> {
-        for id in &ids {
-            let found = self.schedule.ask(Demand::Look(*id)).await?;
-            if found.iter().any(|found| is_left_out(&found.entry)) {
-                return Err(CommandFailure::NotPorted);
-            }
-        }
         let mut sources = Vec::with_capacity(ids.len());
         for id in ids {
             let ended = self.schedule.ask(Demand::Run(id)).await?;
             sources.extend(ended.into_iter().map(|ended| ended.entry));
-            if sources.iter().any(is_left_out) {
-                return Err(CommandFailure::NotPorted);
-            }
         }
         Ok(sources)
     }

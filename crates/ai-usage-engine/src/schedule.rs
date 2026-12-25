@@ -12,6 +12,9 @@
 //! A publication has its turn among the sources that read histories, for it reads what they write. One that follows a
 //! change lets those that are due go first, so that their changes are published with it. And whenever Sessions changed,
 //! RTK is asked what it saved in them before they are published.
+//!
+//! Whoever reads a file that somebody handed over has a [turn](Turn) among those sources too. So a run that is asked for
+//! once the file is taken in begins after that.
 
 #[cfg(test)]
 pub(crate) mod event_tests;
@@ -22,6 +25,7 @@ pub(crate) mod state;
 mod tests;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::convert::Infallible;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
@@ -86,12 +90,12 @@ pub(crate) enum Collecting {
 /// What a client may ask for. A run that changes what is stored is over once that is published.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Demand {
-    /// Looks whether this engine leaves out the input of a source, and runs nothing.
-    Look(SourceId),
     Publish,
     /// Publishes, unless the report has every change and answers every request.
     PublishOwed,
     Run(SourceId),
+    /// Looks for the input of a source, which has just come, and runs it.
+    DetectAndRun(SourceId),
     RunAllEnabled,
     /// Looks for the input of every source again, and runs those that have one.
     DetectAll,
@@ -149,9 +153,27 @@ pub(crate) enum Unanswered {
 type Published = Result<(), PublicationFailure>;
 type Waiter = oneshot::Sender<Result<Ended, PublicationFailure>>;
 
-struct Request {
-    demand: Demand,
-    answer: oneshot::Sender<Asked>,
+enum Request {
+    Demand {
+        demand: Demand,
+        answer: oneshot::Sender<Asked>,
+    },
+    Turn(oneshot::Sender<Turn>),
+}
+
+/// A turn among the sources that read histories: until this is dropped none of them runs, and nothing is published.
+#[derive(Debug)]
+pub(crate) struct Turn {
+    /// Never says anything. The schedule notices that it is gone.
+    _held: oneshot::Sender<Infallible>,
+}
+
+impl Turn {
+    /// With what ends once it is given back.
+    pub(crate) fn new() -> (Self, oneshot::Receiver<Infallible>) {
+        let (held, given_back) = oneshot::channel();
+        (Self { _held: held }, given_back)
+    }
 }
 
 /// What a demand led to, which may still run.
@@ -227,9 +249,20 @@ impl Schedule {
     /// Has the schedule do it, and waits for nothing that this leads to.
     pub(crate) async fn demand(&self, demand: Demand) -> Result<Asked, Unanswered> {
         let (answer, answered) = oneshot::channel();
-        let asked = self.0.send(Request { demand, answer }).await;
-        asked.map_err(|_| Unanswered::Stopped)?;
+        self.send(Request::Demand { demand, answer }).await?;
         answered.await.map_err(|_| Unanswered::Stopped)
+    }
+
+    /// Waits until what was queued before is over. Nobody may ask the schedule for a run or a publication, and wait for it,
+    /// before the turn is given back.
+    pub(crate) async fn turn(&self) -> Result<Turn, Unanswered> {
+        let (give, given) = oneshot::channel();
+        self.send(Request::Turn(give)).await?;
+        given.await.map_err(|_| Unanswered::Stopped)
+    }
+
+    async fn send(&self, request: Request) -> Result<(), Unanswered> {
+        self.0.send(request).await.map_err(|_| Unanswered::Stopped)
     }
 
     pub(crate) async fn ask(&self, demand: Demand) -> Result<Vec<Ended>, Unanswered> {
@@ -262,11 +295,6 @@ fn join(waiting: &mut Vec<Waiter>) -> oneshot::Receiver<Result<Ended, Publicatio
     joined
 }
 
-/// Whether a report lacks the source though its input is there. Whoever disables a source does not expect it.
-pub(crate) fn is_left_out(source: &SourceEntry) -> bool {
-    source.policy == Policy::Enabled && source.availability == Availability::Unsupported
-}
-
 /// The answer to whoever has nothing to wait for.
 fn answered(ended: Ended) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
     let (waiter, waiting) = oneshot::channel();
@@ -286,6 +314,7 @@ enum Queued {
         /// How many times it may still let others go first.
         patience: u8,
     },
+    Turn(oneshot::Sender<Turn>),
 }
 
 struct QueuedRun {
@@ -313,6 +342,7 @@ enum EndedWork {
         attempt: Attempt,
         result: Result<Publication, PublicationFailure>,
     },
+    Turn,
 }
 
 /// The publication is queued then, for a second time when it let others go first.
@@ -382,34 +412,38 @@ impl Scheduler {
                 // Before the end of the run, or the next run would show it.
                 Some((source, progress)) = progress.recv() => self.state.progress(source, progress, self.clock.now()),
                 Some(ended) = self.runs.join_next() => self.note_end(ended),
-                Some(request) = requests.recv() => self.answer(request).await,
+                Some(request) = requests.recv() => match request {
+                    Request::Demand { demand, answer } => self.answer(demand, answer).await,
+                    Request::Turn(give) => self.lane(Lane::Heavy).queue.push_back(Queued::Turn(give)),
+                },
             }
         }
         self.stop().await;
     }
 
-    async fn answer(&mut self, Request { demand, answer }: Request) {
+    async fn answer(&mut self, demand: Demand, answer: oneshot::Sender<Asked>) {
         let is_on_demand = self.collecting == Collecting::OnDemand;
         let has_to_look = |source| match demand {
+            Demand::DetectAndRun(_) => true,
             Demand::Run(_) => is_on_demand,
             Demand::SetEnabled(_, true) => is_on_demand && self.state.entry(source).policy == Policy::Disabled,
             Demand::SetEnabled(_, false)
-            | Demand::Look(_)
             | Demand::Publish
             | Demand::PublishOwed
             | Demand::RunAllEnabled
             | Demand::DetectAll => false,
         };
-        if let Demand::Run(source) | Demand::SetEnabled(source, _) = demand
+        if let Demand::Run(source) | Demand::DetectAndRun(source) | Demand::SetEnabled(source, _) = demand
             && has_to_look(source)
         {
             self.detect(source, Trigger::Manual).await;
         }
         let runs = match demand {
             Demand::Publish | Demand::PublishOwed => Vec::new(),
-            Demand::Look(source) => vec![self.look(source).await],
-            Demand::Run(source) if self.state.is_eligible(source) => vec![self.demand(source)],
-            Demand::Run(source) => vec![self.refuse(source)],
+            Demand::Run(source) | Demand::DetectAndRun(source) if self.state.is_eligible(source) => {
+                vec![self.demand(source)]
+            }
+            Demand::Run(source) | Demand::DetectAndRun(source) => vec![self.refuse(source)],
             Demand::RunAllEnabled if !is_on_demand => {
                 let eligible = self
                     .ids()
@@ -450,7 +484,7 @@ impl Scheduler {
                 Owed::Running(request) => Some(self.await_publication(request)),
                 Owed::Publication => Some(self.demand_publication()),
             },
-            Demand::Look(_) | Demand::Run(_) | Demand::RunAllEnabled | Demand::DetectAll => None,
+            Demand::Run(_) | Demand::DetectAndRun(_) | Demand::RunAllEnabled | Demand::DetectAll => None,
         };
         // Whoever asked may have given up.
         drop(answer.send(Asked { runs, publication }));
@@ -474,26 +508,6 @@ impl Scheduler {
             Policy::Enabled => Uncollected::NotAdmitted,
         });
         answered(Ended { entry, uncollected })
-    }
-
-    /// What an engine found that reads at its cadence holds until it looks again, but an input that it leaves out may be
-    /// gone. Only such an input is noted: for any other one the run looks again.
-    async fn look(&mut self, source: SourceId) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
-        let mut entry = self.state.entry(source);
-        let was_left_out = is_left_out(&entry);
-        if (was_left_out || self.collecting == Collecting::OnDemand)
-            && let Some(detection) = self.find(source).await
-        {
-            entry.availability = detection.availability;
-            if was_left_out || is_left_out(&entry) {
-                self.state.detect(source, &detection, self.clock.now());
-                entry = self.state.entry(source);
-            }
-        }
-        answered(Ended {
-            entry,
-            uncollected: None,
-        })
     }
 
     /// Publishes as soon as what was queued before is done.
@@ -597,6 +611,7 @@ impl Scheduler {
                 match queued {
                     Queued::Run(run) => self.start_run(&run, lane),
                     Queued::Publication { patience } => self.start_publication(patience),
+                    Queued::Turn(give) => self.give_turn(give),
                 }
                 self.release_publication();
                 self.tell();
@@ -677,6 +692,17 @@ impl Scheduler {
                 Err(PublicationFailure::Failed)
             });
             EndedWork::Publication { attempt, result }
+        });
+    }
+
+    fn give_turn(&mut self, give: oneshot::Sender<Turn>) {
+        let (turn, given_back) = Turn::new();
+        // Whoever asked may have given up, and has given it back then.
+        drop(give.send(turn));
+        self.lane(Lane::Heavy).is_running = true;
+        self.runs.spawn(async move {
+            drop(given_back.await);
+            EndedWork::Turn
         });
     }
 
@@ -762,6 +788,7 @@ impl Scheduler {
         match ended {
             Ok(EndedWork::Run(run)) => self.note_run(run),
             Ok(EndedWork::Publication { attempt, result }) => self.note_publication(attempt, &result),
+            Ok(EndedWork::Turn) => self.lane(Lane::Heavy).is_running = false,
             // Neither panics nor is aborted: a panic was caught above.
             Err(_) => {}
         }

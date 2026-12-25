@@ -1,7 +1,7 @@
 //! Which files hold the Sessions. Codex writes a history as `rollout-….jsonl`, compresses it later to the same name with
 //! `.zst`, and moves it to another directory when the person archives the Session. It does all this while others read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -37,14 +37,8 @@ pub(super) fn list(
     budget: &Budget,
     cancellation: &CancellationToken,
 ) -> Result<ListedFiles, HistoryError> {
-    let limits = WalkLimits {
-        depth: budget.depth,
-        files: budget.files,
-        visited_files: budget.visited_files,
-    };
-    let newest = |root: &Path| newest_files(root, limits, cancellation, |name| stem_of(name).is_some());
-    let active = newest(&places.sessions)?;
-    let (archived, archive_failure) = match newest(&places.archived_sessions) {
+    let active = newest(&places.sessions, budget, cancellation)?;
+    let (archived, archive_failure) = match newest(&places.archived_sessions, budget, cancellation) {
         Ok(archived) => (archived, None),
         Err(failure) if failure.is_cancelled() => return Err(failure),
         Err(failure) => (NewestFiles::default(), Some(failure)),
@@ -54,6 +48,39 @@ pub(super) fn list(
         omitted: active.omitted.into_iter().chain(archived.omitted).collect(),
         archive_failure,
     })
+}
+
+/// One file for each active history, in the order of their paths, and how many histories have none among them.
+///
+/// Of a history with a file too many, no other one stands in for the file that counts.
+pub(super) fn list_active(
+    sessions: &Path,
+    budget: &Budget,
+    cancellation: &CancellationToken,
+) -> Result<(Vec<PathBuf>, usize), HistoryError> {
+    let NewestFiles { mut paths, omitted } = newest(sessions, budget, cancellation)?;
+    let omitted_as = |suffix: &str| -> HashSet<&str> {
+        let stems = omitted.iter().filter_map(|name| name.strip_suffix(suffix));
+        stems.collect()
+    };
+    let (plain, archives) = (omitted_as(PLAIN), omitted_as(&format!("{PLAIN}{ARCHIVE}")));
+    paths.retain(|path| {
+        let stem = stem_of_path(path);
+        !plain.contains(stem) && !(is_archive(path) && archives.contains(stem))
+    });
+    let listed = one_of_each(paths.into_iter(), sessions);
+    let known: HashSet<&str> = listed.iter().map(|path| stem_of_path(path)).collect();
+    let missing = plain.union(&archives).filter(|stem| !known.contains(*stem)).count();
+    Ok((listed, missing))
+}
+
+fn newest(root: &Path, budget: &Budget, cancellation: &CancellationToken) -> Result<NewestFiles, HistoryError> {
+    let limits = WalkLimits {
+        depth: budget.depth,
+        files: budget.files,
+        visited_files: budget.visited_files,
+    };
+    newest_files(root, limits, cancellation, |name| stem_of(name).is_some())
 }
 
 /// A plain file is the one that Codex writes to, and the archive beside it may be half written. An active file is newer
@@ -80,7 +107,7 @@ fn in_order(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     paths
 }
 
-fn is_archive(path: &Path) -> bool {
+pub(super) fn is_archive(path: &Path) -> bool {
     path.as_os_str().as_encoded_bytes().ends_with(ARCHIVE.as_bytes())
 }
 

@@ -392,8 +392,8 @@ fn read_with(
 ) -> Result<Transcript, HistoryError> {
     let session_id = id_of(path);
     let mut reader = TranscriptReader::new(&session_id, zone);
-    let oversized = read_records(path, budget.limits(), cancellation, |line| reader.visit(line))?;
-    Ok(reader.finish(oversized, &beside.read(), order))
+    let whole = read_records(path, budget.limits(), cancellation, |line| reader.visit(line))?;
+    Ok(reader.finish(whole.oversized, &beside.read(), order))
 }
 
 /// An agent has none of its own.

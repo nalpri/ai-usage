@@ -8,7 +8,7 @@
 
 mod support;
 
-use std::fs::{OpenOptions, create_dir_all, remove_file, write};
+use std::fs::OpenOptions;
 use std::io::Read as _;
 use std::process::Stdio;
 use std::thread::sleep;
@@ -19,8 +19,6 @@ use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use support::{Answer, INSTANCE, Machine, answering, source, status};
 
-const NOT_PORTED: &str =
-    "The Rust command line does not have the command `report` yet. Use the TypeScript application.\n";
 const OF_A_REPORT: [SourceId; 5] = [
     SourceId::ClaudeSessions,
     SourceId::CodexSessions,
@@ -45,19 +43,6 @@ fn collected(sources: &[Value]) -> Value {
         "protocolVersion": 5,
         "status": status(),
     })
-}
-
-/// The same command, which failed.
-fn failed() -> Value {
-    let mut outcome = collected(&[]);
-    outcome["completion"] = json!({
-        "command": "collect-fresh-report",
-        "commandId": "<command>",
-        "completedAt": support::GENERATED_AT,
-        "error": { "code": "command-failed", "message": "Usage engine command did not complete." },
-        "state": "failed",
-    });
-    outcome
 }
 
 #[test]
@@ -115,63 +100,6 @@ fn a_source_that_failed_is_told_beside_the_report() {
     let table = machine.run("report");
     assert_eq!(table.stderr, "");
     assert!(told.iter().all(|line| table.stdout.contains(line)), "{}", table.stdout);
-}
-
-/// A report without them would look like the whole one.
-#[test]
-fn a_source_that_the_engine_does_not_have_refuses_the_report() {
-    let machine = Machine::new();
-    machine.publish("three");
-    let mut outcome = failed();
-    let sources = outcome["status"]["sourceControl"]["sources"].as_array_mut().unwrap();
-    for source in sources {
-        if source["id"] == "cursor.sessions" {
-            source["availability"] = json!("unsupported");
-        }
-    }
-    machine.engine(&answering(&outcome));
-    for line in ["", "report --json", "--harness cursor"] {
-        let refused = Answer {
-            code: Some(64),
-            stdout: String::new(),
-            stderr: NOT_PORTED.to_owned(),
-        };
-        assert_eq!(machine.run(line), refused, "{line}");
-    }
-    // It has all that this one needs, so the command failed for another reason.
-    let failed = Answer::failed("Usage engine command did not complete.");
-    assert_eq!(machine.run("report --no-cursor"), failed);
-    // Nor does a report need a source that is disabled.
-    let mut disabled = outcome.clone();
-    let sources = disabled["status"]["sourceControl"]["sources"].as_array_mut().unwrap();
-    for source in sources {
-        source["policy"] = json!("disabled");
-        source["lifecycle"] = json!("dormant");
-    }
-    machine.engine(&answering(&disabled));
-    assert_eq!(machine.run("report"), failed);
-    // So did one that says something else than that the command failed.
-    outcome["completion"]["error"] = json!({ "code": "aborted", "message": "The engine was told to stop." });
-    machine.engine(&answering(&outcome));
-    let stopped = Answer::failed("The engine was told to stop.");
-    assert_eq!(machine.run("report --json"), stopped);
-}
-
-/// As the test before, with the engine itself.
-#[test]
-fn the_engine_beside_this_program_refuses_a_report_so_that_it_is_understood() {
-    let machine = Machine::new();
-    machine.install_engine();
-    assert_eq!(machine.run("report --json").code, Some(0));
-
-    let export = machine.at("installation/.ai-usage/cursor-exports/0123456789ab-usage.csv");
-    create_dir_all(export.parent().unwrap()).unwrap();
-    write(&export, "").unwrap();
-    let refused = machine.run("report --json");
-    assert_eq!((refused.code, &*refused.stderr), (Some(64), NOT_PORTED));
-    assert_eq!(machine.run("report --json --harness claude").code, Some(0));
-    remove_file(export).unwrap();
-    assert_eq!(machine.run("report --json").code, Some(0));
 }
 
 /// Every form of a report is a document, unlike the other tables.

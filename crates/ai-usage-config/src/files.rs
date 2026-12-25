@@ -46,6 +46,10 @@ impl ConfigFiles {
         self.private_file("machine.json")
     }
 
+    pub fn installation(&self) -> &Path {
+        &self.installation
+    }
+
     pub fn installation_config(&self) -> PathBuf {
         self.installation.join("ai-usage.config.json")
     }

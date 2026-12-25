@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use ai_usage_domain::instant::Instant;
+use ai_usage_domain::json_input::ExactJson;
 use ai_usage_domain::json_output::{canonical, sha256_hex, stringify};
 use ai_usage_domain::quota::observation::{
     MAX_RESET_CREDIT_DETAILS, QuotaConfidence, QuotaObservation, QuotaSource, QuotaSourceMode, QuotaState, ResetCredit,
@@ -69,15 +70,20 @@ pub fn parse(value: &Value) -> Option<QuotaObservation> {
     })
 }
 
-/// The digest of what was read, without who read it and when.
-pub fn fingerprint(observation: &QuotaObservation) -> Result<String, StoreFailure> {
-    Ok(sha256_hex(&fingerprint_input(observation)?))
+/// The digest of what was read, without who read it and when. `None` when it is no observation.
+pub fn fingerprint(observation: &ExactJson) -> Result<Option<String>, StoreFailure> {
+    let Some(read) = parse(observation.value()) else {
+        return Ok(None);
+    };
+    let written = fingerprint_input(&read)?;
+    Ok(Some(sha256_hex(&observation.spelled(&written))))
 }
 
 /// The text of the reset credits that is stored, with its members in the order they were read in. `None` when the source
 /// says nothing of them. The observation is one that [`parse`] accepts.
-pub fn reset_credits_text(value: &Value) -> Option<String> {
-    value.get(RESET_CREDITS).map(stringify)
+pub fn reset_credits_text(observation: &ExactJson) -> Option<String> {
+    let credits = stringify(observation.value().get(RESET_CREDITS)?);
+    Some(observation.spelled(&credits).into_owned())
 }
 
 fn fingerprint_input(observation: &QuotaObservation) -> Result<String, StoreFailure> {

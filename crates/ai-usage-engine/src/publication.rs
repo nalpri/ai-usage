@@ -47,8 +47,8 @@ impl PublicationFailure {
     pub(crate) const fn told(self) -> Option<&'static str> {
         match self {
             Self::TooLarge => Some(
-                "The stored Sessions are more than a usage report can have, which is 50,000 Sessions and 128 MiB. \
-                 No new report is published until there are fewer.",
+                "The stored Sessions are more than a usage report can have, which is 50,000 Sessions, 128 MiB \
+                 and a count of 9,007,199,254,740,991. No new report is published until there are fewer.",
             ),
             Self::Failed => None,
         }
@@ -191,7 +191,9 @@ impl Publisher {
 /// Deletes the revisions no reader can use any more, and gives back the memory that this took and a publication before
 /// it. They only take room, so nothing waits for them.
 pub(crate) fn remove_expired(writer: &mut StoreWriter, now: Timestamp) -> Result<RetainedRevisions, StoreError> {
-    served::retain(writer, now).and_then(|removed| writer.release_memory().map(|()| removed))
+    let removed = served::retain(writer, now);
+    writer.release_memory()?;
+    removed
 }
 
 /// A publication that failed, and why, for the log of events.

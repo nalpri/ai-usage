@@ -53,6 +53,15 @@ pub(super) struct Work {
 }
 
 impl Conversation {
+    /// `None` when Cursor did not write it down.
+    pub(super) fn start(&self) -> Option<Instant> {
+        self.record.as_ref()?.start
+    }
+
+    pub(super) fn tokens(&self) -> TokenCounts {
+        self.work.unwrap_or_default().tokens
+    }
+
     /// The row, with the prices of this moment when the conversation has no date.
     pub(super) fn row(self, folders: &[String], read_at: Instant) -> UsageRow {
         let Self {

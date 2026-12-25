@@ -134,6 +134,14 @@ const fn nanoseconds(seconds: i64, rest: i64) -> i64 {
     seconds.saturating_mul(1_000_000_000).saturating_add(rest)
 }
 
+/// How a directory is opened to open a file in it. Nothing is read from it itself, and its owner may let others enter it
+/// without telling them what is in it.
+#[cfg(target_os = "linux")]
+const ENTERED: OFlags = OFlags::PATH;
+/// Other systems open only one that they could list.
+#[cfg(not(target_os = "linux"))]
+const ENTERED: OFlags = OFlags::RDONLY;
+
 /// A regular file that is open, and still has to have its name when it was read.
 pub(crate) struct OpenFile {
     pub(crate) file: File,
@@ -151,9 +159,10 @@ impl OpenFile {
             return Err(HistoryFault::NotAFile);
         };
         // Neither the file nor its directory may be a link, at the very moment that they are opened.
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let directory =
-            rustix::fs::open(directory, flags | OFlags::DIRECTORY, Mode::empty()).map_err(io::Error::from)?;
+        let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let directory = rustix::fs::open(directory, flags | ENTERED | OFlags::DIRECTORY, Mode::empty());
+        let directory = directory.map_err(io::Error::from)?;
+        let flags = flags | OFlags::RDONLY | OFlags::NONBLOCK;
         let file = File::from(rustix::fs::openat(&directory, name, flags, Mode::empty()).map_err(io::Error::from)?);
         let opened = file.metadata()?;
         if !opened.is_file() || identity(&opened) != identity(&before) {
@@ -190,7 +199,8 @@ fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
-fn regular(path: &Path) -> Result<Metadata, HistoryFault> {
+/// What is known of a regular file. It fails for a link, whatever it leads to.
+pub(crate) fn regular(path: &Path) -> Result<Metadata, HistoryFault> {
     let metadata = path.symlink_metadata()?;
     if metadata.is_file() {
         Ok(metadata)
