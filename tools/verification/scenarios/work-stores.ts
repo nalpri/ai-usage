@@ -29,6 +29,9 @@ export const recordingOf = (name: keyof typeof RECORDED_WORK): { readonly store:
 
 const STORE = '.config/ai-usage/usage-store.sqlite';
 
+/** The store tells how far a rollout was read by its path, below the home of the implementation that was recorded. */
+export const WITHOUT_PLACES = "DELETE FROM provider_quota_source_state WHERE cursor_key LIKE '/work/home/%'";
+
 /** Such a store in the place of the application's, once these statements changed what no writer would. */
 export const prepared = (name: keyof typeof RECORDED_WORK, statements = ''): Fixture['files'] => {
   const store = storeAfter(statements, name);

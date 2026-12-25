@@ -3234,9 +3234,9 @@
       },
       "workThreads.command": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.work-commands/told"],
+          "effects": ["web.work-commands/stored"],
+          "refusal": ["web.work-commands/told"]
         },
         "packet": "C3"
       },

@@ -21,6 +21,7 @@ import { SESSION_MUTATIONS } from './report-sessions';
 import { RTK_MUTATIONS } from './rtk';
 import { SKILL_MUTATIONS } from './skills';
 import { STORE_MUTATIONS } from './store';
+import { WEB_WORK_COMMAND_MUTATIONS } from './web-work-commands';
 import { WORK_MUTATIONS } from './work';
 import { WORK_COMMAND_MUTATIONS } from './work-commands';
 
@@ -50,4 +51,5 @@ export const MUTATIONS: readonly Mutation[] = [
   ...FILE_TRANSFER_MUTATIONS,
   ...WORK_MUTATIONS,
   ...WORK_COMMAND_MUTATIONS,
+  ...WEB_WORK_COMMAND_MUTATIONS,
 ];
