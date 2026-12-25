@@ -271,10 +271,78 @@ const answerTo = async (dbPath, step) => {
   }
 };
 
+const PEER = PEERS[0];
+const previewing = (at, rows) => {
+  const bundle = { generatedAt: at, machine: PEER, rows, version: 3, warnings: [] };
+  return { at, file: JSON.stringify(bundle), kind: 'preview', machine: HERE };
+};
+const portable = (rows, machine, at) => createUsageMergeBundle({ generatedAt: new Date(at), machine, rows }).rows;
+/** So many Sessions with counters, each once. */
+const sessions = (count, named = (index) => `session-${index}`) =>
+  Array.from({ length: count }, (_, index) => {
+    const row = without(rowOf(), [...Object.keys(SAVINGS), 'usageUnavailable']);
+    return { ...row, source: { ...row.source, sourceSessionId: named(index) } };
+  });
+const confirmed = ({ answer, step }, at) => ({
+  at,
+  digest: answer.documentDigest,
+  file: step.file,
+  kind: 'confirm',
+  machine: step.machine,
+  token: answer.confirmationToken,
+});
+const previewedWith =
+  (change) =>
+  ({ step }, at) =>
+    previewing(
+      at,
+      JSON.parse(step.file).rows.map((row) => sealed({ ...row, ...change }, 3)),
+    );
+
+/** What chance meets seldom or never. */
+const SCRIPTS = [
+  // Only what RTK saved is another number the second time, which a report shows.
+  [
+    (_, at) =>
+      previewing(
+        at,
+        portable(sessions(1), PEER, at).map((row) => sealed({ ...row, ...SAVINGS }, 3)),
+      ),
+    confirmed,
+    previewedWith({ rtkSavedTokens: 700 }),
+    confirmed,
+  ],
+  // This machine had another identity before, and gets a file of that one.
+  [
+    (_, at) => ({ at, kind: 'rows', machine: PEER, rows: sessions(1) }),
+    ({ step }, at) => previewing(at, portable(step.rows, PEER, at)),
+  ],
+  // The digests of the row are right, and it is of a machine that the file does not name.
+  [(_, at) => previewing(at, portable(sessions(1), { ...PEER, id: 'machine-c' }, at))],
+];
+/**
+ * The proof reads 400 Sessions at once, in the order of the bytes of their keys. All of them have the order of UTF-16, which
+ * is another one for these two characters.
+ */
+const LARGE = [
+  (_, at) =>
+    previewing(
+      at,
+      portable(
+        sessions(450, (index) => `${index % 2 === 0 ? '\u{1f5a5}' : '\uff5e'}${index}`),
+        PEER,
+        at,
+      ),
+    ),
+  confirmed,
+  previewedWith({ calls: 21 }),
+  confirmed,
+];
+
 const operations = {
-  compare: async (args) => await compare(args, { answerTo, nextOf }),
+  compare: async (args) => await compare(args, { answerTo, nextOf, scripts: [...SCRIPTS, LARGE] }),
   golden: async ([seed = 'h']) =>
-    await writeGolden({ name: 'merges.jsonl', seed, sequences: 10, steps: 16 }, { answerTo, nextOf }),
+    await writeGolden({ name: 'merges.jsonl', seed, sequences: 10, steps: 16 }, { answerTo, nextOf, scripts: SCRIPTS }),
 };
 
 const [operation = '', ...rest] = process.argv.slice(2);
