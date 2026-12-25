@@ -221,6 +221,7 @@ const COUNTED = [
       { cached: '12', input: 100 },
       { input: '12', output: 4 },
       { cached: 1, input: Number.MAX_SAFE_INTEGER },
+      { input: Number.MAX_SAFE_INTEGER + 1 },
       { input: 5, output: 7 },
     ],
   }),
@@ -384,11 +385,17 @@ export const workspacesAtFirst = (writtenAt: string): Fixture['files'] => ({
   ...workspaceOf('2c', { folder: 'vscode-remote://ssh-remote%2Bhost/work/far' }, [idOf('alike')], writtenAt),
   ...workspaceOf('3d', { workspace: 'file:///work/two.code-workspace' }, [idOf('untitled')], writtenAt),
   ...workspaceOf('5f', '{"folder":', [idOf('unpriced')], writtenAt),
+  // This one has a name of which no letter can be made.
+  ...workspaceOf('5e', at('%FF'), [idOf('unpriced')], writtenAt),
   // A window without a folder has no description, and one that nothing was asked in has no conversations.
   ...conversationsOf('empty-window', [idOf('unpriced')], writtenAt),
   ...workspaceWithoutDatabase('4e', at('unused'), writtenAt),
   ...workspaceWithoutDatabase('6b', at('never-asked'), writtenAt),
-  ...workspaceDatabase('6b', STATE_TABLES, writtenAt),
+  ...workspaceDatabase(
+    '6b',
+    `${STATE_TABLES} ${setting('composer.composerHeaders', JSON.stringify({ allComposers: [{ composerId: idOf('unpriced') }] }))}`,
+    writtenAt,
+  ),
   ...workspaceWithoutDatabase('6c', at('newer'), writtenAt),
   ...workspaceDatabase('6c', `${STATE_TABLES} ${composersOf({ selectedComposerIds: [] })}`, writtenAt),
   // What names no conversation takes nothing from the one after it.
@@ -405,7 +412,8 @@ export const workspacesAtFirst = (writtenAt: string): Fixture['files'] => ({
 const LATER = ['7a', at('later'), [idOf('in the log'), idOf('growing')]] as const;
 const WORDY = ['7b', [idOf('alike')]] as const;
 const BROKEN = ['7c', at('broken'), [idOf('unpriced')]] as const;
-const NARROW = ['7d', at('narrow'), [idOf('unbilled')]] as const;
+// A sign that begins no letter stands for itself.
+const NARROW = ['7d', at('50%'), [idOf('unbilled')]] as const;
 const inPieces = (workspace: string, writtenAt: string): Fixture['files'] =>
   workspaceDatabase(workspace, Buffer.from('in pieces'), writtenAt);
 export const workspacesOpenedLater = (writtenAt: string): Fixture['files'] => ({

@@ -153,7 +153,7 @@ const dated = (name: Name): string => new Date(startOf(name)).toISOString();
 
 const DETECTED = { availability: 'detected', outcome: 'warning', reason: 'none' };
 const NOT_FOUND = { availability: 'not-detected', outcome: 'not-run', reason: 'input-missing', sessions: ABSENT };
-const REFUSED = ['metricValidation: 11'];
+const REFUSED = ['metricValidation: 12'];
 const DATABASE_OF_CURSOR = `<home>/${STATE}`;
 /** Cursor's own databases have every word by right, and so have their logs. */
 const KEPT_BY_CURSOR: readonly string[] = [DATABASE_OF_CURSOR, `<home>/${STATE_ELSEWHERE}`].flatMap((file) => [
@@ -438,7 +438,7 @@ export const collectionCursorHistories: Scenario = {
         alike: changing({ first: '', 'half repaired': 'wordy' }),
         growing: changing({ first: '', repaired: 'later' }),
         logged: changing({ open: '', repaired: 'later' }),
-        unbilled: changing({ first: '', 'half repaired': 'narrow' }),
+        unbilled: changing({ first: '', 'half repaired': '50%' }),
         unpriced: changing({ first: '', 'half repaired': 'broken' }),
       },
       id: 'collection.cursor-histories/folder-opened-later',
