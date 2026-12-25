@@ -36,26 +36,33 @@ impl Program<'_> {
         };
         let event = events::begin(&self.log);
         let shown = self.show_view(view, colours, output, errors).await;
+        let (shown, delivered) = match shown {
+            Ok((shown, delivered)) => (Ok(shown), delivered),
+            Err(error) => (Err(error), Ok(())),
+        };
         events::end(event, view, shown.as_ref());
-        shown.map(drop)
+        shown?;
+        Ok(delivered?)
     }
 
+    /// Gives what there was to show, and whether it reached whoever has to have all of it.
     async fn show_view(
         &self,
         view: View,
         colours: Colours,
         output: &Output,
         errors: &Output,
-    ) -> Result<Shown, CliError> {
+    ) -> Result<(Shown, Result<(), OutputError>), CliError> {
         Ok(match view {
             View::Trend(range) => {
                 let trend = self.trend(range).await?;
                 let text = trend::render(&trend, range, &self.zone, &TextOrder::new()?, colours);
                 output.tell(text + "\n").await;
-                Shown::Trend {
+                let shown = Shown::Trend {
                     points: trend.points.len(),
                     is_partial: trend.is_partial,
-                }
+                };
+                (shown, Ok(()))
             }
             View::Current {
                 is_json,
@@ -65,8 +72,8 @@ impl Program<'_> {
                 // Nothing was ever read here. That is no failure.
                 let providers = when_missing(current, Vec::new())?;
                 let readings = providers.len();
-                self.show(providers, is_json, colours, output).await?;
-                Shown::Stored { readings }
+                let delivered = self.show(providers, is_json, colours, output).await;
+                (Shown::Stored { readings }, delivered)
             }
             View::Current {
                 is_json,
@@ -75,12 +82,14 @@ impl Program<'_> {
                 let sources = refresh::refresh(&self.engine(), self.cancelled).await?;
                 let providers = self.current_quotas().await?;
                 let readings = providers.len();
-                self.show(providers, is_json, colours, output).await?;
-                // The stored readings are still an answer, but nobody may take them for what the providers just said. When
-                // this cannot be written, the exit code has to say it.
-                let warnings = warnings::render(warnings::of_sources(&sources), colours);
-                errors.deliver(warnings).await.map_err(OutputError::from)?;
-                Shown::Refreshed { readings, sources }
+                let mut delivered = self.show(providers, is_json, colours, output).await;
+                if delivered.is_ok() {
+                    // The stored readings are still an answer, but nobody may take them for what the providers just said.
+                    // When this cannot be written, the exit code has to say it.
+                    let warnings = warnings::render(warnings::of_sources(&sources), colours);
+                    delivered = errors.deliver(warnings).await.map_err(OutputError::from);
+                }
+                (Shown::Refreshed { readings, sources }, delivered)
             }
         })
     }

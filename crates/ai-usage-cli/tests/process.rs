@@ -195,6 +195,9 @@ fn only_a_document_needs_a_reader() {
             .unwrap();
         assert_eq!(finish(child), expected(full), "{line}, full disk");
     }
+    // The log is about what the commands found. The exit code says that nobody read it.
+    let outcomes: Vec<Value> = machine.events().iter().map(|event| event["outcome"].clone()).collect();
+    assert_eq!(outcomes, vec![json!("success"); 6]);
 }
 
 /// A pipe that takes nothing more until somebody reads the bytes that are in it.

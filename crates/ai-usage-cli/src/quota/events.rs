@@ -22,7 +22,7 @@ pub(super) fn begin(log: &EventLog) -> Execution {
     log.begin("cli.quota")
 }
 
-/// Ends the event once everything was written that the command had to say.
+/// Ends the event. An output that takes no more is no failure of what the command does: the exit code tells of it.
 pub(super) fn end(mut event: Execution, view: View, shown: Result<&Shown, &CliError>) {
     let (outcome, cause) = match shown {
         Ok(Shown::Trend { points, is_partial }) => {
