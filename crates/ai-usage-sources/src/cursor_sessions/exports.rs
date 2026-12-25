@@ -206,6 +206,7 @@ impl Lines<'_> {
         match tokens.total() {
             0 => return Line::Nothing,
             1..=MAX_EXACT_INTEGER => {}
+            // One of them alone may be too large as well.
             _ => return Line::Nonsense,
         }
         let Some(cost) = dollars(cost) else {
@@ -309,7 +310,7 @@ fn count(cell: &str) -> Option<u64> {
         }
         digits.push_str(group);
     }
-    digits.parse().ok().filter(|count| *count <= MAX_EXACT_INTEGER)
+    digits.parse().ok()
 }
 
 /// An amount, with or without the sign before it. Nothing is none.
