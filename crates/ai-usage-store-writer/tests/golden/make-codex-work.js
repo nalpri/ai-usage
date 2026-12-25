@@ -1,6 +1,6 @@
 /**
- * What the TypeScript store does with the questions of random passes over the rollouts of Codex, for `../codex_work.rs`:
- * the answer to each step of a pass, and the rows after it. `docs/development.md` has the commands.
+ * What the TypeScript store does with the questions of some passes over the rollouts of Codex, for `../codex_work.rs`:
+ * the answer to each step of a pass, and the rows after it. The first steps are always the same, the others are random. `docs/development.md` has the commands.
  *
  * - `bun make-codex-work.js` writes `codex-work.json`.
  * - `bun make-codex-work.js <seed> <steps>` prints other ones.
@@ -83,6 +83,95 @@ const session = () => ({
   rejectedRecords: below(3),
 });
 
+const named = { id: 'q1', text: 'Which limit?', textTruncated: false, answeredAt: null };
+const nameless = { ...named, id: null };
+const asked = {
+  callId: 'call',
+  tool: 'request_user_input',
+  askedAt: at(10),
+  acknowledgedAt: null,
+  rejectedAt: null,
+  questions: [named],
+};
+const askedAsync = { ...asked, tool: 'request_user_input_async', questions: [nameless] };
+const saying = (change) => ({ requests: [{ ...asked, questions: [{ ...named, ...change }] }] });
+const THREE_AND_FOUR = [3, 4].map((length) => Array.from({ length }, (_, index) => ({ ...named, id: `q${index}` })));
+const IDS_AT_THE_LIMIT = ['é'.repeat(256), 'é'.repeat(257), ' ', 'a\nb'];
+/** What makes a Session differ from a sound one that asked nothing: most limits, from both sides. */
+const EDGES = [
+  {},
+  { requests: [asked] },
+  ...IDS_AT_THE_LIMIT.map((sourceSessionId) => ({ sourceSessionId })),
+  ...['originator', 'source', 'threadSource', 'forkedFromId'].flatMap((name) =>
+    IDS_AT_THE_LIMIT.map((id) => ({ [name]: id })),
+  ),
+  ...[60, 61].map((minute) => ({ lastEventAt: at(minute) })),
+  ...[45, 46].map((minute) => ({ latestUserMessageAt: at(minute) })),
+  ...[16, 17].map((length) => ({
+    requests: Array.from({ length }, (_, index) => ({ ...asked, callId: `call-${index}` })),
+  })),
+  { requests: [asked, asked] },
+  ...IDS_AT_THE_LIMIT.map((callId) => ({ requests: [{ ...asked, callId }] })),
+  ...[45, 46].map((minute) => ({ requests: [{ ...asked, askedAt: at(minute) }] })),
+  ...['acknowledgedAt', 'rejectedAt'].flatMap((name) =>
+    [9, 10, 45, 46].map((minute) => ({ requests: [{ ...asked, [name]: at(minute) }] })),
+  ),
+  { requests: [{ ...asked, acknowledgedAt: at(11), rejectedAt: at(11) }] },
+  ...[[], ...THREE_AND_FOUR, [named, named]].map((questions) => ({ requests: [{ ...asked, questions }] })),
+  ...IDS_AT_THE_LIMIT.map((id) => saying({ id })),
+  ...['é'.repeat(512), 'é'.repeat(513), ' ', 'a\nb'].map((words) => saying({ text: words })),
+  ...[9, 10, 45, 46].map((minute) => saying({ answeredAt: at(minute) })),
+  { requests: [{ ...asked, rejectedAt: at(11), questions: [{ ...named, answeredAt: at(11) }] }] },
+  saying({ id: null }),
+  { requests: [askedAsync] },
+  { requests: [{ ...askedAsync, questions: [nameless, nameless] }] },
+  { requests: [{ ...askedAsync, questions: [named] }] },
+  { requests: [{ ...askedAsync, questions: [{ ...nameless, answeredAt: at(11) }] }] },
+].map((change, index) => ({
+  format: 'codex-work-v1',
+  sourceSessionId: `edge-${index}`,
+  originator: null,
+  source: null,
+  threadSource: null,
+  forkedFromId: null,
+  lastEventAt: at(45),
+  latestUserMessageAt: null,
+  requests: [],
+  omittedRequests: 0,
+  rejectedRecords: 0,
+  ...change,
+}));
+const [first, second] = EDGES;
+const ofOthers = "WHERE source_session_id NOT IN ('', 'edge-0', 'edge-1')";
+const FIXED = [
+  { pass: 'edges', phase: 'start', sessions: [] },
+  { pass: 'edges', phase: 'observations', observed_at: at(60), sessions: EDGES },
+  {
+    pass: 'later',
+    phase: 'start',
+    sessions: [],
+    before: `DELETE FROM codex_work_observations ${ofOthers}; DELETE FROM codex_work_collection_coverage ${ofOthers}`,
+  },
+  // Another pass began since, and ends on its own.
+  { pass: 'edges', phase: 'complete', sessions: [] },
+  // The same words, but the digest beside them is none.
+  {
+    pass: 'later',
+    phase: 'observations',
+    observed_at: at(61),
+    sessions: [first, second],
+    before:
+      "UPDATE codex_work_observations SET content_hash = CAST(content_hash AS BLOB) WHERE source_session_id = 'edge-0'",
+  },
+  // Whether a Session was covered is not what the end of a pass says.
+  {
+    pass: 'later',
+    phase: 'complete',
+    sessions: [],
+    before: "UPDATE codex_work_collection_coverage SET complete = 0 WHERE source_session_id = 'edge-0'",
+  },
+].map((input) => ({ ...input, machine_id: 'machine-of-edges' }));
+
 /** What somebody else may have left in the store. */
 const DAMAGE = [
   "UPDATE codex_work_observations SET content_hash = 'other' WHERE source_session_id = 'one'",
@@ -124,7 +213,7 @@ const steps = [];
 try {
   const dbPath = path.join(home, 'store', 'usage-store.sqlite');
   await runPromise(initializeUsageStore({ dbPath }));
-  for (const input of Array.from({ length: Number(count) }, step)) {
+  for (const input of [...FIXED, ...Array.from({ length: Number(count) }, step)]) {
     if (input.before) {
       const store = new Database(dbPath);
       store.run(input.before);
