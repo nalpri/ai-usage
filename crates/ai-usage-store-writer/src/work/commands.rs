@@ -9,7 +9,7 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input::from_str;
 use ai_usage_domain::work_command::{FollowStateChange, Link, WorkThreadCommand, WorkThreadFailure, WorkThreadResult};
 use ai_usage_domain::work_link::canonical;
-use ai_usage_domain::work_thread::{FollowState, LinkKind, LinkProvenance, TaskIntent, WorkThread, is_id};
+use ai_usage_domain::work_thread::{FollowState, LinkKind, LinkProvenance, WorkThread, is_id};
 use ai_usage_platform::time_zone;
 use ai_usage_store::work::json_list;
 use ai_usage_store::work::threads::{invalid, kept_id, link_among, member_ids, thread};
@@ -18,7 +18,7 @@ use jiff::tz::TimeZone;
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::Value;
 
-use super::threads::{Happened, Linked, TaskText, comparable, detached, has_room, link, new_task, note, save};
+use super::threads::{Happened, Linked, NewThread, comparable, detached, has_room, link, note, save};
 use crate::StoreWriter;
 
 /// The name that the TypeScript store has for it.
@@ -132,12 +132,16 @@ impl Operator<'_> {
                 title,
                 ..
             } => {
-                let text = TaskText {
+                let task = NewThread {
+                    machine_id: self.machine_id,
                     title,
                     objective: objective.as_deref(),
                     project: project_label.as_deref(),
+                    intent: *intent,
+                    origin: None,
+                    began_at: self.now,
                 };
-                self.create(text, *intent, links)
+                self.create(&task, links)
             }
             WorkThreadCommand::DismissIntake { dismissed, key, .. } => self.dismiss(key, *dismissed),
             WorkThreadCommand::SetFollowState(change) => {
@@ -185,8 +189,8 @@ impl Operator<'_> {
         refused(WorkThreadFailure::TaskCombined, message, task.revision)
     }
 
-    fn create(&self, text: TaskText<'_>, intent: Option<TaskIntent>, links: &[Link]) -> Answer {
-        let id = new_task(self.store, self.machine_id, text, intent, self.now)?;
+    fn create(&self, task: &NewThread<'_>, links: &[Link]) -> Answer {
+        let id = task.store(self.store, self.now)?;
         let mut known = Vec::new();
         for Link { key, kind } in links {
             let key = canonical(*kind, key);

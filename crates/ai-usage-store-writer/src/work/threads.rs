@@ -1,11 +1,11 @@
-//! What is written of a task of Work, which the schema calls a thread, by the engine and by the operator.
+//! What the engine adds to the stored tasks of Work, which the schema calls threads.
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::text::{is_longer, trimmed};
-use ai_usage_domain::work_link::{self, BranchKey};
+use ai_usage_domain::work_link;
 use ai_usage_domain::work_thread::{
     EventKind, FollowState, LARGEST_REVISION, LinkKind, LinkProvenance, MAX_LINKS, MAX_OBJECTIVE, MAX_TITLE,
-    TaskIntent, WorkThread,
+    TaskIntent, TaskOrigin, WorkThread,
 };
 use ai_usage_store::work::threads::{OPERATION, invalid};
 use ai_usage_store::{StoreErrorReason, StoreFailure};
@@ -18,35 +18,32 @@ fn is_named(text: &str, most: usize) -> bool {
     !trimmed(text).is_empty() && !is_longer(text, most)
 }
 
-/// A task that no reader takes hides all the others, so it is refused before it is stored.
-fn stored_only_if(is_readable: bool) -> Result<(), StoreFailure> {
-    if is_readable {
-        return Ok(());
-    }
-    Err(StoreFailure::Stated {
-        reason: StoreErrorReason::InvalidInput,
-        message: "Invalid new work thread".to_owned(),
-        operation: Some(OPERATION),
-    })
-}
-
-/// Whether a task was made from the branch, or holds it, or held it until somebody detached it.
-pub(super) fn is_known(store: &Connection, branch: &str) -> Result<bool, StoreFailure> {
-    let mut known = store.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM work_threads WHERE origin_key = ?1) OR EXISTS (
-           SELECT 1 FROM work_thread_links WHERE kind = 'branch'
-             AND lower(substr(link_key, 1, instr(link_key, '@') - 1)) || substr(link_key, instr(link_key, '@')) = ?1
-         )",
-    )?;
-    Ok(known.query_row([branch], |row| row.get(0))?)
+/// Whether a task was made from it, or is linked to it, or was until somebody detached it.
+pub(super) fn is_known(store: &Connection, linked: Linked<'_>) -> Result<bool, StoreFailure> {
+    let (kind, key) = linked.kind_and_key();
+    let link = comparable(kind);
+    // The one of a branch is always stored in the spelling that compares.
+    let origin = match kind {
+        LinkKind::PullRequest => "lower(origin_key)",
+        LinkKind::Branch | LinkKind::JiraIssue | LinkKind::Session => "origin_key",
+    };
+    let mut known = store.prepare_cached(&format!(
+        "SELECT EXISTS (SELECT 1 FROM work_threads WHERE {origin} = ?1)
+           OR EXISTS (SELECT 1 FROM work_thread_links WHERE kind = ?2 AND {link} = ?1)",
+    ))?;
+    Ok(known.query_row([key, kind.as_str()], |row| row.get(0))?)
 }
 
 /// Whether the task can have another link.
 pub(super) fn has_room(store: &Connection, id: &str) -> Result<bool, StoreFailure> {
+    Ok(link_count(store, id)? < MAX_LINKS)
+}
+
+/// The links that a task has now.
+pub(super) fn link_count(store: &Connection, id: &str) -> Result<usize, StoreFailure> {
     let mut links =
         store.prepare_cached("SELECT COUNT(*) FROM work_thread_links WHERE thread_id = ? AND detached_at IS NULL")?;
-    let count: usize = links.query_row([id], |row| row.get(0))?;
-    Ok(count < MAX_LINKS)
+    Ok(links.query_row([id], |row| row.get(0))?)
 }
 
 /// What is linked to a task, by its key.
@@ -69,12 +66,12 @@ impl<'key> Linked<'key> {
         }
     }
 
-    const fn kind_and_key(self) -> (&'static str, &'key str) {
+    pub(super) const fn kind_and_key(self) -> (LinkKind, &'key str) {
         match self {
-            Self::Branch(key) => ("branch", key),
-            Self::JiraIssue(key) => ("jira-issue", key),
-            Self::PullRequest(key) => ("pull-request", key),
-            Self::Session(key) => ("session", key),
+            Self::Branch(key) => (LinkKind::Branch, key),
+            Self::JiraIssue(key) => (LinkKind::JiraIssue, key),
+            Self::PullRequest(key) => (LinkKind::PullRequest, key),
+            Self::Session(key) => (LinkKind::Session, key),
         }
     }
 }
@@ -106,7 +103,7 @@ pub(super) fn link(
         .execute(params![
             new_id(),
             thread,
-            kind,
+            kind.as_str(),
             key,
             provenance.as_str(),
             at.to_string()
@@ -120,7 +117,7 @@ pub(super) fn detached(store: &Connection, thread: &str, linked: Linked<'_>, at:
     store.execute(
         "INSERT INTO work_thread_links (link_id, thread_id, kind, link_key, provenance, created_at, detached_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-        params![new_id(), thread, kind, key, LinkProvenance::User.as_str(), at],
+        params![new_id(), thread, kind.as_str(), key, LinkProvenance::User.as_str(), at],
     )?;
     Ok(())
 }
@@ -157,6 +154,11 @@ pub(super) enum Happened<'text> {
         reason: &'text str,
     },
     Separated {
+        reason: &'text str,
+    },
+    /// What it waited for is there, so that it is followed again.
+    WaitedLongEnough {
+        key: &'text str,
         reason: &'text str,
     },
 }
@@ -215,6 +217,11 @@ pub(super) fn note<'text>(
         Happened::Renamed { title } => of(EventKind::Renamed, None, Some(title)),
         Happened::Combined { ticket, reason } => of(EventKind::Combined, Some(ticket), Some(reason)),
         Happened::Separated { reason } => of(EventKind::Separated, None, Some(reason)),
+        Happened::WaitedLongEnough { key, reason } => Event {
+            from_state: Some(FollowState::Waiting),
+            to_state: Some(FollowState::Following),
+            ..of(EventKind::WaitSatisfied, Some(key), Some(reason))
+        },
     };
     let event = serde_json::to_string(&event)
         .map_err(|error| StoreFailure::corrupt(format!("An event of a work thread cannot be written: {error}")))?;
@@ -224,7 +231,7 @@ pub(super) fn note<'text>(
     Ok(())
 }
 
-/// Writes what the operator can change of a task, as the last thing that happened to it. Its state is always written: the
+/// Writes what can change of a task, as the last thing that happened to it. Its state is always written: the
 /// store may hold it in the spelling of another version.
 pub(super) fn save(store: &Connection, task: &WorkThread, now: Instant) -> Result<(), StoreFailure> {
     if task.revision > LARGEST_REVISION {
@@ -255,83 +262,58 @@ pub(super) fn save(store: &Connection, task: &WorkThread, now: Instant) -> Resul
     Ok(())
 }
 
-/// What the operator says of a new task.
-#[derive(Clone, Copy)]
-pub(super) struct TaskText<'text> {
-    pub(super) title: &'text str,
-    pub(super) objective: Option<&'text str>,
-    pub(super) project: Option<&'text str>,
-}
-
-impl TaskText<'_> {
-    fn is_readable(self) -> bool {
-        is_named(self.title, MAX_TITLE)
-            && self.objective.is_none_or(|text| is_named(text, MAX_OBJECTIVE))
-            && self.project.is_none_or(|text| is_named(text, MAX_TITLE))
-    }
-}
-
-/// Stores a task that the operator writes, and gives its id. The operator may also have given the machine an id that no
-/// task can have.
-pub(super) fn new_task(
-    store: &Connection,
-    machine_id: &str,
-    text: TaskText<'_>,
-    intent: Option<TaskIntent>,
-    now: Instant,
-) -> Result<String, StoreFailure> {
-    stored_only_if(is_named(machine_id, work_link::MAX_KEY) && text.is_readable())?;
-    let id = new_id();
-    store.execute(
-        "INSERT INTO work_threads (
-           thread_id, machine_id, title, objective, project_label, intent, origin, follow_state, follow_revision,
-           created_at, updated_at, last_activity_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'user', 'following', 1, ?7, ?7, ?7)",
-        params![
-            id,
-            machine_id,
-            text.title,
-            text.objective,
-            text.project,
-            intent.map(TaskIntent::as_str),
-            now.to_string()
-        ],
-    )?;
-    Ok(id)
-}
-
-/// A task that is made from a branch.
+/// A task that somebody writes, or that is made from something.
 pub(super) struct NewThread<'text> {
     pub(super) machine_id: &'text str,
     pub(super) title: &'text str,
-    pub(super) project: &'text str,
-    pub(super) branch: BranchKey<'text>,
+    pub(super) objective: Option<&'text str>,
+    pub(super) project: Option<&'text str>,
+    pub(super) intent: Option<TaskIntent>,
+    /// A branch that a Session worked on, or a pull request. Nothing, when somebody writes the task.
+    pub(super) origin: Option<Linked<'text>>,
     /// When the work began.
     pub(super) began_at: Instant,
 }
 
 impl NewThread<'_> {
-    /// Stores the task, and gives its id. One that no reader would take is refused.
+    /// Stores the task, and gives its id. One that no reader takes is refused, because it would hide all the others: a
+    /// person can have given the machine an id that no task can have.
     pub(super) fn store(&self, store: &Connection, now: Instant) -> Result<String, StoreFailure> {
-        let (id, key) = (new_id(), self.branch.to_string());
-        stored_only_if(
-            is_named(self.machine_id, work_link::MAX_KEY)
-                && is_named(self.title, MAX_TITLE)
-                && is_named(self.project, MAX_TITLE)
-                && is_named(&key, work_link::MAX_KEY),
-        )?;
+        let (id, made_from) = (new_id(), self.origin.map(Linked::kind_and_key));
+        let origin = match made_from {
+            None => TaskOrigin::User,
+            Some((LinkKind::Branch | LinkKind::Session, _)) => TaskOrigin::Session,
+            Some((LinkKind::JiraIssue, _)) => TaskOrigin::JiraIssue,
+            Some((LinkKind::PullRequest, _)) => TaskOrigin::PullRequest,
+        };
+        let key = made_from.map(|(_, key)| key);
+        let is_sound = is_named(self.machine_id, work_link::MAX_KEY)
+            && is_named(self.title, MAX_TITLE)
+            && self.objective.is_none_or(|text| is_named(text, MAX_OBJECTIVE))
+            && self.project.is_none_or(|text| is_named(text, MAX_TITLE))
+            && key.is_none_or(|key| is_named(key, work_link::MAX_KEY));
+        if !is_sound {
+            return Err(StoreFailure::Stated {
+                reason: StoreErrorReason::InvalidInput,
+                message: "Invalid new work thread".to_owned(),
+                operation: Some(OPERATION),
+            });
+        }
         store
             .prepare_cached(
                 "INSERT INTO work_threads (
-                   thread_id, machine_id, title, project_label, intent, origin, origin_key, follow_state,
+                   thread_id, machine_id, title, objective, project_label, intent, origin, origin_key, follow_state,
                    follow_revision, created_at, updated_at, last_activity_at
-                 ) VALUES (?1, ?2, ?3, ?4, 'change', 'session', ?5, 'following', 1, ?6, ?7, ?7)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'following', 1, ?9, ?10, ?10)",
             )?
             .execute(params![
                 id,
                 self.machine_id,
                 self.title,
+                self.objective,
                 self.project,
+                self.intent.map(TaskIntent::as_str),
+                origin.as_str(),
                 key,
                 self.began_at.to_string(),
                 now.to_string()
