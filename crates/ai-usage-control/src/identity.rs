@@ -3,6 +3,7 @@
 use std::fmt;
 
 use ai_usage_config::paths::RuntimePaths;
+use ai_usage_domain::instant as domain;
 use ai_usage_platform::clock::Clock;
 use jiff::civil::DateTime;
 use jiff::{SignedDuration, Timestamp};
@@ -141,6 +142,12 @@ impl HandoffId {
 impl From<Timestamp> for Instant {
     fn from(instant: Timestamp) -> Self {
         Self(format!("{instant:.3}"))
+    }
+}
+
+impl From<domain::Instant> for Instant {
+    fn from(instant: domain::Instant) -> Self {
+        Self(instant.to_string())
     }
 }
 

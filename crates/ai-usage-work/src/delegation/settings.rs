@@ -4,17 +4,15 @@
 
 use ai_usage_domain::delegation::{IdentityEvidence, ModelProvider, RouteContext, RuleEffect, TaskCategory};
 use ai_usage_domain::executor::ExecutorHarness;
-use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_output::{canonical, sha256_hex};
-use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::is_blank;
 use ai_usage_domain::vocabulary::Vocabulary;
 use jiff::tz::TimeZone;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::issues::{Issue, Issues, printable, record, unknown_members, words};
 use super::request::checkout_path;
+use crate::issues::{Here, Issue, Issues, moment, printable, record, unknown_members, words};
 
 const MAX_ENTRIES: usize = 64;
 const MAX_LIST: usize = 16;
@@ -300,15 +298,6 @@ fn word<T: Vocabulary>(value: &Value) -> Option<T> {
 
 fn text_reason(maximum: usize) -> String {
     format!("must be a non-empty string of at most {maximum} characters")
-}
-
-/// Where the settings are read.
-#[derive(Clone, Copy, Debug)]
-pub struct Here<'a> {
-    /// What a route without a machine belongs to, when it is known.
-    pub machine: Option<&'a str>,
-    /// The one of a moment that is written without an offset.
-    pub zone: &'a TimeZone,
 }
 
 impl Settings {
@@ -683,7 +672,7 @@ fn read_model(entry: &Value, path: &str, zone: &TimeZone, issues: &mut Issues) -
         let declared_at = members.required(
             "declaredAt",
             issues,
-            |value| moment(value, zone),
+            |value| moment(value, zone).map(|at| at.to_string()),
             "is required and must be an RFC 3339 date-time",
         );
         Some(Model {
@@ -699,22 +688,6 @@ fn read_model(entry: &Value, path: &str, zone: &TimeZone, issues: &mut Issues) -
             resolved_version,
         })
     })
-}
-
-/// A day with a time, as an instant in UTC.
-fn moment(value: &Value, zone: &TimeZone) -> Option<String> {
-    const DAY_AND_MINUTE: &[u8] = b"0000-00-00T00:00";
-    let text = value.as_str()?;
-    let begins_with_both = text.len() >= DAY_AND_MINUTE.len()
-        && text.bytes().zip(DAY_AND_MINUTE).all(|(byte, asked)| {
-            if *asked == b'0' {
-                byte.is_ascii_digit()
-            } else {
-                byte == *asked
-            }
-        });
-    let at = begins_with_both.then(|| instant_ms_in(text, zone))??;
-    Instant::from_ms(at).map(|at| at.to_string())
 }
 
 const ID_REASON: &str = "must match ^[a-z0-9][a-z0-9-]{0,63}$";

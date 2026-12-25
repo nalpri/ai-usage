@@ -7,7 +7,7 @@ use ai_usage_domain::delegation::TaskCategory;
 use ai_usage_domain::json_output::{canonical, sha256_hex};
 use serde_json::{Map, Value, json};
 
-use super::issues::{Issue, Issues, printable, record, text_reason, unknown_members, words};
+use crate::issues::{Issue, Issues, printable, record, text_reason, unknown_members, words};
 
 const MAX_CHECKOUT_PATH: usize = 4_096;
 const MAX_CLIENT_CORRELATION: usize = 128;

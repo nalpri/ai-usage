@@ -5,8 +5,8 @@ use ai_usage_domain::json_output::{canonical, sha256_hex};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::issues::{Issue, Issues, printable, record, text_reason, unknown_members, words};
 use super::request::{TextList, is_uuid};
+use crate::issues::{Issue, Issues, printable, record, text_reason, unknown_members, words};
 
 const MAX_NOTE: usize = 500;
 const MAX_ROUTE_ID: usize = 512;

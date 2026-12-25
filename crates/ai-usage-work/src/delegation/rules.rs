@@ -183,7 +183,7 @@ impl<'a> Condition<'a> {
     }
 }
 
-fn is_same_text(one: &str, other: &str) -> bool {
+pub(super) fn is_same_text(one: &str, other: &str) -> bool {
     one.to_lowercase() == other.to_lowercase()
 }
 

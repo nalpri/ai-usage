@@ -91,3 +91,36 @@ vocabulary! {
         Other = "other",
     }
 }
+
+vocabulary! {
+    /// What a reviewer starts from when it looks at a change.
+    FrozenBase {
+        /// The commit before the reviewed one, the first of them for a merge.
+        FirstParent = "first-parent",
+        /// Nothing: the reviewed commit is the first one of its history.
+        EmptyTree = "empty-tree",
+        /// The older one of two commits that the caller named.
+        RangeBase = "range-base",
+    }
+}
+
+vocabulary! {
+    /// How much of a changed file a reviewer was shown.
+    FileCoverage {
+        Complete = "complete",
+        Partial = "partial",
+        Omitted = "omitted",
+        /// Git says that it is no text, and shows nothing of it.
+        Binary = "binary",
+    }
+}
+
+vocabulary! {
+    /// How much a finding matters, the most first.
+    Severity {
+        Blocker = "blocker",
+        Major = "major",
+        Minor = "minor",
+        Note = "note",
+    }
+}
