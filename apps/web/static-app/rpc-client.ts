@@ -10,7 +10,7 @@ import {
 } from '@ai-usage/api-client/report';
 import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
 import { fleet, setMachineLabel } from '@ai-usage/api-client/sync';
-import { detail, list } from '@ai-usage/api-client/workThreads';
+import { command, detail, list } from '@ai-usage/api-client/workThreads';
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { ReportActivityCell } from '@ai-usage/report-core/report-activity-range';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
@@ -77,7 +77,7 @@ const served = {
   report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
   session: { campaignChildren, lookup, neighbors, page },
   sync: { fleet, setMachineLabel },
-  workThreads: { detail, list },
+  workThreads: { command, detail, list },
 } satisfies Served<WebContractClient>;
 
 const decodePublicErrorData = decodeOwned(PublicErrorData);

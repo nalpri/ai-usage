@@ -8,6 +8,7 @@ import path from 'node:path';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import { createStore, publishReport, storeSessions, upgradeStore } from './report-fixture';
 import { candidateDirectory, REPOSITORY_DIRECTORY, webCommand } from './web-program';
+import { followTasks, type TaskOf } from './work-fixture';
 
 /**
  * A machine that nothing else uses: a home and an installation of their own, and the programs of a candidate that run in
@@ -17,6 +18,8 @@ import { candidateDirectory, REPOSITORY_DIRECTORY, webCommand } from './web-prog
 export const ENGINES = ['Rust', 'TypeScript'] as const;
 export type EngineKind = (typeof ENGINES)[number];
 
+/** The identity in the settings of the machine. */
+const MACHINE_ID = '10000000-0000-4000-8000-000000000001';
 /** Longer than a program should ever need, so that one that hangs fails its test. */
 const LONGEST_MS = 20_000;
 /** The web server then ends itself, and says that it ended well, with whatever is still open. */
@@ -123,7 +126,7 @@ export class Machine {
     }
     await writeFile(
       path.join(root, 'home/.config/ai-usage/machine.json'),
-      `${JSON.stringify({ id: '10000000-0000-4000-8000-000000000001', label: 'Machine one' })}\n`,
+      `${JSON.stringify({ id: MACHINE_ID, label: 'Machine one' })}\n`,
       { mode: 0o600 },
     );
     await symlink(CLIENT, path.join(root, 'programs/codex'));
@@ -182,6 +185,11 @@ export class Machine {
       revision,
       sessions: sessions(now),
     });
+  }
+
+  /** Tasks that the operator follows. */
+  async follow(tasks: readonly TaskOf[]): Promise<void> {
+    await followTasks(this.#storePath, new Date(), tasks, MACHINE_ID);
   }
 
   async startEngine(kind: EngineKind): Promise<void> {
