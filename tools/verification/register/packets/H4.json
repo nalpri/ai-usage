@@ -21,7 +21,8 @@
   "data": [
     "traceability/approved-changes.json",
     "traceability/obligations.json",
-    "reference/inventory.json"
+    "reference/inventory.json",
+    "scenarios/recorded-store.db.zst"
   ],
   "forbiddenEffects": [
     "reading operator data",

@@ -808,10 +808,21 @@ attention.
 | The toolchain only: `package.json`, `bun.lock`, `bunfig.toml` or the workflow | The guard, then the fast run |
 | Anything else | Nothing yet. The first port packet connects its own run |
 
-Either run is cut in three parts of about the same length, which run side by side
-with `verify --part`. The matrix of the job `verification-parts` says which
-packets are in which part. Every packet has to be in exactly one, and
-`tools/pr-checks-verification-parts.test.ts` fails when a new one is forgotten.
+Either run is cut in five parts, which run side by side with `verify --part`. The
+matrix of the job `verification-parts` says which packets are in which part. Every
+packet has to be in exactly one, and `tools/pr-checks-verification-parts.test.ts`
+fails when a new one is forgotten. `packets/registry.test.ts` fails when a scenario
+of `scenarios/scenarios.ts` or a fault of the lists in `faults/` is in no packet, or
+in two. One that is taken out of its list is missed by no test.
+
+A part has 30 minutes. A new scenario goes into the packet that fits it, and a
+packet that takes more than about 18 minutes in CI is cut:
+
+| Packet | What its scenarios are about |
+| --- | --- |
+| H9 | The histories of the coding tools, and what is collected from them |
+| H10 | The work around Sessions: Claude Desktop and checkouts. Those about pull requests, issues and tasks belong here too, once there are any |
+| H11 | What is added to Sessions, shown of them, refused, or carried to another machine |
 
 Packets rest on each other, and a part does not wait for the others. Within a
 part the order holds, and nothing runs that rests on a packet of the same part
