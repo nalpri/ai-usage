@@ -130,8 +130,11 @@ changed, rows stored and what each fake tool was asked.
 One action may have several *steps*, one after the other or all at once, with a
 real engine beside them or without one. Each step has its own result, and what
 changed is told of the whole action. Many questions that change nothing cost
-about as much as one this way. A scenario names the home directory `<home>`, in
-an argument or in a file it brings: an implementation may have it anywhere.
+about as much as one this way. Nothing reads the store beside a command that
+starts an engine of its own: the reference cannot close a store that somebody
+else has open, and then leaves its lock to the next engine. A scenario names the
+home directory `<home>`, in an argument or in a file it brings: an implementation
+may have it anywhere.
 
 A scenario may also configure the installation. It says what the settings are,
 and each adapter writes them where its implementation reads them: the reference
@@ -172,7 +175,8 @@ to stop. What the engine had started is then ended before the next action,
 unless the scenario has the next action meet it.
 
 A fake `git`, or a fake reviewer, is a *script*: what it prints for the words
-it is asked with, and whether it then ends or stays until it is stopped. It
+it is asked with, and whether it then ends or stays until it is stopped. What it
+prints may stand in a file that the scenario writes anew between two actions. It
 reports where it was started and what it was given to read, whole or, when it is
 long, by its size, its digest and how it begins. It refuses a question that
 nobody scripted. A fake reviewer also reads the file with the shape of its
@@ -210,6 +214,8 @@ implementation has at the same place, because digests of its path are stored.
 | `collection.codex-quotas` | The readings of its limits that Codex left in its rollouts. What is stored when a reading differs from the one before it in one member, and which lines are none. Those of the last 35 days to the millisecond, each once: a rollout is read up to its last whole line and from there the next time, also when it is compressed, and one that was written anew gives what stands where nothing stood before. At most 20 rollouts and 2 MiB at a time, in the order of their names, and an archive that cannot be read costs all of that time. Codex itself is asked first, unless its last answer is of a later date than the clock. What it says is shown, and beside it a reading of a rollout that is newer. Nobody repeats what else a rollout says |
 | `collection.skills` | Which Skills Codex offered a Session, which a command read, in the words of a shell or in JavaScript, and which a text or a command only mentions. Which Claude Code used, and what came of it. A Session that is copied, compressed, taken up again or still written tells of each once, and what is learnt later corrects what is stored. A list is kept for 400 days to the millisecond, what was read or used for good, also when its file is gone or its Session retired. What cannot be read or is refused is counted, and that one rollout told of more than is taken from it is said. Nobody repeats what a Skill was asked, or what else a command did |
 | `collection.desktop-registry` | The files in which Claude Desktop keeps what it knows of its Sessions: one that says all it can, one that another started, texts and lists that are too long, members of another shape, one written as no program of JavaScript would, and files that cannot be read or are none of a Session. The title names a Session of Claude Code in the report, also after it went on under another identity, unless Claude Code gave it one. A later turn ends the one before, what the person wrote in between is its answer, and a turn that comes back keeps both. A file counts as changed when its text or its date did, also at the same place and of the same size. A Session that is known and then has a member of another shape is stored again, and keeps its turns. A registry that says the same again makes no other report, and one that is emptied, or holds as many files as are read or one more, retires no Session. What a suggestion would be started with is repeated nowhere |
+| `collection.checkouts` | What Git says of the checkouts in which the Sessions of the last two weeks worked, and of those in the report: with changes, a conflict, no commit, no branch, an upstream, and second checkouts of one repository. A directory that is gone, is no repository, or gives an answer that is too late, too long or of another shape is told as that, and one with a branch of too long a name is not stored. How Git is asked, and with which variables. Counts that changed keep their date after the look that found it is forgotten. Three looks with a clock that was set back: one from before that change, and before all that are kept, leaves the date. One that already counts what the next one counts takes the date over, and one that counts otherwise makes the next one the change. Of two looks at the very same moment that both told the counts, the first one is kept. Five looks at each directory are kept, and the last one that told something. Of more than a hundred directories those that are there come first, then those of Claude Desktop, then those with the most Sessions. No look makes another report. Not here: a directory that nobody may read, links, the directories of another machine, how much sooner than after six seconds an answer is given up, and a Git that never says when the last commit was |
+| `collection.checkouts-without-git` | A machine on which Git is not installed. The source says why it looks at nothing, and nothing is stored |
 | `collection.rtk-savings` | What RTK saved, in the one Session of its place and time that a command counts in. The database of RTK is absent, closed, open with a log, locked, damaged, of another program, without a column that is read, gone, at the place of another platform, back, and disabled. Counts that are none are left out and said. What RTK forgets of a Session as a whole stays, as does all that cannot be read, and what it remembers in part is replaced. A Session keeps what it was given when a shorter one comes later. Savings of which one count alone changes are stored again, all of them can be read back by the application, and every collection serves its Sessions with their savings. Every replay runs in UTC, so a date without a zone is held to that one alone |
 
 Every scenario runs twice and the two observations must be equal. The checks of

@@ -539,7 +539,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 249,
+      "covered": 262,
       "pending": 0
     },
     "cli.command": {
@@ -547,8 +547,8 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 28,
-      "pending": 37
+      "covered": 33,
+      "pending": 32
     },
     "engine.command": {
       "covered": 13,
@@ -571,8 +571,8 @@
       "pending": 4
     },
     "store.object": {
-      "covered": 146,
-      "pending": 15
+      "covered": 148,
+      "pending": 13
     },
     "store.query": {
       "covered": 0,
@@ -866,11 +866,27 @@
     "collection.source": {
       "checkouts.status": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": ["collection.checkouts-without-git/nothing-is-looked-at"],
+          "degraded": [
+            "collection.checkouts/source-states",
+            "collection.checkouts/two-looks-at-one-moment",
+            "collection.checkouts/what-cannot-be-told",
+            "collection.checkouts/too-many-directories",
+            "collection.checkouts/what-a-run-says"
+          ],
+          "disabled": ["collection.checkouts/source-states"],
+          "healthy": [
+            "collection.checkouts/source-states",
+            "collection.checkouts/what-git-says",
+            "collection.checkouts/which-checkouts-git-is-asked-about",
+            "collection.checkouts/how-git-is-asked",
+            "collection.checkouts/when-counts-changed",
+            "collection.checkouts/each-count-on-its-own",
+            "collection.checkouts/how-many-looks-are-kept",
+            "collection.checkouts/what-a-run-says",
+            "collection.checkouts/no-look-makes-another-report"
+          ],
+          "resumed": ["collection.checkouts/how-many-looks-are-kept"]
         },
         "packet": "C3"
       },
@@ -1879,7 +1895,7 @@
       "table checkout_status_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.checkouts/parity/first"]
         },
         "packet": "B3"
       },
@@ -2197,7 +2213,7 @@
       "table work_fact_run_state": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.checkouts/parity/first"]
         },
         "packet": "B3"
       },
