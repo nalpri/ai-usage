@@ -5,7 +5,7 @@ import { byCodeUnit, canonicalJson, digestJson } from '../digest';
 import { errorCode, VerificationRefusal } from '../refusal';
 import { type CheckResult, PacketRecord, type ReceiptIdentity, ReceiptRecord } from './records';
 
-const RECEIPT_FILE = /^(H\d)-(\d{3})\.json$/;
+const RECEIPT_FILE = /^(H\d+)-(\d{3})\.json$/;
 
 export interface Register {
   readonly packets: readonly PacketRecord[];
@@ -129,6 +129,9 @@ const listFiles = async (directory: string): Promise<string[]> => {
   }
 };
 
+const numberOf = ({ id }: PacketRecord): number => Number(id.slice(1));
+
+/** The packets in the order of their numbers, which the names of their files do not have. */
 const loadPackets = async (directory: string): Promise<PacketRecord[]> => {
   const packets: PacketRecord[] = [];
   for (const name of await listFiles(directory)) {
@@ -140,6 +143,7 @@ const loadPackets = async (directory: string): Promise<PacketRecord[]> => {
     }
     packets.push(packet);
   }
+  packets.sort((left, right) => numberOf(left) - numberOf(right));
   assertPackets(packets);
   return packets;
 };
