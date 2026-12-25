@@ -79,6 +79,8 @@ export type Shape =
   | ArrayShape
   | ChoiceShape
   | { readonly kind: 'boolean' }
+  /** The items of a list in the schema with this name, when they are of the same schema. */
+  | { readonly kind: 'itself'; readonly name: string }
   | { readonly kind: 'literals'; readonly values: readonly (boolean | string)[] }
   | { readonly kind: 'null' }
   | { readonly kind: 'nullable'; readonly shape: Shape }
@@ -442,6 +444,7 @@ export const jsonTypesOf = (shape: Shape, schemas: ReadonlyMap<string, Schema>):
       const target = schemas.get(shape.name);
       return target === undefined ? [] : jsonTypesOf(target.shape, schemas);
     }
+    case 'itself':
     case 'table':
     case 'union':
       return ['object'];
@@ -512,6 +515,20 @@ const settled = (place: Place, shape: Shape, schemas: ReadonlyMap<string, Schema
   return shape;
 };
 
+/** An object can have a list of others like it. In another place its own name would never end. */
+const withItself = (name: string, { description, shape }: Schema): Schema => {
+  if (shape.kind !== 'object') {
+    return { description, shape };
+  }
+  const members = shape.members.map((member): Member => {
+    const items = member.shape.kind === 'array' ? member.shape.items : null;
+    return member.shape.kind === 'array' && items?.kind === 'reference' && items.name === name
+      ? { ...member, shape: { ...member.shape, items: { kind: 'itself', name } } }
+      : member;
+  });
+  return { description, shape: { kind: 'object', members } };
+};
+
 /** Each schema after the ones it names, and in the order of the names otherwise. */
 const inOrder = (places: ReadonlyMap<string, Place>): ReadonlyMap<string, Schema> => {
   const ordered = new Map<string, Schema>();
@@ -523,7 +540,7 @@ const inOrder = (places: ReadonlyMap<string, Place>): ReadonlyMap<string, Schema
       return;
     }
     const place = places.get(name) ?? from.refuse(`${name} is not described.`);
-    const schema = readSchema(place);
+    const schema = withItself(name, readSchema(place));
     for (const other of namesIn(schema.shape)) {
       visit(other, place, [...within, name]);
     }

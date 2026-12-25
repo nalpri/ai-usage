@@ -48,6 +48,9 @@ const typeOf = (shape: Shape, indent: string): string => {
       return 'boolean';
     case 'choice':
       return shape.choices.map((choice) => typeOf(choice, indent)).join(' | ');
+    case 'itself':
+    case 'reference':
+      return shape.name;
     case 'literals':
       return shape.values.map((value) => (typeof value === 'string' ? quoted(value) : String(value))).join(' | ');
     case 'null':
@@ -58,8 +61,6 @@ const typeOf = (shape: Shape, indent: string): string => {
       return 'number';
     case 'object':
       return objectType(shape.members, indent);
-    case 'reference':
-      return shape.name;
     case 'table':
       return `Readonly<Record<string, ${typeOf(shape.values, indent)}>>`;
     case 'text':
@@ -106,6 +107,9 @@ const checkOf = (shape: Shape, indent: string, schemas: Schemas, type?: string):
       );
       return `${PURE}choice(${checksByName(checks, indent)})`;
     }
+    case 'itself':
+      // It is not there yet when its own check is made.
+      return `${PURE}later(() => check${shape.name})`;
     case 'literals':
       return `${PURE}literal(${shape.values.map((value) => (typeof value === 'string' ? quoted(value) : String(value))).join(', ')})`;
     case 'null':
@@ -154,6 +158,7 @@ const CHECKS = [
   'choice',
   'flagged',
   'integer',
+  'later',
   'literal',
   'none',
   'nullable',

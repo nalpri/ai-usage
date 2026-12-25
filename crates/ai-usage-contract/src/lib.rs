@@ -57,6 +57,7 @@ macro_rules! for_each_operation {
             session::Page,
             sync::Fleet,
             sync::SetMachineLabel,
+            work_threads::Detail,
             work_threads::List,
         }
     };
