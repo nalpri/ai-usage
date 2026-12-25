@@ -86,7 +86,10 @@ const timeOf = (sessions) => {
       isoAt(at + 120 * MINUTE)
         .replace('T', ' ')
         .replace('Z', pick(['456789 +02:00', ' +0200', ' +02', '+02', '456789+02:00'])),
-    () => isoAt(at).replace('T', ' ').replace('Z', pick([' UTC', '456789 UTC', ' Z', 'Z'])),
+    () =>
+      isoAt(at)
+        .replace('T', ' ')
+        .replace('Z', pick([' UTC', '456789 UTC', ' Z', 'Z'])),
     () => (chance(0.1) ? pick(['yesterday', '', '2026-06-01', '2026-06-01T09:00:00.000+99:00']) : isoAt(at)),
   ])();
 };
