@@ -3,6 +3,7 @@ import type { Mutation } from './mutation';
 
 const SEEDS = 'packages/report-core/src/work-thread-seeds.ts';
 const STORE = 'packages/usage-store/src/work-thread-seeding.ts';
+const TICKETS = 'packages/usage-store/src/work-thread-combination.ts';
 const WAITS = 'packages/usage-store/src/work-thread-waits.ts';
 
 const BOTH = ['first', 'later'];
@@ -52,7 +53,7 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       to: 'if (branchHolder !== null && !seed.routingJiraKey &&',
     },
     id: 'a-ticket-says-more-than-a-branch',
-    invariants: ['what-a-task-is-made-of', 'what-is-told-of-a-new-task', 'which-tasks-they-belong-to'],
+    invariants: ['which-tasks-they-belong-to'],
     parity: { 'parity.stored': BOTH },
     scenario: workPullRequests,
   },
@@ -97,13 +98,13 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
       file: STORE,
-      from: 'active + (additions.get(task.threadId) ?? 0) > WORK_THREAD_BOUNDS.maxLinksPerThread',
+      from: '      result.set(key, null);\n',
       kind: 'source',
-      to: 'active + (additions.get(task.threadId) ?? 0) > WORK_THREAD_BOUNDS.maxLinksPerThread + 9',
+      to: '      additions.set(task.threadId, (additions.get(task.threadId) ?? 1) - 1);\n      result.set(key, null);\n',
     },
     id: 'one-of-two-requests-takes-the-last-place',
-    invariants: ['nothing-is-made-twice', 'what-a-run-says'],
-    parity: { 'parity.result': ['later'], 'parity.stored': ['later'] },
+    invariants: ['nothing-is-made-twice'],
+    parity: { 'parity.stored': ['later'] },
     scenario: workPullRequests,
   },
   {
@@ -154,6 +155,114 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
     id: 'a-branch-of-a-fork-counts',
     invariants: ['what-a-task-is-made-of', 'what-is-told-of-a-new-task', 'which-tasks-they-belong-to'],
     parity: { 'parity.stored': BOTH },
+    scenario: workPullRequests,
+  },
+  {
+    fault: {
+      file: STORE,
+      from: '      if (candidate) {\n        attach',
+      kind: 'source',
+      to: '      if (candidate && !(seed.branchKey && openBranchHolder(db, seed.branchKey))) {\n        attach',
+    },
+    id: 'a-branch-says-more-than-a-session',
+    invariants: ['which-tasks-they-belong-to'],
+    parity: { 'parity.stored': BOTH },
+    scenario: workPullRequests,
+  },
+  {
+    fault: {
+      file: SEEDS,
+      from: '(left < right ? -1 : Number(left > right))',
+      kind: 'source',
+      to: "Number(left.split('#')[1]) - Number(right.split('#')[1])",
+    },
+    id: 'requests-are-taken-by-their-numbers',
+    invariants: ['what-a-task-is-made-of', 'what-is-told-of-a-new-task'],
+    parity: { 'parity.stored': BOTH },
+    scenario: workPullRequests,
+  },
+  {
+    fault: {
+      file: TICKETS,
+      from: 'jiraKeysInBranch(headRef).includes(parsed.key)',
+      kind: 'source',
+      to: 'headRef === parsed.key',
+    },
+    id: 'a-branch-of-a-request-follows-no-ticket',
+    invariants: ['what-a-task-is-made-of', 'what-is-told-of-a-new-task'],
+    parity: { 'parity.stored': BOTH },
+    scenario: workPullRequests,
+  },
+  {
+    fault: {
+      file: TICKETS,
+      from: '.filter((task) => !vetoedTasks.has(task.threadId))',
+      kind: 'source',
+      to: '.filter((task) => vetoedTasks.size >= 0 || task)',
+    },
+    id: 'a-ticket-that-was-taken-away-is-followed',
+    invariants: ['what-a-task-is-made-of', 'what-is-told-of-a-new-task', 'which-tasks-they-belong-to'],
+    parity: { 'parity.stored': BOTH },
+    scenario: workPullRequests,
+  },
+  {
+    fault: {
+      file: 'packages/usage-engine-runtime/src/desktop-work-fact-wake.ts',
+      from: 'if (pullRequest.own === true) {',
+      kind: 'source',
+      to: 'if (pullRequest) {',
+    },
+    id: 'all-that-desktop-lists-is-its-own',
+    invariants: ['which-tasks-they-belong-to'],
+    parity: { 'parity.stored': BOTH },
+    scenario: workPullRequests,
+  },
+  {
+    fault: {
+      file: 'packages/usage-engine-runtime/src/pull-request-source.ts',
+      from: "            .filter((observation) => observation.outcome === 'observed')\n            .map(",
+      kind: 'source',
+      to: '            .map(',
+    },
+    id: 'a-request-that-nobody-could-see-is-given',
+    invariants: ['nothing-is-made-twice', 'which-tasks-they-belong-to'],
+    parity: { 'parity.stored': BOTH },
+    scenario: workPullRequests,
+  },
+  {
+    fault: {
+      file: WAITS,
+      from: " || fact.value === 'CHANGES_REQUESTED'",
+      kind: 'source',
+      to: '',
+    },
+    id: 'whoever-asks-for-changes-ends-no-wait',
+    invariants: ['what-a-run-says', 'which-tasks-they-belong-to', 'which-waits-end'],
+    parity: { 'parity.result': BOTH, 'parity.stored': BOTH },
+    scenario: workPullRequests,
+  },
+  {
+    fault: {
+      file: WAITS,
+      from: '        if (\n          stored.some(',
+      kind: 'source',
+      to: '        if (\n          stored.length >= 0 || stored.some(',
+    },
+    id: 'a-look-that-was-not-stored-counts',
+    invariants: ['nothing-is-made-twice', 'which-tasks-they-belong-to', 'which-waits-end'],
+    parity: { 'parity.stored': BOTH },
+    scenario: workPullRequests,
+  },
+  {
+    fault: {
+      file: 'packages/usage-store/src/work-thread-reads.ts',
+      from: "observation.merged_at > json_extract(threads.waiting_on_json, '$.since')",
+      kind: 'source',
+      to: "observation.merged_at < json_extract(threads.waiting_on_json, '$.since')",
+    },
+    id: 'a-merge-that-is-known-is-not-looked-at',
+    invariants: ['what-a-run-says', 'which-tasks-they-belong-to', 'which-waits-end'],
+    parity: { 'parity.calls': BOTH, 'parity.result': ['first'], 'parity.stored': BOTH },
     scenario: workPullRequests,
   },
 ];

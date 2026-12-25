@@ -206,12 +206,9 @@ export const separated = (kept: number, at: string): Write => ({
   }),
 });
 
-/** What became one task ends as one. */
-export const endedTogether = (kept: number, at: string): Write =>
-  ofTasks(kept, at, {
-    commandId: numbered(4, kept * LINKS_OF_ONE_TASK + LINKS_OF_ONE_TASK - 3),
-    ...ended(at, null, 2).command,
-  });
+/** What somebody did with a task that others were put into. */
+export const together = (kept: number, { at, command }: Change): Write =>
+  ofTasks(kept, at, { commandId: numbered(4, kept * LINKS_OF_ONE_TASK + LINKS_OF_ONE_TASK - 3), ...command });
 
 /** Nobody wants to follow this ticket. */
 export const dismissed = (number: number, key: string, at: string): Write =>
