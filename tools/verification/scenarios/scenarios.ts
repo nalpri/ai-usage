@@ -29,6 +29,7 @@ import { storeInterruptedWrite } from './store-interrupted-write';
 import { storeMissing } from './store-missing';
 import { storeRefusedVersions } from './store-refused-versions';
 import { webFileTransfer } from './web-file-transfer';
+import { webWork } from './web-work';
 
 /** Every scenario an implementation is held to. */
 export const SCENARIOS: readonly Scenario[] = [
@@ -63,4 +64,5 @@ export const SCENARIOS: readonly Scenario[] = [
   collectionSkills,
   storeRefusedVersions,
   webFileTransfer,
+  webWork,
 ];
