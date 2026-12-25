@@ -5,9 +5,11 @@
     reason = "the helpers of these tests fail with the test"
 )]
 
+mod support;
+
 use std::fs;
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -18,6 +20,7 @@ use std::time::{Duration, Instant};
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use rusqlite::Connection;
+use support::free_port;
 use tempfile::TempDir;
 
 /// The program and its pages, as a candidate has them.
@@ -83,6 +86,11 @@ impl Running {
         BufReader::new(running.0.stdout.take().unwrap())
             .read_line(&mut line)
             .unwrap();
+        if line.is_empty() {
+            let mut why = String::new();
+            running.0.stderr.take().unwrap().read_to_string(&mut why).unwrap();
+            panic!("the server ended before it listened: {why}");
+        }
         assert_eq!(line, format!("Listening on http://127.0.0.1:{port}/\n"));
         running
     }
@@ -106,12 +114,6 @@ impl Running {
             .unwrap();
         assert!(sent.success());
     }
-}
-
-/// A port that was free a moment ago.
-fn free_port() -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 #[test]
