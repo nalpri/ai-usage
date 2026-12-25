@@ -179,15 +179,18 @@ const clientOf = (engine, commands) => {
     fetch: async (url, init) =>
       answers[new URL(url).pathname]?.(init.body === undefined ? undefined : JSON.parse(init.body)) ??
       new Response(null, { status: 404 }),
-    resolveRendezvous: async () => {
+    resolveRendezvous: () => {
       const rendezvous = parseUsageEngineRendezvous({
         ...SEEN,
         port: 41_321,
         targetId: 'a'.repeat(64),
         token: 'fixture-token-with-at-least-thirty-two-bytes',
       });
-      assertUsageEngineRendezvousTarget(rendezvous, (engine.isOfAnotherStore ? 'b' : 'a').repeat(64));
-      return rendezvous;
+      const target = (engine.isOfAnotherStore ? 'b' : 'a').repeat(64);
+      return Promise.resolve(rendezvous).then((found) => {
+        assertUsageEngineRendezvousTarget(found, target);
+        return found;
+      });
     },
   });
 };
