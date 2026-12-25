@@ -17,7 +17,8 @@ const {
   withoutSupersededUnscopedQuotaHeads,
 } = await import(path.join(root, 'packages/report-core/src/provider-quota.ts'));
 
-const OBSERVED_AT = '2026-07-15T10:00:00.000Z';
+/** As the engine gives it. Its fraction is lost. */
+const OBSERVED_AT = new Date('2026-07-15T10:00:00.250Z');
 const RESETS_AT = 1_784_120_400; // 2026-07-15T13:00:00Z
 const LOCAL = '2026-07-15T13:00:00';
 const reader = { machineId: 'machine-one', machineLabel: 'Machine one', observedAt: OBSERVED_AT };
@@ -72,6 +73,9 @@ const codex = {
   'empty limits': { rateLimits: {} },
   'one window of an older client': { rateLimits: older() },
   'two windows': { rateLimits: older({ secondary: window({ usedPercent: 81.5, windowDurationMins: 10_080 }) }) },
+  'a window that begins again within the second': {
+    rateLimits: current({ primary: window({ resetsAt: 1_784_109_600.1 }) }),
+  },
   'a window that is used up': { rateLimits: older({ primary: window({ usedPercent: 100 }) }) },
   'a limit that was reached': { rateLimits: older({ rateLimitReachedType: 'rate_limit_reached' }) },
   'a current client': { rateLimits: current() },

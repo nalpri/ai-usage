@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stands for Codex. Its app server tells who is signed in and how much of a limit is used.
+
+read -r initialize
+echo '{"id":1,"result":{}}'
+read -r initialized
+read -r account
+echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"person@example.test","planType":"pro"}}}'
+read -r limits
+echo '{"id":3,"result":{"accountId":"account-one","rateLimits":{"limitId":"codex","planType":"pro","primary":{"resetsAt":1784120400,"usedPercent":20,"windowDurationMins":300}}}}'
+read -r end

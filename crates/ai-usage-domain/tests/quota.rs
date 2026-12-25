@@ -3,6 +3,7 @@
 
 use ai_usage_domain::json_input::from_str;
 use ai_usage_domain::quota::codex::{is_availability_window, window_model};
+use ai_usage_domain::quota::codex_rollout::RolloutLimits;
 use ai_usage_domain::quota::observation::QuotaObservation;
 use ai_usage_domain::quota::reading::Reading;
 use ai_usage_domain::quota::status::{ProviderStatus, QuotaHead, without_superseded_heads};
@@ -209,4 +210,39 @@ fn a_confirmation_without_an_offset_is_a_time_of_the_machine() {
     // Six in the morning there is ten o'clock in UTC.
     assert_eq!(heads("2026-07-15T06:00:00"), 1);
     assert_eq!(heads("2026-07-15T06:00:01"), 2);
+}
+
+#[test]
+fn a_machine_with_a_blank_name_has_none_in_the_readings_of_a_rollout() {
+    let line = r#"{"timestamp":"2026-07-15T10:00:00Z","payload":{"rate_limits":{"primary":{"used_percent":5}}}}"#;
+    let oldest: jiff::Timestamp = "2026-07-01T00:00:00Z".parse().unwrap();
+    for (name, expected) in [(" \u{a0}", Value::Null), (" Own ", json!(" Own "))] {
+        let limits = RolloutLimits::new("machine".to_owned(), Some(name.to_owned()), oldest, TimeZone::UTC).unwrap();
+        assert_eq!(limits.read(line).unwrap().stored_value()["machineLabel"], expected);
+    }
+}
+
+#[test]
+fn a_rollout_of_a_machine_without_a_name_has_no_readings() {
+    for (name, has_readings) in [(" \u{a0}", false), ("machine", true)] {
+        let limits = RolloutLimits::new(name.to_owned(), None, jiff::Timestamp::UNIX_EPOCH, TimeZone::UTC);
+        assert_eq!(limits.is_some(), has_readings, "{name:?}");
+    }
+}
+
+#[test]
+fn a_reading_of_a_rollout_is_found_however_its_name_is_escaped_and_goes_by_its_label() {
+    let limits = RolloutLimits::new("machine".to_owned(), None, jiff::Timestamp::UNIX_EPOCH, TimeZone::UTC).unwrap();
+    for name in [
+        "rate_limits",
+        r"rate\u005Flimits",
+        r"rate\u005flimits",
+        r"\u0072ate_limits",
+    ] {
+        let line = format!(
+            r#"{{"timestamp":"2026-07-15T10:00:00Z","payload":{{"{name}":{{"primary":{{"title":"Title","label":"Label"}}}}}}}}"#
+        );
+        let reading = limits.read(&line).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(reading.stored_value()["windows"][0]["label"], "Label");
+    }
 }

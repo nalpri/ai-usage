@@ -27,8 +27,9 @@ pub struct RetainedRevisions {
 /// Deletes the revisions that expired and those that were never completed. The current one stays, however old it is.
 ///
 /// The store keeps the current revision and the latest before it, up to a number of revisions, rows and bytes. What is
-/// more than that expires at once. After a clock that was set back, those of a time to come stay until it is that time:
-/// they take no place of the ones that were current since.
+/// more than that expires at once. After a clock that was set back, one of a time to come is still among the latest. When
+/// it has to give way itself, it would expire before it was published. The store takes no such date, so this fails and
+/// deletes nothing.
 pub fn retain(writer: &mut StoreWriter, now: Timestamp) -> Result<RetainedRevisions, StoreError> {
     let (abandoned_before, now) = (now - ABANDONED_AFTER, now.as_millisecond());
     writer.transaction(RETAIN, |transaction| {
@@ -43,7 +44,7 @@ pub fn retain(writer: &mut StoreWriter, now: Timestamp) -> Result<RetainedRevisi
                      SUM(revisions.projection_bytes + revisions.support_bytes) OVER latest AS retained_bytes
                    FROM served_report_revisions AS revisions
                    LEFT JOIN served_report_current AS current ON current.revision = revisions.revision
-                   WHERE revisions.complete = 1 AND (current.revision IS NOT NULL OR revisions.published_at <= ?)
+                   WHERE revisions.complete = 1
                    WINDOW latest AS (
                      ORDER BY (current.revision IS NOT NULL) DESC, revisions.published_at DESC, revisions.revision DESC
                    )
@@ -51,7 +52,7 @@ pub fn retain(writer: &mut StoreWriter, now: Timestamp) -> Result<RetainedRevisi
                  SELECT revision FROM ranked
                  WHERE is_current = 0 AND (retained_position > ? OR retained_rows > ? OR retained_bytes > ?)",
             )?
-            .query_map(params![now, MAX_REVISIONS, MAX_ROWS, MAX_BYTES], |row| row.get(0))?
+            .query_map(params![MAX_REVISIONS, MAX_ROWS, MAX_BYTES], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         for revision in &expired {
             transaction.execute(
