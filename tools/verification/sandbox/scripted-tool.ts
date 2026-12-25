@@ -135,7 +135,10 @@ if (found === undefined) {
 
 const { afterMs = 0, code = 0, endsBy, endsCaller, onceAsked = [], onceDone, reads, results, schema } = found.answer;
 const { stays, stderr = '', variables = [] } = found.answer;
-const told = Object.fromEntries(variables.map((name) => [name, process.env[name] ?? null]));
+const told = {
+  ...Object.fromEntries(variables.map((name) => [name, process.env[name] ?? null])),
+  ...(found.answer.tellsVariables === true ? { variables: Object.keys(process.env).sort() } : {}),
+};
 await record('started', await evidenceOfValue({ directory: process.cwd(), ...told }));
 if (endsCaller === true) {
   process.kill(process.ppid, 'SIGKILL');

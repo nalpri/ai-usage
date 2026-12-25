@@ -31,6 +31,9 @@ export const mapStrings = (value: JsonValue, rewrite: (text: string) => string):
   return value;
 };
 
+/** What a text says whichever identifiers were drawn. */
+export const textWithoutIdentifiers = (text: string): string => text.replaceAll(OPAQUE, '');
+
 export const identifiersIn = (value: JsonValue): ReadonlySet<string> =>
   new Set(canonicalJson(value).match(OPAQUE) ?? []);
 
