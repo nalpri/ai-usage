@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::machine::Machine;
 use ai_usage_control::source_control::{Progress, ProgressPhase, Warning};
 use ai_usage_domain::quota::reading::{Provider, Reading};
 use ai_usage_platform::event_log::{Note, Outcome, Step};
@@ -98,22 +99,24 @@ impl UsageLimits {
 
     /// Asks the provider, unless the clock says that it cannot be told when. Then reads what a history holds.
     async fn refresh(&self, run: &Run, step: &mut Step) -> Result<Refreshed, RunFailure> {
+        // The operator may give it another name meanwhile. What one run reads has one name.
+        let machine = self.host.machine.current();
+        let key = self.key(&machine);
         let Beginning {
             now,
             is_due,
             has_forgotten,
-        } = self.begin().await?;
+        } = self.begin(key.clone()).await?;
         let (failure, has_stored) = if is_due {
-            let answer = self.ask(now, run, step).await?;
-            self.store_answer(answer, now).await?
+            let answer = self.ask(&machine, now, run, step).await?;
+            self.store_answer(answer, key.clone(), now).await?
         } else {
             (None, false)
         };
         let backfill = match self.quota {
-            LiveQuota::Codex => Backfill::go_on(&self.host, run, now).await?,
+            LiveQuota::Codex => Backfill::go_on(&self.host, run, machine, now).await?,
             LiveQuota::Claude | LiveQuota::OpenCode => Backfill::default(),
         };
-        let key = self.key();
         let latest = move |writer: &mut StoreWriter| latest_observations(writer, &key);
         Ok(Refreshed {
             latest: self.host.write(latest).await?,
@@ -126,16 +129,16 @@ impl UsageLimits {
 
     async fn ask(
         &self,
+        machine: &Machine,
         now: Timestamp,
         run: &Run,
         step: &mut Step,
     ) -> Result<Result<Value, QuotaErrorReason>, RunFailure> {
         let host = &self.host;
-        let machine = host.machine.current();
         let reading = Reading {
             account_scope: None,
-            machine_id: machine.id,
-            machine_label: Some(machine.label),
+            machine_id: machine.id.clone(),
+            machine_label: Some(machine.label.clone()),
             observed_at: now,
             time_zone: time_zone::of_host(),
         };
@@ -159,8 +162,8 @@ impl UsageLimits {
         Ok(answer)
     }
 
-    async fn begin(&self) -> Result<Beginning, RunFailure> {
-        let (key, clock) = (self.key(), self.host.clock);
+    async fn begin(&self, key: QuotaSourceKey) -> Result<Beginning, RunFailure> {
+        let clock = self.host.clock;
         let look = move |writer: &mut StoreWriter| {
             // The store may have been busy for long with the rows of a collection, and a limit may have been reset since.
             let now = clock.now();
@@ -176,11 +179,11 @@ impl UsageLimits {
         self.host.write(look).await
     }
 
-    fn key(&self) -> QuotaSourceKey {
+    fn key(&self, machine: &Machine) -> QuotaSourceKey {
         let provider = self.quota.provider();
         QuotaSourceKey {
             provider_key: provider.key.to_owned(),
-            machine_id: self.host.machine.current().id,
+            machine_id: machine.id.clone(),
             source_key: provider.source_key.to_owned(),
         }
     }
@@ -194,9 +197,9 @@ impl UsageLimits {
     async fn store_answer(
         &self,
         answer: Result<Value, QuotaErrorReason>,
+        key: QuotaSourceKey,
         now: Timestamp,
     ) -> Result<(Option<QuotaErrorReason>, bool), RunFailure> {
-        let key = self.key();
         let mut failure = answer.as_ref().err().copied();
         let store = move |writer: &mut StoreWriter| {
             let (has_stored, is_refused) = match answer.map(|observation| {
@@ -329,6 +332,7 @@ mod tests {
     use std::time::Duration;
 
     use ai_usage_platform::clock::Clock;
+    use futures_util::poll;
 
     use super::*;
     use crate::sources::fixture::{Fixture, run_of};
@@ -356,7 +360,7 @@ mod tests {
         std::fs::create_dir_all(machine.path(".codex/sessions")).unwrap();
         let source = |now: &str| Arc::new(UsageLimits::new(LiveQuota::Codex, machine.at(now)));
         let noon: Timestamp = "2026-07-15T12:00:00Z".parse().unwrap();
-        let key = source("2026-07-15T12:00:00Z").key();
+        let key = source("2026-07-15T12:00:00Z").key(&machine.host.machine.current());
         let succeed = move |writer: &mut StoreWriter| record_attempt(writer, &key, LIVE_READING, true, noon);
         machine.host.store.write(succeed).await.unwrap();
 
@@ -378,7 +382,7 @@ mod tests {
         std::fs::create_dir_all(machine.path(".codex/sessions")).unwrap();
         let clock = Clock::from_environment().unwrap();
         let source = Arc::new(UsageLimits::new(LiveQuota::Codex, machine.with(clock)));
-        let key = source.key();
+        let key = source.key(&machine.host.machine.current());
         // The rows of a long collection are being stored.
         let (release, is_released) = std::sync::mpsc::channel();
         let storing = machine.host.store.write(move |_| {
@@ -401,6 +405,39 @@ mod tests {
             asked.as_millisecond() >= released.as_millisecond(),
             "{asked} {released}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_machine_that_gets_another_name_during_a_run_has_one_name_in_it() {
+        let machine = Fixture::new().await;
+        std::fs::create_dir_all(machine.path(".codex/sessions")).unwrap();
+        let line = r#"{"timestamp":"2026-07-15T09:00:00Z","payload":{"rate_limits":{"primary":{"used_percent":10}}}}"#;
+        std::fs::write(machine.path(".codex/sessions/rollout-one.jsonl"), format!("{line}\n")).unwrap();
+        let own = machine.host.machine.clone();
+        let before = own.current().label;
+        let (run, mut progress) = run_of(SourceId::CodexUsageLimits);
+        let mut running = Arc::new(UsageLimits::new(LiveQuota::Codex, Arc::clone(&machine.host))).run(run);
+        let is_reading = |progress: &Progress| progress.phase == ProgressPhase::Reading;
+        let turn = machine.until_it_tells(is_reading, &mut running, &mut progress).await;
+        // The run waits for its first look at the store, and the other name comes right after that.
+        let (files, clock) = (machine.host.files.clone(), machine.host.clock);
+        let rename = move |writer: &mut StoreWriter| {
+            own.rename("Another name", writer, &files, &clock).unwrap();
+            Ok(())
+        };
+        let mut renaming = Box::pin(machine.host.store.write(rename));
+        assert!(poll!(renaming.as_mut()).is_pending());
+        let ((), renamed, report) = tokio::join!(turn.end(), renaming, running);
+        renamed.unwrap();
+        assert!(report.unwrap().has_stored);
+        assert_eq!(machine.host.machine.current().label, "Another name");
+        let label = |writer: &mut StoreWriter| {
+            writer.transaction("label", |transaction| {
+                let label = "SELECT machine_label FROM provider_quota_observations";
+                Ok(transaction.query_row(label, [], |row| row.get::<_, String>(0))?)
+            })
+        };
+        assert_eq!(machine.host.store.write(label).await.unwrap(), before);
     }
 
     #[tokio::test]
@@ -463,9 +500,9 @@ mod tests {
         let source = UsageLimits::new(LiveQuota::Codex, machine.at("2026-07-15T12:00:00Z"));
         let now = source.host.clock.now();
         let answer = Ok(serde_json::json!({ "no": "observation" }));
-        let stored = source.store_answer(answer, now).await.unwrap();
+        let key = source.key(&machine.host.machine.current());
+        let stored = source.store_answer(answer, key.clone(), now).await.unwrap();
         assert_eq!(stored, (Some(QuotaErrorReason::MalformedResult), false));
-        let key = source.key();
         assert_eq!(attempts(&machine, key).await, (Some(now), None));
     }
 }

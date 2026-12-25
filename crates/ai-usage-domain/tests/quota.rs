@@ -221,3 +221,28 @@ fn a_machine_with_a_blank_name_has_none_in_the_readings_of_a_rollout() {
         assert_eq!(limits.read(line).unwrap().stored_value()["machineLabel"], expected);
     }
 }
+
+#[test]
+fn a_rollout_of_a_machine_without_a_name_has_no_readings() {
+    for (name, has_readings) in [(" \u{a0}", false), ("machine", true)] {
+        let limits = RolloutLimits::new(name.to_owned(), None, jiff::Timestamp::UNIX_EPOCH, TimeZone::UTC);
+        assert_eq!(limits.is_some(), has_readings, "{name:?}");
+    }
+}
+
+#[test]
+fn a_reading_of_a_rollout_is_found_however_its_name_is_escaped_and_goes_by_its_label() {
+    let limits = RolloutLimits::new("machine".to_owned(), None, jiff::Timestamp::UNIX_EPOCH, TimeZone::UTC).unwrap();
+    for name in [
+        "rate_limits",
+        r"rate\u005Flimits",
+        r"rate\u005flimits",
+        r"\u0072ate_limits",
+    ] {
+        let line = format!(
+            r#"{{"timestamp":"2026-07-15T10:00:00Z","payload":{{"{name}":{{"primary":{{"title":"Title","label":"Label"}}}}}}}}"#
+        );
+        let reading = limits.read(&line).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(reading.stored_value()["windows"][0]["label"], "Label");
+    }
+}

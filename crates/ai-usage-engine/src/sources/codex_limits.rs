@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::machine::Machine;
 use ai_usage_domain::quota::codex::PROVIDER;
 use ai_usage_domain::quota::codex_rollout::{RolloutLimits, SOURCE_KEY};
 use ai_usage_platform::time_zone;
@@ -30,6 +31,7 @@ pub(super) struct Backfill {
     pub(super) has_failed: bool,
     /// How far a file was read could not be told any more, so it is read again.
     pub(super) has_forgotten: bool,
+    /// That a file was read on is something new too, also when it says nothing of the limits.
     pub(super) has_stored: bool,
     /// The histories that were left out, because there are too many files.
     pub(super) unlisted: usize,
@@ -37,9 +39,14 @@ pub(super) struct Backfill {
 
 impl Backfill {
     /// Fails only when the run is stopped.
-    pub(super) async fn go_on(host: &Arc<Host>, run: &Run, now: Timestamp) -> Result<Self, RunFailure> {
+    pub(super) async fn go_on(
+        host: &Arc<Host>,
+        run: &Run,
+        machine: Machine,
+        now: Timestamp,
+    ) -> Result<Self, RunFailure> {
         let mut backfill = Self::default();
-        match backfill.pass(host, run, now).await {
+        match backfill.pass(host, run, machine, now).await {
             Ok(()) => {}
             Err(RunFailure::Failed(_)) => backfill.has_failed = true,
             Err(ended) => return Err(ended),
@@ -47,8 +54,7 @@ impl Backfill {
         Ok(backfill)
     }
 
-    async fn pass(&mut self, host: &Arc<Host>, run: &Run, now: Timestamp) -> Result<(), RunFailure> {
-        let machine = host.machine.current();
+    async fn pass(&mut self, host: &Arc<Host>, run: &Run, machine: Machine, now: Timestamp) -> Result<(), RunFailure> {
         let key = QuotaSourceKey {
             provider_key: PROVIDER.key.to_owned(),
             machine_id: machine.id.clone(),
@@ -80,9 +86,10 @@ impl Backfill {
         }
         let found = pass.finish();
         let unlisted = found.unlisted;
+        let has_places = !found.places.is_empty();
         let store = move |writer: &mut StoreWriter| {
             let imported = import_batch(writer, &batch_of(found, &key, now))?;
-            Ok(imported.inserted + imported.coalesced > 0)
+            Ok(has_places || imported.inserted + imported.coalesced > 0)
         };
         self.has_stored = host.write(store).await?;
         self.unlisted = unlisted;
@@ -212,6 +219,16 @@ mod tests {
         assert_eq!(stored(&machine).await, (3, 1));
     }
 
+    /// The event of the run says that something changed, as the store does. No report depends on it.
+    #[tokio::test]
+    async fn a_rollout_without_a_reading_is_news_once() {
+        let machine = machine_with("{\"type\":\"session_meta\",\"payload\":{}}\n").await;
+        let report = run_at(&machine, NOW).await;
+        assert_eq!((report.has_stored, report.has_changed), (true, false));
+        assert_eq!(stored(&machine).await, (0, 1));
+        assert!(!run_at(&machine, NOW).await.has_stored);
+    }
+
     #[tokio::test]
     async fn a_run_goes_on_past_the_rollouts_that_it_knows() {
         let machine = machine_with(reading(0)).await;
@@ -223,6 +240,14 @@ mod tests {
             run_at(&machine, NOW).await;
             assert_eq!(stored(&machine).await, (count, count));
         }
+
+        // The place of the first one is asked for before that of the last one.
+        change(
+            &machine,
+            "UPDATE provider_quota_source_state SET cursor_json = '{' WHERE cursor_key LIKE '%/rollout-1.jsonl'",
+        )
+        .await;
+        assert_eq!(told(&run_at(&machine, NOW).await), [LIVE, FORGOTTEN]);
     }
 
     #[tokio::test]
@@ -296,6 +321,12 @@ mod tests {
         assert_eq!(told(&report), [""; 0]);
         assert!(report.has_stored && !report.has_to_back_off);
         assert_eq!(stored(&machine).await, (2, 1));
+
+        // The provider is not to be asked any later because of a file.
+        fs::write(machine.path(ROLLOUT), b"\xff\n".repeat(200)).unwrap();
+        let report = run_at(&machine, "2026-07-15T09:31:00Z").await;
+        assert_eq!(told(&report), [FAILED]);
+        assert!(!report.has_to_back_off);
     }
 
     #[tokio::test]
@@ -311,7 +342,27 @@ mod tests {
         let (mut run, _progress) = run_of(SOURCE);
         run.cancellation = CancellationToken::new();
         run.cancellation.cancel();
-        let ended = Backfill::go_on(&machine.host, &run, NOW.parse().unwrap()).await;
+        let own = machine.host.machine.current();
+        let ended = Backfill::go_on(&machine.host, &run, own, NOW.parse().unwrap()).await;
+        assert!(matches!(ended, Err(RunFailure::Stopped)));
+        assert_eq!(stored(&machine).await, (0, 0));
+    }
+
+    #[tokio::test]
+    async fn a_run_that_is_stopped_while_it_waits_for_the_places_stores_nothing() {
+        let machine = machine_with(reading(1)).await;
+        let (mut run, _progress) = run_of(SOURCE);
+        run.cancellation = CancellationToken::new();
+        let stop = run.cancellation.clone();
+        // The rollouts are listed meanwhile, and the pass asks for their places after this.
+        let busy = machine.host.store.write(move |_: &mut StoreWriter| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            stop.cancel();
+            Ok(())
+        });
+        let own = machine.host.machine.current();
+        let (busy, ended) = tokio::join!(busy, Backfill::go_on(&machine.host, &run, own, NOW.parse().unwrap()));
+        busy.unwrap();
         assert!(matches!(ended, Err(RunFailure::Stopped)));
         assert_eq!(stored(&machine).await, (0, 0));
     }

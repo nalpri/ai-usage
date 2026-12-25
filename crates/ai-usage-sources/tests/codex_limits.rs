@@ -200,6 +200,19 @@ fn the_rollouts_that_are_kept_are_read_as_the_typescript_application_does() {
 }
 
 #[test]
+fn a_pass_that_is_stopped_begins_no_other_file() {
+    let home = TempDir::new().unwrap();
+    let places = CodexPlaces::below(home.path());
+    fs::create_dir_all(&places.sessions).unwrap();
+    fs::write(places.sessions.join("rollout-one.jsonl"), "{}\n").unwrap();
+    let limits = RolloutLimits::new("machine".to_owned(), None, Timestamp::UNIX_EPOCH, TimeZone::UTC).unwrap();
+    let cancellation = CancellationToken::new();
+    let mut pass = LimitsPass::begin(&places, Budget::default(), limits, &cancellation).unwrap();
+    cancellation.cancel();
+    pass.read(&HashMap::new(), &cancellation).unwrap_err();
+}
+
+#[test]
 #[ignore = "needs the dependencies of the TypeScript application"]
 fn other_rollouts_are_read_as_the_typescript_application_does() {
     let seed = std::env::var("SEED").unwrap_or_else(|_| std::process::id().to_string());

@@ -321,6 +321,19 @@ const FIXED = [
       { files: [] },
     ],
   },
+  {
+    name: 'files that only have another date',
+    passes: [
+      { files: many(20, (index) => plain(`2026/07/01/rollout-${index}.jsonl`, reading(index))) },
+      {
+        files: [
+          ...many(20, (index) => plain(`2026/07/01/rollout-${index}.jsonl`, reading(index), NOW + 1)),
+          plain('2026/07/14/rollout-20.jsonl', reading(30)),
+        ],
+      },
+      { files: [] },
+    ],
+  },
   ...[0, 1].map((more) => ({
     name: `as many bytes as a pass reads, and ${more} more`,
     passes: [{ files: [partsOf(ONE, endingAt(2 * MIB + more)), plain(TWO, reading(3))] }, { files: [] }, { files: [] }],
