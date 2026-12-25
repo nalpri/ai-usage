@@ -12,12 +12,12 @@ use ai_usage_config::paths::resolve_from;
 use ai_usage_control::source_control::Availability;
 use ai_usage_domain::instant::Instant;
 use ai_usage_sources::cursor_sessions::{self, CursorCollection, CursorPlaces};
-use ai_usage_sources::input::HistoryError;
 use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
 use super::session_rows::{Collected, Memory, collect};
-use super::{Detection, Host, Lane, Run, RunResult, Source};
+use super::{Detection, Host, Lane, Run, RunFailure, RunResult, Source};
+use crate::events;
 
 const SOURCE: SourceId = SourceId::CursorSessions;
 /// Entries of the directory in which the application keeps exports of Cursor.
@@ -38,17 +38,19 @@ impl CursorSessions {
         }
     }
 
-    /// Whether an export is there: where the configuration says, or one that the application keeps. `None` when that cannot
+    /// Whether an export is there: where the configuration says, or one that the application keeps. It fails when that cannot
     /// be told.
-    fn has_export(&self) -> Option<bool> {
+    fn has_export(&self) -> Result<bool, RunFailure> {
         let files = &self.host.files;
-        let has_kept_one = has_export(&files.resolve(".ai-usage/cursor-exports")).ok()?;
-        let settings = files.read_effective().ok()?.cursor.unwrap_or_default();
+        let settings = files.read_effective().map_err(|_| RunFailure::Misconfigured)?;
+        let has_kept_one = has_export(&files.resolve(".ai-usage/cursor-exports"))
+            .map_err(|_| RunFailure::Failed(events::exports_refused()))?;
+        let settings = settings.cursor.unwrap_or_default();
         let directory = settings.usage_export_dir.filter(|directory| !directory.is_empty());
         let mut configured = settings.usage_export_paths.into_iter().flatten().chain(directory);
         // As it is written: a directory before a `..` need not be there.
         let is_there = |path: String| resolve_from(Path::new("/"), &files.resolve(&path)).exists();
-        Some(has_kept_one || configured.any(is_there))
+        Ok(has_kept_one || configured.any(is_there))
     }
 
     /// `None` when there is nothing to read any more, or an export.
@@ -56,8 +58,8 @@ impl CursorSessions {
         &self,
         now: Instant,
         cancellation: &CancellationToken,
-    ) -> Result<Option<Collected<CursorCollection>>, HistoryError> {
-        if !self.detect().is_detected() {
+    ) -> Result<Option<Collected<CursorCollection>>, RunFailure> {
+        if self.has_export()? || !self.places.exists() {
             return Ok(None);
         }
         let mut collection = cursor_sessions::collect(&self.places, now, cancellation)?;
@@ -91,9 +93,9 @@ impl Source for CursorSessions {
 
     fn detect(&self) -> Detection {
         match self.has_export() {
-            None => Detection::with(Availability::Misconfigured),
-            Some(true) => Detection::with(Availability::Unsupported),
-            Some(false) => Detection::of(self.places.exists()),
+            Err(_) => Detection::with(Availability::Misconfigured),
+            Ok(true) => Detection::with(Availability::Unsupported),
+            Ok(false) => Detection::of(self.places.exists()),
         }
     }
 
@@ -151,7 +153,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::sources::RunFailure;
     use crate::sources::fixture::{Fixture, run_of};
 
     const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ABCDEF";
@@ -315,6 +316,32 @@ mod tests {
             assert_eq!(used.run().await, Err(RunFailure::InputGone));
             assert_eq!(used.stored(), []);
         }
+    }
+
+    /// Somebody writes the settings while the engine serves.
+    #[tokio::test]
+    async fn settings_that_make_no_sense_leave_the_source_as_it_was() {
+        let used = Used::new().await;
+        answer(&used.create(), "one", 5);
+        used.run().await.unwrap();
+        for file in [
+            used.machine.host.files.installation_config(),
+            used.machine.path(".config/ai-usage/config.json"),
+        ] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            for text in ["{", r#"{ "cursor": { "user": 5 } }"#] {
+                fs::write(&file, text).unwrap();
+                assert_eq!(used.run().await, Err(RunFailure::Misconfigured), "{text}");
+            }
+            fs::write(&file, "{}").unwrap();
+            assert_eq!(used.run().await.unwrap().output_count, 1);
+        }
+        let kept = used.machine.path(".ai-usage/cursor-exports");
+        write(&kept);
+        assert_eq!(used.run().await, Err(RunFailure::Failed(events::exports_refused())));
+        fs::remove_file(kept).unwrap();
+        assert_eq!(used.run().await.unwrap().output_count, 1);
+        assert_eq!(used.stored(), [("one".to_owned(), 5)]);
     }
 
     #[tokio::test]

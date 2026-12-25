@@ -28,6 +28,7 @@ use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_control::source_control::{Availability, Progress, Reason, ReasonCode, Warning};
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::event_log::{Cause, Within};
+use ai_usage_sources::input::HistoryError;
 use ai_usage_sources::quota::{LiveQuota, QuotaHost};
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
@@ -214,11 +215,19 @@ pub(crate) struct RunReport {
 pub(crate) enum RunFailure {
     /// The input was there when the source was detected, and is not any more.
     InputGone,
+    /// The run reads settings that make no sense. Somebody has to put them right.
+    Misconfigured,
     /// Why, for the log of events. The journal knows it already.
     Failed(Cause),
     TimedOut,
     /// The run was cancelled.
     Stopped,
+}
+
+impl From<HistoryError> for RunFailure {
+    fn from(error: HistoryError) -> Self {
+        Self::Failed(events::of_history(&error))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
