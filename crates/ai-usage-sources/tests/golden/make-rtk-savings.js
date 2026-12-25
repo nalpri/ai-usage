@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const [seed = '163', count = '23', file = path.join(import.meta.dir, 'rtk-savings.json')] = process.argv.slice(2);
+const [seed = '163', count = '25', file = path.join(import.meta.dir, 'rtk-savings.json')] = process.argv.slice(2);
 const root = path.resolve(import.meta.dir, '../../../..');
 const reference = async (name) => await import(path.join(root, 'packages', name));
 const { Effect } = await import(Bun.resolveSync('effect', path.join(root, 'packages/local-collectors')));
@@ -51,6 +51,10 @@ const DIRECTORIES = [
 ];
 const COUNTS = ['0', '1', '5.0', '5.5', '-3', "'7'", "'many'", 'NULL', '9007199254740991', '9007199254740992', '1e300'];
 
+/** Their names end with bytes that are no text. */
+const BYTES = ['/work/alpha/\xff', '/work/alpha\xc3', '\xf0\x9f'].map(
+  (name) => `CAST(X'${Buffer.from(name, 'latin1').toString('hex')}' AS TEXT)`,
+);
 const isoAt = (ms) => new Date(ms).toISOString();
 const someMinute = () => BEGINNING + below(600) * MINUTE;
 const sessionOf = () => {
@@ -77,12 +81,18 @@ const timeOf = (sessions) => {
     () => isoAt(at),
     () => isoAt(at).replace('Z', '123456+00:00'),
     () => isoAt(at + 120 * MINUTE).replace('Z', '+02:00'),
+    // As a program prints it that does not write ISO 8601.
+    () =>
+      isoAt(at + 120 * MINUTE)
+        .replace('T', ' ')
+        .replace('Z', pick(['456789 +02:00', ' +0200', ' +02', '+02', '456789+02:00'])),
+    () => isoAt(at).replace('T', ' ').replace('Z', pick([' UTC', '456789 UTC', ' Z', 'Z'])),
     () => (chance(0.1) ? pick(['yesterday', '', '2026-06-01', '2026-06-01T09:00:00.000+99:00']) : isoAt(at)),
   ])();
 };
 const countOf = () => (chance(0.06) ? pick(COUNTS) : String(1 + below(5000)));
 const commandOf = (sessions) => {
-  const directory = chance(0.03) ? 'NULL' : `'${pick(DIRECTORIES)}'`;
+  const directory = chance(0.06) ? pick(['NULL', ...BYTES]) : `'${pick(DIRECTORIES)}'`;
   const time = chance(0.02) ? pick(['NULL', '1780304400000']) : `'${timeOf(sessions)}'`;
   return `INSERT INTO commands VALUES (${[time, directory, countOf(), countOf(), countOf()].join(', ')});`;
 };
@@ -106,6 +116,17 @@ const commandsOf = (...counts) => ({
 });
 const LARGEST = Number.MAX_SAFE_INTEGER;
 const FIXED = [
+  // The first of two that are as long gets the command, wherever they ran.
+  {
+    ...commandsOf([1, 1, 5]),
+    sessions: [{ ...someSession, directory: '/work' }, someSession, { ...someSession, directory: '/work/alpha/src' }],
+  },
+  // A directory in the one of the Session, whose name is no text.
+  {
+    sessions: [{ ...someSession, directory: '/work' }],
+    script: `${TABLE} INSERT INTO commands VALUES ('${isoAt(BEGINNING)}', ${BYTES[0]}, 9, 4, 5);`,
+    isDatabase: true,
+  },
   // The second one does not fit into the sum any more, and the third one does.
   commandsOf([1, 1, LARGEST - 5], [1, 1, 6], [1, 1, 5]),
   commandsOf([LARGEST, 1, 1], [1, 1, 1], [0, 1, 1]),

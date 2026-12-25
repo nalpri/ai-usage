@@ -3,6 +3,7 @@
 
 mod windows;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -68,10 +69,10 @@ fn add_up(connection: &Connection, windows: &[Option<Window>]) -> Result<(BTreeM
             rejected += 1;
             continue;
         };
-        let (Ok(time), Ok(directory)) = (row.get_ref(0)?.as_str(), row.get_ref(1)?.as_str()) else {
+        let (Some(time), Some(directory)) = (text(row.get_ref(0)?), text(row.get_ref(1)?)) else {
             continue;
         };
-        let Some(place) = instant_ms_in(time, &zone).and_then(|time| windows.narrowest(directory, time)) else {
+        let Some(place) = time_of(&time, &zone).and_then(|time| windows.narrowest(&directory, time)) else {
             continue;
         };
         let sum = match savings.get(&place) {
@@ -84,6 +85,30 @@ fn add_up(connection: &Connection, windows: &[Option<Window>]) -> Result<(BTreeM
         }
     }
     Ok((savings, rejected))
+}
+
+/// A text as JavaScript reads it: bytes that are no UTF-8 stand for a character that says so.
+fn text(value: ValueRef<'_>) -> Option<Cow<'_, str>> {
+    match value {
+        ValueRef::Text(bytes) => Some(String::from_utf8_lossy(bytes)),
+        ValueRef::Null | ValueRef::Integer(_) | ValueRef::Real(_) | ValueRef::Blob(_) => None,
+    }
+}
+
+/// When a command ran. RTK writes ISO 8601. A date that a program in Rust prints is read as well, which has a blank
+/// before its offset: `2026-07-15 10:00:00.123456789 +00:00`, or `UTC` there, or the hours of the offset alone.
+fn time_of(text: &str, zone: &TimeZone) -> Option<i64> {
+    instant_ms_in(text, zone).or_else(|| {
+        let (day, rest) = text.split_once(' ')?;
+        let (time, offset) = rest.split_at(rest.find(['+', '-', 'U', 'Z'])?);
+        let time = time.trim_end_matches(' ');
+        let offset = match offset {
+            "UTC" => Cow::Borrowed("Z"),
+            _ if offset.len() == "+00".len() => format!("{offset}:00").into(),
+            _ => offset.into(),
+        };
+        instant_ms_in(&format!("{day} {time}{offset}"), zone)
+    })
 }
 
 /// `None` when one of its counts is none.
