@@ -152,6 +152,11 @@ const context = (state: string): Members => ({
   targetUrl: 'https://example.com/status',
 });
 
+/** A check of which this is all that is known, beside one that went well: the whole says neither. */
+const besideOneThatWent = (status: string, conclusion: string): Members => ({
+  statusCheckRollup: [run('COMPLETED', 'SUCCESS'), run(status, conclusion)],
+});
+
 const address = (number: number, repository = POND): string => `https://github.com/${repository}/pull/${number}`;
 const listed = (repository: string, number: number, isDraft = false): Members => ({
   isDraft,
@@ -214,13 +219,13 @@ export const readingGithub: ToolBehaviour = {
     // Something ends it before it is done.
     told({ asked: ['view', '10'], endsBy: 'SIGTERM', stdout: '{' }),
     told({ asked: ['view', '12'], code: 2 }),
-    told({ asked: ['view', '1', '--repo', REED], stdoutOf: '/work/gh/reed/1.json' }),
-    told({ asked: ['view', '1', '--repo', INDOOR], stdoutOf: '/work/gh/indoor/1.json' }),
+    told({ asked: ['--repo', REED], stdoutOf: '/work/gh/reed/<argument after view>.json' }),
+    told({ asked: ['--repo', INDOOR], stdoutOf: '/work/gh/indoor/<argument after view>.json' }),
     ...[REED, INDOOR].map((repository) => {
       const [owner, name] = repository.split('/');
       return told({
-        asked: [`owner=${owner}`, '-f', `name=${name}`, '-F', 'number=1'],
-        stdoutOf: `/work/gh/${placeOf(repository)}number=1.json`,
+        asked: [`owner=${owner}`, '-f', `name=${name}`],
+        stdoutOf: `/work/gh/${placeOf(repository)}<argument after -F>.json`,
       });
     }),
     told({ asked: ['pr', 'view'], stdoutOf: '/work/gh/<argument after view>.json' }),
@@ -260,6 +265,7 @@ export const FAILING = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 export const CLAUDE_SESSIONS: Files = {
   ...linking(1, '2026-07-14T09:01:07.123Z', [
     address(31),
+    address(31, REED),
     // One of Desktop, whose owner somebody wrote in another way.
     address(21, 'Synthetic-Gardens/Pond'),
     address(32, APPLES),
@@ -272,11 +278,11 @@ export const CLAUDE_SESSIONS: Files = {
   ...linking(3, new Date(TWO_WEEKS - 1).toISOString(), [address(33)]),
 };
 
-const linked = (prNumber: number, own: boolean, host = 'github.com'): Members => ({
+const linked = (prNumber: number, own: boolean, host = 'github.com', repo = POND): Members => ({
   host,
   own,
   prNumber,
-  repo: POND,
+  repo,
   state: 'OPEN',
 });
 export const DESKTOP_SESSIONS: Files = {
@@ -284,11 +290,18 @@ export const DESKTOP_SESSIONS: Files = {
   ...file(
     session('merging', {
       isArchived: true,
-      prs: [linked(21, true), linked(22, false), linked(24, true), linked(31, false, 'git.example.com')],
+      prs: [
+        linked(21, true),
+        linked(22, false),
+        linked(22, false, 'github.com', REED),
+        linked(24, true),
+        linked(31, false, 'git.example.com'),
+      ],
     }),
     10,
   ),
-  ...file(session('closing', { lastActivityAt: TWO_WEEKS, prs: [linked(24, true)] }), 1),
+  // Nobody else names the second one, which GitHub does not know.
+  ...file(session('closing', { lastActivityAt: TWO_WEEKS, prs: [linked(24, true), linked(26, false)] }), 1),
   ...file(session('older', { lastActivityAt: TWO_WEEKS - 1, prs: [linked(25, true)] }), 1),
 };
 
@@ -371,10 +384,15 @@ export const FIRST: Files = {
     threads: { nodes: threadsOf(0, 100) },
   }),
   // The same number as one of the pond, in two repositories of the second owner of that login.
-  ...shown(REED, 1),
+  ...shown(REED, 1, besideOneThatWent('COMPLETED', 'ACTION_REQUIRED')),
   ...known(1, { events: { nodes: MANY_EVENTS }, reviews: { nodes: MANY_REVIEWS } }, REED),
   ...shown(INDOOR, 1),
   ...known(1, { threads: { nodes: threadsOf(0, 3) } }, INDOOR),
+  // Two that Sessions name beside those of the pond that have these numbers. Nobody merged the first one.
+  ...shown(REED, 22, besideOneThatWent('COMPLETED', 'STARTUP_FAILURE')),
+  ...known(22, {}, REED),
+  ...shown(REED, 31, besideOneThatWent('COMPLETED', 'STALE')),
+  ...known(31, {}, REED),
   // Words that say neither that it failed nor that it goes on, and others that nobody knows yet.
   ...shown(BARLEY, 41, {
     closedAt: '',
@@ -409,8 +427,10 @@ export const FIRST: Files = {
     state: 'MERGED',
     statusCheckRollup: [run('COMPLETED', 'TIMED_OUT')],
   }),
+  // A draft that somebody closed is still one.
   ...shown(POND, 24, {
     closedAt: '2026-07-14T18:00:00Z',
+    isDraft: true,
     state: 'CLOSED',
     statusCheckRollup: [context('ERROR'), context('SUCCESS')],
   }),
@@ -447,13 +467,14 @@ export const FIRST: Files = {
 };
 
 /**
- * Two are merged now, and of one of these GitHub still does not say what became of it. Another one is no longer shown. Each
- * login finds one more, and the one of the login in use is shown to it: the newest of the followed ones is asked about
- * first, and which of those that were found together comes before the others is left to chance.
+ * Three are merged now, and of one of these GitHub still does not say what became of it. Another one is no longer shown.
+ * Each login finds one more, and the one of the login in use is shown to it: the newest of the followed ones is asked
+ * about first, and which of those that were found together comes before the others is left to chance.
  */
 export const LATER: Files = {
-  // Nothing is said any more of what became of one of the merged ones, and all of it of the other one.
+  // Nothing is said any more of what became of one of the merged ones, and of another one there is more than is read.
   ...known(1),
+  ...known(1, { events: { nodes: MANY_EVENTS }, reviews: { nodes: MANY_REVIEWS, totalCount: 51 } }, REED),
   ...Object.assign(
     {},
     ...[REED, INDOOR].map((repository) =>
@@ -480,12 +501,13 @@ export const LATER: Files = {
   }),
   // It may be opened again.
   ...shown(POND, 3, { closedAt: '2026-07-15T10:18:00Z', state: 'CLOSED' }),
-  ...known(22),
+  // More became of it than is read, and that is enough to let it go.
+  ...known(22, { reviews: { nodes: MANY_REVIEWS, totalCount: 51 } }),
   ...shown(POND, 5, { statusCheckRollup: [run('WAITING', ''), run('COMPLETED', 'SUCCESS')] }),
   ...known(5),
   ...shown(BARLEY, 42, { mergeStateStatus: 'HAS_HOOKS', statusCheckRollup: [context('EXPECTED')] }),
   ...known(42),
-  ...shown(APPLES, 32),
+  ...shown(APPLES, 32, besideOneThatWent('COMPLETED', '')),
   ...known(32),
 };
 export const NO_LONGER_SHOWN = ['<work>/gh/2.json'];
@@ -497,7 +519,7 @@ export const WITHOUT_LOGINS: Files = {
   ...said('asked.json', [listed(APPLES, 35, true)]),
   ...shown(APPLES, 34, { isCrossRepository: null, mergeStateStatus: null, mergeable: null, reviewDecision: null }),
   ...known(34),
-  ...shown(APPLES, 35, { isDraft: true, mergeStateStatus: 'DRAFT' }),
+  ...shown(APPLES, 35, { ...besideOneThatWent('REQUESTED', ''), isDraft: true, mergeStateStatus: 'DRAFT' }),
   ...known(35),
   // The one that was closed is open again.
   ...shown(POND, 3),
@@ -583,9 +605,9 @@ export const SLOW_AS_OTHERS: Files = {
   ...shown(BARLEY, 41),
 };
 /**
- * It never gives the token of one login. It leaves the second search of another one without an answer, and says too late
- * what the first pull request of that one looks like. Later it says neither why it does not show a pull request nor what
- * became of another one.
+ * It never gives the token of one login. It says too late what the second search of another one finds, and what the first
+ * pull request of that one looks like. Later it says neither why it does not show a pull request nor what became of
+ * another one.
  */
 export const slowGithub: ToolBehaviour = {
   answers: [
@@ -594,13 +616,17 @@ export const slowGithub: ToolBehaviour = {
     told({ asked: ['auth', 'token', '--user', 'Farmer'], stdout: `${TOKENS.Farmer}\n` }),
     told({ asked: ['auth', 'token'], stdout: `${TOKENS.active}\n` }),
     told({ asked: ['--author=@me'], stdoutOf: '/work/gh/<argument after --owner>/mine.json' }),
-    told({ asked: ['user-review-requested:@me'], stdoutOf: '/work/gh/<argument after --owner>/asked.json' }),
+    // It takes its time, and is waited for.
+    told({
+      afterMs: 3500,
+      asked: ['user-review-requested:@me'],
+      stdoutOf: '/work/gh/<argument after --owner>/asked.json',
+    }),
     told({ asked: ['--review-requested=@me'], stdoutOf: '/work/gh/<argument after --owner>/team.json' }),
-    told({ asked: ['search', 'prs'], stays: true, stdout: '[' }),
     // Far from the ten seconds on both sides, as a busy machine starts a program late and looks late at the clock.
+    told({ afterMs: 15_000, asked: ['search', 'prs'], stdout: '[]\n' }),
     told({ afterMs: 15_000, asked: ['view', '1'], stdoutOf: '/work/gh/1.json' }),
     told({ asked: ['view', '32'], code: 1 }),
-    // It takes its time, and is waited for.
     told({ afterMs: 3500, asked: ['view', '41'], stdoutOf: '/work/gh/41.json' }),
     told({ asked: ['view', '42'], code: 1, stdout: 'No default remote repository\n' }),
     told({ asked: ['pr', 'view'], stays: true, stdout: '{' }),
