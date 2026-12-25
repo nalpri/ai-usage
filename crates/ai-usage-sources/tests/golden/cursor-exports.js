@@ -18,6 +18,7 @@ export const COLUMNS = [
   'Cost',
 ];
 const TO_QUOTE = /[",]/;
+const REST_OF_A_DATE = /^[:.\d]+Z/;
 const cell = (text) => (TO_QUOTE.test(text) ? `"${text.replaceAll('"', '""')}"` : text);
 export const at = (minutes, more = 0) => new Date(START + minutes * MINUTE + more).toISOString();
 
@@ -516,7 +517,7 @@ const requestOf = () => {
  */
 const spoiled = (text) => {
   const somewhere = below(text.length + 1);
-  const inDate = text.slice(somewhere).match(/^[:.\d]+Z/)?.[0] ?? '';
+  const inDate = text.slice(somewhere).match(REST_OF_A_DATE)?.[0] ?? '';
   const place = somewhere + inDate.length;
   return pick([
     text.slice(0, place),
