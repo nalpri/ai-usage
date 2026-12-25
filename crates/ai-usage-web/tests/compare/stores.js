@@ -9,9 +9,14 @@ import { chmod, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import { DAMAGES, damaged, makeSessions, publish, TITLES } from '../golden/sessions.js';
+import { quotaReadings } from './quota.js';
 import { randomOf } from './random.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
+const load = (file) => import(path.join(root, file));
+const { runPromise } = await load('node_modules/effect/dist/Effect.js');
+const { importProviderQuotaBatch } = await load('packages/usage-store/src/testing.ts');
+const { updateUsageMachineLabel } = await load('packages/usage-store/src/writer.ts');
 const directory = path.resolve(process.argv[2]);
 const seed = Number(process.argv[3]);
 const MINUTE = 60_000;
@@ -95,6 +100,17 @@ const published = async (name, sessions, change = {}) =>
 
 const varied = makeSessions({ count: 400, seed: seed + 20_261_224 });
 await published('varied', varied);
+// The stores that are made of this one have them too.
+for (const item of quotaReadings({ now: NOW, random: randomOf(seed, -1) })) {
+  await runPromise(
+    importProviderQuotaBatch({
+      checkpointUpdates: [],
+      dbPath: fileOf('varied'),
+      importedAt: new Date(NOW),
+      items: [item],
+    }),
+  );
+}
 add('varied', 'whole');
 
 // Around the two Sundays when the clocks of New York change, half an hour apart.
@@ -136,8 +152,6 @@ for (const [name, version] of [
   await damaged({ from: fileOf('varied'), row: DAMAGED_ORDINAL, statement, to: fileOf(name) });
   add(name, 'refused', undamaged);
 }
-const { runPromise } = await import(path.join(root, 'node_modules/effect/dist/Effect.js'));
-const { updateUsageMachineLabel } = await import(path.join(root, 'packages/usage-store/src/writer.ts'));
 await mkdir(path.dirname(fileOf('unpublished')), { mode: 0o700, recursive: true });
 await runPromise(
   updateUsageMachineLabel({

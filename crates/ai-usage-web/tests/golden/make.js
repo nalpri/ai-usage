@@ -12,6 +12,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { telling } from './orpc.js';
+
 // A time without an offset is one of the machine. The tests of the Rust server are in this zone too.
 process.env.TZ = 'America/New_York';
 
@@ -19,13 +21,13 @@ const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
 const [
   { importProviderQuotaBatch },
-  { queryProviderQuotaHistory },
+  { getProviderQuotaHistoryForServer },
   { createWebRpcHttpHandler },
   { canonicalJson },
   { runPromise },
 ] = await Promise.all([
   load('packages/usage-store/src/testing.ts'),
-  load('packages/report-data/src/provider-quota-history.ts'),
+  load('apps/web/src/server/provider-quota.server.ts'),
   load('apps/web/src/lib/server/rpc/handler.server.ts'),
   load('packages/report-core/src/delegation-request.ts'),
   load('node_modules/effect/dist/Effect.js'),
@@ -231,14 +233,14 @@ const TABLES = [
 /** An answer this large is told by its digest. */
 const MAXIMUM_WRITTEN_BYTES = 6000;
 
-const answered = async (dbPath, question) => {
+const answered = telling(async (dbPath, question) => {
   const handler = createWebRpcHttpHandler({
     createDependencies: async () => ({
       // The router takes these two apart when it is made. No question here reaches them.
       skills: {},
       report: {
         getProviderQuotaHistory: (input) =>
-          runPromise(queryProviderQuotaHistory({ ...input, dbPath, now: () => new Date(NOW) })),
+          getProviderQuotaHistoryForServer(input, { dbPath, now: () => new Date(NOW) }),
       },
     }),
   });
@@ -260,7 +262,7 @@ const answered = async (dbPath, question) => {
       ? { digest: createHash('sha256').update(text).digest('hex'), points: answer.points.length }
       : { answer }),
   };
-};
+});
 
 const lines = (items) => `[\n${items.map((item) => JSON.stringify(item)).join(',\n')}\n]`;
 

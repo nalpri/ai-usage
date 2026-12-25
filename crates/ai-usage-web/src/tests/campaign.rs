@@ -47,6 +47,7 @@ async fn saved_names_are_told_as_the_typescript_application_tells_them() {
         }
         let (status, _, body) = answer_of(server.post(LABELS, "{}")).await;
         assert_eq!(status.as_u16(), exchange["status"], "{name}: {body}");
+        server.told.assert(LABELS, exchange, &name.to_string());
         if let Some(expected) = exchange.get("answer") {
             assert_eq!(body, *expected, "{name}");
         } else {

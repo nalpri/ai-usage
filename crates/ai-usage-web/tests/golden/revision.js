@@ -9,7 +9,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { inOrpc, withoutOrpc } from './orpc.js';
+import { inOrpc, telling, withoutOrpc } from './orpc.js';
 import { CLOCK, DAMAGES, damaged, makeSessions, publish } from './sessions.js';
 import { throwUnlessInNewYork } from './zone.js';
 
@@ -50,7 +50,7 @@ globalThis.Date = new Proxy(RealDate, {
 // The causes of the refusals go to the output of a server.
 console.error = () => undefined;
 
-const answered = async (operation, dbPath, asked) => {
+const answered = telling(async (operation, dbPath, asked) => {
   process.env.AI_USAGE_DATABASE_PATH = dbPath;
   const body = JSON.stringify(asked);
   const response = await handleWebRpcRequest(inOrpc(ORIGIN, operation, body));
@@ -63,7 +63,7 @@ const answered = async (operation, dbPath, asked) => {
       ? { digest: createHash('sha256').update(canonical).digest('hex') }
       : { answer }),
   };
-};
+});
 
 /**
  * Writes `file`, one item per line. `changes` are statements of SQLite, each for a store of its own, which `ofChanged`

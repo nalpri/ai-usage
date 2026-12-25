@@ -9,7 +9,7 @@ mod support;
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
 use ai_usage_contract::operation::Operation;
-use ai_usage_contract::refusal::Refusal;
+use ai_usage_contract::refusal::{Family, Refusal};
 use ai_usage_contract::report as contract;
 use ai_usage_contract::request::EmptyRequest;
 use ai_usage_contract::text::{Instant, Revision};
@@ -18,7 +18,6 @@ use ai_usage_store::served::ServedManifest;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 
 use crate::operation::{Answer, Encoded, Failure};
-use crate::output::tell_failure;
 use crate::services::Services;
 
 impl Answer<contract::RevisionManifest> for Services {
@@ -72,15 +71,14 @@ impl Services {
         });
         match read.await? {
             Ok(answer) => answer,
-            Err(error) => Encoded::of(&unavailable(unavailable_revision::<O>(&error))),
+            Err(error) => Encoded::of(&unavailable(unavailable_revision(&error))),
         }
     }
 }
 
-/// A store without a report is an answer too. The page is told the reason, and the output of the server the cause, which
-/// names paths of the machine.
-fn unavailable_revision<O: Operation>(error: &StoreError) -> contract::RevisionUnavailable {
-    tell_failure(O::ID, &error.to_string());
+/// A store without a report is an answer too. The page is told the reason, but not the cause, which names paths of the
+/// machine.
+fn unavailable_revision(error: &StoreError) -> contract::RevisionUnavailable {
     contract::RevisionUnavailable {
         message: "Report data is unavailable.".to_owned(),
         reason: reason_of(error.reason()),
@@ -126,6 +124,14 @@ fn manifest_of(manifest: ServedManifest) -> Result<contract::ReportManifest, &'s
         support_bytes: count(manifest.support_bytes, "supportBytes")?,
         capture_fingerprint: manifest.capture_fingerprint,
     })
+}
+
+/// How an operation fails whose answer is too large.
+fn too_large<O: Operation>(message: &'static str) -> Failure {
+    Failure::new(
+        Refusal::of_operation::<O>(Family::IncompatibleStore, message, None),
+        "its answer is larger than the operation allows",
+    )
 }
 
 fn unanswerable(cause: &str) -> Failure {

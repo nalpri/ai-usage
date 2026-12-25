@@ -24,9 +24,12 @@ mod warnings;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use ai_usage_config::paths::RuntimePaths;
+use ai_usage_control::identity::InstanceId;
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::{Console, EventLog, Losses, Origin, Outcome, settings};
 use ai_usage_platform::process::session;
 use ai_usage_platform::time_zone;
 use tokio::runtime::Builder;
@@ -74,14 +77,19 @@ async fn run() -> io::Result<ExitCode> {
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
     let ending = async {
-        let ended = async { program(&cancelled)?.run(&arguments, &output, &errors).await };
-        match ended.await {
-            Ok(code) => code,
+        let program = match program(&cancelled) {
+            Ok(program) => program,
             Err(error) => {
                 tell_failure(&error, &errors, colours_of_errors()).await;
-                FAILED
+                return FAILED;
             }
+        };
+        let ended = program.run(&arguments, &output, &errors).await;
+        if let Err(error) = &ended {
+            tell_failure(error, &errors, colours_of_errors()).await;
         }
+        program.log.finished().await;
+        ended.unwrap_or(FAILED)
     };
     let mut ending = std::pin::pin!(ending);
     let mut heard = Vec::new();
@@ -121,18 +129,39 @@ fn program(cancelled: &CancellationToken) -> Result<Program<'_>, CliError> {
     // The programs of one installation are together in its `bin`.
     let programs = own.parent().unwrap_or(Path::new("/"));
     let paths = RuntimePaths::from_environment(programs.parent())?;
-    let log_directory = std::env::var_os("AI_USAGE_LOG_DIR").map(PathBuf::from);
-    if log_directory.is_some_and(|directory| !directory.is_absolute()) {
-        return Err(CliError::LogDirectory);
-    }
+    let log_directory = settings::directory(|name| std::env::var_os(name), Some(&own))?;
+    let clock = Clock::from_environment()?;
     Ok(Program {
         cancelled,
-        clock: Clock::from_environment()?,
+        clock,
         engine: programs.join(ENGINE),
         is_terminal: io::stdout().is_terminal(),
+        log: event_log(log_directory, clock),
         paths,
         zone: time_zone::of_host(),
     })
+}
+
+/// The log of what this program does. It is only in files: a person who reads the answer of a command is told nothing of it,
+/// not even that it could not be written.
+fn event_log(directory: Option<PathBuf>, clock: Clock) -> EventLog {
+    let mode = std::env::var("NODE_ENV").ok();
+    let origin = Origin::new("cli", InstanceId::random().as_str(), mode.as_deref());
+    EventLog::start(directory, None, origin, clock, Nobody)
+}
+
+struct Nobody;
+
+impl Console for Nobody {
+    fn copy(&self, _: &str, _: Outcome) -> bool {
+        true
+    }
+
+    fn say(&self, _: &str) {}
+
+    fn lost(&self, _: Instant) -> Losses {
+        Losses::default()
+    }
 }
 
 /// The ways to ask this program to stop, as the exit codes that say so.

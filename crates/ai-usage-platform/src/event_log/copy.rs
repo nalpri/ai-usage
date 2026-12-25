@@ -14,6 +14,9 @@ const YELLOW: &str = "\u{1b}[33m";
 const GREEN: &str = "\u{1b}[32m";
 const RESET: &str = "\u{1b}[0m";
 
+/// What the web server says of a list of Sessions that it read.
+const SESSIONS_READ: &str = "web.sessions.read";
+
 /// The longest value that is shown whole.
 const LONGEST_VALUE: usize = 120;
 
@@ -103,13 +106,23 @@ fn pretty(event: &Event<'_>, level: Level) -> String {
     let has_gone_wrong = event.outcome != Outcome::Success;
     // `2026-12-24T04:14:40.179Z`, without its day.
     let time = event.emitted_at.split_once('T').map_or("", |(_, time)| time);
-    let mut lines = vec![format!(
-        "{time}  {}  {}  {}ms  event={:.8}",
+    // The web server has a form of its own.
+    let is_of_web = event.resource.surface == "web";
+    let is_of_sessions = is_of_web && event.boundary == SESSIONS_READ;
+    let mut head = format!(
+        "{time}  {}  {}  {}ms",
         symbol(event.outcome),
-        event.boundary,
+        if is_of_sessions { "sessions" } else { event.boundary },
         tenths(event.duration_ms),
-        event.event_id,
-    )];
+    );
+    if is_of_sessions {
+        for word in summary_of_sessions(event.annotations) {
+            head.push_str("  ");
+            head.push_str(&word);
+        }
+    }
+    let _written = write!(head, "  event={:.8}", event.event_id);
+    let mut lines = vec![head];
     if is_debug || has_gone_wrong || !is_told_by_its_step(event) {
         let mut tree = Tree {
             left: level.most_steps(),
@@ -119,6 +132,10 @@ fn pretty(event: &Event<'_>, level: Level) -> String {
             with_parts: is_debug || has_gone_wrong,
         };
         tree.add(&event.services, "", true);
+    }
+    if is_of_web && has_gone_wrong {
+        let kind = event.annotations.get("failureKind");
+        lines.extend(kind.map(|kind| format!("failureKind={}", shown(kind))));
     }
     if let Some(cause) = event.error {
         let mut line = format!("error {}", cause.tag);
@@ -130,7 +147,7 @@ fn pretty(event: &Event<'_>, level: Level) -> String {
         }
         lines.push(line);
     }
-    if (is_debug || has_gone_wrong) && !event.annotations.is_empty() {
+    if (is_debug || has_gone_wrong && !is_of_web) && !event.annotations.is_empty() {
         lines.push(format!("annotations {}", Fields(event.annotations, level)));
     }
     if is_debug {
@@ -145,6 +162,26 @@ fn pretty(event: &Event<'_>, level: Level) -> String {
         ));
     }
     lines.join("\n")
+}
+
+/// How much of a list the web server gave.
+fn summary_of_sessions(notes: &Notes) -> impl Iterator<Item = String> {
+    let count = |name, label| {
+        let note = notes.get(name)?;
+        matches!(note, Note::Count(_)).then(|| format!("{label}={}", shown(note)))
+    };
+    let is_there_more = match notes.get("hasMore") {
+        Some(Note::Flag(true)) => Some("more".to_owned()),
+        Some(Note::Flag(false)) => Some("complete".to_owned()),
+        _ => None,
+    };
+    [
+        count("itemCount", "items"),
+        count("sessionCount", "sessions"),
+        is_there_more,
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// Whether the only step of an event says nothing that the event does not say.
@@ -256,6 +293,7 @@ fn shown(note: &Note) -> String {
         Note::Flag(flag) => flag.to_string(),
         Note::Count(count) => count.to_string(),
         Note::Change(change) => change.to_string(),
+        Note::Took(duration) => milliseconds(*duration).to_string(),
         Note::Word(word) => (*word).to_owned(),
         Note::Text(text) if text.as_str().contains(is_blank) => quoted(text.as_str()),
         Note::Text(text) => text.as_str().to_owned(),
@@ -300,11 +338,16 @@ mod tests {
         Notes(notes.into_iter().collect())
     }
 
-    /// The events of `tests/golden/make-events.js`.
-    fn events<'a>(resource: &'a Origin, annotations: &'a [Notes; 5]) -> Vec<Event<'a>> {
-        use Outcome::{Degraded, Failure, Interrupted, Success, TimedOut};
-        let [nothing, startup, run, warned, many] = annotations;
-        let event = |boundary, outcome, microseconds, annotations, services| Event {
+    /// An event of `tests/golden/make-events.js`.
+    fn event_of<'a>(
+        resource: &'a Origin,
+        boundary: &'static str,
+        outcome: Outcome,
+        microseconds: u64,
+        annotations: &'a Notes,
+        services: Vec<Service>,
+    ) -> Event<'a> {
+        Event {
             schema_version: 2,
             event: "wide-event",
             boundary,
@@ -319,6 +362,15 @@ mod tests {
             resource,
             annotations,
             services,
+        }
+    }
+
+    /// The events of `tests/golden/make-events.js`.
+    fn events<'a>(resource: &'a Origin, annotations: &'a [Notes; 5]) -> Vec<Event<'a>> {
+        use Outcome::{Degraded, Failure, Interrupted, Success, TimedOut};
+        let [nothing, startup, run, warned, many] = annotations;
+        let event = |boundary, outcome, microseconds, annotations, services| {
+            event_of(resource, boundary, outcome, microseconds, annotations, services)
         };
         let publication = |microseconds, step_took| {
             let services = vec![step("publication.publish", Success, step_took, vec![])];
@@ -403,7 +455,11 @@ mod tests {
         ];
         let origin = Origin::new("engine", "10000000-0000-4000-8000-000000000001", None);
         let events = events(&origin, &annotations);
-        let expected: Vec<Value> = serde_json::from_str(include_str!("../../tests/golden/event-copies.json")).unwrap();
+        assert_shown(&events, include_str!("../../tests/golden/event-copies.json"));
+    }
+
+    fn assert_shown(events: &[Event<'_>], expected: &str) {
+        let expected: Vec<Value> = serde_json::from_str(expected).unwrap();
         assert_eq!(events.len(), expected.len());
         for (event, expected) in events.iter().zip(&expected) {
             // `100.0` and `100` are the same number.
@@ -413,6 +469,73 @@ mod tests {
             assert_eq!(pretty(event, Level::Info), expected["info"].as_str().unwrap());
             assert_eq!(pretty(event, Level::Debug), expected["debug"].as_str().unwrap());
         }
+    }
+
+    #[test]
+    fn the_web_server_has_a_form_of_its_own() {
+        use Outcome::{Degraded, Failure, Interrupted, Success};
+        let list = |more: Vec<(&'static str, Note)>| {
+            let list = [("fingerprint", Note::text("f1")), ("revision", Note::text("r1"))];
+            notes(list.into_iter().chain(more))
+        };
+        let asked = |more: Vec<(&'static str, Note)>| {
+            let asked = [
+                ("caller", "http".into()),
+                ("procedure", Note::text("/session/page")),
+                ("transport", "query".into()),
+            ];
+            notes(asked.into_iter().chain(more))
+        };
+        let [first, last, gone, answered, refused, left] = [
+            list(vec![
+                ("sqliteReadMs", Duration::from_micros(1_500).into()),
+                ("hasCursor", false.into()),
+                ("hasMore", true.into()),
+                ("itemCount", 50_u64.into()),
+                ("sessionCount", 120_u64.into()),
+            ]),
+            list(vec![
+                ("sqliteReadMs", Duration::from_millis(2).into()),
+                ("hasMore", false.into()),
+                ("itemCount", 0_u64.into()),
+            ]),
+            list(vec![("failureKind", "revision-expired".into())]),
+            asked(vec![]),
+            asked(vec![
+                ("status", 503_u64.into()),
+                ("rpcErrorCode", "Unavailable".into()),
+                ("rpcErrorReason", "busy".into()),
+            ]),
+            asked(vec![]),
+        ];
+        let read = || {
+            vec![
+                step("revision.execute", Success, 2.0, vec![]),
+                step("revision.parse", Success, 1.0, vec![]),
+            ]
+        };
+        let origin = Origin::new("web", "10000000-0000-4000-8000-000000000001", None);
+        let rpc = |outcome, notes| event_of(&origin, "web.rpc", outcome, 5_000, notes, vec![]);
+        let busy = Cause::new("UsageStoreError").with_code("busy");
+        let events = [
+            event_of(&origin, SESSIONS_READ, Success, 4_000, &first, read()),
+            event_of(&origin, SESSIONS_READ, Success, 4_000, &last, read()),
+            event_of(
+                &origin,
+                SESSIONS_READ,
+                Failure,
+                4_000,
+                &gone,
+                read().into_iter().take(1).collect(),
+            ),
+            rpc(Success, &answered),
+            Event {
+                error: Some(busy.with_operation("openUsageStoreReader")),
+                ..rpc(Degraded, &refused)
+            },
+            rpc(Interrupted, &left),
+        ];
+        assert_shown(&events, include_str!("../../tests/golden/web-event-copies.json"));
     }
 
     #[test]
