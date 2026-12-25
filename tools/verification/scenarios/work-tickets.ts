@@ -8,6 +8,7 @@ import {
   detached,
   dismissed,
   ended,
+  endedTogether,
   failedPull,
   issue,
   issueKey,
@@ -28,11 +29,11 @@ const shop = (number: number): string => `SHOP-${number}`;
 const MOST_LINKS = 64;
 
 const WAITED_SINCE = july(13);
-/** A task that waits for a change of a ticket from a moment on. */
-const waiting = (number: number, title: string, since = WAITED_SINCE): Write[] =>
+/** A task that waits for a change of a ticket from a moment on, and may have another one. */
+const waiting = (number: number, title: string, since = WAITED_SINCE, others: readonly string[] = []): Write[] =>
   task({
     changes: [waits(since, 'Somebody else', { kind: 'jira-update', linkKey: issueKey(shop(number)), since })],
-    links: [issueKey(shop(number))],
+    links: [shop(number), ...others].map(issueKey),
     number,
     title,
   });
@@ -85,6 +86,10 @@ export const BEFORE_TICKETS: readonly Write[] = [
   ...task({ links: [issueKey('SHOP-5')], number: 5, title: 'Keeps another task' }),
   ...task({ links: [issueKey('SHOP-5'), issueKey('SHOP-6')], number: 6, title: 'Is kept, and has one more' }),
   combined(5, [6], 'SHOP-5', july(13)),
+  ...task({ links: [issueKey('SHOP-29')], number: 29, title: 'Kept another task, and ended' }),
+  ...task({ links: [issueKey('SHOP-29'), issueKey('SHOP-30')], number: 30, title: 'Was kept, and has one more' }),
+  combined(29, [30], 'SHOP-29', july(13)),
+  endedTogether(29, july(14)),
   ...following(7, 'Follows a request', 'fix/SHOP-7/door'),
   ...following(8, 'Follows a request that cannot be read any more', 'SHOP-8'),
   failedPull(8, 'network', { observedAt: july(15) }),
@@ -99,8 +104,9 @@ export const BEFORE_TICKETS: readonly Write[] = [
   ...waiting(14, 'Waits, and has the same status'),
   seen(14, 'To Do'),
   ...waiting(15, 'Waits, and nobody knows when it changed'),
-  seen(15, 'In Progress'),
-  ...waiting(16, 'Waits for one that is not there any more'),
+  seen(15, 'In Progress', july(14), july(11)),
+  // The other one is looked at again without this one.
+  ...waiting(16, 'Waits for one that is not there any more', WAITED_SINCE, ['SHOP-14']),
   seen(16, 'In Progress'),
   ...waiting(17, 'Waits, and had another status in between'),
   // Nothing of what was seen changed since somebody waits.
