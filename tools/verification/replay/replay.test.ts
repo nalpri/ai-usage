@@ -234,6 +234,17 @@ describe('conversations', () => {
     expect(conversationsOf(inOrder)).not.toEqual(conversationsOf(reversed));
     expect(conversationsOf(inOrder)).not.toEqual(conversationsOf(other));
   });
+
+  test('are in the order of what they say, whichever identifiers were drawn for them', () => {
+    const asked = (process: number, first: string, model: string) => ({
+      ...call(process, null),
+      arguments: ['--session-id', `${first}0000000-0000-4000-8000-000000000001`, '--model', model],
+    });
+    const models = (calls: readonly ReturnType<typeof asked>[]) =>
+      conversationsOf(calls).map(({ arguments: given }) => given.at(-1));
+    expect(models([asked(1, 'a', 'one'), asked(2, 'b', 'other')])).toEqual(['one', 'other']);
+    expect(models([asked(1, 'b', 'one'), asked(2, 'a', 'other')])).toEqual(['one', 'other']);
+  });
 });
 
 describe('changed files', () => {

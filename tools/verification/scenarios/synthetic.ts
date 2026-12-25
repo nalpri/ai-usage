@@ -78,7 +78,7 @@ export const claudeTranscript = (session: SyntheticSession): Files => {
     uuid: `${id}-a${index}`,
   }));
   const content = [request, ...answers].map((line) => `${JSON.stringify(line)}\n`).join('');
-  return { [`.claude/projects/-work-${project}/${id}.jsonl`]: { content, modifiedAt: at } };
+  return { [`.claude/projects/-work-${project.replaceAll('/', '-')}/${id}.jsonl`]: { content, modifiedAt: at } };
 };
 
 export interface RolloutReading {

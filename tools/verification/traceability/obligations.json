@@ -313,7 +313,10 @@
       "statement": "An engine that is told to end renames the machine it is renaming, publishes the report with that name, and starts no command that waits"
     },
     "work.privileged-actions-are-idempotent": {
-      "evidence": [],
+      "evidence": [
+        "work.review-attempts/acts-once",
+        "work.review-interruptions/let-go"
+      ],
       "packet": "C3",
       "source": "docs/work.md",
       "statement": "A repeated start, stop or release acts once"
@@ -568,7 +571,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 392,
+      "covered": 428,
       "pending": 0
     },
     "cli.command": {
@@ -580,8 +583,8 @@
       "pending": 21
     },
     "engine.command": {
-      "covered": 19,
-      "pending": 56
+      "covered": 30,
+      "pending": 45
     },
     "engine.endpoint": {
       "covered": 3,
@@ -600,8 +603,8 @@
       "pending": 4
     },
     "store.object": {
-      "covered": 156,
-      "pending": 5
+      "covered": 157,
+      "pending": 4
     },
     "store.query": {
       "covered": 0,
@@ -636,8 +639,8 @@
       "pending": 3
     },
     "web.rpc": {
-      "covered": 88,
-      "pending": 62
+      "covered": 105,
+      "pending": 45
     },
     "web.server-load": {
       "covered": 0,
@@ -652,8 +655,8 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 38,
-      "pending": 31
+      "covered": 39,
+      "pending": 30
     }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
@@ -1327,9 +1330,9 @@
       },
       "qualify-review-routing": {
         "evidence": {
-          "answer": [],
+          "answer": ["work.review-attempts/asked-directly"],
           "effects": [],
-          "refusal": []
+          "refusal": ["work.review-attempts/asked-directly"]
         },
         "packet": "C3"
       },
@@ -1343,9 +1346,9 @@
       },
       "release-review-reservation": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["work.review-interruptions/let-go"],
+          "effects": ["work.review-interruptions/let-go"],
+          "refusal": ["work.review-attempts/asked-directly"]
         },
         "packet": "C3"
       },
@@ -1438,17 +1441,26 @@
       },
       "start-review-attempt": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["work.review-attempts/acts-once"],
+          "effects": [
+            "work.review-attempts/read-only-reviewers",
+            "work.review-attempts/kept"
+          ],
+          "refusal": [
+            "work.review-attempts/asked-directly",
+            "work.review-attempts/refused"
+          ]
         },
         "packet": "C3"
       },
       "stop-review-attempt": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["work.review-attempts/acts-once"],
+          "effects": ["work.review-attempts/stopped"],
+          "refusal": [
+            "work.review-attempts/asked-directly",
+            "work.review-attempts/nothing-to-stop"
+          ]
         },
         "packet": "C3"
       },
@@ -2208,7 +2220,12 @@
       "table review_attempts": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": [
+            "work.review-attempts/kept",
+            "work.review-attempts/parity/reviewed",
+            "work.review-rules/whose-refusal-it-is",
+            "work.review-outcomes/lost-before-it-spoke"
+          ]
         },
         "packet": "B3"
       },
@@ -3254,49 +3271,93 @@
       },
       "workAttempts.list": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "work.review-attempts/reviewed",
+            "work.review-attempts/stopped",
+            "work.review-interruptions/lost-with-its-engine",
+            "work.review-interruptions/ended-with-its-engine",
+            "work.review-outcomes/how-they-ended",
+            "work.review-outcomes/what-they-said",
+            "work.review-outcomes/what-is-kept-of-a-long-one",
+            "work.review-outcomes/files-of-a-commit",
+            "work.review-outcomes/how-much-of-a-commit",
+            "work.review-outcomes/nothing-to-review",
+            "work.review-outcomes/where-it-is-reviewed",
+            "work.review-outcomes/older-program",
+            "work.review-outcomes/lost-before-it-spoke"
+          ],
+          "effects": [
+            "work.review-attempts/questions-change-nothing",
+            "work.review-interruptions/questions-change-nothing"
+          ],
+          "refusal": ["work.review-attempts/no-questions"]
         },
         "packet": "C3"
       },
       "workAttempts.release": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["work.review-interruptions/let-go"],
+          "effects": ["work.review-interruptions/let-go"],
+          "refusal": [
+            "work.review-attempts/nothing-to-stop",
+            "work.review-attempts/no-questions",
+            "work.review-interruptions/kept-while-its-reviewer-runs"
+          ]
         },
         "packet": "C3"
       },
       "workAttempts.start": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["work.review-attempts/acts-once"],
+          "effects": [
+            "work.review-attempts/read-only-reviewers",
+            "work.review-attempts/what-came-of-it",
+            "work.review-attempts/kept",
+            "work.review-outcomes/what-a-reviewer-is-told",
+            "work.review-outcomes/nobody-is-told-the-rest",
+            "work.review-outcomes/asked-again",
+            "work.review-rules/nobody-reviews"
+          ],
+          "refusal": [
+            "work.review-attempts/refused",
+            "work.review-attempts/no-questions",
+            "work.review-interruptions/kept-while-its-reviewer-runs",
+            "work.review-outcomes/nothing-was-committed",
+            "work.review-outcomes/where-it-is-reviewed",
+            "work.review-rules/refused",
+            "work.review-rules/beside-one-handed-over"
+          ]
         },
         "packet": "C3"
       },
       "workAttempts.stop": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["work.review-attempts/acts-once"],
+          "effects": ["work.review-attempts/stopped"],
+          "refusal": [
+            "work.review-attempts/nothing-to-stop",
+            "work.review-attempts/no-questions",
+            "work.review-interruptions/kept-while-its-reviewer-runs"
+          ]
         },
         "packet": "C3"
       },
       "workRouting.context": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["work.review-attempts/what-its-owner-wrote-down"],
+          "effects": ["work.review-attempts/questions-change-nothing"],
+          "refusal": ["work.review-attempts/no-questions"]
         },
         "packet": "C3"
       },
       "workRouting.qualify": {
         "evidence": {
-          "answer": [],
+          "answer": [
+            "work.review-attempts/who-may-review",
+            "work.review-rules/who-may-not"
+          ],
           "effects": [],
-          "refusal": []
+          "refusal": ["work.review-attempts/no-questions"]
         },
         "packet": "C3"
       },

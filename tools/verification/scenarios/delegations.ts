@@ -7,6 +7,7 @@ import {
   type StepsAction,
   valueAt,
 } from '../replay/action';
+import { BEGUN } from '../replay/begun-reviews';
 import { EARLIER_REVISIONS } from '../replay/store-content';
 import type { Fixture } from '../sandbox/fixture';
 import { checkoutFiles, gitTool, reviewingCodex, reviewSettings } from './reviews';
@@ -33,7 +34,7 @@ export const leftToChance = (...actions: readonly string[]): Readonly<Record<str
 /** What is said of a review that nobody judged yet, once it no longer keeps others from starting. */
 export const PENDING = { accepted: 'pending', isReserved: false, verified: 'not-verified' };
 /** What the caller hears once a review was handed over. */
-export const NEW_JOB = { reason: null, reused: false, state: 'starting' };
+export const NEW_JOB = { reason: null, reused: false, state: BEGUN };
 
 /** A machine whose owner allows one Codex account to review two checkouts. */
 export const delegationFixture = (id: string, files: Fixture['files'] = {}): Fixture => ({
