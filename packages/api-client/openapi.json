@@ -1382,6 +1382,121 @@
         }
       }
     },
+    "/api/v1/workThreads/command": {
+      "post": {
+        "summary": "Writes a task or changes one, and says what it is then or why it stays as it was. The same command again changes nothing more.",
+        "operationId": "workThreads.command",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskChange"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Forbidden": "#/components/schemas/ForbiddenRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          },
+          "503": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/workThreads/detail": {
       "post": {
         "summary": "One task with its Sessions and its history, or null when there is no such task.",
@@ -2402,6 +2517,30 @@
         },
         "additionalProperties": false
       },
+      "ChangedTask": {
+        "type": "object",
+        "required": ["applied", "followRevision", "ok", "threadId"],
+        "properties": {
+          "applied": {
+            "type": "boolean",
+            "description": "Whether this command did it. False when there was nothing to do, or when it had been done before."
+          },
+          "followRevision": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "threadId": {
+            "type": ["string", "null"],
+            "description": "Null for a command about an issue that nobody follows yet."
+          }
+        },
+        "additionalProperties": false
+      },
       "ChangesRequestedLeft": {
         "type": "object",
         "required": ["key", "kind", "observedAt", "source"],
@@ -2727,6 +2866,66 @@
         },
         "additionalProperties": false
       },
+      "CombineTasks": {
+        "type": "object",
+        "description": "Joins the tasks that follow one issue of Jira into one of them.",
+        "required": [
+          "commandId",
+          "op",
+          "participants",
+          "threadId",
+          "ticketKey"
+        ],
+        "properties": {
+          "commandId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "op": {
+            "type": "string",
+            "enum": ["combine"]
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CombinedTask"
+            },
+            "description": "As they were when the person saw them, the one that stays among them.",
+            "maxItems": 8,
+            "minItems": 2
+          },
+          "threadId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "ticketKey": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "CombinedTask": {
+        "type": "object",
+        "description": "One of the tasks that become one.",
+        "required": ["expectedRevision", "threadId"],
+        "properties": {
+          "expectedRevision": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "threadId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        },
+        "additionalProperties": false
+      },
       "ConfiguredProjectGroup": {
         "type": "object",
         "required": ["id", "name", "sources"],
@@ -2825,6 +3024,85 @@
           },
           "sourceSessionId": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DetachTaskLink": {
+        "type": "object",
+        "description": "Takes a link away.",
+        "required": ["commandId", "op", "linkId", "threadId"],
+        "properties": {
+          "commandId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "op": {
+            "type": "string",
+            "enum": ["detach-link"]
+          },
+          "linkId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "threadId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DetachTaskSession": {
+        "type": "object",
+        "description": "Takes a Session away, also one that nobody linked by hand.",
+        "required": ["commandId", "op", "key", "threadId"],
+        "properties": {
+          "commandId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "op": {
+            "type": "string",
+            "enum": ["detach-session"]
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "threadId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DismissIssue": {
+        "type": "object",
+        "description": "Puts an issue of Jira aside that nobody follows yet, or shows it again.",
+        "required": ["commandId", "op", "dismissed", "key"],
+        "properties": {
+          "commandId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "op": {
+            "type": "string",
+            "enum": ["dismiss-intake"]
+          },
+          "dismissed": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           }
         },
         "additionalProperties": false
@@ -3628,6 +3906,37 @@
         "type": "string",
         "enum": ["user", "origin", "declared", "launched"]
       },
+      "LinkTask": {
+        "type": "object",
+        "description": "Links a task to something outside.",
+        "required": ["commandId", "op", "key", "kind", "threadId"],
+        "properties": {
+          "commandId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "op": {
+            "type": "string",
+            "enum": ["link"]
+          },
+          "key": {
+            "type": "string",
+            "description": "In the form of its kind.",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LinkKind"
+          },
+          "threadId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        },
+        "additionalProperties": false
+      },
       "LocalFilesLeft": {
         "type": "object",
         "description": "Files that are not committed. A null is a number that nobody knows.",
@@ -4082,10 +4391,76 @@
         },
         "additionalProperties": false
       },
+      "NewLink": {
+        "type": "object",
+        "description": "Something outside that a new task is about.",
+        "required": ["key", "kind"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "In the form of its kind.",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LinkKind"
+          }
+        },
+        "additionalProperties": false
+      },
       "NewMachineLabel": {
         "type": "string",
         "description": "A text that is not blank. The spaces around it do not count, and at most 240 bytes of UTF-8 are left without them.",
         "pattern": "\\S"
+      },
+      "NewTask": {
+        "type": "object",
+        "description": "Writes a new task.",
+        "required": ["commandId", "op", "title"],
+        "properties": {
+          "commandId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "op": {
+            "type": "string",
+            "enum": ["create"]
+          },
+          "intent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaskIntent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "links": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/NewLink"
+            },
+            "maxItems": 64
+          },
+          "objective": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "projectLabel": {
+            "type": ["string", "null"],
+            "maxLength": 200,
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
       },
       "NoResume": {
         "type": "object",
@@ -4119,6 +4494,33 @@
           },
           "data": {
             "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NoteTask": {
+        "type": "object",
+        "description": "Notes something with a task, or takes its note away.",
+        "required": ["commandId", "op", "threadId"],
+        "properties": {
+          "commandId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "op": {
+            "type": "string",
+            "enum": ["set-note"]
+          },
+          "note": {
+            "type": ["string", "null"],
+            "maxLength": 2000,
+            "minLength": 1
+          },
+          "threadId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           }
         },
         "additionalProperties": false
@@ -5912,6 +6314,33 @@
           "invalid"
         ]
       },
+      "RenameTask": {
+        "type": "object",
+        "description": "Gives a task another title.",
+        "required": ["commandId", "op", "threadId", "title"],
+        "properties": {
+          "commandId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "op": {
+            "type": "string",
+            "enum": ["rename"]
+          },
+          "threadId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "RenamedMachine": {
         "type": "object",
         "required": ["machine"],
@@ -6896,6 +7325,33 @@
           },
           "sessions": {
             "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SeparateTask": {
+        "type": "object",
+        "description": "Gives back the tasks that were joined into this one.",
+        "required": ["commandId", "op", "expectedRevision", "threadId"],
+        "properties": {
+          "commandId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "op": {
+            "type": "string",
+            "enum": ["separate"]
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "threadId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           }
         },
         "additionalProperties": false
@@ -8305,6 +8761,72 @@
         "type": "string",
         "enum": ["yours", "in-flight", "to-tidy", "dormant", "done"]
       },
+      "TaskChange": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ChangedTask"
+          },
+          {
+            "$ref": "#/components/schemas/UnchangedTask"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "ok",
+          "mapping": {
+            "false": "#/components/schemas/UnchangedTask",
+            "true": "#/components/schemas/ChangedTask"
+          }
+        }
+      },
+      "TaskCommand": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/NewTask"
+          },
+          {
+            "$ref": "#/components/schemas/TaskFollowState"
+          },
+          {
+            "$ref": "#/components/schemas/LinkTask"
+          },
+          {
+            "$ref": "#/components/schemas/DetachTaskLink"
+          },
+          {
+            "$ref": "#/components/schemas/DetachTaskSession"
+          },
+          {
+            "$ref": "#/components/schemas/NoteTask"
+          },
+          {
+            "$ref": "#/components/schemas/RenameTask"
+          },
+          {
+            "$ref": "#/components/schemas/CombineTasks"
+          },
+          {
+            "$ref": "#/components/schemas/SeparateTask"
+          },
+          {
+            "$ref": "#/components/schemas/DismissIssue"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "op",
+          "mapping": {
+            "combine": "#/components/schemas/CombineTasks",
+            "create": "#/components/schemas/NewTask",
+            "detach-link": "#/components/schemas/DetachTaskLink",
+            "detach-session": "#/components/schemas/DetachTaskSession",
+            "dismiss-intake": "#/components/schemas/DismissIssue",
+            "link": "#/components/schemas/LinkTask",
+            "rename": "#/components/schemas/RenameTask",
+            "separate": "#/components/schemas/SeparateTask",
+            "set-follow-state": "#/components/schemas/TaskFollowState",
+            "set-note": "#/components/schemas/NoteTask"
+          }
+        }
+      },
       "TaskCounts": {
         "type": "object",
         "description": "How many tasks each tab has.",
@@ -8470,6 +8992,66 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/FollowState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskFollowState": {
+        "type": "object",
+        "description": "Follows a task, waits for something, or ends it.",
+        "required": ["commandId", "op", "expectedRevision", "threadId", "to"],
+        "properties": {
+          "commandId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "op": {
+            "type": "string",
+            "enum": ["set-follow-state"]
+          },
+          "acknowledgedRemainders": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "maxItems": 16
+          },
+          "expectedRevision": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "reason": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "threadId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "to": {
+            "$ref": "#/components/schemas/FollowState"
+          },
+          "waitingFor": {
+            "type": ["string", "null"],
+            "description": "Only for a task that waits, as the next one is.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "waitingOn": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaskWait"
               },
               {
                 "type": "null"
@@ -9640,6 +10222,37 @@
         },
         "additionalProperties": false
       },
+      "UnchangedTask": {
+        "type": "object",
+        "required": ["currentRevision", "failure", "message", "ok"],
+        "properties": {
+          "currentRevision": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "The revision that the task has. Null when there is no such task, or when the command names none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "failure": {
+            "$ref": "#/components/schemas/WorkThreadFailure"
+          },
+          "message": {
+            "type": "string",
+            "description": "Why, for the person.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [false]
+          }
+        },
+        "additionalProperties": false
+      },
       "UnpushedCommitsLeft": {
         "type": "object",
         "required": ["key", "kind", "observedAt", "source", "count"],
@@ -10008,6 +10621,17 @@
           }
         },
         "additionalProperties": false
+      },
+      "WorkThreadFailure": {
+        "type": "string",
+        "enum": [
+          "not-found",
+          "revision-conflict",
+          "invalid-transition",
+          "invalid-link",
+          "task-combined",
+          "stale-preview"
+        ]
       }
     },
     "responses": {
