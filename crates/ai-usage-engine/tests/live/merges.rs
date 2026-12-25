@@ -22,8 +22,13 @@ fn without_proof(answer: &Value) -> Value {
 
 /// The dates of the moment. Those of the files are all of June 2026.
 pub(crate) fn without_dates(mut rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    // A digest may begin with the same digits.
+    let is_date = |column: &str| {
+        let year = column.strip_prefix("Text(\"20");
+        year.is_some_and(|rest| rest.as_bytes().get(2) == Some(&b'-'))
+    };
     for column in rows.iter_mut().flatten() {
-        if column.starts_with("Text(\"20") && !column.starts_with("Text(\"2026-06") {
+        if is_date(column) && !column.starts_with("Text(\"2026-06") {
             "a date".clone_into(column);
         }
     }
