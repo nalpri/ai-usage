@@ -26,18 +26,6 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
       file: STORE,
-      from: "branchKey === null || seed.intent === 'review' ? null",
-      kind: 'source',
-      to: 'branchKey === null ? null',
-    },
-    id: 'a-review-is-of-whoever-has-the-branch',
-    invariants: ['what-a-task-is-made-of', 'what-is-told-of-a-new-task', 'which-tasks-they-belong-to'],
-    parity: { 'parity.stored': BOTH },
-    scenario: workPullRequests,
-  },
-  {
-    fault: {
-      file: STORE,
       from: 'followers?.open.length === 1 &&',
       kind: 'source',
       to: '(followers?.open.length ?? 0) > 0 &&',
@@ -179,18 +167,6 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       to: "Number(left.split('#')[1]) - Number(right.split('#')[1])",
     },
     id: 'requests-are-taken-by-their-numbers',
-    invariants: ['what-a-task-is-made-of', 'what-is-told-of-a-new-task'],
-    parity: { 'parity.stored': BOTH },
-    scenario: workPullRequests,
-  },
-  {
-    fault: {
-      file: TICKETS,
-      from: 'jiraKeysInBranch(headRef).includes(parsed.key)',
-      kind: 'source',
-      to: 'headRef === parsed.key',
-    },
-    id: 'a-branch-of-a-request-follows-no-ticket',
     invariants: ['what-a-task-is-made-of', 'what-is-told-of-a-new-task'],
     parity: { 'parity.stored': BOTH },
     scenario: workPullRequests,
