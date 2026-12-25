@@ -40,13 +40,13 @@ export const LONG_NAME_OF_KEPT = long(100, 'Failing checks ');
 export const LONG_OPEN_THINGS = Array.from({ length: 16 }, (_, index) =>
   index === 0 ? long(512) : `${index} is open`,
 );
-/** Two thousand code units, which are one byte more, and of which nobody takes the blanks away. */
-const NOTE = `  The first line\r\nand the second é${long(1965)} `;
+/** Two thousand code units and one byte more, of which nobody takes the blanks away. */
+const NOTE = `  The first line\r\nand the second ${long(1966, 'é')} `;
 /** The request of another spelling, as somebody copies it. */
 export const pullInCapitals = (number: number): string => `github.com/Example/Shop#${number}`;
 const sessionBelow = (folder: string, length: number): string => long(length, `session:${MACHINE.id}/codex/${folder}/`);
 const LONGEST_KEY = 640;
-const longestSession = (number: number): string => sessionBelow(`folder-${number}`, LONGEST_KEY);
+const longestSession = (number: number): string => sessionBelow(`folder-é-${number}`, LONGEST_KEY);
 
 const onTask = (op: string, threadId: string, told: Row = {}): Row => ({ op, threadId, ...told });
 const follow = (threadId: string, expectedRevision: number, to: string, told: Row = {}): Row =>
@@ -72,6 +72,9 @@ const combineInto = (kept: number, ticket: string, seen: Seen): Row =>
 /** The first of these tasks keeps the others. */
 const combine = (ticket: string, seen: readonly (readonly [number: number, revision: number])[]): Row =>
   combineInto(seen[0]?.[0] ?? 0, ticket, seen);
+
+/** The page names everything each time, also what there is none of. */
+const NOTHING_ELSE = { acknowledgedRemainders: [], reason: null, waitingFor: null, waitingOn: null } as const;
 
 /** What somebody does with one task after the other. The first two are used by what comes after all of these. */
 const FIRST = {
@@ -124,6 +127,14 @@ const FIRST = {
     projectLabel: long(200),
     title: LONG_NAME,
   },
+  'a task as the page writes it': {
+    intent: null,
+    links: [],
+    objective: null,
+    op: 'create',
+    projectLabel: null,
+    title: 'Nothing beside it',
+  },
 } as const satisfies Asked;
 
 const LATER = {
@@ -140,7 +151,7 @@ const LATER = {
   'the state it has': follow(MADE, 2, 'waiting'),
   'the end': follow(MADE, 2, 'done', { acknowledgedRemainders: ['A review is open'], reason: 'Not needed' }),
   'a wait after the end': follow(MADE, 3, 'waiting'),
-  'followed again': follow(MADE, 3, 'following', { reason: 'Needed after all' }),
+  'followed again': follow(MADE, 3, 'following', { ...NOTHING_ELSE, reason: 'Needed after all' }),
   'a Session that was never linked': detachSession(MADE, sessionKey('codex', 4)),
   'the same Session again': detachSession(MADE, sessionKey('codex', 4)),
   'that Session after all': link(MADE, 'session', sessionKey('codex', 4)),
@@ -151,6 +162,7 @@ const LATER = {
     waitingFor: 'The answer of a reviewer',
     waitingOn: { kind: 'pull-request-review', linkKey: pullKey(100), since: '2026-07-15T12:00:00+02:00' },
   }),
+  'another wait before the end of that one': follow(FULL, 2, 'waiting', { waitingFor: 'The answer of another one' }),
 } as const satisfies Asked;
 
 /** What is asked of tasks in every state, and with the longest words. */
@@ -175,7 +187,7 @@ const EVERYWHERE = {
   'a branch with the sign that ends its repository': link(
     taskId(10),
     'branch',
-    'branch:github.com/Example/Shop@Feature@Two',
+    'branch:github.com/Example/Shop@Feature@Two words',
   ),
   'a Session below a folder': detachSession(taskId(19), sessionKey('codex/folder', 5)),
   'a link that was taken away, again': link(TASK.cost, 'session', sessionKey('codex', 6)),
@@ -184,6 +196,7 @@ const EVERYWHERE = {
   'no note where there is none': note(TASK.cost, null),
   'a request that an old version wrote': link(taskId(11), 'pull-request', pullKey(11)),
   'a wait for somebody, without a link': follow(taskId(11), 1, 'waiting', { waitingFor: 'Somebody' }),
+  'that request taken away': detach(taskId(11), linkOfTask(11, 0)),
   'a task of another machine': rename(TASK.asks, 'Of another machine'),
   'a link that the full task has': link(FULL, 'pull-request', pullKey(100)),
   'one link less': detachSession(NEARLY_FULL, sessionKey('codex', 9)),
@@ -195,6 +208,12 @@ const EVERYWHERE = {
   'a wait since a moment of another zone': follow(taskId(16), 1, 'waiting', {
     waitingOn: { kind: 'pull-request-review', linkKey: pullKey(16), since: '2026-07-15T12:00:00.1239+02:00' },
   }),
+  // Nobody looks whether that is the key of a ticket.
+  'a wait for what is no key': follow(taskId(7), 1, 'waiting', {
+    waitingOn: { kind: 'jira-update', linkKey: 'The shop', since: july(15) },
+  }),
+  // Nothing else is done with this one.
+  'a note alone': note(taskId(5), 'Synthetic note'),
   // Neither changes the moment at which the task was changed last.
   'the name that it has': rename(taskId(12), 'Review for a team'),
   'the note that it has': note(taskId(24), 'Synthetic note'),
@@ -241,16 +260,25 @@ const TOGETHER = {
     [23, 2],
   ]),
   'one waits': follow(taskId(23), 1, 'waiting', { waitingFor: 'Somebody' }),
+  'a note of the one that waits': note(taskId(23), 'Synthetic note'),
   'with a note and a wait': combine('SHOP-24', [
     [24, 1],
     [23, 2],
   ]),
-  'it waits no more': follow(taskId(23), 2, 'following'),
+  'it waits no more': follow(taskId(23), 2, 'following', NOTHING_ELSE),
   'the note is gone': note(taskId(24), null),
   'as the one that keeps the other was not': combine('SHOP-24', [
     [24, 2],
     [23, 3],
   ]),
+  'the other one is gone, too': note(taskId(23), null),
+  'for the ticket of another site': {
+    ...combine('SHOP-24', [
+      [24, 1],
+      [23, 3],
+    ]),
+    ticketKey: 'jira:other/SHOP-24',
+  },
   'as they are': combine('SHOP-24', [
     [24, 1],
     [23, 3],
@@ -264,6 +292,9 @@ const TOGETHER = {
   'apart while it waits': separate(taskId(24), 3),
   // It waits all the same after that.
   'apart while it waits, again': separate(taskId(24), 3),
+  'that request for the one that waits': link(taskId(24), 'pull-request', pullKey(23)),
+  'that request of both': detach(taskId(24), linkOfTask(23, 0)),
+  'apart while it waits for what was taken away': separate(taskId(24), 3),
   'no wait': follow(taskId(24), 3, 'following'),
   'a link of both': detach(TASK.kept, linkOfTask(22, 1)),
   apart: separate(taskId(24), 4),
@@ -317,10 +348,21 @@ const OF_MORE = {
   'three apart, as they were not': separate(taskId(3), 2),
   'three apart': separate(taskId(3), 3),
   'by its own again': note(taskId(15), 'By its own'),
+  'its request is gone': detach(taskId(15), linkOfTask(15, 0)),
+  // Nothing else named the ticket of that one.
+  'with the one that lost its request': combineInto(3, 'SHOP-15', [
+    [3, 4],
+    [4, 5],
+    [15, 3],
+  ]),
   'the ticket of a task': link(taskId(17), 'jira-issue', issueKey('SHOP-60')),
   'the ticket of an older one': link(taskId(27), 'jira-issue', issueKey('SHOP-60')),
   'the ticket of a review': link(REVIEW_LATER, 'jira-issue', issueKey('SHOP-60')),
   'a Session of the task': link(taskId(17), 'session', sessionKey('codex', 10)),
+  'it goes': detachSession(taskId(17), sessionKey('codex', 10)),
+  'it is back': link(taskId(17), 'session', sessionKey('codex', 10)),
+  'another ticket of the task': link(taskId(17), 'jira-issue', issueKey('SHOP-62')),
+  'the ticket of one of another machine': link(TASK.asks, 'jira-issue', issueKey('SHOP-60')),
   'with one of another machine': combineInto(27, 'SHOP-60', [
     [27, 1],
     [28, 1],
@@ -353,6 +395,11 @@ const OF_MORE = {
     waitingOn: { kind: 'jira-update', linkKey: issueKey('SHOP-60'), since: july(15) },
   }),
   'two apart': separate(taskId(27), 3),
+  'the ticket is awaited no more': follow(taskId(27), 4, 'following'),
+  'together again': combineInto(27, 'SHOP-60', [
+    [17, 3],
+    [27, 5],
+  ]),
 } as const satisfies Asked;
 
 /** The words of an answer that names the first one are 240 bytes long, which is what an engine sends at most. */
@@ -360,6 +407,8 @@ export const NAMES_AT_THE_LIMIT = [long(166), long(167)] as const;
 
 /** The rest of it: an engine lets forty-two commands wait, so that no more are sent before it has carried them out. */
 const LASTLY = {
+  'a wait in words': follow(taskId(27), 6, 'waiting', { ...NOTHING_ELSE, waitingFor: 'Somebody' }),
+  'apart while it waits in words': separate(taskId(27), 7),
   'the ticket of the nearly full one': link(taskId(2), 'jira-issue', issueKey('SHOP-61')),
   'more links than one task can have': combineInto(2, 'SHOP-61', [
     [2, 1],
@@ -367,16 +416,22 @@ const LASTLY = {
   ]),
   'the end of one that had too many': follow(taskId(2), 1, 'done'),
   'the same ticket for one without a link': link(taskId(18), 'jira-issue', issueKey('SHOP-61')),
-  'a link that both have': link(taskId(18), 'pull-request', pullKey(300)),
   'as many links as one task can have': combineInto(18, 'SHOP-61', [
     [18, 1],
     [NEARLY_FULL_LATER, 1],
   ]),
+  'one link more for the one that keeps': link(taskId(18), 'pull-request', pullKey(500)),
+  'a Session that the other one lost': detachSession(taskId(18), sessionKey('codex', 9)),
   'the end of one that keeps another': follow(taskId(18), 2, 'done'),
   'apart after the end': separate(taskId(18), 3),
   'the ticket that Jira made it of': detach(taskId(14), linkOfTask(14, 0)),
-  'another one for that ticket': link(taskId(6), 'jira-issue', issueKey('SHOP-14')),
+  // The other one follows it by its branch, so that no link of one is taken away from the other.
   'with the one that has it no more': combine('SHOP-14', [
+    [14, 1],
+    [6, 1],
+  ]),
+  'that ticket once more': link(taskId(14), 'jira-issue', issueKey('SHOP-14')),
+  'with the one that has it once more': combine('SHOP-14', [
     [14, 1],
     [6, 1],
   ]),
@@ -452,13 +507,44 @@ const REFUSED = {
     ticketKey: issueKey('SHOP-24'),
   }),
   'a link to a checkout': link(taskId(24), 'checkout', branchKey('change-24')),
+  'a note of blanks': note(taskId(24), ' \n'),
+  // A blank to JavaScript, and to Unicode none.
+  'a name of a mark that nobody sees': rename(taskId(24), '\uFEFF'),
+  'an open thing that is too long': follow(taskId(24), 5, 'done', { acknowledgedRemainders: [long(513)] }),
+  'a ticket in the digits of another script': intake('SHOP-٣', true),
+  'a project of one letter': intake('S-1', true),
+  'a request number that is not exact': link(taskId(24), 'pull-request', `${REPOSITORY}#9007199254740993`),
+  'a revision that is not exact': separate(taskId(24), 2 ** 53),
+  'a request in the place of a Session': detachSession(taskId(24), pullKey(24)),
+  'a combination for a request': onTask('combine', taskId(24), {
+    participants: [24, 23].map((number) => ({ expectedRevision: 5, threadId: taskId(number) })),
+    ticketKey: pullKey(24),
+  }),
+  'something beside a link': {
+    links: [{ key: pullKey(24), kind: 'pull-request', title: 'Other' }],
+    op: 'create',
+    title: 'Other',
+  },
+  'something beside what it waits for': follow(taskId(24), 5, 'waiting', {
+    waitingOn: { kind: 'jira-update', linkKey: issueKey('SHOP-24'), since: july(15), title: 'Other' },
+  }),
+  'an identifier that is none': { ...rename(taskId(24), 'Other'), commandId: 'synthetic' },
 } as const satisfies Asked;
 
+const OBSERVED = 'machine_id, host, repository, number, observed_at, outcome, head_ref';
 /**
- * A link in the letters of the first versions, a task that this machine made when it had another identifier, and a branch
- * that names two tickets, of which its task follows none.
+ * Two links in the letters of the first versions, a task that this machine made when it had another identifier, a branch
+ * of the ticket of another task, one that names two, of which its task follows none, and beside the last look at a request
+ * one before it and one that came to nothing.
  */
 export const AS_OTHERS_WROTE = `
+  INSERT INTO work_thread_links(link_id, thread_id, kind, link_key, provenance, created_at)
+    VALUES ('${linkOfTask(18, 0)}', '${taskId(18)}', 'pull-request', '${pullInCapitals(300)}', 'user', '${july(12)}');
+  UPDATE pull_request_observations SET head_ref = 'owner/SHOP-14' WHERE number = 6;
+  INSERT INTO pull_request_observations(${OBSERVED})
+    SELECT machine_id, host, repository, number, '${july(1)}', outcome, 'SHOP-61' FROM pull_request_observations WHERE number = 12;
+  INSERT INTO pull_request_observations(${OBSERVED})
+    SELECT machine_id, host, repository, number, '${july(15, '09:45')}', 'network', NULL FROM pull_request_observations WHERE number = 15;
   UPDATE work_thread_links SET link_key = '${pullInCapitals(11)}' WHERE link_id = '${linkOfTask(11, 0)}';
   UPDATE work_threads SET machine_id = '${OTHER}' WHERE thread_id = '${TASK.asks}';
   UPDATE pull_request_observations SET head_ref = 'fix/SHOP-60/SHOP-15' WHERE number = 16;
