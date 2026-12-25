@@ -4,6 +4,9 @@ import type { Mutation } from './mutation';
 const inCommand = (from: string, to: string) =>
   ({ file: 'packages/usage-store/src/work-thread-commands.ts', from, kind: 'source', to }) as const;
 
+const inCombination = (from: string, to: string) =>
+  ({ file: 'packages/usage-store/src/work-thread-combination.ts', from, kind: 'source', to }) as const;
+
 /** What is left of the first commands is seen after the ones that follow, too. */
 const STORED_FIRST = { 'parity.stored': ['each', 'together', 'store-together'] } as const;
 const TOLD_FIRST = { ...STORED_FIRST, 'parity.result': ['each'] } as const;
@@ -17,8 +20,8 @@ export const WORK_COMMAND_MUTATIONS: readonly Mutation[] = [
       ': { applied: result.applied, followRevision: result.followRevision, ok: true, threadId: result.threadId };',
     ),
     id: 'work-command-asked-again-says-that-it-was-done',
-    invariants: ['again'],
-    parity: { 'parity.result': ['again'] },
+    invariants: ['again', 'identified'],
+    parity: { 'parity.result': ['each', 'again'] },
     scenario: engineWorkCommands,
   },
   {
@@ -53,7 +56,7 @@ export const WORK_COMMAND_MUTATIONS: readonly Mutation[] = [
       "doneAt: command.to === 'done' ? now : null,",
       "doneAt: command.to === 'done' ? now : thread.doneAt,",
     ),
-    id: 'work-command-leaves-the-end-on-a-task-that-is-followed-again',
+    id: 'work-command-cannot-follow-a-task-again',
     invariants: ['each', 'tasks', 'history', 'kept'],
     parity: TOLD_FIRST,
     scenario: engineWorkCommands,
@@ -98,8 +101,8 @@ export const WORK_COMMAND_MUTATIONS: readonly Mutation[] = [
       '        return success(thread);\n',
     ),
     id: 'work-command-does-not-remember-that-a-session-does-not-belong',
-    invariants: ['each', 'links', 'history'],
-    parity: TOLD_FIRST,
+    invariants: ['each', 'together', 'links', 'history'],
+    parity: { ...STORED_FIRST, 'parity.result': ['each', 'together'] },
     scenario: engineWorkCommands,
   },
   {
@@ -122,29 +125,29 @@ export const WORK_COMMAND_MUTATIONS: readonly Mutation[] = [
   {
     fault: inCommand('if (keptId !== null) {', 'if (false) {'),
     id: 'work-command-changes-a-task-that-belongs-to-another',
-    invariants: ['each', 'together', 'tasks', 'history'],
+    invariants: ['each', 'together', 'tasks', 'history', 'kept'],
     parity: { 'parity.result': ['each', 'together'], 'parity.stored': ['each', 'together', 'store-together'] },
     scenario: engineWorkCommands,
   },
   {
     fault: inCommand('if (thread.followRevision !== expected.get(thread.threadId)) {', 'if (false) {'),
     id: 'work-command-combines-what-changed-since',
-    invariants: ['together', 'again'],
+    invariants: ['together', 'again', 'kept'],
     parity: { 'parity.result': ['together', 'again'], 'parity.stored': ['together', 'store-together'] },
     scenario: engineWorkCommands,
   },
   {
     fault: inCommand('if (decision.keptThreadId !== kept.threadId) {', 'if (false) {'),
     id: 'work-command-combines-into-the-task-that-was-asked',
-    invariants: ['together'],
+    invariants: ['together', 'tasks', 'history', 'kept'],
     parity: TOLD_TOGETHER,
     scenario: engineWorkCommands,
   },
   {
     fault: inCommand('if (blockers.length > 0) {', 'if (false) {'),
     id: 'work-command-combines-in-spite-of-a-wait',
-    invariants: ['together', 'again', 'tasks', 'history'],
-    parity: { 'parity.result': ['together', 'again'], 'parity.stored': ['together', 'store-together'] },
+    invariants: ['each', 'together', 'again', 'tasks', 'links', 'history', 'kept'],
+    parity: { ...STORED_FIRST, 'parity.result': ['each', 'together', 'again'] },
     scenario: engineWorkCommands,
   },
   {
@@ -167,8 +170,8 @@ export const WORK_COMMAND_MUTATIONS: readonly Mutation[] = [
   {
     fault: inCommand('if (kept.followRevision !== command.expectedRevision) {', 'if (false) {'),
     id: 'work-command-separates-what-changed-since',
-    invariants: ['together'],
-    parity: TOLD_TOGETHER,
+    invariants: ['each', 'together'],
+    parity: { ...STORED_FIRST, 'parity.result': ['each', 'together'] },
     scenario: engineWorkCommands,
   },
   {
@@ -181,6 +184,42 @@ export const WORK_COMMAND_MUTATIONS: readonly Mutation[] = [
     id: 'work-command-takes-a-longer-name',
     invariants: ['no-command'],
     parity: { 'parity.result': ['refused'], 'parity.stored': ['refused'] },
+    scenario: engineWorkCommands,
+  },
+  {
+    fault: inCommand(
+      "  switch (command.op) {\n    case 'combine':",
+      "  if (thread.followState === 'done' && command.op !== 'set-follow-state') {\n    return failure('invalid-transition', 'This follow-state transition is not allowed', thread.followRevision);\n  }\n  switch (command.op) {\n    case 'combine':",
+    ),
+    id: 'work-command-changes-nothing-of-a-task-that-ended',
+    invariants: ['each', 'together', 'tasks', 'links', 'history', 'kept'],
+    parity: { ...STORED_FIRST, 'parity.result': ['each', 'together'] },
+    scenario: engineWorkCommands,
+  },
+  {
+    fault: inCombination('if (keys.length === 1 && key !== undefined) {', 'if (false) {'),
+    id: 'work-command-does-not-know-a-ticket-by-the-branch',
+    invariants: ['together', 'tasks', 'history', 'kept'],
+    parity: TOLD_TOGETHER,
+    scenario: engineWorkCommands,
+  },
+  {
+    fault: inCombination('group.delete(threadId);', 'group.add(threadId);'),
+    id: 'work-command-combines-a-task-that-its-ticket-was-taken-from',
+    invariants: ['together'],
+    parity: TOLD_TOGETHER,
+    scenario: engineWorkCommands,
+  },
+  {
+    fault: {
+      file: 'packages/report-core/src/work-thread.ts',
+      from: '    threads.toSorted(\n      (left, right) => left.createdAt.localeCompare(right.createdAt) || left.threadId.localeCompare(right.threadId),\n    )[0];',
+      kind: 'source',
+      to: '    threads[0];',
+    },
+    id: 'work-command-combines-into-the-first-that-was-named',
+    invariants: ['together', 'tasks', 'links', 'history', 'kept'],
+    parity: TOLD_TOGETHER,
     scenario: engineWorkCommands,
   },
 ];

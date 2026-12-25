@@ -1443,7 +1443,8 @@
           "answer": [
             "engine.work-commands/each",
             "engine.work-commands/together",
-            "engine.work-commands/again"
+            "engine.work-commands/again",
+            "engine.work-commands/identified"
           ],
           "effects": [
             "engine.work-commands/tasks",
@@ -1488,12 +1489,18 @@
       },
       "POST /v1/commands": {
         "evidence": {
-          "answer": ["engine.command-refusal/accepted-controls"],
+          "answer": [
+            "engine.command-refusal/accepted-controls",
+            "engine.work-commands/identified"
+          ],
           "effects": [
             "engine.command-refusal/store-while-serving",
             "engine.command-refusal/effects-while-serving"
           ],
-          "refusal": ["engine.command-refusal/engine-answers"]
+          "refusal": [
+            "engine.command-refusal/engine-answers",
+            "engine.work-commands/identified"
+          ]
         },
         "packet": "Q"
       }

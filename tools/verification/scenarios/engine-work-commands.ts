@@ -1,223 +1,84 @@
 import { byCodeUnit, type JsonValue } from '../digest';
-import type { Observation, Step } from '../replay/action';
-import { recordOf, valueAt } from '../replay/action';
+import { type Observation, recordOf, valueAt } from '../replay/action';
 import type { Scenario } from '../replay/replay';
-import { engineCommand } from './engine-requests';
 import { listIn, pick, type Row, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
 import { machineFiles } from './synthetic';
+import {
+  AS_OTHERS_WROTE,
+  ASKED,
+  CUT_NAME,
+  identifiersOf,
+  LONG_NAME,
+  LONG_NAME_OF_KEPT,
+  LONG_OPEN_THINGS,
+  long,
+  NAMES_AT_THE_LIMIT,
+  type Part,
+  pullInCapitals,
+  stepOf,
+} from './work-command-inputs';
 import { prepared } from './work-stores';
-import { TASK } from './work-tasks';
-import { issueKey, july, linkOfTask, numbered, pullKey, sessionKey, taskId } from './work-writes';
+import { numbered, sessionKey } from './work-writes';
 
 const instant = (minute: number): string => new Date(Date.UTC(2026, 6, 15, 10, minute)).toISOString();
 
-/** What is asked of the engine, by what it is about. */
-type Asked = Readonly<Record<string, Row>>;
+/** What came of a command, in a few words. */
+const wordsOf = (result: JsonValue): string => {
+  const said = (field: string) => valueAt(result, [field]) ?? null;
+  return said('ok') === true
+    ? `${said('applied') === true ? 'done' : 'nothing to do'}, ${said('followRevision')}`
+    : [said('failure'), said('currentRevision'), said('message')].join(', ');
+};
 
-/** The two tasks that are made first, as the answers told of them. */
-const MADE = '<from first: ends/0/0/output/result/threadId>';
-const FULL = '<from first: ends/1/0/output/result/threadId>';
-
-const onTask = (op: string, threadId: string, told: Row = {}): Row => ({ op, threadId, ...told });
-const follow = (threadId: string, expectedRevision: number, to: string, told: Row = {}): Row =>
-  onTask('set-follow-state', threadId, { expectedRevision, to, ...told });
-const link = (threadId: string, kind: string, key: string): Row => onTask('link', threadId, { key, kind });
-const note = (threadId: string, words: string | null): Row => onTask('set-note', threadId, { note: words });
-const rename = (threadId: string, title: string): Row => onTask('rename', threadId, { title });
-const detach = (threadId: string, linkId: string): Row => onTask('detach-link', threadId, { linkId });
-const detachSession = (threadId: string, key: string): Row => onTask('detach-session', threadId, { key });
-const separate = (threadId: string, expectedRevision: number): Row =>
-  onTask('separate', threadId, { expectedRevision });
-const intake = (key: string, dismissed: boolean): Row => ({ dismissed, key: issueKey(key), op: 'dismiss-intake' });
-/** The first of these tasks keeps the others. Each is as it was when somebody looked, by its number and its revision. */
-const combine = (ticket: string, seen: readonly (readonly [number: number, revision: number])[]): Row =>
-  onTask('combine', taskId(seen[0]?.[0] ?? 0), {
-    participants: seen.map(([number, expectedRevision]) => ({ expectedRevision, threadId: taskId(number) })),
-    ticketKey: issueKey(ticket),
-  });
-
-/** What somebody does with one task after the other. The first two are used by what comes after all of these. */
-const FIRST = {
-  'a task': {
-    intent: 'analysis',
-    links: [
-      { key: 'github.com/Example/Shop#40', kind: 'pull-request' },
-      { key: pullKey(40), kind: 'pull-request' },
-      { key: 'branch:github.com/Example/Shop@Feature/One', kind: 'branch' },
-      { key: issueKey('SHOP-40'), kind: 'jira-issue' },
-    ],
-    objective: 'What it is for',
-    op: 'create',
-    projectLabel: 'example/shop',
-    title: 'Written by hand',
-  },
-  'a task with as many links as it can have': {
-    links: Array.from({ length: 64 }, (_, index) => ({ key: pullKey(100 + index), kind: 'pull-request' })),
-    op: 'create',
-    title: 'Full',
-  },
-  'a task of nothing but a name': { op: 'create', title: 'Nothing else' },
-  'a task that nobody knows': rename(TASK.unknown, 'Nobody'),
-  'a link that is taken away': detach(TASK.cost, linkOfTask(25, 0)),
-  'a link that was taken away': detach(TASK.cost, linkOfTask(25, 0)),
-  'a link of another task': detach(TASK.cost, linkOfTask(28, 0)),
-  'a ticket that nobody wants': intake('SHOP-30', true),
-  'the same ticket again': intake('SHOP-30', true),
-  'a ticket that somebody wants again': intake('SHOP-31', false),
-  'a ticket that Jira did not tell of': intake('SHOP-99', true),
-  'a task that belongs to another one': note(TASK.combined, 'Nobody reads this'),
-} as const satisfies Asked;
-
-const LATER = {
-  'its request in other letters': link(MADE, 'pull-request', 'github.com/example/SHOP#40'),
-  'its branch in other letters': link(MADE, 'branch', 'branch:github.com/EXAMPLE/shop@Feature/One'),
-  'a branch whose own name has other letters': link(MADE, 'branch', 'branch:github.com/example/shop@feature/one'),
-  'a note': note(MADE, 'Ask the others first'),
-  'the same note': note(MADE, 'Ask the others first'),
-  'no note': note(MADE, null),
-  'another name': rename(MADE, 'Written again'),
-  'the same name': rename(MADE, 'Written again'),
-  'a wait': follow(MADE, 1, 'waiting'),
-  'a state that somebody else changed': follow(MADE, 1, 'done'),
-  'the state it has': follow(MADE, 2, 'waiting'),
-  'the end': follow(MADE, 2, 'done', { acknowledgedRemainders: ['A review is open'], reason: 'Not needed' }),
-  'a wait after the end': follow(MADE, 3, 'waiting'),
-  'followed again': follow(MADE, 3, 'following', { reason: 'Needed after all' }),
-  'a Session that was never linked': detachSession(MADE, sessionKey('codex', 4)),
-  'the same Session again': detachSession(MADE, sessionKey('codex', 4)),
-  'that Session after all': link(MADE, 'session', sessionKey('codex', 4)),
-  'and not': detachSession(MADE, sessionKey('codex', 4)),
-  'one link more': link(FULL, 'pull-request', pullKey(200)),
-  // The time that it names is another one there.
-  'a wait for a reviewer': follow(FULL, 1, 'waiting', {
-    waitingFor: 'The answer of a reviewer',
-    waitingOn: { kind: 'pull-request-review', linkKey: pullKey(100), since: '2026-07-15T12:00:00+02:00' },
-  }),
-} as const satisfies Asked;
-
-/** What somebody does with the tasks of one ticket. */
-const TOGETHER = {
-  'with one that is of another ticket': combine('SHOP-24', [
-    [24, 1],
-    [3, 1],
-  ]),
-  'with one that nobody knows': combine('SHOP-24', [
-    [24, 1],
-    [99, 1],
-  ]),
-  'kept by the one that Jira did not make': combine('SHOP-24', [
-    [23, 1],
-    [24, 1],
-  ]),
-  'as one was not': combine('SHOP-24', [
-    [24, 1],
-    [23, 2],
-  ]),
-  'one waits': follow(taskId(23), 1, 'waiting', { waitingFor: 'Somebody' }),
-  'with a note and a wait': combine('SHOP-24', [
-    [24, 1],
-    [23, 2],
-  ]),
-  'it waits no more': follow(taskId(23), 2, 'following'),
-  'the note is gone': note(taskId(24), null),
-  'as they are': combine('SHOP-24', [
-    [24, 1],
-    [23, 3],
-  ]),
-  'the one that is kept in the other': rename(taskId(23), 'Not by its own'),
-  'a wait for what the other one brought': follow(taskId(24), 2, 'waiting', {
-    waitingFor: 'A review',
-    waitingOn: { kind: 'pull-request-review', linkKey: pullKey(23), since: july(15) },
-  }),
-  'apart as it was not': separate(taskId(24), 2),
-  'apart while it waits': separate(taskId(24), 3),
-  'no wait': follow(taskId(24), 3, 'following'),
-  'a link of both': detach(TASK.kept, linkOfTask(22, 1)),
-  apart: separate(taskId(24), 4),
-  'apart again': separate(taskId(24), 5),
-} as const satisfies Asked;
-
-/** None of these is a command: the engine takes none of them, and no one can ask for it again. */
-const REFUSED = {
-  'a combination of one': combine('SHOP-24', [[24, 1]]),
-  'a combination that its first task is not in': {
-    ...combine('SHOP-24', [
-      [23, 1],
-      [3, 1],
-    ]),
-    threadId: taskId(24),
-  },
-  'a key of another kind': link(taskId(24), 'jira-issue', pullKey(40)),
-  'a name of two hundred and one letters': rename(taskId(24), 'x'.repeat(201)),
-  'a revision that no task has': separate(taskId(24), 0),
-  'a wait of a task that does not wait': follow(taskId(24), 1, 'done', { waitingFor: 'Somebody' }),
-  'more links than a task can have': {
-    links: Array.from({ length: 65 }, (_, index) => ({ key: pullKey(100 + index), kind: 'pull-request' })),
-    op: 'create',
-    title: 'Too full',
-  },
-  'something else beside it': { ...rename(taskId(24), 'Other'), note: null },
-  'something that nobody can do': onTask('erase', taskId(24)),
-} as const satisfies Asked;
-
-/** The number of the first command of each. */
-const NUMBER_OF = { again: 1, first: 100, later: 200, refused: 400, together: 300 } as const;
-const idOf = (number: number): string => numbered(4, 9000 + number);
-const idAmong = (asked: Asked, first: number, name: string): string => idOf(first + Object.keys(asked).indexOf(name));
-
-/** The engine that answers is another one, and what is asked under the same identifier is another thing. */
-const AGAIN = {
-  'a combination': {
-    ...rename(MADE, 'Other'),
-    threadId: taskId(1),
-    commandId: idAmong(TOGETHER, NUMBER_OF.together, 'as they are'),
-  },
-  'a refusal': { ...rename(taskId(1), 'Other'), commandId: idAmong(TOGETHER, NUMBER_OF.together, 'as one was not') },
-  'a task': { commandId: idAmong(FIRST, NUMBER_OF.first, 'a task'), op: 'create', title: 'Other' },
-  'a ticket': {
-    commandId: idAmong(FIRST, NUMBER_OF.first, 'a ticket that nobody wants'),
-    op: 'create',
-    title: 'Other',
-  },
-} as const satisfies Asked;
-
-const ASKED = { again: AGAIN, first: FIRST, later: LATER, refused: REFUSED, together: TOGETHER } as const;
-type Part = keyof typeof ASKED;
-
-/** All of them are sent at once: an engine carries out one after the other, in the order in which they came. */
-const stepOf = (part: Part): Step => ({
-  kind: 'engine-http',
-  requests: Object.values(ASKED[part]).map((input, position) => {
-    const number = NUMBER_OF[part] + position;
-    return engineCommand(number, { command: 'work-thread', input: { commandId: idOf(number), ...input } });
-  }),
-});
-
-/** What the engine was told to do, and what came of each, in a few words. */
-const toldOf = (observation: Observation, action: string, part: Part): JsonValue => {
+/** What the engine was told to do, and what came of each. */
+const toldOf = (observation: Observation, action: string, part: Part): Readonly<Record<string, JsonValue>> => {
   const step = valueAt(recordOf(observation, action).result, ['steps', part]) ?? null;
+  // Only what the engine took has an end.
+  const ends = Array.isArray(valueAt(step, ['ends'])) ? (valueAt(step, ['ends']) as JsonValue[]).values() : undefined;
   return Object.fromEntries(
     Object.keys(ASKED[part]).map((name, position) => {
-      const said = (field: string) => valueAt(step, ['ends', position, 0, 'output', 'result', field]) ?? null;
-      const words =
-        said('ok') === true
-          ? [said('applied') === true ? 'done' : 'nothing to do', said('followRevision')]
-          : [said('failure'), said('currentRevision'), said('message')];
-      return [name, words.join(', ')];
+      const response = valueAt(step, ['responses', position]) ?? null;
+      if (valueAt(response, ['body', 'ok']) !== true) {
+        const code = valueAt(response, ['body', 'error', 'code']) ?? null;
+        return [name, `${valueAt(response, ['status']) ?? null}, ${code}`];
+      }
+      const end = valueAt(ends?.next().value ?? null, [0]) ?? null;
+      const result = valueAt(end, ['output', 'result']) ?? null;
+      const told = result === null ? (valueAt(end, ['error', 'code']) ?? null) : wordsOf(result);
+      return [name, valueAt(response, ['body', 'admission']) === 'coalesced' ? `one with it: ${told}` : told];
     }),
   );
 };
 
-const ENDS = ['first', 'later'] as const;
+const FIRST_ONES = ['first', 'later', 'everywhere'] as const;
+const COMBINED = ['together', 'ofMore', 'lastly'] as const;
+const KEPT = [...FIRST_ONES, ...COMBINED] as const;
 const AFTERWARDS = 'store-together';
 const text = (value: JsonValue | undefined): string => (typeof value === 'string' ? value : '');
-/** The rows of a table that these commands wrote or changed, the ones that the start of the engine wrote left aside. */
+/** The rows of a table that are meant, as the store holds them after all these commands. */
 const rowsWith = (observation: Observation, table: string, isMeant: (row: Row) => boolean): Row[] =>
   rowsOf(observation, AFTERWARDS, table).filter(isMeant);
 
+/** The answer that is kept of each command that was sent, by the identifier of the command. */
+const keptIn = (observation: Observation): ReadonlyMap<JsonValue, string> =>
+  new Map(
+    rowsWith(observation, 'work_thread_commands', ({ command_id: id }) => text(id) >= numbered(4, 9000)).map(
+      ({ command_id: id = null, result_json: result = null }) => [id, wordsOf(valueAt(result, ['json']) ?? null)],
+    ),
+  );
+
 /** The tasks that are looked at, by their names. */
-const LOOKED_AT = ['Change of a ticket', 'Full', 'Ticket of a change', 'Written again'] as const;
+const LOOKED_AT = [
+  'Change of a ticket',
+  'Files in a checkout',
+  'Full',
+  LONG_NAME_OF_KEPT,
+  'Nearly full',
+  'Ticket of a change',
+  'Ticket with the testers',
+  'Written again',
+] as const;
 const tasksIn = (observation: Observation): ReadonlyMap<JsonValue, string> =>
   new Map(
     rowsWith(observation, 'work_threads', ({ title }) => LOOKED_AT.some((name) => name === title)).map(
@@ -281,9 +142,57 @@ export const engineWorkCommands: Scenario = {
         'and not': 'done, 4',
         'one link more': 'invalid-link, 1, The thread has reached its active link limit',
         'a wait for a reviewer': 'done, 2',
+        'a task with nearly as many links': 'done, 1',
+        'a review of the longest words': 'done, 1',
+        'a name of a task that waits': 'done, 2',
+        'what it waits for': 'done, 2',
+        'an end that says all that it can': 'done, 2',
+        // The state changed since, which counts before what the new one allows.
+        'that end again': 'revision-conflict, 2, The follow state changed since this command was prepared',
+        'an end after the end': 'invalid-transition, 2, This follow-state transition is not allowed',
+        'followed as it is': 'invalid-transition, 1, This follow-state transition is not allowed',
+        'a wait for a request of another task': 'done, 2',
+        'a note on a task that ended': 'done, 2',
+        'a request of another task, after the end': 'done, 2',
+        'a branch with the sign that ends its repository': 'done, 2',
+        'a Session below a folder': 'done, 1',
+        'a link that was taken away, again': 'done, 1',
+        'the one before it': 'nothing to do, 1',
+        'no word of a note': 'done, 1',
+        'no note where there is none': 'nothing to do, 1',
+        'a request that an old version wrote': 'nothing to do, 1',
+        'a task of another machine': 'done, 1',
+        'a link that the full task has': 'nothing to do, 2',
+        'one link less': 'done, 1',
+        'the last link that it can have': 'done, 1',
+        'an unknown ticket that somebody wants': 'done, 1',
+        'a ticket that was not put aside': 'nothing to do, 1',
+        'a ticket of another site': 'done, 1',
+        'a separation of nothing, as it was not':
+          'revision-conflict, 2, The task changed since this command was prepared',
+        'a request for the review': 'done, 1',
+        'one more for a combination': 'done, 1',
+        'with those that are combined':
+          'invalid-transition, 2, “Kept for both” is already part of a combination. “Combined into it” is already part of a combination.',
+        'into one that is combined':
+          'task-combined, 2, This task was combined into “Kept for both”; act on that task or separate it first.',
+        'one that is combined apart':
+          'task-combined, 2, This task was combined into “Kept for both”; act on that task or separate it first.',
+        'the same number in other digits': 'done, 2',
+        'a name of a task that ended': 'done, 2',
+        'its request after the end': 'done, 2',
+        'a state that is still to come':
+          'revision-conflict, 1, The follow state changed since this command was prepared',
+        'a wait since a moment of another zone': 'done, 2',
+        'the name that it has': 'nothing to do, 1',
+        'the note that it has': 'nothing to do, 1',
+        'a wait of one that is combined, as it was not':
+          'task-combined, 2, This task was combined into “Kept for both”; act on that task or separate it first.',
+        'eight of one ticket':
+          'stale-preview, 1, The tasks following this ticket changed since the preview; review the combination again.',
       },
       id: 'engine.work-commands/each',
-      project: (observation) => Object.assign({}, ...ENDS.map((part) => toldOf(observation, 'each', part))),
+      project: (observation) => Object.assign({}, ...FIRST_ONES.map((part) => toldOf(observation, 'each', part))),
     },
     {
       expected: {
@@ -309,9 +218,64 @@ export const engineWorkCommands: Scenario = {
         'a link of both': 'done, 2',
         apart: 'done, 5',
         'apart again': 'invalid-transition, 5, No task is combined into this one',
+        'its ticket': 'done, 1',
+        'a long name of the one that keeps': 'done, 1',
+        'the ticket of another one': 'done, 1',
+        'the other one waits': 'done, 2',
+        'and waits no more': 'done, 3',
+        'without one of them':
+          'stale-preview, 1, The tasks following this ticket changed since the preview; review the combination again.',
+        'with one more than follow it':
+          'stale-preview, 1, The tasks following this ticket changed since the preview; review the combination again.',
+        // The first of them that changed is named, with its own revision, before anybody asks who keeps the others.
+        'as two of them were not, into another one': 'revision-conflict, 3, “Ready to merge” changed since the preview',
+        'three of them, as one was not': 'revision-conflict, 3, “Ready to merge” changed since the preview',
+        'three of them, into another one':
+          'stale-preview, 1, Another task now keeps this combination; review it again.',
+        'three of them': 'done, 2',
+        'a branch that another one has': 'done, 2',
+        'one of three by its own': `task-combined, 4, This task was combined into “${LONG_NAME_OF_KEPT}”; act on that task or separate it first.`,
+        'a wait for what is its own': 'done, 3',
+        'three apart, as they were not': 'revision-conflict, 3, The task changed since this command was prepared',
+        'three apart': 'done, 4',
+        'by its own again': 'done, 3',
+        'the ticket of a task': 'done, 1',
+        'the ticket of an older one': 'done, 1',
+        'the ticket of a review': 'done, 1',
+        'a Session of the task': 'done, 1',
+        'with one of another machine': 'not-found, 1, A task of this combination was not found',
+        'with a review': `invalid-transition, 1, “${CUT_NAME}” is a review; a review stays its own task.`,
+        'refused in too many words': 'command-failed',
+        'the end of the review': 'done, 2',
+        'a Session that only one of them wants': 'done, 1',
+        'with the Session that only one wants': `invalid-transition, 1, ${sessionKey('codex', 4)} is detached from one task but active on another.`,
+        'the Session that nobody wants': 'done, 1',
+        'into the older one': 'done, 2',
+        'a Session of the other one': 'done, 2',
+        'a wait for the ticket': 'done, 3',
+        'two apart': 'done, 4',
+        'the ticket of the nearly full one': 'done, 1',
+        'more links than one task can have': 'invalid-transition, 1, Together they hold more than 64 links.',
+        'the end of one that had too many': 'done, 2',
+        'the same ticket for one without a link': 'done, 1',
+        'a link that both have': 'done, 1',
+        'as many links as one task can have': 'done, 2',
+        'the end of one that keeps another': 'done, 3',
+        'apart after the end': 'done, 4',
+        'the ticket that Jira made it of': 'done, 1',
+        'another one for that ticket': 'done, 1',
+        // Its origin does not count once somebody took the ticket away from it.
+        'with the one that has it no more':
+          'stale-preview, 1, The tasks following this ticket changed since the preview; review the combination again.',
+        'a ticket that nobody wants, a minute later': 'nothing to do, 1',
+        'a request of the other one': 'done, 2',
+        'a long name': 'done, 2',
+        'refused in as many words as an answer can have': `task-combined, 2, This task was combined into “${NAMES_AT_THE_LIMIT[0]}”; act on that task or separate it first.`,
+        'a name of one letter more': 'done, 2',
+        'refused in one word too many': 'command-failed',
       },
       id: 'engine.work-commands/together',
-      project: (observation) => toldOf(observation, 'together', 'together'),
+      project: (observation) => Object.assign({}, ...COMBINED.map((part) => toldOf(observation, 'together', part))),
     },
     {
       // The first answer counts, whatever is asked the second time, and nothing is done.
@@ -322,6 +286,7 @@ export const engineWorkCommands: Scenario = {
           'a refusal': 'revision-conflict, 1, “Change of a ticket” changed since the preview',
           'a task': 'nothing to do, 1',
           'a ticket': 'nothing to do, 1',
+          'the whole request': 'nothing to do, 1',
         },
       },
       id: 'engine.work-commands/again',
@@ -331,7 +296,7 @@ export const engineWorkCommands: Scenario = {
       }),
     },
     {
-      expected: { statuses: Object.keys(REFUSED).map(() => 400), stored: 'unchanged' },
+      expected: { statuses: Object.keys(ASKED.refused).map(() => 400), stored: 'unchanged' },
       id: 'engine.work-commands/no-command',
       project: (observation) => {
         const { result, stored } = recordOf(observation, 'refused');
@@ -379,6 +344,49 @@ export const engineWorkCommands: Scenario = {
             },
           },
         },
+        'Files in a checkout': {
+          follow_state: 'done',
+          follow_revision: 2,
+          done_at: '2026-07-15T10:01:00.000Z',
+          done_reason: long(512),
+          objective: null,
+          updated_at: '2026-07-15T10:01:00.000Z',
+          waiting_for: null,
+          waiting_on_json: null,
+        },
+        [LONG_NAME_OF_KEPT]: {
+          follow_state: 'waiting',
+          follow_revision: 4,
+          done_at: null,
+          done_reason: null,
+          objective: null,
+          updated_at: '2026-07-15T10:02:00.000Z',
+          waiting_for: null,
+          // It is kept as it was asked.
+          waiting_on_json: {
+            json: { kind: 'pull-request-review', linkKey: pullInCapitals(3), since: '2026-07-15T09:00:00.000Z' },
+          },
+        },
+        'Nearly full': {
+          follow_state: 'following',
+          follow_revision: 3,
+          done_at: null,
+          done_reason: null,
+          objective: null,
+          updated_at: '2026-07-15T10:02:00.000Z',
+          waiting_for: null,
+          waiting_on_json: null,
+        },
+        'Ticket with the testers': {
+          follow_state: 'following',
+          follow_revision: 3,
+          done_at: null,
+          done_reason: null,
+          objective: null,
+          updated_at: '2026-07-15T10:02:00.000Z',
+          waiting_for: null,
+          waiting_on_json: null,
+        },
         'Written again': {
           follow_state: 'following',
           follow_revision: 4,
@@ -412,9 +420,17 @@ export const engineWorkCommands: Scenario = {
     },
     {
       expected: [
+        '08: jira:default/SHOP-8, user, until 2026-07-15T10:01:00.000Z',
+        '09: github.com/example/shop#9, user, until 2026-07-15T10:01:00.000Z',
+        '14: jira:default/SHOP-14, origin, until 2026-07-15T10:02:00.000Z',
+        '17: session:10000000-0000-4000-8000-000000000001/codex/50000000-0000-4000-8000-000000000004, user, until 2026-07-15T10:02:00.000Z',
+        '17: session:10000000-0000-4000-8000-000000000001/codex/50000000-0000-4000-8000-000000000010, user, until 2026-07-15T10:02:00.000Z',
+        '19: session:10000000-0000-4000-8000-000000000001/codex/folder/50000000-0000-4000-8000-000000000005, user, until 2026-07-15T10:01:00.000Z',
         '21: jira:default/SHOP-21, origin, until 2026-07-15T10:02:00.000Z',
         '22: jira:default/SHOP-21, user, until 2026-07-15T10:02:00.000Z',
         '25: session:10000000-0000-4000-8000-000000000001/codex/50000000-0000-4000-8000-000000000006, user, until 2026-07-15T10:01:00.000Z',
+        '27: session:10000000-0000-4000-8000-000000000001/codex/50000000-0000-4000-8000-000000000004, user, until 2026-07-15T10:02:00.000Z',
+        'Nearly full: session:10000000-0000-4000-8000-000000000001/codex/50000000-0000-4000-8000-000000000009, user, until 2026-07-15T10:01:00.000Z',
         'Written again: branch:github.com/example/shop@Feature/One, user',
         'Written again: branch:github.com/example/shop@feature/one, user',
         'Written again: github.com/example/shop#40, user',
@@ -444,13 +460,30 @@ export const engineWorkCommands: Scenario = {
         'Change of a ticket: follow-state, waiting to following',
         'Change of a ticket: link-added, branch:github.com/example/shop@change-23, Head branch of github.com/example/shop#23',
         'Change of a ticket: separated, Separated from “Ticket of a change”',
+        `${LONG_NAME_OF_KEPT}: combined, jira:default/SHOP-15, Combined 2 tasks: “Ticket with the testers”, “Ready to merge”`,
+        `${LONG_NAME_OF_KEPT}: follow-state, following to waiting`,
+        `${LONG_NAME_OF_KEPT}: link-added, branch:github.com/example/shop@change-3, Head branch of github.com/example/shop#3`,
+        `${LONG_NAME_OF_KEPT}: link-added, branch:github.com/example/shop@change-4`,
+        `${LONG_NAME_OF_KEPT}: link-added, jira:default/SHOP-15`,
+        `${LONG_NAME_OF_KEPT}: renamed, ${LONG_NAME_OF_KEPT}`,
+        `${LONG_NAME_OF_KEPT}: separated, Separated 2 tasks`,
+        `Files in a checkout: follow-state, following to done, ${long(512)}, ${LONG_OPEN_THINGS.join(', ')}`,
         'Full: created, nothing to following',
         'Full: follow-state, following to waiting',
+        'Nearly full: combined, jira:default/SHOP-61, Combined into “Nothing is known”',
+        'Nearly full: created, nothing to following',
+        'Nearly full: link-added, github.com/example/shop#400',
+        'Nearly full: link-detached, session:10000000-0000-4000-8000-000000000001/codex/50000000-0000-4000-8000-000000000009',
+        'Nearly full: separated, Separated from “Nothing is known”',
         'Ticket of a change: combined, jira:default/SHOP-24, Combined 1 task: “Change of a ticket”',
         'Ticket of a change: follow-state, following to waiting',
         'Ticket of a change: follow-state, waiting to following',
         'Ticket of a change: note',
         'Ticket of a change: separated, Separated 1 task',
+        `Ticket with the testers: combined, jira:default/SHOP-15, Combined into “${LONG_NAME_OF_KEPT}”`,
+        'Ticket with the testers: link-added, branch:github.com/example/shop@owner/SHOP-15/fix, Head branch of github.com/example/shop#15',
+        'Ticket with the testers: note, By its own',
+        `Ticket with the testers: separated, Separated from “${LONG_NAME_OF_KEPT}”`,
         'Written again: created, nothing to following',
         'Written again: follow-state, done to following, Needed after all',
         'Written again: follow-state, following to waiting',
@@ -488,6 +521,12 @@ export const engineWorkCommands: Scenario = {
           dismissed: '2026-07-15T10:01:00.000Z',
           seen: '2026-07-12T09:00:00.000Z',
         },
+        'jira:default/SHOP-98': { assigned: 0, dismissed: null, seen: '2026-07-15T10:01:00.000Z' },
+        'jira:other/SHOP-30': {
+          assigned: 0,
+          dismissed: '2026-07-15T10:01:00.000Z',
+          seen: '2026-07-15T10:01:00.000Z',
+        },
         'jira:default/SHOP-14': { assigned: 1, dismissed: null, seen: '2026-07-12T09:00:00.000Z' },
         'jira:default/SHOP-31': { assigned: 1, dismissed: null, seen: '2026-07-12T09:00:00.000Z' },
       },
@@ -505,20 +544,52 @@ export const engineWorkCommands: Scenario = {
         combinations: [
           'jira:default/SHOP-21, 2026-07-14T10:00:00.000Z, null',
           'jira:default/SHOP-24, 2026-07-15T10:02:00.000Z, 2026-07-15T10:02:00.000Z',
+          'jira:default/SHOP-15, 2026-07-15T10:02:00.000Z, 2026-07-15T10:02:00.000Z',
+          'jira:default/SHOP-15, 2026-07-15T10:02:00.000Z, 2026-07-15T10:02:00.000Z',
+          'jira:default/SHOP-60, 2026-07-15T10:02:00.000Z, 2026-07-15T10:02:00.000Z',
+          'jira:default/SHOP-61, 2026-07-15T10:02:00.000Z, 2026-07-15T10:02:00.000Z',
         ],
-        commands: [FIRST, LATER, TOGETHER].reduce((sum, asked) => sum + Object.keys(asked).length, 0),
+        // Two more were sent under identifiers of their own.
+        commands: KEPT.reduce((sum, part) => sum + Object.keys(ASKED[part]).length, 2),
+        // The engine had no room for the words of these two, and told of commands that failed.
+        otherwise: {
+          'refused in one word too many': `task-combined, 2, This task was combined into “${NAMES_AT_THE_LIMIT[1]}”; act on that task or separate it first.`,
+          'refused in too many words': `revision-conflict, 1, “${LONG_NAME}” changed since the preview`,
+        },
       },
       id: 'engine.work-commands/kept',
       project: (observation) => ({
         combinations: rowsOf(observation, AFTERWARDS, 'work_thread_combinations').map(
           ({ combined_at: combined, separated_at: apart, ticket_key: ticket }) => `${ticket}, ${combined}, ${apart}`,
         ),
-        commands: rowsWith(observation, 'work_thread_commands', ({ command_id: id }) => text(id) >= idOf(0)).length,
+        commands: keptIn(observation).size,
+        otherwise: Object.fromEntries(
+          KEPT.flatMap((part) => {
+            const told = toldOf(observation, FIRST_ONES.some((first) => first === part) ? 'each' : 'together', part);
+            return [...identifiersOf(part)].map(([name, id]) => [name, told[name], keptIn(observation).get(id)]);
+          })
+            .filter(([, told, kept]) => told !== kept)
+            .map(([name, , kept]) => [name, kept ?? null]),
+        ),
       }),
+    },
+    {
+      // The engine knows a request again by its identifier, and a command that was carried out by its own.
+      expected: {
+        'a command that is none': '400, command-rejected',
+        'a right one under the same identifiers': 'done, 1',
+        'the same request once more': 'one with it: done, 1',
+        'another command in the same request': '200, command-rejected',
+        'the same command in another request': 'nothing to do, 1',
+        'the longest request': 'done, 1',
+        'one blank more': '413, request-too-large',
+      },
+      id: 'engine.work-commands/identified',
+      project: (observation) => toldOf(observation, 'each', 'identified'),
     },
   ],
   fixture: {
-    files: { ...machineFiles, ...prepared('work-tasks', WITHOUT_PLACES) },
+    files: { ...machineFiles, ...prepared('work-tasks', `${WITHOUT_PLACES};${AS_OTHERS_WROTE}`) },
     id: 'engine.work-commands',
     tools: {},
     version: 1,
@@ -535,8 +606,8 @@ export const engineWorkCommands: Scenario = {
         },
         instant(minute),
       );
-    await ask('each', ENDS, 1);
-    await ask('together', ['together'], 2);
+    await ask('each', [...FIRST_ONES, 'identified'], 1);
+    await ask('together', COMBINED, 2);
     await play(AFTERWARDS, { kind: 'store' }, instant(2));
     await ask('refused', ['refused'], 3);
     // The engine that answers is another one.
