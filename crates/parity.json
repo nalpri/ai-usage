@@ -25,6 +25,8 @@
     "quota.window-coverage",
     "report.pinned-revision",
     "web.file-transfer",
-    "web.work"
+    "web.work",
+    "work.pull-request-waits",
+    "work.pull-requests"
   ]
 }
