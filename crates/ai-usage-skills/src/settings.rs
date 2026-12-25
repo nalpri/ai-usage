@@ -96,7 +96,10 @@ pub struct Target {
 
 impl Settings {
     pub fn new(document: Map<String, Value>) -> Result<Self, UncheckedSettings> {
-        let known = Known::deserialize(&document)?;
+        let mut known = Known::deserialize(&document)?;
+        // Behind a link, `..` leads elsewhere than the text says. The Skills and their state are looked for below one
+        // directory.
+        known.source_repo_path = known.source_repo_path.map(|library| path::join(&library, &[]));
         Ok(Self { document, known })
     }
 

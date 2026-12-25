@@ -224,12 +224,13 @@ impl Library {
             .ok_or(SkillsError::NoProjectMarkdown)?;
         // It is asked again of the directory that is read, as links may have changed since.
         let canonical = path::canonical(&skill.path)?;
-        let mut is_allowed = path::is_below(&path::canonical(&project)?, &canonical);
+        let file = path::join(&canonical, &[MARKDOWN]);
+        let mut is_allowed = path::is_below(&path::canonical(&project)?, &file);
         if skill.placement == Placement::SymlinkToSource
             && let Some(library) = self.settings.library()
         {
             let skills = path::join(&path::canonical(library)?, &[SKILLS]);
-            is_allowed |= path::is_below(&skills, &canonical);
+            is_allowed |= path::is_below(&skills, &file);
         }
         if !is_allowed {
             return Err(SkillsError::OutsideProject);
@@ -293,9 +294,10 @@ fn skill_directory(library: &str, name: &SkillName) -> Option<Directory> {
     let library = path::canonical(library).ok()?;
     let skills = path::canonical(&path::join(&library, &[SKILLS])).ok()?;
     let skill = path::canonical(&path::join(&skills, &[name.as_str()])).ok()?;
-    if path::is_same_or_below(&library, &skills) && path::is_same_or_below(&skills, &skill) {
-        Directory::at(&skill).ok()
-    } else {
-        None
+    if !path::is_same_or_below(&library, &skills) || !path::is_same_or_below(&skills, &skill) {
+        return None;
     }
+    // A link that is there by now is not followed.
+    let below = skill.strip_prefix(&library)?;
+    Directory::at(&library).and_then(|library| library.through(below)).ok()
 }

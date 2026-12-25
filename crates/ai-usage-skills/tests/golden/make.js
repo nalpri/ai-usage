@@ -3,7 +3,7 @@
  * Synthetic data only, in throwaway directories. The trees are random and always the same ones; `trees.js` makes them, and
  * another number of them comes with `make.js <trees> <seed>`.
  */
-import { lstat, mkdtemp, readdir, realpath } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, readFile, readlink, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { changes, listing, plant, uproot } from './disk.js';
@@ -98,7 +98,13 @@ const recovered = async (entries) => {
   try {
     await plant(place, entries);
     const recovery = await recoverSkillMarkdownWrite(recoveryPathsForMarkdown(path.join(place, 'SKILL.md')));
-    return { entries, is_ready: recovery === 'ready', left: (await readdir(place)).toSorted() };
+    const left = {};
+    for (const name of (await readdir(place)).toSorted()) {
+      const file = path.join(place, name);
+      const isLink = (await lstat(file)).isSymbolicLink();
+      left[name] = isLink ? `-> ${await readlink(file)}` : await readFile(file, 'utf8');
+    }
+    return { entries, is_ready: recovery === 'ready', left };
   } finally {
     await uproot(place);
   }

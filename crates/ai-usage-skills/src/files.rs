@@ -15,7 +15,7 @@ pub(crate) const READING: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC);
 
 /// Which file a name stands for. Another file has another one for as long as this one is there.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct Identity {
     pub(crate) device: rustix::fs::Dev,
     pub(crate) inode: u64,

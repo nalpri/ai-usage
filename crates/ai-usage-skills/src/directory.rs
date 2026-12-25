@@ -41,6 +41,18 @@ impl Directory {
         }
     }
 
+    pub(crate) fn identity(&self) -> io::Result<Identity> {
+        Ok(Identity::of(&rustix::fs::fstat(&self.handle)?))
+    }
+
+    /// The directory that one name after the other leads to. None of them may be a link.
+    pub(crate) fn through(self, names: &str) -> io::Result<Self> {
+        names
+            .split('/')
+            .filter(|name| !name.is_empty())
+            .try_fold(self, |directory, name| directory.below(name))
+    }
+
     /// A directory in it that is no link.
     pub(crate) fn below(&self, name: &str) -> io::Result<Self> {
         let flags = REACHING | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -68,7 +80,7 @@ impl Directory {
     /// Makes a file that nobody else can read, where there is nothing.
     pub(crate) fn create(&self, name: &str) -> io::Result<File> {
         #[cfg(test)]
-        kill::before_a_change()?;
+        moment::before_a_change()?;
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         Ok(rustix::fs::openat(&self.handle, name, flags, Mode::RUSR | Mode::WUSR)?.into())
     }
@@ -76,7 +88,7 @@ impl Directory {
     /// Gives a file a second name, where there is nothing. The answer is `false` when something is there.
     pub(crate) fn link(&self, name: &str, second: &str) -> io::Result<bool> {
         #[cfg(test)]
-        kill::before_a_change()?;
+        moment::before_a_change()?;
         match rustix::fs::linkat(&self.handle, name, &self.handle, second, AtFlags::empty()) {
             Ok(()) => Ok(true),
             Err(Errno::EXIST) => Ok(false),
@@ -86,9 +98,17 @@ impl Directory {
 
     /// Takes a name away while it still stands for this file.
     pub(crate) fn remove(&self, name: &str, identity: Identity) -> io::Result<bool> {
+        self.remove_if(name, || {
+            let stat = self.entry(name)?;
+            Ok(stat.is_some_and(|stat| Identity::of(&stat) == identity))
+        })
+    }
+
+    /// Takes a name away if it is right to do so at the last moment.
+    pub(crate) fn remove_if(&self, name: &str, is_right: impl FnOnce() -> io::Result<bool>) -> io::Result<bool> {
         #[cfg(test)]
-        kill::before_a_change()?;
-        if self.entry(name)?.is_none_or(|stat| Identity::of(&stat) != identity) {
+        moment::before_a_change()?;
+        if !is_right()? {
             return Ok(false);
         }
         match rustix::fs::unlinkat(&self.handle, name, AtFlags::empty()) {
@@ -101,38 +121,66 @@ impl Directory {
     /// The names that it has now stay after a power loss.
     pub(crate) fn sync(&self) -> io::Result<()> {
         #[cfg(test)]
-        kill::before_a_change()?;
+        moment::before_a_change()?;
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let readable = rustix::fs::openat(&self.handle, ".", flags, Mode::empty())?;
         Ok(rustix::fs::fsync(readable)?)
     }
 }
 
-/// Lets a test end a process after any change that it makes.
+/// Lets a test do something before any change that is made.
 #[cfg(test)]
-pub(crate) mod kill {
-    use std::cell::Cell;
+pub(crate) mod moment {
+    use std::cell::{Cell, RefCell};
     use std::io;
 
+    type Act = Box<dyn FnMut() -> io::Result<()>>;
+
     thread_local! {
-        static CHANGES_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+        static HAS_ACTED: Cell<bool> = const { Cell::new(false) };
+        static CHANGES_LEFT: Cell<usize> = const { Cell::new(0) };
+        static ACT: RefCell<Option<Act>> = const { RefCell::new(None) };
     }
 
     /// Runs `work` until it has made so many changes. All that it tries afterwards fails, as it was killed.
-    pub(crate) fn after<T>(changes: usize, work: impl FnOnce() -> T) -> T {
-        CHANGES_LEFT.set(Some(changes));
-        let done = work();
-        CHANGES_LEFT.set(None);
-        done
+    pub(crate) fn killed_after<T>(changes: usize, work: impl FnOnce() -> T) -> T {
+        with(
+            changes,
+            Box::new(|| Err(io::Error::other("the process was killed"))),
+            work,
+        )
+        .0
     }
 
-    pub(super) fn before_a_change() -> io::Result<()> {
+    /// Runs `work`, and `act` before the change after so many. Says too whether there was one.
+    pub(crate) fn meanwhile<T>(changes: usize, act: impl FnOnce() + 'static, work: impl FnOnce() -> T) -> (T, bool) {
+        let mut act = Some(act);
+        let once = move || {
+            if let Some(act) = act.take() {
+                act();
+            }
+            Ok(())
+        };
+        with(changes, Box::new(once), work)
+    }
+
+    fn with<T>(changes: usize, act: Act, work: impl FnOnce() -> T) -> (T, bool) {
+        CHANGES_LEFT.set(changes);
+        HAS_ACTED.set(false);
+        ACT.set(Some(act));
+        let done = work();
+        ACT.set(None);
+        (done, HAS_ACTED.get())
+    }
+
+    pub(crate) fn before_a_change() -> io::Result<()> {
         let left = CHANGES_LEFT.get();
-        if left == Some(0) {
-            return Err(io::Error::other("the process was killed"));
+        if left > 0 {
+            CHANGES_LEFT.set(left - 1);
+            return Ok(());
         }
-        CHANGES_LEFT.set(left.map(|left| left - 1));
-        Ok(())
+        HAS_ACTED.set(true);
+        ACT.with_borrow_mut(|act| act.as_mut().map_or(Ok(()), |act| act()))
     }
 }
 
@@ -177,6 +225,24 @@ mod tests {
         directory.sync().unwrap();
         assert!(moved.join("b").exists() && !moved.join("a").exists());
         assert!(elsewhere.join("a").exists() && !elsewhere.join("b").exists());
+    }
+
+    #[test]
+    fn no_link_is_gone_through() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("one/two/three")).unwrap();
+        symlink("one", root.join("link")).unwrap();
+        symlink("two", root.join("one/link")).unwrap();
+        let through = |names: &str| Directory::at(text(&root)).unwrap().through(names);
+        let same = |names: &str, path: &str| {
+            let expected = Identity::of(&rustix::fs::lstat(root.join(path)).unwrap());
+            through(names).unwrap().identity().unwrap() == expected
+        };
+        assert!(same("one/two/three", "one/two/three") && same("one", "one") && same("", ""));
+        for names in ["link/two", "one/link", "one/link/three", "link", "none"] {
+            assert!(through(names).is_err(), "{names}");
+        }
     }
 
     #[test]

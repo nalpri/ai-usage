@@ -220,3 +220,26 @@ fn text_of(fields: &[Field], key: &str) -> Option<String> {
         FieldValue::Text(_) | FieldValue::Flag(_) | FieldValue::List(_) => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde::Deserialize;
+
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct Counted {
+        text: String,
+        tokens: u64,
+    }
+
+    /// `tests/typescript.rs` compares what else is said of these texts.
+    #[test]
+    fn the_tokens_of_a_text_are_as_many_as_the_reference_counts() {
+        let texts: Vec<Counted> = serde_json::from_str(include_str!("../tests/golden/markdown.json")).unwrap();
+        assert!(texts.iter().any(|counted| counted.tokens > 10));
+        for Counted { text, tokens } in texts {
+            assert_eq!(approximate_tokens(&text), tokens, "{text:?}");
+        }
+    }
+}

@@ -64,6 +64,8 @@ pub(crate) fn scan(
     let directory = path::join(library, &[SKILLS]);
     let mut diagnostics = Vec::new();
     let read = (|| -> io::Result<_> {
+        // The directory of each Skill is opened from this one, so that what takes the name of one is not written to.
+        let opened = Directory::at(&path::canonical(&directory)?)?;
         let mut skills = Vec::new();
         for (index, entry) in files::entries(&directory)?.enumerate() {
             let entry = entry?;
@@ -77,7 +79,7 @@ pub(crate) fn scan(
             }
             let skill = path::join(&directory, &[&entry.name]);
             let read = named(&skill).and_then(|name| {
-                finish_edit(&skill, &name, clock)?;
+                finish_edit(&opened, &skill, &name, clock)?;
                 let is_enabled = state.is_enabled(&name);
                 scanner.read(&skill, name, is_enabled)
             });
@@ -110,10 +112,10 @@ pub(crate) fn named(directory: &str) -> Result<SkillName, Box<Diagnostic>> {
     })
 }
 
-fn finish_edit(skill: &str, name: &SkillName, clock: &Clock) -> Result<(), Box<Diagnostic>> {
+fn finish_edit(skills: &Directory, skill: &str, name: &SkillName, clock: &Clock) -> Result<(), Box<Diagnostic>> {
     let markdown = path::join(skill, &[MARKDOWN]);
     let error = |code, message| Box::new(Diagnostic::error(code, message).at(&markdown).of_skill(name));
-    match recovered(skill, clock) {
+    match recovered(skills, name, clock) {
         Ok(Recovery::Ready) => Ok(()),
         Ok(Recovery::Blocked) => Err(error(
             "SkillMarkdownRecoveryConflict",
@@ -126,8 +128,8 @@ fn finish_edit(skill: &str, name: &SkillName, clock: &Clock) -> Result<(), Box<D
     }
 }
 
-fn recovered(skill: &str, clock: &Clock) -> Result<Recovery, LockError> {
-    let directory = Directory::at(&path::canonical(skill)?)?;
+fn recovered(skills: &Directory, name: &SkillName, clock: &Clock) -> Result<Recovery, LockError> {
+    let directory = skills.below(name.as_str())?;
     lock::alone(&directory, LOCK, clock, || {
         Ok(recovery::recover(&directory, &Directory::sync)?)
     })
@@ -320,5 +322,99 @@ impl Found {
             }
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::{Path, PathBuf};
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::directory::moment;
+    use crate::settings::Settings;
+
+    const CLAIM: &str = ".SKILL.md.ai-usage.claim";
+
+    /// Skills in a library, and others of the same names outside of it. In all of them an edit was cut off.
+    struct Place {
+        root: PathBuf,
+        _directory: TempDir,
+    }
+
+    impl Place {
+        fn new() -> Self {
+            let directory = TempDir::new().unwrap();
+            let place = Self {
+                root: directory.path().canonicalize().unwrap(),
+                _directory: directory,
+            };
+            for skill in ["library/skills/one", "library/skills/two", "outside/one", "outside/two"] {
+                let skill = place.root.join(skill);
+                fs::create_dir_all(&skill).unwrap();
+                fs::write(skill.join(MARKDOWN), "text").unwrap();
+                fs::hard_link(skill.join(MARKDOWN), skill.join(CLAIM)).unwrap();
+            }
+            place
+        }
+
+        fn names(&self, directory: &str) -> Vec<String> {
+            let entries = fs::read_dir(self.root.join(directory)).unwrap();
+            let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+            let mut names: Vec<_> = names.collect();
+            names.sort();
+            names
+        }
+    }
+
+    fn clock() -> Clock {
+        Clock::from_environment().unwrap()
+    }
+
+    /// Links to the Skills outside take the names of those in the library, which are somewhere else then.
+    fn lead_outside(root: &Path) {
+        for name in ["one", "two"] {
+            let skill = root.join("library/skills").join(name);
+            fs::rename(&skill, root.join(format!("moved-{name}"))).unwrap();
+            symlink(root.join("outside").join(name), skill).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_link_that_took_the_name_of_a_skill_is_not_followed() {
+        let place = Place::new();
+        let skills = Directory::at(place.root.join("library/skills").to_str().unwrap()).unwrap();
+        lead_outside(&place.root);
+        let name = SkillName::parse("one").unwrap();
+        assert!(recovered(&skills, &name, &clock()).is_err());
+        assert_eq!(place.names("outside/one"), [CLAIM, MARKDOWN]);
+    }
+
+    #[test]
+    fn nothing_outside_of_the_library_is_written_while_it_is_read() {
+        let place = Place::new();
+        let (order, settings) = (TextOrder::new().unwrap(), Settings::default());
+        let scanner = Scanner {
+            order: &order,
+            thresholds: settings.thresholds(),
+        };
+        let library = place.root.join("library");
+        let root = place.root.clone();
+        let read = || {
+            let state = SourceState::default();
+            scan(library.to_str().unwrap(), &state, &scanner, &clock())
+        };
+        // One of them is open at its first change, and the other one is still to come.
+        let (_, has_acted) = moment::meanwhile(0, move || lead_outside(&root), read);
+        assert!(has_acted);
+        for outside in ["outside/one", "outside/two"] {
+            assert_eq!(place.names(outside), [CLAIM, MARKDOWN]);
+        }
+        let mut finished = ["moved-one", "moved-two"].map(|moved| place.names(moved));
+        finished.sort();
+        assert_eq!(finished, [vec![CLAIM, MARKDOWN], vec![MARKDOWN]]);
     }
 }

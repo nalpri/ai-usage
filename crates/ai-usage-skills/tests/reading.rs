@@ -261,6 +261,46 @@ fn no_link_leads_out_of_the_library() {
     );
 }
 
+/// Behind a link, `..` leads elsewhere than the text of the path says.
+#[test]
+fn the_skills_and_their_state_come_from_one_directory() {
+    let person = Person::new();
+    let state = |is_enabled| json!({"version": 1, "skillEnabledByName": {"one": is_enabled}}).to_string();
+    person.write("library/skills/one/SKILL.md", WHOLE);
+    person.write("library/.skill-tracker/state.json", &state(false));
+    person.write("elsewhere/skills/one/SKILL.md", "another text");
+    person.write("elsewhere/.skill-tracker/state.json", &state(true));
+    fs::create_dir(person.at("elsewhere/child")).unwrap();
+    symlink(person.at("elsewhere/child"), person.at("library/hop")).unwrap();
+    let library = person.library_with(json!({
+        "sourceRepoPath": person.text("library") + "/hop/..",
+        "targets": {},
+    }));
+    let snapshot = library.snapshot().unwrap();
+    assert_eq!(codes(&snapshot.diagnostics), Vec::<&str>::new());
+    let skill = &snapshot.skills[0];
+    assert_eq!(
+        (skill.enabled, &skill.path),
+        (false, &person.text("library/skills/one"))
+    );
+    assert_eq!(library.markdown(&name("one")).unwrap().content, WHOLE);
+}
+
+#[test]
+fn a_project_may_be_a_skill_itself() {
+    let person = Person::new();
+    person.write("project/SKILL.md", WHOLE);
+    fs::create_dir(person.at("project/own")).unwrap();
+    symlink("..", person.at("project/own/one")).unwrap();
+    fs::remove_dir(person.at("project/.claude/skills")).unwrap();
+    symlink("../own", person.at("project/.claude/skills")).unwrap();
+    let project = person.text("project");
+    let read = person
+        .library()
+        .project_markdown(&[], &project, RuntimeDirectory::ClaudeProject, &name("one"));
+    assert_eq!(read.unwrap().content, WHOLE);
+}
+
 #[test]
 fn what_stands_for_a_skill_that_is_not_in_use_is_told() {
     let person = Person::new();

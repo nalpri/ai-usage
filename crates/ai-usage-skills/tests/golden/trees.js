@@ -196,7 +196,8 @@ const stateFrom = (random) => {
     [1, { skillEnabledByName: enabled, version: 2 }],
     [1, []],
   ]);
-  const text = `${JSON.stringify(document, null, 2)}\n`;
+  // JavaScript puts a name that is a number before the others, wherever it is written.
+  const text = `${JSON.stringify(document, null, 2)}\n`.replace('"Bad Name": "there"', '"Bad Name": "there", "7": 7');
   const directory = 'library/.skill-tracker';
   const file = `${directory}/state.json`;
   return random.weighted([

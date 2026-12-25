@@ -107,7 +107,8 @@ fn check_identities(answer: &mut Value) {
     }
 }
 
-/// What was found out while a directory was read comes in the order of the disk, which is another one in every tree.
+/// What was found out while a directory was read comes in the order of the disk, which is another one in every tree. What
+/// is said of the state comes before that, in the order of the file.
 fn in_order(answer: &mut Value) {
     answer.sort_all_objects();
     if let Value::Array(answers) = answer {
@@ -115,7 +116,13 @@ fn in_order(answer: &mut Value) {
     }
     for whole in ["/diagnostics", "/snapshot/diagnostics"] {
         if let Some(Value::Array(diagnostics)) = answer.pointer_mut(whole) {
-            diagnostics.sort_by_key(ToString::to_string);
+            diagnostics.sort_by_key(|found| {
+                let is_of_state = matches!(
+                    found["code"].as_str(),
+                    Some("InvalidSkillOriginMetadata" | "InvalidSourceState")
+                );
+                if is_of_state { String::new() } else { found.to_string() }
+            });
         }
     }
 }

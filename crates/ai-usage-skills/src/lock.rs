@@ -5,13 +5,18 @@
 //! holds one says so all the time. A writer that is killed before it said who it is stops the others until its lock is
 //! half a minute old.
 //!
+//! In this process one waits for the other before anybody looks at the file: a clock that is set forward would make a lock
+//! look old that is held right here.
+//!
 //! What can still go wrong: between the last look at a lock that nobody holds and its removal, another one that waited may
 //! have removed it and taken its own. Then two writers work at the same time. The TypeScript application has the same gap.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read as _};
 use std::os::unix::fs::FileExt as _;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant as Moment, SystemTime};
 
@@ -25,6 +30,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::directory::Directory;
+#[cfg(test)]
+use crate::directory::moment;
 use crate::files::{Identity, is_first_version, kind_of};
 
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
@@ -54,10 +61,39 @@ pub(crate) fn alone<T, E: From<LockError>>(
     clock: &Clock,
     work: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
+    let _turn = Turn::take(directory, name).map_err(LockError::Io)?;
     let held = Held::acquire(directory, name, *clock)?;
     let done = work()?;
     held.release().map_err(LockError::Io)?;
     Ok(done)
+}
+
+/// The directories and the names of the locks that this process has or tries to get.
+static TURNS: Mutex<BTreeSet<(Identity, String)>> = Mutex::new(BTreeSet::new());
+static ONE_HAS_ENDED: Condvar = Condvar::new();
+
+/// The turn of one of those in this process who want the same lock.
+struct Turn((Identity, String));
+
+impl Turn {
+    /// Waits for as long as the others here take.
+    fn take(directory: &Directory, name: &str) -> io::Result<Self> {
+        let lock = (directory.identity()?, name.to_owned());
+        let turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut turns = ONE_HAS_ENDED
+            .wait_while(turns, |turns| turns.contains(&lock))
+            .unwrap_or_else(PoisonError::into_inner);
+        turns.insert(lock.clone());
+        drop(turns);
+        Ok(Self(lock))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        TURNS.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0);
+        ONE_HAS_ENDED.notify_all();
+    }
 }
 
 struct Held<'a> {
@@ -163,8 +199,11 @@ impl Owner {
         }
     }
 
-    /// Every line of one owner is as long as the others, so that none is ever read half.
+    /// Every line of one owner is as long as the others, so that none is ever read half. A disk may say only at the end that
+    /// it did not take the line. Whoever cannot say that they hold a lock does not hold it.
     fn sign(&self, lock: &File, alive: Instant) -> io::Result<()> {
+        #[cfg(test)]
+        moment::before_a_change()?;
         let line = json!({
             "createdAt": self.created,
             "heartbeatAt": alive,
@@ -173,7 +212,8 @@ impl Owner {
             "pid": getpid().as_raw_nonzero(),
             "version": 1,
         });
-        lock.write_all_at(format!("{line}\n").as_bytes(), 0)
+        lock.write_all_at(format!("{line}\n").as_bytes(), 0)?;
+        lock.sync_all()
     }
 }
 
@@ -377,6 +417,45 @@ mod tests {
             }
         });
         assert_eq!(fs::read_to_string(&count).unwrap(), "80");
+    }
+
+    #[test]
+    fn a_clock_that_is_set_forward_lets_nobody_in() {
+        let place = Place::new();
+        let (told, tell) = mpsc::channel();
+        thread::scope(|scope| {
+            let first = alone(&place.directory(), NAME, &clock(), || {
+                let (place, told) = (&place, told.clone());
+                scope.spawn(move || {
+                    let later = clock().now() + jiff::SignedDuration::from_hours(1);
+                    alone(&place.directory(), NAME, &Clock::frozen(later), || {
+                        told.send("second").unwrap();
+                        Ok::<_, LockError>(())
+                    })
+                    .unwrap();
+                });
+                // Another lock beside it is nobody's business.
+                alone(&place.directory(), "another.lock", &clock(), || Ok::<_, LockError>(()))?;
+                assert!(tell.recv_timeout(Duration::from_millis(300)).is_err());
+                Ok::<_, LockError>(place.lock().exists())
+            });
+            assert!(first.unwrap());
+        });
+        assert_eq!(tell.recv().unwrap(), "second");
+        assert!(!place.lock().exists());
+    }
+
+    #[test]
+    fn a_lock_that_cannot_be_signed_is_none() {
+        let place = Place::new();
+        let refused = moment::killed_after(1, || {
+            alone(&place.directory(), NAME, &clock(), || Ok::<_, LockError>(()))
+        });
+        assert!(matches!(refused, Err(LockError::Io(_))));
+        // It takes every line, and says of none that it lasts.
+        let disk = File::options().write(true).open("/dev/null").unwrap();
+        let owner = Owner::new(clock());
+        assert!(owner.sign(&disk, owner.created).is_err());
     }
 
     #[test]

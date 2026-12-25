@@ -48,8 +48,8 @@ impl SourceState {
             return None;
         }
         let enabled = document.get("skillEnabledByName")?.as_object()?;
-        let enabled = enabled
-            .iter()
+        let enabled = json_input::in_order(enabled)
+            .into_iter()
             .map(|(name, enabled)| Some((SkillName::parse(name).ok()?, enabled.as_bool()?)))
             .collect::<Option<_>>()?;
         let mut diagnostics = Vec::new();
@@ -78,7 +78,7 @@ fn origins_in(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> IndexMap<SkillName, String> {
     let mut read = IndexMap::new();
-    for (name, origin) in origins {
+    for (name, origin) in json_input::in_order(origins) {
         let name = SkillName::parse(name).ok();
         if let (Some(name), Some(origin)) = (&name, origin.as_str()) {
             read.insert(name.clone(), origin.to_owned());
