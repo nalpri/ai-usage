@@ -19,12 +19,14 @@ const [
   { handleWebRpcRequest },
   { canonicalJson },
   { rowsOf, storeAfter },
-  { NO_REPORT, UNREADABLE_RUN, UNREADABLE_WAIT, unreadableRequest },
+  { NO_REPORT, NO_TASK, UNREADABLE_RUN, UNREADABLE_WAIT, unreadableRequest },
+  { insert },
 ] = await Promise.all([
   load('apps/web/src/lib/server/rpc/handler.server.ts'),
   load('packages/report-core/src/delegation-request.ts'),
   load('tools/verification/scenarios/recorded-store.ts'),
   load('tools/verification/scenarios/work-tasks.ts'),
+  load('tools/verification/scenarios/synthetic-database.ts'),
 ]);
 
 const ORIGIN = 'http://127.0.0.1:3000';
@@ -85,6 +87,16 @@ const REFUSED = [
   '',
 ];
 
+/** Belongs to a task that was combined into another one. */
+const UNREADABLE_EVENT = insert('work_thread_events', {
+  at: '2026-07-12T11:00:00.000Z',
+  event_id: '90000000-0000-4000-8000-000000009101',
+  event_json: 'no JSON',
+  thread_id: '70000000-0000-4000-8000-000000000261',
+});
+/** The last look at Claude Desktop did not read all of it. */
+const PARTIAL_LOOK = 'UPDATE claude_desktop_collection_state SET files_seen = files_seen + 1, rejected = 1;';
+
 /** What is asked of each store at which minute, once these statements changed what no writer would. */
 const ASKED = [
   { minute: 0, questions: [...TASKS, ...REFUSED], store: 'work-tasks' },
@@ -106,7 +118,9 @@ const ASKED = [
   { minute: 3, questions: [list()], store: 'work-old' },
   { damage: `${UNREADABLE_RUN} ${unreadableRequest(1)}`, minute: 4, questions: [list()], store: 'work-old' },
   { damage: NO_REPORT, minute: 5, questions: [list()], store: 'work-few' },
-  { damage: `${NO_REPORT} DELETE FROM work_threads;`, minute: 5, questions: [list()], store: 'work-few' },
+  { damage: `${NO_REPORT} ${NO_TASK}`, minute: 5, questions: [list()], store: 'work-few' },
+  { damage: UNREADABLE_EVENT, minute: 6, questions: [list({ limit: 100 }), list({ tab: 'done' })], store: 'work-more' },
+  { damage: `${NO_REPORT} ${PARTIAL_LOOK}`, minute: 7, questions: [list({ limit: 100 })], store: 'work-more' },
 ];
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
