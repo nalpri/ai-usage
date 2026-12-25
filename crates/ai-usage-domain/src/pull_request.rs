@@ -109,8 +109,8 @@ impl PullRequestLink {
     }
 
     /// The same for every spelling of one pull request, since GitHub tells no capitals apart.
-    pub fn identity(&self) -> String {
-        self.key().to_ascii_lowercase()
+    pub fn identity(&self) -> (String, String, u64) {
+        (self.host.clone(), self.repository.to_ascii_lowercase(), self.number)
     }
 }
 
@@ -305,7 +305,12 @@ mod tests {
             (&*link.host, &*link.repository, link.number),
             ("github.com", "Garden/allotment.rs", 7)
         );
-        assert_eq!(link.identity(), "github.com/garden/allotment.rs#7");
+        let other = PullRequestLink::listed("github.com", "garden/Allotment.rs", 7);
+        assert_eq!(link.identity(), other.identity());
+        // Whoever keeps a list may write such a host. It is another one, though both have one key.
+        let odd = PullRequestLink::listed("github.com/garden", "allotment.rs", 7);
+        assert_eq!(odd.key(), other.key().to_lowercase());
+        assert_ne!(odd.identity(), other.identity());
         for (host, repository, number) in [
             ("", "garden/allotment", 1),
             ("github.com", "garden/allotment", 0),
@@ -342,7 +347,7 @@ mod tests {
 
     #[test]
     fn an_address_that_says_more_than_a_pull_request_is_no_link() {
-        let of = |address: &str| PullRequestLink::of_address(address).map(|link| link.identity());
+        let of = |address: &str| PullRequestLink::of_address(address).map(|link| link.key().to_lowercase());
         let garden = Some("github.com/garden/allotment#7".to_owned());
         assert_eq!(of("https://github.com/Garden/allotment/pull/7"), garden);
         assert_eq!(of("https://GitHub.com:443/garden/allotment/pull/007?#"), garden);

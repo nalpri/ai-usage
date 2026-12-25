@@ -89,11 +89,11 @@ impl<'a> Gh<'a> {
         let mut arguments = vec!["auth", "token"];
         arguments.extend(login.into_iter().flat_map(|login| ["--user", login]));
         arguments.extend(["--hostname", GITHUB]);
-        let answer = self.ask(&arguments).await?;
-        Ok(Completed {
-            output: trimmed(&answer.output).to_owned(),
-            ..answer
-        })
+        let mut answer = self.ask(&arguments).await?;
+        if answer.exit_code == 0 {
+            answer.output = trimmed(&answer.output).to_owned();
+        }
+        Ok(answer)
     }
 }
 

@@ -325,6 +325,32 @@ const report = (isLarge) => {
     served_report_rows: rows,
   };
 };
+const DESKTOP_SESSION = {
+  account_directory: 'one',
+  archived: 0,
+  cli_session_id: '00000000-0000-4000-8000-000000000001',
+  content_hash: 'x',
+  created_at: instant(NOW),
+  cwd: '/work/garden',
+  declared_pull_requests_json: '[]',
+  desktop_session_id: 'local_all',
+  file_modified_at: instant(NOW),
+  file_path: '/registry/one.json',
+  first_imported_at: instant(NOW),
+  format: 'claude-desktop-session-v1',
+  last_activity_at: instant(NOW),
+  last_imported_at: instant(NOW),
+  machine_id: 'desk',
+  observed_at: instant(NOW),
+  open_suggestions_json: '[]',
+  organization_directory: 'one',
+  prior_cli_session_ids_json: '[]',
+  resolved_suggestions_json: '{}',
+  side_session_notes_json: '[]',
+  title: 'A task',
+  title_source: 'auto',
+  written_branches_json: '[]',
+};
 const desktop = () => ({
   claude_desktop_sessions: times(below(8), (index) => {
     const declared = times(below(4), () => ({
@@ -341,33 +367,38 @@ const desktop = () => ({
     }));
     const again = random() < 0.3 ? declared.slice(0, 1) : [];
     return {
-      account_directory: 'one',
+      ...DESKTOP_SESSION,
       archived: below(2),
       cli_session_id: id(),
-      content_hash: 'x',
       created_at: date(),
-      cwd: '/work/garden',
       declared_pull_requests_json: JSON.stringify([...declared, ...again]),
       desktop_session_id: `local_${String(index)}`,
       file_modified_at: date(),
-      file_path: '/registry/one.json',
       first_imported_at: date(),
-      format: 'claude-desktop-session-v1',
       last_activity_at: instant(longAgo()),
       last_imported_at: date(),
       machine_id: pick(MACHINES),
       observed_at: date(),
-      open_suggestions_json: '[]',
-      organization_directory: 'one',
-      prior_cli_session_ids_json: '[]',
-      resolved_suggestions_json: '{}',
-      side_session_notes_json: '[]',
-      title: 'A task',
       title_source: random() < 0.1 ? 'nobody' : 'auto',
-      written_branches_json: '[]',
     };
   }),
 });
+/** A Session for which it lists everything that anybody looked at. */
+const listsAll = (steps) => {
+  const looked = steps.flatMap(({ observations }) => observations);
+  const links = new Map(
+    looked.map(({ host, number, repository }) => [keyOf({ host, number, repository }), { host, number, repository }]),
+  );
+  const declared = [...links.values()].map((one) => ({
+    baseRef: null,
+    branch: null,
+    own: true,
+    state: 'open',
+    url: null,
+    ...one,
+  }));
+  return { ...DESKTOP_SESSION, declared_pull_requests_json: JSON.stringify(declared) };
+};
 
 /** The columns that are not named are empty, or 0. */
 const insert = (database, table, row) => {
@@ -400,13 +431,17 @@ const SPOILERS = [
   'DELETE FROM served_report_current',
   "UPDATE claude_desktop_sessions SET declared_pull_requests_json = '[{}]' WHERE id = 1",
 ];
-/** All of them were merged when they were looked at last. No date is written as in the last of these. */
+/** All of them were merged when they were looked at last. Of three ways to write a date in the last of these one is read. */
 const ENDED = [
-  ...MANY.map((history) => [history, '2026-07-14T08:00:00Z']),
-  [HISTORIES[0], '2026-07-14T08:00:00.123+00:00'],
+  ...MANY.map((history) => [history, "'2026-07-14T08:00:00Z'"]),
+  [
+    HISTORIES[0],
+    `CASE id % 3 WHEN 0 THEN '2026-07-14T08:00:00.123+00:00' WHEN 1 THEN '2026-07-14T08:00:00.123Z'
+       ELSE '2026-07-14T08:00:00.1Z' END`,
+  ],
 ].map(
   ([history, created]) =>
-    `UPDATE pull_request_observations SET outcome = 'observed', state = 'MERGED', created_at = '${created}',
+    `UPDATE pull_request_observations SET outcome = 'observed', state = 'MERGED', created_at = ${created},
        history = '${JSON.stringify(history)}'`,
 );
 
@@ -475,13 +510,17 @@ try {
       steps.push({ observations, rows: seed === GOLDEN && steps.length < 11 ? rows.map(([row]) => row) : rows });
     }
     const named = { ...tasks(), ...report(index === Number(amount) - 1), ...desktop() };
+    const ended = ENDED[index - 5];
+    if (ended !== undefined) {
+      named.claude_desktop_sessions.push(listsAll(steps));
+    }
     const database = new Database(dbPath);
     for (const [table, rows] of Object.entries(named)) {
       for (const row of rows) {
         insert(database, table, row);
       }
     }
-    const spoiler = ENDED[index - 5] ?? (random() < 0.4 ? pick(SPOILERS) : null);
+    const spoiler = ended ?? (random() < 0.4 ? pick(SPOILERS) : null);
     if (spoiler !== null) {
       database.exec(spoiler);
     }

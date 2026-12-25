@@ -91,6 +91,18 @@ async fn the_mark_before_a_text_is_no_part_of_it() {
         output(r"printf '\357\273\277\357\273\277'").await,
         Ok("\u{feff}".to_owned())
     );
+    // It counts among what is read all the same.
+    let limited = async |output_bytes| {
+        let limits = ProcessLimits { output_bytes, ..PLENTY };
+        let completed = run_shell(r"printf '\357\273\277[]'", limits).await;
+        completed.map(|completed| completed.output)
+    };
+    assert_eq!(limited(5).await, Ok("[]".to_owned()));
+    assert_eq!(limited(4).await, Err(ProcessError::OutputLimit));
+    let command = shell(r"printf '\357\273\277word' >&2");
+    let judge = |errors: &str| Some(errors.to_owned());
+    let completed = run(&command, PLENTY, &CancellationToken::new(), judge).await;
+    assert_eq!(completed.unwrap().judged_errors.as_deref(), Some("word"));
 }
 
 #[tokio::test]

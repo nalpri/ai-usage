@@ -77,7 +77,6 @@ pub(super) async fn read(
 
 fn observation_of(output: &str, reading: Reading) -> Result<QuotaReading, QuotaError> {
     let malformed = |message: &'static str| QuotaError::new(QuotaErrorReason::MalformedResult, message);
-    let output = output.strip_prefix('\u{feff}').unwrap_or(output);
     let response: Value =
         from_str(output).map_err(|_| malformed("The OpenCode usage-limits read returned no JSON."))?;
     let data = response
