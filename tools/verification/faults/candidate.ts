@@ -70,7 +70,7 @@ export const OPENCODE_ENDED: Alteration = {
   from: "db.exec('PRAGMA cache_size = -65536');",
   to: `db.exec('PRAGMA cache_size = -65536');
       for (const pid of fs.readdirSync('/proc').filter((name) => Number(name) > 0)) {
-        try { if (fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').includes('opencode-writer')) { process.kill(Number(pid), 'SIGKILL'); } } catch {}
+        try { if (fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').includes('database-writer')) { process.kill(Number(pid), 'SIGKILL'); } } catch {}
       }`,
 };
 
@@ -81,11 +81,11 @@ export const OPENCODE_EMPTIED: Alteration = {
   to: "db.exec('PRAGMA cache_size = -65536'); if (dbPath.endsWith('/opencode.db')) { fs.truncateSync(dbPath, 0); }",
 };
 
-/** A log that never writes a record, and says of each run that a write was slow. */
+/** A log that never writes a record, and says of each run that a write was slow: it writes until it is told to stop. */
 export const LOG_THAT_LOSES_ALL: Alteration = {
   file: runFile('packages/effect-runtime/src/node/file-sink.ts'),
   from: 'const metadata = await handle.stat();',
-  to: "await Bun.sleep(1500);\n  throw new Error('lost');\n  const metadata = await handle.stat();",
+  to: "while (!signal.aborted) {\n    await Bun.sleep(10);\n  }\n  throw new Error('lost');\n  const metadata = await handle.stat();",
 };
 
 /** Faults that only a candidate can have: in how it is asked and built, and in what was decided for it. */

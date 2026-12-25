@@ -250,7 +250,7 @@ describe('recorded evidence', () => {
   });
 });
 
-describe('the program that stands for OpenCode', () => {
+describe('the program that has its database open', () => {
   const FIRST = "CREATE TABLE session (id TEXT); INSERT INTO session VALUES ('a')";
   const MODIFIED_AT = '2026-07-15T09:05:00.000Z';
   const writers: number[] = [];
@@ -263,7 +263,7 @@ describe('the program that stands for OpenCode', () => {
   /** Starts it as a replay does, and gives the process that stays. */
   const write = async (statements: string, more: object = {}): Promise<number> => {
     const request = { file: database(), modifiedAt: MODIFIED_AT, statements, ...more };
-    const child = Bun.spawn([process.execPath, path.join(import.meta.dir, 'opencode-writer.ts')], {
+    const child = Bun.spawn([process.execPath, path.join(import.meta.dir, 'database-writer.ts')], {
       stderr: 'pipe',
       stdin: new Blob([JSON.stringify(request)]),
       stdout: 'pipe',
