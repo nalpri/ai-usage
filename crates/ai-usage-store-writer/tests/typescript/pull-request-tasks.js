@@ -260,6 +260,9 @@ const RULES = {
   ...Object.fromEntries(
     Object.entries({
       'a decision of the operator': 'UPDATE work_threads SET follow_revision = 2',
+      'another machine': "UPDATE work_threads SET machine_id = 'laptop'",
+      'another kind of wait':
+        "UPDATE work_threads SET waiting_on_json = json_set(waiting_on_json, '$.kind', 'jira-update')",
       'another start of the wait': `UPDATE work_threads SET waiting_on_json =
         json_set(waiting_on_json, '$.since', '${iso(START - HOUR - 1)}')`,
       'another thing to wait for': `UPDATE work_threads SET waiting_on_json =
@@ -463,7 +466,8 @@ const RULES = {
       return reviewed('APPROVED');
     },
     (db) => {
-      db.run(`UPDATE work_threads SET waiting_on_json = json_set(waiting_on_json, '$.since', '2026-06-20T08:00:00')`);
+      // A day before, so that it is before the look in every zone.
+      db.run(`UPDATE work_threads SET waiting_on_json = json_set(waiting_on_json, '$.since', '2026-06-19T08:00:00')`);
       showed(db, 30, 'REVIEW_REQUIRED', { updated_at: 'some day' });
       return reviewed('APPROVED');
     },
@@ -509,6 +513,38 @@ const RULES = {
       link(db, 'kept', 'branch', `${BRANCH}feature/3`);
       combine(db, 'member', 'kept');
       return { looks: [look(1, { repository: 'Garden/Allotment' }), look(2), look(3)] };
+    },
+  ],
+  'a task that another version stored is written as this one does': [
+    (database) => {
+      task(database, 'a', {
+        follow_state: 'waiting',
+        origin: 'session',
+        origin_key: `${BRANCH}feature/1`,
+        waiting_for: 'the review',
+        waiting_on_json:
+          '{ "since": "2026-06-15T12:00:00+02:00", "linkKey": "GitHub.com/A/B#1", "kind": "jira-update" }',
+      });
+      return { looks: [look(1)] };
+    },
+  ],
+  'what somebody wrote of a task stays when it gets something': [
+    (db) => {
+      const written = { note: ' Ask the neighbour\n', objective: 'Beans in June', title: ' Plant the beans ' };
+      // The clock of this machine was ahead when the tasks were written.
+      const ahead = { last_activity_at: iso(START + DAY), updated_at: iso(START + DAY) };
+      const ended = { done_at: '2026-06-15', done_reason: ' Planted ', follow_state: 'done' };
+      task(db, 'its own', { ...written, ...ahead, ...ended });
+      task(db, 'not followed', { ...written, ...ahead, ...ended });
+      holds(db, 'its own', 'one');
+      holds(db, 'not followed', 'two');
+      return { declared: [own(1, 'one'), own(2, 'two')], looks: [look(1), look(2, { discoveryRole: null })] };
+    },
+    () => ({ declared: [own(1, 'three')], looks: [] }),
+    (db) => {
+      waits(db, 'waits', { note: ' Ask the neighbour\n', title: ' Plant the beans ', updated_at: iso(START + DAY) });
+      showed(db, 30, 'REVIEW_REQUIRED');
+      return reviewed('APPROVED', { observedAt: iso(START - 30_000) });
     },
   ],
   'a branch whose task nobody can tell': [
