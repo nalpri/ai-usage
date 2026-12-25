@@ -12,6 +12,7 @@ import { comparedFiles } from './comparison';
 import { conversationsOf } from './conversations';
 import { withCorrespondingIdentifiers } from './correspondence';
 import { differences } from './difference';
+import { withoutDiskOrder } from './disk-order';
 import { type FileIdentities, storedFiles } from './file-identity';
 import { fileRecords } from './files';
 import { comparedHeaders } from './headers';
@@ -450,6 +451,38 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       permitted: { 'the same file under another number': stored(11, 894, 65_025) },
     };
   }),
+  normalization('answered-file-identities', 'replay/file-identity.ts', () => {
+    const answered = (inode: string, device = '65024', named = '10') => ({
+      // Somebody gave these names, and no path stands beside them.
+      names: { dev: '65024', ino: named },
+      target: { canonicalPath: '/work/home/a', dev: device, ino: inode },
+    });
+    return {
+      from: answered('10'),
+      near: {
+        'another directory': answered('20'),
+        'no directory there is': answered('11'),
+        'another number among the names': answered('10', '65024', '12'),
+        'the same directory under two numbers': {
+          ...answered('10'),
+          target: { canonicalPath: '/work/home/a', dev: 65_024, ino: 10 },
+        },
+      },
+      normalize: (answer: JsonValue) => {
+        const files = storedFiles(HERE);
+        files.seen(
+          new Map([
+            ['65024:10', 'home/a'],
+            ['65024:20', 'home/b'],
+            ['65024:12', 'home/a'],
+            ['65025:11', 'home/a'],
+          ]),
+        );
+        return files.answered(answer);
+      },
+      permitted: { 'the same directory under another number': answered('11', '65025') },
+    };
+  }),
   normalization('process-numbers', 'replay/process-numbers.ts', () => {
     /** Four starts, numbered from `first`, and what is said of one of them. */
     const recorded = (first: number, start: number, others: Readonly<Record<string, JsonValue>> = {}) => ({
@@ -586,6 +619,38 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       },
       normalize: namePreviewProofs,
       permitted: { 'a proof of another store': { ...shown, confirmationToken: `v1.${'c'.repeat(64)}` } },
+    };
+  }),
+  normalization('disk-order', 'replay/disk-order.ts', () => {
+    const [ofState, ofTarget] = [
+      { code: 'InvalidSourceState' },
+      { code: 'MissingTarget', skillName: 'a', targetId: 't' },
+    ];
+    const [a, more] = [
+      { code: 'SkillFileTooLarge', skillName: 'a' },
+      { code: 'BinarySkillFileSkipped', skillName: 'a' },
+    ];
+    const [b, unnamed] = [
+      { code: 'SkillNameMismatch', skillName: 'b' },
+      { code: 'InvalidSkillDirectoryName', path: '/work/home/library/skills/C' },
+    ];
+    const library = (...diagnostics: readonly JsonValue[]): JsonValue => ({
+      snapshot: { diagnostics, projections: [], skills: ['a', 'b'] },
+    });
+    return {
+      from: library(ofState, a, more, b, unnamed, ofTarget),
+      near: {
+        'another order of the Skills': {
+          snapshot: { diagnostics: [ofState, a, more, b, unnamed, ofTarget], projections: [], skills: ['b', 'a'] },
+        },
+        'less is said': library(ofState, a, b, unnamed, ofTarget),
+        'said of another Skill': library(ofState, a, { ...more, skillName: 'b' }, b, unnamed, ofTarget),
+        'what is said of one Skill in another order': library(ofState, more, a, b, unnamed, ofTarget),
+        'what is said of the state after the Skills': library(a, more, b, unnamed, ofState, ofTarget),
+        'what is said of the targets first': library(ofTarget, ofState, a, more, b, unnamed),
+      },
+      normalize: withoutDiskOrder,
+      permitted: { 'another order of the directories': library(ofState, unnamed, b, a, more, ofTarget) },
     };
   }),
   normalization('json-spelling', 'replay/wire.ts', () => ({

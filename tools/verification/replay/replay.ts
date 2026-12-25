@@ -22,6 +22,7 @@ import { begunReviews } from './begun-reviews';
 import { type Companion, type CompanionProgram, type Companions, companionsIn } from './companions';
 import { listenFor, overheard } from './confidential';
 import { conversationsOf } from './conversations';
+import { withoutDiskOrder } from './disk-order';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { storedFiles } from './file-identity';
 import {
@@ -395,7 +396,7 @@ const record = async (
           files: filesToTell(action, hasStored, changed),
           leftRunning,
           name,
-          result: outcome,
+          result: pointedTo.answered(outcome),
           store: { exists, integrity, isPrivate: isStorePrivate(after.manifest, places), userVersion },
           stored: hasStored ? 'changed' : 'unchanged',
         },
@@ -468,7 +469,7 @@ const labelled = ({ actions, declared, tools }: Recording, scenario: Scenario, p
   const label = <Value>(value: Value): Value =>
     labeller.label(named(value as unknown as JsonValue)) as unknown as Value;
   return actions.map(({ content, record: { result, ...rest } }) => {
-    const observation = { ...label(rest), result: label(namePreviewProofs(result)) };
+    const observation = { ...label(rest), result: label(namePreviewProofs(withoutDiskOrder(result))) };
     if (content === undefined) {
       return observation;
     }
@@ -483,7 +484,15 @@ const performReplay = async (scenario: Scenario, options: ReplayOptions): Promis
   const fixtureSha256 = digestJson(declared as unknown as JsonValue);
   const { places } = options.adapter;
   const files = Object.entries(declared.files).map(([file, content]) => [fileBelowWork(file, places), content]);
-  const fixture = { ...declared, files: atPlaces(Object.fromEntries(files), places) };
+  const links = Object.entries(declared.links ?? {}).map(([name, place]) => [
+    fileBelowWork(name, places),
+    'to' in place ? place : { sameFileAs: fileBelowWork(place.sameFileAs, places) },
+  ]);
+  const fixture = {
+    ...declared,
+    files: atPlaces(Object.fromEntries(files), places),
+    ...(links.length === 0 ? {} : { links: atPlaces(Object.fromEntries(links), places) }),
+  };
   let { tree } = options;
   for (const point of scenario.interruptions ?? []) {
     tree = await withInterruption(tree, options.adapter.interruptions[point]);

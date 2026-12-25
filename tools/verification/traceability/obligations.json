@@ -395,16 +395,26 @@
       "statement": "What a Skill was asked, and what else a command did that read one, is in no output, log, cache or store"
     },
     "skills.preview-changes-nothing": {
-      "evidence": [],
+      "evidence": ["web.skill-changes/preview-changes-nothing"],
       "packet": "C4",
       "source": "docs/skills-management.md",
-      "statement": "A preview has no effect, and applying it checks paths and owners again"
+      "statement": "A preview completes or undoes edits that were cut off, as every look at the Skills does, and has no other effect. Applying it checks paths and owners again"
     },
     "skills.concurrent-edit-is-refused": {
-      "evidence": [],
+      "evidence": [
+        "web.skill-changes/concurrent-edit-is-refused",
+        "web.skill-changes/left-behind"
+      ],
       "packet": "C4",
       "source": "docs/skills-management.md",
       "statement": "A file changed since it was read is not overwritten"
+    },
+    "skills.changes-between-two-steps-are-refused": {
+      "evidence": [],
+      "packet": "C4",
+      "pendingBecause": "No play from outside comes between two steps of one request. The tests of the implementation do",
+      "source": "packages/skills/src/skill-markdown-io.ts",
+      "statement": "What another program changes between two steps of one request, a link, its directory or a text, is not overwritten"
     },
     "web.navigation-is-restored": {
       "evidence": [],
@@ -561,7 +571,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 419,
+      "covered": 430,
       "pending": 0
     },
     "cli.command": {
@@ -629,8 +639,8 @@
       "pending": 3
     },
     "web.rpc": {
-      "covered": 75,
-      "pending": 75
+      "covered": 108,
+      "pending": 42
     },
     "web.server-load": {
       "covered": 0,
@@ -645,8 +655,8 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 37,
-      "pending": 31
+      "covered": 39,
+      "pending": 30
     }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
@@ -3076,9 +3086,13 @@
       },
       "skills.createTargetDirectory": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.skill-changes/targets"],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/targets",
+            "web.skill-changes/unreadable-settings"
+          ]
         },
         "packet": "C4"
       },
@@ -3092,9 +3106,18 @@
       },
       "skills.managedMarkdown": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/concurrent-edit-is-refused",
+            "web.skill-changes/left-behind"
+          ],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/concurrent-edit-is-refused",
+            "web.skill-changes/left-behind",
+            "web.skill-changes/another-library"
+          ]
         },
         "packet": "C4"
       },
@@ -3108,9 +3131,12 @@
       },
       "skills.previewReconcileAll": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.skill-changes/preview-changes-nothing"],
+          "effects": [
+            "web.skill-changes/preview-changes-nothing",
+            "web.skill-changes/public-files"
+          ],
+          "refusal": ["web.skill-changes/unreadable-settings"]
         },
         "packet": "C4"
       },
@@ -3132,57 +3158,87 @@
       },
       "skills.reconcileAll": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/preview-changes-nothing",
+            "web.skill-changes/another-library"
+          ],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": [
+            "web.skill-changes/unreadable-settings",
+            "web.skill-changes/left-behind"
+          ]
         },
         "packet": "C4"
       },
       "skills.reconcileOne": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/switches"
+          ],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": ["web.skill-changes/unreadable-settings"]
         },
         "packet": "C4"
       },
       "skills.refreshSnapshot": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.skill-changes/first-look"],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": ["web.skill-changes/unreadable-settings"]
         },
         "packet": "C4"
       },
       "skills.saveConfig": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/another-library",
+            "web.skill-changes/left-behind"
+          ],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": [
+            "web.skill-changes/another-library",
+            "web.skill-changes/unreadable-settings"
+          ]
         },
         "packet": "C4"
       },
       "skills.saveManagedMarkdown": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/concurrent-edit-is-refused"
+          ],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/concurrent-edit-is-refused",
+            "web.skill-changes/left-behind"
+          ]
         },
         "packet": "C4"
       },
       "skills.snapshot": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.skill-changes/first-look"],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": ["web.skill-changes/unreadable-settings"]
         },
         "packet": "C4"
       },
       "skills.toggleProjection": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/switches"
+          ],
+          "effects": ["web.skill-changes/public-files"],
+          "refusal": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/left-behind"
+          ]
         },
         "packet": "C4"
       },
@@ -3307,9 +3363,9 @@
       },
       "workThreads.command": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.work-commands/told"],
+          "effects": ["web.work-commands/stored"],
+          "refusal": ["web.work-commands/told"]
         },
         "packet": "C3"
       },
