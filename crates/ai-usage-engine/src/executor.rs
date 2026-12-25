@@ -4,11 +4,16 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
+use ai_usage_control::bounds;
 use ai_usage_control::command::{Command, fresh_report_sources};
 use ai_usage_control::output::{MachineIdentity, Output, Publication};
 use ai_usage_control::source_control::SourceEntry;
 use ai_usage_control::status::Status;
+use ai_usage_domain::instant::Instant;
+use ai_usage_domain::work_command::{WorkThreadCommand, WorkThreadResult};
+use ai_usage_platform::clock::Clock;
 use ai_usage_platform::event_log::{EventLog, Execution, Note};
+use ai_usage_store_writer::work;
 use futures_util::FutureExt as _;
 use tokio_util::sync::CancellationToken;
 
@@ -24,6 +29,7 @@ use crate::store::{Store, WriteError};
 
 pub(crate) struct Executor {
     pub(crate) board: Arc<Board>,
+    pub(crate) clock: Clock,
     pub(crate) configuration: ConfigurationWriter,
     pub(crate) files: Arc<HandedFiles>,
     pub(crate) machine: OwnMachine,
@@ -142,6 +148,7 @@ impl Executor {
                 let uncollected = failed.and_then(|ended| ended.uncollected);
                 uncollected.map_or(Ok(Output::None), |why| Err(CommandFailure::SourceNotCollected(why)))
             }
+            Command::WorkThread { input } => self.change_task(input).await,
             Command::CancelDelegation { .. }
             | Command::ImportCursor { .. }
             | Command::QualifyDelegation { .. }
@@ -155,9 +162,24 @@ impl Executor {
             | Command::StartDelegation { .. }
             | Command::StartReviewAttempt { .. }
             | Command::StopReviewAttempt { .. }
-            | Command::UpdateDelegationConfig { .. }
-            | Command::WorkThread { .. } => Err(CommandFailure::NotPorted),
+            | Command::UpdateDelegationConfig { .. } => Err(CommandFailure::NotPorted),
         }
+    }
+
+    /// Does what the operator asks of a task. That it cannot be done is an answer too, but one with too many words is none
+    /// that a client could read. The store keeps it then all the same, as the TypeScript engine does.
+    async fn change_task(&self, command: &WorkThreadCommand) -> Outcome {
+        let (machine, command, clock) = (self.machine.current(), command.clone(), self.clock);
+        let written = self
+            .store
+            .write(move |writer| work::carry_out(writer, &machine.id, &command, Instant::from(clock.now())));
+        let result = written.await?;
+        if let WorkThreadResult::Refused { message, .. } = &result
+            && message.len() > bounds::MESSAGE
+        {
+            return Err(CommandFailure::NotAnswered);
+        }
+        Ok(Output::WorkThread { result })
     }
 
     /// Reads the sources one after the other, and says how each one is then. One that cannot be read, or fails, does not
@@ -196,13 +218,21 @@ impl From<Unanswered> for CommandFailure {
     }
 }
 
+impl From<WriteError> for CommandFailure {
+    fn from(error: WriteError) -> Self {
+        match error {
+            WriteError::Closed => Self::Stopping,
+            WriteError::Store(_) => Self::NotStored(events::of_write(&error)),
+        }
+    }
+}
+
 impl From<ConfigurationError> for CommandFailure {
     fn from(error: ConfigurationError) -> Self {
         match error {
             ConfigurationError::Refused(_) => Self::ConfigurationRefused(events::policy_refused()),
             ConfigurationError::NameRefused(_) => Self::ConfigurationRefused(events::name_refused()),
-            ConfigurationError::Store(WriteError::Closed) => Self::Stopping,
-            ConfigurationError::Store(error @ WriteError::Store(_)) => Self::NotStored(events::of_write(&error)),
+            ConfigurationError::Store(error) => Self::from(error),
             ConfigurationError::Unwritten => Self::Panicked,
             ConfigurationError::Inconsistent => Self::Inconsistent,
         }

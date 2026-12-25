@@ -2,7 +2,9 @@
 //! branches. The operator writes the tasks too, and nothing here renames, ends, joins or removes one.
 
 mod branches;
+mod commands;
 mod session_branches;
 mod threads;
 
 pub use branches::{BranchFacts, WorkBranches, has_reconciled_branches, reconcile_branches};
+pub use commands::carry_out;

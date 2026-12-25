@@ -195,7 +195,15 @@ impl Reconciliation<'_> {
     fn declare(&mut self, thread: &WorkThread, key: &str, reason: &str) -> Result<(), StoreFailure> {
         let linked = Linked::Branch(key);
         link(self.store, &thread.id, linked, LinkProvenance::Declared, self.now)?;
-        note(self.store, &thread.id, Happened::Linked { key, reason }, self.now)?;
+        note(
+            self.store,
+            &thread.id,
+            Happened::Linked {
+                key,
+                reason: Some(reason),
+            },
+            self.now,
+        )?;
         self.done.linked += 1;
         Ok(())
     }
@@ -348,13 +356,18 @@ impl Reconciliation<'_> {
             began_at,
         )?;
         let reason = format!("Sessions recorded branch {}", branch.branch);
-        note(self.store, &thread, Happened::Created { reason: &reason }, began_at)?;
+        note(
+            self.store,
+            &thread,
+            Happened::Created { reason: Some(&reason) },
+            began_at,
+        )?;
         if let Some(issue) = issue {
             let linked = Linked::JiraIssue(&issue.key);
             link(self.store, &thread, linked, LinkProvenance::Declared, began_at)?;
             let happened = Happened::Linked {
                 key: &issue.key,
-                reason: &issue.reason(),
+                reason: Some(&issue.reason()),
             };
             note(self.store, &thread, happened, began_at)?;
         }

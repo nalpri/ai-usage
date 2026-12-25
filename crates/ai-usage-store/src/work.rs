@@ -55,6 +55,6 @@ fn not_upgraded() -> StoreFailure {
 }
 
 /// A list for a statement that takes it as one JSON text.
-fn json_list<T: serde::Serialize>(values: &[T]) -> Result<String, StoreFailure> {
+pub fn json_list<T: serde::Serialize>(values: &[T]) -> Result<String, StoreFailure> {
     serde_json::to_string(values).map_err(|error| StoreFailure::corrupt(format!("A list cannot be written: {error}")))
 }
