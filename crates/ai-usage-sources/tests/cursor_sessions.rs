@@ -145,6 +145,35 @@ fn the_exports_that_are_kept_are_collected_as_the_typescript_application_does() 
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
+/// As the TypeScript application leaves them out, whose store remembers no more of one row either.
+#[test]
+fn a_session_with_too_many_requests_is_kept_without_them() {
+    let home = tempfile::tempdir().unwrap();
+    let export = home.path().join("export.csv");
+    let columns = "Date,User,Kind,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost";
+    let now = Instant::from_ms(1_800_000_000_000).unwrap();
+    for (requests, held, warnings) in [
+        (65_536, 65_536, json!([])),
+        (65_537, 0, json!([["cursorCsv.sourceTurnsSkipped", 1]])),
+    ] {
+        let request = |second: i64| {
+            let at = Instant::from_ms(1_780_000_000_000 + second * 1000).unwrap();
+            format!("{at},one,Included,gpt-5,0,1,0,0,0\n")
+        };
+        let made: String = (0..).take(requests).map(request).collect();
+        std::fs::write(&export, format!("{columns}\n{made}")).unwrap();
+        let exports = CursorExports {
+            files: vec![export.clone()],
+            ..CursorExports::default()
+        };
+        let collected = of_exports(home.path(), now, &exports);
+        assert_eq!(collected.rows.len(), 1);
+        assert_eq!(collected.rows[0].turns, u64::try_from(requests).unwrap());
+        assert_eq!(collected.told["turns"]["held"][0].as_array().unwrap().len(), held);
+        assert_eq!(json!(collected.warnings), warnings);
+    }
+}
+
 #[test]
 #[ignore = "runs the TypeScript application, whose packages may not be installed"]
 fn other_homes_are_collected_as_the_typescript_application_does() {

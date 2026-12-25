@@ -207,9 +207,15 @@ export const fixedHomes = () => [
       'one',
       '٣',
     ),
-    ...counts('Output Tokens', '\u00a04\u00a0', '4\u200b', LARGEST, '9007199254740992').map((said) =>
-      said.replace(at(0).slice(0, 13), '2026-07-15T08'),
-    ),
+    ...counts(
+      'Output Tokens',
+      '\u00a04\u00a0',
+      '4\u200b',
+      LARGEST,
+      '9007199254740992',
+      '18446744073709551615',
+      '18446744073709551616',
+    ).map((said) => said.replace(at(0).slice(0, 13), '2026-07-15T08')),
   ]),
   one('counts that add up to too much', [
     line({ 'Input (w/o Cache Write)': LARGEST, 'Output Tokens': '0' }),
@@ -411,7 +417,7 @@ export const fixedHomes = () => [
     pass(
       [
         database(),
-        { ...file('a', csv(line())), path: 'given/USAGE.CSV' },
+        { ...file('a', csv(line({ Date: at(2) }))), path: 'given/USAGE.CSV' },
         { ...file('a', 'no export'), path: 'given/usage.csv.txt' },
         { ...file('a', 'no export'), path: 'given/within.csv/usage.csv' },
         file('b', csv(line({ User: 'first' }), line({ Date: at(1) }))),
@@ -421,6 +427,24 @@ export const fixedHomes = () => [
     pass([{ link: '{home}/exports/b.csv', path: 'links/link.csv' }], { directory: '{home}/links', files: [] }),
     pass([{ link: '{home}/given', path: 'linked' }], { directory: '{home}/linked', files: [] }),
     pass([], { directory: '{home}/exports/b.csv', files: [] }),
+  ),
+  home(
+    'exports behind a directory that is a link',
+    pass(
+      [
+        database(),
+        file('a', csv(line())),
+        file('b', csv(line({ Date: at(4) })), 2),
+        { link: '{home}/exports', path: 'linked' },
+      ],
+      { files: ['{home}/linked/a.csv'] },
+    ),
+    pass([], { files: ['{home}/linked/a.csv', '{home}/linked/b.csv'] }),
+    pass([{ ...file('c', csv(line({ Date: at(8) }))), path: 'exports/within/c.csv' }], {
+      directory: '{home}/linked/within',
+      files: [],
+    }),
+    pass([{ link: '{home}/exports/a.csv', path: 'exports/link.csv' }], { files: ['{home}/linked/link.csv'] }),
   ),
   home(
     'a directory instead of an export',
@@ -458,6 +482,20 @@ export const fixedHomes = () => [
         file('b', csv(line({ Date: at(2) }), line({ Date: at(65) })), 2),
       ],
       { files: named('a', 'b') },
+    ),
+  ),
+  home(
+    'a request of a conversation within a Session of nobody',
+    pass(
+      [
+        database(...asked('a', 10)),
+        file('a', csv(line({ Date: at(10) }))),
+        file('b', csv(line({ Date: at(0) }), line({ Date: at(20) })), 2),
+      ],
+      {
+        files: named('a', 'b'),
+        rules: { clusterGapMs: 30 * MINUTE, maxSessionSpanMs: 60 * MINUTE, reconcileWindowMs: MINUTE },
+      },
     ),
   ),
   home(

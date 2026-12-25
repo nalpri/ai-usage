@@ -76,10 +76,10 @@ pub(super) fn earlier_rows<'a>(
             if known.contains(&identity.0) || !seen.insert(identity) {
                 continue;
             }
-            // The Sessions of nobody come one after the other, and none begins before the other has ended.
+            // More requests make a Session of nobody longer and never part it. So one of those that are made now has all of
+            // these, and it is the last one that began by then: none begins before the one in front of it has ended.
             let before = made.partition_point(|made| made.date <= row.date);
-            let holder = before.checked_sub(1).and_then(|index| made.get(index));
-            if let Some(holder) = holder.filter(|holder| row.end_date <= holder.end_date) {
+            if let Some(holder) = before.checked_sub(1).and_then(|index| made.get(index)) {
                 earlier.push(ReproducedRow {
                     row,
                     held_by: holder.clone(),

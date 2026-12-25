@@ -22,7 +22,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::CursorExports;
-use crate::input::list;
+use crate::input::{database_path, list};
 use crate::jsonl::{ReadLimits, read_records};
 use crate::warning::CollectionWarning;
 
@@ -105,7 +105,9 @@ impl Exports {
                 refused: 0,
             };
             let unusable = |why: &dyn Display| warning("parseCursorCsv", &path, why);
-            read_records(&path, LIMITS, cancellation, |line| lines.read(line))
+            // Its directory may be a link, as may any other that leads to it. The file itself may not.
+            let real = database_path(&path).map_err(|error| unusable(&error))?;
+            read_records(&real, LIMITS, cancellation, |line| lines.read(line))
                 .map_err(|error| unusable(&error.fault))?;
             if let Some(Err(missing)) = &lines.columns {
                 return Err(unusable(&format_args!("the columns {missing} are missing")));
