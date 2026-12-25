@@ -39,10 +39,15 @@ import { storeInterruptedWrite } from './store-interrupted-write';
 import { storeMissing } from './store-missing';
 import { storeRefusedVersions } from './store-refused-versions';
 import { webFileTransfer } from './web-file-transfer';
+import { webSkillChanges } from './web-skill-changes';
 import { webWork } from './web-work';
 import { webWorkCommands } from './web-work-commands';
 import { workPullRequestWaits } from './work-pull-request-waits';
 import { workPullRequests } from './work-pull-requests';
+import { workReviewAttempts } from './work-review-attempts';
+import { workReviewInterruptions } from './work-review-interruptions';
+import { workReviewOutcomes } from './work-review-outcomes';
+import { workReviewRules } from './work-review-rules';
 
 /** Every scenario an implementation is held to. */
 export const SCENARIOS: readonly Scenario[] = [
@@ -85,8 +90,13 @@ export const SCENARIOS: readonly Scenario[] = [
   collectionSkills,
   storeRefusedVersions,
   webFileTransfer,
+  webSkillChanges,
   webWork,
   webWorkCommands,
   workPullRequests,
   workPullRequestWaits,
+  workReviewAttempts,
+  workReviewInterruptions,
+  workReviewOutcomes,
+  workReviewRules,
 ];

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { JsonValue } from '../digest';
+import { type JsonValue, sha256 } from '../digest';
 import { captureManifest } from '../sandbox/world';
 import { type ActionRecord, effectsOf, type Observation, recordOf, valueAt } from './action';
 import { type Places, referenceAdapter } from './adapter';
@@ -234,6 +234,17 @@ describe('conversations', () => {
     expect(conversationsOf(inOrder)).not.toEqual(conversationsOf(reversed));
     expect(conversationsOf(inOrder)).not.toEqual(conversationsOf(other));
   });
+
+  test('are in the order of what they say, whichever identifiers were drawn for them', () => {
+    const asked = (process: number, first: string, model: string) => ({
+      ...call(process, null),
+      arguments: ['--session-id', `${first}0000000-0000-4000-8000-000000000001`, '--model', model],
+    });
+    const models = (calls: readonly ReturnType<typeof asked>[]) =>
+      conversationsOf(calls).map(({ arguments: given }) => given.at(-1));
+    expect(models([asked(1, 'a', 'one'), asked(2, 'b', 'other')])).toEqual(['one', 'other']);
+    expect(models([asked(1, 'b', 'one'), asked(2, 'a', 'other')])).toEqual(['one', 'other']);
+  });
 });
 
 describe('changed files', () => {
@@ -398,8 +409,16 @@ describe('changed files', () => {
   );
 
   test('that lead elsewhere are never opened', async () => {
-    const { files } = await observe(() => symlink('/etc/hostname', path.join(work, 'home/link')));
-    expect(files).toEqual([{ change: 'added', kind: 'symlink', path: '<home>/link' }]);
+    const { files } = await observe(() => symlink('/etc/a host', path.join(work, 'home/link')));
+    expect(files).toEqual([{ change: 'added', kind: 'symlink', leadsTo: '/etc/a host', path: '<home>/link' }]);
+  });
+
+  test('whose bytes are no text are told apart', async () => {
+    const told = async (bytes: Uint8Array) =>
+      (await observe(() => writeFile(path.join(work, 'home/file'), bytes))).files.map(({ content }) => content);
+    const noText = new Uint8Array([0x61, 0xff]);
+    expect(await told(noText)).toEqual([{ sha256: sha256(noText), text: 'a\ufffd' }]);
+    expect(await told(new TextEncoder().encode('a\ufffd'))).toEqual(['a\ufffd']);
   });
 
   test('include a source that was only written again', async () => {

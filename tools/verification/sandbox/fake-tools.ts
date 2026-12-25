@@ -25,6 +25,8 @@ const ScriptedAnswer = Schema.Struct({
    * While there is none, this is no answer, and the next one that is asked for speaks.
    */
   stdoutOf: Schema.optionalKey(Schema.String),
+  /** It reports the names of all variables of its environment. */
+  tellsVariables: Schema.optionalKey(Schema.Boolean),
   /** Variables of its environment that it reports. */
   variables: Schema.optionalKey(Schema.Array(Schema.String)),
 });

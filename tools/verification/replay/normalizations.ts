@@ -7,13 +7,16 @@ import type { ToolCall } from '../sandbox/call-log';
 import { captureManifest } from '../sandbox/world';
 import type { HttpRequest } from './action';
 import { type Places, referenceAdapter, relocatedAdapter } from './adapter';
+import { begunReviews } from './begun-reviews';
 import { comparedFiles } from './comparison';
 import { conversationsOf } from './conversations';
 import { withCorrespondingIdentifiers } from './correspondence';
 import { differences } from './difference';
+import { withoutDiskOrder } from './disk-order';
 import { type FileIdentities, storedFiles } from './file-identity';
 import { fileRecords } from './files';
 import { comparedHeaders } from './headers';
+import { measuredDurations } from './measured-durations';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { namePreviewProofs } from './preview-proofs';
@@ -448,11 +451,49 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       permitted: { 'the same file under another number': stored(11, 894, 65_025) },
     };
   }),
+  normalization('answered-file-identities', 'replay/file-identity.ts', () => {
+    const answered = (inode: string, device = '65024', named = '10') => ({
+      // Somebody gave these names, and no path stands beside them.
+      names: { dev: '65024', ino: named },
+      target: { canonicalPath: '/work/home/a', dev: device, ino: inode },
+    });
+    return {
+      from: answered('10'),
+      near: {
+        'another directory': answered('20'),
+        'no directory there is': answered('11'),
+        'another number among the names': answered('10', '65024', '12'),
+        'the same directory under two numbers': {
+          ...answered('10'),
+          target: { canonicalPath: '/work/home/a', dev: 65_024, ino: 10 },
+        },
+      },
+      normalize: (answer: JsonValue) => {
+        const files = storedFiles(HERE);
+        files.seen(
+          new Map([
+            ['65024:10', 'home/a'],
+            ['65024:20', 'home/b'],
+            ['65024:12', 'home/a'],
+            ['65025:11', 'home/a'],
+          ]),
+        );
+        return files.answered(answer);
+      },
+      permitted: { 'the same directory under another number': answered('11', '65025') },
+    };
+  }),
   normalization('process-numbers', 'replay/process-numbers.ts', () => {
     /** Four starts, numbered from `first`, and what is said of one of them. */
     const recorded = (first: number, start: number, others: Readonly<Record<string, JsonValue>> = {}) => ({
       first,
-      said: { line: `started pid=${first + start}`, pid: first + start, why: `runs (pid ${first + start})`, ...others },
+      said: {
+        line: `started pid=${first + start}`,
+        pid: first + start,
+        pids: [first + start],
+        why: `runs (pid ${first + start})`,
+        ...others,
+      },
     });
     const starts = [['--version'], ['exec', `-o=${A}`], ['exec', `-o=${B}`], ['--version']];
     return {
@@ -460,8 +501,10 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       near: {
         'a number of something else': recorded(7, 1, { count: 8 }),
         'a number that no tool had': recorded(7, 4),
+        'no number in the list': recorded(7, 1, { pids: [] }),
         'the number as a text': recorded(7, 1, { pid: '8' }),
         'the number of another start for the same': recorded(7, 2),
+        'the number of another start in the list': recorded(7, 1, { pids: [9] }),
         'the number of what was asked before': recorded(7, 0),
       },
       normalize: ({ first, said }) => {
@@ -469,6 +512,64 @@ export const NORMALIZATIONS: readonly Normalization[] = [
         return nameStartedTools(said, startedTools(calls));
       },
       permitted: { 'the same start under another number': recorded(20, 1) },
+    };
+  }),
+  normalization('begun-reviews', 'replay/begun-reviews.ts', () => {
+    const begun = (
+      state: JsonValue,
+      { job = 'starting', logged = state, reused = false }: { job?: string; logged?: JsonValue; reused?: boolean } = {},
+    ) => ({
+      answers: [
+        { attemptId: A, reused, state },
+        { jobId: B, reused: false, state: job },
+      ],
+      log: `usage-engine review-attempt=${logged} attempt=${A} pid=7\nusage-engine delegation=${job} job=${B} pid=8`,
+    });
+    return {
+      from: begun('starting'),
+      near: {
+        'a job that has ended': begun('starting', { job: 'finished' }),
+        'a list of one state': begun(['starting']),
+        'one that has ended': begun('finished'),
+        'one that has ended, in the log': begun('starting', { logged: 'failed' }),
+        'one that was there before': begun('starting', { reused: true }),
+        'one that was only asked for': begun('requested'),
+        'the log says another state than the answer': begun('starting', { logged: 'running' }),
+        'one that is said to have begun': begun('begun'),
+      },
+      normalize: (raw) => begunReviews()(raw),
+      permitted: {
+        'a job whose reviewer was faster': begun('starting', { job: 'running' }),
+        'a reviewer that was faster': begun('running'),
+      },
+    };
+  }),
+  normalization('measured-durations', 'replay/measured-durations.ts', () => {
+    const reviews = (
+      durationMs: JsonValue,
+      { again = durationMs, ofOther = durationMs }: { readonly again?: JsonValue; readonly ofOther?: JsonValue } = {},
+    ) => ({
+      answered: [
+        { attemptId: A, durationMs, numTurns: null, state: 'failed' },
+        { attemptId: B, durationMs: ofOther, numTurns: 2, state: 'finished' },
+      ],
+      stored: { attempt_id: A, duration_ms: again, num_turns: null, state: 'failed' },
+    });
+    return {
+      from: reviews(2461),
+      near: {
+        'a part of a millisecond': reviews(2461.5),
+        'a time before its beginning': reviews(-1),
+        'another time once it is stored': reviews(2461, { again: 2462 }),
+        'more than a scenario takes': reviews(600_001),
+        'no time': reviews(null),
+        'no time at all, as a number': reviews(0),
+        'the time in seconds': reviews(2),
+        'the time in a text': reviews('2461'),
+        'the time that a reviewer said itself': reviews(2461, { ofOther: 1_241_007 }),
+      },
+      normalize: (raw) => measuredDurations()(raw),
+      permitted: { 'the same reviews in another run': reviews(1987, { ofOther: 2461 }) },
     };
   }),
   normalization('selection-digests', 'replay/selection-digests.ts', () => {
@@ -518,6 +619,38 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       },
       normalize: namePreviewProofs,
       permitted: { 'a proof of another store': { ...shown, confirmationToken: `v1.${'c'.repeat(64)}` } },
+    };
+  }),
+  normalization('disk-order', 'replay/disk-order.ts', () => {
+    const [ofState, ofTarget] = [
+      { code: 'InvalidSourceState' },
+      { code: 'MissingTarget', skillName: 'a', targetId: 't' },
+    ];
+    const [a, more] = [
+      { code: 'SkillFileTooLarge', skillName: 'a' },
+      { code: 'BinarySkillFileSkipped', skillName: 'a' },
+    ];
+    const [b, unnamed] = [
+      { code: 'SkillNameMismatch', skillName: 'b' },
+      { code: 'InvalidSkillDirectoryName', path: '/work/home/library/skills/C' },
+    ];
+    const library = (...diagnostics: readonly JsonValue[]): JsonValue => ({
+      snapshot: { diagnostics, projections: [], skills: ['a', 'b'] },
+    });
+    return {
+      from: library(ofState, a, more, b, unnamed, ofTarget),
+      near: {
+        'another order of the Skills': {
+          snapshot: { diagnostics: [ofState, a, more, b, unnamed, ofTarget], projections: [], skills: ['b', 'a'] },
+        },
+        'less is said': library(ofState, a, b, unnamed, ofTarget),
+        'said of another Skill': library(ofState, a, { ...more, skillName: 'b' }, b, unnamed, ofTarget),
+        'what is said of one Skill in another order': library(ofState, more, a, b, unnamed, ofTarget),
+        'what is said of the state after the Skills': library(a, more, b, unnamed, ofState, ofTarget),
+        'what is said of the targets first': library(ofTarget, ofState, a, more, b, unnamed),
+      },
+      normalize: withoutDiskOrder,
+      permitted: { 'another order of the directories': library(ofState, unnamed, b, a, more, ofTarget) },
     };
   }),
   normalization('json-spelling', 'replay/wire.ts', () => ({
