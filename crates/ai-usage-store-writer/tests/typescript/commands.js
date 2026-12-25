@@ -45,6 +45,8 @@ const asks =
     hours += 1;
     return { command: { commandId: uuid(`command ${commands}`), op, ...input }, now: START + hours * HOUR };
   };
+/** The same on a machine that has another id. */
+const onMachine = (machine, round) => (database) => ({ ...round(database), machine });
 const same = (before) => (database) => {
   before?.(database);
   hours += 1;
@@ -270,6 +272,13 @@ const RULES = {
     create('Water them'),
     same(),
   ],
+  'a task of a machine whose id no task can have': [
+    onMachine(' \u00a0\t', create('Plant the beans')),
+    onMachine('m'.repeat(641), create('Plant the beans')),
+    onMachine('', dismiss(ISSUE, true)),
+    onMachine('m'.repeat(640), create('Plant the beans')),
+    onMachine(DESK, create('Water them')),
+  ],
   'a ticket is put aside': [
     dismiss(ISSUE, true),
     dismiss(ISSUE, true),
@@ -484,7 +493,7 @@ const randomRound = (round) => (database) => {
 
 /** Gives the command, and instead of a random one the first combination that is offered when the round says so. */
 const act = async (dbPath, facts) => {
-  const { command, now: ms, offers } = facts;
+  const { command, machine = DESK, now: ms, offers } = facts;
   if (offers) {
     const [offer] = await offered(dbPath);
     if (offer !== undefined && offer.participants.length <= 8) {
@@ -501,7 +510,7 @@ const act = async (dbPath, facts) => {
     }
   }
   const answer = await answerOf(
-    applyWorkThreadCommand({ command: facts.command, dbPath, machineId: DESK, now: iso(ms) }),
+    applyWorkThreadCommand({ command: facts.command, dbPath, machineId: machine, now: iso(ms) }),
   );
   if ('operation' in answer) {
     return answer;
