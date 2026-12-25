@@ -8,12 +8,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use ai_usage_domain::json_input::ExactJson;
 use ai_usage_domain::json_output::stringify;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{
-    QuotaBatch, QuotaCursorUpdate, QuotaItem, QuotaSourceKey, clear_cursors, import_answer, import_batch,
+    QuotaBatch, QuotaCursorUpdate, QuotaItem, QuotaSourceKey, clear_cursors, import_answer, import_batch, read_cursors,
     record_attempt, retain_observations,
 };
 use jiff::Timestamp;
@@ -75,7 +76,7 @@ fn batch_of(input: &Value) -> QuotaBatch {
             .unwrap()
             .iter()
             .map(|item| QuotaItem {
-                observation: item["observation"].clone(),
+                observation: item["observation"].clone().into(),
                 source_event_key: item["sourceEventKey"].as_str().map(str::to_owned),
             })
             .collect(),
@@ -194,7 +195,7 @@ fn batch(observations: impl IntoIterator<Item = Value>) -> QuotaBatch {
         items: observations
             .into_iter()
             .map(|observation| QuotaItem {
-                observation,
+                observation: observation.into(),
                 source_event_key: None,
             })
             .collect(),
@@ -298,6 +299,102 @@ fn a_batch_past_its_budget_is_refused_before_it_is_read() {
         assert_eq!(error.reason(), StoreErrorReason::InvalidInput);
     }
     assert_eq!(observations_in(&path), 0);
+}
+
+/// A reading that was cut in another way is another one, though the store writes the same sign for both.
+#[test]
+fn a_cut_text_counts_as_it_was_and_is_stored_with_the_replacement_character() {
+    let directory = TempDir::new().unwrap();
+    let (mut writer, path) = new_store(&directory);
+    let cut = |plan: &str| {
+        let text = stringify(&reading(1)).replace(r#""plan":null"#, &format!(r#""plan":"{plan}""#));
+        QuotaItem {
+            observation: ExactJson::read(&text).unwrap(),
+            source_event_key: None,
+        }
+    };
+    let items = [r"cut \ud83d", r"cut \ud83e", r"cut \ufffd", r"cut \ud83e"]
+        .map(cut)
+        .into();
+    let result = import_batch(&mut writer, &QuotaBatch { items, ..batch([]) }).unwrap();
+    assert_eq!((result.inserted, result.coalesced), (4, 0));
+    let plans = "SELECT group_concat(DISTINCT plan) || count(DISTINCT content_hash) FROM provider_quota_observations";
+    let stored: String = StoreSnapshot::open(&path)
+        .unwrap()
+        .read("plans", |connection| {
+            Ok(connection.query_row(plans, [], |row| row.get(0))?)
+        })
+        .unwrap();
+    assert_eq!(stored, "cut \u{fffd}3");
+}
+
+#[test]
+fn a_cursor_that_cannot_be_read_is_forgotten_and_told_once() {
+    let directory = TempDir::new().unwrap();
+    let (mut writer, path) = new_store(&directory);
+    let source = |provider_key: &str, machine_id: &str, source_key: &str| QuotaSourceKey {
+        provider_key: provider_key.to_owned(),
+        machine_id: machine_id.to_owned(),
+        source_key: source_key.to_owned(),
+    };
+    let then = "2026-07-15T10:00:00Z".parse().unwrap();
+    let set = |writer: &mut StoreWriter, source: &QuotaSourceKey, key: &str, cursor: &str| {
+        record_attempt(writer, source, key, true, then).unwrap();
+        let sql = format!(
+            "UPDATE provider_quota_source_state SET cursor_json = {cursor}
+             WHERE provider_key = ? AND machine_id = ? AND source_key = ? AND cursor_key = ?"
+        );
+        writer
+            .transaction("change", |transaction| {
+                let row = [&source.provider_key, &source.machine_id, &source.source_key, key];
+                Ok(transaction.execute(&sql, row)?)
+            })
+            .unwrap();
+    };
+    // The places of others come first.
+    for other in [
+        source("claude", "machine-one", "codex-rollout"),
+        source("codex", "machine-a", "codex-rollout"),
+        source("codex", "machine-one", "another"),
+    ] {
+        set(&mut writer, &other, "a place", r#"'{"offset":7}'"#);
+        set(&mut writer, &other, "no JSON", "'{'");
+    }
+    let rollouts = source("codex", "machine-one", "codex-rollout");
+    for (key, cursor) in [
+        ("a place", r#"'{"offset":5}'"#),
+        ("nothing", "NULL"),
+        ("a null", "'null'"),
+        ("no JSON", "'{'"),
+        ("bytes", "CAST('{}' AS BLOB)"),
+        ("not asked for", "'{'"),
+    ] {
+        set(&mut writer, &rollouts, key, cursor);
+    }
+
+    let keys = ["a place", "nothing", "a null", "no JSON", "bytes", "unknown"].map(str::to_owned);
+    let now = "2026-07-15T11:00:00Z".parse().unwrap();
+    for has_forgotten in [true, false] {
+        let cursors = read_cursors(&mut writer, &rollouts, &keys, now).unwrap();
+        assert_eq!(cursors.has_forgotten, has_forgotten);
+        let mut known: Vec<(String, Value)> = cursors.known.into_iter().collect();
+        known.sort_by(|left, right| left.0.cmp(&right.0));
+        let expected = [("a null", Value::Null), ("a place", json!({ "offset": 5 }))];
+        assert_eq!(known, expected.map(|(key, cursor)| (key.to_owned(), cursor)));
+    }
+    let store = StoreSnapshot::open(&path).unwrap();
+    let query = "SELECT group_concat(place, ', ') FROM (
+                   SELECT concat_ws(' ', provider_key, machine_id, source_key, cursor_key) AS place
+                   FROM provider_quota_source_state
+                   WHERE updated_at = '2026-07-15T11:00:00.000Z' AND cursor_json IS NULL
+                     AND last_success_at = '2026-07-15T10:00:00.000Z' ORDER BY place)";
+    let cleared: String = store
+        .read("cleared", |connection| {
+            Ok(connection.query_row(query, [], |row| row.get(0))?)
+        })
+        .unwrap();
+    let own = "codex machine-one codex-rollout";
+    assert_eq!(cleared, format!("{own} bytes, {own} no JSON"));
 }
 
 #[test]

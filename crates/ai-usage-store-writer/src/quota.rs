@@ -1,12 +1,16 @@
 //! What the quota sources read, kept as intervals: an observation that says the same as the previous one of its source
 //! and account extends it, and one that differs begins another.
 
+use std::collections::HashMap;
+
+use ai_usage_domain::json_input::{self, ExactJson};
 use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::quota::observation::{QuotaConfidence, QuotaObservation};
 use ai_usage_platform::interruption::{InterruptionPoint, interruption_point};
 use ai_usage_store::quota_observation::{fingerprint, instant_ms, parse, reset_credits_text};
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::{SignedDuration, Timestamp};
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension as _, params, params_from_iter};
 use serde_json::Value;
 
@@ -15,6 +19,7 @@ use crate::migration::MAX_QUOTA_STREAMS;
 
 const IMPORT: &str = "importProviderQuotaBatch";
 const CLEAR: &str = "clearProviderQuotaCursors";
+const READ: &str = "queryProviderQuotaSourceStates";
 const RECORD: &str = "recordProviderQuotaSourceAttempt";
 const RETAIN: &str = "retainProviderQuotaObservations";
 
@@ -46,7 +51,7 @@ pub struct QuotaBatch {
 #[derive(Debug)]
 pub struct QuotaItem {
     /// A [`QuotaObservation`] as JSON. It goes through [`parse`], which is stricter than the type.
-    pub observation: Value,
+    pub observation: ExactJson,
     /// What the source knows this reading by. A reading whose key is known is never counted twice.
     pub source_event_key: Option<String>,
 }
@@ -103,7 +108,7 @@ fn import(
         return Err(refused(writer, IMPORT, over_budget));
     }
     for item in &batch.items {
-        match item.observation.get("windows") {
+        match item.observation.value().get("windows") {
             // To a reader this is an observation without windows. A source that hands it over has lost them.
             None | Some(Value::Null) => {
                 return Err(refused(
@@ -121,12 +126,7 @@ fn import(
     writer.transaction(IMPORT, |transaction| {
         let mut result = QuotaImport::default();
         for item in &batch.items {
-            let observation = parse(&item.observation).ok_or_else(|| {
-                StoreFailure::stated(
-                    StoreErrorReason::StorageFailure,
-                    "Provider quota observation failed strict validation",
-                )
-            })?;
+            let observation = parse(&item.observation.stored_value()).ok_or_else(invalid)?;
             match import_observation(transaction, item, &observation)? {
                 Imported::Coalesced => result.coalesced += 1,
                 Imported::Inserted => result.inserted += 1,
@@ -148,6 +148,53 @@ fn import(
             )?;
         }
         Ok(result)
+    })
+}
+
+/// How far a source had read some of its inputs.
+#[derive(Debug, Default)]
+pub struct QuotaCursors {
+    /// By their keys. One that is not here was never read, or is forgotten.
+    pub known: HashMap<String, Value>,
+    /// Whether one could not be read. It is cleared then, so nobody is told of it again.
+    pub has_forgotten: bool,
+}
+
+/// Reads how far a source had read these inputs.
+pub fn read_cursors(
+    writer: &mut StoreWriter,
+    source: &QuotaSourceKey,
+    cursor_keys: &[String],
+    now: Timestamp,
+) -> Result<QuotaCursors, StoreError> {
+    let (known, damaged) = writer.transaction(READ, |transaction| {
+        let mut statement = transaction.prepare_cached(
+            "SELECT cursor_json FROM provider_quota_source_state
+             WHERE provider_key = ? AND machine_id = ? AND source_key = ? AND cursor_key = ?",
+        )?;
+        let (mut known, mut damaged) = (HashMap::new(), Vec::new());
+        for key in cursor_keys {
+            let mut rows = statement.query([&source.provider_key, &source.machine_id, &source.source_key, key])?;
+            let Some(row) = rows.next()? else {
+                continue;
+            };
+            let cursor = match row.get_ref(0)? {
+                ValueRef::Null => continue,
+                ValueRef::Text(text) => std::str::from_utf8(text).ok().map(json_input::from_str),
+                ValueRef::Integer(_) | ValueRef::Real(_) | ValueRef::Blob(_) => None,
+            };
+            if let Some(Ok(cursor)) = cursor {
+                known.insert(key.clone(), cursor);
+            } else {
+                damaged.push(key.clone());
+            }
+        }
+        Ok((known, damaged))
+    })?;
+    clear_cursors(writer, source, &damaged, now)?;
+    Ok(QuotaCursors {
+        known,
+        has_forgotten: !damaged.is_empty(),
     })
 }
 
@@ -316,7 +363,7 @@ fn import_observation(
     {
         return Ok(Imported::Unchanged);
     }
-    let fingerprint = fingerprint(observation)?;
+    let fingerprint = fingerprint(&item.observation)?.ok_or_else(invalid)?;
     let observed_at = read_instant(&observation.observed_at);
     let latest = latest_of(connection, observation)?.filter(|latest| {
         latest.fingerprint == fingerprint
@@ -357,6 +404,13 @@ fn import_observation(
             ])?;
     }
     Ok(imported)
+}
+
+fn invalid() -> StoreFailure {
+    StoreFailure::stated(
+        StoreErrorReason::StorageFailure,
+        "Provider quota observation failed strict validation",
+    )
 }
 
 fn is_event_known(
@@ -606,7 +660,8 @@ mod tests {
                     "observedAt": format!("2026-07-01T10:{minute}:00.000Z"), "plan": format!("plan {minute}"),
                     "providerGeneratedAt": null, "providerKey": "codex", "providerLabel": "Codex", "state": "ok", "windows": [],
                     "source": { "confidence": "authoritative", "key": "codex-app-server", "mode": "poll" },
-                }),
+                })
+                .into(),
                 source_event_key: None,
             })
             .collect();

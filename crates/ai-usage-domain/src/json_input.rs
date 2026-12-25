@@ -228,15 +228,33 @@ pub fn is_out_of_range(value: &Value) -> bool {
 #[derive(Clone, Debug)]
 pub struct ExactJson {
     value: Value,
-    /// `None` when nothing was cut.
-    mark: Option<char>,
+    halves: Halves,
 }
+
+/// The halves in the texts of one [`ExactJson`]: the mark that stands before each, or `None` when nothing was cut.
+#[derive(Clone, Copy, Debug)]
+pub struct Halves(Option<char>);
 
 impl ExactJson {
     /// Refuses what [`from_str`] refuses, and a cut text that no character is left to mark in.
     pub fn read(text: &str) -> Result<Self, serde_json::Error> {
+        let (value, halves) = Self::read_marked(text)?;
+        Ok(Self { value, halves })
+    }
+
+    /// Makes a value out of what a text says, or none. The texts of what is read hold their halves as the ones of the
+    /// value do.
+    pub fn made_of<T: DeserializeOwned>(
+        text: &str,
+        make: impl FnOnce(T, Halves) -> Option<Value>,
+    ) -> Result<Option<Self>, serde_json::Error> {
+        let (read, halves) = Self::read_marked(text)?;
+        Ok(make(read, halves).map(|value| Self { value, halves }))
+    }
+
+    fn read_marked<T: DeserializeOwned>(text: &str) -> Result<(T, Halves), serde_json::Error> {
         if !text.contains("\\u") {
-            return from_str(text).map(|value| Self { value, mark: None });
+            return from_str(text).map(|read| (read, Halves(None)));
         }
         // These characters are no text to anybody, so the first is free in all but a JSON made to hold it.
         let is_free = |mark: &char| {
@@ -253,7 +271,7 @@ impl ExactJson {
         if is_cut.get() && mark.is_none() {
             return Err(serde_json::Error::custom("a cut text cannot be told apart"));
         }
-        from_str(marked.as_deref().unwrap_or(text)).map(|value| Self { value, mark })
+        from_str(marked.as_deref().unwrap_or(text)).map(|read| (read, Halves(mark)))
     }
 
     pub fn value(&self) -> &Value {
@@ -266,12 +284,15 @@ impl ExactJson {
 
     /// A value made of parts of this one and of what [`adopted`](Self::adopted) gave, with the halves in it.
     pub fn with_value(&self, value: Value) -> Self {
-        Self { value, mark: self.mark }
+        Self {
+            value,
+            halves: self.halves,
+        }
     }
 
     /// A value from elsewhere, to be written with parts of this one: a mark in its texts is that character, and no half.
     pub fn adopted(&self, value: Value) -> Value {
-        let Some(mark) = self.mark else {
+        let Halves(Some(mark)) = self.halves else {
             return value;
         };
         let adopted = |text: String| text.replace(mark, &format!("{mark}{}", digits_of(mark)));
@@ -293,17 +314,44 @@ impl ExactJson {
 
     /// JSON that was written from this value or a part of it, with each half spelled as JavaScript spells it: `\ud800`.
     pub fn spelled<'a>(&self, json: &'a str) -> Cow<'a, str> {
-        self.unmarked(json, &|half| format!("\\u{half}"))
+        self.halves.unmarked(json, &|half| format!("\\u{half}"))
     }
 
     /// A text of this value as SQLite holds it: U+FFFD for each half.
     pub fn stored<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        self.halves.stored(text)
+    }
+
+    /// The value with its texts as SQLite holds them.
+    pub fn stored_value(&self) -> Cow<'_, Value> {
+        if self.halves.0.is_none() {
+            return Cow::Borrowed(&self.value);
+        }
+        Cow::Owned(self.stored_in(&self.value))
+    }
+
+    fn stored_in(&self, value: &Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.stored(text).into_owned()),
+            Value::Array(items) => items.iter().map(|item| self.stored_in(item)).collect(),
+            Value::Object(members) => members
+                .iter()
+                .map(|(name, member)| (self.stored(name).into_owned(), self.stored_in(member)))
+                .collect(),
+            Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
+        }
+    }
+}
+
+impl Halves {
+    /// See [`ExactJson::stored`].
+    pub fn stored(self, text: &str) -> Cow<'_, str> {
         self.unmarked(text, &|_| "\u{fffd}".to_owned())
     }
 
     /// The text without its marks. `in_place_of` gives what stands for a half, from its four digits.
-    fn unmarked<'a>(&self, text: &'a str, in_place_of: &dyn Fn(&str) -> String) -> Cow<'a, str> {
-        let Some(mark) = self.mark.filter(|mark| text.contains(*mark)) else {
+    fn unmarked<'a>(self, text: &'a str, in_place_of: &dyn Fn(&str) -> String) -> Cow<'a, str> {
+        let Some(mark) = self.0.filter(|mark| text.contains(*mark)) else {
             return Cow::Borrowed(text);
         };
         let mut parts = text.split(mark);
@@ -318,6 +366,16 @@ impl ExactJson {
             unmarked.push_str(rest);
         }
         Cow::Owned(unmarked)
+    }
+}
+
+/// A value in which no text is cut.
+impl From<Value> for ExactJson {
+    fn from(value: Value) -> Self {
+        Self {
+            value,
+            halves: Halves(None),
+        }
     }
 }
 
@@ -416,7 +474,7 @@ mod tests {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
-    use super::{ExactJson, from_str, in_order, is_out_of_range, members};
+    use super::{ExactJson, Halves, from_str, in_order, is_out_of_range, members};
 
     #[test]
     fn a_text_that_was_written_with_the_replacement_character_has_no_half() {
@@ -515,7 +573,28 @@ mod tests {
         assert_ne!(texts[0], "\u{fffd}");
         let stored: Vec<_> = texts.iter().map(|text| json.stored(text)).collect();
         assert_eq!(stored, ["\u{fffd}", "a\u{fffd}b\u{fffd}", "whole"]);
+        assert_eq!(json.stored_value().into_owned(), json!(stored));
+        let nested = ExactJson::read(r#"{"a\ud83d":[{"b":"\udc00"},1,null]}"#).unwrap();
+        let stored = json!({ "a\u{fffd}": [{ "b": "\u{fffd}" }, 1, null] });
+        assert_eq!(nested.stored_value().into_owned(), stored);
         assert!(ExactJson::read("{\"a\": ").is_err());
+    }
+
+    #[test]
+    fn a_value_that_is_made_of_a_text_keeps_its_halves() {
+        let second = |items: Vec<String>, halves: Halves| {
+            let text = items.get(1)?;
+            Some(json!([text, halves.stored(text)]))
+        };
+        let made = ExactJson::made_of(r#"["\ufdd0","cut \ud83d"]"#, second)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            made.spelled(&made.value().to_string()),
+            "[\"cut \\ud83d\",\"cut \u{fffd}\"]"
+        );
+        assert!(ExactJson::made_of(r#"["\ud83d"]"#, second).unwrap().is_none());
+        assert!(ExactJson::made_of(r#"{"a":"\ud83d"}"#, second).is_err());
     }
 
     #[test]

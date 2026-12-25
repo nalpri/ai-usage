@@ -239,12 +239,16 @@ export const fill = async ({
 
 /** Publishes what a store holds, as the engine does. */
 export const publish = async ({ dbPath, home, installation }) => {
+  let retention = null;
   const { createDurableReportPublisher } = await load('packages/usage-engine-runtime/src/live.ts');
   const { createLocalHistoryStorage } = await load('packages/local-machine/src/local-history.ts');
   const publisher = createDurableReportPublisher({
     configCwd: installation,
     dbPath,
     machine: LOCAL,
+    reportRetentionFailure: (cause) => {
+      retention = cause.message;
+    },
     storage: createLocalHistoryStorage(home),
   });
   const started = performance.now();
@@ -254,5 +258,5 @@ export const publish = async ({ dbPath, home, installation }) => {
   } catch (error) {
     return { failure: error.message };
   }
-  return { ...publication, elapsedMs: performance.now() - started, maxRss: process.resourceUsage().maxRSS };
+  return { ...publication, retention, elapsedMs: performance.now() - started, maxRss: process.resourceUsage().maxRSS };
 };

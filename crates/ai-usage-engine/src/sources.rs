@@ -5,6 +5,7 @@
 
 mod checkouts;
 mod claude_sessions;
+mod codex_limits;
 mod codex_sessions;
 mod codex_work;
 mod cursor_sessions;
