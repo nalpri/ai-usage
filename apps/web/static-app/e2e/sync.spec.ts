@@ -26,9 +26,9 @@ const field = (page: Page) => machines(page).getByRole('textbox', { name: 'Machi
 
 /** Two days of the usage that Cursor lets a person save, with the columns that count. */
 const USAGE_OF_CURSOR = [
-  'Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost',
+  'Date,User,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost',
   ...['2026-07-14', '2026-07-15'].map(
-    (day) => `"${day}T08:00:00.000Z","Included","auto","No","0","100","0","20","120","0.01"`,
+    (day) => `"${day}T08:00:00.000Z","person@example.test","Included","auto","No","0","100","0","20","120","0.01"`,
   ),
 ].join('\n');
 
@@ -144,6 +144,8 @@ for (const kind of ENGINES) {
       };
       await bringExport();
       await expect(page.getByText(TAKEN_IN)).toBeVisible(SOON_ENOUGH);
+      await page.reload();
+      await answersReader(page);
       await expect(machines(page).getByRole('article')).toContainText(TWO_SESSIONS);
 
       await bringExport();
