@@ -21,13 +21,13 @@ const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
 const [
   { importProviderQuotaBatch },
-  { queryProviderQuotaHistory },
+  { getProviderQuotaHistoryForServer },
   { createWebRpcHttpHandler },
   { canonicalJson },
   { runPromise },
 ] = await Promise.all([
   load('packages/usage-store/src/testing.ts'),
-  load('packages/report-data/src/provider-quota-history.ts'),
+  load('apps/web/src/server/provider-quota.server.ts'),
   load('apps/web/src/lib/server/rpc/handler.server.ts'),
   load('packages/report-core/src/delegation-request.ts'),
   load('node_modules/effect/dist/Effect.js'),
@@ -240,7 +240,7 @@ const answered = telling(async (dbPath, question) => {
       skills: {},
       report: {
         getProviderQuotaHistory: (input) =>
-          runPromise(queryProviderQuotaHistory({ ...input, dbPath, now: () => new Date(NOW) })),
+          getProviderQuotaHistoryForServer(input, { dbPath, now: () => new Date(NOW) }),
       },
     }),
   });

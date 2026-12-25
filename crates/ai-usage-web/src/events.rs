@@ -10,7 +10,6 @@ use ai_usage_contract::read::ReadErrorTag;
 use ai_usage_contract::refusal::{Code, Refusal};
 use ai_usage_control::execution::CompletionError;
 use ai_usage_platform::event_log::{Cause, EventLog, Execution, Note, Outcome, Step, Within};
-use ai_usage_store::StoreError;
 use uuid::Uuid;
 
 use crate::announcements::AnnouncementError;
@@ -51,11 +50,6 @@ pub(crate) fn refused(mut event: Execution, refusal: &Refusal, cause: Option<&(d
 
 /// The name that the log has for an error. Most of them have none of their own.
 fn cause_of(cause: &(dyn Error + Send + Sync + 'static)) -> Cause {
-    if let Some(error) = cause.downcast_ref::<StoreError>() {
-        return Cause::new("UsageStoreError")
-            .with_code(error.reason().as_str())
-            .with_operation(error.operation());
-    }
     match cause.downcast_ref::<CompletionError>() {
         Some(CompletionError::Command(error)) => {
             return Cause::new("UsageEngineCommandCompletionError").with_code(error.code().as_str());
