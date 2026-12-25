@@ -201,8 +201,8 @@ async fn run() -> Result<(), StartError> {
     Ok(server.await?)
 }
 
-/// Ends the process with the requests that are left. None of them writes by itself. What the engine was told to do for one
-/// is not taken back, so it does it, as it does when the other server ends.
+/// Ends the process with the requests that are left. What the engine was told to do for one is not taken back, so it does
+/// it, and a file that it has not read stays in its inbox, as they do when the other server ends.
 #[expect(clippy::exit, reason = "whatever main waits for may not end")]
 fn end_after_drain() {
     thread::sleep(DRAIN);

@@ -44,8 +44,8 @@ pub(crate) fn routes() -> Router<Application> {
 }
 
 async fn tell(State(application): State<Application>, request: Request) -> Response {
-    if request.method() != Method::GET {
-        return withheld(&Withheld::Method(request.method().clone(), "GET"));
+    if ![Method::GET, Method::HEAD].contains(request.method()) {
+        return withheld(&Withheld::Method(request.method().clone(), "GET, HEAD"));
     }
     if is_url_too_long(&application, request.uri()) {
         return withheld(&Withheld::Url);

@@ -427,7 +427,7 @@ async fn a_request_that_is_no_command_never_reaches_the_engine() {
             !["CrossOriginRequest", "SourceControlCommandError"].contains(&tag)
         );
     }
-    for (method, path, allowed) in [(Method::GET, COMMAND, "POST"), (Method::POST, EVENTS, "GET")] {
+    for (method, path, allowed) in [(Method::GET, COMMAND, "POST"), (Method::POST, EVENTS, "GET, HEAD")] {
         let (status, headers, body) = answer_of(server.request(method.clone(), path)).await;
         assert_eq!(
             (status, &headers["allow"]),
@@ -435,6 +435,9 @@ async fn a_request_that_is_no_command_never_reaches_the_engine() {
         );
         assert_eq!(body, json!(format!("{method} method not allowed")));
     }
+    let looked = server.request(Method::HEAD, EVENTS).send().await.unwrap();
+    assert_eq!(looked.status(), StatusCode::OK);
+    assert_eq!(looked.headers()["content-type"], "text/event-stream; charset=utf-8");
     assert!(engine.commands().is_empty());
 }
 

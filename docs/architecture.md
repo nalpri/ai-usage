@@ -307,8 +307,9 @@ server leaves it in the inbox of the engine, private to its owner, and sends the
 command with its name. The engine takes the file away once it has read it, and the
 web server does if the engine did not. A preview gives a proof that holds for this
 file and for the store as it is. The import with that proof is one transaction, or
-nothing, and the report is published after it. An export of Cursor is not taken in
-yet, and `/sync` says so beside its button.
+nothing, and the report is published after it. A store that then has more than
+50,000 Sessions keeps them, and the report stays the one from before. An export of
+Cursor is not taken in yet, and `/sync` says so beside its button.
 
 The command line has `quota`, `report`, `machine`, `projects`, `merge` and
 `snapshot`. Every other command exits with status 64 before it touches anything.
