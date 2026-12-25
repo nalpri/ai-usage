@@ -5,6 +5,7 @@ const LINES = 'packages/local-collectors/src/collectors/cursor-csv.ts';
 const JOINED = 'packages/local-collectors/src/collectors/cursor-reconcile.ts';
 const COLLECTOR = 'packages/local-collectors/src/collectors/cursor.ts';
 const IMPORT = 'packages/usage-engine-runtime/src/input-file.ts';
+const ENGINE = 'packages/usage-engine-runtime/src/live.ts';
 const RECORDS = 'packages/usage-store/src/source-turn-records.ts';
 const PRINTED = 'packages/report-core/src/csv.ts';
 
@@ -18,7 +19,9 @@ const STORED = [
   'let go',
   'gone',
   'back',
+  'disabled',
   'cut',
+  'enabled',
   'refused',
   'settings',
   'short',
@@ -41,13 +44,9 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
       'export-without-its-columns',
       'lines-of-a-conversation',
       'settings-of-an-installation',
-      'source-states',
       'what-was-left-out-is-said',
     ],
-    parity: {
-      'parity.result': ['back', 'cut', 'gone', 'later', 'let go', 'locked', 'served', 'settings', 'unchanged'],
-      'parity.stored': STORED,
-    },
+    parity: { 'parity.result': ['served', 'settings'], 'parity.stored': STORED },
   }),
   fault('line-that-is-not-included-is-paid-for', LINES, ['isOnDemand ? cost : 0', 'isIncluded ? 0 : cost'], {
     invariants: ['lines-of-a-conversation'],
@@ -62,13 +61,11 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
     ],
     {
       invariants: ['what-was-left-out-is-said'],
-      parity: {
-        'parity.result': ['back', 'cut', 'gone', 'later', 'let go', 'locked', 'served', 'settings', 'unchanged'],
-      },
+      parity: { 'parity.result': ['back', 'enabled', 'gone', 'let go', 'locked', 'served', 'settings'] },
     },
   ),
   fault('line-of-somebody-else-counts', LINES, ['user && row.User !== user', 'user && row.User === undefined'], {
-    invariants: ['settings-of-an-installation', 'source-states'],
+    invariants: ['settings-of-an-installation', 'source-states', 'what-was-left-out-is-said'],
     parity: { 'parity.result': ['served', 'settings'], 'parity.stored': since('settings') },
   }),
   fault('line-in-two-exports-counts-twice', LINES, ['if (!seen.has(key)) {', 'if (seen.size >= 0) {'], {
@@ -76,17 +73,37 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
       'cells-as-they-are-written',
       'conversation-that-comes-later',
       'conversations-that-are-gone',
+      'conversations-that-lie-close',
+      'endings',
+      'engine-that-serves',
+      'export-for-a-disabled-source',
       'export-that-is-cut',
       'export-that-is-taken-away',
       'export-that-waits-for-the-database',
+      'export-without-its-columns',
       'exports-that-overlap',
+      'lines-of-a-conversation',
+      'lines-of-nobody',
       'settings-of-an-installation',
       'source-states',
       'what-was-left-out-is-said',
     ],
     parity: {
-      'parity.result': ['back', 'cut', 'gone', 'later', 'let go', 'locked', 'served', 'settings', 'unchanged'],
-      'parity.stored': since('later'),
+      'parity.result': [
+        'back',
+        'cut',
+        'disabled',
+        'enabled',
+        'gone',
+        'later',
+        'let go',
+        'locked',
+        'refused',
+        'served',
+        'settings',
+        'unchanged',
+      ],
+      'parity.stored': STORED,
     },
   }),
   fault('five-minutes-divide-a-session', LINES, ['> clusterGapMs', '>= clusterGapMs'], {
@@ -110,20 +127,7 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
     ['rejectedMetricRecords++;', 'rejectedMetricRecords++;\n          console.error("Refused:", JSON.stringify(row));'],
     {
       invariants: ['what-was-left-out-is-said'],
-      parity: {
-        'parity.result': [
-          'back',
-          'cut',
-          'gone',
-          'later',
-          'let go',
-          'locked',
-          'served',
-          'settings',
-          'short',
-          'unchanged',
-        ],
-      },
+      parity: { 'parity.result': ['back', 'enabled', 'gone', 'let go', 'locked', 'served', 'settings', 'short'] },
     },
   ),
   fault(
@@ -149,12 +153,33 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
     },
   ),
   fault(
-    'doubt-about-a-line-is-not-told',
+    'line-three-minutes-from-another-conversation-is-certain',
     JOINED,
-    ['...(ambiguous ? { ambiguous: true } : {})', '...(ambiguous ? {} : {})'],
+    [
+      'turnDistance(session, turn) <= options.reconcileWindowMs',
+      'turnDistance(session, turn) < options.reconcileWindowMs',
+    ],
     {
       invariants: ['conversations-that-lie-close'],
-      parity: { 'parity.result': ['served'], 'parity.stored': STORED },
+      parity: {
+        'parity.result': ['served'],
+        'parity.stored': [
+          'again',
+          'back',
+          'cut',
+          'disabled',
+          'enabled',
+          'gone',
+          'import',
+          'later',
+          'let go',
+          'locked',
+          'refused',
+          'served',
+          'settings',
+          'unchanged',
+        ],
+      },
     },
   ),
   fault(
@@ -166,16 +191,6 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
       parity: { 'parity.result': ['locked'], 'parity.stored': since('locked') },
     },
   ),
-  fault('span-between-lines-is-not-asked-for', COLLECTOR, ['cursorCsv.clusterGapMs ?? 5 * 60_000', '5 * 60_000'], {
-    invariants: ['settings-of-an-installation', 'source-states'],
-    parity: { 'parity.result': ['served', 'settings'], 'parity.stored': since('settings') },
-  }),
-  fault(
-    'missing-export-is-not-said',
-    COLLECTOR,
-    ['missingInputs.map(cursorCsvMissingInputWarning)', 'missingInputs.slice(0, 0).map(cursorCsvMissingInputWarning)'],
-    { invariants: ['what-was-left-out-is-said'], parity: { 'parity.result': ['settings'] } },
-  ),
   fault(
     'line-that-another-session-counts-stays',
     RECORDS,
@@ -184,10 +199,11 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
       invariants: [
         'conversation-that-comes-later',
         'conversations-that-are-gone',
+        'export-for-a-disabled-source',
         'export-that-is-taken-away',
         'exports-that-overlap',
       ],
-      parity: { 'parity.result': ['back', 'served'], 'parity.stored': since('later') },
+      parity: { 'parity.result': ['back', 'cut', 'disabled', 'served'], 'parity.stored': since('later') },
     },
   ),
   fault(
@@ -198,7 +214,7 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
       "AND status = 'active' AND updated_at = first_seen_at\n        ORDER BY row_key",
     ],
     {
-      invariants: ['conversation-that-comes-later', 'export-that-is-taken-away'],
+      invariants: ['conversation-that-comes-later', 'export-for-a-disabled-source', 'export-that-is-taken-away'],
       parity: { 'parity.result': ['served'], 'parity.stored': since('back') },
     },
   ),
@@ -214,7 +230,6 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
     ["endDate: cluster.endDate,\n    provider: 'Cursor sub',", "endDate: new Date(),\n    provider: 'Cursor sub',"],
     {
       invariants: [
-        'conversation-that-comes-later',
         'conversations-that-are-gone',
         'export-that-is-given-again',
         'exports-that-overlap',
@@ -222,7 +237,7 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
         'settings-of-an-installation',
         'unchanged-exports-write-nothing',
       ],
-      parity: { 'parity.result': ['locked', 'served', 'unchanged'], 'parity.stored': STORED },
+      parity: { 'parity.result': ['cut', 'locked', 'served', 'unchanged'], 'parity.stored': STORED },
     },
   ),
   fault('export-is-kept-under-each-name', IMPORT, ['if (matchingPath) {', "if (matchingPath === '') {"], {
@@ -232,12 +247,23 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
       'public-files',
       'what-was-left-out-is-said',
     ],
-    parity: {
-      'parity.files': ['again'],
-      'parity.result': ['again', 'back', 'cut', 'gone', 'later', 'let go', 'locked', 'served', 'settings', 'unchanged'],
-      'parity.stored': since('again'),
-    },
+    parity: { 'parity.files': ['again'], 'parity.result': ['again', 'served'], 'parity.stored': since('again') },
   }),
+  fault(
+    'sixty-fifth-export-is-compared-too',
+    COLLECTOR,
+    ['CURSOR_SUPERSESSION_MAX_INPUTS = 64', 'CURSOR_SUPERSESSION_MAX_INPUTS = 65'],
+    { invariants: ['what-was-left-out-is-said'], parity: { 'parity.result': ['settings'] } },
+  ),
+  fault(
+    'import-runs-a-disabled-source',
+    ENGINE,
+    ['Effect.map((config) => config.sourcePolicies ?? {})', 'Effect.map(() => ({}))'],
+    {
+      invariants: ['export-for-a-disabled-source', 'source-states', 'what-was-left-out-is-said'],
+      parity: { 'parity.result': ['cut', 'enabled'], 'parity.stored': ['cut', 'enabled', 'refused', 'settings'] },
+    },
+  ),
   fault(
     'any-file-is-an-export',
     IMPORT,
@@ -257,11 +283,7 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
         'source-states',
         'what-was-left-out-is-said',
       ],
-      parity: {
-        'parity.files': ['refused'],
-        'parity.result': ['refused', 'served', 'settings'],
-        'parity.stored': since('refused'),
-      },
+      parity: { 'parity.files': ['refused'], 'parity.result': since('refused'), 'parity.stored': since('refused') },
     },
   ),
   fault(
