@@ -47,6 +47,11 @@ async fn a_file_is_that_of_the_typescript_application() {
             assert_eq!(given, expected, "line {line} of {name}");
         }
         assert_eq!(given, expected, "{name}");
+        assert_eq!(
+            server.told.take(),
+            [Value::Null; 0],
+            "the log says nothing of a file: {name}"
+        );
     }
 }
 

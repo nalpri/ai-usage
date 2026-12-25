@@ -9,7 +9,8 @@ use ai_usage_platform::event_log::{Console, EventLog, Losses, Origin, Outcome};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
-use uuid::Uuid;
+
+use crate::events::is_published;
 
 /// The events that a server told since the last look.
 #[derive(Clone, Default)]
@@ -63,7 +64,7 @@ impl Told {
             let notes = event[NOTES].as_object_mut().unwrap();
             if notes
                 .get("revision")
-                .is_some_and(|name| Uuid::try_parse(name.as_str().unwrap()).is_err())
+                .is_some_and(|name| !is_published(name.as_str().unwrap()))
             {
                 notes.shift_remove("revision");
             }
@@ -83,10 +84,9 @@ impl Told {
         let mut told = self.take();
         // They come in any order, but for those of one request.
         told.sort_by_key(|event| event["boundary"].to_string());
-        let each = told.len() / events;
-        assert_eq!(each, times);
+        assert_eq!(told.len(), times * events, "{told:?}");
         for request in 0..times {
-            let one = (0..events).rev().map(|event| told[event * each + request].clone());
+            let one = (0..events).rev().map(|event| told[event * times + request].clone());
             *self.0.lock().unwrap() = one.collect();
             self.assert(path, exchange, &format!("request {request}"));
         }
@@ -101,8 +101,9 @@ fn shortened(mut event: Value, procedure: &str) -> Value {
         let notes = event["annotations"].as_object_mut().unwrap();
         let mut taken = |name| notes.shift_remove(name).unwrap();
         assert_eq!([taken("caller"), taken("procedure")], ["http", procedure]);
-        if notes["transport"] == "query" {
-            notes.shift_remove("transport");
+        let transport = taken("transport");
+        if transport != "query" {
+            notes.insert("transport".to_owned(), transport);
         }
     }
     json!([

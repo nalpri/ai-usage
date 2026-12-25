@@ -90,6 +90,11 @@ async fn a_file_is_answered_as_by_the_typescript_application() {
         };
         assert_eq!(*engine.files.borrow(), brought, "{name}");
         assert_eq!(waiting(directory.path()), 0, "{name}");
+        assert_eq!(
+            server.told.take(),
+            [Value::Null; 0],
+            "the log says nothing of a file: {name}"
+        );
     }
 }
 

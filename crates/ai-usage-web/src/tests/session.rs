@@ -93,21 +93,32 @@ async fn a_list_that_nobody_waits_for_is_told_as_by_the_typescript_application()
         assert!(left.unwrap_err().is_timeout());
     }
     server.told.assert_each(6, PAGE, abandoned).await;
+
+    // Reads that were given up go on until they may read. Nothing more is told of them.
+    drop(writer);
+    let (status, ..) = answer_of(server.post(PAGE, question)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(server.told.take().len(), 2);
 }
 
 /// The names that the log has for a revision are those of publications. Any other is one that somebody made up.
 #[tokio::test]
 async fn the_log_names_a_revision_that_was_published() {
     const PUBLISHED: &str = "10000000-0000-4000-8000-000000000001";
+    const NO_HYPHENS: &str = "cafecafecafecafecafecafecafecafe";
     let server = Server::of(Store::new(&golden(), "varied")).await;
-    for (asked, told) in [(PUBLISHED, json!(PUBLISHED)), ("192.0.2.7", Value::Null)] {
+    for (asked, told) in [
+        (PUBLISHED, json!(PUBLISHED)),
+        ("192.0.2.7", Value::Null),
+        (NO_HYPHENS, Value::Null),
+    ] {
         let (_, _, body) = answer_of(server.post(PAGE, first_page(asked).to_string())).await;
         assert_eq!(body["error"]["tag"], "RevisionExpired");
         let [list, _] = &server.told.take()[..] else {
             panic!("two events");
         };
         assert_eq!(list["annotations"]["revision"], told);
-        assert!(!list.to_string().contains("192.0.2.7"), "{list}");
+        assert!(told == asked || !list.to_string().contains(asked), "{list}");
     }
 }
 

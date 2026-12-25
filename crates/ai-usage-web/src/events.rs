@@ -123,13 +123,18 @@ pub(crate) struct Listed {
     pub(crate) sessions: u64,
 }
 
+/// Whether a revision has the form that the engine gives them: a UUID with its hyphens.
+pub(crate) fn is_published(revision: &str) -> bool {
+    revision.len() == uuid::fmt::Hyphenated::LENGTH && Uuid::try_parse(revision).is_ok()
+}
+
 impl ListEvent {
     pub(crate) fn begin(log: &EventLog, question: &Question) -> Self {
         let mut event = log
             .begin("web.sessions.read")
             .with("fingerprint", Note::text(&question.fingerprint));
         // The contract takes other names too, and what somebody made up is no matter of the log.
-        if Uuid::try_parse(&question.revision).is_ok() {
+        if is_published(&question.revision) {
             event.note("revision", Note::text(&question.revision));
         }
         Self {

@@ -34,8 +34,9 @@ const stepOf = ({ annotations = {}, children = [], name, outcome }) => [
 /** An event without its moments and its identities, and without what each one says of a request over HTTP. */
 export const shortened = ({ annotations, boundary, error, outcome, services }) => {
   const { caller, procedure, transport, ...notes } = annotations;
-  const changes = transport === 'mutation' ? { transport } : {};
-  return [boundary, outcome, error, { ...notes, ...changes }, services.map(stepOf)];
+  const usual = boundary === 'web.rpc' ? 'query' : undefined;
+  const unusual = transport === usual ? {} : { transport: transport ?? null };
+  return [boundary, outcome, error, { ...notes, ...unusual }, services.map(stepOf)];
 };
 const USUAL = JSON.stringify([['web.rpc', 'success', null, {}, []]]);
 
