@@ -702,16 +702,17 @@ mod tests {
         let mut collector = Collector::new().await;
         let (one, delta) = (&used("one", "1", "alpha"), &used("one", "1", "delta"));
         let (two, other) = (&used("two", "1", "beta"), &used("two", "2", "gamma"));
-        let changed = |change: fn(&mut SkillObservation)| {
-            let mut changed = delta.clone();
+        // Each of them differs in one thing from the one before it.
+        let changed = |known: &SkillObservation, change: fn(&mut SkillObservation)| {
+            let mut changed = known.clone();
             change(&mut changed);
             changed
         };
-        let ended = &changed(|used| used.has_succeeded = Some(true));
-        let dated = &changed(|used| used.at = Instant::from_ms(1).unwrap());
-        let placed = &changed(|used| used.project_path = Some("/work".to_owned()));
-        let found = &changed(|used| used.resolved_path = Some("/work".to_owned()));
-        let asked = &changed(|used| used.has_arguments = Some(true));
+        let ended = &changed(delta, |used| used.has_succeeded = Some(true));
+        let dated = &changed(ended, |used| used.at = Instant::from_ms(1).unwrap());
+        let placed = &changed(dated, |used| used.project_path = Some("/work".to_owned()));
+        let found = &changed(placed, |used| used.resolved_path = Some("/work".to_owned()));
+        let asked = &changed(found, |used| used.has_arguments = Some(true));
         let steps: [(&str, &[&SkillObservation], Option<&[&str]>); 16] = [
             ("the first run", &[one, two], Some(&["one alpha", "two beta"])),
             ("nothing new", &[one, two], Some(&[])),
