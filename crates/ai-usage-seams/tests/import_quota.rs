@@ -159,7 +159,7 @@ fn a_seam_that_cannot_be_reached_answers_nothing() {
 fn file_batch() -> QuotaBatch {
     QuotaBatch {
         items: vec![QuotaItem {
-            observation: observation(),
+            observation: observation().into(),
             source_event_key: Some("line-1".to_owned()),
         }],
         cursors: vec![QuotaCursorUpdate {
