@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_config::sections::source_policies::SourcePolicies;
 use ai_usage_control::bounds::PORTABLE_ROWS;
 use ai_usage_control::identity::{InstanceId, Instant};
@@ -85,6 +85,15 @@ pub(crate) enum Start {
     Skip {
         again: Option<Job>,
     },
+}
+
+/// What follows a run that ended.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Finish {
+    /// The number of the publication request that whoever waits for the run waits for too.
+    pub(crate) request: Option<u64>,
+    /// The Sessions changed, so RTK is asked what it saved there. This job has to be queued.
+    pub(crate) savings: Option<Job>,
 }
 
 impl State {
@@ -172,8 +181,23 @@ impl State {
         self.changed(now);
     }
 
+    /// Whether Sessions changed of which RTK is still to be asked. No report shows them without its answer, whoever asks
+    /// for one.
+    pub(crate) fn holds_publication(&self) -> bool {
+        self.publications.awaits_savings()
+            && self.is_eligible(SourceId::RtkSavings)
+            && self.is_busy(SourceId::RtkSavings)
+    }
+
     /// Queues a job, unless the source has one or must not run.
     pub(crate) fn admit(&mut self, id: SourceId, now: Timestamp) -> Option<Job> {
+        let job = self.enqueue(id, now)?;
+        self.changed(now);
+        Some(job)
+    }
+
+    /// The same as a part of another step.
+    fn enqueue(&mut self, id: SourceId, now: Timestamp) -> Option<Job> {
         let source = self.source_mut(id);
         if !source.is_eligible() || source.phase != JobPhase::None {
             return None;
@@ -183,7 +207,6 @@ impl State {
         source.reason = none();
         let policy_revision = source.policy_revision;
         self.queue_depth += 1;
-        self.changed(now);
         Some(Job {
             source: id,
             policy_revision,
@@ -204,8 +227,8 @@ impl State {
             } else if source.is_eligible() {
                 source.reason = told(ReasonCode::StalePolicy, "A stale queued job was skipped.");
             }
+            let again = if is_stale { self.enqueue(job.source, now) } else { None };
             self.changed(now);
-            let again = if is_stale { self.admit(job.source, now) } else { None };
             return Start::Skip { again };
         }
         source.phase = JobPhase::Running { since: now };
@@ -237,11 +260,25 @@ impl State {
         }
     }
 
-    /// Notes how a run ended. When it changed what is stored, that asks for a publication: the number of the request is
-    /// returned.
-    pub(crate) fn finish(&mut self, id: SourceId, result: &RunResult, now: Timestamp) -> Option<u64> {
+    /// Notes how a run ended. When it changed what is stored, that asks for a publication.
+    ///
+    /// The sources of Sessions and RTK run one after the other, so no Session changes while RTK is asked.
+    pub(crate) fn finish(&mut self, id: SourceId, result: &RunResult, now: Timestamp) -> Finish {
         let has_changed = result.as_ref().is_ok_and(|report| report.has_changed);
-        let request = has_changed.then(|| self.publications.note_change());
+        let mut request = has_changed.then(|| self.publications.note_change());
+        // A machine that was seen in another hour has no other Sessions.
+        let has_other_facts = result
+            .as_ref()
+            .is_ok_and(|report| report.has_changed && report.has_stored)
+            && matches!(id.definition().group, SourceGroup::Sessions { .. });
+        let needs_savings = has_other_facts && self.is_eligible(SourceId::RtkSavings);
+        if needs_savings {
+            self.publications.require_savings();
+        }
+        if id == SourceId::RtkSavings {
+            let awaited = self.publications.note_savings();
+            request = request.or(awaited);
+        }
         let source = self.source_mut(id);
         if let JobPhase::Running { since } = source.phase {
             source.duration_ms = Some(milliseconds(since, now).min(LONGEST_RUN));
@@ -283,8 +320,14 @@ impl State {
                 (LastOutcome::Skipped, told(ReasonCode::ShuttingDown, message))
             }
         };
+        // No state is told in which RTK has to be asked and is not queued.
+        let savings = if needs_savings {
+            self.enqueue(SourceId::RtkSavings, now)
+        } else {
+            None
+        };
         self.changed(now);
-        request
+        Finish { request, savings }
     }
 
     /// Says when the source is due next. `false` when it is not to be collected by itself.
@@ -648,6 +691,34 @@ mod tests {
         };
         assert_eq!(state.snapshot().queue_depth, 1);
         assert_eq!(state.start(again, at(6)), Start::Run);
+    }
+
+    #[test]
+    fn a_step_that_queues_another_job_is_one_step() {
+        let sessions = SourceId::CodexSessions;
+        let mut state = state();
+        for id in [sessions, SourceId::RtkSavings] {
+            state.detect(id, &Detection::of(true), at(1));
+        }
+        let job = state.admit(sessions, at(2)).unwrap();
+        assert_eq!(state.start(job, at(3)), Start::Run);
+        let before = state.snapshot().generation;
+        let changed = RunReport {
+            has_changed: true,
+            has_stored: true,
+            ..RunReport::default()
+        };
+        let savings = state.finish(sessions, &Ok(changed), at(4)).savings.unwrap();
+        assert_eq!(state.snapshot().generation, before + 1);
+        assert!(state.holds_publication());
+        // Nor is there one in between for a job of an older policy.
+        state.set_enabled(SourceId::RtkSavings, false, at(5));
+        assert!(!state.holds_publication());
+        state.set_enabled(SourceId::RtkSavings, true, at(6));
+        let before = state.snapshot().generation;
+        assert!(matches!(state.start(savings, at(7)), Start::Skip { again: Some(_) }));
+        assert_eq!(state.snapshot().generation, before + 1);
+        assert!(state.holds_publication());
     }
 
     #[test]

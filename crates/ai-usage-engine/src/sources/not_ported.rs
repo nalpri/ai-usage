@@ -123,10 +123,6 @@ fn is_name_of_export(name: &[u8]) -> bool {
     }
 }
 
-pub(super) fn rtk(host: &Host) -> Detection {
-    found(host.has_any([|paths| paths.rtk_history]))
-}
-
 pub(super) fn checkouts(host: &Host) -> Detection {
     let missing = "git was not found on PATH, so checkouts cannot be observed.";
     program(host, "git", missing)
@@ -184,7 +180,6 @@ mod tests {
             ),
             (SourceId::CursorSessions, "exports/usage.csv"),
             (SourceId::CursorSessions, "one.csv"),
-            (SourceId::RtkSavings, ".local/share/rtk/history.db"),
             (SourceId::CheckoutsStatus, "programs/git"),
             (SourceId::GithubPullRequests, "programs/gh"),
             (SourceId::JiraIssues, "programs/acli"),
@@ -287,8 +282,8 @@ mod tests {
     #[tokio::test]
     async fn a_run_that_nobody_can_ask_for_stores_nothing() {
         let machine = Fixture::new().await;
-        let source = NotPorted::new(SourceId::RtkSavings, Arc::clone(&machine.host), rtk);
-        let (run, _progress) = run_of(SourceId::RtkSavings);
+        let source = NotPorted::new(SourceId::CheckoutsStatus, Arc::clone(&machine.host), checkouts);
+        let (run, _progress) = run_of(SourceId::CheckoutsStatus);
         assert_eq!(Arc::new(source).run(run).await, Err(RunFailure::InputGone));
     }
 }

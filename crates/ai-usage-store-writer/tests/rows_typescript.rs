@@ -16,8 +16,10 @@ use std::process::{Command, Stdio};
 
 use ai_usage_domain::stored_row::RowMachine;
 use ai_usage_domain::usage_row::UsageRow;
+use ai_usage_store::usage_row::UsageRow as StoredUsageRow;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::rows::import::import_batch;
+use ai_usage_store_writer::rows::local::{list_local_rows, read_local_rows};
 use ai_usage_store_writer::rows::relabel::update_machine_label;
 use older_stores::contents_of;
 use rows_steps::{Step, clock, collected};
@@ -39,6 +41,7 @@ enum Line {
     Done {
         step: Box<Step>,
         answer: Value,
+        local: Vec<Value>,
     },
     Finished {
         outcome: String,
@@ -113,7 +116,7 @@ impl Asked {
                     stores = Some((sequence, store, StoreWriter::open(&copy, &clock()).unwrap()));
                     filled += 1;
                 }
-                Line::Done { step, answer } => {
+                Line::Done { step, answer, local } => {
                     let (sequence, store, copy) = stores.as_mut().unwrap();
                     assert_eq!(step.run(copy), answer, "the answer in sequence {sequence} to {line}");
                     let (rust, typescript) = (contents_of(copy.path()), contents_of(store));
@@ -125,6 +128,11 @@ impl Asked {
                         );
                     }
                     assert_eq!(rust, typescript, "sequence {sequence} after {line}");
+                    assert_eq!(
+                        local_rows_of(copy),
+                        local,
+                        "the rows of sequence {sequence} after {line}"
+                    );
                     count(&mut met, &answer);
                 }
                 Line::Finished { outcome } => {
@@ -141,6 +149,18 @@ impl Asked {
         met.insert("stores".to_owned(), filled);
         met
     }
+}
+
+/// Every row that this machine observed itself, read as one that changed.
+fn local_rows_of(store: &mut StoreWriter) -> Vec<Value> {
+    let versions = list_local_rows(store, "machine-a").unwrap();
+    let row_keys: Vec<String> = versions.iter().map(|version| version.row_key.clone()).collect();
+    let said = |row: &StoredUsageRow| json!([row.date(), row.end_date(), row.source_path()]);
+    let read = read_local_rows(store, "machine-a", &row_keys, said).unwrap();
+    assert!(read.iter().map(|(version, _)| version).eq(&versions));
+    let rows = read.into_iter();
+    rows.map(|(version, said)| json!([version.row_key, version.content_hash, said]))
+        .collect()
 }
 
 /// Counts what the operations did, to see that every rule was met.
