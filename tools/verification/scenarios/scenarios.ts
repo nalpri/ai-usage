@@ -7,6 +7,7 @@ import { cliWorkContext } from './cli-work-context';
 import { collectionCheckouts, collectionCheckoutsWithoutGit } from './collection-checkouts';
 import { collectionClaudeHistories } from './collection-claude-histories';
 import { collectionCodexHistories } from './collection-codex-histories';
+import { collectionCursorExports } from './collection-cursor-exports';
 import { collectionCursorHistories } from './collection-cursor-histories';
 import { collectionDesktopRegistry } from './collection-desktop-registry';
 import { collectionOpencodeHistories } from './collection-opencode-histories';
@@ -58,6 +59,7 @@ export const SCENARIOS: readonly Scenario[] = [
   collectionCodexHistories,
   collectionOpencodeHistories,
   collectionDesktopRegistry,
+  collectionCursorExports,
   collectionCursorHistories,
   collectionCheckouts,
   collectionCheckoutsWithoutGit,
