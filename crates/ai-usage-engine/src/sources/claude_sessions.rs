@@ -272,7 +272,8 @@ mod tests {
                 holder.execute_batch("ROLLBACK").unwrap();
             };
             let (result, ()) = tokio::join!(used.run(), leaving);
-            // When it is seen at all, it is told: the home is gone, or a directory went away while it was listed.
+            // The home is gone, or it went away while it was listed, or its transcripts could not be read any more. A report
+            // without any has a warning too, be it the one about the settings alone.
             let unlisted = Cause::new("LocalHistoryError").with_operation("readDir");
             match result {
                 Ok(report) => assert_ne!(report.warnings, []),
