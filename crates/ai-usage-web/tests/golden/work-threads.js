@@ -31,7 +31,7 @@ const [
 
 const ORIGIN = 'http://127.0.0.1:3000';
 /** A longer list is written as its digest, and so is a longer task: there are many of them. */
-const MAXIMUM_WRITTEN_BYTES = { detail: 2000, list: 7000 };
+const MAXIMUM_WRITTEN_BYTES = { detail: 4000, list: 7000 };
 /** What no list reads: the commands that were sent, and the quotas. */
 const NOT_READ = ['provider_quota_', 'work_thread_commands'];
 /** Texts of JSON that are written as what they hold. */
