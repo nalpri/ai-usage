@@ -238,6 +238,9 @@ const eventOf = (row: Row): string => {
   return [kind, ...states, key, reason, ...(seen as readonly JsonValue[])].filter((word) => word !== null).join(', ');
 };
 
+/** The store tells how far a rollout was read by its path, below the home of the implementation that was recorded. */
+const WITHOUT_PLACES = "DELETE FROM provider_quota_source_state WHERE cursor_key LIKE '/work/home/%'";
+
 /** Whoever works on a task tells the engine, which answers each time whether that was done, or why it was not. */
 export const engineWorkCommands: Scenario = {
   cases: [
@@ -515,7 +518,7 @@ export const engineWorkCommands: Scenario = {
     },
   ],
   fixture: {
-    files: { ...machineFiles, ...prepared('work-tasks') },
+    files: { ...machineFiles, ...prepared('work-tasks', WITHOUT_PLACES) },
     id: 'engine.work-commands',
     tools: {},
     version: 1,
