@@ -453,8 +453,9 @@ Why any other command, publication or run of a source failed is in the
 [log of events](architecture.md#reading-the-logs), as with the TypeScript engine.
 The same holds for the operations of `ai-usage-web`. It writes
 `Operation <name> failed: <cause>` on standard error only for a failure that the
-operation does not declare, which is a defect, and for tasks that no page can show,
-whose answer refers to that line.
+operation does not declare, which is a defect, for tasks that no page can show,
+whose answer refers to that line, and for a change of a task that nobody recorded:
+neither the answer nor the event says why.
 
 These lines on standard error are only of this engine:
 
