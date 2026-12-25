@@ -63,6 +63,22 @@ export const decodeFiles = (value: unknown): Fixture['files'] => {
   return files;
 };
 
+/**
+ * The fixture is laid out on the host, before there is a sandbox. What lies below a link would be written where
+ * it leads.
+ */
+const assertNoPlaceBehindLink = ({ files, links = {} }: Fixture): void => {
+  const placesOf = (entries: Readonly<Record<string, unknown>>) =>
+    Object.keys(entries).map((relativePath) => path.resolve('/', relativePath));
+  const linked = placesOf(links);
+  for (const place of [...placesOf(files), ...linked]) {
+    const above = linked.find((directory) => place.startsWith(`${directory}/`));
+    if (above !== undefined) {
+      throw new VerificationRefusal('fixture.path-escape', `The way to ${place} leads over the link ${above}.`);
+    }
+  }
+};
+
 /** Every refusal happens here, before a directory exists or a process starts. */
 export const decodeFixture = (value: unknown): Fixture => {
   const fixture = decodeRecord(Fixture, value, 'fixture.invalid', 'The fixture');
@@ -83,6 +99,7 @@ export const decodeFixture = (value: unknown): Fixture => {
       throw new VerificationRefusal('fixture.invalid', `The fixture has no file ${place.sameFileAs} to give a name.`);
     }
   }
+  assertNoPlaceBehindLink(fixture);
   return fixture;
 };
 

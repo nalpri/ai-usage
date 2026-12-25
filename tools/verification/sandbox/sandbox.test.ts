@@ -94,6 +94,8 @@ describe('a fixture', () => {
     ['a mode that is none', { files: { a: { content: '', mode: '0640' } } }, 'fixture.invalid'],
     ['a link outside of it', { links: { '../a': { to: 'b' } } }, 'fixture.path-escape'],
     ['another name of a file that is not there', { links: { a: { sameFileAs: 'b' } } }, 'fixture.invalid'],
+    ['a file below a link', { files: { 'a/b/c': { content: '' } }, links: { a: { to: '/' } } }, 'fixture.path-escape'],
+    ['a link below a link', { links: { 'a/': { to: '/' }, 'b/../a//b': { to: 'c' } } }, 'fixture.path-escape'],
     [
       'an addition to a file that is not there',
       { files: { a: { appended: true, content: '' } } },
