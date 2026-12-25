@@ -46,6 +46,8 @@ impl CodexSessions {
         Ok(Some(Collected {
             row_count: collection.row_count(),
             harness_key: "codex",
+            turns: None,
+            reproduced: Vec::new(),
             retired_session_ids: std::mem::take(&mut collection.retired_session_ids),
             launches: Vec::new(),
             skills: Some(std::mem::take(&mut collection.skill_evidence)),

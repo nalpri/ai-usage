@@ -20,16 +20,18 @@ fn without_proof(answer: &Value) -> Value {
     answer
 }
 
+/// The dates of the moment. Those of the files are all of June 2026.
+pub(crate) fn without_dates(mut rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    for column in rows.iter_mut().flatten() {
+        if column.starts_with("Text(\"20") && !column.starts_with("Text(\"2026-06") {
+            "a date".clone_into(column);
+        }
+    }
+    rows
+}
+
 /// The rows and the machines of the store, without the dates of the moment and without where a row is.
 fn stored(machine: &Machine) -> Vec<Vec<Vec<String>>> {
-    let without_dates = |mut rows: Vec<Vec<String>>| {
-        for column in rows.iter_mut().flatten() {
-            if column.starts_with("Text(\"20") && !column.starts_with("Text(\"2026-06") {
-                "a date".clone_into(column);
-            }
-        }
-        rows
-    };
     ["usage_rows", "usage_row_enrichments", "usage_machine_fleet_order"]
         .into_iter()
         .map(|table| without_dates(rows_of(machine, table)))

@@ -85,23 +85,14 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         include_cursor: true,
     };
     // How many sources the answer tells, with the report that is served.
-    let disabling = Command::SetSourceEnabled {
-        enabled: false,
-        source_id: SourceId::CursorSessions,
-    };
     for (command, expected) in [
         (Command::RunSource { source_id: CODEX }, Ok(None)),
         // There is nothing to collect.
         (Command::RunSource { source_id: savings }, Err(ErrorCode::CommandFailed)),
         (Command::Publish, Ok(Some(0))),
         // Four harnesses and the savings.
-        (report.clone(), Ok(Some(5))),
-        // From here on there are Sessions that this engine does not collect yet.
-        (Command::DetectAll, Ok(None)),
-        (report.clone(), Err(ErrorCode::CommandFailed)),
-        // Nobody expects those of a source that is disabled.
-        (disabling, Ok(None)),
         (report, Ok(Some(5))),
+        (Command::DetectAll, Ok(None)),
         (Command::CollectFreshQuota, Ok(Some(3))),
     ] {
         let client = &client;
@@ -118,11 +109,6 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             assert_eq!(output, Output::None);
             None
         };
-        if command == Command::DetectAll {
-            let exports = machine.path("installation/.ai-usage/cursor-exports");
-            std::fs::create_dir_all(&exports).unwrap();
-            std::fs::write(exports.join("0123456789ab-usage.csv"), "").unwrap();
-        }
         let run = Execution::new(command.clone(), 5);
         let ended = client.complete(&run, &CancellationToken::new()).await;
         let ended = match ended {
@@ -145,39 +131,7 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         assert_eq!(outcome, expected, "{command:?}");
     }
     assert_eq!(machine.conversations(), asked + 3);
-    let said = "usage-engine commandFailure=collect-fresh-report reason=not-ported\n";
-    assert_eq!(engine.stop().await, (Some(0), said.to_owned()));
-}
-
-/// The engine that serves noted that an export of Cursor is there, which it does not collect.
-#[tokio::test]
-async fn an_export_that_is_gone_refuses_no_report() {
-    let machine = Machine::new(&answering());
-    let export = machine.path("installation/.ai-usage/cursor-exports/0123456789ab-usage.csv");
-    std::fs::create_dir_all(export.parent().unwrap()).unwrap();
-    std::fs::write(&export, "").unwrap();
-    let engine = machine.serve().await;
-    let report = async || {
-        let command = Command::CollectFreshReport {
-            harness: None,
-            include_cursor: true,
-        };
-        let run = Execution::new(command, 5);
-        let ended = machine.client().complete(&run, &CancellationToken::new()).await;
-        ended.map(|_| ()).map_err(|error| error.code())
-    };
-    for _ in 0..2 {
-        assert_eq!(report().await, Err(ErrorCode::CommandFailed));
-    }
-    std::fs::remove_file(export).unwrap();
-    assert_eq!(report().await, Ok(()));
-    let sources = machine.status().await.source_control.sources;
-    let left_out = sources
-        .iter()
-        .find(|entry| entry.id == SourceId::CursorSessions)
-        .unwrap();
-    assert_eq!(left_out.availability, Availability::NotDetected);
-    assert_eq!(engine.stop().await.0, Some(0));
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
 
 #[tokio::test]

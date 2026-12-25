@@ -7,6 +7,8 @@
 //! ```
 #![allow(clippy::panic, clippy::unwrap_used, reason = "helpers of the tests below")]
 
+#[path = "live/exports.rs"]
+mod exports;
 mod handed;
 #[path = "live/merges.rs"]
 mod merges;

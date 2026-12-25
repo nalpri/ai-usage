@@ -42,6 +42,8 @@ impl OpencodeSessions {
         Ok(Some(Collected {
             row_count: collection.row_count(),
             harness_key: "opencode",
+            turns: None,
+            reproduced: Vec::new(),
             retired_session_ids: std::mem::take(&mut collection.retired_session_ids),
             launches: Vec::new(),
             skills: None,

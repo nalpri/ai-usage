@@ -13,6 +13,7 @@ mod engine;
 mod events;
 mod executor;
 mod handed_files;
+mod kept_exports;
 mod log_settings;
 mod maintenance;
 mod merges;

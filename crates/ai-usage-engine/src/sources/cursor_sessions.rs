@@ -1,26 +1,25 @@
-//! The Sessions of Cursor, from the databases that it keeps on this machine.
-//!
-//! An export of its usage says more than they do, and is not read yet. Where there is one, the source says that it leaves
-//! Cursor out, as a Session without it would be another one.
+//! The Sessions of Cursor, from the databases that it keeps on this machine and from the exports of its usage: those that
+//! the configuration names, and those that the application keeps.
 
-use std::io;
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::paths::resolve_from;
 use ai_usage_control::source_control::Availability;
 use ai_usage_domain::instant::Instant;
-use ai_usage_sources::cursor_sessions::{self, CursorCollection, CursorPlaces};
+use ai_usage_platform::time_zone;
+use ai_usage_sources::cursor_sessions::{self, CursorCollection, CursorExports, CursorPlaces, ReconcileRules};
 use ai_usage_sources::input::HistoryError;
 use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
 use super::session_rows::{Collected, Memory, collect};
 use super::{Detection, Host, Lane, Run, RunResult, Source};
+use crate::kept_exports::KeptExports;
 
 const SOURCE: SourceId = SourceId::CursorSessions;
-/// Entries of the directory in which the application keeps exports of Cursor.
-const MOST_EXPORTS: usize = 4096;
 
 pub(super) struct CursorSessions {
     host: Arc<Host>,
@@ -37,30 +36,58 @@ impl CursorSessions {
         }
     }
 
-    /// Whether an export is there: where the configuration says, or one that the application keeps. `None` when that cannot
-    /// be told.
-    fn has_export(&self) -> Option<bool> {
+    /// The exports to read, whether they are there or not. `None` when nobody can tell: the configuration makes no sense,
+    /// or the copies of the application are not as it made them.
+    fn exports(&self) -> Option<CursorExports> {
         let files = &self.host.files;
-        let has_kept_one = has_export(&files.resolve(".ai-usage/cursor-exports")).ok()?;
         let settings = files.read_effective().ok()?.cursor.unwrap_or_default();
+        let kept = KeptExports::of(files.installation()).paths().ok()?;
+        let named = settings.usage_export_paths.into_iter().flatten();
+        let named = named.map(|path| files.resolve(&path)).chain(kept);
+        // A file with two names is read twice.
+        let mut seen = HashSet::new();
+        let once = named.filter(|path| seen.insert(path.clone().into_os_string()));
+        let without_dots = |path: PathBuf| resolve_from(Path::new("/"), &path);
         let directory = settings.usage_export_dir.filter(|directory| !directory.is_empty());
-        let mut configured = settings.usage_export_paths.into_iter().flatten().chain(directory);
-        Some(has_kept_one || configured.any(|path| files.resolve(&path).exists()))
+        let usual = ReconcileRules::default();
+        Some(CursorExports {
+            files: once.map(without_dots).collect(),
+            directory: directory.map(|directory| without_dots(files.resolve(&directory))),
+            user: settings.user,
+            rules: ReconcileRules {
+                gap_ms: settings.cluster_gap_ms.unwrap_or(usual.gap_ms),
+                longest_session_ms: settings.max_session_span_ms.unwrap_or(usual.longest_session_ms),
+                lead_ms: settings.reconcile_window_ms.unwrap_or(usual.lead_ms),
+            },
+        })
     }
 
-    /// `None` when there is nothing to read any more, or an export.
+    fn detection(&self, exports: Option<&CursorExports>) -> Detection {
+        let Some(exports) = exports else {
+            return Detection::with(Availability::Misconfigured);
+        };
+        let mut exports = exports.files.iter().chain(&exports.directory);
+        Detection::of(self.places.exists() || exports.any(|path| path.exists()))
+    }
+
+    /// `None` when there is nothing to read any more.
     fn read(
         &self,
         now: Instant,
         cancellation: &CancellationToken,
     ) -> Result<Option<Collected<CursorCollection>>, HistoryError> {
-        if !self.detect().is_detected() {
+        let exports = self.exports();
+        let is_there = self.detection(exports.as_ref()).is_detected();
+        let Some(exports) = exports.filter(|_| is_there) else {
             return Ok(None);
-        }
-        let mut collection = cursor_sessions::collect(&self.places, now, cancellation)?;
+        };
+        let mut collection =
+            cursor_sessions::collect(&self.places, &exports, &time_zone::of_host(), now, cancellation)?;
         Ok(Some(Collected {
             row_count: collection.row_count(),
             harness_key: "cursor",
+            turns: collection.turns,
+            reproduced: std::mem::take(&mut collection.reproduced),
             // One that is gone may have been deleted, and what it used was used.
             retired_session_ids: Vec::new(),
             launches: Vec::new(),
@@ -87,11 +114,7 @@ impl Source for CursorSessions {
     }
 
     fn detect(&self) -> Detection {
-        match self.has_export() {
-            None => Detection::with(Availability::Misconfigured),
-            Some(true) => Detection::with(Availability::Unsupported),
-            Some(false) => Detection::of(self.places.exists()),
-        }
+        self.detection(self.exports().as_ref())
     }
 
     fn run(self: Arc<Self>, run: Run) -> BoxFuture<'static, RunResult> {
@@ -99,63 +122,36 @@ impl Source for CursorSessions {
     }
 }
 
-/// Whether the application keeps an export in its `directory`, which it makes for the first one. An import that was killed
-/// leaves another file there. An export with a name that the application did not give is not one to leave out in silence.
-fn has_export(directory: &Path) -> io::Result<bool> {
-    let kept = match directory.symlink_metadata() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        kept => kept?,
-    };
-    // The application makes no link.
-    if !kept.is_dir() {
-        return Err(io::ErrorKind::NotADirectory.into());
-    }
-    let mut has_export = false;
-    for (index, entry) in directory.read_dir()?.enumerate() {
-        let name = entry?.file_name();
-        if index == MOST_EXPORTS {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        if let Some((name, extension)) = name.as_encoded_bytes().split_last_chunk::<4>()
-            && extension.eq_ignore_ascii_case(b".csv")
-        {
-            if !is_name_of_export(name) {
-                return Err(io::ErrorKind::InvalidFilename.into());
-            }
-            has_export = true;
-        }
-    }
-    Ok(has_export)
-}
-
-/// The digest of an export, or the start of it and the name that the file had.
-fn is_name_of_export(name: &[u8]) -> bool {
-    let is_digest = |digest: &[u8]| digest.iter().all(u8::is_ascii_hexdigit);
-    let is_plain = |byte: &u8| byte.is_ascii_alphanumeric() || b"._-".contains(byte);
-    match name.split_at_checked(12) {
-        Some((digest, [b'-', name @ ..])) => is_digest(digest) && !name.is_empty() && name.iter().all(is_plain),
-        _ => name.len() == 64 && is_digest(name),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
-    use std::path::PathBuf;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt as _;
 
+    use jiff::Timestamp;
     use rusqlite::Connection;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
+    use crate::private_directory::ensure;
     use crate::sources::RunFailure;
     use crate::sources::fixture::{Fixture, run_of};
 
-    const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ABCDEF";
+    const KEPT: &str = ".ai-usage/cursor-exports";
+    const COLUMNS: &str =
+        "Date,User,Kind,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost";
 
-    fn write(path: &Path) {
+    fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "").unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// A request of so many tokens, at this minute.
+    fn request(minute: u32, tokens: u64) -> String {
+        format!("2026-07-14T08:{minute:02}:00.000Z,one@example.com,Included,gpt-5,0,{tokens},0,0,0.1")
+    }
+
+    fn export(requests: &[String]) -> String {
+        format!("{COLUMNS}\n{}\n", requests.join("\n"))
     }
 
     /// A machine that Cursor is used on.
@@ -183,6 +179,40 @@ mod tests {
                 .execute_batch("CREATE TABLE cursorDiskKV (key, value)")
                 .unwrap();
             database
+        }
+
+        fn configure(&self, settings: &Value) {
+            let settings = json!({ "cursor": settings }).to_string();
+            fs::write(self.machine.host.files.installation_config(), settings).unwrap();
+        }
+
+        /// The application keeps a copy of an export.
+        fn keep(&self, name: &str, text: &str) {
+            let directory = self.machine.host.files.resolve(KEPT);
+            ensure(
+                &directory
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .canonicalize()
+                    .unwrap()
+                    .join(KEPT),
+            )
+            .unwrap();
+            fs::write(directory.join(name), text).unwrap();
+            fs::set_permissions(directory.join(name), Permissions::from_mode(0o600)).unwrap();
+        }
+
+        /// The tokens of each Session of the store that counts, with the start of the ones that no conversation has.
+        fn tokens(&self) -> Vec<(String, u64)> {
+            let store = Connection::open(self.machine.path("store/usage.sqlite")).unwrap();
+            let query = "SELECT coalesce(source_session_id, json_extract(row_json, '$.date')),
+                    json_extract(row_json, '$.tokenTotal')
+                FROM usage_rows WHERE status = 'active' ORDER BY 1";
+            let mut statement = store.prepare(query).unwrap();
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
         }
 
         fn availability(&self) -> Availability {
@@ -277,86 +307,136 @@ mod tests {
         assert_eq!(used.run().await.unwrap().output_count, 1);
     }
 
-    /// The Sessions of the database would be stored with less than the export says of them.
+    /// A conversation that began at this minute, of which Cursor counted nothing.
+    fn begin(database: &Connection, conversation: &str, minute: i64) {
+        let started: Timestamp = "2026-07-14T08:00:00Z".parse().unwrap();
+        let started = started.as_millisecond() + minute * 60_000;
+        let write = |kind: &str, value: Value| {
+            let statement = "INSERT INTO cursorDiskKV VALUES (? || ?, ?)";
+            let ending = if kind == "bubbleId:" { ":q" } else { "" };
+            database
+                .execute(statement, (kind, format!("{conversation}{ending}"), value.to_string()))
+                .unwrap();
+        };
+        write("composerData:", json!({ "createdAt": started }));
+        write("bubbleId:", json!({ "type": 1, "text": "Fix the login form" }));
+    }
+
+    fn at(minute: u32) -> String {
+        format!("2026-07-14T08:{minute:02}:00.000Z")
+    }
+
+    /// Files that the configuration names, then the copies of the application, then the files of a directory. The first one
+    /// that tells of a request is the one that a Session is from.
     #[tokio::test]
-    async fn cursor_is_left_out_where_an_export_is() {
-        for input in [
-            ".ai-usage/cursor-exports/0123456789aB-usage_2.of-May.CSV",
-            &format!(".ai-usage/cursor-exports/{DIGEST}.csv"),
-            "exports/usage.csv",
-            "one.csv",
-        ] {
-            let used = Used::new().await;
-            answer(&used.create(), "one", 5);
-            let exports = json!({ "cursor": { "usageExportDir": "exports", "usageExportPaths": ["one.csv"] } });
-            fs::write(used.machine.host.files.installation_config(), exports.to_string()).unwrap();
-            // An import was killed.
-            write(&used.machine.path(".ai-usage/cursor-exports/.cursor-1-one.tmp"));
-            assert_eq!(used.availability(), Availability::Detected);
-            write(&used.machine.path(input));
-            assert_eq!(used.availability(), Availability::Unsupported, "{input}");
-            assert_eq!(used.run().await, Err(RunFailure::InputGone));
-            assert_eq!(used.stored(), []);
-        }
+    async fn every_export_is_read_once_and_in_its_turn() {
+        let used = Used::new().await;
+        let resolve = |name: &str| used.machine.host.files.resolve(name);
+        // The same place, and a third name for it that the application takes for another one.
+        let absolute = format!("{}/./one.csv", resolve("").display());
+        used.configure(&json!({
+            "usageExportDir": "exports",
+            "usageExportPaths": ["one.csv", "./one.csv", absolute, absolute],
+        }));
+        assert_eq!(used.availability(), Availability::NotDetected);
+        write(
+            &resolve("exports/usage.csv"),
+            &export(&[request(0, 1), request(20, 2), request(40, 4)]),
+        );
+        write(&resolve("exports/usage.txt"), "none");
+        assert_eq!(used.availability(), Availability::Detected);
+        used.keep("0123456789ab-usage.csv", &export(&[request(20, 2), request(40, 4)]));
+        let nonsense = "2026-07-14,one,Included,gpt-5,0,many,0,0,0".to_owned();
+        write(&resolve("one.csv"), &export(&[request(40, 4), nonsense]));
+        let done = used.run().await.unwrap();
+        assert_eq!(done.output_count, 3);
+        let told: Vec<_> = done
+            .warnings
+            .iter()
+            .filter_map(|warning| warning.message.as_deref())
+            .collect();
+        assert_eq!(
+            told,
+            ["Cursor sessions rejected 2 local records as incomplete or malformed."]
+        );
+
+        let store = Connection::open(used.machine.path("store/usage.sqlite")).unwrap();
+        let query = "SELECT json_extract(row_json, '$.source.artifactPath') FROM usage_rows
+            ORDER BY json_extract(row_json, '$.date')";
+        let mut statement = store.prepare(query).unwrap();
+        let names = statement.query_map([], |row| row.get::<_, String>(0)).unwrap();
+        let names: Vec<_> = names
+            .map(|path| Path::new(&path.unwrap()).file_name().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, ["usage.csv", "0123456789ab-usage.csv", "one.csv"]);
+    }
+
+    /// The counters of an export take the place of those that Cursor wrote down, and the requests of nobody go to the
+    /// conversation that they were of once it is found.
+    #[tokio::test]
+    async fn requests_go_to_their_conversations() {
+        let used = Used::new().await;
+        used.keep("0123456789ab-usage.csv", &export(&[request(0, 5), request(30, 7)]));
+        assert_eq!(used.run().await.unwrap().output_count, 2);
+        assert_eq!(used.tokens(), [(at(0), 5), (at(30), 7)]);
+
+        let database = used.create();
+        begin(&database, "one", 0);
+        begin(&database, "two", 30);
+        let done = used.run().await.unwrap();
+        assert_eq!((done.output_count, done.warnings), (2, Vec::new()));
+        assert_eq!(used.tokens(), [("one".to_owned(), 5), ("two".to_owned(), 7)]);
+
+        // Its requests are of nobody again, and count once.
+        database
+            .execute_batch("DELETE FROM cursorDiskKV WHERE key LIKE '%one%'")
+            .unwrap();
+        used.run().await.unwrap();
+        assert_eq!(used.tokens(), [(at(0), 5), ("two".to_owned(), 7)]);
+    }
+
+    #[tokio::test]
+    async fn an_export_that_makes_no_sense_changes_nothing() {
+        let used = Used::new().await;
+        begin(&used.create(), "one", 0);
+        used.keep("0123456789ab-usage.csv", &export(&[request(0, 5), request(30, 7)]));
+        used.run().await.unwrap();
+        let stored = used.tokens();
+        used.keep("0123456789ac-usage.csv", "Date,User,Kind,Model,Cost\n");
+        assert_eq!(codes(used.run().await), ["parseCursorCsv"]);
+        assert_eq!(used.tokens(), stored);
+        // Without the database an export would say that nobody made these requests.
+        fs::remove_file(used.machine.host.files.resolve(KEPT).join("0123456789ac-usage.csv")).unwrap();
+        fs::write(used.database(), "no database").unwrap();
+        assert_eq!(codes(used.run().await), ["openDatabase", "cursorCsv.deferred"]);
+        assert_eq!(used.tokens(), stored);
     }
 
     #[tokio::test]
     async fn exports_that_cannot_be_looked_for_are_not_said_to_be_missing() {
-        type Hide = fn(&Path);
-        let hidden: [(&str, Hide); 8] = [
-            ("ai-usage.config.json", |path| fs::write(path, "{").unwrap()),
-            (".ai-usage/cursor-exports", |path| {
-                write(&path.join(format!("{DIGEST}.csv")));
-                write(&path.join("usage.csv"));
+        type Hide = fn(&Used);
+        let hidden: [(&str, Hide); 4] = [
+            ("no configuration", |used| {
+                fs::write(used.machine.host.files.installation_config(), "{").unwrap();
             }),
-            (".ai-usage/cursor-exports", |path| {
-                write(&path.join("0123456789ab-.csv"));
+            ("another name", |used| used.keep("usage.csv", "")),
+            ("a copy that others may read", |used| {
+                used.keep("0123456789ab-usage.csv", COLUMNS);
+                let copy = used.machine.host.files.resolve(KEPT).join("0123456789ab-usage.csv");
+                fs::set_permissions(copy, Permissions::from_mode(0o644)).unwrap();
             }),
-            (".ai-usage/cursor-exports", |path| {
-                for index in 0..=MOST_EXPORTS {
-                    write(&path.join(format!(".cursor-{index}.tmp")));
-                }
+            ("a directory that others may read", |used| {
+                used.keep("0123456789ab-usage.csv", COLUMNS);
+                let directory = used.machine.host.files.resolve(KEPT);
+                fs::set_permissions(directory, Permissions::from_mode(0o755)).unwrap();
             }),
-            (".ai-usage/cursor-exports", |path| {
-                write(&path.join(format!("{DIGEST}.csv")));
-                fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
-            }),
-            (".ai-usage/cursor-exports", |path| symlink("nowhere", path).unwrap()),
-            (".ai-usage/cursor-exports", write),
-            (".ai-usage", write),
         ];
-        for (name, hide) in hidden {
+        for (what, hide) in hidden {
             let used = Used::new().await;
             answer(&used.create(), "one", 5);
-            let path = used.machine.host.files.resolve(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            hide(&path);
-            let found = used.availability();
-            if path.is_dir() {
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-            }
-            assert_eq!(found, Availability::Misconfigured, "{name}");
-        }
-    }
-
-    #[test]
-    fn an_export_has_the_name_that_the_application_gave_it() {
-        for (name, is_one) in [
-            (DIGEST, true),
-            (DIGEST.trim_start_matches('0'), false),
-            (&format!("{DIGEST}0"), false),
-            (&DIGEST.replace('f', "g"), false),
-            ("0123456789ab-a", true),
-            ("0123456789ab-A.b_c-0", true),
-            ("0123456789ab-", false),
-            ("0123456789ab-a b", false),
-            ("0123456789ab-é", false),
-            ("0123456789ag-a", false),
-            ("0123456789a-ab", false),
-            ("0123456789ab", false),
-            ("", false),
-        ] {
-            assert_eq!(is_name_of_export(name.as_bytes()), is_one, "{name}");
+            hide(&used);
+            assert_eq!(used.availability(), Availability::Misconfigured, "{what}");
+            assert_eq!(used.run().await, Err(RunFailure::InputGone), "{what}");
         }
     }
 
@@ -364,11 +444,33 @@ mod tests {
     #[tokio::test]
     async fn an_empty_name_is_no_directory_of_exports() {
         let used = Used::new().await;
-        fs::write(
-            used.machine.host.files.installation_config(),
-            json!({ "cursor": { "usageExportDir": "" } }).to_string(),
-        )
-        .unwrap();
+        used.configure(&json!({ "usageExportDir": "" }));
         assert_eq!(used.availability(), Availability::NotDetected);
+    }
+
+    #[tokio::test]
+    async fn the_rules_of_the_configuration_hold() {
+        let used = Used::new().await;
+        begin(&used.create(), "one", 10);
+        used.configure(&json!({
+            "clusterGapMs": 120_000,
+            "maxSessionSpanMs": 240_000,
+            "reconcileWindowMs": 60_000,
+            "user": "one@example.com",
+        }));
+        let of_another = request(11, 1000).replace("one@", "two@");
+        let requests = [
+            request(8, 1),
+            request(9, 2),
+            request(14, 4),
+            of_another,
+            request(15, 8),
+            request(17, 16),
+            request(20, 32),
+        ];
+        used.keep("0123456789ab-usage.csv", &export(&requests));
+        used.run().await.unwrap();
+        let expected = [(at(8), 1), (at(15), 24), (at(20), 32), ("one".to_owned(), 6)];
+        assert_eq!(used.tokens(), expected);
     }
 }

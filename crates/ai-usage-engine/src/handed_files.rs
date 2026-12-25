@@ -1,9 +1,9 @@
 //! The files that commands name. One that the web server left in the inbox belongs to the engine: it is gone when the
 //! command has ended, and when the command never runs. One that a person named at the terminal stays where it is.
 
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::Metadata;
 use std::io::{self, Read as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,7 +12,6 @@ use ai_usage_control::bounds::PORTABLE_BYTES;
 use ai_usage_control::command::{Command, FileInput};
 use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_platform::event_log::EventLog;
-use rustix::fs::OFlags;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::events;
@@ -66,6 +65,11 @@ impl Document {
     /// Without the mark that some programs put before a text.
     pub(crate) fn text(&self) -> &str {
         self.text.strip_prefix('\u{feff}').unwrap_or(&self.text)
+    }
+
+    /// As it is in the file.
+    pub(crate) fn content(&self) -> &[u8] {
+        self.text.as_bytes()
     }
 }
 
@@ -173,7 +177,7 @@ fn read_whole(path: &Path, is_safe: impl Fn(&Metadata) -> bool) -> Result<Docume
         Ok((identity(&found), found.len()))
     };
     let before = judge(std::fs::symlink_metadata(path)?)?;
-    let mut file = open(path)?;
+    let mut file = private_file::open(path)?;
     let mut bytes = Vec::new();
     // It may have grown since.
     file.by_ref().take(before.1 + 1).read_to_end(&mut bytes)?;
@@ -190,24 +194,27 @@ fn read_whole(path: &Path, is_safe: impl Fn(&Metadata) -> bool) -> Result<Docume
     })
 }
 
-fn open(path: &Path) -> io::Result<File> {
-    // A pipe that nobody writes to would never be opened, and a link may lead anywhere.
-    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits().cast_signed())
-        .open(path)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::fs::Permissions;
+    use std::fs::{OpenOptions, Permissions};
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use ai_usage_control::identity::HandoffId;
 
     use super::*;
     use crate::recovery::tests::paths;
+
+    impl Document {
+        /// Of a file that is nowhere.
+        pub(crate) fn of(text: &str) -> Self {
+            Self {
+                bytes: u64::try_from(text.len()).unwrap(),
+                digest: sha256_hex(text),
+                identity: (0, 0),
+                text: text.to_owned(),
+            }
+        }
+    }
 
     /// A machine with an inbox and a place of its own files.
     pub(crate) struct Place {

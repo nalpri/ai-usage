@@ -42,6 +42,8 @@ impl ClaudeSessions {
         Ok(Some(Collected {
             row_count: collection.row_count(),
             harness_key: "claude",
+            turns: None,
+            reproduced: Vec::new(),
             retired_session_ids: std::mem::take(&mut collection.retired_session_ids),
             launches: std::mem::take(&mut collection.launch_evidence),
             skills: Some(std::mem::take(&mut collection.skill_evidence)),

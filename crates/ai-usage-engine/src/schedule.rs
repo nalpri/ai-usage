@@ -86,12 +86,12 @@ pub(crate) enum Collecting {
 /// What a client may ask for. A run that changes what is stored is over once that is published.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Demand {
-    /// Looks whether this engine leaves out the input of a source, and runs nothing.
-    Look(SourceId),
     Publish,
     /// Publishes, unless the report has every change and answers every request.
     PublishOwed,
     Run(SourceId),
+    /// Looks for the input of a source, which has just come, and runs it.
+    DetectAndRun(SourceId),
     RunAllEnabled,
     /// Looks for the input of every source again, and runs those that have one.
     DetectAll,
@@ -262,11 +262,6 @@ fn join(waiting: &mut Vec<Waiter>) -> oneshot::Receiver<Result<Ended, Publicatio
     joined
 }
 
-/// Whether a report lacks the source though its input is there. Whoever disables a source does not expect it.
-pub(crate) fn is_left_out(source: &SourceEntry) -> bool {
-    source.policy == Policy::Enabled && source.availability == Availability::Unsupported
-}
-
 /// The answer to whoever has nothing to wait for.
 fn answered(ended: Ended) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
     let (waiter, waiting) = oneshot::channel();
@@ -391,25 +386,26 @@ impl Scheduler {
     async fn answer(&mut self, Request { demand, answer }: Request) {
         let is_on_demand = self.collecting == Collecting::OnDemand;
         let has_to_look = |source| match demand {
+            Demand::DetectAndRun(_) => true,
             Demand::Run(_) => is_on_demand,
             Demand::SetEnabled(_, true) => is_on_demand && self.state.entry(source).policy == Policy::Disabled,
             Demand::SetEnabled(_, false)
-            | Demand::Look(_)
             | Demand::Publish
             | Demand::PublishOwed
             | Demand::RunAllEnabled
             | Demand::DetectAll => false,
         };
-        if let Demand::Run(source) | Demand::SetEnabled(source, _) = demand
+        if let Demand::Run(source) | Demand::DetectAndRun(source) | Demand::SetEnabled(source, _) = demand
             && has_to_look(source)
         {
             self.detect(source, Trigger::Manual).await;
         }
         let runs = match demand {
             Demand::Publish | Demand::PublishOwed => Vec::new(),
-            Demand::Look(source) => vec![self.look(source).await],
-            Demand::Run(source) if self.state.is_eligible(source) => vec![self.demand(source)],
-            Demand::Run(source) => vec![self.refuse(source)],
+            Demand::Run(source) | Demand::DetectAndRun(source) if self.state.is_eligible(source) => {
+                vec![self.demand(source)]
+            }
+            Demand::Run(source) | Demand::DetectAndRun(source) => vec![self.refuse(source)],
             Demand::RunAllEnabled if !is_on_demand => {
                 let eligible = self
                     .ids()
@@ -450,7 +446,7 @@ impl Scheduler {
                 Owed::Running(request) => Some(self.await_publication(request)),
                 Owed::Publication => Some(self.demand_publication()),
             },
-            Demand::Look(_) | Demand::Run(_) | Demand::RunAllEnabled | Demand::DetectAll => None,
+            Demand::Run(_) | Demand::DetectAndRun(_) | Demand::RunAllEnabled | Demand::DetectAll => None,
         };
         // Whoever asked may have given up.
         drop(answer.send(Asked { runs, publication }));
@@ -474,26 +470,6 @@ impl Scheduler {
             Policy::Enabled => Uncollected::NotAdmitted,
         });
         answered(Ended { entry, uncollected })
-    }
-
-    /// What an engine found that reads at its cadence holds until it looks again, but an input that it leaves out may be
-    /// gone. Only such an input is noted: for any other one the run looks again.
-    async fn look(&mut self, source: SourceId) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
-        let mut entry = self.state.entry(source);
-        let was_left_out = is_left_out(&entry);
-        if (was_left_out || self.collecting == Collecting::OnDemand)
-            && let Some(detection) = self.find(source).await
-        {
-            entry.availability = detection.availability;
-            if was_left_out || is_left_out(&entry) {
-                self.state.detect(source, &detection, self.clock.now());
-                entry = self.state.entry(source);
-            }
-        }
-        answered(Ended {
-            entry,
-            uncollected: None,
-        })
     }
 
     /// Publishes as soon as what was queued before is done.

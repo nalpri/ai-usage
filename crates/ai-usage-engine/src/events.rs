@@ -304,6 +304,7 @@ fn of_command(failure: CommandFailure) -> Cause {
             })
         }
         CommandFailure::FileNotRead
+        | CommandFailure::ExportNotKept
         | CommandFailure::NoPublication
         | CommandFailure::NotAnswered
         | CommandFailure::NotPublished(_)

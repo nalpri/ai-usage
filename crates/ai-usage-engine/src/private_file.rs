@@ -1,9 +1,11 @@
 //! A file that only the user of the engine may open.
 
-use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt as _;
+use std::fs::{File, Metadata, OpenOptions};
+use std::io;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::Path;
 
+use rustix::fs::OFlags;
 use rustix::process::getuid;
 
 /// The device and the number of the file on it.
@@ -23,6 +25,16 @@ pub(crate) fn is_own(metadata: &Metadata) -> bool {
 
 pub(crate) fn is_closed_to_others(metadata: &Metadata) -> bool {
     metadata.mode() & 0o077 == 0
+}
+
+/// Opens a file to read it.
+pub(crate) fn open(path: &Path) -> io::Result<File> {
+    // A pipe that nobody writes to would never be opened, and a link may lead anywhere.
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits().cast_signed())
+        .open(path)
 }
 
 /// Takes the file away unless another one has its name now, or somebody else could read or change it.
