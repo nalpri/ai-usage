@@ -539,18 +539,18 @@ mod tests {
         collector.store(batches(["one", "two"]), &[], &before).await.unwrap();
         let count = 5 * MAX_SESSIONS;
         let (stopped, mut progress) = run_of(SOURCE);
-        let stopping = async {
-            // The last thing that is told before them.
-            while let Some((_, progress)) = progress.recv().await {
-                if progress.message.is_some() {
-                    return stopped.cancellation.cancel();
-                }
-            }
-        };
-        let storing = collector.store_all(batches(["one", "one"]), &["two"], launches(count), &stopped);
-        let (result, ()) = tokio::join!(storing, stopping);
-        assert_eq!(result, Err(RunFailure::Stopped));
-        assert!(collector.launch_count() < count);
+        let mut storing = Box::pin(collector.store_all(batches(["one", "one"]), &["two"], launches(count), &stopped));
+        // The last thing that is told before them.
+        let is_retirement = |progress: &Progress| progress.message.is_some();
+        let turn = collector
+            .machine
+            .until_it_tells(is_retirement, &mut storing, &mut progress)
+            .await;
+        stopped.cancellation.cancel();
+        turn.end().await;
+        assert_eq!(storing.await, Err(RunFailure::Stopped));
+        // The first part was asked for when the run was stopped.
+        assert_eq!(collector.launch_count(), MAX_SESSIONS);
         let (next, _progress) = run_of(SOURCE);
         let report = collector
             .store_all(batches(["one", "one"]), &[], launches(count), &next)

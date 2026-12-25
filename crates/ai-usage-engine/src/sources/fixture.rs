@@ -4,19 +4,22 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_config::files::ConfigFiles;
-use ai_usage_control::source_control::Progress;
+use ai_usage_control::source_control::{Progress, ProgressPhase};
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::event_log::Within;
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_sources::quota::QuotaHost;
+use futures_util::future::BoxFuture;
+use futures_util::poll;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::{Host, ProgressReport, Run};
+use super::{Host, ProgressReport, Run, RunResult};
 use crate::own_machine::OwnMachine;
 use crate::store::Store;
 
@@ -60,8 +63,41 @@ impl Fixture {
         });
         let mut over = Box::pin(async { holding.await.unwrap() });
         // It has its place once it was asked for.
-        assert!(futures_util::poll!(over.as_mut()).is_pending());
+        assert!(poll!(over.as_mut()).is_pending());
         Turn { over, has_begun, end }
+    }
+
+    /// Goes on with a run until it has asked the store for its import, which waits for the end of the turn.
+    pub(super) async fn until_it_imports(
+        &self,
+        running: &mut BoxFuture<'static, RunResult>,
+        progress: &mut mpsc::Receiver<(SourceId, Progress)>,
+    ) -> Turn<'_> {
+        let is_import = |progress: &Progress| progress.phase == ProgressPhase::Importing;
+        self.until_it_tells(is_import, running, progress).await
+    }
+
+    /// Goes on with a run until it has told this. What it asked the store for since then waits for the end of the turn.
+    pub(super) async fn until_it_tells(
+        &self,
+        is_it: impl Fn(&Progress) -> bool,
+        running: &mut (impl Future<Output = RunResult> + Unpin),
+        progress: &mut mpsc::Receiver<(SourceId, Progress)>,
+    ) -> Turn<'_> {
+        let mut turn = self.turn().await;
+        loop {
+            // The run is polled during a turn only, so all that it asks the store for waits for the end of one.
+            assert!(poll!(&mut *running).is_pending());
+            while let Ok((_, progress)) = progress.try_recv() {
+                if is_it(&progress) {
+                    return turn;
+                }
+            }
+            let next = self.turn().await;
+            turn.end().await;
+            turn = next;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 
     /// The same machine at another time.

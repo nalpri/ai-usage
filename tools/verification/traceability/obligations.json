@@ -134,7 +134,8 @@
         "collection.rtk-savings/many-commands-that-are-alike",
         "collection.rtk-savings/shorter-session-that-comes-later",
         "collection.rtk-savings/session-that-is-retired",
-        "collection.rtk-savings/counts-that-are-none"
+        "collection.rtk-savings/counts-that-are-none",
+        "collection.cursor-histories/savings-in-a-conversation-without-an-end"
       ],
       "packet": "C1",
       "source": "packages/local-collectors/src/rtk-enrichment.ts",
@@ -145,6 +146,8 @@
         "collection.claude-histories/unchanged-histories-write-nothing",
         "collection.codex-histories/unchanged-histories-write-nothing",
         "collection.opencode-histories/unchanged-histories-write-nothing",
+        "collection.cursor-exports/unchanged-exports-write-nothing",
+        "collection.cursor-histories/unchanged-histories-write-nothing",
         "collection.rtk-savings/unchanged-histories-write-nothing"
       ],
       "packet": "P",
@@ -504,7 +507,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 279,
+      "covered": 322,
       "pending": 0
     },
     "cli.command": {
@@ -512,12 +515,12 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 32,
-      "pending": 33
+      "covered": 36,
+      "pending": 29
     },
     "engine.command": {
-      "covered": 13,
-      "pending": 62
+      "covered": 16,
+      "pending": 59
     },
     "engine.endpoint": {
       "covered": 3,
@@ -536,8 +539,8 @@
       "pending": 4
     },
     "store.object": {
-      "covered": 148,
-      "pending": 13
+      "covered": 149,
+      "pending": 12
     },
     "store.query": {
       "covered": 0,
@@ -599,13 +602,20 @@
         "evidence": {
           "answer": [
             "config.effective-values/import",
-            "config.effective-values/after-the-import"
+            "config.effective-values/after-the-import",
+            "collection.cursor-exports/export-that-is-given-again"
           ],
           "effects": [
             "config.effective-values/public-files",
-            "config.effective-values/import"
+            "config.effective-values/import",
+            "collection.cursor-exports/lines-of-a-conversation",
+            "collection.cursor-exports/public-files"
           ],
-          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+          "refusal": [
+            "cli.refused-lines/reasons",
+            "cli.refused-lines/effects",
+            "collection.cursor-exports/files-that-are-no-export"
+          ]
         },
         "packet": "C1"
       },
@@ -975,14 +985,60 @@
       },
       "cursor.sessions": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
+          "absent": ["collection.cursor-histories/source-states"],
+          "degraded": [
+            "collection.cursor-histories/what-was-left-out-is-said",
+            "collection.cursor-histories/conversations-that-stay",
+            "collection.cursor-histories/folder-opened-later",
+            "collection.cursor-histories/answers-without-a-record",
+            "collection.cursor-exports/source-states",
+            "collection.cursor-exports/what-was-left-out-is-said",
+            "collection.cursor-exports/export-that-waits-for-the-database",
+            "collection.cursor-exports/conversation-that-comes-later",
+            "collection.cursor-exports/conversations-that-are-gone",
+            "collection.cursor-exports/cells-as-no-page-writes-them",
+            "collection.cursor-exports/export-that-is-cut",
+            "collection.cursor-exports/export-that-is-taken-away",
+            "collection.cursor-exports/export-that-is-replaced",
+            "collection.cursor-exports/export-without-its-columns",
+            "collection.cursor-exports/settings-of-an-installation",
+            "collection.cursor-exports/sums-that-are-too-large",
+            "collection.cursor-exports/engine-that-serves"
+          ],
+          "disabled": [
+            "collection.cursor-histories/source-states",
+            "collection.cursor-exports/source-states",
+            "collection.cursor-exports/export-for-a-disabled-source"
+          ],
           "healthy": [
             "config.effective-values/both-files",
-            "config.effective-values/after-the-import"
+            "config.effective-values/after-the-import",
+            "collection.cursor-histories/source-states",
+            "collection.cursor-histories/counts-of-a-conversation",
+            "collection.cursor-histories/conversation-without-counts",
+            "collection.cursor-histories/counts-that-are-none",
+            "collection.cursor-histories/nobody-is-told-what-was-said",
+            "collection.cursor-histories/names-models-and-places",
+            "collection.cursor-histories/prices-of-a-conversation",
+            "collection.cursor-histories/conversation-that-goes-on",
+            "collection.cursor-histories/log-of-a-running-cursor",
+            "collection.cursor-histories/database-at-another-place",
+            "collection.cursor-histories/asked-for-without-cursor",
+            "collection.cursor-histories/engine-that-serves",
+            "collection.cursor-exports/source-states",
+            "collection.cursor-exports/lines-of-a-conversation",
+            "collection.cursor-exports/conversations-that-lie-close",
+            "collection.cursor-exports/lines-of-nobody",
+            "collection.cursor-exports/requests-of-one-instant",
+            "collection.cursor-exports/cells-as-they-are-written",
+            "collection.cursor-exports/days-and-their-prices",
+            "collection.cursor-exports/exports-that-overlap",
+            "collection.cursor-exports/unchanged-exports-write-nothing"
           ],
-          "resumed": []
+          "resumed": [
+            "collection.cursor-histories/new-while-disabled",
+            "collection.cursor-exports/export-for-a-disabled-source"
+          ]
         },
         "packet": "C1"
       },
@@ -1132,9 +1188,12 @@
       },
       "import-cursor": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["collection.cursor-exports/export-that-is-given-again"],
+          "effects": [
+            "collection.cursor-exports/exports-that-overlap",
+            "collection.cursor-exports/public-files"
+          ],
+          "refusal": ["collection.cursor-exports/files-that-are-no-export"]
         },
         "packet": "C1"
       },
@@ -2127,7 +2186,10 @@
       "table usage_row_source_turns": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": [
+            "collection.cursor-exports/export-that-is-taken-away",
+            "collection.cursor-exports/parity/import"
+          ]
         },
         "packet": "B3"
       },
