@@ -306,8 +306,7 @@ impl PullRequests {
             return Err(RunFailure::INPUT_GONE);
         }
         let config = self.host.files.read_effective();
-        let config = config.map_err(|_| RunFailure::Misconfigured)?;
-        Ok(config.github.unwrap_or_default())
+        Ok(config?.github.unwrap_or_default())
     }
 
     async fn collect(self: Arc<Self>, run: Run) -> RunResult {
@@ -431,7 +430,7 @@ impl Source for PullRequests {
     fn detect(&self) -> Detection {
         match self.settings() {
             Ok(_) => Detection::of(true),
-            Err(RunFailure::Misconfigured) => Detection::with(Availability::Misconfigured),
+            Err(RunFailure::Misconfigured(_)) => Detection::with(Availability::Misconfigured),
             Err(_) => Detection {
                 availability: Availability::NotDetected,
                 reason: Reason {
@@ -458,6 +457,8 @@ mod tests {
     use futures_util::poll;
     use rusqlite::Connection;
     use serde_json::{Value, json};
+
+    use ai_usage_config::error::Operation;
 
     use super::*;
     use crate::publication::Publisher;
@@ -890,6 +891,34 @@ mod tests {
         assert_eq!(work.said(), rows(&[&["0 0 0", "", ""]]));
     }
 
+    /// Of a host with a port, as a GitHub of somebody's own may have. No task can be linked to such a pull request, so nobody
+    /// links the Session that made it, and this is told. It keeps nobody from the others.
+    #[tokio::test]
+    async fn one_that_no_task_can_have_is_no_failure() {
+        let work = Work::new().await;
+        work.lists("one", "example/garden", &[(1, true)]);
+        work.lists("two", "example/garden", &[(2, true)]);
+        work.is_woken().await;
+        let change = "UPDATE claude_desktop_sessions SET declared_pull_requests_json =
+             replace(declared_pull_requests_json, 'github.com', 'git.example:8443') WHERE cli_session_id = 'one'";
+        assert_eq!(work.store().execute(change, []), Ok(1));
+        work.has("example/garden", [2]);
+        let report = work.run().await.unwrap();
+        assert_eq!(report.input_count, 2);
+        let [(code, message)] = warned(&report)[..] else {
+            unreachable!("{report:?}");
+        };
+        assert_eq!(code, "declared-sessions-truncated");
+        let mut looks = work.looks();
+        looks.sort();
+        let expected = rows(&[
+            &["example/garden#1", "active", "none", "disabled"],
+            &["example/garden#2", "active", "none", "observed"],
+        ]);
+        assert_eq!(looks, expected);
+        assert_eq!(work.said(), rows(&[&["1 0 0", message, ""]]));
+    }
+
     #[tokio::test]
     async fn nobody_is_asked_when_the_configuration_says_so() {
         let work = Work::new().await;
@@ -908,7 +937,7 @@ mod tests {
         let work = Work::new().await;
         work.configure(&json!({ "enabled": "yes" }));
         assert_eq!(work.source().detect().availability, Availability::Misconfigured);
-        assert_eq!(work.run().await, Err(RunFailure::Misconfigured));
+        assert_eq!(work.run().await, Err(RunFailure::Misconfigured(Operation::ReadHome)));
         assert_eq!(work.said(), Rows::new());
     }
 

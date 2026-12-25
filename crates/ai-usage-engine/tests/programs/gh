@@ -1,20 +1,24 @@
 #!/bin/sh
 # Stands for `gh`. It gives each login a token named after it, and answers a search with the file of that token and a view
-# with the one of the pull request, beside the link that it was started by. A question about details has no answer. It says
-# who asked for what.
+# with the one of the pull request, beside the link that it was started by. A question about details has no answer. It writes
+# down every call, with who asked for what.
 
 root=${0%/*}
 case "$1" in
+  auth) if [ "$3" = --user ]; then name=$4; else name=active; fi ;;
+  search) name=$GH_TOKEN$3 ;;
+  pr) name=$5/$3 ;;
+  *) name=$2 ;;
+esac
+echo "$GH_TOKEN $1 $name" >> "$root/asked"
+case "$1" in
   auth)
     [ -e "$root/signed-out" ] && exit 1
-    if [ "$3" = --user ]; then name=$4; else name=active; fi
     echo "token-of-$name"
     exit
     ;;
-  search) name=$GH_TOKEN$3 ;;
-  pr) name=$5/$3 ;;
+  search | pr) ;;
   *) exit 1 ;;
 esac
-echo "$GH_TOKEN $1 $name" >> "$root/asked"
 [ -e "$root/$name" ] || { [ "$1" = search ] && echo '[]'; exit; }
 while read -r line; do echo "$line"; done < "$root/$name"

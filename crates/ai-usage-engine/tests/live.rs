@@ -473,8 +473,11 @@ async fn known_of(machine: &Machine, source_id: SourceId) -> Known {
     }
 }
 
+/// Its bytes are no text in UTF-8.
+const NO_TEXT: &[u8] = b"{ \"synthetic\": \"\xff\" }";
+
 /// Both engines run a source again after each change of a file, which has another text then or is gone, and tell the same.
-async fn told_by_both(source_id: SourceId, prepare: impl Fn(&Machine), changes: &[(&str, Option<&str>)]) -> Told {
+async fn told_by_both(source_id: SourceId, prepare: impl Fn(&Machine), changes: &[(&str, Option<&[u8]>)]) -> Told {
     let mut told = Vec::new();
     for is_reference in [true, false] {
         let machine = Machine::new("exit 3");
@@ -530,17 +533,18 @@ async fn both_engines_keep_what_they_know_of_a_source_that_is_misconfigured_whil
             )
             .unwrap();
     };
-    let changes = [
-        (SETTINGS, Some("{")),
-        (SETTINGS, Some(r#"{ "cursor": { "clusterGapMs": "long" } }"#)),
-        (SETTINGS, Some("{}")),
-        (KEPT, Some("no directory")),
+    let changes: [(&str, Option<&[u8]>); 6] = [
+        (SETTINGS, Some(b"{")),
+        (SETTINGS, Some(br#"{ "cursor": { "clusterGapMs": "long" } }"#)),
+        (SETTINGS, Some(NO_TEXT)),
+        (SETTINGS, Some(b"{}")),
+        (KEPT, Some(b"no directory")),
         (KEPT, None),
     ];
     let Told { known, runs, .. } = told_by_both(SourceId::CursorSessions, used, &changes).await;
-    assert_eq!(runs.len(), 6, "{runs:?}");
+    assert_eq!(runs.len(), 7, "{runs:?}");
     let counts = |index: usize| known[index].counts;
-    assert_eq!([counts(1), counts(2), counts(4)], [counts(0); 3]);
+    assert_eq!([counts(1), counts(2), counts(3), counts(5)], [counts(0); 4]);
 }
 
 /// Somebody writes the settings while the engine serves, breaks them, puts them right, and wants no pull requests any more.
@@ -565,18 +569,19 @@ async fn both_engines_tell_the_same_of_pull_requests_while_the_settings_change()
         write("programs/token-of-active--author=@me", &json!([found]));
         write("programs/example/garden/1", &shown);
     };
-    let changes = [
-        (SETTINGS, Some("{")),
-        (SETTINGS, Some(r#"{ "github": { "enabled": "yes" } }"#)),
-        (SETTINGS, Some("{}")),
-        (SETTINGS, Some(r#"{ "github": { "enabled": false } }"#)),
+    let changes: [(&str, Option<&[u8]>); 6] = [
+        (SETTINGS, Some(b"{")),
+        (SETTINGS, Some(br#"{ "github": { "enabled": "yes" } }"#)),
+        (SETTINGS, Some(NO_TEXT)),
+        (SETTINGS, Some(b"{}")),
+        (SETTINGS, Some(br#"{ "github": { "enabled": false } }"#)),
         (SETTINGS, None),
     ];
     let Told { known, runs, .. } = told_by_both(SourceId::GithubPullRequests, followed, &changes).await;
     let counts: Vec<_> = known.iter().map(|known| known.counts.map(Option::unwrap)).collect();
-    assert_eq!(counts, [[1, 1], [1, 1], [1, 1], [1, 1], [0, 0], [0, 0]]);
+    assert_eq!(counts, [[1, 1], [1, 1], [1, 1], [1, 1], [1, 1], [0, 0], [0, 0]]);
     // One that is switched off is not there to be run, until it is looked for again.
-    assert_eq!(runs.len(), 5, "{runs:?}");
+    assert_eq!(runs.len(), 6, "{runs:?}");
 }
 
 /// The next look after the start is due after minutes.

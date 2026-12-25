@@ -3,6 +3,7 @@
 
 use std::sync::Mutex;
 
+use ai_usage_config::error::Operation;
 use ai_usage_control::source_control::{WARNINGS_OF_A_SOURCE, Warning};
 use ai_usage_platform::event_log::{Cause, Origin};
 use serde_json::{Value, json};
@@ -160,7 +161,7 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
         Some(Ok(RunReport::default())),
         Some(Ok(warned)),
         Some(Err(RunFailure::Failed(refused))),
-        Some(Err(RunFailure::Misconfigured)),
+        Some(Err(RunFailure::Misconfigured(Operation::ReadText))),
         None,
         Some(Err(RunFailure::INPUT_GONE)),
     ]));
@@ -215,7 +216,7 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
             "changed": false, "domainOutcome": "failed", "servedProjectionChanged": false,
             "failureKind": "source-run-error",
         }]),
-        json!(["failure", "failure", {"tag": "LocalHistoryError", "operation": "readAiUsageConfig"}, {
+        json!(["failure", "failure", {"tag": "LocalHistoryError", "operation": "readText"}, {
             "queueDelayMs": null, "sourceId": "claude.usage-limits", "trigger": "manual",
             "changed": false, "domainOutcome": "failed", "servedProjectionChanged": false,
             "failureKind": "config-invalid",
