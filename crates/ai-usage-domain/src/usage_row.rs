@@ -210,13 +210,30 @@ pub struct ModelContribution {
 /// refused, and never in a small number.
 impl TokenCounts {
     pub const fn total(&self) -> u64 {
-        self.fresh().saturating_add(self.cache_read)
+        added(&[self.input, self.output, self.cache_read, self.cache_write])
     }
 
     /// The tokens that were not read from the cache.
     pub const fn fresh(&self) -> u64 {
-        self.input.saturating_add(self.output).saturating_add(self.cache_write)
+        added(&[self.input, self.output, self.cache_write])
     }
+}
+
+/// The sum of the counters as JavaScript makes it, one after the other: from 2^53 on, each step is rounded to a double. A
+/// row with such a sum is stored, and its digest covers the sum.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "a sum below 2^53 is exact, and one that no counter holds becomes the largest number"
+)]
+const fn added(counters: &[u64]) -> u64 {
+    let (mut sum, mut at) = (0.0, 0);
+    while at < counters.len() {
+        sum += counters[at] as f64;
+        at += 1;
+    }
+    sum as u64
 }
 
 impl ModelSegment {
@@ -458,7 +475,26 @@ fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Instant, ModelSegment, UsageRowInput};
+    use super::{Instant, ModelSegment, TokenCounts, UsageRowInput};
+
+    #[test]
+    fn a_sum_that_no_double_holds_is_rounded_at_each_counter() {
+        let sums = |[input, output, cache_read, cache_write]: [u64; 4]| {
+            let tokens = TokenCounts {
+                input,
+                output,
+                cache_read,
+                cache_write,
+            };
+            (tokens.total(), tokens.fresh())
+        };
+        // What JavaScript answers for `input + output + cacheRead + cacheWrite` and for `input + output + cacheWrite`.
+        assert_eq!(sums([1, 20, 300, 4_000]), (4_321, 4_021));
+        let largest = 9_007_199_254_740_991;
+        assert_eq!(sums([largest, 2, 1, 0]), (9_007_199_254_740_992, 9_007_199_254_740_992));
+        assert_eq!(sums([largest, 0, 2, 2]), (9_007_199_254_740_994, 9_007_199_254_740_992));
+        assert_eq!(sums([largest, 0, 3, 0]), (9_007_199_254_740_994, largest));
+    }
 
     #[test]
     fn a_sum_past_all_counters_is_the_largest_number() {
