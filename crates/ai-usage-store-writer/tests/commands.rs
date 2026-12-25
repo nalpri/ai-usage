@@ -33,6 +33,8 @@ const MACHINE: &str = "desk";
 #[derive(Deserialize)]
 struct Facts {
     command: Value,
+    /// Another id of this machine.
+    machine: Option<String>,
     now: String,
 }
 
@@ -147,7 +149,8 @@ impl Given<'_> {
 
 fn act(writer: &mut StoreWriter, _: &Path, facts: &Facts) -> Value {
     let command = Given(&facts.command).command();
-    let result = match carry_out(writer, MACHINE, &command, Instant::parse(&facts.now).unwrap()) {
+    let machine = facts.machine.as_deref().unwrap_or(MACHINE);
+    let result = match carry_out(writer, machine, &command, Instant::parse(&facts.now).unwrap()) {
         Ok(result) => result,
         Err(error) => return failure_of(&error),
     };
@@ -179,6 +182,7 @@ fn each_command_does_what_it_does_in_the_typescript_store() {
     let met = agree(cases.map(str::to_owned), act);
     let refusals = [
         "corrupt",
+        "invalid-input",
         "invalid-link",
         "invalid-transition",
         "not-found",

@@ -4,7 +4,8 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::text::{is_longer, trimmed};
 use ai_usage_domain::work_link::{self, BranchKey};
 use ai_usage_domain::work_thread::{
-    EventKind, FollowState, LARGEST_REVISION, LinkKind, LinkProvenance, MAX_LINKS, MAX_TITLE, TaskIntent, WorkThread,
+    EventKind, FollowState, LARGEST_REVISION, LinkKind, LinkProvenance, MAX_LINKS, MAX_OBJECTIVE, MAX_TITLE,
+    TaskIntent, WorkThread,
 };
 use ai_usage_store::work::threads::{OPERATION, invalid};
 use ai_usage_store::{StoreErrorReason, StoreFailure};
@@ -15,6 +16,18 @@ use uuid::Uuid;
 /// Whether a text says something, and is not too long.
 fn is_named(text: &str, most: usize) -> bool {
     !trimmed(text).is_empty() && !is_longer(text, most)
+}
+
+/// A task that no reader takes hides all the others, so it is refused before it is stored.
+fn stored_only_if(is_readable: bool) -> Result<(), StoreFailure> {
+    if is_readable {
+        return Ok(());
+    }
+    Err(StoreFailure::Stated {
+        reason: StoreErrorReason::InvalidInput,
+        message: "Invalid new work thread".to_owned(),
+        operation: Some(OPERATION),
+    })
 }
 
 /// Whether a task was made from the branch, or holds it, or held it until somebody detached it.
@@ -250,7 +263,16 @@ pub(super) struct TaskText<'text> {
     pub(super) project: Option<&'text str>,
 }
 
-/// Stores a task that the operator writes, and gives its id.
+impl TaskText<'_> {
+    fn is_readable(self) -> bool {
+        is_named(self.title, MAX_TITLE)
+            && self.objective.is_none_or(|text| is_named(text, MAX_OBJECTIVE))
+            && self.project.is_none_or(|text| is_named(text, MAX_TITLE))
+    }
+}
+
+/// Stores a task that the operator writes, and gives its id. The operator may also have given the machine an id that no
+/// task can have.
 pub(super) fn new_task(
     store: &Connection,
     machine_id: &str,
@@ -258,6 +280,7 @@ pub(super) fn new_task(
     intent: Option<TaskIntent>,
     now: Instant,
 ) -> Result<String, StoreFailure> {
+    stored_only_if(is_named(machine_id, work_link::MAX_KEY) && text.is_readable())?;
     let id = new_id();
     store.execute(
         "INSERT INTO work_threads (
@@ -291,17 +314,12 @@ impl NewThread<'_> {
     /// Stores the task, and gives its id. One that no reader would take is refused.
     pub(super) fn store(&self, store: &Connection, now: Instant) -> Result<String, StoreFailure> {
         let (id, key) = (new_id(), self.branch.to_string());
-        let is_sound = is_named(self.machine_id, work_link::MAX_KEY)
-            && is_named(self.title, MAX_TITLE)
-            && is_named(self.project, MAX_TITLE)
-            && is_named(&key, work_link::MAX_KEY);
-        if !is_sound {
-            return Err(StoreFailure::Stated {
-                reason: StoreErrorReason::InvalidInput,
-                message: "Invalid new work thread".to_owned(),
-                operation: Some(OPERATION),
-            });
-        }
+        stored_only_if(
+            is_named(self.machine_id, work_link::MAX_KEY)
+                && is_named(self.title, MAX_TITLE)
+                && is_named(self.project, MAX_TITLE)
+                && is_named(&key, work_link::MAX_KEY),
+        )?;
         store
             .prepare_cached(
                 "INSERT INTO work_threads (

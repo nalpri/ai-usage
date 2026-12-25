@@ -45,15 +45,15 @@ const TABLES: [&str; 14] = [
 ];
 
 #[derive(Deserialize)]
-struct Case<Facts> {
+struct Case {
     name: String,
-    steps: Vec<Step<Facts>>,
+    steps: Vec<Step>,
 }
 
 #[derive(Deserialize)]
-struct Step<Facts> {
+struct Step {
     before: Rows,
-    facts: Facts,
+    facts: Value,
     answer: Value,
     /// The tables that hold something else afterwards.
     changed: Rows,
@@ -97,7 +97,7 @@ impl Store {
     }
 
     /// Does each step of a case, and holds the answers and every table of the store against those of the reference.
-    fn agrees_on<Facts>(&mut self, case: &Case<Facts>, act: Act<Facts>) {
+    fn agrees_on<Facts: DeserializeOwned>(&mut self, case: &Case, act: Act<Facts>) {
         for (at, step) in case.steps.iter().enumerate() {
             let place = format!("step {at} of \"{}\"", case.name);
             self.hold(&step.before);
@@ -106,11 +106,13 @@ impl Store {
                 expected.insert(table.clone(), rows.clone());
             }
             expected.retain(|_, rows| !rows.is_empty());
-            let answer = act(&mut self.writer, &self.path, &step.facts);
+            let facts = serde_json::from_value(step.facts.clone()).unwrap();
+            let answer = act(&mut self.writer, &self.path, &facts);
             assert_eq!(answer, step.answer, "the answer in {place}");
             let mut made = contents_of(&self.path).rows;
-            number_new_ids(&step.before, &mut made);
-            number_new_ids(&step.before, &mut expected);
+            let known = ids_known(step);
+            number_new_ids(&known, &mut made);
+            number_new_ids(&known, &mut expected);
             for (table, rows) in &expected {
                 assert_eq!(made.get(table), Some(rows), "{table} after {place}");
             }
@@ -119,10 +121,17 @@ impl Store {
     }
 }
 
-/// Writes a number for each id that was made since, in the order they are met, as no two runs make the same.
-fn number_new_ids(before: &Rows, rows: &mut Rows) {
-    let mut known: Vec<String> = before.values().flatten().flat_map(|row| ids_of(row)).collect();
+/// The ids that the store had, and those that the facts name, such as the one of a command.
+fn ids_known(step: &Step) -> Vec<String> {
+    let facts = step.facts.to_string();
+    let rows = step.before.values().flatten();
+    let mut known: Vec<String> = rows.chain([&facts]).flat_map(|text| ids_of(text)).collect();
     known.sort_unstable();
+    known
+}
+
+/// Writes a number for each id that was made since, in the order they are met, as no two runs make the same.
+fn number_new_ids(known: &[String], rows: &mut Rows) {
     let mut made: Vec<String> = Vec::new();
     for table in [
         "work_threads",
@@ -157,7 +166,7 @@ pub fn agree<Facts: DeserializeOwned>(cases: impl Iterator<Item = String>, act: 
     let mut store = Store::new();
     let mut met = BTreeMap::new();
     for line in cases {
-        let case: Case<Facts> = serde_json::from_str(&line).unwrap();
+        let case: Case = serde_json::from_str(&line).unwrap();
         store.agrees_on(&case, act);
         *met.entry("cases".to_owned()).or_default() += 1;
         for (name, value) in case.steps.iter().flat_map(|step| step.answer.as_object().unwrap()) {
