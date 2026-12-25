@@ -393,7 +393,7 @@ const record = async (
           files: filesToTell(action, hasStored, changed),
           leftRunning,
           name,
-          result: outcome,
+          result: pointedTo.answered(outcome),
           store: { exists, integrity, isPrivate: isStorePrivate(after.manifest, places), userVersion },
           stored: hasStored ? 'changed' : 'unchanged',
         },
@@ -478,7 +478,15 @@ const performReplay = async (scenario: Scenario, options: ReplayOptions): Promis
   const fixtureSha256 = digestJson(declared as unknown as JsonValue);
   const { places } = options.adapter;
   const files = Object.entries(declared.files).map(([file, content]) => [fileBelowWork(file, places), content]);
-  const fixture = { ...declared, files: atPlaces(Object.fromEntries(files), places) };
+  const links = Object.entries(declared.links ?? {}).map(([name, place]) => [
+    fileBelowWork(name, places),
+    'to' in place ? place : { sameFileAs: fileBelowWork(place.sameFileAs, places) },
+  ]);
+  const fixture = {
+    ...declared,
+    files: atPlaces(Object.fromEntries(files), places),
+    ...(links.length === 0 ? {} : { links: atPlaces(Object.fromEntries(links), places) }),
+  };
   let { tree } = options;
   for (const point of scenario.interruptions ?? []) {
     tree = await withInterruption(tree, options.adapter.interruptions[point]);

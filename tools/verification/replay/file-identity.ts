@@ -22,28 +22,38 @@ interface Pointed {
 const isObject = (value: JsonValue): value is { readonly [key: string]: JsonValue } =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** How the numbers of a file stand in a row, or in an answer. */
+type Spelling = 'number' | 'string';
+
 /** The numbers of the file that `value` points to. One past 2^53 is not read as a number, and no host gave one yet. */
-const numbersIn = (value: { readonly [key: string]: JsonValue }): string | undefined =>
-  typeof value.dev === 'number' && typeof value.ino === 'number' ? `${value.dev}:${value.ino}` : undefined;
+const numbersIn = (value: { readonly [key: string]: JsonValue }, spelling: Spelling): string | undefined =>
+  typeof value.dev === spelling && typeof value.ino === spelling ? `${value.dev}:${value.ino}` : undefined;
 
 /**
  * `value` with the file that a `dev` and an `ino` side by side point to, instead of the two numbers. The host gives
- * them, so they differ in every run. A pair that points to no known file stays as it is, and so do two texts.
+ * them, so they differ in every run. A pair that points to no known file stays as it is, and so does one that is spelled
+ * otherwise.
  */
-const nameFiles = (value: JsonValue, nameOf: (numbers: string) => string | undefined): JsonValue => {
+const nameFiles = (
+  value: JsonValue,
+  spelling: Spelling,
+  nameOf: (numbers: string) => string | undefined,
+): JsonValue => {
   if (Array.isArray(value)) {
-    return value.map((entry) => nameFiles(entry, nameOf));
+    return value.map((entry) => nameFiles(entry, spelling, nameOf));
   }
   if (!isObject(value)) {
     return value;
   }
-  const entries = Object.entries(value).map(([key, entry]) => [key, nameFiles(entry, nameOf)]);
-  const numbers = numbersIn(value);
+  const entries = Object.entries(value).map(([key, entry]) => [key, nameFiles(entry, spelling, nameOf)]);
+  const numbers = numbersIn(value, spelling);
   const name = numbers === undefined ? undefined : nameOf(numbers);
   return { ...Object.fromEntries(entries), ...(name === undefined ? {} : { dev: '<device>', ino: name }) };
 };
 
 export interface StoredFiles {
+  /** Names the files that an answer points to, which are there once it is given. It spells their numbers as texts. */
+  readonly answered: (answer: JsonValue) => JsonValue;
   /** Names the files that the rows of a store point to. */
   readonly named: (content: StoreDump) => StoreDump;
   /** Tells which files there are now, each time one may have come or gone. */
@@ -65,21 +75,27 @@ export const storedFiles = (places: Places): StoredFiles => {
   const gone = new Map<string, number>();
   /** By the text of a row, and once for each row with that text. */
   let earlier: ReadonlyMap<string, readonly (readonly Pointed[])[]> = new Map();
+  const placeOf = (file: string): JsonValue => labelPlaces(path.posix.join(INNER.work, file), places);
   const namedRow = (row: JsonValue, before: readonly Pointed[]) => {
     const pointed: Pointed[] = [];
-    const named = nameFiles(row, (numbers) => {
+    const named = nameFiles(row, 'number', (numbers) => {
       const now: Pointed = { file: present.get(numbers), gone: undefined, numbers };
       const known = before.find((one) => one.numbers === numbers) ?? now;
       pointed.push(known);
       if (known.file === undefined) {
         return;
       }
-      const place = labelPlaces(path.posix.join(INNER.work, known.file), places);
+      const place = placeOf(known.file);
       return known.gone === undefined ? `<file ${place}>` : `<file ${known.gone} that was ${place}>`;
     });
     return { named, pointed };
   };
   return {
+    answered: (answer) =>
+      nameFiles(answer, 'string', (numbers) => {
+        const file = present.get(numbers);
+        return file === undefined ? undefined : `<file ${placeOf(file)}>`;
+      }),
     named: (content) => {
       if (content.tables === undefined) {
         return content;

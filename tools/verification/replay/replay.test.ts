@@ -398,8 +398,8 @@ describe('changed files', () => {
   );
 
   test('that lead elsewhere are never opened', async () => {
-    const { files } = await observe(() => symlink('/etc/hostname', path.join(work, 'home/link')));
-    expect(files).toEqual([{ change: 'added', kind: 'symlink', path: '<home>/link' }]);
+    const { files } = await observe(() => symlink('/etc/a host', path.join(work, 'home/link')));
+    expect(files).toEqual([{ change: 'added', kind: 'symlink', leadsTo: '/etc/a host', path: '<home>/link' }]);
   });
 
   test('include a source that was only written again', async () => {

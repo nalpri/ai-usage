@@ -448,6 +448,31 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       permitted: { 'the same file under another number': stored(11, 894, 65_025) },
     };
   }),
+  normalization('answered-file-identities', 'replay/file-identity.ts', () => {
+    const answered = (inode: string, device = '65024') => ({
+      target: { canonicalPath: '/work/home/a', dev: device, ino: inode },
+    });
+    return {
+      from: answered('10'),
+      near: {
+        'another directory': answered('20'),
+        'no directory there is': answered('11'),
+        'the same directory under two numbers': { target: { canonicalPath: '/work/home/a', dev: 65_024, ino: 10 } },
+      },
+      normalize: (answer: JsonValue) => {
+        const files = storedFiles(HERE);
+        files.seen(
+          new Map([
+            ['65024:10', 'home/a'],
+            ['65024:20', 'home/b'],
+            ['65025:11', 'home/a'],
+          ]),
+        );
+        return files.answered(answer);
+      },
+      permitted: { 'the same directory under another number': answered('11', '65025') },
+    };
+  }),
   normalization('process-numbers', 'replay/process-numbers.ts', () => {
     /** Four starts, numbered from `first`, and what is said of one of them. */
     const recorded = (first: number, start: number, others: Readonly<Record<string, JsonValue>> = {}) => ({

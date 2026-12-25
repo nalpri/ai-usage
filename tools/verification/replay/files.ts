@@ -53,6 +53,8 @@ export interface FileRecord {
   readonly content?: JsonValue;
   /** What it is now. Absent for a file that is gone. */
   readonly kind?: string;
+  /** What a symbolic link says, whether or not anything is there. */
+  readonly leadsTo?: string;
   readonly mode?: string;
   readonly path: string;
 }
@@ -110,6 +112,10 @@ const describe = async (work: string, change: FileChange, placed: string, after:
   const [kind, mode, unread] = entryOf(after, change.path);
   if (kind === undefined) {
     return { change: change.change, path: placed };
+  }
+  if (kind === 'symlink') {
+    const leadsTo = after.get(change.path)?.slice('symlink '.length) ?? '';
+    return { change: change.change, kind, leadsTo, path: placed };
   }
   const file = { change: change.change, kind, ...(mode === undefined ? {} : { mode }), path: placed };
   if (unread !== undefined) {
