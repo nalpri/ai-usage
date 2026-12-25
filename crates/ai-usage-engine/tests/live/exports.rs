@@ -1,6 +1,9 @@
 //! Exports of Cursor, given to both engines.
 
-use std::fs::{File, Permissions, create_dir_all, hard_link, read_dir, set_permissions, write};
+use std::fs::{
+    File, Permissions, create_dir_all, hard_link, read_dir, remove_dir_all, remove_file, set_permissions, write,
+};
+use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 
 use ai_usage_config::catalogue::SourceId;
@@ -74,6 +77,12 @@ fn copies(machine: &Machine) -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// Who may do what in the directory of the copies, and in the one above it.
+fn modes(machine: &Machine) -> Vec<Option<u32>> {
+    let mode = |place| machine.path(place).metadata().ok().map(|found| found.mode());
+    [KEPT, "installation/.ai-usage"].map(mode).to_vec()
 }
 
 /// A digest over the path of an export is another one in another directory.
@@ -160,7 +169,9 @@ async fn story_of(is_reference: bool) -> Told {
     )
     .unwrap();
     import("bytes", file("bytes.csv")).await;
-    let largest = File::create(machine.path("too large.csv")).unwrap();
+    // Nothing but its size is wrong with it.
+    let mut largest = File::create(machine.path("too large.csv")).unwrap();
+    writeln!(largest, "{COLUMNS}").unwrap();
     largest.set_len(64 * 1024 * 1024 + 1).unwrap();
     import("too large", file("too large.csv")).await;
     symlink(machine.path("ends.csv"), machine.path("link.csv")).unwrap();
@@ -183,7 +194,7 @@ async fn story_of(is_reference: bool) -> Told {
     let foreign = |name: &str| machine.path(KEPT).join(name);
     write(foreign("notes.txt"), "mine").unwrap();
     import("a note", hand(&machine, "note", export(&[16]))).await;
-    std::fs::remove_file(foreign("notes.txt")).unwrap();
+    remove_file(foreign("notes.txt")).unwrap();
     // A name of which nothing is left. The copy is taken in, and refused from then on.
     for (name, minute) in [(".csv", 2), ("--.csv", 3)] {
         write(machine.path(name), export(&[minute])).unwrap();
@@ -191,7 +202,7 @@ async fn story_of(is_reference: bool) -> Told {
         import("after it", hand(&machine, "after", export(&[minute + 20]))).await;
         let left = copies(&machine).into_iter().filter(|copy| copy.contains("-.csv "));
         for copy in left {
-            std::fs::remove_file(foreign(copy.split(' ').next().unwrap())).unwrap();
+            remove_file(foreign(copy.split(' ').next().unwrap())).unwrap();
         }
     }
     set_permissions(machine.path(KEPT), Permissions::from_mode(0o755)).unwrap();
@@ -244,9 +255,14 @@ async fn both_engines_import_the_same_exports() {
 #[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
 async fn both_engines_start_over_the_same_copies() {
     type Spoil = fn(&Machine);
-    let kept = |machine: &Machine, name: &str| machine.path(KEPT).join(name);
-    let spoilt: [(&str, Spoil); 8] = [
-        ("no copy", |_| {}),
+    let spoilt: [(&str, Spoil); 10] = [
+        ("a copy", |_| {}),
+        ("no copy", |machine| {
+            remove_file(machine.path(KEPT).join("0123456789ab-usage.csv")).unwrap();
+        }),
+        ("no directory", |machine| {
+            remove_dir_all(machine.path("installation/.ai-usage")).unwrap();
+        }),
         ("open to others", |machine| {
             set_permissions(machine.path(KEPT), Permissions::from_mode(0o755)).unwrap();
             set_permissions(machine.path("installation/.ai-usage"), Permissions::from_mode(0o755)).unwrap();
@@ -282,7 +298,8 @@ async fn both_engines_start_over_the_same_copies() {
         for is_reference in [true, false] {
             let machine = Machine::new(&answering());
             create_dir_all(machine.path(KEPT)).unwrap();
-            write(kept(&machine, "0123456789ab-usage.csv"), export(&[0, 31])).unwrap();
+            let copy = machine.path(KEPT).join("0123456789ab-usage.csv");
+            write(copy, export(&[0, 31])).unwrap();
             spoil(&machine);
             let command = json!({ "command": "run-source", "sourceId": "cursor.sessions" });
             let request = json!({ "command": command, "commandId": "command-1", "protocolVersion": 5 }).to_string();
@@ -297,7 +314,7 @@ async fn both_engines_start_over_the_same_copies() {
                 output.status.code(),
                 own_words(text(&output.stderr)),
                 answer["completion"]["state"].clone(),
-                copies(&machine),
+                (copies(&machine), modes(&machine)),
                 if answer.is_null() { Vec::new() } else { stored(&machine) },
             ));
         }

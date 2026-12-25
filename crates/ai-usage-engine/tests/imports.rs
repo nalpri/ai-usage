@@ -8,12 +8,15 @@ mod support;
 use std::fs::{create_dir_all, read, read_dir, remove_file, write};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
+use std::time::{Duration, Instant};
+
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::{Command, FileInput};
 use ai_usage_control::output::Output;
+use ai_usage_control::source_control::Lifecycle;
 use handed::{ask, hand, inbox};
 use rusqlite::Connection;
-use support::Machine;
+use support::{LONGEST, Machine};
 
 const KEPT: &str = "installation/.ai-usage/cursor-exports";
 /// In every text that a person could write.
@@ -113,6 +116,34 @@ async fn an_export_is_kept_once_and_its_requests_are_collected() {
     for event in story::lines(&machine) {
         assert!(!event.contains(MARK), "{event}");
     }
+}
+
+/// A collection that runs has its list of the copies already.
+#[tokio::test]
+async fn an_export_that_comes_during_a_collection_is_collected_all_the_same() {
+    let machine = Machine::new("exit 3");
+    let place = machine.path("home/.config/Cursor/User/globalStorage");
+    create_dir_all(&place).unwrap();
+    let database = Connection::open(place.join("state.vscdb")).unwrap();
+    let locked = "CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB); BEGIN EXCLUSIVE";
+    database.execute_batch(locked).unwrap();
+    let engine = machine.serve().await;
+    let deadline = Instant::now() + LONGEST;
+    let is_running = async || {
+        let sources = machine.status().await.source_control.sources;
+        let mut sources = sources.iter();
+        sources.any(|entry| entry.id == SourceId::CursorSessions && entry.lifecycle == Lifecycle::Running)
+    };
+    while !is_running().await {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let (_, ()) = tokio::join!(import(&machine, hand(&machine, "early", export(&[(0, 5)]))), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        database.execute_batch("COMMIT").unwrap();
+    });
+    assert_eq!(tokens(&machine), [5]);
+    assert_eq!(engine.stop().await.0, Some(0));
 }
 
 /// To read them would count what nobody imported, and to leave them out would take Sessions away without a word.

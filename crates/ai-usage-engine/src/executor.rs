@@ -69,13 +69,19 @@ impl Executor {
 
     async fn execute(&self, command: &Command, event: &mut Execution) -> Outcome {
         match command {
-            Command::PreviewMerge { .. } => self.merges.preview(command).await.map(Output::MergePreview),
+            Command::PreviewMerge { .. } => {
+                let turn = self.schedule.turn().await?;
+                self.merges.preview(command, turn).await.map(Output::MergePreview)
+            }
             Command::ConfirmMerge {
                 confirmation_token,
                 document_digest,
                 ..
             } => {
-                let confirming = self.merges.confirm(command, confirmation_token, document_digest, event);
+                let turn = self.schedule.turn().await?;
+                let confirming = self
+                    .merges
+                    .confirm(command, confirmation_token, document_digest, event, turn);
                 confirming.await?;
                 // What was taken in stays, and is in the next report.
                 drop(self.schedule.ask(Demand::Publish).await);
@@ -170,16 +176,15 @@ impl Executor {
         }
     }
 
+    /// Has a turn of its own until the copy is there, so that the collection which follows cannot be one that began before.
     async fn keep_export(&self, command: &Command, input: &FileInput) -> Result<Kept, CommandFailure> {
-        let (export, turn) = self
-            .files
-            .take(command)
-            .await
-            .map_err(|_| CommandFailure::FileNotRead)?;
+        let turn = self.schedule.turn().await?;
+        let read = self.files.take(command, turn).await;
+        let (export, turn) = read.map_err(|_| CommandFailure::FileNotRead)?;
         let (exports, input, now) = (self.exports.clone(), input.clone(), self.merges.clock.now());
         let keep = move || {
             let kept = exports.keep(&export, &input, now);
-            // Nobody else has a file in memory until this one is out of it.
+            // Also when nobody waits for this any more. Until then nobody else has a file in memory.
             drop((export, turn));
             kept
         };

@@ -417,6 +417,54 @@ async fn a_long_scan_does_not_hold_a_provider_up() {
     assert_eq!((scan.started(), other_scan.started()), (1, 1));
 }
 
+/// What is taken in during a turn is in every run that is asked for afterwards, and is not published half.
+#[tokio::test(start_paused = true)]
+async fn no_history_is_read_and_nothing_is_published_during_a_turn() {
+    let permits = Arc::new(Semaphore::new(0));
+    let scan = held(SourceId::CursorSessions, Lane::Heavy, &permits);
+    let quota = answering(|| Ok(RunReport::default()));
+    let reports = Arc::new(Reports::new([]));
+    let start = Start {
+        reports: Arc::clone(&reports),
+        ..Start::default()
+    };
+    let scheduled = Scheduled::start(start, vec![Arc::clone(&scan), Arc::clone(&quota)]).await;
+    pass(MOMENT).await;
+    let published = reports.count();
+    // Whoever gives up is not waited for.
+    let given_up = tokio::time::timeout(MOMENT, scheduled.schedule.turn()).await;
+    assert!(given_up.is_err());
+    let mut waiting = std::pin::pin!(scheduled.schedule.turn());
+    assert!(tokio::time::timeout(MOMENT, &mut waiting).await.is_err());
+    permits.add_permits(1);
+    let turn = waiting.await.unwrap();
+    assert_eq!(scan.started(), 1);
+
+    let meanwhile = async {
+        pass(CADENCE + MOMENT).await;
+        assert_eq!((scan.started(), quota.started(), reports.count()), (1, 2, published));
+        drop(turn);
+        pass(MOMENT).await;
+        assert_eq!((scan.started(), reports.count()), (2, published));
+        permits.add_permits(1);
+    };
+    let (ended, asked, ()) = tokio::join!(
+        scheduled.run(scan.id),
+        scheduled.schedule.ask(Demand::Publish),
+        meanwhile
+    );
+    assert_eq!((ended, asked.is_ok()), (None, true));
+    assert_eq!((scan.started(), reports.count()), (2, published + 1));
+
+    let turn = scheduled.schedule.turn().await.unwrap();
+    scheduled.stopping.cancel();
+    pass(MOMENT).await;
+    assert!(!scheduled.serving.is_finished());
+    drop(turn);
+    scheduled.serving.await.unwrap();
+    assert!(matches!(scheduled.schedule.turn().await, Err(Unanswered::Stopped)));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_source_that_must_not_run_answers_at_once() {
     let source = answering(|| Ok(RunReport::default()));

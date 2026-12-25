@@ -11,6 +11,31 @@ use rustix::process::getuid;
 /// The device and the number of the file on it.
 pub(crate) type Identity = (u64, u64);
 
+/// What tells that a file is the one that was looked at, and holds what it held then. Whoever writes to it can give it back
+/// its size and its date, and not the moment of its last change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Seen {
+    pub(crate) identity: Identity,
+    pub(crate) size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Seen {
+    pub(crate) fn of(metadata: &Metadata) -> Self {
+        Self {
+            identity: identity(metadata),
+            size: metadata.size(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+
+    pub(crate) fn is_still_at(&self, path: &Path) -> bool {
+        path.symlink_metadata().is_ok_and(|found| Self::of(&found) == *self)
+    }
+}
+
 pub(crate) fn identity(metadata: &Metadata) -> Identity {
     (metadata.dev(), metadata.ino())
 }

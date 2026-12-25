@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::handed_files::Document;
 use crate::private_directory::{self, PrivateDirectoryError};
-use crate::private_file::{self, identity, is_own, is_private_file};
+use crate::private_file::{self, Seen, identity, is_own, is_private_file};
 
 const DIRECTORY: [&str; 2] = [".ai-usage", "cursor-exports"];
 const EXTENSION: &str = ".csv";
@@ -52,6 +52,8 @@ pub(crate) enum KeptExportError {
     Unsafe(PathBuf),
     #[error("{} has something else in it", .0.display())]
     Taken(PathBuf),
+    #[error("{} changed while it was read", .0.display())]
+    Changed(PathBuf),
     #[error("more than {LARGEST_DIRECTORY} files are beside the exports")]
     TooMany,
     #[error(transparent)]
@@ -90,12 +92,14 @@ impl KeptExports {
         paths.collect()
     }
 
-    /// Takes the rights of others away, which a copy may have from another machine or from a backup.
+    /// Takes the rights of others away, which a copy may have from another machine or from a backup. The directory above is
+    /// left as it is until something is imported.
     pub(crate) fn make_private(&self) -> Found<()> {
         if self.directory()?.is_none() {
             return Ok(());
         }
-        let directory = self.made_directory()?;
+        let directory = self.root()?.join(DIRECTORY.iter().collect::<PathBuf>());
+        private_directory::ensure(&directory)?;
         for name in exports_of(&entries_of(&directory)?, &directory)? {
             private(&directory, &name)?;
         }
@@ -105,14 +109,17 @@ impl KeptExports {
     /// Keeps a copy of an export, unless there is one, whatever its name is.
     pub(crate) fn keep(&self, export: &Document, input: &FileInput, now: Timestamp) -> Found<Kept> {
         let directory = self.made_directory()?;
-        let entries = entries_of(&directory)?;
-        remove_abandoned(&entries, &directory, now)?;
+        let entries = without_abandoned(entries_of(&directory)?, &directory, now)?;
+        // With the one that is about to be written there may not be more than the next start of the engine takes.
+        if entries.len() >= LARGEST_DIRECTORY {
+            return Err(KeptExportError::TooMany);
+        }
         if !is_export(export.text()) {
             return Err(KeptExportError::NoExport);
         }
         for name in exports_of(&entries, &directory)? {
             let found = private(&directory, &name)?;
-            if found.len() == export.bytes && holds(open(&directory.join(&name), &found)?, export.content())? {
+            if found.len() == export.bytes && is_copy_of(export.content(), &directory.join(&name), &found)? {
                 return Ok(Kept { name, is_known: true });
             }
         }
@@ -123,11 +130,7 @@ impl KeptExports {
                 format!("{digits}-{}", plain_name(file_path))
             }
         };
-        let destination = directory.join(&name);
-        if destination.symlink_metadata().is_ok() {
-            return Err(KeptExportError::Taken(destination));
-        }
-        put(&directory, &name, export.content(), export.bytes)?;
+        put(&directory, &name, export.content(), export.bytes, None)?;
         Ok(Kept { name, is_known: false })
     }
 
@@ -142,12 +145,16 @@ impl KeptExports {
         }
     }
 
-    /// The directory, which is made if it is missing, without a link anywhere below the installation.
-    fn made_directory(&self) -> Found<PathBuf> {
+    fn root(&self) -> Found<PathBuf> {
         if !self.installation.symlink_metadata()?.is_dir() {
             return Err(KeptExportError::Unsafe(self.installation.clone()));
         }
-        let mut directory = self.installation.canonicalize()?;
+        Ok(self.installation.canonicalize()?)
+    }
+
+    /// The directory, which is made if it is missing, without a link anywhere below the installation.
+    fn made_directory(&self) -> Found<PathBuf> {
+        let mut directory = self.root()?;
         for name in DIRECTORY {
             directory.push(name);
             private_directory::ensure(&directory)?;
@@ -240,24 +247,26 @@ fn plain_name(file_path: &str) -> String {
     plain
 }
 
-/// Takes the copies away that a process left behind when it was killed. What only looks like one stays, and nothing is
-/// imported beside it.
-fn remove_abandoned(entries: &[Entry], directory: &Path, now: Timestamp) -> Found<()> {
-    for (name, pid) in entries
-        .iter()
-        .filter_map(|entry| Some((&entry.name, writer_of(&entry.name)?)))
-    {
-        let path = directory.join(name);
+/// Takes the copies away that a process left behind when it was killed, and gives the entries that stay. What only looks
+/// like one stays, and nothing is imported beside it.
+fn without_abandoned(entries: Vec<Entry>, directory: &Path, now: Timestamp) -> Found<Vec<Entry>> {
+    let mut others = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let Some(pid) = writer_of(&entry.name) else {
+            others.push(entry);
+            continue;
+        };
+        let path = directory.join(&entry.name);
         let found = path.symlink_metadata().ok().filter(is_private_file);
         let found = found.ok_or_else(|| KeptExportError::Unsafe(path.clone()))?;
         let is_young =
             Timestamp::try_from(found.modified()?).is_ok_and(|modified| now.duration_since(modified) < GRACE);
         let writer = Owner { pid, start: None };
-        if !is_young && !writer.is_live() {
-            private_file::remove(&path, identity(&found));
+        if is_young || writer.is_live() || !private_file::remove(&path, identity(&found)) {
+            others.push(entry);
         }
     }
-    Ok(())
+    Ok(others)
 }
 
 /// The process that writes a copy under this name.
@@ -290,7 +299,13 @@ fn private(directory: &Path, name: &str) -> Found<Metadata> {
     if permissions_of(&found) == MODE {
         return Ok(found);
     }
-    put(directory, name, open(&path, &found)?, found.len())?;
+    put(
+        directory,
+        name,
+        open(&path, &found)?,
+        found.len(),
+        Some(Seen::of(&found)),
+    )?;
     judged(&path)
 }
 
@@ -320,16 +335,34 @@ fn holds(file: File, content: &[u8]) -> io::Result<bool> {
     }
 }
 
-/// Gives the name to a file with this content, once it is whole.
-fn put(directory: &Path, name: &str, content: impl Read, length: u64) -> io::Result<()> {
+/// Whether the file has this content, and nobody changed it meanwhile.
+fn is_copy_of(content: &[u8], path: &Path, found: &Metadata) -> Found<bool> {
+    let is_copy = holds(open(path, found)?, content)?;
+    if Seen::of(found).is_still_at(path) {
+        Ok(is_copy)
+    } else {
+        Err(KeptExportError::Changed(path.to_path_buf()))
+    }
+}
+
+/// Gives the name to a file with this content, once it is whole. `before` is the file that has the name until then, and
+/// anything else that has it stays.
+fn put(directory: &Path, name: &str, content: impl Read, length: u64, before: Option<Seen>) -> Found<()> {
+    let destination = directory.join(name);
     let temporary = directory.join(format!(".cursor-{}-{}.tmp", std::process::id(), Uuid::new_v4()));
-    let named = write(&temporary, content, length).and_then(|()| std::fs::rename(&temporary, directory.join(name)));
+    let named = write(&temporary, content, length)
+        .map_err(KeptExportError::from)
+        .and_then(|()| match before {
+            Some(before) if !before.is_still_at(&destination) => Err(KeptExportError::Changed(destination.clone())),
+            None if destination.symlink_metadata().is_ok() => Err(KeptExportError::Taken(destination.clone())),
+            Some(_) | None => Ok(std::fs::rename(&temporary, &destination)?),
+        });
     if named.is_err() {
         // Why it failed says more than what is left of it.
         drop(std::fs::remove_file(&temporary));
     }
     named?;
-    File::open(directory)?.sync_all()
+    Ok(File::open(directory)?.sync_all()?)
 }
 
 fn write(path: &Path, content: impl Read, length: u64) -> io::Result<()> {
@@ -503,7 +536,8 @@ mod tests {
             // Each letter counts once, however many bytes it has.
             (&padded(4096), true),
             (&padded(4097), false),
-            (&"𝄞".repeat(2040), false),
+            // One of these counts twice.
+            (&format!("{}{HEADER}", "𝄞".repeat(2040)), false),
             ("Date,User,Kind,Model\n", false),
             ("date,User,Kind,Model,Cost\n", false),
             (&format!("\n{HEADER}"), false),
@@ -545,7 +579,11 @@ mod tests {
             let installation = Installation::with(name);
             installation.write("fedcba987654-other.CSV", "other");
             installation.give(name, mode);
-            fs::set_permissions(installation.directory(), Permissions::from_mode(0o755)).unwrap();
+            let above = installation.root.path().join(".ai-usage");
+            for open in [&installation.directory(), &above] {
+                fs::set_permissions(open, Permissions::from_mode(0o755)).unwrap();
+            }
+            let mode_above = || permissions_of(&above.metadata().unwrap());
             let inode = |name: &str| installation.at(name).metadata().unwrap().ino();
             let before = (inode(name), inode("fedcba987654-other.CSV"));
             assert!(installation.exports.paths().is_err());
@@ -555,6 +593,10 @@ mod tests {
             assert_eq!(fs::read_to_string(installation.at(name)).unwrap(), HEADER);
             assert_ne!(inode(name), before.0);
             assert_eq!(inode("fedcba987654-other.CSV"), before.1);
+            // The one above is no concern of a start.
+            assert_eq!(mode_above(), 0o755);
+            installation.keep(HEADER, &uploaded()).unwrap();
+            assert_eq!(mode_above(), 0o700);
         }
         // An import does the same.
         let installation = Installation::with(name);
@@ -570,7 +612,7 @@ mod tests {
             ("another name", |installation| installation.write("usage.csv", HEADER)),
             ("no byte", |installation| installation.write("0123456789ab-a.csv", "")),
             ("a link", |installation| {
-                symlink("0123456789ab-usage.csv", installation.at("0123456789ab-a.csv")).unwrap();
+                symlink("0123456789ab-usage.csv", installation.at("fedcba987654-a.csv")).unwrap();
             }),
             ("two names", |installation| {
                 fs::hard_link(
@@ -580,7 +622,7 @@ mod tests {
                 .unwrap();
             }),
             ("a directory", |installation| {
-                fs::create_dir(installation.at("0123456789ab-a.csv")).unwrap();
+                fs::create_dir(installation.at("fedcba987654-a.csv")).unwrap();
             }),
             ("too many files", |installation| {
                 for index in 0..LARGEST_DIRECTORY {
@@ -594,10 +636,10 @@ mod tests {
             spoil(&installation);
             assert!(installation.exports.paths().is_err(), "{what}");
             assert!(installation.exports.make_private().is_err(), "{what}");
-            assert!(
-                installation.keep("Date,User,Kind,Model,Cost", &uploaded()).is_err(),
-                "{what}"
-            );
+            // Neither a new one nor the one that is there, which comes before some of these.
+            for text in ["Date,User,Kind,Model,Cost", HEADER] {
+                assert!(installation.keep(text, &uploaded()).is_err(), "{what}");
+            }
         }
         for (place, is_the_directory) in [(".ai-usage/cursor-exports", true), (".ai-usage", false)] {
             let installation = Installation::with("0123456789ab-usage.csv");
@@ -626,12 +668,70 @@ mod tests {
         assert!(!installation.keep_file(HEADER, "other.csv").unwrap().is_known);
     }
 
+    /// It can be given its size and its date back.
+    #[test]
+    fn a_copy_that_changed_since_it_was_looked_at_is_neither_known_nor_replaced() {
+        let name = "0123456789ab-usage.csv";
+        let installation = Installation::with(name);
+        let path = installation.at(name);
+        let found = path.metadata().unwrap();
+        // The clock of a file system may have a step of some milliseconds.
+        std::thread::sleep(Duration::from_millis(20));
+        let other = HEADER.replace("Cost", "Fees");
+        fs::write(&path, &other).unwrap();
+        let file = File::options().append(true).open(&path).unwrap();
+        file.set_modified(found.modified().unwrap()).unwrap();
+        for content in [HEADER, &other] {
+            let is_known = is_copy_of(content.as_bytes(), &path, &found);
+            assert!(matches!(is_known, Err(KeptExportError::Changed(_))), "{content}");
+        }
+        let length = u64::try_from(HEADER.len()).unwrap();
+        let replace = |before| put(&installation.directory(), name, HEADER.as_bytes(), length, before);
+        assert!(matches!(
+            replace(Some(Seen::of(&found))),
+            Err(KeptExportError::Changed(_))
+        ));
+        assert!(matches!(replace(None), Err(KeptExportError::Taken(_))));
+        assert_eq!(installation.names(), [name]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), other);
+        replace(Some(Seen::of(&path.metadata().unwrap()))).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), HEADER);
+    }
+
+    /// A process that is gone.
+    fn ended() -> u32 {
+        let mut ended = Command::new("true").spawn().unwrap();
+        (ended.id(), ended.wait().unwrap()).0
+    }
+
+    /// The next start of the engine refuses a directory with one file more.
+    #[test]
+    fn an_import_leaves_no_more_files_than_the_engine_takes() {
+        let installation = Installation::with("0123456789ab-usage.csv");
+        for index in 2..LARGEST_DIRECTORY {
+            installation.write(&format!("{index:012x}-a.csv"), HEADER);
+        }
+        // One that is about to be taken away does not count.
+        let abandoned = format!(".cursor-{}-00000000-0000-4000-8000-000000000001.tmp", ended());
+        installation.write(&abandoned, "");
+        let file = File::options().append(true).open(installation.at(&abandoned)).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        let last = format!("{HEADER}last\n");
+        assert!(!installation.keep(&last, &uploaded()).unwrap().is_known);
+        for text in [&last, HEADER] {
+            let kept = installation.keep(text, &uploaded());
+            assert!(matches!(kept, Err(KeptExportError::TooMany)), "{kept:?}");
+        }
+        assert_eq!(installation.names().len(), LARGEST_DIRECTORY);
+        installation.exports.make_private().unwrap();
+        assert_eq!(installation.exports.paths().unwrap().len(), LARGEST_DIRECTORY);
+    }
+
     #[test]
     fn what_an_import_left_behind_is_taken_away_once_its_process_is_gone() {
         const ID: &str = "00000000-0000-4000-8000-000000000001";
         let installation = Installation::with("0123456789ab-usage.csv");
-        let mut ended = Command::new("true").spawn().unwrap();
-        let ended = (ended.id(), ended.wait().unwrap()).0;
+        let ended = ended();
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(NOW.as_second().unsigned_abs());
         let gone = format!(".cursor-{ended}-{ID}.tmp");
         let young = format!(".cursor-{ended}-10000000-0000-4000-8000-000000000001.tmp");
