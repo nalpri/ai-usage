@@ -27,12 +27,14 @@ use tempfile::TempDir;
 use crate::older_stores::{Rows, contents_of};
 
 /// The tables that a case fills or that the reconciliation writes, in the order that their rows need each other.
-const TABLES: [&str; 14] = [
+const TABLES: [&str; 16] = [
     "served_report_revisions",
     "served_report_current",
     "served_report_rows",
     "claude_desktop_sessions",
     "pull_request_observations",
+    "jira_issue_observations",
+    "jira_sync_state",
     "work_threads",
     "work_thread_links",
     "work_thread_events",
@@ -161,7 +163,7 @@ fn ids_of(row: &str) -> Vec<String> {
     ids.map(str::to_owned).collect()
 }
 
-/// Holds an act against the cases, and gives how often each answer was met.
+/// Holds an act against the cases, and gives how often each answer was met. Of a list, it is its length that counts.
 pub fn agree<Facts: DeserializeOwned>(cases: impl Iterator<Item = String>, act: Act<Facts>) -> BTreeMap<String, u64> {
     let mut store = Store::new();
     let mut met = BTreeMap::new();
@@ -174,6 +176,8 @@ pub fn agree<Facts: DeserializeOwned>(cases: impl Iterator<Item = String>, act: 
                 (reason, 1)
             } else if let Some(is_so) = value.as_bool() {
                 (name.as_str(), u64::from(is_so))
+            } else if let Some(entries) = value.as_array() {
+                (name.as_str(), u64::try_from(entries.len()).unwrap())
             } else {
                 (name.as_str(), value.as_u64().unwrap())
             };

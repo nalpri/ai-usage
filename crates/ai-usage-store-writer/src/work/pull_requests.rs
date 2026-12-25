@@ -1,21 +1,16 @@
-//! What the looks at pull requests do to the tasks of Work. The counterpart of `work-thread-waits.ts` and
-//! `work-thread-seeding.ts` in `packages/usage-store/src`.
+//! The pull requests that the tasks of Work are about. The counterpart of `work-thread-seeding.ts` in
+//! `packages/usage-store/src`.
 //!
-//! A task that waits for a review is followed again once a look shows one that came after the wait began. A pull request
-//! that somebody wrote or is asked to review goes to the task whose work it is, or becomes a task. A Session that says
-//! that one is its own goes to the tasks of that one. What the operator detached is not linked again.
+//! A pull request that somebody wrote or is asked to review goes to the task whose work it is, or becomes a task. A
+//! Session that says that one is its own goes to the tasks of that one. What the operator detached is not linked again.
 
 use std::collections::HashMap;
 
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::pull_request::{PullRequest, PullRequestLink, PullRequestLook, Role, State};
-use ai_usage_domain::quota::instant::instant_ms_in;
+use ai_usage_domain::pull_request::{PullRequest, PullRequestLink, PullRequestLook, Role};
 use ai_usage_domain::text::{cut, trimmed};
 use ai_usage_domain::work_link::{BranchKey, JiraIssueKey, is_branch_name, jira_issues_in};
-use ai_usage_domain::work_thread::{
-    FollowState, LinkProvenance, MAX_LINKS, MAX_TITLE, TaskIntent, Wait, WaitKind, WorkThread,
-};
-use ai_usage_platform::time_zone;
+use ai_usage_domain::work_thread::{FollowState, LinkProvenance, MAX_LINKS, MAX_TITLE, TaskIntent, WorkThread};
 use ai_usage_store::work::threads::{answering_for, invalid};
 use ai_usage_store::work::tickets::Followers;
 use ai_usage_store::{StoreError, StoreFailure};
@@ -28,56 +23,11 @@ use super::threads::{has_room, is_known, link, link_count, note, save};
 use crate::StoreWriter;
 use crate::pull_requests::Declared;
 
-const READ_WAITS: &str = "queryWorkThreadWaitCandidates";
-const END_WAITS: &str = "applyWorkThreadWaitObservations";
 const FOLLOW: &str = "seedWorkThreads";
 const ATTACH: &str = "attachDeclaredWorkThreadSessions";
 
-/// The tasks whose waits are judged in one run.
-const MAX_WAITS: usize = 500;
-/// The looks at one pull request that a wait is judged by.
-const MAX_FACTS: usize = 6;
 /// The Sessions that are linked in one run, and those that are asked about.
 const MAX_DECLARED: usize = 500;
-/// What GitHub says of the reviews when they were asked for, and what somebody may wait for.
-const UNDECIDED: &str = "REVIEW_REQUIRED";
-const DECISIONS: [&str; 2] = ["APPROVED", "CHANGES_REQUESTED"];
-
-/// A task that waits for the review of a pull request, as it was before the look at it.
-#[derive(Clone, Debug)]
-pub struct Waiting {
-    thread_id: String,
-    revision: u64,
-    /// The link to what it waits for.
-    link_id: String,
-    /// Its key in lower case.
-    pull_request: String,
-    since: Instant,
-    /// What was known until then, the latest look first.
-    facts: Vec<Fact>,
-}
-
-/// What a look showed that a wait can end with.
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct Fact {
-    looked_at: Instant,
-    updated_at: Option<Instant>,
-    merged_at: Option<Instant>,
-    state: Option<String>,
-    decision: Option<String>,
-}
-
-impl Fact {
-    fn of(looked_at: Instant, pull_request: &PullRequest) -> Self {
-        Self {
-            looked_at,
-            updated_at: Some(pull_request.updated_at),
-            merged_at: pull_request.merged_at,
-            state: Some(pull_request.state.as_str().to_owned()),
-            decision: pull_request.review_decision.clone(),
-        }
-    }
-}
 
 /// As the links of tasks spell it: GitHub tells no capitals apart.
 fn key_of(link: &PullRequestLink) -> String {
@@ -87,240 +37,6 @@ fn key_of(link: &PullRequestLink) -> String {
 /// The task that answers for this one, which is stored.
 fn task(store: &Connection, id: &str) -> Result<WorkThread, StoreFailure> {
     answering_for(store, id)?.ok_or_else(|| invalid("row"))
-}
-
-/// The tasks that wait for a review of one of these, and whether there are more than are judged.
-pub fn waiting_for_reviews(
-    writer: &mut StoreWriter,
-    machine_id: &str,
-    links: &[PullRequestLink],
-) -> Result<(Vec<Waiting>, bool), StoreError> {
-    if links.is_empty() {
-        return Ok((Vec::new(), false));
-    }
-    let keys: Vec<String> = links.iter().map(key_of).collect();
-    let keys = serde_json::Value::from(keys).to_string();
-    writer.transaction(READ_WAITS, |store| {
-        let mut statement = store.prepare(
-            "SELECT * FROM (
-               SELECT thread.thread_id, thread.updated_at, link.link_id, ROW_NUMBER() OVER (
-                 PARTITION BY thread.thread_id ORDER BY link.created_at, link.link_id) AS candidate_rank
-               FROM work_threads thread JOIN work_thread_links link ON link.thread_id IN (
-                 SELECT thread.thread_id UNION ALL SELECT member_thread_id FROM work_thread_combinations
-                 WHERE kept_thread_id = thread.thread_id AND separated_at IS NULL)
-               WHERE thread.machine_id = ?1 AND thread.follow_state = 'waiting'
-                 AND NOT EXISTS (SELECT 1 FROM work_thread_combinations
-                   WHERE member_thread_id = thread.thread_id AND separated_at IS NULL)
-                 AND json_extract(thread.waiting_on_json, '$.kind') = 'pull-request-review'
-                 AND link.kind = 'pull-request' AND link.detached_at IS NULL
-                 AND lower(link.link_key) = lower(json_extract(thread.waiting_on_json, '$.linkKey'))
-                 AND lower(link.link_key) IN (SELECT value FROM json_each(?2))
-             ) WHERE candidate_rank = 1 ORDER BY updated_at, thread_id LIMIT ?3",
-        )?;
-        let mut rows = statement.query(params![machine_id, keys, MAX_WAITS + 1])?;
-        let mut waiting = Vec::new();
-        let mut known: HashMap<String, Vec<Fact>> = HashMap::new();
-        while let Some(row) = rows.next()? {
-            if waiting.len() == MAX_WAITS {
-                return Ok((waiting, true));
-            }
-            let thread = task(store, &row.get::<_, String>("thread_id")?)?;
-            let wait = thread.waiting_on.ok_or_else(|| invalid("wait candidate"))?;
-            let pull_request = wait.link_key.to_ascii_lowercase();
-            let facts = match known.get(&pull_request) {
-                Some(facts) => facts.clone(),
-                None => stored_facts(store, machine_id, &pull_request, None)?,
-            };
-            known.insert(pull_request.clone(), facts.clone());
-            waiting.push(Waiting {
-                thread_id: thread.id,
-                revision: thread.revision,
-                link_id: row.get("link_id")?,
-                pull_request,
-                since: wait.since,
-                facts,
-            });
-        }
-        Ok((waiting, false))
-    })
-}
-
-/// The last looks at a pull request that showed it, or those of one instant.
-fn stored_facts(
-    store: &Connection,
-    machine_id: &str,
-    pull_request: &str,
-    at: Option<Instant>,
-) -> Result<Vec<Fact>, StoreFailure> {
-    let Some(link) = PullRequestLink::of_key(pull_request) else {
-        return Ok(Vec::new());
-    };
-    let mut statement = store.prepare_cached(
-        "SELECT observed_at, updated_at, merged_at, state, review_decision FROM pull_request_observations
-         WHERE machine_id = ?1 AND lower(host) = ?2 AND lower(repository) = ?3 AND number = ?4 AND outcome = 'observed'
-           AND (?5 IS NULL OR observed_at = ?5)
-         ORDER BY observed_at DESC, id DESC LIMIT ?6",
-    )?;
-    let zone = time_zone::of_host();
-    let date = |text: Option<String>| {
-        let read = |text: String| instant_ms_in(&text, &zone).and_then(Instant::from_ms);
-        text.map(|text| read(text).ok_or_else(|| invalid("wait fact date")))
-            .transpose()
-    };
-    let at = at.map(|at| at.to_string());
-    let mut rows = statement.query(params![
-        machine_id,
-        link.host,
-        link.repository,
-        link.number,
-        at,
-        MAX_FACTS
-    ])?;
-    let mut facts = Vec::new();
-    while let Some(row) = rows.next()? {
-        facts.push(Fact {
-            looked_at: date(row.get(0)?)?.ok_or_else(|| invalid("wait fact observation date"))?,
-            updated_at: date(row.get(1)?)?,
-            merged_at: date(row.get(2)?)?,
-            state: row.get(3)?,
-            decision: row.get(4)?,
-        });
-    }
-    Ok(facts)
-}
-
-/// Follows the tasks again whose wait has ended, as these looks show, which are stored. Gives the number of those of
-/// which nobody can tell: there is a review, and no look from the time of the wait shows that there was none before.
-///
-/// A task that somebody changed since it was read stays as it is.
-pub fn end_waits(
-    writer: &mut StoreWriter,
-    machine_id: &str,
-    waiting: &[Waiting],
-    looks: &[PullRequestLook],
-    now: Timestamp,
-) -> Result<u64, StoreError> {
-    let now = Instant::from(now);
-    writer.transaction(END_WAITS, |store| {
-        let mut unproven = 0;
-        for waiting in waiting {
-            let Some(thread) = still_waiting(store, machine_id, waiting)? else {
-                continue;
-            };
-            let mut facts = waiting.facts.clone();
-            for look in looks {
-                if let Ok(found) = &look.found
-                    && key_of(&look.link) == waiting.pull_request
-                    && look.looked_at <= now
-                {
-                    let fact = Fact::of(look.looked_at, found);
-                    // Another look at the same instant was there first, and this one was not stored.
-                    let stored = stored_facts(store, machine_id, &waiting.pull_request, Some(look.looked_at))?;
-                    facts.extend(stored.contains(&fact).then_some(fact));
-                }
-            }
-            let reason = match end_of_wait(waiting.since, facts, now) {
-                Ended::Because(reason) => reason,
-                Ended::Unproven => {
-                    unproven += 1;
-                    continue;
-                }
-                Ended::Not => continue,
-            };
-            let next = WorkThread {
-                follow_state: FollowState::Following,
-                revision: thread.revision + 1,
-                waiting_for: None,
-                waiting_on: None,
-                ..thread
-            };
-            save(store, &next, now)?;
-            let happened = Happened::WaitedLongEnough {
-                key: &waiting.pull_request,
-                reason: &reason,
-            };
-            note(store, &waiting.thread_id, happened, now)?;
-        }
-        Ok(unproven)
-    })
-}
-
-/// The task, unless somebody changed it since.
-fn still_waiting(store: &Connection, machine_id: &str, waiting: &Waiting) -> Result<Option<WorkThread>, StoreFailure> {
-    // One that was combined into another one since is not the task that answers for it.
-    let thread = answering_for(store, &waiting.thread_id)?.filter(|thread| thread.id == waiting.thread_id);
-    let Some(thread) = thread else {
-        return Ok(None);
-    };
-    let is_same = |wait: &Wait| {
-        wait.kind == WaitKind::PullRequestReview
-            && wait.since == waiting.since
-            && wait.link_key.eq_ignore_ascii_case(&waiting.pull_request)
-    };
-    if thread.machine_id != machine_id
-        || thread.revision != waiting.revision
-        || !thread.waiting_on.as_ref().is_some_and(is_same)
-    {
-        return Ok(None);
-    }
-    let mut linked = store.prepare_cached(
-        "SELECT EXISTS (SELECT 1 FROM work_thread_links WHERE link_id = ?1 AND detached_at IS NULL AND thread_id IN (
-           SELECT ?2 UNION ALL SELECT member_thread_id FROM work_thread_combinations
-           WHERE kept_thread_id = ?2 AND separated_at IS NULL))",
-    )?;
-    let is_linked: bool = linked.query_row([&waiting.link_id, &thread.id], |row| row.get(0))?;
-    Ok(is_linked.then_some(thread))
-}
-
-enum Ended {
-    Because(String),
-    /// Something is there that may have been there before.
-    Unproven,
-    Not,
-}
-
-/// Whether what was seen until now shows something that happened after the wait began.
-fn end_of_wait(since: Instant, mut facts: Vec<Fact>, now: Instant) -> Ended {
-    facts.retain(|fact| fact.looked_at <= now);
-    facts.sort_by_key(|fact| fact.looked_at);
-    let is_after = |at: Instant| at > since && at <= now;
-    let mut known: Vec<&Fact> = Vec::new();
-    let mut ended = Ended::Not;
-    for fact in &facts {
-        if fact.state.as_deref() == Some(State::Merged.as_str()) {
-            if let Some(merged_at) = fact.merged_at.filter(|at| is_after(*at)) {
-                return Ended::Because(format!("Pull request MERGED at {merged_at}"));
-            }
-            continue;
-        }
-        let Some(decision) = fact.decision.as_deref() else {
-            continue;
-        };
-        if DECISIONS.contains(&decision) && fact.updated_at.is_none_or(is_after) {
-            // A look is dated when it began. What happened while it was read may be later, and not later than now.
-            let previous = fact.updated_at.and_then(|updated_at| {
-                let is_before = |known: &&&Fact| {
-                    known.looked_at >= since
-                        && known.looked_at < fact.looked_at
-                        && known.looked_at <= updated_at
-                        && known.decision != fact.decision
-                };
-                Some((known.iter().rfind(is_before)?, updated_at))
-            });
-            if let Some((previous, updated_at)) = previous {
-                return Ended::Because(format!(
-                    "Pull request review {decision}; source updated at {updated_at}; previous {} observed at {}",
-                    previous.decision.as_deref().unwrap_or_default(),
-                    previous.looked_at
-                ));
-            }
-            ended = Ended::Unproven;
-        }
-        if decision == UNDECIDED || DECISIONS.contains(&decision) {
-            known.push(fact);
-        }
-    }
-    ended
 }
 
 /// The Sessions that say which pull requests are their own.

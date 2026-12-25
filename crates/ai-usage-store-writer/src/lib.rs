@@ -10,6 +10,7 @@ pub mod codex_work;
 pub mod desktop_sessions;
 pub mod executors;
 mod fleet_order;
+pub mod jira_issues;
 pub mod launches;
 mod lease;
 pub mod merge;

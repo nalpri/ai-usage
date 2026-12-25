@@ -8,6 +8,7 @@ use url::Url;
 
 use crate::instant::Instant;
 use crate::text::{is_longer, trimmed};
+use crate::unseen::Unseen;
 use crate::work_link::PullRequestKey;
 
 /// The only host that pull requests are looked at on.
@@ -167,33 +168,6 @@ impl PullRequestLook {
         match &self.found {
             Ok(_) => "observed",
             Err(unseen) => unseen.as_str(),
-        }
-    }
-}
-
-/// Why nothing is known of a pull request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Unseen {
-    /// Nobody asks: `gh` is not there, or the host is another one.
-    Disabled,
-    /// The answer is not one of its own.
-    Invalid,
-    Network,
-    /// It is not there, or this login may not see it.
-    NotFound,
-    Timeout,
-    Unauthenticated,
-}
-
-impl Unseen {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Invalid => "invalid",
-            Self::Network => "network",
-            Self::NotFound => "not-found",
-            Self::Timeout => "timeout",
-            Self::Unauthenticated => "unauthenticated",
         }
     }
 }

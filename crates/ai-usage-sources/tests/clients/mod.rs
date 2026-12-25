@@ -17,16 +17,16 @@ pub(crate) fn stand_in(name: &str, directory: &Path) {
     fs::write(directory.join("tools"), format!("PATH='{tools}'\n")).unwrap();
 }
 
-/// Returns once the stand-in in this directory says nothing any more. A clock of Tokio that stands still does not leap
+/// Returns once so many calls of the stand-in in this directory say nothing any more. A clock of Tokio that stands still does not leap
 /// before that, since a thread is busy.
-pub(crate) async fn silence(directory: &Path) {
+pub(crate) async fn silence(directory: &Path, count: usize) {
     let stays = directory.join("stays");
     let waiting = tokio::task::spawn_blocking(move || {
         let began = Instant::now();
-        while fs::read_to_string(&stays).unwrap_or_default().is_empty() {
+        while fs::read_to_string(&stays).unwrap_or_default().lines().count() < count {
             assert!(
                 began.elapsed() < PATIENCE,
-                "no program came to the call that says nothing"
+                "too few programs came to a call that says nothing"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
