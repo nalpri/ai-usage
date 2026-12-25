@@ -7,6 +7,7 @@ import type { ToolCall } from '../sandbox/call-log';
 import { captureManifest } from '../sandbox/world';
 import type { HttpRequest } from './action';
 import { type Places, referenceAdapter, relocatedAdapter } from './adapter';
+import { nameBegunReviews } from './begun-reviews';
 import { comparedFiles } from './comparison';
 import { conversationsOf } from './conversations';
 import { withCorrespondingIdentifiers } from './correspondence';
@@ -14,7 +15,7 @@ import { differences } from './difference';
 import { type FileIdentities, storedFiles } from './file-identity';
 import { fileRecords } from './files';
 import { comparedHeaders } from './headers';
-import { nameMeasuredDurations } from './measured-durations';
+import { measuredDurations } from './measured-durations';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { namePreviewProofs } from './preview-proofs';
@@ -480,23 +481,49 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       permitted: { 'the same start under another number': recorded(20, 1) },
     };
   }),
-  normalization('measured-durations', 'replay/measured-durations.ts', () => {
-    const review = (durationMs: JsonValue, numTurns: JsonValue = null) => ({
-      answered: [{ durationMs, numTurns, state: 'failed' }],
-      stored: { duration_ms: durationMs, num_turns: numTurns, state: 'failed' },
+  normalization('begun-reviews', 'replay/begun-reviews.ts', () => {
+    const begun = (state: string, logged = state, others: Readonly<Record<string, JsonValue>> = {}) => ({
+      answer: { attemptId: A, reused: false, state, ...others },
+      log: `usage-engine review-attempt=${logged} attempt=${A}`,
     });
     return {
-      from: review(2461),
+      from: begun('starting'),
       near: {
-        'a part of a millisecond': review(2461.5),
-        'a time before its beginning': review(-1),
-        'more than a scenario takes': review(60_001),
-        'no time': review(null),
-        'the time in a text': review('2461'),
-        'the time that a reviewer said itself': review(2461, 3),
+        'a job that was started': { ...begun('starting'), answer: { jobId: A, reused: false, state: 'starting' } },
+        'one that has ended': begun('finished'),
+        'one that has ended, in the log': begun('starting', 'failed'),
+        'one that was there before': begun('starting', 'starting', { reused: true }),
+        'one that was only asked for': begun('requested'),
       },
-      normalize: nameMeasuredDurations,
-      permitted: { 'no time at all, as a number': review(0), 'the same review in another run': review(1987) },
+      normalize: nameBegunReviews,
+      permitted: { 'a reviewer that was faster': begun('running') },
+    };
+  }),
+  normalization('measured-durations', 'replay/measured-durations.ts', () => {
+    const reviews = (
+      durationMs: JsonValue,
+      { again = durationMs, ofOther = durationMs }: { readonly again?: JsonValue; readonly ofOther?: JsonValue } = {},
+    ) => ({
+      answered: [
+        { attemptId: A, durationMs, numTurns: null, state: 'failed' },
+        { attemptId: B, durationMs: ofOther, numTurns: 2, state: 'finished' },
+      ],
+      stored: { attempt_id: A, duration_ms: again, num_turns: null, state: 'failed' },
+    });
+    return {
+      from: reviews(2461),
+      near: {
+        'a part of a millisecond': reviews(2461.5),
+        'a time before its beginning': reviews(-1),
+        'another time once it is stored': reviews(2461, { again: 2462 }),
+        'more than a scenario takes': reviews(40_001),
+        'no time': reviews(null),
+        'no time at all, as a number': reviews(0),
+        'the time in a text': reviews('2461'),
+        'the time that a reviewer said itself': reviews(2461, { ofOther: 41_007 }),
+      },
+      normalize: (raw) => measuredDurations()(raw),
+      permitted: { 'the same reviews in another run': reviews(1987, { ofOther: 2461 }) },
     };
   }),
   normalization('selection-digests', 'replay/selection-digests.ts', () => {

@@ -18,6 +18,7 @@ import {
 } from './action';
 import type { Adapter, Places } from './adapter';
 import { withInterruption } from './alterations';
+import { nameBegunReviews } from './begun-reviews';
 import { type Companion, type CompanionProgram, type Companions, companionsIn } from './companions';
 import { listenFor, overheard } from './confidential';
 import { conversationsOf } from './conversations';
@@ -33,7 +34,7 @@ import {
   sortedByPlace,
 } from './files';
 import { configurationFiles, INSTALLATION } from './installation';
-import { nameMeasuredDurations } from './measured-durations';
+import { measuredDurations } from './measured-durations';
 import { createLabeller, identifiersIn } from './opaque';
 import { atPlaces, fileBelowWork, labelPlaces } from './places';
 import { namePreviewProofs } from './preview-proofs';
@@ -460,8 +461,9 @@ const record = async (
 /** The records in order, with everything the harness assigned or the application drew at random named. */
 const labelled = ({ actions, declared, tools }: Recording, scenario: Scenario, places: Places): ActionRecord[] => {
   const labeller = createLabeller(declared);
+  const nameDurations = measuredDurations();
   const named = (value: JsonValue): JsonValue =>
-    labelPlaces(nameStartedTools(nameMeasuredDurations(value), tools), places);
+    labelPlaces(nameStartedTools(nameDurations(nameBegunReviews(value)), tools), places);
   const label = <Value>(value: Value): Value =>
     labeller.label(named(value as unknown as JsonValue)) as unknown as Value;
   return actions.map(({ content, record: { result, ...rest } }) => {

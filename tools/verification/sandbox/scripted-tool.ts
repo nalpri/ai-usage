@@ -114,7 +114,10 @@ if (found === undefined) {
 }
 
 const { afterMs = 0, code = 0, endsBy, reads, results, schema, stays, stderr = '', variables = [] } = found.answer;
-const told = Object.fromEntries(variables.map((name) => [name, process.env[name] ?? null]));
+const told = {
+  ...Object.fromEntries(variables.map((name) => [name, process.env[name] ?? null])),
+  ...(found.answer.tellsVariables === true ? { variables: Object.keys(process.env).sort() } : {}),
+};
 await record('started', await evidenceOfValue({ directory: process.cwd(), ...told }));
 if (schema !== undefined && !(await hasSchema(schema))) {
   process.stderr.write(`${schema} names no schema\n`);

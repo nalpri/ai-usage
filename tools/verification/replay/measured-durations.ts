@@ -1,34 +1,51 @@
 import type { JsonValue } from '../digest';
 
-/** How long a review took, beside the number of its turns: in an answer, and in the store. */
+/** How long a review took, the number of its turns, and which review it is: in an answer, and in the store. */
 const FIELDS = [
-  ['durationMs', 'numTurns'],
-  ['duration_ms', 'num_turns'],
+  ['durationMs', 'numTurns', 'attemptId'],
+  ['duration_ms', 'num_turns', 'attempt_id'],
 ] as const;
 
-/** No review of a scenario goes on for longer. */
-const LONGEST_MS = 60_000;
+/**
+ * No play of a scenario goes on for longer, so the clock of the application cannot have measured more. A reviewer that
+ * says itself how long it took says more in every scenario, and its time is compared as it is.
+ */
+const LONGEST_MS = 40_000;
 
-/** It stands where only a number can, so that nothing an application says reads like it. */
-const MEASURED = { measuredBy: 'the application' };
-
-const isMeasured = (duration: JsonValue | undefined, turns: JsonValue | undefined): boolean =>
-  turns === null && Number.isInteger(duration) && Number(duration) >= 0 && Number(duration) <= LONGEST_MS;
+const isMeasured = (duration: JsonValue | undefined): duration is number =>
+  Number.isInteger(duration) && Number(duration) > 0 && Number(duration) <= LONGEST_MS;
 
 /**
- * `value` with a mark in place of the time that a review took by the clock of the application. A reviewer that comes to
- * its end says itself how long it took, and in how many turns. Of one that was stopped neither is known, and the
- * application measures the time, which is another one in every run.
+ * Names the times that the application measured in one play, which are others in every run: of a review that was
+ * stopped, or whose reviewer did not say how long it took. The name is an object where only a number can stand, so that
+ * nothing an application says reads like it. A review has one time, and a second one for it has another name.
  */
-export const nameMeasuredDurations = (value: JsonValue): JsonValue => {
-  if (Array.isArray(value)) {
-    return value.map(nameMeasuredDurations);
-  }
-  if (typeof value !== 'object' || value === null) {
-    return value;
-  }
-  const entries = Object.entries(value).map(([key, entry]) => [key, nameMeasuredDurations(entry as JsonValue)]);
-  const row = value as { readonly [key: string]: JsonValue };
-  const measured = FIELDS.filter(([duration, turns]) => isMeasured(row[duration], row[turns]));
-  return { ...Object.fromEntries(entries), ...Object.fromEntries(measured.map(([duration]) => [duration, MEASURED])) };
+export const measuredDurations = (): ((value: JsonValue) => JsonValue) => {
+  const timesOf = new Map<JsonValue, number[]>();
+  const nameOf = (review: JsonValue, duration: number): JsonValue => {
+    const times = timesOf.get(review) ?? [];
+    if (!times.includes(duration)) {
+      timesOf.set(review, [...times, duration]);
+    }
+    const others = times.indexOf(duration) < 0 ? times.length : times.indexOf(duration);
+    return { measuredBy: 'the application', ...(others === 0 ? {} : { otherTimesBefore: others }) };
+  };
+  const named = (value: JsonValue): JsonValue => {
+    if (Array.isArray(value)) {
+      return value.map(named);
+    }
+    if (typeof value !== 'object' || value === null) {
+      return value;
+    }
+    const row = value as { readonly [key: string]: JsonValue };
+    const measured = FIELDS.flatMap(([field, turns, review]) => {
+      const duration = row[field];
+      return row[turns] !== undefined && isMeasured(duration) ? [[field, nameOf(row[review] ?? null, duration)]] : [];
+    });
+    return {
+      ...Object.fromEntries(Object.entries(row).map(([key, entry]) => [key, named(entry)])),
+      ...Object.fromEntries(measured),
+    };
+  };
+  return named;
 };
