@@ -227,11 +227,7 @@ fn clean(directory: &Directory, seen: &Seen) -> io::Result<bool> {
     let temporary = seen.journal.temporary();
     let is_as_seen =
         || Ok(rest(directory, &temporary, &seen.journal.new) == seen.temporary && is_unchanged(directory, seen));
-    let is_gone = if seen.temporary == Rest::Missing {
-        is_as_seen()?
-    } else {
-        directory.remove_if(&temporary, is_as_seen)?
-    };
+    let is_gone = seen.temporary == Rest::Missing || directory.remove_if(&temporary, is_as_seen)?;
     Ok(is_gone && directory.remove_if(JOURNAL, || Ok(is_unchanged(directory, seen)))?)
 }
 
