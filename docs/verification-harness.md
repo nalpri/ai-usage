@@ -130,8 +130,11 @@ changed, rows stored and what each fake tool was asked.
 One action may have several *steps*, one after the other or all at once, with a
 real engine beside them or without one. Each step has its own result, and what
 changed is told of the whole action. Many questions that change nothing cost
-about as much as one this way. A scenario names the home directory `<home>`, in
-an argument or in a file it brings: an implementation may have it anywhere.
+about as much as one this way. Nothing reads the store beside a command that
+starts an engine of its own: the reference cannot close a store that somebody
+else has open, and then leaves its lock to the next engine. A scenario names the
+home directory `<home>`, in an argument or in a file it brings: an implementation
+may have it anywhere.
 
 A scenario may also configure the installation. It says what the settings are,
 and each adapter writes them where its implementation reads them: the reference

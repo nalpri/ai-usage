@@ -11,11 +11,14 @@ import { setTimeout as after } from 'node:timers/promises';
 
 /** How long the client waits, and how much it listens to. */
 export interface Limits {
-  /** For the answer to one question. */
+  /** For the answer to one question. The first one takes the start of the server as well. */
   readonly answerMs: number;
   /** For all the answers of a conversation together. */
   readonly conversationMs: number;
-  /** For the server to end once the client is gone, and then for what it left to let go of its output. */
+  /**
+   * For the server to end once it had the time to start and to answer and the client is gone, and then for what it left
+   * to let go of its output.
+   */
   readonly endMs: number;
   /** Of the whole report. What repeats an identifier or ends many lines makes one longer than what was said. */
   readonly reportBytes: number;
@@ -27,7 +30,7 @@ interface Plan {
   readonly command: readonly string[];
   /** Added to the environment the client itself was given. */
   readonly env: Readonly<Record<string, string>>;
-  /** Says everything at once and ends its side without waiting for an answer. */
+  /** Says everything at once and ends its side without waiting for an answer. It hears them all the same. */
   readonly hangsUp: boolean;
   readonly limits: Limits;
   /** Each as the line it is sent as. */
@@ -135,6 +138,7 @@ const createTranscript = () => {
 };
 
 export const converseWith = async ({ command, env, hangsUp, limits, lines }: Plan): Promise<Report> => {
+  const startingUntil = performance.now() + limits.answerMs;
   const server = Bun.spawn([...command], {
     env: { ...process.env, ...env },
     stderr: 'pipe',
@@ -160,8 +164,8 @@ export const converseWith = async ({ command, env, hangsUp, limits, lines }: Pla
   const isOver = Promise.race([reading, server.exited]);
   const talkingUntil = performance.now() + limits.conversationMs;
 
-  /** Whether everything asked so far is answered in time. A server that ended says nothing more. */
-  const isAnswered = async (): Promise<boolean> => {
+  /** Until everything asked so far is answered or time is up. A server that ended says nothing more. */
+  const hearAnswers = async (): Promise<void> => {
     const until = Math.min(talkingUntil, performance.now() + limits.answerMs);
     let isListening = true;
     while (transcript.isWaiting() && isListening) {
@@ -174,6 +178,11 @@ export const converseWith = async ({ command, env, hangsUp, limits, lines }: Pla
       ]);
       isListening = what === 'heard';
     }
+  };
+
+  /** Whether everything asked so far is answered in time. */
+  const isAnswered = async (): Promise<boolean> => {
+    await hearAnswers();
     const isComplete = !transcript.isWaiting();
     transcript.expire();
     return isComplete;
@@ -200,7 +209,13 @@ export const converseWith = async ({ command, env, hangsUp, limits, lines }: Pla
     Promise.resolve(server.stdin.end()).catch(() => undefined),
     limits.endMs,
   );
-  const endedByItself = await inTime(server.exited, limits.endMs);
+  if (hangsUp) {
+    // The server may still be starting, which is no part of its end.
+    await hearAnswers();
+  }
+  // Nor is it where nothing is asked. No answer then says that the server is there, so that it has all the time to start.
+  const startMs = lines.length === 0 ? Math.max(0, startingUntil - performance.now()) : 0;
+  const endedByItself = await inTime(server.exited, startMs + limits.endMs);
   if (!endedByItself) {
     server.kill('SIGKILL');
   }

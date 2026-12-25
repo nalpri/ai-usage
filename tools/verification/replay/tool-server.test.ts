@@ -207,6 +207,18 @@ describe('a conversation with the tool server', () => {
     });
   });
 
+  test('gives a server the time to start and to answer before the time to end', async () => {
+    const [bun = '', option = '', program = ''] = server('say({ id: message.id, result: {} });');
+    const slowly = (onEnd = '') => [bun, option, `await Bun.sleep(600); ${program} ${onEnd}`];
+    const stays = 'await Bun.sleep(60_000);';
+    const asked = { hangsUp: true, messages: [question(1)] } as const;
+    const answered = { ...IN_ORDER, messages: [{ id: 1, result: {} }] };
+    expect(await talkTo(slowly(), asked)).toEqual(answered);
+    expect(await talkTo(slowly(stays), asked)).toEqual({ ...answered, ending: 'stayed', exitCode: null });
+    expect(await talkTo(slowly(), { messages: [] })).toEqual({ ...IN_ORDER, messages: [] });
+    expect(await talkTo(slowly(stays), { messages: [] })).toMatchObject({ ending: 'stayed' });
+  });
+
   test('has no order between questions asked at once', async () => {
     const told = server('setTimeout(say, message.id === 1 ? 50 : 0, { id: message.id, result: {} });');
     expect(await talkTo(told, { hangsUp: true, messages: [question(1), question(2)] })).toMatchObject({
