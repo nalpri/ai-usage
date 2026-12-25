@@ -7,6 +7,8 @@ const ScriptedAnswer = Schema.Struct({
   /** How long it takes to answer, for a caller that goes on meanwhile. */
   afterMs: Schema.optionalKey(Schema.Int),
   code: Schema.optionalKey(Schema.Int),
+  /** The signal that ends it once it has spoken, as another program would. */
+  endsBy: Schema.optionalKey(Schema.Literal('SIGTERM')),
   /** It reads its standard input to the end first, and reports what it was, by a digest where that is long. */
   reads: Schema.optionalKey(Schema.Boolean),
   /** It converses before anything else: line-delimited JSON-RPC, as the kind of that name does. */

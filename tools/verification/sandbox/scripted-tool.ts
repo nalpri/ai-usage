@@ -83,12 +83,21 @@ const hasSchema = async (option: string): Promise<boolean> => {
 const { answers } = JSON.parse(readFileSync(`${executable}.behaviour.json`, 'utf8')) as {
   readonly answers: readonly ScriptedAnswer[];
 };
+/** The bytes of a file, whatever they spell, or nothing when it cannot be read. */
+const bytesIn = (location: string): Buffer | undefined => {
+  try {
+    return readFileSync(location);
+  } catch {
+    // Nobody wrote it, or somebody took it away.
+  }
+};
+
 /** What an answer says, or nothing when it is one that a file holds and there is no such file. */
-const wordsOf = ({ stdout = '', stdoutOf }: ScriptedAnswer): string | undefined =>
-  stdoutOf === undefined ? said(stdout) : openGiven(said(stdoutOf))?.content;
+const wordsOf = ({ stdout = '', stdoutOf }: ScriptedAnswer): Buffer | string | undefined =>
+  stdoutOf === undefined ? said(stdout) : bytesIn(said(stdoutOf));
 
 /** The first answer to what it is asked for that has something to say, and what that is. */
-const chosen = (): { readonly answer: ScriptedAnswer; readonly words: string } | undefined => {
+const chosen = (): { readonly answer: ScriptedAnswer; readonly words: Buffer | string } | undefined => {
   for (const answer of answers) {
     const words = isAskedFor(answer.asked) ? wordsOf(answer) : undefined;
     if (words !== undefined) {
@@ -104,7 +113,7 @@ if (found === undefined) {
   process.exit(64);
 }
 
-const { afterMs = 0, code = 0, reads, results, schema, stays, stderr = '', variables = [] } = found.answer;
+const { afterMs = 0, code = 0, endsBy, reads, results, schema, stays, stderr = '', variables = [] } = found.answer;
 const told = Object.fromEntries(variables.map((name) => [name, process.env[name] ?? null]));
 await record('started', await evidenceOfValue({ directory: process.cwd(), ...told }));
 if (schema !== undefined && !(await hasSchema(schema))) {
@@ -139,6 +148,8 @@ process.stderr.write(said(stderr));
 if (stays === true) {
   process.on('SIGTERM', () => process.exit(143));
   setInterval(() => undefined, 60_000);
-} else {
+} else if (endsBy === undefined) {
   process.exitCode = code;
+} else {
+  process.stdout.write('', () => process.kill(process.pid, endsBy));
 }

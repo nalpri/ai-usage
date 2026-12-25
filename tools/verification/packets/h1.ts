@@ -591,6 +591,7 @@ const fakeTools: Check = {
           answers: [
             { asked: ['read'], stdoutOf: '<argument after --in>/words' },
             { asked: ['read'], stdout: 'nothing\n' },
+            { asked: ['break'], endsBy: 'SIGTERM', stdout: 'all of it\n' },
           ],
           kind: 'script',
         },
@@ -615,9 +616,11 @@ const fakeTools: Check = {
       const beforeThereAreWords = await read();
       await sandbox.write({ words: { content: 'something\n' } });
       const said = [beforeThereAreWords, await read()];
+      const broken = await sandbox.run({ command: ['reader', 'break'], timeoutMs: STEP_TIMEOUT_MS });
       const absent = await sandbox.run({ command: ['claude', '--version'], timeoutMs: STEP_TIMEOUT_MS });
       const observed = {
         absentExit: absent.exitCode,
+        broken: { ending: broken.ending, stdout: broken.stdout },
         calls: sandbox.calls().map(({ arguments: given, method, parameters, tool }) => ({
           arguments: [...given],
           method,
@@ -630,6 +633,7 @@ const fakeTools: Check = {
       };
       const expected = {
         absentExit: 127,
+        broken: { ending: 'signalled', stdout: 'all of it\n' },
         calls: [
           { arguments: ['status'], method: null, parameters: null, tool: 'git' },
           { arguments: ['app-server'], method: null, parameters: null, tool: 'codex' },
@@ -646,6 +650,12 @@ const fakeTools: Check = {
           ].map(([method, parameters]) => ({ arguments: ['exec'], method, parameters, tool: 'reviewer' })),
           ...[null, 'started', null, 'started'].map((method) => ({
             arguments: ['read', '--in', INNER.work],
+            method,
+            parameters: method === null ? null : { directory: INNER.work },
+            tool: 'reader',
+          })),
+          ...[null, 'started'].map((method) => ({
+            arguments: ['break'],
             method,
             parameters: method === null ? null : { directory: INNER.work },
             tool: 'reader',
