@@ -1,9 +1,11 @@
 //! How Git is asked about directories, with a program in its place that says how it was asked: `clients/git`.
 #![allow(clippy::unwrap_used, reason = "the helpers of these tests fail with the test")]
 
+mod clients;
+
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ai_usage_domain::checkout::{Checkout, CheckoutLook, Untold};
@@ -20,10 +22,7 @@ struct Machine(TempDir);
 impl Machine {
     fn new() -> Self {
         let directory = TempDir::new().unwrap();
-        let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clients/git");
-        symlink(program, directory.path().join("git")).unwrap();
-        let tools = std::env::var("PATH").unwrap();
-        fs::write(directory.path().join("tools"), format!("PATH='{tools}'\n")).unwrap();
+        clients::stand_in("git", directory.path());
         Self(directory)
     }
 
@@ -229,9 +228,7 @@ async fn a_look_that_is_stopped_leaves_no_git_behind() {
     let (stop, environment, paths) = (CancellationToken::new(), machine.environment(), [first, second]);
     let looking = look_at(&paths, &environment, "machine-one", &clock, &stop);
     let stopping = async {
-        while fs::read_to_string(machine.path("stays")).unwrap_or_default().is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        clients::silence(machine.0.path()).await;
         stop.cancel();
     };
     let (looks, ()) = tokio::join!(looking, stopping);

@@ -2,9 +2,10 @@
 //! answers is read in `../src/pull_requests/answers.rs`.
 #![allow(clippy::unwrap_used, reason = "the helpers of these tests fail with the test")]
 
+mod clients;
+
 use std::fs;
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ai_usage_domain::pull_request::{GITHUB, PullRequestLink, PullRequestLook, Role};
@@ -48,10 +49,7 @@ impl Machine {
             directory: TempDir::new().unwrap(),
             more: Vec::new(),
         };
-        let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/clients/gh");
-        symlink(program, machine.path("gh")).unwrap();
-        let tools = std::env::var("PATH").unwrap();
-        fs::write(machine.path("tools"), format!("PATH='{tools}'\n")).unwrap();
+        clients::stand_in("gh", machine.directory.path());
         machine
     }
 
@@ -73,21 +71,18 @@ impl Machine {
         }
     }
 
-    /// Does this without waiting for a silent program: once it does nothing any more, the clock leaps to the next deadline.
+    /// Does this without waiting for a silent program: the clock stands still until it says nothing any more, and then leaps
+    /// to the end of its time. So the machine may be as slow as it is.
     async fn without_waiting<Told>(&self, way: Way, run: impl Future<Output = Told>) -> Told {
         if way != Way::Silent {
             return run.await;
         }
+        tokio::time::pause();
         let started = tokio::time::Instant::now();
-        let (told, ()) = tokio::join!(run, async {
-            while self.text("stays").is_empty() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            tokio::time::pause();
-        });
+        let (told, ()) = tokio::join!(run, clients::silence(self.directory.path()));
+        let waited = started.elapsed();
         tokio::time::resume();
-        let seconds = started.elapsed().as_secs();
-        assert!((10..12).contains(&seconds), "{seconds}");
+        assert_eq!(waited.as_secs(), 10, "{waited:?}");
         told
     }
 
@@ -509,16 +504,14 @@ async fn a_look_that_is_stopped_ends_the_program_and_tells_nothing() {
     let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
     let environment = machine.environment();
     let links = [(link(7), None), (link(8), None)];
-    let started = Instant::now();
     let stopping = async {
-        while machine.text("stays").is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        clients::silence(machine.directory.path()).await;
         stop.cancel();
+        Instant::now()
     };
-    let (looks, ()) = tokio::join!(look_at(&links, None, &environment, "desk", &clock, &stop), stopping);
+    let (looks, stopped) = tokio::join!(look_at(&links, None, &environment, "desk", &clock, &stop), stopping);
     assert_eq!(looks, None);
-    assert!(started.elapsed() < Duration::from_secs(8));
+    assert!(stopped.elapsed() < Duration::from_secs(8));
     assert!(!PathBuf::from("/proc").join(machine.text("stays").trim()).exists());
     assert_eq!(search(None, &[], &environment, &stop).await, None);
     assert_eq!(machine.calls(), ["token", "view-7"]);
@@ -622,6 +615,7 @@ async fn what_was_found_before_a_search_failed_counts() {
             Unauthenticated,
             "gh discovery unauthenticated (exit 4)",
         ),
+        (1, r#"{"status":404.5}"#, Network, "gh discovery network (exit 1)"),
         (0, "{}", Invalid, "gh returned an unexpected pull request search shape"),
         (
             0,

@@ -104,7 +104,7 @@ fn asked_of(writer: &mut StoreWriter, limit: usize) -> Value {
         json!({ "declared": declared, "links": links, "truncated": linked.is_truncated })
     };
     let tasks = task_links(writer, MACHINE, limit).ok().map(|linked| {
-        let keys = linked.links.iter().map(PullRequestLink::identity).collect();
+        let keys = linked.links.iter().map(|link| link.key().to_lowercase()).collect();
         with(&linked, keys)
     });
     let desktop = desktop_links(writer, MACHINE, now).ok();
