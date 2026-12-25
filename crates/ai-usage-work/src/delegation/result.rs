@@ -144,10 +144,8 @@ impl Finding {
 impl Evidence {
     fn read(value: &Value) -> Option<Self> {
         let members = members(value, &["line", "path"])?;
-        let line = match &members["line"] {
-            Value::Null => None,
-            number => Some(whole_line(number)?),
-        };
+        let line = &members["line"];
+        let line = if line.is_null() { None } else { Some(whole_line(line)?) };
         Some(Self {
             line,
             path: self::line(&members["path"], MAX_PATH)?,
@@ -196,6 +194,11 @@ fn is_empty(text: &str) -> bool {
     text.chars().all(is_blank)
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a whole number from 1 to 2^53 - 1"
+)]
 fn whole_line(value: &Value) -> Option<u64> {
     let number = value.as_f64()?;
     let is_a_line = number.fract() == 0.0 && (1.0..=LARGEST_LINE).contains(&number);

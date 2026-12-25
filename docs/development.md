@@ -400,6 +400,16 @@ cargo test -p ai-usage-sources --lib pull_requests -- --include-ignored
 cargo test -p ai-usage-store-writer --test pull_requests -- --include-ignored
 ```
 
+The settings, the rules, the routes, the prompt and the result of a delegation come from `delegation-policy.ts`,
+`delegation-request.ts`, `work-routing.ts`, `delegation-qualification.ts` and `delegation-result.ts` in
+`packages/report-core/src`. `SEED` chooses other questions:
+
+```sh
+bun crates/ai-usage-work/tests/golden/make-delegation-rules.js
+bun crates/ai-usage-work/tests/golden/make-delegation-routes.js
+cargo test -p ai-usage-work --test delegation_rules --test delegation_routes -- --include-ignored
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 

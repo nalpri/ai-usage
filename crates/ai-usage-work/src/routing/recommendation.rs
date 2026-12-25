@@ -44,8 +44,8 @@ impl Unsettled {
         let identity = match candidate.identity.state {
             _ if !is_declared => None,
             IdentityState::Unpinned => Some(Self::IdentityPin),
-            IdentityState::Unobserved if is_fresh(candidate.availability_freshness) => Some(Self::Identity),
-            _ => None,
+            IdentityState::Unobserved => is_fresh(candidate.availability_freshness).then_some(Self::Identity),
+            IdentityState::Confirmed | IdentityState::Contradicted | IdentityState::NotObservable => None,
         };
         let facts = [
             (candidate.account_scope.is_some(), Self::AccountScope),
@@ -330,7 +330,7 @@ fn tell(candidate: &Candidate<'_>, evaluation: Option<&Evaluation>) -> told::Can
             declared: identity.declared.clone(),
             observed: identity.observed.clone(),
             observed_at: identity.observed_at.map(Into::into),
-            state: identity.state.into(),
+            state: identity.state,
         }),
         missing_data: list(|found| &found.missing),
         model: candidate.model.map(bounded),

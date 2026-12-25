@@ -216,11 +216,11 @@ impl Qualification {
     pub fn of(question: &Question<'_>) -> Self {
         let checkout = match &question.checkout {
             Ok(checkout) => *checkout,
-            Err(refusal) => return Self::refused(question, refusal.clone(), None, None),
+            Err(refusal) => return Self::refused(question, refusal, None, None),
         };
         let scope = question.scope.as_ref().ok().copied();
         let refuse = |reason: JobRefusal, message: String, checkout: Option<&Checkout>| {
-            Self::refused(question, Refusal { message, reason }, checkout, scope)
+            Self::refused(question, &Refusal { message, reason }, checkout, scope)
         };
         let path = &checkout.path;
         if checkout.admitted_by.is_none() {
@@ -236,7 +236,7 @@ impl Qualification {
             return refuse(JobRefusal::CheckoutUnavailable, message.to_owned(), None);
         }
         if let Err(refusal) = &question.scope {
-            return Self::refused(question, refusal.clone(), Some(checkout), None);
+            return Self::refused(question, refusal, Some(checkout), None);
         }
         if let Some(holder) = &question.reservations.target {
             let place = if holder.is_delegation {
@@ -252,14 +252,14 @@ impl Qualification {
 
     fn refused(
         question: &Question<'_>,
-        refusal: Refusal,
+        refusal: &Refusal,
         checkout: Option<&Checkout>,
         scope: Option<&FrozenScope>,
     ) -> Self {
         let mut empty = Self::empty(question, checkout, scope);
         empty.refusal = Some(Refusal {
             message: bounded(&refusal.message),
-            ..refusal
+            reason: refusal.reason,
         });
         empty
     }
@@ -716,7 +716,7 @@ impl<'a> Judge<'_, 'a> {
         let minutes = self.question.settings.preferences.near_reset_minutes;
         let now = self.question.known.now.ms();
         self.resets()
-            .filter(move |(_, at)| minutes.is_some_and(|minutes| (at - now) as f64 <= minutes * 60_000.0))
+            .filter(move |(_, at)| minutes.is_some_and(|minutes| is_within(minutes, at - now)))
     }
 
     fn draft(&self, route: Route) -> Draft {
@@ -768,6 +768,14 @@ fn declared(model: &Model, what: &str, task: TaskCategory) -> String {
     )
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the time to a date is far below 2^53 milliseconds"
+)]
+fn is_within(minutes: f64, milliseconds: i64) -> bool {
+    milliseconds as f64 <= minutes * 60_000.0
+}
+
 /// How early something stands in a list of preferences.
 fn place<T>(preferred: &[T], is_it: impl Fn(&T) -> bool) -> usize {
     preferred.iter().position(is_it).unwrap_or(usize::MAX)
@@ -787,7 +795,10 @@ fn blocker_of(reason: &str, identity: IdentityState) -> RouteBlocker {
     if says(&["account identity"]) {
         return match identity {
             IdentityState::Contradicted => RouteBlocker::IdentityChanged,
-            _ => RouteBlocker::Identity,
+            IdentityState::Confirmed
+            | IdentityState::NotObservable
+            | IdentityState::Unobserved
+            | IdentityState::Unpinned => RouteBlocker::Identity,
         };
     }
     if says(&["authorization", "forbidden"]) {
