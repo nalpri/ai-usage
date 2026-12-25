@@ -24,7 +24,7 @@ import {
 import { listIn, pick, type Row, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
 import { cli, stepsOf } from './step-results';
-import { MACHINE, machineFiles, UNPRICED_MODEL } from './synthetic';
+import { claudeTranscript, MACHINE, machineFiles, UNPRICED_MODEL } from './synthetic';
 import { STATE, STATE_ELSEWHERE } from './synthetic-cursor';
 import { databaseFile, databaseOf } from './synthetic-database';
 import { HISTORY, RTK_TABLES, rtkCommand } from './synthetic-rtk';
@@ -161,6 +161,14 @@ const KEPT_BY_CURSOR: readonly string[] = [DATABASE_OF_CURSOR, `<home>/${STATE_E
   `${file}-wal`,
 ]);
 
+/** One Session of Claude Code, which nobody asked to leave out. */
+const OF_ANOTHER_TOOL = {
+  at: '2026-07-14T09:00:00.000Z',
+  id: '30000000-0000-4000-8000-000000000001',
+  inputTokens: 1000,
+  outputTokens: 200,
+};
+
 export const collectionCursorHistories: Scenario = {
   cases: [
     ...sharedCases('collection.cursor-histories', {
@@ -200,7 +208,7 @@ export const collectionCursorHistories: Scenario = {
           tokOut: 150,
           turns: 2,
         },
-        { ...ANSWERED, costQuota: 0.03, session: 'alike', tokIn: 10 },
+        { ...ANSWERED, costQuota: 0.03, session: 'alike', tokCr: 400, tokCw: 50, tokIn: 10 },
         { ...ANSWERED, session: 'chosen', tokIn: 20, turns: 3 },
         { ...ANSWERED, session: 'unpriced', tokIn: 40 },
         { ...ANSWERED, session: 'unbilled', tokIn: 80 },
@@ -212,7 +220,7 @@ export const collectionCursorHistories: Scenario = {
     },
     {
       expected: [
-        { ...WITHOUT_COUNTS, costQuota: 0.8, linesAdded: 3, session: 'without counts', turns: 2 },
+        { ...WITHOUT_COUNTS, costQuota: 0.57, linesAdded: 3, session: 'without counts', turns: 2 },
         { ...WITHOUT_COUNTS, costQuota: 0, session: 'nothing', turns: 1 },
         { ...WITHOUT_COUNTS, session: 'asked at length', turns: 5 },
       ],
@@ -256,9 +264,9 @@ export const collectionCursorHistories: Scenario = {
         },
         {
           ...NAMED,
-          models: ['gpt-5.3', 'gpt-5.5'],
+          models: ['gpt-5.5', 'gpt-5.3'],
           date: dated('alike'),
-          model: 'gpt-5.3',
+          model: 'gpt-5.5',
           name: 'Asked as often',
           project: '',
           session: 'alike',
@@ -293,6 +301,7 @@ export const collectionCursorHistories: Scenario = {
           ...NAMED,
           date: dated('without counts'),
           model: 'gpt-5.5',
+          models: ['gpt-5.5', 'gpt-5.3'],
           name: 'Without counts',
           project: 'other',
           session: 'without counts',
@@ -361,7 +370,7 @@ export const collectionCursorHistories: Scenario = {
         {
           ...NAMED,
           date: '1970-01-21T15:33:25.200Z',
-          model: 'cursor',
+          model: 'gpt-5.5',
           name: 'In seconds',
           project: '',
           session: 'in seconds',
@@ -401,8 +410,10 @@ export const collectionCursorHistories: Scenario = {
         ),
     },
     {
-      // Cursor writes some names in its own way, and has models that nobody else has.
+      // Cursor writes some names in its own way, and has models that nobody else has. No price that the reference knows
+      // changes before the clock of this play, so the conversations around such a change begin after it.
       expected: [
+        { costApprox: (10 * 5 + 400 * 0.5 + 50 * 5) / 1_000_000, costKnown: true, session: 'alike' },
         { costApprox: (203 * 3 + 1020 * 15) / 1_000_000, costKnown: true, session: 'as written' },
         { costApprox: 0.003, costKnown: true, session: 'two letters' },
         { costApprox: 0, costKnown: false, session: 'unpriced' },
@@ -413,7 +424,7 @@ export const collectionCursorHistories: Scenario = {
       project: (observation) =>
         shown(
           observation,
-          ['as written', 'two letters', 'unpriced', 'before the cut', 'at the cut'],
+          ['alike', 'as written', 'two letters', 'unpriced', 'before the cut', 'at the cut'],
           ['costApprox', 'costKnown'],
         ),
     },
@@ -457,6 +468,7 @@ export const collectionCursorHistories: Scenario = {
         locked: changing({ 'let go': 'active' }),
         metered: changing({ first: 1500 }),
         unavailable: changing({ first: ABSENT }),
+        'without counts': changing({ first: [0, true], 'let go': [5, ABSENT] }),
       },
       id: 'collection.cursor-histories/conversations-that-stay',
       project: (observation) => ({
@@ -468,6 +480,13 @@ export const collectionCursorHistories: Scenario = {
           (action) =>
             sessionsIn(observation, action, ['given up']).map((session) => session.usageUnavailable ?? ABSENT)[0] ??
             null,
+        ),
+        'without counts': byCollection(
+          (action) =>
+            sessionsIn(observation, action, ['without counts']).map(({ tokIn = null, usageUnavailable = ABSENT }) => [
+              tokIn,
+              usageUnavailable,
+            ])[0] ?? null,
         ),
       }),
     },
@@ -559,13 +578,15 @@ export const collectionCursorHistories: Scenario = {
     {
       expected: {
         collected: { availability: ABSENT, outcome: ABSENT, reason: ABSENT, sessions: ABSENT },
-        reported: 0,
+        reported: ['Claude Code'],
         stored: 0,
       },
       id: 'collection.cursor-histories/asked-for-without-cursor',
       project: (observation) => ({
         collected: sourceStateIn(observation, 'left out', SOURCE),
-        reported: reportedIn(observation, 'without').length,
+        reported: listIn(stepsOf(observation, 'served').without ?? null, ['stdout']).map(
+          ({ harness = null }) => harness,
+        ),
         stored: sessionsIn(observation, 'left out', ['beside the engine']).length,
       }),
     },
@@ -639,6 +660,7 @@ export const collectionCursorHistories: Scenario = {
     await allow('enable', true);
     await collect('resumed');
     await state(DATABASES.besideTheEngine);
+    await write(claudeTranscript(OF_ANOTHER_TOOL));
     await next('left out', (number) => collecting(number, null));
     const stored = ['report', '--stored', '--json'];
     const steps = { fresh: cli('--json'), stored: cli(...stored), without: cli(...stored, '--no-cursor') };

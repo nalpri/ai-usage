@@ -83,8 +83,13 @@ const ANSWERED_WITH = 'cedar-1187';
 /** Cursor keeps who is signed in beside its conversations. Both are made up. */
 const SIGNED_IN = 'nobody@example.invalid';
 const MADE_UP_TOKEN = 'not-a-token-4471';
-export const CONFIDENTIAL = [ASKED, ANSWERED_WITH, SIGNED_IN, MADE_UP_TOKEN];
+/** Questions that are too short to name a conversation, of letters that nothing else is written with. */
+const TOO_SHORT = '\u0167\u014b';
+const SHORT_OF_ONE_BYTE_MORE = 'n\u0149';
+export const CONFIDENTIAL = [ASKED, ANSWERED_WITH, SIGNED_IN, MADE_UP_TOKEN, TOO_SHORT, SHORT_OF_ONE_BYTE_MORE];
 
+/** Deeper than some programs read. */
+const NESTED = `${'['.repeat(200)}${']'.repeat(200)}`;
 const REPLY = `As ${ANSWERED_WITH} has it`;
 /** A question that names nothing, as one that can was asked before it or as the conversation has a name. */
 const untold = (text: string): string => `${text} of ${ASKED}`;
@@ -140,15 +145,18 @@ const BILLED = [
     answers: [
       { cached: 400, input: 1000, kept: 50, output: 100 },
       { input: 500, output: 50 },
+      // One that took nothing is no call.
+      { input: 0 },
     ],
     questions: [untold('Rename the parser'), untold('And its tests')],
   }),
   told('alike', {
     about: {
       name: 'Asked as often',
-      usageData: { 'gpt-5.3': { amount: 1, costInCents: 1 }, 'gpt-5.5': { amount: 1, costInCents: 2 } },
+      // The first of two that were asked as often stands for them.
+      usageData: { 'gpt-5.5': { amount: 1, costInCents: 1 }, 'gpt-5.3': { amount: 1, costInCents: 2 } },
     },
-    answers: [{ input: 10 }],
+    answers: [{ cached: 400, input: 10, kept: 50 }],
   }),
   told('unpriced', {
     about: { modelConfig: { modelName: UNPRICED_MODEL }, name: 'Of a model without a price' },
@@ -171,7 +179,11 @@ const BILLED = [
   }),
   // Cursor no longer says what an answer took. That it was asked is known all the same, and what was billed.
   told('without counts', {
-    about: { name: 'Without counts', totalLinesAdded: 3, usageData: { 'gpt-5.5': { amount: 4, costInCents: 80 } } },
+    about: {
+      name: 'Without counts',
+      totalLinesAdded: 3,
+      usageData: { 'gpt-5.5': { amount: 4, costInCents: 57 }, 'gpt-5.3': { amount: 4 } },
+    },
     questions: [untold('Write a poem'), untold('A shorter one')],
   }),
   // Opened and never used.
@@ -200,7 +212,7 @@ const COUNTED = [
   message(
     idOf('as written'),
     'a1',
-    `{"type":2,"text":"${REPLY}","tokenCount":{"inputTokens":-0,"outputTokens":1e3,"cacheReadTokens":null}}`,
+    `{"type":2,"text":"${REPLY}","tokenCount":{"inputTokens":-0,"outputTokens":1e3,"cacheReadTokens":null},"more":${NESTED}}`,
   ),
   // An answer has to say what went in, and whoever wrote it, what a message took counts.
   message(idOf('as written'), 'a2', { text: REPLY, tokenCount: { outputTokens: 9 }, type: 2 }),
@@ -237,16 +249,16 @@ const NAMED = [
   told('chosen', {
     about: { modelConfig: { model: 'gpt-5.3' }, name: '' },
     answers: [{ input: 20 }],
-    questions: ['ok', '  Why is\n the sky   blue  ', untold('And at night')],
+    questions: [TOO_SHORT, '\ufeff  Why is\n the sky   blue  ', untold('And at night')],
   }),
   // Neither is a question: the type only begins alike, and the other one names it alone.
   message(idOf('chosen'), 'q-other', { text: untold('Nobody asked'), type: 10 }),
   message(idOf('chosen'), 'q-inner', { inner: { type: 1 }, text: untold('Nobody asked'), type: 2 }),
-  told('untitled', { about: { createdAt: 0 }, answers: [{ input: 30 }], questions: ['ok'] }),
+  told('untitled', { about: { createdAt: 0 }, answers: [{ input: 30 }], questions: [TOO_SHORT] }),
   // Neither a date nor a name nor counts. What was asked first is not what comes first in the alphabet.
   conversation(idOf('asked at length'), { modelConfig: { modelName: 'gpt-5.3' }, name: null }),
   message(idOf('asked at length'), 'q9', { type: 1 }),
-  question(idOf('asked at length'), 'q8', 'n\u00e9'),
+  question(idOf('asked at length'), 'q8', SHORT_OF_ONE_BYTE_MORE),
   question(idOf('asked at length'), 'q7', `<system-reminder>${untold('Not typed')}</system-reminder>`),
   question(idOf('asked at length'), 'q6', `Why\u00a0 is ${'the sky blue and '.repeat(20)}not green`),
   question(idOf('asked at length'), 'q5', untold('Another one')),
@@ -261,7 +273,12 @@ const NAMED = [
   }),
   // Seconds are taken for the milliseconds that they are not.
   told('in seconds', {
-    about: { createdAt: 1_784_005_200, name: 'In seconds' },
+    about: {
+      createdAt: 1_784_005_200,
+      modelConfig: { modelName: 'gpt-5.3' },
+      name: 'In seconds',
+      usageData: { 'gpt-5.5': { costInCents: 3 } },
+    },
     answers: [{ input: 25 }],
   }),
 ];
@@ -303,6 +320,7 @@ const UNREADABLE = [
   unknown('null', 'null'),
   unknown('a list', '[]'),
   unknown('empty', ''),
+  insert('cursorDiskKV', { key: 'composerData:of-nobody', value: 17 }),
   // Cursor writes texts. Of what is kept as bytes the reader knows only which conversations belong to a folder.
   conversation(idOf('in bytes'), asBytes({ createdAt: startOf('in bytes'), name: 'Never named' })),
   message(idOf('in bytes'), 'a-bytes', asBytes({ text: REPLY, tokenCount: { inputTokens: 170 }, type: 2 })),
@@ -313,14 +331,14 @@ const UNREADABLE = [
   // A text whose last letter was written in another way than all others.
   insert('cursorDiskKV', {
     key: `composerData:${idOf('other letters')}`,
-    value: Buffer.from(`{"createdAt":${startOf('other letters')},"name":"Caf\u00e9"}`, 'latin1'),
+    value: Buffer.from(`{"createdAt":${startOf('other letters')}.0,"name":"Caf\u00e9","more":${NESTED}}`, 'latin1'),
   }),
   told('other letters', { answers: [{ input: 45 }] }),
 ];
 
 const AT_FIRST = [...BILLED, ...COUNTED, ...NAMED, ...UNREADABLE];
 const GROWING = told('growing', {
-  about: { name: 'It goes on' },
+  about: { name: 'It goes on', usageData: null },
   answers: [{ input: 100 }],
   questions: [untold('Go')],
 });
@@ -335,8 +353,12 @@ const WHILE_DISABLED = plain('while disabled', 140);
 /** What stands in the database of Cursor, or in its log, from one moment on. */
 export const DATABASES = {
   atFirst: stateOf(AT_FIRST, [GROWING, plain('forgotten', 110), plain('given up', 115)]),
-  /** Cursor forgets a conversation that somebody deleted, and what the answers of another one took. */
+  /**
+   * Cursor forgets a conversation that somebody deleted, and what the answers of another one took. Of a third one it says
+   * now what an answer took.
+   */
   letGo: stateOf(AT_FIRST, [
+    answer(idOf('without counts'), 'a0', { input: 5 }),
     GROWN,
     plain('in the log', 121),
     LOCKED,
@@ -380,9 +402,10 @@ export const workspacesAtFirst = (writtenAt: string): Fixture['files'] => ({
   ...workspaceWithoutDatabase('B1', at('other/'), writtenAt),
   ...conversationsOf('B1', [idOf('metered'), idOf('without counts')], writtenAt, { areBytes: true }),
   ...workspaceOf('\u00e92', at('50%25%20off%2520'), [idOf('two letters')], writtenAt),
-  ...workspaceOf('z3', at('last'), [idOf('two letters'), idOf('without counts')], writtenAt),
+  ...workspaceOf('z3', at('last'), [idOf('two letters'), idOf('without counts'), idOf('unrecorded')], writtenAt),
   // Neither of these is a directory of this machine.
   ...workspaceOf('2c', { folder: 'vscode-remote://ssh-remote%2Bhost/work/far' }, [idOf('alike')], writtenAt),
+  ...workspaceOf('2e', { folder: 'file://server/work/far' }, [idOf('alike')], writtenAt),
   ...workspaceOf('3d', { workspace: 'file:///work/two.code-workspace' }, [idOf('untitled')], writtenAt),
   ...workspaceOf('5f', '{"folder":', [idOf('unpriced')], writtenAt),
   // This one has a name of which no letter can be made.
@@ -398,6 +421,12 @@ export const workspacesAtFirst = (writtenAt: string): Fixture['files'] => ({
   ),
   ...workspaceWithoutDatabase('6c', at('newer'), writtenAt),
   ...workspaceDatabase('6c', `${STATE_TABLES} ${composersOf({ selectedComposerIds: [] })}`, writtenAt),
+  ...workspaceWithoutDatabase('6f', at('null'), writtenAt),
+  ...workspaceDatabase(
+    '6f',
+    `${STATE_TABLES} ${insert('ItemTable', { key: 'composer.composerData', value: null })}`,
+    writtenAt,
+  ),
   // What names no conversation takes nothing from the one after it.
   ...workspaceWithoutDatabase('6d', at('caf%C3%A9'), writtenAt),
   ...workspaceDatabase(

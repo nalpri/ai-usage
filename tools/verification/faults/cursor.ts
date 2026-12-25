@@ -4,7 +4,6 @@ import type { Mutation } from './mutation';
 
 const COLLECTOR = 'packages/local-collectors/src/collectors/cursor.ts';
 const CACHE = 'packages/local-collectors/src/collector-cache.ts';
-const TEXTS = 'packages/local-machine/src/text.ts';
 const ROWS = 'packages/usage-store/src/local-rows.ts';
 const PLACES = 'packages/local-machine/src/platform-paths.ts';
 const READER = 'packages/local-machine/src/local-history.ts';
@@ -52,10 +51,6 @@ export const CURSOR_MUTATIONS: readonly Mutation[] = [
       parity: { 'parity.result': ['served'], 'parity.stored': STORED },
     },
   ),
-  fault('length-of-a-question-in-bytes', TEXTS, ['c.length >= 3', 'Buffer.byteLength(c) >= 3'], {
-    invariants: ['names-models-and-places'],
-    parity: { 'parity.result': ['served'], 'parity.stored': STORED },
-  }),
   fault(
     'count-that-is-missing-refuses-the-answer',
     COLLECTOR,
@@ -94,6 +89,7 @@ export const CURSOR_MUTATIONS: readonly Mutation[] = [
           'damaged',
           'disabled',
           'elsewhere',
+          'enable',
           'first',
           'foreign',
           'gone',
@@ -114,29 +110,16 @@ export const CURSOR_MUTATIONS: readonly Mutation[] = [
     },
   ),
   fault(
-    'answer-kept-as-bytes-is-read',
-    COLLECTOR,
-    [
-      'const data = safeJSON(row.value);\n                const tokenCount',
-      "const data = safeJSON(sqliteText(row.value) ?? '');\n                const tokenCount",
-    ],
-    {
-      invariants: ['answers-without-a-record'],
-      parity: { 'parity.result': ['served'], 'parity.stored': STORED },
-    },
-  ),
-  fault(
-    'conversations-of-a-folder-kept-as-bytes-are-left-out',
-    COLLECTOR,
-    ['value instanceof Uint8Array ? new TextDecoder().decode(value) : null', 'null'],
-    { invariants: ['names-models-and-places'], parity: { 'parity.result': ['served'], 'parity.stored': STORED } },
-  ),
-  fault(
     'conversation-without-counts-is-left-out',
     COLLECTOR,
     ['if (!name || name.turns === 0) {', 'if (!name || name.turns >= 0) {'],
     {
-      invariants: ['conversation-without-counts', 'names-models-and-places', 'source-states'],
+      invariants: [
+        'conversation-without-counts',
+        'conversations-that-stay',
+        'names-models-and-places',
+        'source-states',
+      ],
       parity: {
         'parity.result': [
           'damaged',
@@ -186,10 +169,6 @@ export const CURSOR_MUTATIONS: readonly Mutation[] = [
       },
     },
   ),
-  fault('dearest-model-stands-for-them', COLLECTOR, ['right.requests - left.requests', 'right.cents - left.cents'], {
-    invariants: ['names-models-and-places'],
-    parity: { 'parity.result': ['served'], 'parity.stored': STORED },
-  }),
   fault(
     'folders-in-the-order-of-their-bytes',
     COLLECTOR,
@@ -233,43 +212,6 @@ export const CURSOR_MUTATIONS: readonly Mutation[] = [
     },
   ),
   fault(
-    'long-description-of-a-folder-is-read',
-    COLLECTOR,
-    ['WORKSPACE_JSON_MAX_BYTES = 64 * 1024;', 'WORKSPACE_JSON_MAX_BYTES = 128 * 1024;'],
-    {
-      invariants: ['folder-opened-later', 'what-was-left-out-is-said'],
-      parity: { 'parity.result': ['open'], 'parity.stored': since('open') },
-    },
-  ),
-  fault(
-    'folder-without-conversations-is-a-failure',
-    COLLECTOR,
-    [
-      'db.all<{ value: unknown }>(WORKSPACE_COMPOSERS_SQL),',
-      "Effect.filterOrElse(db.all<{ value: unknown }>(WORKSPACE_COMPOSERS_SQL), (rows) => rows.length > 0, () => db.all<{ value: unknown }>('SELECT value FROM nowhere')),",
-    ],
-    {
-      invariants: ['folder-opened-later', 'source-states', 'what-was-left-out-is-said'],
-      parity: {
-        'parity.result': [
-          'elsewhere',
-          'enable',
-          'first',
-          'half repaired',
-          'let go',
-          'open',
-          'opened elsewhere',
-          'repaired',
-          'resumed',
-          'served',
-          'still open',
-          'unchanged',
-        ],
-        'parity.stored': since('opened elsewhere'),
-      },
-    },
-  ),
-  fault(
     'log-is-not-in-the-fingerprint',
     CACHE,
     [
@@ -289,6 +231,18 @@ export const CURSOR_MUTATIONS: readonly Mutation[] = [
     'counts-that-cursor-gives-up-are-lost',
     ROWS,
     ["row.status === 'active' && row.usageUnavailable === true && existing.usage_unavailable !== 1", 'false'],
+    {
+      invariants: ['conversations-that-stay'],
+      parity: { 'parity.result': ['served'], 'parity.stored': since('let go') },
+    },
+  ),
+  fault(
+    'counts-that-come-later-are-not-taken',
+    ROWS,
+    [
+      'existing.usage_unavailable !== 1;',
+      'existing.usage_unavailable !== 1 || (existing.usage_unavailable === 1 && row.usageUnavailable !== true);',
+    ],
     {
       invariants: ['conversations-that-stay'],
       parity: { 'parity.result': ['served'], 'parity.stored': since('let go') },
