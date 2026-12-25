@@ -14,6 +14,7 @@ import {
   july,
   linkOfTask,
   merged,
+  OTHER,
   pull,
   pullKey,
   task,
@@ -36,8 +37,11 @@ const waiting = (number: number, title: string, since = WAITED_SINCE): Write[] =
     title,
   });
 /** What Jira said of a ticket in the time that somebody waits for it. */
-const seen = (number: number, status: string, observedAt = july(14)): Write =>
-  issue(shop(number), { observedAt, status, updatedAt: july(13, '12:00') });
+const seen = (number: number, status: string, observedAt = july(14), updatedAt = july(13, '12:00')): Write =>
+  issue(shop(number), { observedAt, status, updatedAt });
+/** So often it was seen since it had another status. */
+const seenAgain = (number: number, times: number): Write[] =>
+  Array.from({ length: times }, (_, index) => seen(number, 'To Do', july(14, `0${index + 1}:00`), july(11)));
 /** A task that follows a request which comes from a branch. */
 const following = (number: number, title: string, headRef: string, more = {}): Write[] => [
   ...task({ links: [pullKey(number)], number, title }),
@@ -99,10 +103,26 @@ export const BEFORE_TICKETS: readonly Write[] = [
   ...waiting(16, 'Waits for one that is not there any more'),
   seen(16, 'In Progress'),
   ...waiting(17, 'Waits, and had another status in between'),
-  seen(17, 'To Do', july(13, '18:00')),
-  seen(17, 'n'.repeat(100)),
+  // Nothing of what was seen changed since somebody waits.
+  seen(17, 'In Progress', july(13, '12:00'), july(11)),
+  seen(17, 'To Do', july(13, '18:00'), july(11)),
+  seen(17, 'n'.repeat(100), july(14), july(11)),
   ...waiting(18, 'Waits for what changes later than now'),
   seen(18, 'In Progress'),
+  ...waiting(19, 'Waits, and had another status five looks ago'),
+  seen(19, 'In Progress', july(13, '12:00'), july(11)),
+  ...seenAgain(19, 4),
+  ...task({ links: [issueKey('SHOP-23')], machine: OTHER, number: 23, title: 'Follows one on another machine' }),
+  ...waiting(24, 'Waits, and was seen before that alone'),
+  seen(24, 'In Progress', july(12), july(11)),
+  ...waiting(25, 'Waits, and was seen at that moment'),
+  seen(25, 'In Progress', WAITED_SINCE, july(11)),
+  ...waiting(26, 'Waits, and had another status after the change'),
+  seen(26, 'In Progress', july(15, '08:00')),
+  ...waiting(27, 'Waits, and was seen at the moment of the change'),
+  seen(27, 'In Progress', july(14, '18:30')),
+  ...waiting(28, 'Waits for what changes at this moment'),
+  seen(28, 'In Progress'),
   assigned(july(13), ['SHOP-1', 'SHOP-40', 'SHOP-41']),
   dismissed(40, 'SHOP-40', july(13, '10:00')),
 ];
@@ -113,10 +133,13 @@ export const TICKETS: Files = {
   ...mine(listed(['SHOP-1', 'SHOP-21', 'SHOP-40'])),
   ...Object.assign(
     {},
-    ...[1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 20, 21, 40, 90].map((number) => ticket(shop(number))),
+    ...[1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 19, 20, 21, 24, 25, 26, 27, 40, 90].map((number) =>
+      ticket(shop(number)),
+    ),
   ),
   ...ticket('SHOP-15', { updated: '' }),
   ...ticket('SHOP-18', { updated: '2026-07-15T10:05:00.001Z' }),
+  ...ticket('SHOP-28', { updated: '2026-07-15T10:05:00.000Z' }),
 };
 /** What it says after five minutes. One wait ends, and one that could not be told cannot be told any more. */
 export const LATER_TICKETS: Files = {

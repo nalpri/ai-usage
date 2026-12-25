@@ -193,9 +193,12 @@ export const collectionJiraIssues: Scenario = {
             url: `${SITE}/TEND-6`,
           }),
           'TEND-7': shown('TEND-7', {
-            comment_count: 3,
+            comment_count: 6,
             comments_json: {
               json: [
+                note('blank', '08:00:15.000', ''),
+                note('odd', '08:00:14.000', upTo(0, 9).join(' ')),
+                note('cut', '08:00:13.000', `${'c'.repeat(279)} `),
                 note('deep', '08:00:12.000', upTo(15, 11).reverse().join(' ')),
                 note('wide', '08:00:11.000', upTo(0, 9).join(' ')),
                 note(

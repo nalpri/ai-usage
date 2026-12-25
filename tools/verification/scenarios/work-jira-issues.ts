@@ -15,43 +15,72 @@ const caseId = (name: string): string => `work.jira-issues/${name}`;
 const RECORDED: ReadonlySet<JsonValue | undefined> = new Set(tasksOf('work-tickets'));
 
 const shop = (...numbers: readonly number[]): string[] => numbers.map((number) => `SHOP-${number}`);
+/** Those of the tasks. */
+const OF_TASKS = shop(1, 5, 6, ...upTo(11, 9), ...upTo(24, 5));
 /**
  * Those of the tasks, those that the branches of followed requests name, the one seen last first, that of Claude Desktop, and
- * then ours. SHOP-91 is named by a request that is one too many to be read.
+ * then ours. SHOP-91 is named by a request that is one too many to be read. The last five are left to the next run.
  */
-const FOLLOWED = [...[...shop(1, 5, 6, ...upTo(11, 8)), ...shop(90, 8, 7, 9, 10)], ...[...shop(20), ...shop(21, 40)]];
+const FOLLOWED = [...OF_TASKS, ...shop(90, 8, 7, 9, 10, 20, 21, 40)];
+const [LOOKED_AT, LEFT] = [FOLLOWED.slice(0, 20), FOLLOWED.slice(20)];
 const [WAITS, FOLLOWS] = ['waiting 2, for something', 'following 3'];
+
+/** The words with which a wait ends, and the minutes of July from which they come. */
+const changedTo = (
+  title: string,
+  number: number,
+  { after = 'To Do', before = 'In Progress', seen = '14T09:00', updated = '14T18:30' } = {},
+): string =>
+  `${title}: wait-satisfied SHOP-${number}, following (Jira status ${before} -> ${after}; ` +
+  `source updated at 2026-07-${updated}:00.000Z; previous observed at 2026-07-${seen}:00.000Z)`;
 
 export const workJiraIssues: Scenario = {
   cases: [
     ...sharedCases('work.jira-issues'),
     {
       expected: {
-        first: { changes: [], seen: shop(1, ...upTo(5, 14), 20, 21, 40, 90).join(' '), sites: 0 },
-        later: { changes: [changesOf(FOLLOWED, 7)], seen: shop(12, 14, 18).join(' '), sites: 0 },
+        first: { changes: [], seen: shop(1, 5, 6, 7, 8, ...upTo(11, 9), ...upTo(24, 5), 90).join(' '), sites: 0 },
+        later: {
+          changes: [changesOf([...LEFT, ...LOOKED_AT], 7)],
+          seen: shop(9, 10, 12, 14, 18, 20, 21, 40).join(' '),
+          sites: 0,
+        },
       },
       id: caseId('which-are-asked-about'),
       project: eachAsked,
     },
     {
-      expected: FOLLOWED.join(' '),
+      // What the run before left to do is done before what changed since.
+      expected: { first: LOOKED_AT.join(' '), later: [...LEFT, ...shop(12, 14, 18)].join(' ') },
       id: caseId('in-which-order'),
       project: (observation) =>
-        foundIn(observation, 'first')
-          .map(({ issue_key }) => issue_key)
-          .join(' '),
+        Object.fromEntries(
+          ['first', 'later'].map((action) => [
+            action,
+            foundIn(observation, action)
+              .map(({ issue_key }) => issue_key)
+              .join(' '),
+          ]),
+        ),
     },
     {
       expected: {
         'Waits for one that is not there any more': [WAITS, WAITS],
+        'Waits for what changes at this moment': [FOLLOWS, FOLLOWS],
         // At first the change is still to come.
         'Waits for what changes later than now': [WAITS, FOLLOWS],
         'Waits since the last change': [WAITS, WAITS],
+        'Waits, and had another status after the change': [WAITS, WAITS],
         'Waits, and had another status in between': [FOLLOWS, FOLLOWS],
+        // So many are kept.
+        'Waits, and had another status five looks ago': [FOLLOWS, FOLLOWS],
         'Waits, and has the same status': [WAITS, WAITS],
         'Waits, and nobody knows when it changed': [WAITS, WAITS],
         'Waits, and was never seen': [WAITS, FOLLOWS],
+        'Waits, and was seen at that moment': [FOLLOWS, FOLLOWS],
+        'Waits, and was seen at the moment of the change': [FOLLOWS, FOLLOWS],
         'Waits, and was seen before': [FOLLOWS, FOLLOWS],
+        'Waits, and was seen before that alone': [WAITS, WAITS],
       },
       id: caseId('which-waits-end'),
       project: (observation) => waitsIn(observation, 'histories', ['first', 'later']),
@@ -59,20 +88,23 @@ export const workJiraIssues: Scenario = {
     {
       expected: {
         first: [
-          'Waits, and had another status in between: wait-satisfied SHOP-17, following ' +
-            `(Jira status ${'n'.repeat(96)} -> To Do; source updated at 2026-07-14T18:30:00.000Z; ` +
-            'previous observed at 2026-07-14T09:00:00.000Z)',
-          'Waits, and was seen before: wait-satisfied SHOP-11, following ' +
-            '(Jira status In Progress -> To Do; source updated at 2026-07-14T18:30:00.000Z; ' +
-            'previous observed at 2026-07-14T09:00:00.000Z)',
+          changedTo('Waits for what changes at this moment', 28, { updated: '15T10:05' }),
+          changedTo('Waits, and had another status five looks ago', 19, { seen: '13T12:00' }),
+          changedTo('Waits, and had another status in between', 17, { before: 'n'.repeat(96) }),
+          changedTo('Waits, and was seen at that moment', 25, { seen: '13T09:00' }),
+          changedTo('Waits, and was seen at the moment of the change', 27, { seen: '14T18:30' }),
+          changedTo('Waits, and was seen before', 11),
         ],
         later: [
           'Waits for what changes later than now: wait-satisfied SHOP-18, following ' +
             '(Jira status In Progress -> To Do; source updated at 2026-07-15T10:05:00.001Z; ' +
             'previous observed at 2026-07-14T09:00:00.000Z)',
-          'Waits, and was never seen: wait-satisfied SHOP-12, following ' +
-            '(Jira status To Do -> Done; source updated at 2026-07-15T10:07:00.000Z; ' +
-            'previous observed at 2026-07-15T10:05:00.000Z)',
+          changedTo('Waits, and was never seen', 12, {
+            after: 'Done',
+            before: 'To Do',
+            seen: '15T10:05',
+            updated: '15T10:07',
+          }),
         ],
         // A ticket makes no task, and is given to none.
         made: [0, 0],
@@ -98,8 +130,8 @@ export const workJiraIssues: Scenario = {
     },
     {
       expected: {
-        first: ran('10:05:00', { absent: 1, looked: 19, omitted: true, unproven: 5 }),
-        later: ran('10:10:00', { looked: 3, omitted: true, unproven: 1 }),
+        first: ran('10:05:00', { absent: 1, left: 5, looked: 20, omitted: true, unproven: 7 }),
+        later: ran('10:10:00', { looked: 8, omitted: true, unproven: 1 }),
       },
       id: caseId('what-a-run-says'),
       project: eachSaid,

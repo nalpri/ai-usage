@@ -37,7 +37,11 @@ const shownAt = (address: string): Members => ({ self: address });
 
 const paragraph = (...content: readonly Members[]): Members => ({ content: [...content], type: 'paragraph' });
 const text = (words: string): Members => ({ text: words, type: 'text' });
-const written = (...content: readonly Members[]): Members => ({ content: [...content], type: 'doc', version: 1 });
+const written = (...content: readonly (Members | null)[]): Members => ({
+  content: [...content],
+  type: 'doc',
+  version: 1,
+});
 const comment = (id: JsonValue, created: string, body: JsonValue, author: JsonValue = { displayName: 'Gardener' }) => ({
   author,
   body,
@@ -101,7 +105,12 @@ export const readingJira = (more: readonly ScriptedAnswer[] = []): ToolBehaviour
     told({ asked: ['workitem', 'view'], stdoutOf: '/work/jira/<argument after view>.json' }),
     told({ asked: ['workitem', 'view'], code: 1, stderr: 'Error: not found\n', stdout: JSON.stringify(NOT_THERE) }),
     told({ asked: ['auth', 'status'], stdoutOf: '/work/jira/site' }),
-    told({ asked: ['auth', 'status'], code: 1, stderr: 'Error: unauthorized\n' }),
+    told({
+      asked: ['auth', 'status'],
+      code: 1,
+      stderr: 'Error: unauthorized\n',
+      stdout: '✗ Not authenticated\n  Site: synthetic-gardens.atlassian.net\n',
+    }),
   ],
   kind: 'script',
 });
@@ -199,7 +208,11 @@ export const FIRST: Files = {
       status: { name: 'In Bearbeitung', statusCategory: { key: 'indeterminate', name: 'Done' } },
       updated: '2026-07-14T20:30:00.250+0200',
     },
-    shownAt('https://jira.example.com/garden/rest/api/3/issue/10001?expand=names#top'),
+    // The address of the answer comes before another one that is given beside it.
+    {
+      ...shownAt('https://jira.example.com/garden/rest/api/3/issue/10001?expand=names#top'),
+      url: 'https://other.example.com/browse/TEND-1',
+    },
   ),
   // Everything beside the key, as an older `acli` prints it.
   ...said('TEND-2.json', {
@@ -250,7 +263,8 @@ export const FIRST: Files = {
     { status: { name: 'N'.repeat(257), statusCategory: { key: 'undefined', name: 'Done' } } },
     shownAt('https://jira-other.atl-paas.net/rest/api/3/issue/10001'),
   ),
-  // More than is read of one: twenty parts within each other, and two thousand of them.
+  // More than is read of one: twenty parts within each other, two thousand of them, also when the last one is a word, and
+  // 280 units, which are counted before the blanks among them become one, and cut after that.
   ...ticket('TEND-7', {
     comment: {
       comments: [
@@ -260,6 +274,13 @@ export const FIRST: Files = {
           second(1),
           written(...upTo(0, 990).map(() => ({ type: 'rule' })), ...upTo(0, 20).map((index) => text(`${index}`))),
         ),
+        comment(
+          'odd',
+          second(4),
+          written(null, ...upTo(0, 990).map(() => ({ type: 'rule' })), ...upTo(0, 20).map((index) => text(`${index}`))),
+        ),
+        comment('blank', second(5), written(text(' '.repeat(290)), text('too late'))),
+        comment('cut', second(3), written(text(`${'c'.repeat(279)} more`))),
         comment('long', second(0), written(...upTo(0, 100).map((index) => text(`word ${index}`)))),
       ],
       total: -1,
@@ -273,7 +294,7 @@ export const FIRST: Files = {
   ),
   ...ticket(
     'BEDS-8',
-    { status: { name: 'Waiting', statusCategory: null } },
+    { parent: { key: 'TEND-0' }, status: { name: 'Waiting', statusCategory: null } },
     { url: 'https://jira.example.com/issues/BEDS-8' },
   ),
   ...padded(ticket('TEND-9', { summary: 'Über TEND-9' }), READ),
@@ -342,8 +363,12 @@ export const SIGNED_OUT: Files = {
 export const OFFLINE: Files = said('offline', '');
 /** A search that says more than is read, by one byte. */
 export const TOO_MUCH: Files = padded(mine(listed(['TEND-7'])), READ + 1);
-/** One fewer than a search can give, and one more. */
-export const ALMOST_FULL: Files = mine(listed(upTo(100, 49).map(tend)));
+/** One of them was ours before, and is again. */
+export const FEW = ['TEND-4', ...upTo(100, 48).map(tend)];
+/** One fewer than a search can give, and a change of what can be no ticket. */
+export const ALMOST_FULL: Files = { ...mine(listed(FEW)), ...changed(listed(['BEDS-1', 'TEND-0'])) };
+/** As many as it can give, and one more. */
+export const FULL: Files = mine(listed(upTo(250, 50).map(tend)));
 export const MORE_THAN_FULL: Files = mine(listed(upTo(200, 51).map(tend)));
 export const NOTHING_OF_OURS: Files = { ...mine([]), ...changed([]) };
 
@@ -407,7 +432,7 @@ export const slowJira: ToolBehaviour = {
     told({ afterMs: 3500, asked: ['view', 'TEND-1'], stdoutOf: '/work/jira/TEND-1.json' }),
     told({ asked: ['view', 'TEND-3'], stdoutOf: '/work/jira/TEND-3-later.json' }),
     told({ afterMs: 15_000, asked: ['view', 'TEND-3'], stdoutOf: '/work/jira/TEND-3.json' }),
-    told({ afterMs: 3000, asked: ['view', 'TEND-17'], code: 1, stdout: JSON.stringify(refusal(401)) }),
+    told({ afterMs: 3000, asked: ['view', 'TEND-17'], code: 1, stdout: JSON.stringify(refusal(403)) }),
     told({ afterMs: 7000, asked: ['view', 'TEND-18'], stdoutOf: '/work/jira/TEND-18.json' }),
     told({ afterMs: 7000, asked: ['view', 'TEND-19'], stdoutOf: '/work/jira/TEND-19.json' }),
     told({ asked: ['workitem', 'view'], stdoutOf: '/work/jira/<argument after view>.json' }),
