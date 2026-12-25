@@ -299,6 +299,8 @@ fn open(path: &Path) -> Result<Connection, rusqlite::Error> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(path, flags)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
+    // What is forgotten leaves nothing in the file.
+    connection.pragma_update(None, "secure_delete", true)?;
     Ok(connection)
 }
 
@@ -513,6 +515,18 @@ mod tests {
         let mut cache = kept.open(1, LIMITS, "Europe/Paris");
         assert_eq!(cache.get(Path::new("/one"), STAMP), None);
         assert_eq!(cache.trouble(), None);
+    }
+
+    #[test]
+    fn what_is_forgotten_leaves_nothing_in_the_file() {
+        let kept = Kept::new();
+        let holds_it = || {
+            let bytes = std::fs::read(kept.place.path().join("cache.sqlite")).unwrap();
+            bytes.windows(13).any(|part| part == b"what was read")
+        };
+        assert!(holds_it());
+        kept.open(1, LIMITS, "Europe/Paris").finish(|_| true);
+        assert!(!holds_it());
     }
 
     #[test]
