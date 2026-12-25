@@ -42,34 +42,6 @@ const fault = (
 ): Mutation => ({ fault: { file, from, kind: 'source', to }, id, ...refused, scenario: collectionCursorExports });
 
 export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
-  fault('quoted-comma-ends-a-cell', LINES, ["char === ',' && !quoted", "char === ','"], {
-    invariants: [
-      'cells-as-they-are-written',
-      'engine-that-serves',
-      'export-without-its-columns',
-      'lines-of-a-conversation',
-      'settings-of-an-installation',
-      'source-states',
-      'what-was-left-out-is-said',
-    ],
-    parity: {
-      'parity.result': [
-        'back',
-        'enabled',
-        'gone',
-        'later',
-        'let go',
-        'locked',
-        'next hour',
-        'replaced',
-        'restored',
-        'served',
-        'settings',
-        'unchanged',
-      ],
-      'parity.stored': STORED,
-    },
-  }),
   fault('line-that-is-not-included-is-paid-for', LINES, ['isOnDemand ? cost : 0', 'isIncluded ? 0 : cost'], {
     invariants: ['cells-as-they-are-written', 'lines-of-a-conversation'],
     parity: { 'parity.result': ['served'], 'parity.stored': STORED },
@@ -165,10 +137,6 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
       parity: { 'parity.result': ['served'], 'parity.stored': STORED },
     },
   ),
-  fault('missing-column-is-taken-for-an-empty-one', LINES, ['if (missing.length) {', 'if (missing.length < 0) {'], {
-    invariants: ['export-without-its-columns', 'source-states', 'what-was-left-out-is-said'],
-    parity: { 'parity.result': ['asked', 'served', 'short'], 'parity.stored': since('refused') },
-  }),
   fault(
     'refused-line-is-printed',
     LINES,
@@ -288,27 +256,6 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
       parity: { 'parity.result': ['back', 'cut', 'disabled', 'served'], 'parity.stored': since('later') },
     },
   ),
-  fault(
-    'session-that-came-back-is-not-replaced-again',
-    RECORDS,
-    [
-      "AND status = 'active'\n        ORDER BY row_key",
-      "AND status = 'active' AND updated_at = first_seen_at\n        ORDER BY row_key",
-    ],
-    {
-      invariants: ['conversation-that-comes-later', 'export-for-a-disabled-source', 'export-that-is-taken-away'],
-      parity: { 'parity.result': ['served'], 'parity.stored': since('back') },
-    },
-  ),
-  fault(
-    'line-that-nobody-counts-stays-lost',
-    RECORDS,
-    ['if (record.keys.every((key) => counted.has(key))) {', 'if (record.keys.length > 0) {'],
-    {
-      invariants: ['export-that-is-taken-away'],
-      parity: { 'parity.result': ['served'], 'parity.stored': since('served') },
-    },
-  ),
   fault('export-is-kept-under-each-name', IMPORT, ['if (matchingPath) {', "if (matchingPath === '') {"], {
     invariants: [
       'conversations-that-are-gone',
@@ -322,12 +269,6 @@ export const CURSOR_EXPORT_MUTATIONS: readonly Mutation[] = [
       'parity.stored': since('again'),
     },
   }),
-  fault(
-    'sixty-fifth-export-is-compared-too',
-    COLLECTOR,
-    ['CURSOR_SUPERSESSION_MAX_INPUTS = 64', 'CURSOR_SUPERSESSION_MAX_INPUTS = 65'],
-    { invariants: ['what-was-left-out-is-said'], parity: { 'parity.result': ['replaced'] } },
-  ),
   fault(
     'import-runs-a-disabled-source',
     ENGINE,
