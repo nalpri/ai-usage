@@ -15,7 +15,7 @@ use ai_usage_store::{StoreError, StoreErrorReason, StoreSnapshot};
 use ai_usage_store_writer::merge;
 
 use crate::commands::CommandFailure;
-use crate::handed_files::{Document, HandedFiles};
+use crate::handed_files::{Document, HandedFiles, Turn};
 use crate::own_machine::OwnMachine;
 use crate::store::{Store, WriteError};
 
@@ -27,19 +27,27 @@ pub(crate) struct Merges {
     pub(crate) store: Store,
 }
 
+/// What was read, and the right to have it in memory: that ends when the last one who looks at it is done, also after the
+/// command was stopped.
+struct Taken {
+    bundle: PeerBundle,
+    _turn: Turn,
+}
+
 impl Merges {
     /// Counts what the file would change, and changes nothing. It waits for its turn among those who write, so that it says
     /// nothing of a store that a collection is about to change.
     pub(crate) async fn preview(&self, command: &Command) -> Result<MergePreview, CommandFailure> {
-        let document = self.read(command).await?;
+        let (document, turn) = self.read(command).await?;
         let (bytes, document_digest) = (document.bytes, document.digest.clone());
-        let bundle = Arc::new(parse(document).await?);
-        let (previewed, clock, machine) = (Arc::clone(&bundle), self.clock, self.machine.current().id);
+        let taken = Arc::new(parse(document, turn).await?);
+        let (previewed, clock, machine) = (Arc::clone(&taken), self.clock, self.machine.current().id);
         let preview = self.store.write(move |writer| {
             let snapshot = StoreSnapshot::open(writer.path())?;
-            merge::preview(&snapshot, &previewed, &machine, clock.now())
+            merge::preview(&snapshot, &previewed.bundle, &machine, clock.now())
         });
         let preview = preview.await.map_err(refused)?;
+        let bundle = &taken.bundle;
         let of_contract = |_| CommandFailure::NotAnswered;
         Ok(MergePreview {
             bundle: MergeBundle {
@@ -66,36 +74,37 @@ impl Merges {
         digest: &DocumentDigest,
         event: &mut Execution,
     ) -> Result<(), CommandFailure> {
-        let document = self.read(command).await?;
+        let (document, turn) = self.read(command).await?;
         if document.digest != digest.as_str() {
             return Err(CommandFailure::MergeRefused(ErrorCode::PreviewStale));
         }
-        let bundle = Arc::new(parse(document).await?);
-        let (confirmed, clock, machine) = (Arc::clone(&bundle), self.clock, self.machine.current().id);
+        let taken = Arc::new(parse(document, turn).await?);
+        let (confirmed, clock, machine) = (Arc::clone(&taken), self.clock, self.machine.current().id);
         let token = token.as_str().to_owned();
         let counts = self
             .store
-            .write(move |writer| merge::confirm(writer, &confirmed, &machine, &token, clock.now()));
+            .write(move |writer| merge::confirm(writer, &confirmed.bundle, &machine, &token, clock.now()));
         let counts = counts.await.map_err(refused)?;
-        say(event, digest, &bundle, counts);
+        say(event, digest, &taken.bundle, counts);
         Ok(())
     }
 
-    async fn read(&self, command: &Command) -> Result<Document, CommandFailure> {
+    async fn read(&self, command: &Command) -> Result<(Document, Turn), CommandFailure> {
         self.files.take(command).await.map_err(|_| CommandFailure::FileNotRead)
     }
 }
 
 /// Judges the whole file, on a thread that may take its time.
-async fn parse(document: Document) -> Result<PeerBundle, CommandFailure> {
+async fn parse(document: Document, turn: Turn) -> Result<Taken, CommandFailure> {
     let parse = move || {
         let order = TextOrder::new().map_err(|_| CommandFailure::Panicked)?;
-        PeerBundle::read(document.text(), &order).map_err(|error| {
+        let bundle = PeerBundle::read(document.text(), &order).map_err(|error| {
             CommandFailure::MergeRefused(match error {
                 InvalidBundle::NoJson => ErrorCode::MergeInvalidJson,
                 InvalidBundle::Refused => ErrorCode::MergeInvalidInput,
             })
-        })
+        })?;
+        Ok(Taken { bundle, _turn: turn })
     };
     tokio::task::spawn_blocking(parse)
         .await

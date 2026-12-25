@@ -372,9 +372,11 @@ impl Runtime {
             environment.get(log_settings::DIRECTORY).map(PathBuf::from),
         );
         let removing = blocking(stopping, move || {
-            recovery::remove_leftovers(&places, logs.as_deref(), now)
+            let in_use = recovery::places_in_use(&places, logs.as_deref());
+            recovery::remove_leftovers(&places, &in_use, now).map(|removed| (removed, in_use))
         });
-        report::line(finished(removing.await, Phase::Recovery)?);
+        let (removed, in_use) = finished(removing.await, Phase::Recovery)?;
+        report::line(removed);
 
         go_on()?;
         let publisher = Publisher::new(
@@ -406,7 +408,7 @@ impl Runtime {
         let state = State::new(instance_id.clone(), &policies, Publications::new(published), now);
         let schema_version = u64::try_from(USAGE_STORE_SCHEMA_VERSION).map_err(|_| StartupFailure::Unnamed)?;
         let board = Arc::new(Board::new(*clock, state.snapshot(), schema_version));
-        let files = Arc::new(HandedFiles::new(paths.inbox.clone(), log.clone()));
+        let files = Arc::new(HandedFiles::new(paths, in_use, log.clone()));
         let commands = Arc::new(Commands::new(Arc::clone(&board), *clock, Arc::clone(&files)));
         let halting = CancellationToken::new();
         let told = Arc::clone(&board);
