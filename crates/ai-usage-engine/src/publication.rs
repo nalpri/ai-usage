@@ -127,7 +127,7 @@ impl Publisher {
 
     /// Publishes with the configuration of this moment, then deletes the revisions no reader can use any more. The tasks
     /// of Work follow a report that says something new, or that they could not follow before. Neither of the two makes a
-    /// publication fail. It is not interrupted: whoever waits for it no more leaves it to its end.
+    /// publication fail. Once it has begun it is not interrupted: whoever waits for it no more leaves it to its end.
     async fn publish_now(&self) -> Result<served::Publication, Unpublished> {
         let (clock, files, findings) = (self.clock, self.files.clone(), Arc::clone(&self.findings));
         let (branches, log) = (self.branches.clone(), self.log.clone());

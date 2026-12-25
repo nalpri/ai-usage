@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
+use ai_usage_domain::text::last_name;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
@@ -156,12 +157,6 @@ fn root_of(folder: &str) -> Option<String> {
 
 fn text_of_path(path: &Path) -> Option<String> {
     path.to_str().map(str::to_owned)
-}
-
-/// The last name of a path, or the path when it has none.
-pub(super) fn last_name(path: &str) -> &str {
-    let name = path.trim_end_matches('/').rsplit('/').next();
-    name.filter(|name| !name.is_empty()).unwrap_or(path)
 }
 
 #[cfg(test)]

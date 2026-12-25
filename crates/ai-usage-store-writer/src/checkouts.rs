@@ -6,7 +6,7 @@
 //!
 //! No report shows any of it, so none of it makes another report.
 
-mod known;
+pub(crate) mod known;
 
 use ai_usage_domain::checkout::{Checkout, CheckoutLook};
 use ai_usage_store::StoreError;

@@ -1381,6 +1381,110 @@
           }
         }
       }
+    },
+    "/api/v1/workThreads/detail": {
+      "post": {
+        "summary": "One task with its Sessions and its history, or null when there is no such task.",
+        "operationId": "workThreads.detail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskDetailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoundTask"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/workThreads/list": {
+      "post": {
+        "summary": "A page of the tasks, each with what it is linked to and what is left of it.",
+        "operationId": "workThreads.list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1398,6 +1502,19 @@
           "summary": {
             "type": "string",
             "description": "The same in words."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AfterDone": {
+        "type": "object",
+        "required": ["count", "latestAt"],
+        "properties": {
+          "count": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "latestAt": {
+            "$ref": "#/components/schemas/Instant"
           }
         },
         "additionalProperties": false
@@ -1682,6 +1799,37 @@
         },
         "additionalProperties": false
       },
+      "AwaitingReviewLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["awaiting-review"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
       "AxisDomain": {
         "type": "object",
         "required": ["max", "min"],
@@ -1733,6 +1881,41 @@
               }
             },
             "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "BehindBaseLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source", "baseRef"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["behind-base"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          },
+          "baseRef": {
+            "type": ["string", "null"],
+            "maxLength": 640
           }
         },
         "additionalProperties": false
@@ -2219,6 +2402,331 @@
         },
         "additionalProperties": false
       },
+      "ChangesRequestedLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["changes-requested"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CheckoutMarker": {
+        "type": "object",
+        "required": [
+          "checkoutPath",
+          "key",
+          "lastSessionActivityAt",
+          "latest",
+          "latestSuccessful",
+          "via"
+        ],
+        "properties": {
+          "checkoutPath": {
+            "type": ["string", "null"],
+            "description": "Null when a Session names an empty one.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "key": {
+            "type": "string",
+            "description": "The key of the branch or of the Session that led there.",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "lastSessionActivityAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "The last activity there of a Session of the task."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CheckoutStatus",
+                "description": "The last look, whether it succeeded or not. Null when nobody looked yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latestSuccessful": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CheckoutStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "via": {
+            "$ref": "#/components/schemas/CheckoutVia"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CheckoutOutcome": {
+        "type": "string",
+        "enum": [
+          "observed",
+          "missing",
+          "not-a-repository",
+          "timeout",
+          "denied",
+          "invalid"
+        ]
+      },
+      "CheckoutStatus": {
+        "type": "object",
+        "description": "What one look at a directory found.",
+        "required": [
+          "ahead",
+          "behind",
+          "branch",
+          "checkoutPath",
+          "dirty",
+          "headSha",
+          "lastCommitAt",
+          "machineId",
+          "modifiedCount",
+          "observedAt",
+          "outcome",
+          "stagedCount",
+          "untrackedCount",
+          "upstream"
+        ],
+        "properties": {
+          "ahead": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "The commits that only this branch has."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "behind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "The commits that only its upstream has."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "branch": {
+            "type": ["string", "null"]
+          },
+          "checkoutPath": {
+            "type": "string"
+          },
+          "dirty": {
+            "type": ["boolean", "null"]
+          },
+          "headSha": {
+            "type": ["string", "null"]
+          },
+          "lastCommitAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "machineId": {
+            "type": "string"
+          },
+          "modifiedCount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CheckoutOutcome"
+          },
+          "stagedCount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "untrackedCount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "upstream": {
+            "type": ["string", "null"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CheckoutVia": {
+        "type": "string",
+        "enum": ["branch-link", "session-checkout"]
+      },
+      "CombineParticipant": {
+        "type": "object",
+        "required": [
+          "followRevision",
+          "origin",
+          "pullRequestKeys",
+          "sessionCount",
+          "threadId",
+          "title"
+        ],
+        "properties": {
+          "followRevision": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/TaskOrigin"
+          },
+          "pullRequestKeys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 640,
+              "minLength": 1
+            },
+            "maxItems": 64
+          },
+          "sessionCount": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "CombineSuggestion": {
+        "type": "object",
+        "required": [
+          "blockers",
+          "issue",
+          "keptThreadId",
+          "participants",
+          "ticketKey"
+        ],
+        "properties": {
+          "blockers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "maxItems": 12
+          },
+          "issue": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JiraIssue",
+                "description": "Null when nobody has read it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "keptThreadId": {
+            "type": "string",
+            "description": "The task that would stay."
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CombineParticipant"
+            },
+            "maxItems": 16,
+            "minItems": 2
+          },
+          "ticketKey": {
+            "type": "string",
+            "description": "`jira:<site>/<KEY>`",
+            "maxLength": 640,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "CombineSuggestions": {
+        "type": "object",
+        "required": ["items", "truncated"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CombineSuggestion"
+            },
+            "maxItems": 50
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether there are more."
+          }
+        },
+        "additionalProperties": false
+      },
       "ConfiguredProjectGroup": {
         "type": "object",
         "required": ["id", "name", "sources"],
@@ -2242,6 +2750,10 @@
         "type": "integer",
         "maximum": 9007199254740991,
         "minimum": 0
+      },
+      "Coverage": {
+        "type": "string",
+        "enum": ["complete", "partial"]
       },
       "CrossOriginRequestRefusal": {
         "type": "object",
@@ -2317,6 +2829,37 @@
         },
         "additionalProperties": false
       },
+      "DraftPrLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["draft-pr"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
       "EmptyRequest": {
         "type": "object",
         "description": "The request of an operation that asks for nothing: `{}`.",
@@ -2348,6 +2891,20 @@
           }
         },
         "additionalProperties": false
+      },
+      "EventKind": {
+        "type": "string",
+        "enum": [
+          "created",
+          "follow-state",
+          "link-added",
+          "link-detached",
+          "note",
+          "renamed",
+          "wait-satisfied",
+          "combined",
+          "separated"
+        ]
       },
       "ExactValues": {
         "oneOf": [
@@ -2449,6 +3006,37 @@
         },
         "additionalProperties": false
       },
+      "FailingChecksLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["failing-checks"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
       "FilterOptions": {
         "type": "object",
         "description": "The values that a list can be filtered by.",
@@ -2525,6 +3113,10 @@
           }
         },
         "additionalProperties": false
+      },
+      "FollowState": {
+        "type": "string",
+        "enum": ["following", "waiting", "done"]
       },
       "ForbiddenDemoRefusal": {
         "type": "object",
@@ -2606,6 +3198,17 @@
           }
         },
         "additionalProperties": false
+      },
+      "FoundTask": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/TaskDetail",
+            "description": "Null when there is no task with this identity."
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "IncompatibleStoreRefusal": {
         "type": "object",
@@ -2736,6 +3339,269 @@
         },
         "additionalProperties": false
       },
+      "JiraAfterMergeLeft": {
+        "type": "object",
+        "description": "The work is merged, and the issue is with somebody else.",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["jira-after-merge"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "JiraComment": {
+        "type": "object",
+        "required": ["authorLabel", "createdAt", "excerpt", "id"],
+        "properties": {
+          "authorLabel": {
+            "type": "string"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "excerpt": {
+            "type": "string",
+            "description": "The start of it."
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "JiraIntake": {
+        "type": "object",
+        "description": "The issues that are assigned to the operator and that no open task follows.",
+        "required": ["items", "truncated"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JiraIntakeItem"
+            },
+            "maxItems": 100
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether there are more."
+          }
+        },
+        "additionalProperties": false
+      },
+      "JiraIntakeItem": {
+        "type": "object",
+        "required": ["firstSeenAt", "issue", "key"],
+        "properties": {
+          "firstSeenAt": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "When it was first seen as assigned to the operator."
+          },
+          "issue": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JiraIssue",
+                "description": "Null when nobody has read it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key": {
+            "type": "string",
+            "description": "`jira:<site>/<KEY>`",
+            "maxLength": 640,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "JiraIssue": {
+        "type": "object",
+        "description": "What one look at an issue found.",
+        "required": [
+          "assigneeLabel",
+          "commentCount",
+          "comments",
+          "key",
+          "machineId",
+          "observedAt",
+          "outcome",
+          "outcomeMessage",
+          "parentKey",
+          "sprint",
+          "status",
+          "statusCategory",
+          "summary",
+          "updatedAt"
+        ],
+        "properties": {
+          "assigneeLabel": {
+            "type": ["string", "null"]
+          },
+          "commentCount": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "comments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JiraComment"
+            },
+            "description": "The newest one first.",
+            "maxItems": 10
+          },
+          "handedOff": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "key": {
+            "type": "string",
+            "description": "`KEY-1`"
+          },
+          "machineId": {
+            "type": "string"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/RemoteOutcome"
+          },
+          "outcomeMessage": {
+            "type": ["string", "null"]
+          },
+          "parentKey": {
+            "type": ["string", "null"]
+          },
+          "sprint": {
+            "type": ["string", "null"]
+          },
+          "status": {
+            "type": ["string", "null"]
+          },
+          "statusCategory": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StatusCategory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "type": ["string", "null"]
+          },
+          "updatedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "type": "string",
+            "description": "Its page. Left out when Jira did not name the site."
+          }
+        },
+        "additionalProperties": false
+      },
+      "JiraIssueMarker": {
+        "type": "object",
+        "required": ["key", "latest", "latestSuccessful"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "latest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JiraIssue",
+                "description": "The last look, whether it succeeded or not. Null when nobody looked yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latestSuccessful": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/JiraIssue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "JiraOpenLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["jira-open"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
       "LaunchMode": {
         "type": "string",
         "enum": ["exec", "interactive"]
@@ -2750,6 +3616,84 @@
           },
           "totalSessions": {
             "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LinkKind": {
+        "type": "string",
+        "enum": ["pull-request", "jira-issue", "session", "branch"]
+      },
+      "LinkProvenance": {
+        "type": "string",
+        "enum": ["user", "origin", "declared", "launched"]
+      },
+      "LocalFilesLeft": {
+        "type": "object",
+        "description": "Files that are not committed. A null is a number that nobody knows.",
+        "required": [
+          "key",
+          "kind",
+          "observedAt",
+          "source",
+          "modified",
+          "staged",
+          "untracked"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["local-files"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          },
+          "modified": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "staged": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "untracked": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -2856,6 +3800,71 @@
         },
         "additionalProperties": false
       },
+      "MarkKind": {
+        "type": "string",
+        "enum": ["session", "event"]
+      },
+      "MarkSource": {
+        "type": "object",
+        "required": ["key", "label"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "label": {
+            "type": "string",
+            "description": "`PR #12`",
+            "maxLength": 640,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "MergeConflictLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source", "baseRef"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["merge-conflict"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          },
+          "baseRef": {
+            "type": ["string", "null"],
+            "maxLength": 640
+          }
+        },
+        "additionalProperties": false
+      },
+      "Mergeability": {
+        "type": "string",
+        "enum": ["mergeable", "conflicting", "unknown"]
+      },
+      "Mergeable": {
+        "type": "string",
+        "enum": ["MERGEABLE", "CONFLICTING", "UNKNOWN"]
+      },
       "MethodNotAllowedRefusal": {
         "type": "object",
         "required": ["code", "message", "data"],
@@ -2874,6 +3883,17 @@
           }
         },
         "additionalProperties": false
+      },
+      "MilestoneKind": {
+        "type": "string",
+        "enum": [
+          "ready-for-review",
+          "converted-to-draft",
+          "approved",
+          "changes-requested",
+          "closed",
+          "reopened"
+        ]
       },
       "MissingHostRefusal": {
         "type": "object",
@@ -2937,10 +3957,152 @@
         "description": "A text that is not blank.",
         "pattern": "\\S"
       },
+      "NativeRequest": {
+        "type": "object",
+        "description": "Something that a Session asked, by the records of its harness.",
+        "required": [
+          "answeredAt",
+          "askedAt",
+          "callId",
+          "detail",
+          "evidence",
+          "harness",
+          "key",
+          "machineId",
+          "observedAt",
+          "questionId",
+          "sessionKey",
+          "sourceSessionId",
+          "state",
+          "text"
+        ],
+        "properties": {
+          "answeredAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "askedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "callId": {
+            "type": ["string", "null"],
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "detail": {
+            "type": "string",
+            "description": "Why it is in this state, as a sentence.",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/RequestEvidence"
+          },
+          "harness": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "machineId": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "questionId": {
+            "type": ["string", "null"],
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "sessionKey": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "sourceSessionId": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "state": {
+            "$ref": "#/components/schemas/RequestState"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "additionalProperties": false
+      },
+      "NativeRequestLeft": {
+        "type": "object",
+        "description": "A Session asks something.",
+        "required": ["key", "kind", "observedAt", "source", "request"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["native-request"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          },
+          "request": {
+            "$ref": "#/components/schemas/NativeRequest"
+          }
+        },
+        "additionalProperties": false
+      },
       "NewMachineLabel": {
         "type": "string",
         "description": "A text that is not blank. The spaces around it do not count, and at most 240 bytes of UTF-8 are left without them.",
         "pattern": "\\S"
+      },
+      "NoResume": {
+        "type": "object",
+        "required": ["kind", "reason"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["none"]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, as a sentence.",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
       },
       "NotFoundRefusal": {
         "type": "object",
@@ -2957,6 +4119,38 @@
           },
           "data": {
             "type": "null"
+          }
+        },
+        "additionalProperties": false
+      },
+      "OpenPrLeft": {
+        "type": "object",
+        "description": "It is open, and nothing more is known of what comes next.",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["open-pr"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
           }
         },
         "additionalProperties": false
@@ -3375,6 +4569,37 @@
         },
         "additionalProperties": false
       },
+      "PendingChecksLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["pending-checks"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
       "Percent": {
         "type": "number",
         "maximum": 100,
@@ -3643,9 +4868,351 @@
         },
         "additionalProperties": false
       },
+      "PullRequest": {
+        "type": "object",
+        "description": "What one look at a pull request found.",
+        "required": [
+          "accountLabel",
+          "baseRef",
+          "checksRollup",
+          "closedAt",
+          "createdAt",
+          "discoveryRole",
+          "draft",
+          "headRef",
+          "host",
+          "machineId",
+          "mergeable",
+          "mergedAt",
+          "mergeStateStatus",
+          "number",
+          "observedAt",
+          "outcome",
+          "outcomeMessage",
+          "repository",
+          "reviewDecision",
+          "state",
+          "title",
+          "unresolvedReviewThreads",
+          "updatedAt",
+          "url"
+        ],
+        "properties": {
+          "accountLabel": {
+            "type": ["string", "null"]
+          },
+          "baseRef": {
+            "type": ["string", "null"]
+          },
+          "checksRollup": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullRequestChecks"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "closedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When it was closed without a merge."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "crossRepository": {
+            "type": "boolean",
+            "description": "Whether its branch is of a fork, whose names say nothing of this repository. Left out when nobody knows."
+          },
+          "discoveryRole": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullRequestRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "draft": {
+            "type": ["boolean", "null"]
+          },
+          "headRef": {
+            "type": ["string", "null"]
+          },
+          "history": {
+            "$ref": "#/components/schemas/PullRequestHistory",
+            "description": "Left out when this look did not find it out."
+          },
+          "host": {
+            "type": "string"
+          },
+          "machineId": {
+            "type": "string"
+          },
+          "mergeable": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Mergeable"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mergedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mergeStateStatus": {
+            "type": ["string", "null"]
+          },
+          "number": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "observedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/RemoteOutcome"
+          },
+          "outcomeMessage": {
+            "type": ["string", "null"]
+          },
+          "repository": {
+            "type": "string"
+          },
+          "reviewDecision": {
+            "type": ["string", "null"]
+          },
+          "state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullRequestState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "type": ["string", "null"]
+          },
+          "unresolvedReviewThreads": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "Null when they were not read, or could not all be counted. An ordinary comment is none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updatedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "type": ["string", "null"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "PullRequestChecks": {
+        "type": "string",
+        "enum": ["success", "failure", "pending", "unknown"]
+      },
+      "PullRequestEvent": {
+        "type": "object",
+        "description": "Something that happened to a pull request, by the date that GitHub gives.",
+        "required": ["actor", "at", "key", "kind", "label", "title"],
+        "properties": {
+          "actor": {
+            "type": ["string", "null"],
+            "description": "Who did it, when GitHub says so.",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "at": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "key": {
+            "type": "string",
+            "description": "The key of the link to it.",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PullRequestStep"
+          },
+          "label": {
+            "type": "string",
+            "description": "`PR #12`",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "title": {
+            "type": ["string", "null"],
+            "maxLength": 1000
+          }
+        },
+        "additionalProperties": false
+      },
+      "PullRequestHistory": {
+        "type": "object",
+        "description": "The reviews and the changes of state of a pull request, the oldest one first.",
+        "required": ["complete", "items"],
+        "properties": {
+          "complete": {
+            "type": "boolean",
+            "description": "Whether these are all."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PullRequestMilestone"
+            },
+            "maxItems": 80
+          }
+        },
+        "additionalProperties": false
+      },
+      "PullRequestMarker": {
+        "type": "object",
+        "description": "The members after the looks are of the last one that succeeded.",
+        "required": [
+          "key",
+          "latest",
+          "latestSuccessful",
+          "mergeable",
+          "mergeStateStatus",
+          "role"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "latest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullRequest",
+                "description": "The last look, whether it succeeded or not. Null when nobody looked yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "latestSuccessful": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mergeable": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Mergeability",
+                "description": "To be behind the base is no conflict."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mergeStateStatus": {
+            "type": ["string", "null"],
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "role": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullRequestRole",
+                "description": "Why it concerns the operator. Null when only the link says so."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "PullRequestMilestone": {
+        "type": "object",
+        "required": ["actor", "at", "kind"],
+        "properties": {
+          "actor": {
+            "type": ["string", "null"]
+          },
+          "at": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MilestoneKind"
+          }
+        },
+        "additionalProperties": false
+      },
       "PullRequestProvenance": {
         "type": "string",
         "enum": ["session-pr-link"]
+      },
+      "PullRequestRole": {
+        "type": "string",
+        "enum": ["author", "review-requested", "team-review-requested"]
+      },
+      "PullRequestState": {
+        "type": "string",
+        "enum": ["OPEN", "MERGED", "CLOSED"]
+      },
+      "PullRequestStep": {
+        "type": "string",
+        "enum": [
+          "pull-request-approved",
+          "pull-request-changes-requested",
+          "pull-request-closed",
+          "pull-request-draft",
+          "pull-request-merged",
+          "pull-request-opened",
+          "pull-request-ready",
+          "pull-request-reopened"
+        ]
       },
       "Punchcard": {
         "type": "object",
@@ -4208,6 +5775,142 @@
           }
         },
         "additionalProperties": false
+      },
+      "ReadyToMergeLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["ready-to-merge"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Remainder": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/NativeRequestLeft"
+          },
+          {
+            "$ref": "#/components/schemas/LocalFilesLeft"
+          },
+          {
+            "$ref": "#/components/schemas/UnpushedCommitsLeft"
+          },
+          {
+            "$ref": "#/components/schemas/UnresolvedReviewThreadsLeft"
+          },
+          {
+            "$ref": "#/components/schemas/MergeConflictLeft"
+          },
+          {
+            "$ref": "#/components/schemas/BehindBaseLeft"
+          },
+          {
+            "$ref": "#/components/schemas/FailingChecksLeft"
+          },
+          {
+            "$ref": "#/components/schemas/PendingChecksLeft"
+          },
+          {
+            "$ref": "#/components/schemas/ChangesRequestedLeft"
+          },
+          {
+            "$ref": "#/components/schemas/ReviewRequestedLeft"
+          },
+          {
+            "$ref": "#/components/schemas/TeamReviewRequestedLeft"
+          },
+          {
+            "$ref": "#/components/schemas/AwaitingReviewLeft"
+          },
+          {
+            "$ref": "#/components/schemas/DraftPrLeft"
+          },
+          {
+            "$ref": "#/components/schemas/ReadyToMergeLeft"
+          },
+          {
+            "$ref": "#/components/schemas/OpenPrLeft"
+          },
+          {
+            "$ref": "#/components/schemas/JiraOpenLeft"
+          },
+          {
+            "$ref": "#/components/schemas/JiraAfterMergeLeft"
+          },
+          {
+            "$ref": "#/components/schemas/SourceUnavailableLeft"
+          },
+          {
+            "$ref": "#/components/schemas/SourceStaleLeft"
+          },
+          {
+            "$ref": "#/components/schemas/SourceUnknownLeft"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "awaiting-review": "#/components/schemas/AwaitingReviewLeft",
+            "behind-base": "#/components/schemas/BehindBaseLeft",
+            "changes-requested": "#/components/schemas/ChangesRequestedLeft",
+            "draft-pr": "#/components/schemas/DraftPrLeft",
+            "failing-checks": "#/components/schemas/FailingChecksLeft",
+            "jira-after-merge": "#/components/schemas/JiraAfterMergeLeft",
+            "jira-open": "#/components/schemas/JiraOpenLeft",
+            "local-files": "#/components/schemas/LocalFilesLeft",
+            "merge-conflict": "#/components/schemas/MergeConflictLeft",
+            "native-request": "#/components/schemas/NativeRequestLeft",
+            "open-pr": "#/components/schemas/OpenPrLeft",
+            "pending-checks": "#/components/schemas/PendingChecksLeft",
+            "ready-to-merge": "#/components/schemas/ReadyToMergeLeft",
+            "review-requested": "#/components/schemas/ReviewRequestedLeft",
+            "source-stale": "#/components/schemas/SourceStaleLeft",
+            "source-unavailable": "#/components/schemas/SourceUnavailableLeft",
+            "source-unknown": "#/components/schemas/SourceUnknownLeft",
+            "team-review-requested": "#/components/schemas/TeamReviewRequestedLeft",
+            "unpushed-commits": "#/components/schemas/UnpushedCommitsLeft",
+            "unresolved-review-threads": "#/components/schemas/UnresolvedReviewThreadsLeft"
+          }
+        }
+      },
+      "RemainderSource": {
+        "type": "string",
+        "enum": ["local", "github", "jira", "sessions"]
+      },
+      "RemoteOutcome": {
+        "type": "string",
+        "enum": [
+          "observed",
+          "unauthenticated",
+          "not-found",
+          "network",
+          "timeout",
+          "disabled",
+          "invalid"
+        ]
       },
       "RenamedMachine": {
         "type": "object",
@@ -4859,6 +6562,18 @@
         },
         "additionalProperties": false
       },
+      "RequestEvidence": {
+        "type": "string",
+        "enum": [
+          "codex-request-user-input",
+          "codex-request-user-input-async",
+          "claude-desktop-declaration"
+        ]
+      },
+      "RequestState": {
+        "type": "string",
+        "enum": ["open", "answered", "uncertain", "withdrawn"]
+      },
       "RequestTooLargeRefusal": {
         "type": "object",
         "required": ["code", "message", "data"],
@@ -4996,9 +6711,62 @@
         },
         "additionalProperties": false
       },
+      "ResumeCommand": {
+        "type": "object",
+        "required": ["command", "cwd", "kind"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "cwd": {
+            "type": ["string", "null"],
+            "description": "The directory in which the harness finds the Session. Null when no source names it.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["cli-resume"]
+          }
+        },
+        "additionalProperties": false
+      },
       "Resumed": {
         "type": "boolean",
         "enum": [true]
+      },
+      "ReviewRequestedLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["review-requested"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
       },
       "Revision": {
         "type": "string",
@@ -5587,6 +7355,23 @@
         },
         "additionalProperties": false
       },
+      "SessionResume": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ResumeCommand"
+          },
+          {
+            "$ref": "#/components/schemas/NoResume"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "cli-resume": "#/components/schemas/ResumeCommand",
+            "none": "#/components/schemas/NoResume"
+          }
+        }
+      },
       "SessionRow": {
         "type": "object",
         "description": "A Session, or a whole campaign in the place of the Session it began with. Costs are in US dollars.\n\nA campaign has a `campaignKey`. Its counters, costs and lines are the sums of its Sessions that pass the filter and of\nits automated reviews. What names it is of its first Session.\n\nA date in a year before 0 or after 9999 has a sign and six digits for it, which `date-time` does not know.",
@@ -6091,6 +7876,22 @@
         },
         "additionalProperties": false
       },
+      "SessionStarter": {
+        "type": "object",
+        "required": ["harness", "title"],
+        "properties": {
+          "harness": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "title": {
+            "type": ["string", "null"],
+            "maxLength": 1000
+          }
+        },
+        "additionalProperties": false
+      },
       "ShapeHarness": {
         "type": "object",
         "required": [
@@ -6185,6 +7986,143 @@
         },
         "additionalProperties": false
       },
+      "SituationReason": {
+        "type": "string",
+        "enum": [
+          "merge-conflict",
+          "unresolved-review-threads",
+          "changes-requested",
+          "failing-checks",
+          "review-requested",
+          "native-request",
+          "local-files",
+          "unpushed-commits",
+          "jira-open",
+          "draft-pr",
+          "pending-checks",
+          "ready-to-merge",
+          "awaiting-review",
+          "jira-after-merge",
+          "team-review-requested",
+          "behind-base",
+          "open-pr",
+          "source-unavailable",
+          "source-stale",
+          "source-unknown",
+          "follow-up-ended",
+          "explicit-wait",
+          "no-remainder",
+          "merged-complete",
+          "closed-unmerged",
+          "unread-checkout",
+          "next-step"
+        ]
+      },
+      "SourceStaleLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["source-stale"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SourceUnavailableLeft": {
+        "type": "object",
+        "description": "The last look at the source failed, and how.",
+        "required": ["key", "kind", "observedAt", "source", "outcome"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["source-unavailable"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          },
+          "outcome": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SourceUnknownLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["source-unknown"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "StartedBy": {
+        "type": "string",
+        "enum": ["human", "delegated", "automated-review"]
+      },
+      "StatusCategory": {
+        "type": "string",
+        "enum": ["todo", "in-progress", "done", "unknown"]
+      },
       "SupportRequest": {
         "type": "object",
         "required": ["revision"],
@@ -6249,6 +8187,974 @@
           }
         },
         "additionalProperties": false
+      },
+      "Task": {
+        "type": "object",
+        "description": "A task with everything that was found of it.",
+        "required": [
+          "afterDone",
+          "combinedThreads",
+          "delegatedSessionCount",
+          "firstActivityAt",
+          "lastActivityAt",
+          "links",
+          "markers",
+          "marks",
+          "nativeRequestCoverage",
+          "nativeRequests",
+          "reading",
+          "runningSessions",
+          "sessionCount",
+          "thread",
+          "volume"
+        ],
+        "properties": {
+          "afterDone": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AfterDone",
+                "description": "What happened since the operator ended it. That opens nothing again."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "combinedThreads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskReference"
+            },
+            "description": "The tasks that are combined into this one. Their links and their history are among its own.",
+            "maxItems": 8
+          },
+          "delegatedSessionCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The Sessions that the linked ones started."
+          },
+          "firstActivityAt": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "When the work began, as far as anything dates it. The task itself can be younger."
+          },
+          "lastActivityAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskLink"
+            },
+            "description": "Those that hold.",
+            "maxItems": 64
+          },
+          "markers": {
+            "$ref": "#/components/schemas/TaskMarkers"
+          },
+          "marks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskMark"
+            },
+            "description": "The points of its timeline, the oldest one first.",
+            "maxItems": 240
+          },
+          "nativeRequestCoverage": {
+            "$ref": "#/components/schemas/Coverage",
+            "description": "Whether everything that its Sessions asked could be read."
+          },
+          "nativeRequests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NativeRequest"
+            },
+            "description": "What its Sessions asked: first what is open, then the last one that was asked.",
+            "maxItems": 64
+          },
+          "reading": {
+            "$ref": "#/components/schemas/TaskReading"
+          },
+          "runningSessions": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The linked Sessions that are known to run. No source tells it today, so this is zero."
+          },
+          "sessionCount": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The linked Sessions, without those that they started."
+          },
+          "thread": {
+            "$ref": "#/components/schemas/TaskThread"
+          },
+          "volume": {
+            "$ref": "#/components/schemas/TaskVolume"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskAction": {
+        "type": "string",
+        "enum": [
+          "reopen",
+          "end-follow-up",
+          "resume-session",
+          "open-pr",
+          "open-jira",
+          "copy-context"
+        ]
+      },
+      "TaskBand": {
+        "type": "string",
+        "enum": ["yours", "in-flight", "to-tidy", "dormant", "done"]
+      },
+      "TaskCounts": {
+        "type": "object",
+        "description": "How many tasks each tab has.",
+        "required": ["done", "open"],
+        "properties": {
+          "done": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "open": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskDetail": {
+        "type": "object",
+        "required": [
+          "combinedInto",
+          "detachedLinks",
+          "episodes",
+          "events",
+          "factEvents",
+          "generatedAt",
+          "row",
+          "skippedEvents",
+          "sources"
+        ],
+        "properties": {
+          "combinedInto": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaskReference",
+                "description": "The task that this one is combined into. It still reads as if it were alone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detachedLinks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskLink"
+            },
+            "description": "What it was linked to, the last one that was detached first.",
+            "maxItems": 64
+          },
+          "episodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskSession"
+            },
+            "description": "The linked Sessions, the one that began last first.",
+            "maxItems": 100
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskEvent"
+            },
+            "description": "The entries of its history, the oldest one first.",
+            "maxItems": 500
+          },
+          "factEvents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PullRequestEvent"
+            },
+            "description": "What happened to its pull requests, the oldest one first.",
+            "maxItems": 192
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "The moment for which the task is read."
+          },
+          "row": {
+            "$ref": "#/components/schemas/Task"
+          },
+          "skippedEvents": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The entries of its history that cannot be read."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkSource"
+            },
+            "maxItems": 4
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskDetailRequest": {
+        "type": "object",
+        "required": ["threadId"],
+        "properties": {
+          "threadId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskEvent": {
+        "type": "object",
+        "description": "One entry of the history of a task.",
+        "required": [
+          "acknowledgedRemainders",
+          "at",
+          "eventId",
+          "fromState",
+          "kind",
+          "linkKey",
+          "reason",
+          "threadId",
+          "toState"
+        ],
+        "properties": {
+          "acknowledgedRemainders": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "maxItems": 16
+          },
+          "at": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "eventId": {
+            "type": "string"
+          },
+          "fromState": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FollowState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EventKind"
+          },
+          "linkKey": {
+            "type": ["string", "null"],
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "reason": {
+            "type": ["string", "null"],
+            "maxLength": 2000,
+            "minLength": 1
+          },
+          "threadId": {
+            "type": "string",
+            "description": "The task that it happened to. That is another one when it happened to a task that is combined into this one."
+          },
+          "toState": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FollowState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskHint": {
+        "type": "string",
+        "enum": ["to-resume", "ready-to-close", "waiting", "undecided", "done"]
+      },
+      "TaskIntent": {
+        "type": "string",
+        "enum": ["analysis", "change", "review"]
+      },
+      "TaskLink": {
+        "type": "object",
+        "required": [
+          "createdAt",
+          "detachedAt",
+          "key",
+          "kind",
+          "linkId",
+          "provenance",
+          "threadId"
+        ],
+        "properties": {
+          "createdAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "detachedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LinkKind"
+          },
+          "linkId": {
+            "type": "string"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/LinkProvenance"
+          },
+          "threadId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskList": {
+        "type": "object",
+        "required": [
+          "combineSuggestions",
+          "counts",
+          "generatedAt",
+          "jiraIntake",
+          "machineId",
+          "nextCursor",
+          "projects",
+          "rows",
+          "skippedEvents",
+          "sources"
+        ],
+        "properties": {
+          "combineSuggestions": {
+            "$ref": "#/components/schemas/CombineSuggestions",
+            "description": "Open tasks that follow the same issue of Jira, and could be one."
+          },
+          "counts": {
+            "$ref": "#/components/schemas/TaskCounts"
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "The moment for which the tasks are read. What waits, waits until then."
+          },
+          "jiraIntake": {
+            "$ref": "#/components/schemas/JiraIntake"
+          },
+          "machineId": {
+            "type": "string",
+            "description": "The machine that this store is of.",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "nextCursor": {
+            "type": ["string", "null"],
+            "description": "Null on the last page.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 640,
+              "minLength": 1
+            },
+            "maxItems": 200
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Task"
+            },
+            "maxItems": 100
+          },
+          "skippedEvents": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The entries of the history of these tasks that cannot be read. They are not among the marks."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkSource"
+            },
+            "maxItems": 4
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskMark": {
+        "type": "object",
+        "description": "One point of a timeline.",
+        "required": ["at", "fact", "harness", "kind", "label", "source"],
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "fact": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PullRequestStep",
+                "description": "What happened to the pull request. Null for another mark."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "harness": {
+            "type": ["string", "null"],
+            "description": "Null for a mark that is no Session.",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MarkKind"
+          },
+          "label": {
+            "type": ["string", "null"],
+            "maxLength": 1000,
+            "minLength": 1
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MarkSource",
+                "description": "The pull request."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskMarkers": {
+        "type": "object",
+        "description": "What a task is linked to outside of its Sessions.",
+        "required": ["jiraIssues", "local", "pullRequests"],
+        "properties": {
+          "jiraIssues": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JiraIssueMarker"
+            },
+            "maxItems": 64
+          },
+          "local": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckoutMarker"
+            },
+            "description": "The directories in which somebody worked on it.",
+            "maxItems": 64
+          },
+          "pullRequests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PullRequestMarker"
+            },
+            "maxItems": 64
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskOrigin": {
+        "type": "string",
+        "enum": ["user", "pull-request", "jira-issue", "session"]
+      },
+      "TaskQuery": {
+        "type": "object",
+        "required": ["cursor", "limit", "project", "search", "tab"],
+        "properties": {
+          "cursor": {
+            "type": ["string", "null"],
+            "description": "The `nextCursor` of the page before, with the same members but for this one. Null for the first page.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100,
+            "minimum": 1
+          },
+          "project": {
+            "type": ["string", "null"],
+            "description": "The tasks of this project. Null for those of all.",
+            "maxLength": 200,
+            "minLength": 1
+          },
+          "search": {
+            "type": ["string", "null"],
+            "description": "The tasks whose texts contain this, in any case. Null for all.",
+            "maxLength": 200
+          },
+          "tab": {
+            "$ref": "#/components/schemas/ThreadTab"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskReading": {
+        "type": "object",
+        "description": "What is left of a task, whose turn it is and since when.",
+        "required": ["band", "situation", "waitSince"],
+        "properties": {
+          "band": {
+            "$ref": "#/components/schemas/TaskBand"
+          },
+          "situation": {
+            "$ref": "#/components/schemas/TaskSituation"
+          },
+          "waitSince": {
+            "$ref": "#/components/schemas/WaitSince"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskReference": {
+        "type": "object",
+        "required": ["threadId", "title"],
+        "properties": {
+          "threadId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskSession": {
+        "type": "object",
+        "description": "What one Session did for a task. It and all below it are at most a hundred.",
+        "required": [
+          "activeMs",
+          "children",
+          "endedAt",
+          "firstPrompt",
+          "harness",
+          "lastInstruction",
+          "launchedBy",
+          "linkKey",
+          "machineId",
+          "nativeRequests",
+          "origin",
+          "projectLabel",
+          "question",
+          "result",
+          "resume",
+          "running",
+          "sourceSessionId",
+          "spanMs",
+          "startedAt",
+          "title"
+        ],
+        "properties": {
+          "activeMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount",
+                "description": "How long the model worked, in milliseconds."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskSession"
+            },
+            "description": "The Sessions that it started.",
+            "maxItems": 20
+          },
+          "endedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "firstPrompt": {
+            "type": ["string", "null"],
+            "maxLength": 1000
+          },
+          "harness": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "lastInstruction": {
+            "type": ["string", "null"],
+            "description": "No source tells it today, so this is null.",
+            "maxLength": 1000
+          },
+          "launchedBy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionStarter",
+                "description": "The Session that started it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "linkKey": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "machineId": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "nativeRequests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NativeRequest"
+            },
+            "maxItems": 64
+          },
+          "origin": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StartedBy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "projectLabel": {
+            "type": ["string", "null"],
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "question": {
+            "type": ["string", "null"],
+            "description": "What it still waits for, in one text.",
+            "maxLength": 1000
+          },
+          "result": {
+            "type": ["string", "null"],
+            "description": "The start of what it reported last.",
+            "maxLength": 1000
+          },
+          "resume": {
+            "$ref": "#/components/schemas/SessionResume"
+          },
+          "running": {
+            "type": ["boolean", "null"],
+            "description": "Whether it is at work. No source tells it today, so this is null."
+          },
+          "sourceSessionId": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "spanMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "The milliseconds between its start and its end."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "title": {
+            "type": ["string", "null"],
+            "maxLength": 1000
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskSituation": {
+        "type": "object",
+        "required": ["action", "hint", "reason", "remainders"],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/TaskAction"
+          },
+          "hint": {
+            "$ref": "#/components/schemas/TaskHint"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/SituationReason"
+          },
+          "remainders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Remainder"
+            },
+            "maxItems": 1220
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskSource": {
+        "type": "string",
+        "enum": ["checkouts", "github", "jira", "sessions"]
+      },
+      "TaskSourceState": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "never-run",
+          "disabled",
+          "unavailable",
+          "unauthenticated",
+          "failed",
+          "truncated"
+        ]
+      },
+      "TaskThread": {
+        "type": "object",
+        "description": "What the operator wrote of a task.",
+        "required": [
+          "createdAt",
+          "doneAt",
+          "doneReason",
+          "followRevision",
+          "followState",
+          "intent",
+          "machineId",
+          "note",
+          "objective",
+          "origin",
+          "originKey",
+          "projectLabel",
+          "threadId",
+          "title",
+          "updatedAt",
+          "waitingFor",
+          "waitingOn"
+        ],
+        "properties": {
+          "createdAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "doneAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "doneReason": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "followRevision": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Grows with each change of the state. A command names the one it was decided on."
+          },
+          "followState": {
+            "$ref": "#/components/schemas/FollowState"
+          },
+          "intent": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaskIntent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "machineId": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "note": {
+            "type": ["string", "null"],
+            "maxLength": 2000,
+            "minLength": 1
+          },
+          "objective": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "origin": {
+            "$ref": "#/components/schemas/TaskOrigin"
+          },
+          "originKey": {
+            "type": ["string", "null"],
+            "description": "The key of what it was made from. Null for a task that the operator wrote.",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "projectLabel": {
+            "type": ["string", "null"],
+            "maxLength": 200,
+            "minLength": 1
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1
+          },
+          "updatedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "waitingFor": {
+            "type": ["string", "null"],
+            "description": "Only while it waits.",
+            "maxLength": 256,
+            "minLength": 1
+          },
+          "waitingOn": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaskWait"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskVolume": {
+        "type": "object",
+        "description": "The usage of the Sessions of a task, and what is missing of it. A Session can be of several tasks, so that of two tasks\ndoes not add up.",
+        "required": [
+          "apiValue",
+          "coverage",
+          "incomplete",
+          "measuredSessions",
+          "partialSessions",
+          "rootOwnedSessions",
+          "unmeasuredSessions"
+        ],
+        "properties": {
+          "apiValue": {
+            "$ref": "#/components/schemas/PriceMeasurement",
+            "description": "Of the Sessions that were measured."
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/Coverage",
+            "description": "Whether every Session was measured whole."
+          },
+          "incomplete": {
+            "type": "boolean",
+            "description": "Whether some Sessions were not read."
+          },
+          "measuredSessions": {
+            "$ref": "#/components/schemas/Count"
+          },
+          "partialSessions": {
+            "$ref": "#/components/schemas/Count",
+            "description": "Those of the measured ones that were measured in part."
+          },
+          "rootOwnedSessions": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The forks of Codex whose usage is in the one of their root, which the task has too."
+          },
+          "unmeasuredSessions": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskWait": {
+        "type": "object",
+        "description": "The update that a waiting task expects of something it is linked to.",
+        "required": ["kind", "linkKey", "since"],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/WaitKind"
+          },
+          "linkKey": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "since": {
+            "$ref": "#/components/schemas/Instant"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TeamReviewRequestedLeft": {
+        "type": "object",
+        "description": "From a team of the operator, who may leave it to others.",
+        "required": ["key", "kind", "observedAt", "source"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["team-review-requested"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ThreadTab": {
+        "type": "string",
+        "enum": ["open", "done"]
       },
       "Timeline": {
         "type": "object",
@@ -6734,6 +9640,74 @@
         },
         "additionalProperties": false
       },
+      "UnpushedCommitsLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source", "count"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["unpushed-commits"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          },
+          "count": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnresolvedReviewThreadsLeft": {
+        "type": "object",
+        "required": ["key", "kind", "observedAt", "source", "count"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["unresolved-review-threads"]
+          },
+          "observedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant",
+                "description": "When the source said so. Null when it said nothing."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/RemainderSource"
+          },
+          "count": {
+            "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
       "UnseenMachines": {
         "type": "object",
         "required": [
@@ -6974,6 +9948,63 @@
           },
           "webUrl": {
             "type": ["string", "null"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "WaitBasis": {
+        "type": "string",
+        "enum": [
+          "asked",
+          "pull-request",
+          "merged",
+          "closed",
+          "last-commit",
+          "activity"
+        ]
+      },
+      "WaitKind": {
+        "type": "string",
+        "enum": ["pull-request-review", "jira-update"]
+      },
+      "WaitSince": {
+        "type": "object",
+        "required": ["at", "basis"],
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "basis": {
+            "$ref": "#/components/schemas/WaitBasis"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WorkSource": {
+        "type": "object",
+        "description": "How one of the sources of the tasks did when it last ran.",
+        "required": ["lastRunAt", "message", "source", "state"],
+        "properties": {
+          "lastRunAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "source": {
+            "$ref": "#/components/schemas/TaskSource"
+          },
+          "state": {
+            "$ref": "#/components/schemas/TaskSourceState"
           }
         },
         "additionalProperties": false

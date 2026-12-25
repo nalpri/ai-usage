@@ -2,7 +2,7 @@
 //!
 //! The rows are one transaction, and the Sessions to retire another one after it. So the report that an engine publishes
 //! when it starts never has a part of the rows, however the one before ended. The Skills that the Sessions used are a third
-//! one. The launches come last, and no report shows them.
+//! one. What they asked and whom they launched come last, and no report shows it.
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
@@ -14,7 +14,6 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::launch_evidence::LaunchEvidence;
 use ai_usage_domain::skill_observation::SkillEvidence;
 use ai_usage_domain::usage_row::UsageRow;
-use ai_usage_sources::input::HistoryError;
 use ai_usage_sources::warning::CollectionWarning;
 use ai_usage_store::StoreError;
 use ai_usage_store_writer::StoreWriter;
@@ -24,9 +23,9 @@ use ai_usage_store_writer::rows::retire::retire_sessions;
 use ai_usage_store_writer::skills::record_skills;
 use tokio_util::sync::CancellationToken;
 
+use super::codex_work::CodexWork;
 use super::recorded_skills::RecordedSkills;
 use super::{Host, Run, RunFailure, RunReport, RunResult, blocking, warnings};
-use crate::events;
 
 /// Sessions that a collector gives a row to and wants to retire at once.
 pub(super) const EMITTED_AND_RETIRED: &str = "rowRetirement.emittedAndRetired";
@@ -79,15 +78,17 @@ pub(super) struct Collected<Batches> {
     pub(super) launches: Vec<LaunchEvidence>,
     /// `None` for a harness of which nobody looks whether it says so. Then no reader takes it for one that used none.
     pub(super) skills: Option<SkillEvidence>,
+    /// `None` for a harness that does not record what a Session asks.
+    pub(super) work: Option<CodexWork>,
     /// The worst ones first.
     pub(super) warnings: Vec<CollectionWarning>,
 }
 
 /// Reads what is on the disk with `read`, on a thread that may wait.
-pub(super) async fn read_beside<Found: Send + 'static>(
+pub(super) async fn read_beside<Found: Send + 'static, Failure: Into<RunFailure> + Send + 'static>(
     source: SourceId,
     run: &Run,
-    read: impl FnOnce(&CancellationToken) -> Result<Found, HistoryError> + Send + 'static,
+    read: impl FnOnce(&CancellationToken) -> Result<Found, Failure> + Send + 'static,
 ) -> Result<Found, RunFailure> {
     run.progress.tell(Progress {
         completed: None,
@@ -98,20 +99,21 @@ pub(super) async fn read_beside<Found: Send + 'static>(
     let cancellation = run.cancellation.clone();
     let read = blocking(source, move || read(&cancellation)).await?;
     run.go_on()?;
-    read.map_err(|error| RunFailure::Failed(events::of_history(&error)))
+    read.map_err(Into::into)
 }
 
 /// Reads the histories of a harness with `read`, on a thread that may wait, and stores what it gives. It gives nothing when
 /// there is no history any more, and then every row stays.
-pub(super) async fn collect<Batches>(
+pub(super) async fn collect<Batches, Failure>(
     source: SourceId,
     host: &Arc<Host>,
     run: Run,
     memory: &Memory,
-    read: impl FnOnce(Instant, &CancellationToken) -> Result<Option<Collected<Batches>>, HistoryError> + Send + 'static,
+    read: impl FnOnce(Instant, &CancellationToken) -> Result<Option<Collected<Batches>>, Failure> + Send + 'static,
 ) -> RunResult
 where
     Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static,
+    Failure: Into<RunFailure> + Send + 'static,
 {
     let now = Instant::from(host.clock.now());
     let read = move |cancellation: &CancellationToken| read(now, cancellation);
@@ -139,6 +141,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         let mut warnings = std::mem::take(&mut self.warnings);
         let launches = std::mem::take(&mut self.launches);
         let skills = self.skills.take();
+        let work = self.work.take();
         let tell = |phase, completed, message| {
             run.progress.tell(Progress {
                 completed: Some(completed),
@@ -202,6 +205,9 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
                 Ok(Some(()))
             };
             host.write(record).await?.ok_or(RunFailure::Stopped)?;
+        }
+        if let Some(work) = work {
+            work.store(host, run).await?;
         }
         let launches_refused = store_launches(host, run, harness_key, launches).await?;
         let refused = |operation, sessions: u64| {
@@ -365,6 +371,7 @@ mod tests {
                 retired_session_ids: retired.iter().copied().map(str::to_owned).collect(),
                 launches,
                 skills: self.skills.clone(),
+                work: None,
                 warnings: vec![unreadable, deleting],
             };
             collected.store(SOURCE, &self.machine.host, run, &self.memory).await

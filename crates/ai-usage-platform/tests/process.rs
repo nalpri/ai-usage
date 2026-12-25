@@ -84,6 +84,28 @@ async fn a_program_that_ends_gives_its_output_and_its_code() {
 }
 
 #[tokio::test]
+async fn the_mark_before_a_text_is_no_part_of_it() {
+    let output = async |script| run_shell(script, PLENTY).await.map(|completed| completed.output);
+    assert_eq!(output(r"printf '\357\273\277[]'").await, Ok("[]".to_owned()));
+    assert_eq!(
+        output(r"printf '\357\273\277\357\273\277'").await,
+        Ok("\u{feff}".to_owned())
+    );
+    // It counts among what is read all the same.
+    let limited = async |output_bytes| {
+        let limits = ProcessLimits { output_bytes, ..PLENTY };
+        let completed = run_shell(r"printf '\357\273\277[]'", limits).await;
+        completed.map(|completed| completed.output)
+    };
+    assert_eq!(limited(5).await, Ok("[]".to_owned()));
+    assert_eq!(limited(4).await, Err(ProcessError::OutputLimit));
+    let command = shell(r"printf '\357\273\277word' >&2");
+    let judge = |errors: &str| Some(errors.to_owned());
+    let completed = run(&command, PLENTY, &CancellationToken::new(), judge).await;
+    assert_eq!(completed.unwrap().judged_errors.as_deref(), Some("word"));
+}
+
+#[tokio::test]
 async fn an_output_in_many_parts_is_whole() {
     let script = "i=0; while [ $i -lt 20000 ]; do echo line-$i; i=$((i+1)); done";
     let output = run_shell(script, PLENTY).await.unwrap().output;
