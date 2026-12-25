@@ -74,8 +74,28 @@ pub enum Left {
     },
     /// The last look failed, and how.
     Unavailable(&'static str),
-    /// One that needs no more to be said.
-    Plain(RemainderKind),
+    FailingChecks,
+    PendingChecks,
+    ChangesRequested,
+    ReviewRequested,
+    TeamReviewRequested,
+    AwaitingReview,
+    DraftPullRequest,
+    ReadyToMerge,
+    OpenPullRequest,
+    JiraOpen,
+    JiraAfterMerge,
+    Stale,
+    Unknown,
+}
+
+impl Left {
+    fn request(&self) -> Option<&Request> {
+        if let Self::Request(request) = self {
+            return Some(request);
+        }
+        None
+    }
 }
 
 impl Remainder {
@@ -88,7 +108,19 @@ impl Remainder {
             Left::MergeConflict { .. } => RemainderKind::MergeConflict,
             Left::BehindBase { .. } => RemainderKind::BehindBase,
             Left::Unavailable(_) => RemainderKind::Unavailable,
-            Left::Plain(kind) => *kind,
+            Left::FailingChecks => RemainderKind::FailingChecks,
+            Left::PendingChecks => RemainderKind::PendingChecks,
+            Left::ChangesRequested => RemainderKind::ChangesRequested,
+            Left::ReviewRequested => RemainderKind::ReviewRequested,
+            Left::TeamReviewRequested => RemainderKind::TeamReviewRequested,
+            Left::AwaitingReview => RemainderKind::AwaitingReview,
+            Left::DraftPullRequest => RemainderKind::DraftPullRequest,
+            Left::ReadyToMerge => RemainderKind::ReadyToMerge,
+            Left::OpenPullRequest => RemainderKind::OpenPullRequest,
+            Left::JiraOpen => RemainderKind::JiraOpen,
+            Left::JiraAfterMerge => RemainderKind::JiraAfterMerge,
+            Left::Stale => RemainderKind::Stale,
+            Left::Unknown => RemainderKind::Unknown,
         }
     }
 }
@@ -144,7 +176,7 @@ impl About<'_> {
     /// The last look that found something. What was wrong with the last look, or with the age of that one, is left.
     fn observed<'fact, T: Observation>(&mut self, fact: &'fact Fact<T>, now: Instant) -> Option<&'fact T> {
         match fact.last() {
-            None => self.left(None, Left::Plain(RemainderKind::Unknown)),
+            None => self.left(None, Left::Unknown),
             Some(last) if !last.is_observed() => {
                 self.left(Some(last.observed_at()), Left::Unavailable(last.outcome()));
             }
@@ -152,7 +184,7 @@ impl About<'_> {
         }
         let observed = fact.observed()?;
         if is_stale(observed.observed_at(), now) {
-            self.left(Some(observed.observed_at()), Left::Plain(RemainderKind::Stale));
+            self.left(Some(observed.observed_at()), Left::Stale);
         }
         Some(observed)
     }
@@ -171,7 +203,7 @@ fn remainders(task: &Task, now: Instant) -> Vec<Remainder> {
         key: key.to_owned(),
         observed_at: None,
         source,
-        what: Left::Plain(RemainderKind::Unknown),
+        what: Left::Unknown,
     };
     if !task.are_requests_whole {
         remainders.push(unknown(&task.thread.id, RemainderSource::Sessions));
@@ -243,7 +275,7 @@ fn of_checkouts(task: &Task, now: Instant, remainders: &mut Vec<Remainder>) {
             about.left(at, Left::UnpushedCommits(ahead));
         }
         if is_dirty.is_none() || ahead.is_none() || files.contains(&None) {
-            about.left(at, Left::Plain(RemainderKind::Unknown));
+            about.left(at, Left::Unknown);
         }
     }
 }
@@ -260,7 +292,7 @@ fn of_pull_requests(task: &Task, now: Instant, remainders: &mut Vec<Remainder>) 
         };
         let at = Some(observed.observed_at);
         match observed.state {
-            None => about.left(at, Left::Plain(RemainderKind::Unknown)),
+            None => about.left(at, Left::Unknown),
             Some(PullRequestState::Merged | PullRequestState::Closed) => {}
             Some(PullRequestState::Open) => {
                 for what in of_open(observed) {
@@ -275,8 +307,8 @@ fn of_pull_requests(task: &Task, now: Instant, remainders: &mut Vec<Remainder>) 
 fn of_open(observed: &PullRequestObservation) -> Vec<Left> {
     // The conflicts, the checks and the draft of somebody else are the work of that person.
     match observed.role {
-        Some(PullRequestRole::ReviewRequested) => return vec![Left::Plain(RemainderKind::ReviewRequested)],
-        Some(PullRequestRole::TeamReviewRequested) => return vec![Left::Plain(RemainderKind::TeamReviewRequested)],
+        Some(PullRequestRole::ReviewRequested) => return vec![Left::ReviewRequested],
+        Some(PullRequestRole::TeamReviewRequested) => return vec![Left::TeamReviewRequested],
         Some(PullRequestRole::Author) | None => {}
     }
     let decision = observed.review_decision.as_deref();
@@ -284,11 +316,11 @@ fn of_open(observed: &PullRequestObservation) -> Vec<Left> {
     let base = || observed.base.clone();
     let mut left = Vec::new();
     if decision == Some("CHANGES_REQUESTED") {
-        left.push(Left::Plain(RemainderKind::ChangesRequested));
+        left.push(Left::ChangesRequested);
     }
     match observed.checks {
-        Some(PullRequestChecks::Failure) => left.push(Left::Plain(RemainderKind::FailingChecks)),
-        Some(PullRequestChecks::Pending) => left.push(Left::Plain(RemainderKind::PendingChecks)),
+        Some(PullRequestChecks::Failure) => left.push(Left::FailingChecks),
+        Some(PullRequestChecks::Pending) => left.push(Left::PendingChecks),
         Some(PullRequestChecks::Success | PullRequestChecks::Unknown) | None => {}
     }
     if observed.mergeable == Some(Mergeable::Conflicting) || merge_state == Some("DIRTY") {
@@ -301,10 +333,10 @@ fn of_open(observed: &PullRequestObservation) -> Vec<Left> {
         left.push(Left::UnresolvedThreads(unresolved));
     }
     if decision == Some("REVIEW_REQUIRED") {
-        left.push(Left::Plain(RemainderKind::AwaitingReview));
+        left.push(Left::AwaitingReview);
     }
     if observed.is_draft == Some(true) {
-        left.push(Left::Plain(RemainderKind::DraftPullRequest));
+        left.push(Left::DraftPullRequest);
     }
     let is_ready = observed.is_draft == Some(false)
         && observed.checks == Some(PullRequestChecks::Success)
@@ -313,10 +345,10 @@ fn of_open(observed: &PullRequestObservation) -> Vec<Left> {
         && observed.unresolved_threads == Some(0)
         && decision.is_none_or(|decision| decision == "APPROVED");
     if is_ready {
-        left.push(Left::Plain(RemainderKind::ReadyToMerge));
+        left.push(Left::ReadyToMerge);
     }
     if left.is_empty() {
-        left.push(Left::Plain(RemainderKind::OpenPullRequest));
+        left.push(Left::OpenPullRequest);
     }
     left
 }
@@ -337,15 +369,15 @@ fn of_jira_issues(task: &Task, now: Instant, remainders: &mut Vec<Remainder>) {
         let Some(observed) = about.observed(fact, now) else {
             continue;
         };
-        let kind = match observed.category {
-            None | Some(StatusCategory::Unknown) => RemainderKind::Unknown,
+        let what = match observed.category {
+            None | Some(StatusCategory::Unknown) => Left::Unknown,
             Some(StatusCategory::Todo | StatusCategory::InProgress) if observed.is_handed_off && is_merged => {
-                RemainderKind::JiraAfterMerge
+                Left::JiraAfterMerge
             }
-            Some(StatusCategory::Todo | StatusCategory::InProgress) if !has_open => RemainderKind::JiraOpen,
+            Some(StatusCategory::Todo | StatusCategory::InProgress) if !has_open => Left::JiraOpen,
             Some(StatusCategory::Todo | StatusCategory::InProgress | StatusCategory::Done) => continue,
         };
-        about.left(Some(observed.observed_at), Left::Plain(kind));
+        about.left(Some(observed.observed_at), what);
     }
 }
 
@@ -534,9 +566,9 @@ fn of_session_source(task: &Task, sources: &[SourceStatus], now: Instant) -> Opt
     let source = sources.iter().find(|status| status.source == TaskSource::Sessions);
     let last_run_at = source.and_then(|source| source.last_run_at);
     let what = match (source.map(|source| source.state), last_run_at) {
-        (Some(TaskSourceState::Ok), Some(at)) if is_stale(at, now) => Left::Plain(RemainderKind::Stale),
+        (Some(TaskSourceState::Ok), Some(at)) if is_stale(at, now) => Left::Stale,
         (Some(TaskSourceState::Ok), Some(_)) => return None,
-        (Some(TaskSourceState::Ok) | None, _) => Left::Plain(RemainderKind::Unknown),
+        (Some(TaskSourceState::Ok) | None, _) => Left::Unknown,
         (Some(state), _) => Left::Unavailable(state.as_str()),
     };
     Some(Remainder {
@@ -563,16 +595,7 @@ fn waits_since(task: &Task, situation: &Situation) -> WaitsSince {
             let asked = situation
                 .remainders
                 .iter()
-                .filter_map(|remainder| match &remainder.what {
-                    Left::Request(request) => Some(request.asked_at),
-                    Left::LocalFiles { .. }
-                    | Left::UnpushedCommits(_)
-                    | Left::UnresolvedThreads(_)
-                    | Left::MergeConflict { .. }
-                    | Left::BehindBase { .. }
-                    | Left::Unavailable(_)
-                    | Left::Plain(_) => None,
-                });
+                .filter_map(|remainder| Some(remainder.what.request()?.asked_at));
             (asked.min(), WaitBasis::Asked)
         }
         Reason::Left(kind) => of_remainder(task, situation, kind),

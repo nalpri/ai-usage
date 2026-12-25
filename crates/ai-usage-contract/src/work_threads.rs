@@ -678,6 +678,14 @@ pub struct WaitSince {
     pub basis: WaitBasis,
 }
 
+/// What each remainder tells: the key of what it is about, and when the source said so, if it said anything.
+#[derive(Clone, Debug)]
+pub struct About {
+    pub key: String,
+    pub observed_at: Option<Instant>,
+    pub source: RemainderSource,
+}
+
 /// Declares what can be left of a task: a type for each kind, with the members that not all of them have.
 macro_rules! remainders {
     ($(
@@ -703,6 +711,18 @@ macro_rules! remainders {
                 pub observed_at: Option<Instant>,
                 pub source: RemainderSource,
                 $($(#[$attribute])* pub $member: $type,)*
+            }
+
+            impl $name {
+                pub fn new(about: About, $($member: $type),*) -> Self {
+                    Self {
+                        key: about.key,
+                        kind: $kind::$variant,
+                        observed_at: about.observed_at,
+                        source: about.source,
+                        $($member,)*
+                    }
+                }
             }
 
             #[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
