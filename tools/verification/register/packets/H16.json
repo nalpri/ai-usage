@@ -2,7 +2,7 @@
   "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
   "attemptBudget": 3,
   "behaviours": [
-    "What the page of the Skills changes on the disk, that a preview changes nothing, and that the edit of another program is never written over"
+    "What the page of the Skills changes on the disk, that a preview changes nothing but an edit that was cut off, and that the edit of another program is never written over"
   ],
   "checks": ["H16.web-skill-changes", "H16.detects-skill-change-mutations"],
   "data": [],

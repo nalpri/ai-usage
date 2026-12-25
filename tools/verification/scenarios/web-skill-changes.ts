@@ -1,5 +1,6 @@
 import { byCodeUnit, canonicalJson, type JsonValue, sha256 } from '../digest';
 import { type Observation, type ProcedureCall, recordOf, valueAt } from '../replay/action';
+import { isPrivateFile } from '../replay/files';
 import type { Scenario } from '../replay/replay';
 import { listIn, type Row } from './projections';
 import { sharedCases } from './shared-cases';
@@ -394,7 +395,7 @@ const missingTargetsIn = (snapshot: JsonValue): JsonValue =>
   (listIn(snapshot, ['targets']) as Row[]).filter(({ missing }) => missing === true).map(({ id = null }) => id);
 
 const changed = (observation: Observation, action: Action): number =>
-  recordOf(observation, action).files.filter(({ path }) => !path.startsWith('<logs>')).length;
+  recordOf(observation, action).files.filter((file) => !isPrivateFile(file)).length;
 
 /** The text that a page shows next, or why it shows none. */
 const documentIn = (value: JsonValue, status: JsonValue): JsonValue => {

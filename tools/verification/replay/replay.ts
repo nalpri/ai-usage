@@ -21,6 +21,7 @@ import { withInterruption } from './alterations';
 import { type Companion, type CompanionProgram, type Companions, companionsIn } from './companions';
 import { listenFor, overheard } from './confidential';
 import { conversationsOf } from './conversations';
+import { withoutDiskOrder } from './disk-order';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { storedFiles } from './file-identity';
 import {
@@ -463,7 +464,7 @@ const labelled = ({ actions, declared, tools }: Recording, scenario: Scenario, p
   const label = <Value>(value: Value): Value =>
     labeller.label(named(value as unknown as JsonValue)) as unknown as Value;
   return actions.map(({ content, record: { result, ...rest } }) => {
-    const observation = { ...label(rest), result: label(namePreviewProofs(result)) };
+    const observation = { ...label(rest), result: label(namePreviewProofs(withoutDiskOrder(result))) };
     if (content === undefined) {
       return observation;
     }

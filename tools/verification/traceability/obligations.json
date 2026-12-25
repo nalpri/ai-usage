@@ -395,7 +395,7 @@
       "evidence": ["web.skill-changes/preview-changes-nothing"],
       "packet": "C4",
       "source": "docs/skills-management.md",
-      "statement": "A preview has no effect, and applying it checks paths and owners again"
+      "statement": "A preview completes or undoes edits that were cut off, as every look at the Skills does, and has no other effect. Applying it checks paths and owners again"
     },
     "skills.concurrent-edit-is-refused": {
       "evidence": [
@@ -568,7 +568,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 379,
+      "covered": 380,
       "pending": 0
     },
     "cli.command": {
@@ -3157,6 +3157,7 @@
       "skills.saveConfig": {
         "evidence": {
           "answer": [
+            "web.skill-changes/all-sorts",
             "web.skill-changes/another-library",
             "web.skill-changes/left-behind"
           ],

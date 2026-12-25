@@ -215,6 +215,12 @@ describe('a manifest', () => {
     expect(manifestChanges(unread, unread)).toEqual([{ change: 'modified', path: 'b/large' }]);
   });
 
+  test('does not take where a link leads for what a file holds', async () => {
+    await symlink('notes unread', path.join(world.work, 'link'));
+    const before = await captureManifest(world.work);
+    expect(manifestChanges(before, before)).toEqual([]);
+  });
+
   test('names each added, modified and removed file', async () => {
     await writeFile(path.join(world.work, 'kept'), '1');
     await writeFile(path.join(world.work, 'edited'), '1');
