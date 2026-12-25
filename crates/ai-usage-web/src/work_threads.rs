@@ -1,5 +1,6 @@
 //! `workThreads.list`, and what the answers about the tasks have in common.
 
+mod command;
 mod detail;
 
 use std::error::Error;
@@ -26,6 +27,7 @@ use ai_usage_work::threads::{
     self, AfterDone, Checkout, Fact, Known, List, Mark, MarkOf, Reference, Row, SourceStatus, Task, Volume,
 };
 
+pub(crate) use self::command::UnrecordedCommand;
 use crate::operation::{Answer, Encoded, Failure};
 use crate::output::tell_failure;
 use crate::report::figures::price;

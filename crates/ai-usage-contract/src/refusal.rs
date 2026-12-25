@@ -340,6 +340,16 @@ impl Refusal {
         message: impl Into<Cow<'static, str>>,
         reason: Option<&'static str>,
     ) -> Self {
+        Self::declared::<O>(family, message.into(), Data::Family { reason })
+    }
+
+    /// The same for a failure that has nothing but its words. The pages take an error without data for one that nobody
+    /// expected, as in the application.
+    pub fn without_data<O: Operation>(family: Family, message: &'static str) -> Self {
+        Self::declared::<O>(family, message.into(), Data::None)
+    }
+
+    fn declared<O: Operation>(family: Family, message: Cow<'static, str>, data: Data) -> Self {
         let declared = O::FAMILIES.iter().find(|(declared, _)| *declared == family);
         let Some((_, status)) = declared else {
             return Self::invalid_answer();
@@ -347,8 +357,8 @@ impl Refusal {
         Self {
             code: Code::Family(family),
             status: *status,
-            message: message.into(),
-            data: Data::Family { reason },
+            message,
+            data,
         }
     }
 
