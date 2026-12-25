@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::{Command, FileInput};
+use ai_usage_control::identity::{ConfirmationToken, DocumentDigest};
 use ai_usage_control::output::Output;
 use ai_usage_control::source_control::Lifecycle;
 use handed::{ask, hand, inbox};
 use rusqlite::Connection;
-use support::{LONGEST, Machine};
+use support::{Engine, LONGEST, Machine};
 
 const KEPT: &str = "installation/.ai-usage/cursor-exports";
 /// In every text that a person could write.
@@ -128,10 +129,8 @@ async fn an_export_is_kept_once_and_its_requests_are_collected() {
     }
 }
 
-/// A collection that runs has its list of the copies already.
-#[tokio::test]
-async fn an_export_that_comes_during_a_collection_is_collected_all_the_same() {
-    let machine = Machine::new("exit 3");
+/// Has a database of Cursor that another program holds, and an engine that waits for it to be let go.
+async fn collecting(machine: &Machine) -> (Connection, Engine) {
     let place = machine.path("home/.config/Cursor/User/globalStorage");
     create_dir_all(&place).unwrap();
     let database = Connection::open(place.join("state.vscdb")).unwrap();
@@ -148,6 +147,14 @@ async fn an_export_that_comes_during_a_collection_is_collected_all_the_same() {
         assert!(Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    (database, engine)
+}
+
+/// A collection that runs has its list of the copies already.
+#[tokio::test]
+async fn an_export_that_comes_during_a_collection_is_collected_all_the_same() {
+    let machine = Machine::new("exit 3");
+    let (database, engine) = collecting(&machine).await;
     let (_, ()) = tokio::join!(import(&machine, hand(&machine, "early", export(&[(0, 5)]))), async {
         tokio::time::sleep(Duration::from_millis(100)).await;
         database.execute_batch("COMMIT").unwrap();
@@ -175,6 +182,29 @@ async fn an_engine_starts_in_an_installation_that_is_a_link() {
     ask(&machine, Command::ImportCursor { input }).await.unwrap_err();
     assert_eq!(copies(&machine), kept);
     assert_eq!(engine.stop().await.0, Some(0));
+}
+
+/// The file may be the very database that is read, whose locks end when anybody closes it.
+#[tokio::test]
+async fn a_file_of_another_machine_is_not_opened_during_a_collection() {
+    let preview = |input| Command::PreviewMerge { input };
+    let confirm = |input| Command::ConfirmMerge {
+        confirmation_token: ConfirmationToken::parse(&format!("v1.{}", "a".repeat(64))).unwrap(),
+        document_digest: DocumentDigest::parse(&"a".repeat(64)).unwrap(),
+        input,
+    };
+    let commands: [&dyn Fn(FileInput) -> Command; 2] = [&preview, &confirm];
+    for command in commands {
+        let machine = Machine::new("exit 3");
+        let (database, engine) = collecting(&machine).await;
+        let mut asking = std::pin::pin!(ask(&machine, command(hand(&machine, "early", "{}"))));
+        let waited = tokio::time::timeout(Duration::from_millis(300), &mut asking).await;
+        assert!(waited.is_err() && inbox(&machine, "early").exists(), "{waited:?}");
+        database.execute_batch("COMMIT").unwrap();
+        assert!(asking.await.is_err());
+        assert!(!inbox(&machine, "early").exists());
+        assert_eq!(engine.stop().await.0, Some(0));
+    }
 }
 
 /// To read them would count what nobody imported, and to leave them out would take Sessions away without a word.

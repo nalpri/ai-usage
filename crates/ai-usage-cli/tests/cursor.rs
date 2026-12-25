@@ -68,6 +68,16 @@ fn an_export_that_was_imported_is_in_the_next_report() {
     let refused = machine.run("cursor import usage.csv");
     assert_eq!((refused.code, refused.stdout.as_str()), (Some(1), ""));
     assert!(!refused.stderr.is_empty());
+
+    // Neither program tells the log how the file of the person is called, or what is in it.
+    let events = machine.events();
+    assert!(events.iter().any(|event| event["boundary"] == "engine.command"));
+    for event in events.iter().map(Value::to_string) {
+        assert!(
+            ["usage.csv", "User"].iter().all(|private| !event.contains(private)),
+            "{event}"
+        );
+    }
 }
 
 #[test]
