@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -12,14 +13,15 @@ use std::{fmt, thread};
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::CommandName;
 use ai_usage_platform::event_log::Console;
-use ai_usage_store::StoreErrorReason;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use tokio_util::sync::CancellationToken;
 
 /// The lines that may wait for whoever reads standard error.
 const WAITING: usize = 256;
 /// How long the end of the process waits for its last lines to be read.
 const LAST_LINES: Duration = Duration::from_secs(1);
-/// The same once somebody asked twice for the end: enough for whoever reads to get the line that says so.
+/// The same once somebody asked twice for the end, when standard error is full: a reader who is only late still gets the
+/// line that says so.
 const LAST_LINE: Duration = Duration::from_millis(200);
 /// How long a pipe that does not block is left alone when it is full.
 const LOOK_AGAIN: Duration = Duration::from_millis(10);
@@ -63,29 +65,6 @@ pub(crate) enum Cleanup {
     ControlServer,
     Rendezvous,
     Runtime,
-}
-
-/// Why a provider was not asked when it was due.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Miss {
-    /// No engine ran.
-    EngineStopped,
-    /// The engine ran, and had no time for it: it was paused, or the machine had none to give.
-    EngineHeldUp,
-    /// The provider before it did not end.
-    LaneBusy,
-    MachineAsleep,
-}
-
-impl fmt::Display for Miss {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::EngineStopped => "engine-stopped",
-            Self::EngineHeldUp => "engine-held-up",
-            Self::LaneBusy => "lane-busy",
-            Self::MachineAsleep => "machine-asleep",
-        })
-    }
 }
 
 impl fmt::Display for Phase {
@@ -244,7 +223,17 @@ pub(crate) fn finish() {
 
 /// The same for somebody who does not want to wait.
 pub(crate) fn finish_at_once() {
-    JOURNAL.finish(LAST_LINE);
+    JOURNAL.finish(last_patience(io::stderr()));
+}
+
+/// Only somebody who does not read makes the last wait a short one. Where a line has room it is written, but a busy host can
+/// take longer than [`LAST_LINE`] for that.
+fn last_patience(output: impl AsFd) -> Duration {
+    let mut output = [PollFd::new(&output, PollFlags::OUT)];
+    match poll(&mut output, Some(&Timespec::default())) {
+        Ok(0) => LAST_LINE,
+        _ => LAST_LINES,
+    }
 }
 
 /// Where the log of events is copied.
@@ -292,35 +281,27 @@ pub(crate) fn events_failed() {
     line("usage-engine controlFailure=event-stream");
 }
 
-/// A run of a source failed, or the look for its input. `failure` is a closed word. A provider that gives no answer fails
-/// no run: the status tells it as a warning.
-pub(crate) fn source_failed(source: SourceId, failure: &str) {
-    line(format_args!("usage-engine sourceFailure={source} reason={failure}"));
+/// A defect of this engine ended a run of a source, or the look for its input. `part` is a closed word. A run that failed
+/// for another reason says why in its event.
+pub(crate) fn source_panicked(source: SourceId, part: &str) {
+    line(format_args!("usage-engine sourceFailure={source} reason={part}"));
 }
 
-/// `reason` is a closed word. `detail` says it to the operator, and holds nothing that was stored.
-pub(crate) fn publication_failed(reason: &str, detail: Option<&str>) {
-    match detail {
-        Some(detail) => line(format_args!(
-            "usage-engine publicationFailure={reason} detail={detail:?}"
-        )),
-        None => line(format_args!("usage-engine publicationFailure={reason}")),
-    }
-}
-
-/// The revisions that no reader can use any more were not deleted. The next publication deletes them.
-pub(crate) fn revisions_kept(reason: StoreErrorReason) {
-    line(format_args!("usage-engine retentionFailure={}", reason.as_str()));
-}
-
-/// A source was not read at its cadence, so many times in a row.
-pub(crate) fn source_missed(source: SourceId, miss: Miss, cadences: u64) {
+/// The store has more Sessions than a report may. `reason` is a closed word. `detail` says it to the operator, and holds
+/// nothing that was stored.
+pub(crate) fn publication_too_large(reason: &str, detail: &str) {
     line(format_args!(
-        "usage-engine sourceMissed={source} reason={miss} cadences={cadences}"
+        "usage-engine publicationFailure={reason} detail={detail:?}"
     ));
 }
 
-/// `reason` is a closed word.
+/// A defect of this engine ended a publication. One that failed for another reason says why in its event.
+pub(crate) fn publication_panicked() {
+    line("usage-engine publicationFailure=panicked");
+}
+
+/// The command belongs to a part that this engine does not have yet, or a defect of this engine ended it. `reason` is a
+/// closed word. Why any other one failed is in its event.
 pub(crate) fn command_failed(command: CommandName, reason: &str) {
     line(format_args!("usage-engine commandFailure={command} reason={reason}"));
 }
@@ -419,6 +400,21 @@ mod tests {
         drop(release);
         journal.finish(LAST_LINES);
         assert!(heard.try_iter().eq((0..WAITING).map(line)));
+    }
+
+    #[test]
+    fn only_an_output_that_takes_no_more_is_given_up_early() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let file = std::fs::File::create(directory.path().join("errors")).unwrap();
+        assert_eq!(last_patience(file), LAST_LINES);
+        let (read, mut write) = io::pipe().unwrap();
+        assert_eq!(last_patience(&write), LAST_LINES);
+        rustix::io::ioctl_fionbio(&write, true).unwrap();
+        while write.write(&[b'.'; 4096]).is_ok() {}
+        assert_eq!(last_patience(&write), LAST_LINE);
+        drop(read);
+        // Then a line fails, and nobody waits for it.
+        assert_eq!(last_patience(&write), LAST_LINES);
     }
 
     #[test]

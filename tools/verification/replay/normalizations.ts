@@ -16,6 +16,7 @@ import { fileRecords } from './files';
 import { comparedHeaders } from './headers';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
+import { namePreviewProofs } from './preview-proofs';
 import { nameStartedTools, startedTools } from './process-numbers';
 import { restRequest, rpcResponse, withoutDeclaration } from './rest';
 import { nameSelectionDigests } from './selection-digests';
@@ -467,6 +468,24 @@ export const NORMALIZATIONS: readonly Normalization[] = [
         return createLabeller(new Set()).label(content as unknown as JsonValue);
       },
       permitted: { 'another qualification, and the digest that goes with it': job(choosing(B), choosing(B)) },
+    };
+  }),
+  normalization('preview-proofs', 'replay/preview-proofs.ts', () => {
+    const [proof, digest] = [`v1.${'a'.repeat(64)}`, 'b'.repeat(64)];
+    const shown = { confirmationToken: proof, documentDigest: digest, message: proof };
+    return {
+      from: shown,
+      near: {
+        'a proof of a kind that nobody takes': { ...shown, confirmationToken: `v2.${'a'.repeat(64)}` },
+        'an empty proof': { ...shown, confirmationToken: '' },
+        'another digest of the file': { ...shown, documentDigest: 'c'.repeat(64) },
+        'no proof': { ...shown, confirmationToken: null },
+        'the same text in another place': { ...shown, message: `v1.${'c'.repeat(64)}` },
+        'the mark itself': { ...shown, confirmationToken: { proofOf: 'preview' } },
+        'the text of the mark': { ...shown, confirmationToken: '{"proofOf":"preview"}' },
+      },
+      normalize: namePreviewProofs,
+      permitted: { 'a proof of another store': { ...shown, confirmationToken: `v1.${'c'.repeat(64)}` } },
     };
   }),
   normalization('json-spelling', 'replay/wire.ts', () => ({

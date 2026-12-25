@@ -6,7 +6,7 @@ use ai_usage_control::identity::Instant;
 use ai_usage_control::source_control::{LastOutcome, ReasonCode, Warning};
 use ai_usage_platform::event_log::{Cause, Execution, Note, Outcome};
 use ai_usage_sources::input::HistoryError;
-use ai_usage_store::StoreError;
+use ai_usage_store::{StoreError, StoreErrorReason};
 use ai_usage_store_writer::served::{Publication, PublicationOutcome, RetainedRevisions};
 use ai_usage_store_writer::work::WorkBranches;
 
@@ -88,6 +88,11 @@ pub(crate) const fn name_refused() -> Cause {
 /// What a client answered cannot be stored.
 pub(crate) const fn observation_refused() -> Cause {
     Cause::new(ERROR)
+}
+
+/// The store names a revision that is none.
+pub(crate) fn revision_unsound() -> Cause {
+    Cause::new("UsageStoreError").with_code(StoreErrorReason::Corrupt.as_str())
 }
 
 /// The histories of a harness cannot be listed.
@@ -246,9 +251,8 @@ pub(crate) fn end_command(event: Execution, failure: Option<CommandFailure>) {
 }
 
 fn of_command(failure: CommandFailure) -> Cause {
-    let refused = |code| Cause::new("UsageEngineCommandError").with_code(code);
     match failure {
-        CommandFailure::NotPorted => refused(failure.as_str()),
+        CommandFailure::NotPorted => Cause::new("UsageEngineCommandError").with_code("not-ported"),
         CommandFailure::ConfigurationRefused(cause) | CommandFailure::NotStored(cause) => cause,
         CommandFailure::Inconsistent => Cause::new("UsageEngineFatalConsistencyError"),
         CommandFailure::SourceNotCollected(uncollected) => {

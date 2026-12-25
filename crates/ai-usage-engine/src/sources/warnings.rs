@@ -62,6 +62,33 @@ fn sentence(label: &str, warning: &CollectionWarning) -> Option<String> {
                 "{label} history may be deleted by Claude Code's transcript retention; check cleanupPeriodDays in its settings."
             )
         }
+        "claudeDesktopSessions.clamped" => format!(
+            "{label} kept {} session file(s) with fields cut to the Work attention bounds.",
+            rejected?
+        ),
+        "claudeDesktopSessions.invalidJson" => format!(
+            "{label} rejected {} session file(s) that are not valid JSON.",
+            rejected?
+        ),
+        "claudeDesktopSessions.notRegularFile" => format!(
+            "{label} did not read {} registry item(s) that are not regular files.",
+            rejected?
+        ),
+        "claudeDesktopSessions.oversized" => format!(
+            "{label} did not read {} session file(s) larger than the file size bound.",
+            rejected?
+        ),
+        "claudeDesktopSessions.rejectedFormat" => format!(
+            "{label} rejected {} session file(s) that are not a valid session record.",
+            rejected?
+        ),
+        "claudeDesktopSessions.truncated" => format!(
+            "{label} read only part of the session registry; some session files may not have been read this pass."
+        ),
+        "claudeDesktopSessions.unreadable" => format!(
+            "{label} could not read {} session file(s) or their modification time this pass.",
+            rejected?
+        ),
         "codex.threadMetadata" => {
             format!(
                 "{label} could not read its thread metadata; parent, model, origin and title are missing this pass."

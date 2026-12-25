@@ -31,7 +31,7 @@
       ),
     ),
   );
-  const mutation = $derived(manualTransferMutationAvailability(connection, data.transferUnavailable === undefined));
+  const mutation = $derived(manualTransferMutationAvailability(connection, data.importUnavailable === undefined));
   // A merge preview is bound to the store generation, so any sibling mutation stales its proof.
   // Renaming happens outside the transfer panel, which has no way to learn about it: remount the
   // panel so an armed Confirm cannot sit in front of a proof that can now only fail. The panel's own
@@ -91,9 +91,9 @@
       {/if}
       {#key manualTransferEpoch}
         <ManualTransfer
+          importUnavailable={data.importUnavailable ?? null}
           mutationAvailable={mutation.available}
           onCompleted={async () => await invalidateSyncFleet(queryClient, data.compatibleGeneration)}
-          unavailable={data.transferUnavailable ?? null}
         />
       {/key}
     </div>

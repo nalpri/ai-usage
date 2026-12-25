@@ -15,7 +15,7 @@ use ai_usage_store_writer::executors::record_observations;
 use futures_util::future::BoxFuture;
 
 use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source};
-use crate::{events, report};
+use crate::events;
 
 const SOURCE: SourceId = SourceId::ExecutorsCapabilities;
 
@@ -45,10 +45,7 @@ impl ExecutorCapabilities {
         let observing = observe(&host.quota.environment, &machine_id, &host.clock, &run.cancellation);
         let observations = observing.await.map_err(|error| match error {
             ExecutorError::Cancelled => RunFailure::Stopped,
-            ExecutorError::Unsound => {
-                report::source_failed(SOURCE, "observation-unsound");
-                RunFailure::Failed(events::observation_refused())
-            }
+            ExecutorError::Unsound => RunFailure::Failed(events::observation_refused()),
         })?;
         // It may have been stopped while the last client was ended, whose answer was there already.
         run.go_on()?;
@@ -61,7 +58,7 @@ impl ExecutorCapabilities {
         });
         let warnings = observations.iter().filter_map(warning_of).collect();
         let output_count = host
-            .write(SOURCE, move |writer| record_observations(writer, &observations))
+            .write(move |writer| record_observations(writer, &observations))
             .await?;
         Ok(RunReport {
             input_count,
@@ -188,16 +185,22 @@ mod tests {
         let source = Arc::new(ExecutorCapabilities::new(host));
         let (run, mut progress) = run_of(SOURCE);
         let cancellation = run.cancellation.clone();
-        let stop = async {
+        let is_told_to_end = async {
             while !machine.path("arrived").exists() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            cancellation.cancel();
         };
-        let running = tokio::time::timeout(Duration::from_secs(60), async {
-            tokio::join!(biased; stop, source.run(run)).1
-        });
-        assert_eq!(running.await.unwrap(), Err(RunFailure::Stopped));
+        let running = async {
+            let mut running = source.run(run);
+            tokio::select! {
+                biased;
+                () = is_told_to_end => cancellation.cancel(),
+                ended = &mut running => panic!("the client never said that it was told to end: {ended:?}"),
+            }
+            running.await
+        };
+        let ended = tokio::time::timeout(Duration::from_secs(60), running).await;
+        assert_eq!(ended.unwrap(), Err(RunFailure::Stopped));
         let (_, reading) = progress.try_recv().unwrap();
         assert_eq!(reading.phase, ProgressPhase::Reading);
         assert!(progress.try_recv().is_err());

@@ -86,6 +86,15 @@ impl Failure {
     }
 }
 
+impl Failure {
+    /// Says why on the output of the server. The client learns no more than a code.
+    pub(crate) fn tell(&self, operation: &str) {
+        if let Some(cause) = &self.cause {
+            tell_failure(operation, &told(cause.as_ref()));
+        }
+    }
+}
+
 impl From<Refusal> for Failure {
     fn from(refusal: Refusal) -> Self {
         Self {
@@ -115,11 +124,9 @@ where
     let _held = (O::ACCESS == Access::Mutation).then(|| connection.hold());
     match application.services.answer(input).await {
         Ok(answer) => answered(answer.json),
-        Err(Failure { refused_by, cause }) => {
-            if let Some(cause) = cause {
-                tell_failure(O::ID, &told(cause.as_ref()));
-            }
-            refused_by.response()
+        Err(failure) => {
+            failure.tell(O::ID);
+            failure.refused_by.response()
         }
     }
 }
@@ -171,7 +178,7 @@ async fn read_request<O: Operation>(application: &Application, request: Request)
 
 /// A page of another site can send a form, or a body without a type, and no browser asks this server first. An `Origin`
 /// was checked with the rest of the request, so only one that is missing is left to refuse here.
-fn is_not_a_form(headers: &HeaderMap) -> bool {
+pub(crate) fn is_not_a_form(headers: &HeaderMap) -> bool {
     headers.contains_key("origin")
         || content_type(headers).is_some_and(|content_type| {
             !matches!(

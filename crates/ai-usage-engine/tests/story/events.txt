@@ -5,6 +5,9 @@ work.branches success {"phase":"publication","claudeDesktopTitlesSkipped":1}
 publication success {"phase":"startup","changed":true,"revision":null,"claudeDesktopTitlesSkipped":1,"renewed":false,"rowCount":7,"rowsBytes":5331}
 source.run success {"queueDelayMs":null,"sourceId":"codex.usage-limits","trigger":"detection","changed":true,"domainOutcome":"success","servedProjectionChanged":false,"inputCount":1,"outputCount":1,"warningsCount":0} > source.execute success {} > quota.refresh success {}
 source.run success {"queueDelayMs":null,"sourceId":"executors.capabilities","trigger":"detection","changed":false,"domainOutcome":"success","servedProjectionChanged":false,"inputCount":2,"outputCount":2,"warningsCount":0} > source.execute success {}
+source.run failure {"queueDelayMs":null,"sourceId":"claude.desktop-sessions","trigger":"detection","changed":false,"domainOutcome":"failed","servedProjectionChanged":false,"failureKind":"source-run-error"} because {"tag":"LocalHistoryError","operation":"readDir"} > source.execute failure {}
+source.run failure {"queueDelayMs":null,"sourceId":"claude.desktop-sessions","trigger":"manual","changed":false,"domainOutcome":"failed","servedProjectionChanged":false,"failureKind":"source-run-error"} because {"tag":"LocalHistoryError","operation":"readDir"} > source.execute failure {}
+engine.command failure {"command":"run-source","commandId":null} because {"tag":"UsageEngineSoftSourceError","code":"failed"}
 retention success {"phase":"publication","deletedBytes":0,"deletedRevisions":0,"deletedRows":0,"expiredRevisions":0}
 work.branches success {"phase":"publication","claudeDesktopTitlesSkipped":1}
 publication success {"dataTarget":0,"previousPublishedGeneration":0,"queueDelayMs":null,"requestTarget":1,"changed":true,"publishedAt":null,"revision":null,"claudeDesktopTitlesSkipped":1,"renewed":false,"rowCount":7,"rowsBytes":5331,"rowCountDelta":0,"rowsBytesDelta":0} > publication.publish success {}

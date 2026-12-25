@@ -78,10 +78,12 @@ fn a_text_cut_inside_a_character_is_stored_with_the_replacement_character() {
         "blocked": false, "group": null, "id": "ID", "label": "5h", "limitSeconds": null, "remainingPercent": null,
         "resetsAt": null, "scope": "global", "usedPercent": 20,
     }]);
-    let input = json!({ "dbPath": store, "importedAt": "2026-07-15T12:00:00.000Z", "items": [{ "observation": cut }] })
-        .to_string()
-        .replace("PLAN", r"pro \ud83d")
-        .replace("ID", r"\ud800");
+    // The path is not in this text: its random letters can be those that are replaced.
+    let cut = cut.to_string().replace("PLAN", r"pro \ud83d").replace("ID", r"\ud800");
+    let input = format!(
+        r#"{{"dbPath":{},"importedAt":"2026-07-15T12:00:00.000Z","items":[{{"observation":{cut}}}]}}"#,
+        json!(store)
+    );
     let output = call(&["import-quota"], &input);
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
