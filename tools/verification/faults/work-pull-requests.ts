@@ -43,7 +43,7 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       to: 'if (branchHolder !== null && !(seed.routingJiraKey && jiraKeyFollowers(db, input.machineId, seed.routingJiraKey).open.length > 0) &&',
     },
     id: 'a-ticket-says-more-than-a-branch',
-    invariants: ['what-is-told-of-a-new-task', 'which-tasks-they-belong-to'],
+    invariants: ['what-a-task-is-made-of', 'what-is-told-of-a-new-task', 'which-tasks-they-belong-to'],
     parity: { 'parity.stored': BOTH },
     scenario: workPullRequests,
   },
