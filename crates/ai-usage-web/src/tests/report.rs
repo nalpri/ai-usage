@@ -29,6 +29,7 @@ async fn the_current_revision_is_told_as_the_typescript_application_tells_it() {
         let (status, _, body) = answer_of(server.post(&path, question)).await;
         let context = format!("{}: {path} {question}", exchange["change"]);
         assert_eq!(status.as_u16(), exchange["status"], "{context}: {body}");
+        server.told.assert(&path, exchange, &context);
         if let Some(expected) = exchange.get("answer") {
             assert_eq!(canonical(&body), canonical(expected), "{context}");
         } else {

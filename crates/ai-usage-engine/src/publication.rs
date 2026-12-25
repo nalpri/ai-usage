@@ -249,7 +249,7 @@ mod tests {
             None,
             Origin::new("engine", "engine-one", None),
             Clock::frozen(published_at),
-            report::StandardError,
+            Arc::clone(report::journal()),
         );
         let concluded = ["revision-one", "no revision"].map(|revision| {
             let published = served::Publication {

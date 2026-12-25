@@ -16,6 +16,7 @@ use ai_usage_control::status::Readiness;
 use ai_usage_control::token::Token;
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::event_log::EventLog;
+use ai_usage_platform::event_log::settings::DIRECTORY as LOG_DIRECTORY;
 use ai_usage_platform::process::environment::Environment;
 use ai_usage_sources::quota::QuotaHost;
 use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
@@ -44,7 +45,7 @@ use crate::report::{self, Cleanup, Phase, StartupFailure};
 use crate::schedule::state::State;
 use crate::schedule::{Collecting, Schedule, Setup};
 use crate::store::{Store, WriteError};
-use crate::{events, log_settings, private_directory, publication, recovery, sources, suspension};
+use crate::{events, private_directory, publication, recovery, sources, suspension};
 
 /// Empty, for the clients that are asked for a quota. They must find no project where they start.
 const QUOTA_HELPERS: &str = "quota-helpers";
@@ -375,7 +376,7 @@ impl Runtime {
         let repairing = blocking(stopping, move || kept.make_private());
         finished(repairing.await, Phase::Recovery)?;
         let (places, opened) = (paths.clone(), store.clone());
-        let logs = environment.get(log_settings::DIRECTORY).map(PathBuf::from);
+        let logs = environment.get(LOG_DIRECTORY).map(PathBuf::from);
         let removing = blocking(stopping, move || {
             let in_use = InUse::of(&places, logs.as_deref(), opened.database());
             recovery::remove_leftovers(&places, &in_use, now).map(|removed| (removed, in_use))

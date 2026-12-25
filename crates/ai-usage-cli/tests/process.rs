@@ -19,10 +19,11 @@ use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::identity::{InstanceId, TargetId};
 use ai_usage_control::rendezvous::Rendezvous;
 use ai_usage_control::token::Token;
+use rusqlite::Connection;
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::{Value, json};
-use support::{Answer, INSTANCE, Machine, answering, installed, source, status};
+use support::{Answer, INSTANCE, Machine, answering, installed, source, status, told};
 
 /// Longer than anything here should ever need.
 const LONGEST: Duration = Duration::from_secs(30);
@@ -195,6 +196,27 @@ fn only_a_document_needs_a_reader() {
             .unwrap();
         assert_eq!(finish(child), expected(full), "{line}, full disk");
     }
+    // The log is about what the commands found. The exit code says that nobody read it.
+    let outcomes: Vec<Value> = machine.events().iter().map(|event| event["outcome"].clone()).collect();
+    assert_eq!(outcomes, vec![json!("success"); 6]);
+}
+
+/// Nothing is wrong with the sources, so there is no warning to write, and that must not hide what was not written.
+#[test]
+fn a_document_of_a_refresh_needs_a_reader_too() {
+    let machine = Machine::new();
+    machine.fill();
+    machine.engine(&answering(&collected()));
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let child = machine
+        .command("quota --json")
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(finish(child), Answer::failed("EPIPE: broken pipe, write"));
+    assert_eq!(machine.events()[0]["outcome"], "success");
 }
 
 /// A pipe that takes nothing more until somebody reads the bytes that are in it.
@@ -376,6 +398,93 @@ fn a_refresh_starts_an_engine_for_one_command_and_shows_what_is_stored() {
 }
 
 /// A timer that keeps no errors must not take old readings for new ones.
+/// Generated from the reference by `tests/golden/make-events.js`.
+#[test]
+fn the_log_says_how_a_refresh_ended_as_the_typescript_program_does() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!("golden/quota-events.json")).unwrap();
+    let [empty, filled] = [Machine::new(), Machine::new()];
+    filled.fill();
+    empty.found();
+    let mut seen = [0, 0];
+    for case in &cases {
+        let is_stored = case["isStored"] == true;
+        let machine = if is_stored { &filled } else { &empty };
+        let mut outcome = collected();
+        for (source, changes) in case["changes"].as_array().unwrap().iter().enumerate() {
+            for (member, value) in changes.as_object().unwrap() {
+                outcome["completion"]["output"]["sources"][source][member] = value.clone();
+            }
+        }
+        machine.engine(&answering(&outcome));
+        machine.run("quota");
+        let seen = &mut seen[usize::from(is_stored)];
+        *seen += 1;
+        let events = machine.events();
+        assert_eq!(events.len(), *seen);
+        let event = &events[*seen - 1];
+        assert_eq!(told(event), case["event"], "{}", case["changes"]);
+        assert_eq!(event["resource"]["surface"], "cli");
+    }
+}
+
+/// Neither answers a person, so only the log says which question it was.
+#[test]
+fn the_log_says_what_was_asked_of_the_store_and_what_came_of_it() {
+    let machine = Machine::new();
+    machine.fill();
+    let database = machine.at("store/usage.sqlite");
+    let store = Connection::open(&database).unwrap();
+    store
+        .execute_batch(
+            "UPDATE provider_quota_observations SET plan = X'00',
+               first_observed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour'),
+               last_observed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')",
+        )
+        .unwrap();
+    drop(store);
+    for line in ["quota --history 30d", "quota --history 24h"] {
+        assert_eq!(machine.run(line).code, Some(0));
+    }
+    // Somebody else holds the store, and the person does not wait for that.
+    let holder = Connection::open(&database).unwrap();
+    let hold = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE held (one)";
+    holder.execute_batch(hold).unwrap();
+    let child = machine
+        .command("quota --stored")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_ears(&child, Signal::INT);
+    sleep(Duration::from_millis(200));
+    kill_process(pid_of(&child), Signal::INT).unwrap();
+    assert_eq!(finish(child).code, Some(130));
+    drop(holder);
+    write(&database, "no store").unwrap();
+    assert_eq!(machine.run("quota --stored").code, Some(1));
+
+    let events = machine.events().into_iter();
+    let told: Vec<_> = events
+        .map(|event| (event["outcome"].clone(), event["annotations"].clone()))
+        .collect();
+    let failed = json!({ "failureKind": "quota-command-failed", "quotaRead": "stored" });
+    assert_eq!(
+        told,
+        [
+            (
+                json!("success"),
+                json!({ "domainOutcome": "partial", "outputCount": 0, "quotaHistoryRange": "30d" })
+            ),
+            (
+                json!("success"),
+                json!({ "domainOutcome": "partial", "outputCount": 0, "quotaHistoryRange": "24h" })
+            ),
+            (json!("failure"), failed.clone()),
+            (json!("failure"), failed),
+        ]
+    );
+}
+
 #[test]
 fn a_warning_that_cannot_be_written_is_a_failure() {
     let machine = Machine::new();

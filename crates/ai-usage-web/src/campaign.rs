@@ -31,11 +31,11 @@ fn answer_of(labels: Vec<CampaignLabel>) -> contract::CampaignLabelOverrides {
     }
 }
 
-fn unavailable(error: ConfigError) -> Failure {
-    let refusal = Refusal::of_operation::<contract::LabelOverrides>(
+fn unavailable(_: ConfigError) -> Failure {
+    Refusal::of_operation::<contract::LabelOverrides>(
         Family::Unavailable,
         "Campaign labels are temporarily unavailable.",
         None,
-    );
-    Failure::new(refusal, error)
+    )
+    .into()
 }

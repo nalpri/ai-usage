@@ -379,7 +379,9 @@ Log delivery diagnostics avoid recursion. CLI events stay in files so
 structured output remains usable. [Environment variables](development.md#environment-variables)
 control presentation and file locations. The Rust engine writes the same
 records to the same files for what it does, and the same copy to standard error,
-between the lines of its own journal. Nothing in it waits for either.
+between the lines of its own journal. Nothing in it waits for either. So does the
+Rust web server for each operation, with the copy of what went well on standard
+output. Of the Rust command line, `quota` writes them, to files only.
 
 ### Reading the logs
 

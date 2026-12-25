@@ -4,6 +4,7 @@ use std::io;
 
 use ai_usage_config::paths::PathsError;
 use ai_usage_platform::clock::ClockError;
+use ai_usage_platform::event_log::settings::SettingError;
 use ai_usage_reports::portable::{ExportError, InvalidSnapshot};
 use ai_usage_reports::report::ReportError;
 use ai_usage_store::{StoreError, StoreFailure};
@@ -43,9 +44,9 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Cursor(#[from] NoCursorImport),
     #[error(transparent)]
+    LogSetting(#[from] SettingError),
+    #[error(transparent)]
     Machine(#[from] MachineError),
-    #[error("AI_USAGE_LOG_DIR must be unset or an absolute path.")]
-    LogDirectory,
     #[error(transparent)]
     Output(#[from] OutputError),
     #[error(transparent)]
