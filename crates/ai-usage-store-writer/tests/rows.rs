@@ -398,9 +398,15 @@ fn a_collection_that_is_given_up_leaves_the_store_as_it_was() {
 #[test]
 fn a_row_that_changed_since_it_was_listed_is_read_as_it_is_now() {
     let mut store = Store::new();
-    store.import(&["changed", "damaged", "retired"].map(|id| session(id, 1)), MORNING);
+    store.import(
+        &["changed", "damaged", "received", "retired"].map(|id| session(id, 1)),
+        MORNING,
+    );
+    // It has the identifier of this machine, which did not observe it itself.
+    let received = "UPDATE usage_rows SET source_authority = 'portable-opaque' WHERE source_session_id = 'received'";
+    Connection::open(&store.path).unwrap().execute_batch(received).unwrap();
     let listed = list_local_rows(&mut store.writer, "desk").unwrap();
-    let row_keys: Vec<String> = listed.iter().map(|version| version.row_key.clone()).collect();
+    let mut row_keys: Vec<String> = listed.iter().map(|version| version.row_key.clone()).collect();
     assert_eq!(
         row_keys,
         ["changed", "damaged", "retired"].map(|id| format!("v1:desk:codex:{id}"))
@@ -412,6 +418,7 @@ fn a_row_that_changed_since_it_was_listed_is_read_as_it_is_now() {
     retire_sessions(&mut store.writer, &desk(), "codex", &retired, instant(NEXT_HOUR)).unwrap();
     let damage = "UPDATE usage_rows SET row_json = '{}' WHERE source_session_id = 'damaged'";
     Connection::open(&store.path).unwrap().execute_batch(damage).unwrap();
+    row_keys.push("v1:desk:codex:received".to_owned());
     let read = read_local_rows(&mut store.writer, "desk", &row_keys, |row| row.source_path().is_some()).unwrap();
     let found: Vec<_> = read.iter().map(|(version, row)| (&*version.row_key, *row)).collect();
     assert_eq!(
