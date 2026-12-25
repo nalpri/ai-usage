@@ -1,7 +1,7 @@
 //! From what was read of a Session to its row.
 
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::text::{cut, single_spaced};
+use ai_usage_domain::text::{cut, last_name, single_spaced};
 use ai_usage_domain::usage_row::{
     Cost, Duration, OriginProvenance, RowSource, SessionOrigin, TitleSource, UsageRow, UsageRowInput,
 };
@@ -107,12 +107,6 @@ fn name_of(title: &str, id: &str) -> (String, TitleSource) {
         _ if is_new => (short_id(), TitleSource::Id),
         _ => (title, TitleSource::Ai),
     }
-}
-
-/// The last name of a path, or the path when it has none.
-fn last_name(path: &str) -> &str {
-    let name = path.trim_end_matches('/').rsplit('/').next();
-    name.filter(|name| !name.is_empty()).unwrap_or(path)
 }
 
 #[expect(

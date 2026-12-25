@@ -156,6 +156,7 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
         Some(Ok(RunReport::default())),
         Some(Ok(warned)),
         Some(Err(RunFailure::Failed(refused))),
+        Some(Err(RunFailure::Misconfigured)),
         None,
         Some(Err(RunFailure::InputGone)),
     ]));
@@ -175,7 +176,7 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
     let scheduled = Scheduled::start(start, vec![Arc::clone(&source)]).await;
     pass(MOMENT).await;
     pass(CADENCE).await;
-    for _ in 0..3 {
+    for _ in 0..4 {
         scheduled.ask(Demand::Run(source.id)).await;
     }
     scheduled.stopping.cancel();
@@ -209,6 +210,11 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
             "queueDelayMs": null, "sourceId": "claude.usage-limits", "trigger": "manual",
             "changed": false, "domainOutcome": "failed", "servedProjectionChanged": false,
             "failureKind": "source-run-error",
+        }]),
+        json!(["failure", "failure", {"tag": "LocalHistoryError", "operation": "readAiUsageConfig"}, {
+            "queueDelayMs": null, "sourceId": "claude.usage-limits", "trigger": "manual",
+            "changed": false, "domainOutcome": "failed", "servedProjectionChanged": false,
+            "failureKind": "config-invalid",
         }]),
         json!(["timed-out", "interrupted", null, {
             "queueDelayMs": null, "sourceId": "claude.usage-limits", "trigger": "manual",

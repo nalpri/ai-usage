@@ -146,7 +146,7 @@ pub struct ModelSegment {
     pub tok_out: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 pub struct TokenCounts {
     pub input: u64,
     pub output: u64,
@@ -210,13 +210,30 @@ pub struct ModelContribution {
 /// refused, and never in a small number.
 impl TokenCounts {
     pub const fn total(&self) -> u64 {
-        self.fresh().saturating_add(self.cache_read)
+        added(&[self.input, self.output, self.cache_read, self.cache_write])
     }
 
     /// The tokens that were not read from the cache.
     pub const fn fresh(&self) -> u64 {
-        self.input.saturating_add(self.output).saturating_add(self.cache_write)
+        added(&[self.input, self.output, self.cache_write])
     }
+}
+
+/// The sum of the counters as JavaScript makes it, one after the other: from 2^53 on, each step is rounded to a double. A
+/// row with such a sum is stored, and its digest covers the sum.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "a sum below 2^53 is exact, and one that no counter holds becomes the largest number"
+)]
+const fn added(counters: &[u64]) -> u64 {
+    let (mut sum, mut at) = (0.0, 0);
+    while at < counters.len() {
+        sum += counters[at] as f64;
+        at += 1;
+    }
+    sum as u64
 }
 
 impl ModelSegment {
@@ -251,10 +268,15 @@ impl ModelSegment {
     pub fn add(&mut self, other: &Self) {
         self.cost_approx += other.cost_approx;
         self.cost_known &= other.is_cost_known();
-        self.tok_cr = self.tok_cr.saturating_add(other.tok_cr);
-        self.tok_cw = self.tok_cw.saturating_add(other.tok_cw);
-        self.tok_in = self.tok_in.saturating_add(other.tok_in);
-        self.tok_out = self.tok_out.saturating_add(other.tok_out);
+        self.count(&other.tokens());
+    }
+
+    /// Counts more tokens, and says nothing of their price.
+    pub const fn count(&mut self, tokens: &TokenCounts) {
+        self.tok_cr = added(&[self.tok_cr, tokens.cache_read]);
+        self.tok_cw = added(&[self.tok_cw, tokens.cache_write]);
+        self.tok_in = added(&[self.tok_in, tokens.input]);
+        self.tok_out = added(&[self.tok_out, tokens.output]);
     }
 
     pub fn api_price(&self) -> Result<ApiPrice, InvalidPrice> {
@@ -459,7 +481,42 @@ fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Instant, ModelSegment, UsageRowInput};
+    use super::{Instant, ModelSegment, TokenCounts, UsageRowInput};
+
+    #[test]
+    fn a_sum_that_no_double_holds_is_rounded_at_each_counter() {
+        let sums = |[input, output, cache_read, cache_write]: [u64; 4]| {
+            let tokens = TokenCounts {
+                input,
+                output,
+                cache_read,
+                cache_write,
+            };
+            (tokens.total(), tokens.fresh())
+        };
+        // What JavaScript answers for `input + output + cacheRead + cacheWrite` and for `input + output + cacheWrite`.
+        assert_eq!(sums([1, 20, 300, 4_000]), (4_321, 4_021));
+        let largest = 9_007_199_254_740_991;
+        assert_eq!(sums([largest, 2, 1, 0]), (9_007_199_254_740_992, 9_007_199_254_740_992));
+        assert_eq!(sums([largest, 0, 2, 2]), (9_007_199_254_740_994, 9_007_199_254_740_992));
+        assert_eq!(sums([largest, 0, 3, 0]), (9_007_199_254_740_994, largest));
+        // The same for the work of several models, each counter for itself.
+        let mut all = ModelSegment::empty(String::new());
+        for tok_in in [largest, 2, 1] {
+            all.add(&ModelSegment {
+                tok_cr: tok_in,
+                tok_cw: tok_in,
+                tok_in,
+                tok_out: tok_in,
+                ..ModelSegment::empty(String::new())
+            });
+        }
+        let rounded = 9_007_199_254_740_992;
+        assert_eq!(
+            [all.tok_in, all.tok_out, all.tok_cr, all.tok_cw, all.tokens().total()],
+            [rounded, rounded, rounded, rounded, 4 * rounded]
+        );
+    }
 
     #[test]
     fn a_sum_past_all_counters_is_the_largest_number() {

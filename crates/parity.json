@@ -5,6 +5,7 @@
     "collection.checkouts",
     "collection.checkouts-without-git",
     "collection.claude-histories",
+    "collection.cursor-histories",
     "collection.desktop-registry",
     "config.invalid-values",
     "engine.command-refusal",
