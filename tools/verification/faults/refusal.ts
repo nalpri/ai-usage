@@ -62,15 +62,29 @@ export const REFUSAL_MUTATIONS: readonly Mutation[] = [
     `    dependencies.onCompletion(completion);
     dependencies.onCompletion(completion);`,
   ),
-  // Later than one who waits for the end listens on, and before all is done.
-  tellingOtherwise(
-    'command-ends-again-later-as-failed',
-    `    dependencies.onCompletion(completion);
-    const { command, commandId, completedAt } = completion;
-    const error = { code: 'command-failed' as const, message: 'It failed.' };
-    const again = { command, commandId, completedAt, error, state: 'failed' as const };
-    setTimeout(() => dependencies.onCompletion(again), 250);`,
-  ),
+  {
+    fault: {
+      file: 'apps/usage-engine/src/control-event-stream.ts',
+      from: '        cancel: () => subscriber.close(),',
+      kind: 'source',
+      // Once whoever waited for the end listens no more, however long that took, and before all ends are read again.
+      to: `        cancel: () => {
+          subscriber.close();
+          const told = eventBuffer.findLast(({ event }) => event === 'command-completed') as any;
+          if (told?.completion.state === 'succeeded' && told.completion.commandId.startsWith('20000000-')) {
+            const { output: _, ...ended } = told.completion;
+            const error = { code: 'command-failed', message: 'It failed.' };
+            const sequence = parseUsageEngineEventSequence(Number(eventBuffer.at(-1)?.sequence) + 1);
+            const eventId = usageEngineEventIdFor('engine', sequence);
+            publish({ ...told, completion: { ...ended, error, state: 'failed' }, eventId, sequence });
+          }
+        },`,
+    },
+    id: 'command-ends-again-later-as-failed',
+    invariants: [],
+    parity: { 'parity.result': ['accepted'] },
+    scenario: engineCommandRefusal,
+  },
   {
     fault: {
       file: CONTROL,
