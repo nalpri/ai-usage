@@ -816,7 +816,8 @@ Either run is cut in five parts, which run side by side with `verify --part`. Th
 matrix of the job `verification-parts` says which packets are in which part. Every
 packet has to be in exactly one, and `tools/pr-checks-verification-parts.test.ts`
 fails when a new one is forgotten. `packets/registry.test.ts` fails when a scenario
-or a deliberate fault is in no packet, or in two.
+of `scenarios/scenarios.ts` or a fault of the lists in `faults/` is in no packet, or
+in two. One that is taken out of its list is missed by no test.
 
 A part has 30 minutes. A new scenario goes into the packet that fits it, and a
 packet that takes more than about 18 minutes in CI is cut:

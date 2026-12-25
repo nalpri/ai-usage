@@ -20,7 +20,7 @@
     "H11.detects-refused-store-mutations",
     "H11.detects-file-transfer-mutations"
   ],
-  "data": [],
+  "data": ["scenarios/recorded-store.db.zst"],
   "forbiddenEffects": [
     "reading operator data",
     "contacting a provider",

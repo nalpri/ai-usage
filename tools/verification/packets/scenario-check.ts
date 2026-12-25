@@ -6,6 +6,9 @@ import { type ReplayOptions, replay, type Scenario } from '../replay/replay';
 import type { ProductTree } from '../sandbox/namespace';
 import { shareCleanRun } from './clean-runs';
 
+/** Dependencies, then a production build: only for the first check that needs them on a machine that has neither. */
+export const FIRST_BUILD_TIMEOUT_MS = 900_000;
+
 /** The reference in a directory of its own. */
 export const referenceRun = ({ temporaryDirectory }: CheckContext, name: string, tree: ProductTree): ReplayOptions => ({
   adapter: referenceAdapter,
@@ -15,7 +18,8 @@ export const referenceRun = ({ temporaryDirectory }: CheckContext, name: string,
 
 /**
  * Two clean runs: they must agree with each other, then with what the scenario expects. The first one is the run that
- * the other checks of this verification compare with. The second is this check's own.
+ * the other checks of this verification compare with. The second is this check's own. A replay that hangs is given up
+ * by its own limit.
  */
 export const scenarioCheck = (packet: string, scenario: Scenario): Check => ({
   id: `${packet}.${scenario.id.replaceAll('.', '-')}`,
@@ -46,4 +50,5 @@ export const scenarioCheck = (packet: string, scenario: Scenario): Check => ({
     });
   },
   scenario: scenario.id,
+  timeoutMs: FIRST_BUILD_TIMEOUT_MS,
 });
