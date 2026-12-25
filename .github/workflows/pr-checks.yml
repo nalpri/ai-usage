@@ -245,6 +245,7 @@ jobs:
           cargo test --locked --package ai-usage-store-writer --test checkouts -- --ignored
           cargo test --locked --package ai-usage-sources --lib pull_requests -- --ignored
           cargo test --locked --package ai-usage-store-writer --test pull_requests -- --ignored
+          cargo test --locked --package ai-usage-store-writer --test pull_request_tasks -- --ignored
 
   # Builds the production candidate, and opens its pages in a browser through its
   # own web server. The pages are those of the application, so a change of either
