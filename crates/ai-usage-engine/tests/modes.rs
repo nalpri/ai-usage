@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use ai_usage_control::status::Readiness;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
 use support::{LONGEST, Machine, answering};
@@ -148,14 +148,16 @@ async fn a_history_that_comes_while_others_are_read_is_missed_as_well() {
     cache.execute_batch("BEGIN EXCLUSIVE").unwrap();
     let report = json!({ "command": "collect-fresh-report", "harness": null, "includeCursor": true });
     let engine = machine.start(&["once", &request(&report)]);
+    // An open that makes a missing file could come between the engine's look for its store and the making of it.
     let stored = || {
-        let store = Connection::open(machine.path("store/usage.sqlite")).ok()?;
+        let store = machine.path("store/usage.sqlite");
+        let store = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
         let count = store.query_row("SELECT count(*) FROM usage_rows", (), |row| row.get::<_, u64>(0));
         count.ok()
     };
     let deadline = Instant::now() + LONGEST;
     while stored() != Some(1) {
-        assert!(Instant::now() < deadline, "nothing was stored");
+        assert!(Instant::now() < deadline, "nothing was stored: {}", engine.errors());
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let left_out = machine.path(CURSOR);
