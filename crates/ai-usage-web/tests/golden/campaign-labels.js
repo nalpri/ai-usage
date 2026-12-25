@@ -12,6 +12,8 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { telling } from './orpc.js';
+
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
 const ORIGIN = 'http://127.0.0.1:3000';
@@ -52,7 +54,7 @@ const CONFIGURATIONS = {
 
 const textOf = (configuration) => (typeof configuration === 'string' ? configuration : JSON.stringify(configuration));
 
-const answered = async (handleWebRpcRequest) => {
+const answered = telling(async (handleWebRpcRequest) => {
   const data = encodeURIComponent('{"json":{}}');
   const response = await handleWebRpcRequest(
     new Request(`${ORIGIN}/rpc/campaign/labelOverrides?data=${data}`, { headers: { host: new URL(ORIGIN).host } }),
@@ -69,7 +71,7 @@ const answered = async (handleWebRpcRequest) => {
       ? { bytes, digest: createHash('sha256').update(text).digest('hex') }
       : { answer }),
   };
-};
+});
 
 /** A long list is told by what it repeats, which the test repeats too. */
 const written = (name, configuration) => {

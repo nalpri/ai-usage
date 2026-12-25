@@ -1,6 +1,11 @@
 //! What the environment tells the server.
 
+use std::io::{self, IsTerminal as _};
+use std::path::PathBuf;
+
 use ai_usage_config::paths::{Environment, PathsError, RuntimePaths};
+use ai_usage_platform::event_log::copy::Copying;
+use ai_usage_platform::event_log::settings::{self as log_settings, SettingError};
 
 const DEFAULT_PORT: u16 = 3000;
 
@@ -12,6 +17,9 @@ pub(crate) struct Settings {
     pub(crate) port: u16,
     /// Whether a benchmark asks for what the work of the server takes.
     pub(crate) is_measured: bool,
+    pub(crate) copying: Copying,
+    /// Where the log of events is written, if anywhere.
+    pub(crate) log_directory: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -20,6 +28,8 @@ pub(crate) enum SettingsError {
     Port,
     #[error("AI_USAGE_PERF must be unset, empty, 0, false, 1 or true.")]
     Perf,
+    #[error(transparent)]
+    Log(#[from] SettingError),
     #[error(transparent)]
     Paths(#[from] PathsError),
     /// It would read the store of the user, which whoever asks for these answers does not expect.
@@ -51,11 +61,16 @@ impl Settings {
             Some(Some("1" | "true")) => true,
             Some(_) => return Err(SettingsError::Perf),
         };
+        let copying = log_settings::copying(variable, io::stderr().is_terminal())?;
+        let program = std::env::current_exe().ok();
+        let log_directory = log_settings::directory(variable, program.as_deref())?;
         if is_set("VITE_AI_USAGE_DEMO") {
             return Ok(Self {
                 paths: None,
                 port,
                 is_measured,
+                copying,
+                log_directory,
             });
         }
         // The engine is found under the same installation, so both are started with the same one.
@@ -64,6 +79,8 @@ impl Settings {
             paths: Some(paths),
             port,
             is_measured,
+            copying,
+            log_directory,
         })
     }
 }

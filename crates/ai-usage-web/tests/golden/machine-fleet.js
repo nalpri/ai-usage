@@ -12,7 +12,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { inOrpc, withoutOrpc } from './orpc.js';
+import { inOrpc, telling, withoutOrpc } from './orpc.js';
 import { damaged, makeSessions } from './sessions.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
@@ -143,11 +143,11 @@ console.error = () => undefined;
 const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-'));
 process.env.HOME = directory;
 try {
-  const answered = async (dbPath) => {
+  const answered = telling(async (dbPath) => {
     process.env.AI_USAGE_DATABASE_PATH = dbPath;
     const response = await handleWebRpcRequest(inOrpc(ORIGIN, '/sync/fleet', '{}'));
     return { status: response.status, answer: await withoutOrpc(response) };
-  };
+  });
   const rows = [];
   const exchanges = [];
   for (const [index, [store, take]] of Object.entries(STORES).entries()) {

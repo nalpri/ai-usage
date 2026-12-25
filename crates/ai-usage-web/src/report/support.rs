@@ -1,11 +1,10 @@
 //! `report.focusedSupport`.
 
 use ai_usage_contract::choice::Is;
-use ai_usage_contract::refusal::{Family, Refusal};
 use ai_usage_contract::report as contract;
 use ai_usage_reports::support::{focused_support, support_fingerprint};
 
-use super::unanswerable;
+use super::{too_large, unanswerable};
 use crate::operation::{Answer, Encoded, Failure};
 use crate::question::Question;
 use crate::services::Services;
@@ -28,11 +27,7 @@ impl Answer<Id> for Services {
                 }))
             },
             contract::SupportResult::Failed,
-            Refusal::of_operation::<Id>(
-                Family::IncompatibleStore,
-                "The requested report support data is unavailable.",
-                None,
-            ),
+            too_large::<Id>("The requested report support data is unavailable."),
         )
         .await
     }

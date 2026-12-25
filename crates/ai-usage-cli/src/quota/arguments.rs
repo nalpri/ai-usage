@@ -22,16 +22,21 @@ impl Range {
             Self::Month => 30,
         }
     }
+
+    /// As the person writes it.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Day => "24h",
+            Self::Week => "7d",
+            Self::Month => "30d",
+        }
+    }
 }
 
 /// As the person writes it.
 impl fmt::Display for Range {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Day => "24h",
-            Self::Week => "7d",
-            Self::Month => "30d",
-        })
+        formatter.write_str(self.name())
     }
 }
 

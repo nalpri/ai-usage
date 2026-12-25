@@ -261,6 +261,14 @@ bun crates/ai-usage-store-writer/tests/typescript/branches.js golden
 cargo test --package ai-usage-store-writer --test branches -- --include-ignored
 ```
 
+The same after a change to `work-thread-seeding.ts`, `work-thread-waits.ts`, `work-thread-combination.ts` or
+`work-thread-rows.ts`, or to `work-thread-seeds.ts` of `report-core`, which give pull requests to tasks:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/pull-request-tasks.js golden
+cargo test --package ai-usage-store-writer --test pull_request_tasks -- --include-ignored
+```
+
 After a change to `session-launch-edge-store.ts` there:
 
 ```sh
@@ -445,6 +453,10 @@ nothing to collect.
 
 Why any other command, publication or run of a source failed is in the
 [log of events](architecture.md#reading-the-logs), as with the TypeScript engine.
+The same holds for the operations of `ai-usage-web`. It writes
+`Operation <name> failed: <cause>` on standard error only for a failure that the
+operation does not declare, which is a defect, and for tasks that no page can show,
+whose answer refers to that line.
 
 These lines on standard error are only of this engine:
 

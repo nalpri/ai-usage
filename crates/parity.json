@@ -8,6 +8,10 @@
     "collection.codex-histories",
     "collection.cursor-histories",
     "collection.desktop-registry",
+    "collection.pull-requests",
+    "collection.pull-requests-refused",
+    "collection.pull-requests-too-slow",
+    "collection.pull-requests-without-gh",
     "collection.skills",
     "config.invalid-values",
     "engine.command-refusal",
@@ -15,6 +19,8 @@
     "quota.provider-poll",
     "quota.two-accounts",
     "quota.window-coverage",
-    "web.file-transfer"
+    "report.pinned-revision",
+    "web.file-transfer",
+    "web.work"
   ]
 }

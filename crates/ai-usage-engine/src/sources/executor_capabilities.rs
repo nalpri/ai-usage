@@ -39,7 +39,7 @@ impl ExecutorCapabilities {
         let source = Arc::clone(&self);
         let looking = tokio::task::spawn_blocking(move || source.detect().is_detected());
         if !looking.await.unwrap_or(false) {
-            return Err(RunFailure::InputGone);
+            return Err(RunFailure::INPUT_GONE);
         }
         let machine_id = host.machine.current().id;
         let observing = observe(&host.quota.environment, &machine_id, &host.clock, &run.cancellation);
@@ -152,7 +152,7 @@ mod tests {
         let source = Arc::new(ExecutorCapabilities::new(machine.with_programs("programs")));
         assert!(!source.detect().is_detected());
         let (run, _progress) = run_of(SOURCE);
-        assert_eq!(source.run(run).await, Err(RunFailure::InputGone));
+        assert_eq!(source.run(run).await, Err(RunFailure::INPUT_GONE));
     }
 
     #[tokio::test]
