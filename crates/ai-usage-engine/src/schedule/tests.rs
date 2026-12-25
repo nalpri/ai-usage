@@ -25,7 +25,6 @@ pub(super) struct Fake {
     pub(super) id: SourceId,
     lane: Lane,
     pub(super) is_there: AtomicBool,
-    /// Its input is there, and this engine does not collect it.
     started: AtomicUsize,
     behaviour: Behaviour,
 }
