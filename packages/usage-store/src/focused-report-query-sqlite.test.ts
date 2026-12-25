@@ -15,6 +15,7 @@ import {
   projectFocusedOverview,
   projectFocusedSupport,
 } from '@ai-usage/report-core/focused-report-query';
+import type { ApiPriceMeasurement } from '@ai-usage/report-core/provenance';
 import {
   MAX_BREAKDOWN_REFRESH_BYTES,
   MAX_OVERVIEW_REFRESH_BYTES,
@@ -2695,6 +2696,105 @@ describe('focused report SQLite queries', () => {
       }
     }
   });
+
+  const pricedDayRow = (name: string, day: number, segments: UsageModelSegment[]) =>
+    collectedRow({
+      cost: approximateApiCost,
+      costApprox: segments.reduce((sum, segment) => sum + segment.costApprox, 0),
+      costKnown: segments.every((segment) => segment.costKnown),
+      day,
+      harness: 'Codex',
+      harnessKey: 'codex',
+      model: segments[0]?.model ?? 'unpriced-model',
+      modelSegments: segments,
+      name,
+      provider: 'Codex API',
+      tokens: { cr: 0, cw: 0, in: 10 * segments.length, out: 0 },
+      usageUnavailable: false,
+    });
+  const modelSegment = (model: string, costApprox: number, costKnown = true): UsageModelSegment => ({
+    costApprox,
+    costKnown,
+    model,
+    tokCr: 0,
+    tokCw: 0,
+    tokIn: 10,
+    tokOut: 0,
+  });
+  const partlyPriced = pricedDayRow('partly-priced', 3, [
+    modelSegment('gpt-5.4', 0.1),
+    modelSegment('gpt-5.5', 0.2),
+    modelSegment('unpriced-model', 0, false),
+  ]);
+  const pricedBuckets: { busiest: ApiPriceMeasurement; name: string; rows: SerializedRow[] }[] = [
+    {
+      name: 'no known price',
+      rows: [tokenedUnpricedRow],
+      busiest: { knownCost: 0, state: 'partially measured', unpricedFreshTokens: 5 },
+    },
+    {
+      name: 'a session priced in part',
+      rows: [partlyPriced, pricedDayRow('same-hour', 3, [modelSegment('gpt-5.4', 0.7)])],
+      busiest: { knownCost: 0.7 + (0.1 + 0.2), state: 'partially measured', unpricedFreshTokens: 10 },
+    },
+    {
+      name: 'a free model',
+      rows: [pricedDayRow('free', 3, [modelSegment('fixture-free', 0)])],
+      busiest: { knownCost: 0, state: 'zero', unpricedFreshTokens: 0 },
+    },
+  ];
+  test.each(pricedBuckets)(
+    'prices the busiest day and its hour alike in both Overview paths: $name',
+    async ({ rows: fixtureRows, busiest }) => {
+      const revisionDirectory = await mkdtemp(path.join(tmpdir(), 'ai-usage-focused-bucket-prices-'));
+      temporaryDirectories.add(revisionDirectory);
+      const dbPath = await publishFixture(revisionDirectory, fixtureRows, support);
+      // The served-revision reader bounds the statements of one connection, so each Overview gets its own.
+      const servedOverview = (request: FocusedOverviewRequest) => {
+        const database = openServedFixture(dbPath, 'revision-a');
+        try {
+          const overview = executeFocusedReportQuery(database, 'overview', request);
+          if (!('view' in overview)) {
+            throw new Error('The focused Overview query must return an Overview result');
+          }
+          return overview;
+        } finally {
+          database.close();
+        }
+      };
+      const expectPrice = (bucket: { cost: number; priceMeasurement?: ApiPriceMeasurement } | null | undefined) => {
+        expect(bucket?.priceMeasurement?.state).toBe(busiest.state);
+        expect(bucket?.priceMeasurement?.unpricedFreshTokens).toBe(busiest.unpricedFreshTokens);
+        expect(bucket?.priceMeasurement?.knownCost).toBeCloseTo(busiest.knownCost, 10);
+        expect(bucket?.cost).toBe(bucket?.priceMeasurement?.knownCost ?? -1);
+      };
+      const range = { from: '2026-07-01T00:00:00.000Z', to: '2026-07-04T23:59:59.999Z' };
+      for (const includeAdvanced of [false, true]) {
+        const plainRequest: FocusedOverviewRequest = {
+          ...overviewRequest,
+          includeAdvanced,
+          query: { ...overviewRequest.query, range },
+        };
+        const request: FocusedOverviewRequest = { ...plainRequest, includeCounterCoverage: true };
+        const overview = servedOverview(request);
+        expect(overview).toStrictEqual(projectFocusedOverview(fixtureRows, support, request));
+        expect(parseFocusedReportQueryResult('overview', overview, request)).toEqual(overview);
+        const busiestDay = overview.view.records?.busiest;
+        expectPrice(busiestDay);
+        const calendarDay = overview.view.heatmap?.weeks.flatMap(({ days }) => days).find((day) => day?.sessions);
+        expect(busiestDay?.priceMeasurement).toEqual(calendarDay?.priceMeasurement);
+        if (includeAdvanced) {
+          const [hour, ...others] = overview.view.punchcard?.cells.flat().filter((cell) => cell.sessions) ?? [];
+          expect(others).toEqual([]);
+          expectPrice(hour);
+        }
+
+        const plain = servedOverview(plainRequest);
+        expect(plain).toStrictEqual(projectFocusedOverview(fixtureRows, support, plainRequest));
+        expect(Object.keys(plain.view.records?.busiest ?? {}).sort()).toEqual(['cost', 'date', 'sessions']);
+      }
+    },
+  );
 
   test('prices zero-token sessions on unpriced models as the pure engine does in every focused aggregate', async () => {
     const pricedRow = row('priced-session', 1, 1);

@@ -144,6 +144,7 @@
   import {
     type CampaignSeriesPresenter,
     type MachineSeriesPresenter,
+    missingCounterMention,
     presentTimelineSeries,
     presentTimelineValue,
     resolveTimelineMetric,
@@ -159,6 +160,7 @@
   } from './timeline-model';
   import {
     classifiedBucketPriceMeasurement,
+    classifiedBucketValue,
     lowerBoundWindowLabel,
     type SelectedWindowSummary,
     timelineBucketCenterPercent,
@@ -178,6 +180,8 @@
     /** What the legend lists and divides shares by; the last exact summary while `summary` is a lower bound. */
     legendSummary?: VisibleTimelineSummary | null;
     machineFreshnessStatus?: string | null;
+    /** The report leaves out measured sessions with fewer tokens; 0 when it leaves none out. */
+    minTokens?: number;
     onDimensionFilter?: (dimension: FocusedTimelineData['dimension'], key: string) => void;
     onInspect?: (index: number) => void;
     presentCampaignSeries?: CampaignSeriesPresenter;
@@ -197,6 +201,7 @@
   let {
     activeSeriesKeys = [],
     machineFreshnessStatus = null,
+    minTokens = 0,
     onDimensionFilter = () => undefined,
     onInspect = () => undefined,
     presentCampaignSeries: campaignPresenter = unchangedCampaignSeries,
@@ -271,8 +276,22 @@
   };
   const presentedAmount = (amount: number, total: number, priceMeasurement: ApiPriceMeasurement) =>
     presentTimelineValue(amount, total, value, metric, priceMeasurement);
-  const accessibleAmount = (presentation: TimelineValuePresentation): string =>
-    presentation.provenance ? `${presentation.label}. ${presentation.provenance.label}.` : presentation.label;
+  const missingCounters = (totals: { readonly sessions: number; readonly tokens: number }): string | null =>
+    value === 'cost' ? missingCounterMention(totals, minTokens) : null;
+  /** The value of a bucket, or of the part its origin gap leaves out, unless none of its sessions was measured. */
+  const presentedBucketAmount = (
+    mention: string | null,
+    amount: number,
+    total: number,
+    priceMeasurement: ApiPriceMeasurement,
+  ): TimelineValuePresentation & { readonly mention: string | null } =>
+    mention
+      ? { label: '—', mention, provenance: null, title: mention }
+      : { ...presentedAmount(amount, total, priceMeasurement), mention };
+  const accessibleAmount = (presentation: ReturnType<typeof presentedBucketAmount>): string => {
+    const label = presentation.mention ? `${presentation.label} · ${presentation.mention}` : presentation.label;
+    return presentation.provenance ? `${label}. ${presentation.provenance.label}.` : label;
+  };
   const inspect = (index: number): void => {
     inspectedIndex = index;
     onInspect(index);
@@ -553,7 +572,16 @@
         style:justify-content={layout.stackJustify}
       >
         {#each bars as bar (bar.bucket.date)}
-          {@const barValue = presentedAmount(bar.total, bar.total, classifiedBucketPriceMeasurement(bar.bucket))}
+          {@const barValue = presentedBucketAmount(
+            missingCounters(bar.bucket) ??
+              missingCounters({
+                sessions: classifiedBucketValue(bar.bucket, 'sessions'),
+                tokens: classifiedBucketValue(bar.bucket, 'tokens'),
+              }),
+            bar.total,
+            bar.total,
+            classifiedBucketPriceMeasurement(bar.bucket),
+          )}
           <span
             aria-label={`${fmtDateOnly(bar.bucket.date)} · ${metricLabel}: ${accessibleAmount(barValue)}`}
             class={bucketClass}
@@ -645,12 +673,17 @@
       <p class={percentage} data-machine-freshness-status>{machineFreshnessStatus}</p>
     {/if}
     {#if readoutData}
-      {@const readoutValue = presentedAmount(readoutData.total, readoutData.total, readoutData.bucket.priceMeasurement)}
+      {@const readoutValue = presentedBucketAmount(
+        missingCounters(readoutData.bucket),
+        readoutData.total,
+        readoutData.total,
+        readoutData.bucket.priceMeasurement,
+      )}
       <div aria-live="polite" class={readout} data-timeline-readout role="status" bind:this={readoutElement}>
         <div class={readoutRow}>
           <strong>{fmtDateOnly(readoutData.bucket.date)}</strong>
           <span class={valueWithMarker}
-            >{metricLabel}: {readoutValue.label}
+            >{metricLabel}: {readoutValue.label}{readoutValue.mention ? ` · ${readoutValue.mention}` : ''}
             {#if readoutValue.provenance}
               <span>{readoutValue.provenance.label}</span>
               <ProvenanceMarker facts={[readoutValue.provenance]} />
@@ -678,7 +711,8 @@
           </div>
         {/each}
         {#if readoutData.bucket.unclassified}
-          {@const gapValue = presentedAmount(
+          {@const gapValue = presentedBucketAmount(
+            missingCounters(readoutData.bucket.unclassified),
             timelineGapValue(readoutData.bucket.unclassified, readoutData.metric),
             readoutData.total,
             readoutData.bucket.unclassified.priceMeasurement,
@@ -686,7 +720,7 @@
           <div class={readoutRow} title={originGapDescription(readoutData.bucket.unclassified)}>
             <span>Not classified</span>
             <span class={valueWithMarker}
-              >{gapValue.label}
+              >{gapValue.label}{gapValue.mention ? ` · ${gapValue.mention}` : ''}
               {#if gapValue.provenance}
                 <ProvenanceMarker facts={[gapValue.provenance]} />
               {/if}</span

@@ -26,7 +26,13 @@ import {
   unmeasuredWithinSessionCount,
   unmeasuredWithinSessions,
 } from './focused-report-result-schema';
-import { exceedsSessionCount, LOCAL_DAY_KEY, matchesAdvancedSummary } from './focused-report-validation';
+import {
+  exceedsSessionCount,
+  LOCAL_DAY_KEY,
+  matchesAdvancedSummary,
+  matchesKnownCost,
+} from './focused-report-validation';
+import type { ApiPriceMeasurement } from './provenance';
 import { decodeOwned } from './schema-boundary';
 import { SessionPresentationRowSchema } from './session-query';
 import { isOriginProvenanceKind } from './types';
@@ -234,6 +240,12 @@ const counterCoverageWithinBucket = Schema.makeFilter(
   { expected: 'unmeasured sessions within the bucket session count' },
 );
 
+const pricedWithinBucket = Schema.makeFilter(
+  ({ cost, priceMeasurement }: { readonly cost: number; readonly priceMeasurement?: ApiPriceMeasurement }) =>
+    priceMeasurement === undefined || matchesKnownCost(priceMeasurement, cost),
+  { expected: 'a price measurement whose known cost matches the bucket cost' },
+);
+
 const HeatmapSchema = Schema.NullOr(
   Schema.Struct({
     monthLabels: presentStringList(106),
@@ -273,9 +285,10 @@ const PunchcardSchema = Schema.NullOr(
       Schema.Array(
         Schema.Struct({
           cost: FiniteNonNegativeSchema,
+          priceMeasurement: Schema.optionalKey(PriceMeasurementSchema),
           sessions: NonNegativeSafeIntegerSchema,
           unmeasuredSessions: Schema.optionalKey(NonNegativeSafeIntegerSchema),
-        }).check(counterCoverageWithinBucket),
+        }).check(counterCoverageWithinBucket, pricedWithinBucket),
       ).check(exactLength(24)),
     ).check(exactLength(7)),
     maxSessions: NonNegativeSafeIntegerSchema,
@@ -288,9 +301,10 @@ const OverviewRecordsSchema = Schema.NullOr(
       Schema.Struct({
         cost: FiniteNonNegativeSchema,
         date: IsoTimestampSchema,
+        priceMeasurement: Schema.optionalKey(PriceMeasurementSchema),
         sessions: PositiveSafeIntegerSchema,
         unmeasuredSessions: Schema.optionalKey(NonNegativeSafeIntegerSchema),
-      }).check(counterCoverageWithinBucket),
+      }).check(counterCoverageWithinBucket, pricedWithinBucket),
     ),
     longest: Schema.NullOr(OverviewSessionItemSchema),
     streak: NonNegativeSafeIntegerSchema,

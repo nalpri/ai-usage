@@ -8,7 +8,10 @@ import {
   sessionsWithoutTokenCountersLabel,
 } from '../../../foundation/presentation/report-value';
 
-/** Daily and hourly totals count their own sessions, including any fork covered within that bucket. */
+/**
+ * Daily and hourly totals count their own sessions, including any fork covered within that bucket.
+ * An answer without token coverage prices neither its busiest day nor its hours: only their cost is shown.
+ */
 export const activityValue = (bucket: {
   readonly cost: number;
   readonly sessions: number;

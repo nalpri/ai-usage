@@ -349,6 +349,13 @@ const assertHeatmap = (value: unknown): void => {
   }
 };
 
+const assertBucketPrice = (bucket: Record<string, unknown>, label: string): void => {
+  const cost = requireFiniteNumber(bucket.cost, `${label}.cost`);
+  if (Object.hasOwn(bucket, 'priceMeasurement')) {
+    assertApiPriceMeasurement(bucket.priceMeasurement, `${label}.priceMeasurement`, cost);
+  }
+};
+
 const assertPunchcard = (value: unknown): void => {
   if (value === null) {
     return;
@@ -365,8 +372,13 @@ const assertPunchcard = (value: unknown): void => {
     }
     for (const valueCell of day) {
       const cell = requireRecord(valueCell, 'overview punchcard cell');
-      assertAllowedKeys(cell, ['cost', 'sessions'], ['unmeasuredSessions'], 'overview punchcard cell');
-      requireFiniteNumber(cell.cost, 'overview punchcard cell.cost');
+      assertAllowedKeys(
+        cell,
+        ['cost', 'sessions'],
+        ['priceMeasurement', 'unmeasuredSessions'],
+        'overview punchcard cell',
+      );
+      assertBucketPrice(cell, 'overview punchcard cell');
       requireNonNegativeSafeInteger(cell.sessions, 'overview punchcard cell.sessions');
     }
   }
@@ -380,8 +392,13 @@ const assertOverviewRecords = (value: unknown): void => {
   assertExactKeys(records, ['busiest', 'longest', 'streak', 'streakEnd', 'topCost'], 'overview records');
   if (records.busiest !== null) {
     const busiest = requireRecord(records.busiest, 'overview records.busiest');
-    assertAllowedKeys(busiest, ['cost', 'date', 'sessions'], ['unmeasuredSessions'], 'overview records.busiest');
-    requireFiniteNumber(busiest.cost, 'overview records.busiest.cost');
+    assertAllowedKeys(
+      busiest,
+      ['cost', 'date', 'sessions'],
+      ['priceMeasurement', 'unmeasuredSessions'],
+      'overview records.busiest',
+    );
+    assertBucketPrice(busiest, 'overview records.busiest');
     requireIsoTimestamp(busiest.date, 'overview records.busiest.date');
     requirePositiveSafeInteger(busiest.sessions, 'overview records.busiest.sessions');
   }
