@@ -175,7 +175,7 @@ vocabulary!(
 
 vocabulary!(
     /// Who started a Session of a task.
-    SessionOrigin {
+    StartedBy {
         Human = "human",
         /// Another Session.
         Delegated = "delegated",

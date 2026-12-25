@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::text::cut;
-use ai_usage_domain::work_reading::{SessionOrigin, TaskSource, TaskSourceState};
+use ai_usage_domain::work_reading::{StartedBy, TaskSource, TaskSourceState};
 use ai_usage_domain::work_thread::{LinkKind, MAX_LINKS, ThreadEvent, ThreadLink};
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::work::facts;
@@ -48,7 +48,7 @@ pub struct Episode {
     pub id: String,
     pub title: Option<String>,
     pub project: Option<String>,
-    pub origin: Option<SessionOrigin>,
+    pub origin: Option<StartedBy>,
     /// The Session that started it.
     pub started_by: Option<Starter>,
     pub started_at: Instant,
@@ -196,14 +196,14 @@ fn episode(node: &Node, found: &Found, evidence: &Evidence) -> Option<Episode> {
     })
 }
 
-fn origin_of(session: &LinkedSession, is_delegated: bool) -> Option<SessionOrigin> {
+fn origin_of(session: &LinkedSession, is_delegated: bool) -> Option<StartedBy> {
     if is_delegated {
-        return Some(SessionOrigin::Delegated);
+        return Some(StartedBy::Delegated);
     }
     match session.origin.as_deref()? {
-        "human" => Some(SessionOrigin::Human),
-        "subagent" | "delegated" => Some(SessionOrigin::Delegated),
-        "classifier" | "automated-review" => Some(SessionOrigin::AutomatedReview),
+        "human" => Some(StartedBy::Human),
+        "subagent" | "delegated" => Some(StartedBy::Delegated),
+        "classifier" | "automated-review" => Some(StartedBy::AutomatedReview),
         _ => None,
     }
 }

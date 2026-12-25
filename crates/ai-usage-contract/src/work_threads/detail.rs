@@ -19,7 +19,7 @@ use crate::word::Word;
 
 type EventKind = Word<thread::EventKind>;
 type FollowState = Word<thread::FollowState>;
-type SessionOrigin = Word<reading::SessionOrigin>;
+type StartedBy = Word<reading::StartedBy>;
 
 /// One task by itself.
 #[derive(Clone, Copy, Debug)]
@@ -115,7 +115,7 @@ pub struct TaskSession {
     #[schema(max_items = 64)]
     pub native_requests: Vec<NativeRequest>,
     #[schema(required)]
-    pub origin: Option<SessionOrigin>,
+    pub origin: Option<StartedBy>,
     #[schema(required)]
     pub project_label: Option<String>,
     /// What it still waits for, in one text.

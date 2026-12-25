@@ -7121,7 +7121,7 @@
       },
       "SessionOrigin": {
         "type": "string",
-        "enum": ["human", "delegated", "automated-review"]
+        "enum": ["human", "subagent", "classifier"]
       },
       "SessionPage": {
         "type": "object",
@@ -8027,6 +8027,10 @@
         },
         "additionalProperties": false
       },
+      "StartedBy": {
+        "type": "string",
+        "enum": ["human", "delegated", "automated-review"]
+      },
       "StatusCategory": {
         "type": "string",
         "enum": ["todo", "in-progress", "done", "unknown"]
@@ -8732,7 +8736,7 @@
           "origin": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/SessionOrigin"
+                "$ref": "#/components/schemas/StartedBy"
               },
               {
                 "type": "null"
