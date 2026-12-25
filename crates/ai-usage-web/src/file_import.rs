@@ -177,19 +177,13 @@ impl Unimported {
         match self {
             // The answer has the reason, and the engine keeps an event of what it did not do.
             Self::ByEngine(CompletionError::Command(error)) => refused_by_engine(error.code(), words),
-            Self::ByEngine(CompletionError::Engine(error)) => {
-                Failure::new(Refusal::not_run(), error).tell(UPLOAD);
-                no_engine(words)
-            }
+            Self::ByEngine(CompletionError::Engine(_)) => no_engine(words),
             Self::NotLeft(InboxError::Left) => aborted(words),
-            Self::NotLeft(error) => {
-                Failure::new(Refusal::not_run(), error).tell(UPLOAD);
-                failed(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "EngineInboxUnavailable",
-                    "The usage engine inbox is unavailable.",
-                )
-            }
+            Self::NotLeft(_) => failed(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "EngineInboxUnavailable",
+                "The usage engine inbox is unavailable.",
+            ),
             Self::NotWithdrawn(error) => {
                 Failure::new(Refusal::not_run(), error).tell(UPLOAD);
                 failed(
