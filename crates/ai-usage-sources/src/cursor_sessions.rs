@@ -104,8 +104,6 @@ pub fn collect(
     now: Instant,
     cancellation: &CancellationToken,
 ) -> Result<CursorCollection, HistoryError> {
-    let is_wanted = || go_on(cancellation).map_err(|fault| fault.at(&places.cache));
-    is_wanted()?;
     let database = places.database();
     // Nothing that is kept depends on the zone of a date, as Cursor writes none.
     let mut known = KnownDatabases::open(&places.cache, CACHE_VERSION, &TimeZone::UTC, database.is_some());
@@ -145,7 +143,7 @@ pub fn collect(
     // It costs nothing but time.
     warnings.extend(known.warning());
     // Whatever failed, it may have failed for that.
-    is_wanted()?;
+    go_on(cancellation).map_err(|fault| fault.at(&places.cache))?;
     Ok(CursorCollection {
         warnings,
         conversations: conversations.into_iter(),
@@ -167,6 +165,7 @@ fn read(database: &Path, places: &CursorPlaces, cancellation: &CancellationToken
 #[allow(clippy::unwrap_used, reason = "a test that stops says where")]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::symlink;
 
     use rusqlite::Connection;
     use tempfile::TempDir;
@@ -333,6 +332,7 @@ mod tests {
         }
         // They are no folders.
         fs::write(home.places.folders[0].join("000 file"), "").unwrap();
+        symlink("x", home.places.folders[0].join("000 link")).unwrap();
         assert_eq!((home.operations(), home.projects()), (vec![], vec!["x".to_owned()]));
         fs::create_dir(home.places.folders[0].join("more")).unwrap();
         home.write("CREATE TABLE other (value)");

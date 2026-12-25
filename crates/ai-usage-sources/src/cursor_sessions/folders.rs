@@ -59,9 +59,6 @@ impl Folders {
             folders.beyond = Some(beyond);
         }
         for name in names.into_iter().take(MOST_FOLDERS) {
-            if cancellation.is_cancelled() {
-                return Err(Unread::Cancelled);
-            }
             folders.add(&storage.join(name), cancellation)?;
         }
         Ok(folders)
