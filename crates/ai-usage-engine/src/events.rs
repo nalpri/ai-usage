@@ -82,6 +82,11 @@ pub(crate) const fn configuration_refused() -> Cause {
     Cause::new("LocalHistoryError").with_operation("readAiUsageConfig")
 }
 
+/// The copies of exports that the application keeps are not as it made them.
+pub(crate) const fn exports_refused() -> Cause {
+    Cause::new("SourceRunError")
+}
+
 /// Whether a source is collected cannot be kept.
 pub(crate) const fn policy_refused() -> Cause {
     Cause::new("SourceControlCommandError").with_code("policy-write-failed")

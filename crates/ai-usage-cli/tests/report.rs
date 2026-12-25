@@ -164,13 +164,13 @@ fn the_engine_beside_this_program_refuses_a_report_so_that_it_is_understood() {
     machine.install_engine();
     assert_eq!(machine.run("report --json").code, Some(0));
 
-    let history = machine.at("home/.config/Cursor/User/globalStorage/state.vscdb");
-    create_dir_all(history.parent().unwrap()).unwrap();
-    write(&history, "").unwrap();
+    let export = machine.at("installation/.ai-usage/cursor-exports/0123456789ab-usage.csv");
+    create_dir_all(export.parent().unwrap()).unwrap();
+    write(&export, "").unwrap();
     let refused = machine.run("report --json");
     assert_eq!((refused.code, &*refused.stderr), (Some(64), NOT_PORTED));
     assert_eq!(machine.run("report --json --harness claude").code, Some(0));
-    remove_file(history).unwrap();
+    remove_file(export).unwrap();
     assert_eq!(machine.run("report --json").code, Some(0));
 }
 
