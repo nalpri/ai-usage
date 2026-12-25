@@ -216,7 +216,7 @@ mod tests {
         // The histories went away since the source was detected. The question stays, and nobody knows whether it was answered.
         fs::rename(machine.path(".codex"), machine.path("elsewhere")).unwrap();
         let (run, _progress) = run_of(SOURCE);
-        assert_eq!(source.run(run).await, Err(RunFailure::InputGone));
+        assert_eq!(source.run(run).await, Err(RunFailure::INPUT_GONE));
         assert_eq!(asked(&machine), [(String::new(), false, None)]);
         let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
         let kept = store.query_row("SELECT observation_json FROM codex_work_observations", [], |row| {
