@@ -8,6 +8,7 @@
 use std::fs;
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::LazyLock;
@@ -265,6 +266,41 @@ fn it_says_why_there_is_no_file_for_another_machine() {
         "{told}"
     );
     assert!(told.contains(database.to_str().unwrap()), "{told}");
+}
+
+#[test]
+fn it_hands_a_file_to_the_inbox_of_the_engine_and_keeps_none() {
+    let home = TempDir::new().unwrap();
+    let inbox = home.path().join(".config/ai-usage/engine/inbox");
+    let port = free_port();
+    let _running = Running::start(&home, port);
+    let upload = || {
+        let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let head = "POST /api/manual-merge/upload HTTP/1.1\r\nhost: localhost\r\nconnection: close";
+        let own = "content-type: application/json\r\nsec-fetch-site: same-origin\r\nx-ai-usage-merge-action: preview";
+        write!(connection, "{head}\r\n{own}\r\ncontent-length: 2\r\n\r\n{{}}").unwrap();
+        connection
+    };
+    // An engine makes the directory when it starts.
+    let mut answer = String::new();
+    upload().read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 503 Service Unavailable\r\n"), "{answer}");
+    assert!(answer.contains("EngineInboxUnavailable"), "{answer}");
+
+    fs::create_dir_all(&inbox).unwrap();
+    fs::set_permissions(&inbox, fs::Permissions::from_mode(0o700)).unwrap();
+    let holds = |count: usize| {
+        let begun = Instant::now();
+        while fs::read_dir(&inbox).unwrap().count() != count {
+            assert!(begun.elapsed() < Duration::from_secs(20), "{count} files");
+            sleep(Duration::from_millis(5));
+        }
+    };
+    // No engine comes, so the page waits, until it leaves.
+    let page = upload();
+    holds(1);
+    drop(page);
+    holds(0);
 }
 
 #[test]

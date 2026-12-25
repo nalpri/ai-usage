@@ -207,6 +207,39 @@ describe('a conversation with the tool server', () => {
     });
   });
 
+  test.each([
+    { asked: [question(1)], ending: 'exited', onEnd: '' },
+    { asked: [question(1)], ending: 'stayed', onEnd: 'await Bun.sleep(60_000);' },
+    { asked: [], ending: 'exited', onEnd: '' },
+    { asked: [], ending: 'stayed', onEnd: 'await Bun.sleep(60_000);' },
+  ])('gives a slow server its time before the one to end: $asked.length asked, $ending', async (slow) => {
+    const [bun = '', option = '', program = ''] = server('say({ id: message.id, result: {} });', slow.onEnd);
+    const told = [bun, option, `await Bun.sleep(600); ${program}`];
+    expect(await talkTo(told, { hangsUp: true, messages: slow.asked })).toEqual({
+      ...IN_ORDER,
+      ending: slow.ending,
+      exitCode: slow.ending === 'exited' ? 0 : null,
+      messages: slow.asked.map(() => ({ id: 1, result: {} })),
+    });
+  });
+
+  test('says that an answer came too late to a client that hung up, though it came while the server ended', async () => {
+    const told = server(`setTimeout(say, ${LIMITS.answerMs + 50}, { id: message.id, result: {} });`);
+    expect(await talkTo(told, { hangsUp: true, messages: [question(1)] })).toMatchObject({ unanswered: [1] });
+  });
+
+  test('does not wait for an answer of what a server left behind', async () => {
+    const answer = 'await Bun.sleep(1200); console.log(JSON.stringify({ id: 1, result: {} }));';
+    const told = server(
+      `Bun.spawn(['${process.execPath}', '-e', '${answer}'], { stdout: 'inherit' }); process.exit(0);`,
+    );
+    expect(await talkTo(told, { hangsUp: true, messages: [question(1)] })).toEqual({
+      ...IN_ORDER,
+      messages: [],
+      unanswered: [1],
+    });
+  });
+
   test('has no order between questions asked at once', async () => {
     const told = server('setTimeout(say, message.id === 1 ? 50 : 0, { id: message.id, result: {} });');
     expect(await talkTo(told, { hangsUp: true, messages: [question(1), question(2)] })).toMatchObject({

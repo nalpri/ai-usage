@@ -212,10 +212,10 @@ describe('Sync rendered SSR parity', () => {
     expect(body).toMatch(MANUAL_TRANSFER_NOTICE_PATTERN);
   });
 
-  it('says why no file can be imported where the server takes none in, and exports one all the same', async () => {
-    const reason = 'This server does not import files yet.';
+  it('says why no export of Cursor can be imported where the server takes none in', async () => {
+    const reason = 'This server does not import Cursor exports yet.';
     const { body } = render(syncRoot, {
-      props: { data: { ...(await loadFleetPageData()), importUnavailable: reason } },
+      props: { data: { ...(await loadFleetPageData()), cursorImportUnavailable: reason } },
     });
     expect(body).toContain(reason);
     expect(body).toMatch(buttonWithTextPattern(MANUAL_TRANSFER_EXPORT_ACTION));

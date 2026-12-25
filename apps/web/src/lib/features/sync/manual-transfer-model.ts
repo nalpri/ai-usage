@@ -98,15 +98,8 @@ export interface ManualTransferMutationAvailability {
   readonly message: string | null;
 }
 
-/** What goes on without the engine. A server that takes in no files says so in its own place. */
-const remaining = (importsFiles: boolean, when = ''): string =>
-  importsFiles
-    ? `Imports are disabled${when}; exports and stored fleet reads remain available.`
-    : 'Exports and stored fleet reads remain available.';
-
 export const manualTransferMutationAvailability = (
   connection: SourceControlConnectionState,
-  importsFiles = true,
 ): ManualTransferMutationAvailability => {
   if (connection === 'live') {
     return { available: true, message: null };
@@ -114,18 +107,20 @@ export const manualTransferMutationAvailability = (
   if (connection === 'protocol-mismatch') {
     return {
       available: false,
-      message: `This usage engine version is incompatible. ${remaining(importsFiles)}`,
+      message:
+        'This usage engine version is incompatible. Imports are disabled; exports and stored fleet reads remain available.',
     };
   }
   if (connection === 'disconnected') {
     return {
       available: false,
-      message: `The usage engine is disconnected. ${remaining(importsFiles, ' while reconnecting')}`,
+      message:
+        'The usage engine is disconnected. Imports are disabled while reconnecting; exports and stored fleet reads remain available.',
     };
   }
   return {
     available: false,
-    message: `Connecting to the usage engine. ${remaining(importsFiles)}`,
+    message: 'Connecting to the usage engine. Imports are disabled; exports and stored fleet reads remain available.',
   };
 };
 

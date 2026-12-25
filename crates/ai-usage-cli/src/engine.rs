@@ -12,7 +12,7 @@ use ai_usage_control::client::Client;
 use ai_usage_control::command::{Command, fresh_report_sources};
 use ai_usage_control::document::Document as _;
 use ai_usage_control::error::{ControlError, ErrorCode, Operation, Refusal};
-use ai_usage_control::execution::Execution;
+use ai_usage_control::execution::{CompletionError, Execution};
 use ai_usage_control::identity::TargetId;
 use ai_usage_control::output::Output;
 use ai_usage_control::rendezvous::{Rendezvous, RendezvousError};
@@ -88,7 +88,11 @@ impl Engine<'_> {
             let lacks_source = lacks_source(&status, &command);
             // Another engine that takes its place now gets no request: it was not asked whether it is ready.
             let execution = Execution::new(command, STORE_SCHEMA_VERSION);
-            return match client.complete(&execution, cancelled).await {
+            return match client
+                .complete(&execution, cancelled)
+                .await
+                .map_err(CompletionError::into_inner)
+            {
                 Ok(completed) => Ok(completed.output),
                 Err(error)
                     if lacks_source
