@@ -7,6 +7,10 @@
     "store": "a0057de7d2243c45090a0977b9554874062884f479bb33f808edbc8c336655f2",
     "writes": "85eb731b9bd38a78a096eba6c39f908be2ce053986658d6f978bcc2b875fffc0"
   },
+  "work-many-tickets": {
+    "store": "7c7bafe702086e3c5cb228777879ff28cccc6464a30df9d4db75a06c066a042c",
+    "writes": "2a7e0b579e8f183c096cc6039b440635735efe502f46189795a7f39e32bce9e4"
+  },
   "work-more": {
     "store": "c01ed176eede411d5d0ec6713578a3421a402e17e028ee7e200079944f0b49e2",
     "writes": "f95520b72c9600a123994af6580f5bc4555ba51d63a798b5130781136e86c09c"
@@ -22,5 +26,9 @@
   "work-tasks": {
     "store": "2756160adc333ccb13557df1f010d6b179a9aaa6efb392fd31360307f3636255",
     "writes": "8ab918e3b7696bfd2c2f163c5903b41094f177f5e157496bffc71f3a2d55add2"
+  },
+  "work-tickets": {
+    "store": "5982df16203cccdcff6add8b32e4baa9e3cbd1c8eb33f107e76c588cdd3ccdab",
+    "writes": "16a20464ba3cc5c5f63b487c4092ba5fe1bd55f52fe91816b629c6c9b3e98bc1"
   }
 }

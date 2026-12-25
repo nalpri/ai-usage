@@ -84,22 +84,41 @@ interface Run {
   readonly left?: number;
   readonly looked?: number;
   readonly missed?: number;
+  /** What it did in another way than usual, which is no failure. */
+  readonly notices?: Readonly<Record<string, string>>;
   /** Jira found more than it gave. */
   readonly omitted?: boolean;
   readonly outcomeCode?: string;
   /** What went wrong before the tickets were looked at. */
   readonly problems?: Readonly<Record<string, string>>;
+  /** So many tasks still wait for a ticket of which nobody can tell whether it changed. */
+  readonly unproven?: number;
 }
 const OMITTED = 'Jira candidate discovery is incomplete; additional issues may be omitted.';
 /** What is said of a run at an instant. Its sentence and its warnings have not the same order. */
 export const ran = (
   at: string,
-  { absent = 0, left = 0, looked = 0, missed = 0, omitted = false, outcomeCode, problems = {} }: Run,
+  {
+    absent = 0,
+    left = 0,
+    looked = 0,
+    missed = 0,
+    notices = {},
+    omitted = false,
+    outcomeCode,
+    problems = {},
+    unproven = 0,
+  }: Run,
 ): Row => {
   const before = omitted ? [OMITTED] : [];
   const pending = left === 0 ? [] : [`${left} Jira ticket${left === 1 ? '' : 's'} awaiting details.`];
   const details = missed === 0 ? [] : [`Jira detail reads failed: ${missed}.`];
-  const messages = [...before, ...pending, ...Object.values(problems), ...details];
+  const waits =
+    unproven === 0
+      ? []
+      : [`Stored observations cannot prove a status change for ${unproven} identified waits; they remain waiting.`];
+  const named = Object.entries({ ...problems, ...notices });
+  const messages = [...before, ...pending, ...named.map(([, message]) => message), ...details, ...waits];
   const warned = (code: string, texts: readonly string[]): readonly Row[] =>
     texts.map((message) => ({ code: `jira-${code}`, message }));
   return {
@@ -119,8 +138,9 @@ export const ran = (
     ],
     sessions: looked,
     warnings: [
-      ...Object.entries(problems).flatMap(([code, message]) => warned(code, [message])),
+      ...named.flatMap(([code, message]) => warned(code, [message])),
       ...warned('details-incomplete', details),
+      ...warned('wait-unproven', waits),
       ...warned('sync-pending', pending),
       ...warned('issues-truncated', before),
     ],
@@ -138,11 +158,13 @@ export const saidOf = (observation: Observation, action: string): JsonValue => {
     warnings: own.warnings ?? null,
   };
 };
+/** These read what the source needs, and ask nothing of it. */
+const NOT_ASKED = /^(?:histories|registry)/;
 /** What is said of each action that has to do with tickets. */
 export const eachSaid = (observation: Observation): JsonValue =>
   Object.fromEntries(
     observation.actions
-      .filter(({ name }) => !name.startsWith('registry'))
+      .filter(({ name }) => !NOT_ASKED.test(name))
       .map(({ name }) => [name, saidOf(observation, name)]),
   );
 

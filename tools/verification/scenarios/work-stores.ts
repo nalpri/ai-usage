@@ -9,6 +9,7 @@ import { MORE } from './work-more';
 import { RULES } from './work-rules';
 import { writesOf } from './work-situations';
 import { FEW_TASKS, OLD_REPORT, TASKS } from './work-tasks';
+import { BEFORE_TICKETS, MANY_TICKETS } from './work-tickets';
 import { sourceRun, type Write } from './work-writes';
 
 const SOURCES = ['checkouts.status', 'github.pull-requests', 'jira.issues'];
@@ -17,10 +18,12 @@ const SOURCES = ['checkouts.status', 'github.pull-requests', 'jira.issues'];
 export const RECORDED_WORK = {
   'work-few': FEW_TASKS,
   'work-found': BEFORE_REQUESTS,
+  'work-many-tickets': MANY_TICKETS,
   'work-more': [...writesOf(MORE), ...SOURCES.map((source) => sourceRun(source))],
   'work-old': OLD_REPORT,
   'work-rules': [...writesOf([...RULES, ...LINEAGE]), ...SOURCES.map((source) => sourceRun(source))],
   'work-tasks': TASKS,
+  'work-tickets': BEFORE_TICKETS,
 } as const satisfies Readonly<Record<string, readonly Write[]>>;
 
 /** Tells whether a recorded store is the one that was made of these writes. */

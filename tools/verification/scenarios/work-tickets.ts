@@ -1,0 +1,130 @@
+import type { Fixture } from '../sandbox/fixture';
+import { changed, configured, listed, mine, ticket } from './synthetic-jira';
+import {
+  assigned,
+  branchKey,
+  combined,
+  desktopRead,
+  detached,
+  dismissed,
+  ended,
+  failedPull,
+  issue,
+  issueKey,
+  july,
+  linkOfTask,
+  merged,
+  pull,
+  pullKey,
+  task,
+  type Write,
+  waits,
+} from './work-writes';
+
+type Files = Fixture['files'];
+const shop = (number: number): string => `SHOP-${number}`;
+/** So many things can belong to a task. */
+const MOST_LINKS = 64;
+
+const WAITED_SINCE = july(13);
+/** A task that waits for a change of a ticket from a moment on. */
+const waiting = (number: number, title: string, since = WAITED_SINCE): Write[] =>
+  task({
+    changes: [waits(since, 'Somebody else', { kind: 'jira-update', linkKey: issueKey(shop(number)), since })],
+    links: [issueKey(shop(number))],
+    number,
+    title,
+  });
+/** What Jira said of a ticket in the time that somebody waits for it. */
+const seen = (number: number, status: string, observedAt = july(14)): Write =>
+  issue(shop(number), { observedAt, status, updatedAt: july(13, '12:00') });
+/** A task that follows a request which comes from a branch. */
+const following = (number: number, title: string, headRef: string, more = {}): Write[] => [
+  ...task({ links: [pullKey(number)], number, title }),
+  pull(number, { headRef, observedAt: july(14), ...more }),
+];
+
+/** Old tasks that have as many links as they can. Two hundred links of a kind are read, from the newest one on. */
+const FULL_TASKS = [60, 61, 62, 63];
+const full = (keyOf: (number: number) => string): Write[] =>
+  FULL_TASKS.flatMap((number, index) =>
+    task({
+      createdAt: july(1),
+      links: Array.from({ length: MOST_LINKS }, (_, position) => keyOf(1000 + index * MOST_LINKS + position)),
+      number,
+      title: `Has all that it can have, ${number}`,
+    }),
+  );
+/** The followed requests of the newer tasks are three, so the last one that is read of the older ones is this one. */
+const LAST_READ = 1000 + 200 - 3 - 1;
+
+/** Tasks that somebody follows before Jira is asked, one for each way in which a ticket may be of one. */
+export const BEFORE_TICKETS: readonly Write[] = [
+  desktopRead(july(14, '10:00'), [
+    {
+      change: { writtenBranches: ['SHOP-20', 'SHOP-1'] },
+      lastActivityAt: july(14, '10:00'),
+      number: 20,
+      place: '/work/repository',
+      title: 'Session 20',
+    },
+  ]),
+  ...task({ links: [issueKey('SHOP-1')], number: 1, title: 'Follows a ticket' }),
+  ...task({ links: ['jira:other/SHOP-2'], number: 2, title: 'Follows one of another site' }),
+  ...task({ changes: [ended(july(13))], links: [issueKey('SHOP-3')], number: 3, title: 'Followed one, and ended' }),
+  ...task({
+    changes: [detached(july(13), linkOfTask(4, 0))],
+    links: [issueKey('SHOP-4'), branchKey('change-4')],
+    number: 4,
+    title: 'Followed one, which somebody took away',
+  }),
+  ...task({ links: [issueKey('SHOP-5')], number: 5, title: 'Keeps another task' }),
+  ...task({ links: [issueKey('SHOP-5'), issueKey('SHOP-6')], number: 6, title: 'Is kept, and has one more' }),
+  combined(5, [6], 'SHOP-5', july(13)),
+  ...following(7, 'Follows a request', 'fix/SHOP-7/door'),
+  ...following(8, 'Follows a request that cannot be read any more', 'SHOP-8'),
+  failedPull(8, 'network', { observedAt: july(15) }),
+  ...following(9, 'Follows a request that is merged', 'SHOP-9/SHOP-10', merged(july(14))),
+  ...full(pullKey),
+  pull(LAST_READ, { headRef: 'SHOP-90' }),
+  pull(LAST_READ + 1, { headRef: 'SHOP-91' }),
+  ...waiting(11, 'Waits, and was seen before'),
+  seen(11, 'In Progress'),
+  ...waiting(12, 'Waits, and was never seen'),
+  ...waiting(13, 'Waits since the last change', july(14, '18:30')),
+  ...waiting(14, 'Waits, and has the same status'),
+  seen(14, 'To Do'),
+  ...waiting(15, 'Waits, and nobody knows when it changed'),
+  seen(15, 'In Progress'),
+  ...waiting(16, 'Waits for one that is not there any more'),
+  seen(16, 'In Progress'),
+  ...waiting(17, 'Waits, and had another status in between'),
+  seen(17, 'To Do', july(13, '18:00')),
+  seen(17, 'n'.repeat(100)),
+  ...waiting(18, 'Waits for what changes later than now'),
+  seen(18, 'In Progress'),
+  assigned(july(13), ['SHOP-1', 'SHOP-40', 'SHOP-41']),
+  dismissed(40, 'SHOP-40', july(13, '10:00')),
+];
+
+/** What Jira says of each ticket. Only what a wait ends with is different. */
+export const TICKETS: Files = {
+  ...configured({}),
+  ...mine(listed(['SHOP-1', 'SHOP-21', 'SHOP-40'])),
+  ...Object.assign(
+    {},
+    ...[1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 20, 21, 40, 90].map((number) => ticket(shop(number))),
+  ),
+  ...ticket('SHOP-15', { updated: '' }),
+  ...ticket('SHOP-18', { updated: '2026-07-15T10:05:00.001Z' }),
+};
+/** What it says after five minutes. One wait ends, and one that could not be told cannot be told any more. */
+export const LATER_TICKETS: Files = {
+  ...changed(listed(['SHOP-12', 'SHOP-14', 'SHOP-18'])),
+  ...ticket('SHOP-12', { status: { name: 'Done', statusCategory: { key: 'done' } }, updated: '2026-07-15T10:07:00Z' }),
+  ...ticket('SHOP-14', { updated: '2026-07-15T10:07:00Z' }),
+  ...ticket('SHOP-18', { updated: '2026-07-15T10:05:00.001Z' }),
+};
+
+/** More tickets than are read of the tasks. */
+export const MANY_TICKETS: readonly Write[] = full((number) => issueKey(shop(number)));
