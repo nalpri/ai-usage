@@ -120,6 +120,16 @@ describe('the packet declarations', () => {
     expect(loadRegister(directory)).rejects.toMatchObject({ code });
   });
 
+  test('come in the order of their numbers, which the names of their files do not have', async () => {
+    const [fourth, tenth] = [packet('H4'), packet('H10', { prerequisites: ['H4'] })];
+    await declare(tenth, fourth);
+    await writeReceipt(directory, fourth, receiptFor(fourth));
+    await writeReceipt(directory, tenth, receiptFor(tenth, {}, [receiptFor(fourth)]));
+    const { packets, receipts } = await loadRegister(directory);
+    expect(packets.map(({ id }) => id)).toEqual(['H4', 'H10']);
+    expect(receipts.get('H10')).toHaveLength(1);
+  });
+
   test('refuse a property the version does not know', async () => {
     await writeFile(path.join(directory, 'packets', 'H0.json'), JSON.stringify({ ...first, done: true }));
     expect(loadRegister(directory)).rejects.toMatchObject({ code: 'register.invalid-packet' });
