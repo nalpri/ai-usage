@@ -24,6 +24,7 @@ use ai_usage_control::command::Command;
 use ai_usage_control::error::ErrorCode;
 use ai_usage_control::execution::Execution;
 use ai_usage_control::identity::TargetId;
+use ai_usage_control::source_control::{Availability, LastOutcome, Reason, Warning};
 use ai_usage_platform::clock::Clock;
 use older_stores::OlderStores;
 use serde_json::{Value, json};
@@ -432,14 +433,93 @@ async fn both_engines_tell_the_same_of_a_collection_of_sessions() {
     assert_eq!(found.len(), 6, "{found:?}");
 }
 
+const SETTINGS: &str = "home/.config/ai-usage/config.json";
+
+/// What an engine tells of a source: what it knows after each run, what it answers, and its log.
+#[derive(Debug, PartialEq)]
+struct Told {
+    known: Vec<Known>,
+    answers: Vec<Result<ai_usage_control::output::Output, ErrorCode>>,
+    runs: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Known {
+    availability: Availability,
+    reason: Reason,
+    outcome: LastOutcome,
+    counts: [Option<u64>; 2],
+    warnings: Vec<Warning>,
+}
+
+/// What an engine knows of a source once no run of it goes on.
+async fn known_of(machine: &Machine, source_id: SourceId) -> Known {
+    let deadline = Instant::now() + LONGEST;
+    loop {
+        let status = machine.status().await;
+        let mut entries = status.source_control.sources.into_iter();
+        let entry = entries.find(|entry| entry.id == source_id).unwrap();
+        if entry.last_finished_at >= entry.last_started_at {
+            return Known {
+                availability: entry.availability,
+                reason: entry.reason,
+                outcome: entry.last_outcome,
+                counts: [entry.input_count, entry.output_count],
+                warnings: entry.warnings,
+            };
+        }
+        assert!(Instant::now() < deadline, "{entry:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Both engines run a source again after each change of a file, which has another text then or is gone, and tell the same.
+async fn told_by_both(source_id: SourceId, prepare: impl Fn(&Machine), changes: &[(&str, Option<&str>)]) -> Told {
+    let mut told = Vec::new();
+    for is_reference in [true, false] {
+        let machine = Machine::new("exit 3");
+        prepare(&machine);
+        let engine = serve(&machine, is_reference).await;
+        machine.ran(source_id).await;
+        let mut known = vec![known_of(&machine, source_id).await];
+        let mut answers = Vec::new();
+        for (name, text) in changes {
+            let path = machine.path(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            match text {
+                Some(text) => std::fs::write(path, text).unwrap(),
+                None => std::fs::remove_file(path).unwrap(),
+            }
+            answers.push(ask(&machine, Command::RunSource { source_id }).await);
+            known.push(known_of(&machine, source_id).await);
+        }
+        assert_eq!(engine.stop().await.0, Some(0));
+        let mut runs = story::events(&machine);
+        runs.retain(|event| event["annotations"]["sourceId"] == source_id.as_str());
+        for event in &mut runs {
+            // Sources that this engine does not have count changes of their own.
+            event["annotations"]
+                .as_object_mut()
+                .unwrap()
+                .remove("publicationDataGeneration");
+        }
+        told.push(Told {
+            known,
+            answers,
+            runs: runs.iter().map(story::summary).collect(),
+        });
+    }
+    let [expected, found] = <[Told; 2]>::try_from(told).unwrap();
+    assert_eq!(found, expected);
+    found
+}
+
 /// Somebody writes the settings that the source reads, or changes what the application keeps for it.
 #[tokio::test]
 #[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
 async fn both_engines_keep_what_they_know_of_a_source_that_is_misconfigured_while_they_serve() {
-    const SESSIONS: SourceId = SourceId::CursorSessions;
-    let mut told = Vec::new();
-    for is_reference in [true, false] {
-        let machine = Machine::new("exit 3");
+    const KEPT: &str = "installation/.ai-usage/cursor-exports";
+    let used = |machine: &Machine| {
         let database = machine.path("home/.config/Cursor/User/globalStorage/state.vscdb");
         std::fs::create_dir_all(database.parent().unwrap()).unwrap();
         rusqlite::Connection::open(&database)
@@ -449,50 +529,54 @@ async fn both_engines_keep_what_they_know_of_a_source_that_is_misconfigured_whil
                 ('bubbleId:one:1', '{"type":2,"tokenCount":{"inputTokens":5}}');"#,
             )
             .unwrap();
-        let engine = serve(&machine, is_reference).await;
-        let mut known = vec![machine.ran(SESSIONS).await];
-        let mut ended = Vec::new();
-        let settings = machine.path("home/.config/ai-usage/config.json");
-        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-        let kept = machine.path("installation/.ai-usage/cursor-exports");
-        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
-        let mut run = async || {
-            ended.push(ask(&machine, Command::RunSource { source_id: SESSIONS }).await);
-            known.push(machine.ran(SESSIONS).await);
-        };
-        for text in ["{", r#"{ "cursor": { "clusterGapMs": "long" } }"#, "{}"] {
-            std::fs::write(&settings, text).unwrap();
-            run().await;
-        }
-        std::fs::write(&kept, "no directory").unwrap();
-        run().await;
-        std::fs::remove_file(&kept).unwrap();
-        run().await;
-        assert_eq!(engine.stop().await.0, Some(0));
-        let known = known.into_iter().map(|entry| {
-            (
-                (entry.availability, entry.reason, entry.last_outcome),
-                (entry.input_count, entry.output_count, entry.warnings),
-            )
-        });
-        let mut runs = story::events(&machine);
-        runs.retain(|event| event["annotations"]["sourceId"] == "cursor.sessions");
-        for event in &mut runs {
-            let notes = event["annotations"].as_object_mut().unwrap();
-            // Sources that this engine does not have count changes of their own.
-            notes.remove("publicationDataGeneration");
-        }
-        let runs: Vec<_> = runs.iter().map(story::summary).collect();
-        told.push((known.collect::<Vec<_>>(), ended, runs));
-    }
-    let [expected, found] = told.as_slice() else {
-        unreachable!();
     };
-    assert_eq!(found, expected);
-    let (known, _, runs) = found;
-    assert_eq!((known.len(), runs.len()), (6, 6));
-    let counts = |index: usize| (known[index].1.0, known[index].1.1);
+    let changes = [
+        (SETTINGS, Some("{")),
+        (SETTINGS, Some(r#"{ "cursor": { "clusterGapMs": "long" } }"#)),
+        (SETTINGS, Some("{}")),
+        (KEPT, Some("no directory")),
+        (KEPT, None),
+    ];
+    let Told { known, runs, .. } = told_by_both(SourceId::CursorSessions, used, &changes).await;
+    assert_eq!(runs.len(), 6, "{runs:?}");
+    let counts = |index: usize| known[index].counts;
     assert_eq!([counts(1), counts(2), counts(4)], [counts(0); 3]);
+}
+
+/// Somebody writes the settings while the engine serves, breaks them, puts them right, and wants no pull requests any more.
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_tell_the_same_of_pull_requests_while_the_settings_change() {
+    let followed = |machine: &Machine| {
+        let gh = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/gh");
+        std::os::unix::fs::symlink(gh, machine.path("programs/gh")).unwrap();
+        let title = json!({
+            "isDraft": false, "number": 1, "title": "Water the beds", "updatedAt": "2026-05-01T10:00:00Z",
+            "url": "https://github.com/example/garden/pull/1",
+        });
+        let with = |more: &Value| {
+            let members = title.as_object().unwrap().iter().chain(more.as_object().unwrap());
+            Value::from_iter(members.map(|(name, value)| (name.clone(), value.clone())))
+        };
+        let found = with(&json!({ "repository": { "nameWithOwner": "example/garden" } }));
+        let shown = with(&json!({ "baseRefName": "main", "headRefName": "beds", "state": "OPEN" }));
+        std::fs::create_dir_all(machine.path("programs/example/garden")).unwrap();
+        let write = |name: &str, answer: &Value| std::fs::write(machine.path(name), format!("{answer}\n")).unwrap();
+        write("programs/token-of-active--author=@me", &json!([found]));
+        write("programs/example/garden/1", &shown);
+    };
+    let changes = [
+        (SETTINGS, Some("{")),
+        (SETTINGS, Some(r#"{ "github": { "enabled": "yes" } }"#)),
+        (SETTINGS, Some("{}")),
+        (SETTINGS, Some(r#"{ "github": { "enabled": false } }"#)),
+        (SETTINGS, None),
+    ];
+    let Told { known, runs, .. } = told_by_both(SourceId::GithubPullRequests, followed, &changes).await;
+    let counts: Vec<_> = known.iter().map(|known| known.counts.map(Option::unwrap)).collect();
+    assert_eq!(counts, [[1, 1], [1, 1], [1, 1], [1, 1], [0, 0], [0, 0]]);
+    // One that is switched off is not there to be run, until it is looked for again.
+    assert_eq!(runs.len(), 5, "{runs:?}");
 }
 
 /// The next look after the start is due after minutes.
