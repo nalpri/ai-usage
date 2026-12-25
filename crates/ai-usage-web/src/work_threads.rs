@@ -1,7 +1,11 @@
 //! `workThreads.list`.
 
+use std::error::Error;
+
+use ai_usage_contract::bounds;
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
+use ai_usage_contract::operation::Operation;
 use ai_usage_contract::refusal::{Family, Refusal};
 use ai_usage_contract::text::Instant;
 use ai_usage_contract::word::Word;
@@ -38,14 +42,19 @@ impl Answer<contract::List> for Services {
             .read_served(move |snapshot| threads::list(snapshot, &query, now))
             .await?
             .map_err(|error: StoreError| Failure::new(unread(error.reason()), error))?;
-        let answer = list_of(list).ok_or_else(|| {
-            Failure::new(
-                unavailable("The task data does not fit what this version can display; its output names the cause."),
-                "the store holds a number that no answer can name",
-            )
-        })?;
-        Encoded::of(&answer)
+        fitting(list_of(list))
     }
+}
+
+/// The answer, unless it is past what the contract allows. The page only learns that the output of the server says why.
+fn fitting<O: Operation>(answer: Option<O::Answer>) -> Result<Encoded<O>, Failure> {
+    let does_not_fit = |cause: Box<dyn Error + Send + Sync>| {
+        let message = "The task data does not fit what this version can display; its output names the cause.";
+        Failure::new(unavailable(message), cause)
+    };
+    let answer = answer.ok_or_else(|| does_not_fit("the store holds a number that no answer can name".into()))?;
+    bounds::check(&answer).map_err(|unbound| does_not_fit(unbound.into()))?;
+    Encoded::of(&answer)
 }
 
 fn unavailable(message: &'static str) -> Refusal {

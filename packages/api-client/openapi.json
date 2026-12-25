@@ -1753,7 +1753,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -1837,7 +1839,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -1858,7 +1862,8 @@
             "$ref": "#/components/schemas/RemainderSource"
           },
           "baseRef": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 640
           }
         },
         "additionalProperties": false
@@ -2351,7 +2356,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -2387,11 +2394,15 @@
         "properties": {
           "checkoutPath": {
             "type": ["string", "null"],
-            "description": "Null when a Session names an empty one."
+            "description": "Null when a Session names an empty one.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "key": {
             "type": "string",
-            "description": "The key of the branch or of the Session that led there."
+            "description": "The key of the branch or of the Session that led there.",
+            "maxLength": 640,
+            "minLength": 1
           },
           "lastSessionActivityAt": {
             "oneOf": [
@@ -2575,9 +2586,10 @@
           "pullRequestKeys": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 640,
+              "minLength": 1
             },
-            "description": "The keys of its own pull requests.",
             "maxItems": 64
           },
           "sessionCount": {
@@ -2587,7 +2599,9 @@
             "type": "string"
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1
           }
         },
         "additionalProperties": false
@@ -2605,9 +2619,10 @@
           "blockers": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
             },
-            "description": "What the operator has to settle before, as sentences. While there is one, the tasks cannot be combined.",
             "maxItems": 12
           },
           "issue": {
@@ -2635,7 +2650,9 @@
           },
           "ticketKey": {
             "type": "string",
-            "description": "`jira:<site>/<KEY>`"
+            "description": "`jira:<site>/<KEY>`",
+            "maxLength": 640,
+            "minLength": 1
           }
         },
         "additionalProperties": false
@@ -2766,7 +2783,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -2927,7 +2946,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -3248,7 +3269,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -3331,7 +3354,9 @@
           },
           "key": {
             "type": "string",
-            "description": "`jira:<site>/<KEY>`"
+            "description": "`jira:<site>/<KEY>`",
+            "maxLength": 640,
+            "minLength": 1
           }
         },
         "additionalProperties": false
@@ -3441,7 +3466,9 @@
         "required": ["key", "latest", "latestSuccessful"],
         "properties": {
           "key": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "latest": {
             "oneOf": [
@@ -3473,7 +3500,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -3537,7 +3566,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -3701,11 +3732,15 @@
         "required": ["key", "label"],
         "properties": {
           "key": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "label": {
             "type": "string",
-            "description": "`PR #12`"
+            "description": "`PR #12`",
+            "maxLength": 640,
+            "minLength": 1
           }
         },
         "additionalProperties": false
@@ -3716,7 +3751,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -3737,7 +3774,8 @@
             "$ref": "#/components/schemas/RemainderSource"
           },
           "baseRef": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 640
           }
         },
         "additionalProperties": false
@@ -3876,35 +3914,51 @@
             "$ref": "#/components/schemas/Instant"
           },
           "callId": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 640,
+            "minLength": 1
           },
           "detail": {
             "type": "string",
-            "description": "Why it is in this state, as a sentence."
+            "description": "Why it is in this state, as a sentence.",
+            "maxLength": 512,
+            "minLength": 1
           },
           "evidence": {
             "$ref": "#/components/schemas/RequestEvidence"
           },
           "harness": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "key": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "machineId": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "observedAt": {
             "$ref": "#/components/schemas/Instant"
           },
           "questionId": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 640,
+            "minLength": 1
           },
           "sessionKey": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "sourceSessionId": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "state": {
             "$ref": "#/components/schemas/RequestState"
@@ -3923,7 +3977,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -3980,7 +4036,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -4423,7 +4481,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -4928,7 +4988,9 @@
         ],
         "properties": {
           "key": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "latest": {
             "oneOf": [
@@ -4963,7 +5025,9 @@
             ]
           },
           "mergeStateStatus": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 640,
+            "minLength": 1
           },
           "role": {
             "oneOf": [
@@ -5588,7 +5652,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -6525,7 +6591,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -7771,7 +7839,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -7801,7 +7871,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -7833,7 +7905,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -7963,7 +8037,7 @@
               "$ref": "#/components/schemas/TaskReference"
             },
             "description": "The tasks that are combined into this one. Their links and their history are among its own.",
-            "maxItems": 7
+            "maxItems": 8
           },
           "delegatedSessionCount": {
             "$ref": "#/components/schemas/Count",
@@ -8090,7 +8164,9 @@
             ]
           },
           "key": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "kind": {
             "$ref": "#/components/schemas/LinkKind"
@@ -8138,18 +8214,23 @@
           },
           "machineId": {
             "type": "string",
-            "description": "The machine that this store is of."
+            "description": "The machine that this store is of.",
+            "maxLength": 640,
+            "minLength": 1
           },
           "nextCursor": {
             "type": ["string", "null"],
-            "description": "Null on the last page."
+            "description": "Null on the last page.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "projects": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 640,
+              "minLength": 1
             },
-            "description": "The projects of all tasks.",
             "maxItems": 200
           },
           "rows": {
@@ -8194,13 +8275,17 @@
           },
           "harness": {
             "type": ["string", "null"],
-            "description": "Null for a mark that is no Session."
+            "description": "Null for a mark that is no Session.",
+            "maxLength": 640,
+            "minLength": 1
           },
           "kind": {
             "$ref": "#/components/schemas/MarkKind"
           },
           "label": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 1000,
+            "minLength": 1
           },
           "source": {
             "oneOf": [
@@ -8307,7 +8392,9 @@
             "type": "string"
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1
           }
         },
         "additionalProperties": false
@@ -8388,7 +8475,9 @@
             ]
           },
           "doneReason": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
           },
           "followRevision": {
             "$ref": "#/components/schemas/Count",
@@ -8408,36 +8497,50 @@
             ]
           },
           "machineId": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "note": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 2000,
+            "minLength": 1
           },
           "objective": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
           },
           "origin": {
             "$ref": "#/components/schemas/TaskOrigin"
           },
           "originKey": {
             "type": ["string", "null"],
-            "description": "The key of what it was made from. Null for a task that the operator wrote."
+            "description": "The key of what it was made from. Null for a task that the operator wrote.",
+            "maxLength": 640,
+            "minLength": 1
           },
           "projectLabel": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 200,
+            "minLength": 1
           },
           "threadId": {
             "type": "string"
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1
           },
           "updatedAt": {
             "$ref": "#/components/schemas/Instant"
           },
           "waitingFor": {
             "type": ["string", "null"],
-            "description": "Only while it waits."
+            "description": "Only while it waits.",
+            "maxLength": 256,
+            "minLength": 1
           },
           "waitingOn": {
             "oneOf": [
@@ -8503,7 +8606,9 @@
             "$ref": "#/components/schemas/WaitKind"
           },
           "linkKey": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "since": {
             "$ref": "#/components/schemas/Instant"
@@ -8518,7 +8623,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -9035,7 +9142,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -9067,7 +9176,9 @@
         "properties": {
           "key": {
             "type": "string",
-            "description": "What it is about."
+            "description": "What it is about.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -9381,7 +9492,9 @@
             ]
           },
           "message": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "minLength": 1
           },
           "source": {
             "$ref": "#/components/schemas/TaskSource"
