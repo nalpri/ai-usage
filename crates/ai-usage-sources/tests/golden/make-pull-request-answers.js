@@ -93,7 +93,7 @@ const MEMBERS = {
   login: ['', ...LONG],
   mergeable: ['CONFLICTING', 'UNKNOWN', 'mergeable', ''],
   mergedAt: DATES,
-  mergeStateStatus: ['BLOCKED', ...TEXTS],
+  mergeStateStatus: ['BEHIND', 'BLOCKED', ...TEXTS],
   nameWithOwner: ['Example/Garden', 'example/gar_den.x', 'example', 'example/', '/garden', 'a/b/c', 'ex.ample/garden'],
   number: [0, -7, 7.5, 7, 1e21, '7'],
   reviewDecision: ['CHANGES_REQUESTED', ...TEXTS],

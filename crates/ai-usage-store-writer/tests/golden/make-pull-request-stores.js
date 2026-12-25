@@ -33,7 +33,9 @@ const [
   load('packages/report-core/src/session-vcs.ts'),
 ]);
 
-const [seed = '1', amount = '8'] = process.argv.slice(2);
+/** Its stores show a clock that was set back, two looks at one moment, and 80 things that happened. */
+const GOLDEN = '10';
+const [seed = GOLDEN, amount = '8'] = process.argv.slice(2);
 let state = seed;
 const random = () => {
   state = createHash('sha256').update(state).digest('hex');
@@ -102,11 +104,17 @@ const seen = () => ({
   updatedAt: date(),
   url: 'https://github.com/example/garden/pull/1',
 });
-/** The clock goes on, stands still for a while, and is set back now and then. */
+/** The clock goes on, stands still for a while, and is set back now and then, by an hour before some of the last looks. */
 let clock = NOW - 86_400_000;
-const looks = () => {
+let last = [];
+const looks = (step) => {
+  if (step % 12 === 5) {
+    // Each one a second time, at the very same moment.
+    return last.map((look) => ({ ...look, accountLabel: 'gardener' }));
+  }
+  clock -= step % 12 === 11 ? pick([0, 3_600_000]) : 0;
   const links = new Map(times(1 + below(4), link).map((one) => [keyOf(one).toLowerCase(), one]));
-  return [...links.values()].map((one) => {
+  last = [...links.values()].map((one) => {
     clock += pick([0, 1, 1, 1, 3, 9, -2, -30]) * 1000;
     const outcome = random() < 0.65 ? 'observed' : pick(UNSEEN);
     return {
@@ -120,6 +128,7 @@ const looks = () => {
       outcomeMessage: outcome === 'observed' ? pick([null, 'Status history unavailable: gh failed']) : 'gh timed out',
     };
   });
+  return last;
 };
 
 /** Rows of what names pull requests. A store has a wrong value now and then, and never more than one of them. */
@@ -435,12 +444,12 @@ try {
     const dbPath = path.join(home, String(index), 'usage-store.sqlite');
     await runPromise(initializeUsageStore({ dbPath }));
     const steps = [];
-    for (const observations of times(seed === '1' ? 12 : 30, looks)) {
+    for (const observations of times(seed === GOLDEN ? 12 : 30, looks)) {
       await runPromise(importPullRequestObservations({ dbPath, observations }));
       const reader = new Database(dbPath, { readonly: true });
       const rows = reader.query('SELECT * FROM pull_request_observations ORDER BY id').values();
       reader.close(true);
-      steps.push({ observations, rows: seed === '1' && steps.length < 11 ? rows.map(([row]) => row) : rows });
+      steps.push({ observations, rows: seed === GOLDEN && steps.length < 11 ? rows.map(([row]) => row) : rows });
     }
     const named = { ...tasks(), ...report(), ...desktop() };
     const database = new Database(dbPath);
