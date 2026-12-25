@@ -59,11 +59,19 @@ pub async fn run<Judgement>(
             .ok_or(ProcessError::Closed)?
             .code()
             .ok_or(ProcessError::Signalled)?,
-        output: String::from_utf8(ended.output).map_err(|_| ProcessError::Undecodable)?,
+        output: text_of(ended.output)?,
         judged_errors: ended
             .errors
             .and_then(|errors| judge_errors(&String::from_utf8_lossy(&errors))),
     })
+}
+
+/// Without the mark that tells the order of its bytes, which is no part of a text.
+fn text_of(mut output: Vec<u8>) -> Result<String, ProcessError> {
+    if output.starts_with("\u{feff}".as_bytes()) {
+        output.drain(..'\u{feff}'.len_utf8());
+    }
+    String::from_utf8(output).map_err(|_| ProcessError::Undecodable)
 }
 
 struct Ended {

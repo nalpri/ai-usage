@@ -93,7 +93,13 @@ impl Rule {
 
 fn is_utc(text: &str) -> bool {
     let written = text.parse().ok().map(|at: Timestamp| Instant::from(at).to_string());
-    written.is_some_and(|written| written == text || written.strip_suffix(".000Z") == text.strip_suffix('Z'))
+    written.is_some_and(|written| {
+        let is_short = || {
+            text.strip_suffix('Z')
+                .is_some_and(|text| written.strip_suffix(".000Z") == Some(text))
+        };
+        written == text || is_short()
+    })
 }
 
 /// Whether each of these columns has a value that its rule accepts.

@@ -7,7 +7,7 @@
 mod known;
 
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::pull_request::{Checks, PullRequest, PullRequestLook, Role, State};
+use ai_usage_domain::pull_request::{Checks, MAX_MILESTONES, PullRequest, PullRequestLook, Role, State};
 use ai_usage_store::{StoreError, StoreFailure};
 use rusqlite::{Connection, params};
 
@@ -19,18 +19,25 @@ const IMPORT: &str = "importPullRequestObservations";
 /// Looks that stay of one pull request.
 const RETAINED: u32 = 5;
 
-/// Stores looks at pull requests, no two at the same one, in one transaction.
+/// Stores looks at pull requests, no two at the same one, in one transaction. One that tells of more than can be stored
+/// leaves everything as it is.
 pub fn import_looks(writer: &mut StoreWriter, looks: &[PullRequestLook]) -> Result<(), StoreError> {
+    let looks: Vec<_> = looks.iter().filter(|look| is_storable(look)).collect();
     writer.transaction(IMPORT, |store| {
-        for look in looks {
+        for look in &looks {
             insert(store, look)?;
         }
         // Only now, so that no row takes the number of one that was deleted meanwhile.
-        for look in looks {
+        for look in &looks {
             retain(store, look)?;
         }
         Ok(())
     })
+}
+
+fn is_storable(look: &PullRequestLook) -> bool {
+    let history = look.found.as_ref().ok().and_then(|found| found.history.as_ref());
+    history.is_none_or(|history| history.items.len() <= MAX_MILESTONES)
 }
 
 /// Of two looks from one moment the first one stays.

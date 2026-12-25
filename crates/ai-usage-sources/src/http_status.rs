@@ -1,5 +1,6 @@
 //! The HTTP status in what a program of a provider prints when it was refused.
 
+use ai_usage_domain::usage_row::exact_count;
 use serde_json::Value;
 
 /// The status that a body holds under one of its usual names: itself, or the part of it that tells of the error.
@@ -16,7 +17,7 @@ pub(crate) fn http_status(body: &Value) -> Option<u16> {
 fn status_of(value: &Value) -> Option<u16> {
     let status = match value {
         Value::String(text) if text.len() == 3 && text.bytes().all(|byte| byte.is_ascii_digit()) => text.parse().ok(),
-        Value::Number(number) => number.as_u64().and_then(|status| u16::try_from(status).ok()),
+        Value::Number(number) => exact_count(number).and_then(|status| u16::try_from(status).ok()),
         Value::String(_) | Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
     };
     status.filter(|status| (100..=599).contains(status))
@@ -38,6 +39,8 @@ mod tests {
                 Some(403),
             ),
             (json!({ "response": { "httpStatus": "599" } }), Some(599)),
+            (json!({ "status": 401.0 }), Some(401)),
+            (json!({ "status": 4.04e2 }), Some(404)),
             (json!({ "status": 99 }), None),
             (json!({ "status": 600 }), None),
             (json!({ "status": "0404" }), None),

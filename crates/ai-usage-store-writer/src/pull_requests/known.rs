@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use ai_usage_domain::desktop_session::{MAX_ID, MAX_SHORT};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input;
-use ai_usage_domain::pull_request::PullRequestLink;
+use ai_usage_domain::pull_request::{MAX_MILESTONES, PullRequestLink};
 use ai_usage_domain::work_link;
 use ai_usage_platform::time_zone;
 use ai_usage_store::{StoreError, StoreFailure};
@@ -31,8 +31,6 @@ const READ_REPORTED: &str = "queryServedSessionPullRequestLinks";
 /// The pull requests that are taken from the report, and the Sessions that say one is theirs.
 const MAX_REPORTED: usize = 200;
 const MAX_DECLARED: usize = 500;
-/// What can have happened to one, as far as it is read: 50 reviews and 30 other events.
-const MAX_MILESTONES: usize = 80;
 
 /// Pull requests that something names, each one once, the ones named last first.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -84,7 +82,8 @@ pub fn task_links(writer: &mut StoreWriter, machine_id: &str, most: usize) -> Re
     })
 }
 
-/// Those that Claude Desktop lists for the Sessions that did something in the last two weeks.
+/// Those that Claude Desktop lists for the Sessions that did something in the last two weeks. It may list what names no
+/// pull request, which counts among these all the same.
 pub fn desktop_links(writer: &mut StoreWriter, machine_id: &str, now: Timestamp) -> Result<Linked, StoreError> {
     let since = Instant::from(now.checked_sub(LATELY).unwrap_or(Timestamp::MIN));
     writer.transaction(READ_DESKTOP, |store| {

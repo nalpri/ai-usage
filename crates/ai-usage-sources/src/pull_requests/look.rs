@@ -1,7 +1,9 @@
 //! The looks at pull requests, one after the other.
 
 use ai_usage_domain::json_input;
-use ai_usage_domain::pull_request::{GITHUB, MAX_MESSAGE, PullRequest, PullRequestLink, PullRequestLook, Role, Unseen};
+use ai_usage_domain::pull_request::{
+    GITHUB, MAX_LINKS, MAX_MESSAGE, PullRequest, PullRequestLink, PullRequestLook, Role, Unseen,
+};
 use ai_usage_domain::text::{cut, trimmed};
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::process::ProcessError;
@@ -12,7 +14,8 @@ use tokio_util::sync::CancellationToken;
 use super::answers::{DETAIL_QUERY, Detail, FIELDS, View};
 use super::{Gh, SIGNED_OUT, TOKEN, trouble};
 
-/// Looks at these pull requests with a login of `gh`, or with the active one. No two of them are the same.
+/// Looks at these pull requests with a login of `gh`, or with the active one, and at no more than the first [`MAX_LINKS`].
+/// No two of them are the same. A link that can name none has no look.
 ///
 /// Whatever is wrong with one of them is what the look at it found. When something is wrong that the next ones would meet
 /// too, they are not asked about, and their looks say so: a machine without a network waits once. `None` when it was
@@ -34,7 +37,8 @@ pub async fn look_at(
         found: Err(Unseen::Disabled),
         message: Some("host not supported in this version".to_owned()),
     };
-    let (known, others): (Vec<_>, Vec<_>) = links.iter().partition(|(link, _)| link.host == GITHUB);
+    let sound = links.iter().filter(|(link, _)| link.is_sound()).take(MAX_LINKS);
+    let (known, others): (Vec<_>, Vec<_>) = sound.partition(|(link, _)| link.host == GITHUB);
     let mut looks: Vec<PullRequestLook> = others.into_iter().map(look).collect();
     if known.is_empty() {
         return Some(looks);
@@ -173,11 +177,12 @@ async fn why_unseen(gh: &Gh<'_>, link: &PullRequestLink) -> Failure {
             return Failure::of_one(Unseen::Invalid, format!("gh follow-up REST read {}", trouble(error)));
         }
     };
-    if trimmed(&answer.output).is_empty() {
+    let output = trimmed(&answer.output);
+    if output.is_empty() {
         let message = "gh exited 1 without output (network failure or not found)";
         return Failure::of_all(Unseen::Network, message);
     }
-    let Ok(body) = json_input::from_str::<Value>(&answer.output) else {
+    let Ok(body) = json_input::from_str::<Value>(output) else {
         return Failure::of_one(Unseen::Invalid, "gh follow-up REST read returned an unreadable body");
     };
     if answer.exit_code == 0 {

@@ -186,7 +186,7 @@ fn listed(pull_request: &Value) -> Option<ListedPullRequest> {
         .and_then(Value::as_number)
         .and_then(exact_count)?;
     Some(ListedPullRequest {
-        link: PullRequestLink::new(text("host")?, text("repository")?, number)?,
+        link: PullRequestLink::listed(text("host")?, text("repository")?, number),
         is_own: pull_request.get("own").and_then(Value::as_bool).unwrap_or(false),
     })
 }

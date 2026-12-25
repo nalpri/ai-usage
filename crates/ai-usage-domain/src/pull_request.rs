@@ -13,6 +13,8 @@ use crate::text::{is_longer, trimmed};
 pub const GITHUB: &str = "github.com";
 /// The pull requests that one run looks at.
 pub const MAX_LINKS: usize = 40;
+/// What can have happened to one, as far as it is stored: 50 reviews and 30 other events.
+pub const MAX_MILESTONES: usize = 80;
 
 /// The UTF-16 units of a title, a branch, a login and the like.
 pub const MAX_NAME: usize = 256;
@@ -36,14 +38,26 @@ pub struct PullRequestLink {
 impl PullRequestLink {
     /// `None` when these name no pull request.
     pub fn new(host: &str, repository: &str, number: u64) -> Option<Self> {
-        let (host, repository) = (trimmed(host).to_lowercase(), trimmed(repository));
-        let is_named = !host.is_empty() && !is_longer(&host, MAX_NAME);
-        let is_repository = !is_longer(repository, MAX_NAME) && is_repository(repository);
-        (is_named && is_repository && (1..=LARGEST_INTEGER).contains(&number)).then(|| Self {
-            host,
-            repository: repository.to_owned(),
+        let link = Self::listed(host, repository, number);
+        link.is_sound().then_some(link)
+    }
+
+    /// As a list has it that somebody else keeps. It may name no pull request.
+    pub fn listed(host: &str, repository: &str, number: u64) -> Self {
+        Self {
+            host: trimmed(host).to_lowercase(),
+            repository: trimmed(repository).to_owned(),
             number,
-        })
+        }
+    }
+
+    /// Whether there can be such a pull request.
+    pub fn is_sound(&self) -> bool {
+        !self.host.is_empty()
+            && !is_longer(&self.host, MAX_NAME)
+            && !is_longer(&self.repository, MAX_NAME)
+            && is_repository(&self.repository)
+            && (1..=LARGEST_INTEGER).contains(&self.number)
     }
 
     /// From the key of a link of a task: `host/owner/name#number`.
@@ -306,6 +320,11 @@ mod tests {
                 "{host} {repository} {number}"
             );
         }
+        let listed = PullRequestLink::listed(" GitHub.com ", " allotment ", 7);
+        assert_eq!(
+            (listed.key().as_str(), listed.is_sound()),
+            ("github.com/allotment#7", false)
+        );
         let long = |units: usize| format!("g/{}", "a".repeat(units - 2));
         assert!(PullRequestLink::new(GITHUB, &long(MAX_NAME), 1).is_some());
         assert_eq!(PullRequestLink::new(GITHUB, &long(MAX_NAME + 1), 1), None);
