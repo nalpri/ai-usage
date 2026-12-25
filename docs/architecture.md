@@ -308,11 +308,17 @@ command with its name. The engine takes the file away once it has read it, and t
 web server does if the engine did not. A preview gives a proof that holds for this
 file and for the store as it is. The import with that proof is one transaction, or
 nothing, and the report is published after it. A store that then has more than
-50,000 Sessions keeps them, and the report stays the one from before. An export of
-Cursor is not taken in yet, and `/sync` says so beside its button.
+50,000 Sessions keeps them, and the report stays the one from before.
 
-The command line has `quota`, `report`, `machine`, `projects`, `merge` and
-`snapshot`. Every other command exits with status 64 before it touches anything.
+An export of Cursor takes that way as well, from `/sync` or from
+`ai-usage cursor import`. The engine keeps a copy below the installation, private to
+its owner, and reads the histories of Cursor after it. A file that somebody handed
+over has a turn in the queue of the sources that read histories: none of them runs
+and no report is published until it is taken in. So a run that is asked for
+afterwards finds the copy, and no database is closed that a source reads just then.
+
+The command line has `quota`, `report`, `machine`, `projects`, `merge`, `snapshot`
+and `cursor`. Every other command exits with status 64 before it touches anything.
 `merge` reads the names and the groups that people gave their projects from the
 served revision, when there is one, and never makes a store. `snapshot`, and
 `merge` and `projects list` with `--local`, have the engine read the histories
@@ -326,11 +332,9 @@ whole before it is written, because its widest price decides on the width of a
 column. Of JSON and CSV, 2 MB wait for whoever reads the output. A reader that is
 slower than that holds the read of the store back for five seconds in all. Then the
 rest of the document is kept in memory, so that the engine can clean its journal up.
-The engine that is asked to read the histories refuses before it reads any when
-it found one that it has no source for. The command then exits with status 64 as
-well, because a report or a file without a source looks like a whole one. An
-engine that keeps running goes by its last look: a history that came since then
-is missed until it looks again, as by the TypeScript engine. When the report
+The engine has every source that Sessions come from. One that keeps running goes by
+its last look: a history that came since then is missed until it looks again, as by
+the TypeScript engine. When the report
 cannot be published, also for Sessions that were stored before, the engine keeps
 serving the last one, and a command that asks for a fresh one fails. An engine
 that was started for this command tells the reason. With one that keeps running
