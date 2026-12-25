@@ -400,38 +400,16 @@ mod tests {
             worked.command("/work/one", "10:15", 70);
             let (run, mut progress) = run_of(SOURCE);
             let cancellation = run.cancellation.clone();
-            let store = &worked.machine.host.store;
-            let stopping = async {
-                let mut reach = async |phase| while progress.recv().await.unwrap().1.phase != phase {};
-                reach(ProgressPhase::Normalizing).await;
-                // It has its turn before the savings, and keeps them waiting.
-                let (go_on, may_go_on) = std::sync::mpsc::channel();
-                let before = store.write(move |_| {
-                    may_go_on.recv().unwrap();
-                    Ok(())
-                });
-                let mut before = Box::pin(before);
-                assert!(futures_util::poll!(&mut before).is_pending());
-                reach(ProgressPhase::Importing).await;
-                if !is_stored {
-                    cancellation.cancel();
-                }
-                let (end, has_ended) = std::sync::mpsc::channel();
-                let after = store.write(move |_| {
-                    cancellation.cancel();
-                    end.send(()).unwrap();
-                    Ok(())
-                });
-                let mut after = Box::pin(after);
-                assert!(futures_util::poll!(&mut after).is_pending());
-                go_on.send(()).unwrap();
-                // The run has the same thread, so it hears of its savings when it is stopped already.
-                has_ended.recv().unwrap();
-                before.await.unwrap();
-                after.await.unwrap();
-            };
-            let (result, ()) = tokio::join!(Arc::clone(&worked.source).run(run), stopping);
-            assert_eq!(result, Err(RunFailure::Stopped));
+            let mut running = Arc::clone(&worked.source).run(run);
+            let turn = worked.machine.until_it_imports(&mut running, &mut progress).await;
+            if !is_stored {
+                cancellation.cancel();
+            }
+            turn.end().await;
+            // The store does one thing after the other. The run is not polled until this one is done.
+            worked.machine.host.store.write(|_| Ok(())).await.unwrap();
+            cancellation.cancel();
+            assert_eq!(running.await, Err(RunFailure::Stopped));
             assert_eq!(worked.saved().len(), usize::from(is_stored));
             assert_eq!(worked.counts().await, (1, 1, true));
             assert_eq!(worked.counts().await, (1, 1, false));
