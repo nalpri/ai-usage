@@ -285,14 +285,16 @@ const REVISION = {
   private_capture_fingerprint: 'c'.repeat(64),
   revision: '00000000-0000-4000-8000-000000000001',
 };
-/** Two rows may be of one Session. A large report names more than are taken from it, 16 in each row. */
+/** Two rows may be of one Session. A large report names more than are taken from it, 16 in each row, and its last row is
+    of the Session of the first one and names the same. */
 const SAME = id();
 const report = (isLarge) => {
-  const rows = times(isLarge ? 13 : below(10), (ordinal) => {
+  const many = times(13, (row) => times(16, (index) => addressOf({ ...link(), number: 100 + row * 16 + index })));
+  const rows = times(isLarge ? 14 : below(10), (ordinal) => {
     const urls = isLarge
-      ? times(16, (index) => addressOf({ ...link(), number: 100 + ordinal * 16 + index }))
+      ? many[ordinal % 13]
       : times(below(4), () => (random() < 0.6 ? addressOf(link()) : pick(RECORDED)));
-    const vcs = pick([null, contextOf(urls), contextOf(urls)]);
+    const vcs = isLarge ? contextOf(urls) : pick([null, contextOf(urls), contextOf(urls)]);
     return {
       machine_id: pick(MACHINES),
       ordinal,
@@ -300,7 +302,8 @@ const report = (isLarge) => {
       row_id: String(ordinal),
       sort_date: longAgo(),
       source_authority: pick(['local-observed', 'local-observed', 'local-observed', 'portable-opaque']),
-      source_row_json: JSON.stringify(session(vcs, pick([null, SAME, id()]))),
+      source_row_json: JSON.stringify(session(vcs, isLarge && ordinal % 13 === 0 ? SAME : pick([null, SAME, id()]))),
+      ...(isLarge ? { machine_id: MACHINES[0], sort_date: NOW, source_authority: 'local-observed' } : {}),
     };
   });
   return {
