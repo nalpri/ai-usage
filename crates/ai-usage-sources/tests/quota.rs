@@ -855,6 +855,11 @@ async fn opencode_fails_with_the_reasons_of_the_reference() {
         ("say '{\"data\":1e400}'", MalformedResult),
         ("say 1e400", MalformedResult),
         ("say '{\"data\":null}'", AuthRequired),
+        // One mark is no part of the text. A second one is.
+        (
+            "printf '\\357\\273\\277\\357\\273\\277'; say '{\"data\":null}'",
+            MalformedResult,
+        ),
     ] {
         let error = Client::new(LiveQuota::OpenCode, behaviour).read().await.unwrap_err();
         assert_eq!(error.reason, reason, "{behaviour}: {error}");
