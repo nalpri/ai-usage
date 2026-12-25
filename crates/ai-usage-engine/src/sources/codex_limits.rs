@@ -213,6 +213,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_goes_on_past_the_rollouts_that_it_knows() {
+        let machine = machine_with(reading(0)).await;
+        for minute in 1..25 {
+            let rollout = format!(".codex/sessions/2026/07/15/rollout-{minute}.jsonl");
+            fs::write(machine.path(rollout), reading(minute)).unwrap();
+        }
+        for count in [20, 25] {
+            run_at(&machine, NOW).await;
+            assert_eq!(stored(&machine).await, (count, count));
+        }
+    }
+
+    #[tokio::test]
     async fn a_place_that_nobody_can_read_is_told_once_and_the_rollout_read_again() {
         let machine = machine_with(reading(1)).await;
         run_at(&machine, NOW).await;

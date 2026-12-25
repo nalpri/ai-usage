@@ -233,11 +233,8 @@ impl LimitsPass {
         let (position, first_left_out) = (lines.position, lines.first_left_out);
         self.files_left -= 1;
         self.bytes_left = self.bytes_left.saturating_sub(whole.bytes);
-        if whole.oversized > 0 {
-            let most_bytes = u64::try_from(self.budget.record_bytes).unwrap_or(u64::MAX);
-            return Err(HistoryFault::TooLarge(most_bytes).at(path));
-        }
-        // The last line need not end. Any other difference would give the readings names that the plain file did not give.
+        // The last line need not end. Any other difference, as after a line that was too long, would give the readings names
+        // that the plain file did not give.
         if whole.carriage_returns > 0 || !(position == whole.bytes || position == whole.bytes + 1) {
             let why = "where its lines stood in the plain file is not known";
             return Err(HistoryFault::Archive(why.to_owned()).at(path));

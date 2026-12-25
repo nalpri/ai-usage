@@ -332,24 +332,35 @@ fn a_cut_text_counts_as_it_was_and_is_stored_with_the_replacement_character() {
 fn a_cursor_that_cannot_be_read_is_forgotten_and_told_once() {
     let directory = TempDir::new().unwrap();
     let (mut writer, path) = new_store(&directory);
-    let source = |source_key: &str| QuotaSourceKey {
-        provider_key: "codex".to_owned(),
-        machine_id: "machine-one".to_owned(),
+    let source = |provider_key: &str, machine_id: &str, source_key: &str| QuotaSourceKey {
+        provider_key: provider_key.to_owned(),
+        machine_id: machine_id.to_owned(),
         source_key: source_key.to_owned(),
     };
     let then = "2026-07-15T10:00:00Z".parse().unwrap();
     let set = |writer: &mut StoreWriter, source: &QuotaSourceKey, key: &str, cursor: &str| {
         record_attempt(writer, source, key, true, then).unwrap();
         let sql = format!(
-            "UPDATE provider_quota_source_state SET cursor_json = {cursor} WHERE source_key = ? AND cursor_key = ?"
+            "UPDATE provider_quota_source_state SET cursor_json = {cursor}
+             WHERE provider_key = ? AND machine_id = ? AND source_key = ? AND cursor_key = ?"
         );
         writer
             .transaction("change", |transaction| {
-                Ok(transaction.execute(&sql, [&source.source_key, key])?)
+                let row = [&source.provider_key, &source.machine_id, &source.source_key, key];
+                Ok(transaction.execute(&sql, row)?)
             })
             .unwrap();
     };
-    let rollouts = source("codex-rollout");
+    // The places of others come first.
+    for other in [
+        source("claude", "machine-one", "codex-rollout"),
+        source("codex", "machine-a", "codex-rollout"),
+        source("codex", "machine-one", "another"),
+    ] {
+        set(&mut writer, &other, "a place", r#"'{"offset":7}'"#);
+        set(&mut writer, &other, "no JSON", "'{'");
+    }
+    let rollouts = source("codex", "machine-one", "codex-rollout");
     for (key, cursor) in [
         ("a place", r#"'{"offset":5}'"#),
         ("nothing", "NULL"),
@@ -360,7 +371,6 @@ fn a_cursor_that_cannot_be_read_is_forgotten_and_told_once() {
     ] {
         set(&mut writer, &rollouts, key, cursor);
     }
-    set(&mut writer, &source("another"), "no JSON", "'{'");
 
     let keys = ["a place", "nothing", "a null", "no JSON", "bytes", "unknown"].map(str::to_owned);
     let now = "2026-07-15T11:00:00Z".parse().unwrap();
@@ -373,16 +383,18 @@ fn a_cursor_that_cannot_be_read_is_forgotten_and_told_once() {
         assert_eq!(known, expected.map(|(key, cursor)| (key.to_owned(), cursor)));
     }
     let store = StoreSnapshot::open(&path).unwrap();
-    let query = "SELECT group_concat(source_key || ' ' || cursor_key, ', ') FROM (
-                   SELECT * FROM provider_quota_source_state
+    let query = "SELECT group_concat(place, ', ') FROM (
+                   SELECT concat_ws(' ', provider_key, machine_id, source_key, cursor_key) AS place
+                   FROM provider_quota_source_state
                    WHERE updated_at = '2026-07-15T11:00:00.000Z' AND cursor_json IS NULL
-                     AND last_success_at = '2026-07-15T10:00:00.000Z' ORDER BY cursor_key)";
+                     AND last_success_at = '2026-07-15T10:00:00.000Z' ORDER BY place)";
     let cleared: String = store
         .read("cleared", |connection| {
             Ok(connection.query_row(query, [], |row| row.get(0))?)
         })
         .unwrap();
-    assert_eq!(cleared, "codex-rollout bytes, codex-rollout no JSON");
+    let own = "codex machine-one codex-rollout";
+    assert_eq!(cleared, format!("{own} bytes, {own} no JSON"));
 }
 
 #[test]

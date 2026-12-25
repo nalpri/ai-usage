@@ -160,6 +160,7 @@ const LINES = [
   line(at(0), limits()).replace('{', '{"other":[01],'),
   line(at(0), limits()).replace('{', '{"other":"a\u0007b",'),
   line(at(0), null, { info: { more: 'here', rate_limits: limits() } }).replace('"here"', nested(200)),
+  line(at(0), limits(), { info: 'here' }).replace('"here"', nested(200)),
   // Of what is repeated, the last one counts.
   line(at(0), limits()).replace('{', '{"payload":{"rate_limits":{}},"timestamp":5,'),
   `${line(at(0), limits()).slice(0, -1)},"payload":{"more":1}}`,
@@ -255,6 +256,16 @@ const reading = (used, minutes = used) => `${line(at(minutes), limits({ primary:
 const brief = (minutes) => `{"timestamp":${NOW - minutes * 60_000},"payload":{"rate_limits":{}}}\n`;
 const filler = (bytes) => [[`${'x'.repeat(1023)}\n`, Math.ceil(bytes / 1024)]];
 const MIB = 1024 * 1024;
+/** A file whose last reading ends with its last byte. */
+const endingAt = (bytes) => {
+  const rest = bytes - reading(1).length - reading(2).length;
+  return [
+    [reading(1), 1],
+    [`${'x'.repeat(1023)}\n`, Math.floor(rest / 1024)],
+    [`${'x'.repeat((rest % 1024) - 1)}\n`, 1],
+    [reading(2), 1],
+  ];
+};
 const many = (length, make) => Array.from({ length }, (_, index) => make(index));
 
 /** The passes that always are the same: what changes before each of them. */
@@ -310,6 +321,18 @@ const FIXED = [
       { files: [] },
     ],
   },
+  ...[0, 1].map((more) => ({
+    name: `as many bytes as a pass reads, and ${more} more`,
+    passes: [{ files: [partsOf(ONE, endingAt(2 * MIB + more)), plain(TWO, reading(3))] }, { files: [] }, { files: [] }],
+  })),
+  {
+    name: 'more archives than a pass reads',
+    passes: [
+      { files: many(22, (index) => packed(`2026/07/01/rollout-${index}.jsonl`, reading(index))) },
+      { files: [] },
+      { files: [] },
+    ],
+  },
   {
     name: 'more bytes than a pass reads',
     passes: [
@@ -357,6 +380,7 @@ const FIXED = [
     ['the start of a letter', { name: ONE, bytes: `${Buffer.from(reading(1)).toString('hex')}61c3`, modified: NOW }],
     ['a line in an archive that is too long', packed(ONE, `${reading(1)}${'x'.repeat(32 * MIB + 1)}\n`)],
     ['an archive with a carriage return', packed(ONE, reading(1).replace('\n', '\r\n'))],
+    ['an archive with one between its lines', packed(ONE, reading(1).replace('\n', '\r\n') + reading(2).trimEnd())],
     ['an archive with a mark of the order of bytes', packed(ONE, `\ufeff${reading(1)}`)],
     ['an archive that is damaged', { ...packed(ONE, reading(1)), bytes: packed(ONE, reading(1)).bytes.slice(0, -8) }],
     ['an archive of nothing', packed(ONE, '')],
@@ -393,14 +417,17 @@ const FIXED = [
         { offset: '0' },
         { offset: -1 },
         { offset: 0.5 },
-        { offset: 0, size: null },
-        { offset: 0, mtimeMs: 'x' },
-        { offset: 0, mtimeMs: 0 },
-        { offset: 0, awaitingAppend: false, decodedBytes: null },
-        { offset: 0, awaitingAppend: null },
-        { offset: 0, awaitingAppend: true },
-        { offset: 0, decodedBytes: 1.5 },
-        { offset: 0, more: 'of a later version' },
+        // From its second line on, unless the place is none.
+        ...[
+          { size: null },
+          { mtimeMs: 'x' },
+          { mtimeMs: 0 },
+          { awaitingAppend: false, decodedBytes: null },
+          { awaitingAppend: null },
+          { awaitingAppend: true },
+          { decodedBytes: 1.5 },
+          { more: 'of a later version' },
+        ].map((damage) => ({ offset: reading(1).length, ...damage })),
         { offset: 1e6 },
         { offset: reading(1).length, size: 1 },
         { offset: reading(1).length, decodedBytes: undefined },

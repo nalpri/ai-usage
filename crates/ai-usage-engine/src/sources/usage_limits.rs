@@ -404,6 +404,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_codex_has_limits_in_its_history() {
+        let machine = Fixture::new().await;
+        std::fs::create_dir_all(machine.path(".codex/sessions")).unwrap();
+        std::fs::write(machine.path(".codex/sessions/rollout-one.jsonl.zst"), "no archive").unwrap();
+        for (quota, is_read) in [
+            (LiveQuota::Codex, true),
+            (LiveQuota::Claude, false),
+            (LiveQuota::OpenCode, false),
+        ] {
+            let source = UsageLimits::new(quota, machine.at("2026-07-15T12:00:00Z"));
+            let (run, _progress) = run_of(source.source());
+            let mut step = run.within.step(events::REFRESH_QUOTA);
+            let refreshed = source.refresh(&run, &mut step).await.unwrap();
+            assert_eq!(refreshed.backfill.has_failed, is_read, "{:?}", source.source());
+        }
+    }
+
+    #[test]
+    fn a_history_that_was_not_read_is_told_beside_what_the_provider_said() {
+        let refreshed = |failure, has_failed, latest| Refreshed {
+            latest,
+            failure,
+            has_stored: false,
+            has_forgotten: true,
+            backfill: Backfill {
+                has_failed,
+                unlisted: 1,
+                ..Backfill::default()
+            },
+        };
+        for (failure, has_failed, latest, outcome) in [
+            (None, false, 0, Outcome::Success),
+            (Some(QuotaErrorReason::Unsupported), false, 0, Outcome::Success),
+            (None, true, 1, Outcome::Degraded),
+            (None, true, 0, Outcome::Failure),
+            (Some(QuotaErrorReason::MalformedResult), false, 1, Outcome::Degraded),
+        ] {
+            assert_eq!(refreshed(failure, has_failed, latest).outcome(), outcome);
+        }
+        let told = refreshed(Some(QuotaErrorReason::Unsupported), true, 1);
+        let told: Vec<String> = told.warnings(&LiveQuota::Codex.provider()).collect();
+        let beginnings = [
+            "The Codex CLI is unavailable",
+            "Codex backfill read only",
+            "Codex backfill could not advance",
+            "Codex quota cursor could not be read",
+        ];
+        assert_eq!(told.len(), beginnings.len());
+        for (told, beginning) in told.iter().zip(beginnings) {
+            assert!(told.starts_with(beginning), "{told}");
+        }
+    }
+
+    #[tokio::test]
     async fn an_answer_that_the_store_refuses_is_a_failure_of_the_provider() {
         let machine = Fixture::new().await;
         let source = UsageLimits::new(LiveQuota::Codex, machine.at("2026-07-15T12:00:00Z"));

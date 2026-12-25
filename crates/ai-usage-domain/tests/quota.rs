@@ -3,6 +3,7 @@
 
 use ai_usage_domain::json_input::from_str;
 use ai_usage_domain::quota::codex::{is_availability_window, window_model};
+use ai_usage_domain::quota::codex_rollout::RolloutLimits;
 use ai_usage_domain::quota::observation::QuotaObservation;
 use ai_usage_domain::quota::reading::Reading;
 use ai_usage_domain::quota::status::{ProviderStatus, QuotaHead, without_superseded_heads};
@@ -209,4 +210,14 @@ fn a_confirmation_without_an_offset_is_a_time_of_the_machine() {
     // Six in the morning there is ten o'clock in UTC.
     assert_eq!(heads("2026-07-15T06:00:00"), 1);
     assert_eq!(heads("2026-07-15T06:00:01"), 2);
+}
+
+#[test]
+fn a_machine_with_a_blank_name_has_none_in_the_readings_of_a_rollout() {
+    let line = r#"{"timestamp":"2026-07-15T10:00:00Z","payload":{"rate_limits":{"primary":{"used_percent":5}}}}"#;
+    let oldest: jiff::Timestamp = "2026-07-01T00:00:00Z".parse().unwrap();
+    for (name, expected) in [(" \u{a0}", Value::Null), (" Own ", json!(" Own "))] {
+        let limits = RolloutLimits::new("machine".to_owned(), Some(name.to_owned()), oldest, TimeZone::UTC).unwrap();
+        assert_eq!(limits.read(line).unwrap().stored_value()["machineLabel"], expected);
+    }
 }
