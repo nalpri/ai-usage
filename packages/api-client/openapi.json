@@ -4097,7 +4097,9 @@
           },
           "reason": {
             "type": "string",
-            "description": "Why, as a sentence."
+            "description": "Why, as a sentence.",
+            "maxLength": 512,
+            "minLength": 1
           }
         },
         "additionalProperties": false
@@ -5055,21 +5057,27 @@
         "properties": {
           "actor": {
             "type": ["string", "null"],
-            "description": "Who did it, when GitHub says so."
+            "description": "Who did it, when GitHub says so.",
+            "maxLength": 640,
+            "minLength": 1
           },
           "at": {
             "$ref": "#/components/schemas/Instant"
           },
           "key": {
             "type": "string",
-            "description": "The key of the link to it."
+            "description": "The key of the link to it.",
+            "maxLength": 640,
+            "minLength": 1
           },
           "kind": {
             "$ref": "#/components/schemas/PullRequestStep"
           },
           "label": {
             "type": "string",
-            "description": "`PR #12`"
+            "description": "`PR #12`",
+            "maxLength": 640,
+            "minLength": 1
           },
           "title": {
             "type": ["string", "null"],
@@ -6708,11 +6716,15 @@
         "required": ["command", "cwd", "kind"],
         "properties": {
           "command": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "cwd": {
             "type": ["string", "null"],
-            "description": "The directory in which the harness finds the Session. Null when no source names it."
+            "description": "The directory in which the harness finds the Session. Null when no source names it.",
+            "maxLength": 4096,
+            "minLength": 1
           },
           "kind": {
             "type": "string",
@@ -7869,7 +7881,9 @@
         "required": ["harness", "title"],
         "properties": {
           "harness": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "title": {
             "type": ["string", "null"],
@@ -8413,9 +8427,10 @@
           "acknowledgedRemainders": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
             },
-            "description": "What the operator saw undone and accepted when the task ended.",
             "maxItems": 16
           },
           "at": {
@@ -8438,10 +8453,14 @@
             "$ref": "#/components/schemas/EventKind"
           },
           "linkKey": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 640,
+            "minLength": 1
           },
           "reason": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 2000,
+            "minLength": 1
           },
           "threadId": {
             "type": "string",
@@ -8789,7 +8808,9 @@
             "maxLength": 1000
           },
           "harness": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "lastInstruction": {
             "type": ["string", "null"],
@@ -8808,10 +8829,14 @@
             ]
           },
           "linkKey": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "machineId": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "nativeRequests": {
             "type": "array",
@@ -8831,7 +8856,9 @@
             ]
           },
           "projectLabel": {
-            "type": ["string", "null"]
+            "type": ["string", "null"],
+            "maxLength": 640,
+            "minLength": 1
           },
           "question": {
             "type": ["string", "null"],
@@ -8851,7 +8878,9 @@
             "description": "Whether it is at work. No source tells it today, so this is null."
           },
           "sourceSessionId": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
           },
           "spanMs": {
             "oneOf": [

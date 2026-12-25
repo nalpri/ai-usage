@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
-use super::{NativeRequest, PullRequestStep, Task, TaskLink, TaskReference, WorkSource};
+use super::{NativeRequest, PullRequestStep, Task, TaskLink, TaskReference, WorkSource, texts};
 use crate::choice::choice;
 use crate::number::{Amount, Count};
 use crate::operation::{Access, Operation};
@@ -103,6 +103,7 @@ pub struct TaskSession {
     pub ended_at: Option<Instant>,
     #[schema(required, max_length = 1000)]
     pub first_prompt: Option<String>,
+    #[schema(min_length = 1, max_length = 640)]
     pub harness: String,
     /// No source tells it today, so this is null.
     #[schema(required, max_length = 1000)]
@@ -110,13 +111,15 @@ pub struct TaskSession {
     /// The Session that started it.
     #[schema(required)]
     pub launched_by: Option<SessionStarter>,
+    #[schema(min_length = 1, max_length = 640)]
     pub link_key: String,
+    #[schema(min_length = 1, max_length = 640)]
     pub machine_id: String,
     #[schema(max_items = 64)]
     pub native_requests: Vec<NativeRequest>,
     #[schema(required)]
     pub origin: Option<StartedBy>,
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 640)]
     pub project_label: Option<String>,
     /// What it still waits for, in one text.
     #[schema(required, max_length = 1000)]
@@ -128,6 +131,7 @@ pub struct TaskSession {
     /// Whether it is at work. No source tells it today, so this is null.
     #[schema(required)]
     pub running: Option<bool>,
+    #[schema(min_length = 1, max_length = 640)]
     pub source_session_id: String,
     /// The milliseconds between its start and its end.
     #[schema(required)]
@@ -140,6 +144,7 @@ pub struct TaskSession {
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionStarter {
+    #[schema(min_length = 1, max_length = 640)]
     pub harness: String,
     #[schema(required, max_length = 1000)]
     pub title: Option<String>,
@@ -156,9 +161,10 @@ choice!(
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ResumeCommand {
+    #[schema(min_length = 1, max_length = 4096)]
     pub command: String,
     /// The directory in which the harness finds the Session. Null when no source names it.
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 4096)]
     pub cwd: Option<String>,
     #[schema(inline)]
     pub kind: CliResume,
@@ -176,6 +182,7 @@ pub struct NoResume {
     #[schema(inline)]
     pub kind: NoCommand,
     /// Why, as a sentence.
+    #[schema(min_length = 1, max_length = 512)]
     pub reason: String,
 }
 
@@ -190,16 +197,16 @@ pub enum NoCommand {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskEvent {
     /// What the operator saw undone and accepted when the task ended.
-    #[schema(max_items = 16)]
+    #[schema(schema_with = texts::<16, 512>)]
     pub acknowledged_remainders: Vec<String>,
     pub at: Instant,
     pub event_id: String,
     #[schema(required)]
     pub from_state: Option<FollowState>,
     pub kind: EventKind,
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 640)]
     pub link_key: Option<String>,
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 2000)]
     pub reason: Option<String>,
     /// The task that it happened to. That is another one when it happened to a task that is combined into this one.
     pub thread_id: String,
@@ -212,13 +219,15 @@ pub struct TaskEvent {
 #[serde(deny_unknown_fields)]
 pub struct PullRequestEvent {
     /// Who did it, when GitHub says so.
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 640)]
     pub actor: Option<String>,
     pub at: Instant,
     /// The key of the link to it.
+    #[schema(min_length = 1, max_length = 640)]
     pub key: String,
     pub kind: PullRequestStep,
     /// `PR #12`
+    #[schema(min_length = 1, max_length = 640)]
     pub label: String,
     #[schema(required, max_length = 1000)]
     pub title: Option<String>,
