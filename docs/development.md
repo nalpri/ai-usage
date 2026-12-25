@@ -261,6 +261,14 @@ bun crates/ai-usage-store-writer/tests/typescript/branches.js golden
 cargo test --package ai-usage-store-writer --test branches -- --include-ignored
 ```
 
+The same after a change to `work-thread-seeding.ts`, `work-thread-waits.ts`, `work-thread-combination.ts` or
+`work-thread-rows.ts`, or to `work-thread-seeds.ts` of `report-core`, which give pull requests to tasks:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/pull-request-tasks.js golden
+cargo test --package ai-usage-store-writer --test pull_request_tasks -- --include-ignored
+```
+
 After a change to `session-launch-edge-store.ts` there:
 
 ```sh
@@ -316,6 +324,15 @@ The Skills that a Session was offered, and the ones that its commands read
 (`packages/local-machine/src/codex-skill-observation.ts`), are compared with it. A command that shows a rule about them
 belongs in `codex-fixed-skills.js`. The commands that read files, and what their flags take, are the table in
 `codex_sessions/skills/flags.rs`: a command with a flag that is not in it tells of no Skill.
+
+The limits that the same rollouts hold are read apart from the Sessions, a little in each pass
+(`packages/local-collectors/src/codex-quota-history.ts`). A form of a line, or of a file between two passes, belongs in
+the fixed ones of `make-codex-limits.js`:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-codex-limits.js
+cargo test -p ai-usage-sources --test codex_limits -- --include-ignored
+```
 
 `opencode_sessions` does the same for homes with databases of OpenCode. A home of your own belongs in
 `opencode-fixed-homes.js`, and the engine keeps what it read of a database with its price here too:

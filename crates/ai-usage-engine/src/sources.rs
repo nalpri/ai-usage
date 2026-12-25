@@ -5,15 +5,18 @@
 
 mod checkouts;
 mod claude_sessions;
+mod codex_limits;
 mod codex_sessions;
 mod codex_work;
 mod cursor_sessions;
 mod desktop_sessions;
+mod desktop_targets;
 mod executor_capabilities;
 #[cfg(test)]
 mod fixture;
 mod not_ported;
 mod opencode_sessions;
+mod pull_requests;
 mod recorded_skills;
 mod rtk_savings;
 mod session_rows;
@@ -24,6 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::error::ConfigError;
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_control::source_control::{Availability, Progress, Reason, ReasonCode, Warning};
@@ -40,14 +44,16 @@ use tokio_util::sync::CancellationToken;
 use crate::own_machine::OwnMachine;
 use crate::store::{Store, WriteError};
 use crate::{events, report};
-use checkouts::{Checkouts, LookedAt};
+use checkouts::Checkouts;
 use claude_sessions::ClaudeSessions;
 use codex_sessions::CodexSessions;
 use cursor_sessions::CursorSessions;
 use desktop_sessions::DesktopSessions;
+use desktop_targets::LookedAt;
 use executor_capabilities::ExecutorCapabilities;
 use not_ported::NotPorted;
 use opencode_sessions::OpencodeSessions;
+use pull_requests::PullRequests;
 use rtk_savings::RtkSource;
 use usage_limits::UsageLimits;
 
@@ -83,7 +89,7 @@ fn source(id: SourceId, host: Arc<Host>, looked_at: LookedAt) -> Arc<dyn Source>
         SourceId::ExecutorsCapabilities => return Arc::new(ExecutorCapabilities::new(host)),
         SourceId::RtkSavings => return Arc::new(RtkSource::new(host)),
         SourceId::CheckoutsStatus => return Arc::new(Checkouts::new(host, looked_at)),
-        SourceId::GithubPullRequests => not_ported::pull_requests,
+        SourceId::GithubPullRequests => return Arc::new(PullRequests::new(host, looked_at)),
         SourceId::JiraIssues => not_ported::jira_issues,
     };
     Arc::new(NotPorted::new(id, host, look))
@@ -116,6 +122,22 @@ impl Host {
             WriteError::Closed => RunFailure::Stopped,
             WriteError::Store(_) => RunFailure::Failed(events::of_write(&error)),
         })
+    }
+
+    /// The same for a run that may have been stopped. This is asked where nothing comes between the answer and the change.
+    async fn write_unless_stopped<T: Send + 'static>(
+        &self,
+        run: &Run,
+        work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, RunFailure> {
+        let cancellation = run.cancellation.clone();
+        let written = self.write(move |writer| {
+            if cancellation.is_cancelled() {
+                return Ok(None);
+            }
+            work(writer).map(Some)
+        });
+        written.await?.ok_or(RunFailure::Stopped)
     }
 }
 
@@ -214,15 +236,30 @@ pub(crate) struct RunReport {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RunFailure {
-    /// The input was there when the source was detected, and is not any more.
-    InputGone,
-    /// The run reads settings that make no sense. Somebody has to put them right.
-    Misconfigured,
+    /// There is nothing to collect, and why.
+    Unavailable(ReasonCode, &'static str),
+    /// The run reads settings that make no sense, or cannot be read. Somebody has to put them right. What failed is for the
+    /// log of events.
+    Misconfigured(Cause),
     /// Why, for the log of events. The journal knows it already.
     Failed(Cause),
     TimedOut,
     /// The run was cancelled.
     Stopped,
+}
+
+impl RunFailure {
+    /// The input was there when the source was detected, and is not any more.
+    pub(crate) const INPUT_GONE: Self = Self::Unavailable(
+        ReasonCode::RunUnavailable,
+        "The supported local input is no longer available.",
+    );
+}
+
+impl From<ConfigError> for RunFailure {
+    fn from(error: ConfigError) -> Self {
+        Self::Misconfigured(events::of_configuration(&error))
+    }
 }
 
 impl From<HistoryError> for RunFailure {
