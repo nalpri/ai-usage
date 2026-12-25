@@ -35,6 +35,8 @@ export interface CheckContext {
 }
 
 export interface Check {
+  /** The deliberate faults that it puts in, by their names. */
+  readonly faults?: readonly string[];
   readonly id: string;
   /** It repeats at length what other checks sample, or it depends on real time. A fast run leaves it out. */
   readonly isLeftOutOfFastRun?: true;
