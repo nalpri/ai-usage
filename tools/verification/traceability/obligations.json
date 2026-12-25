@@ -504,7 +504,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 264,
+      "covered": 275,
       "pending": 0
     },
     "cli.command": {
@@ -3055,7 +3055,15 @@
       },
       "workThreads.detail": {
         "evidence": {
-          "answer": ["web.work/seen"],
+          "answer": [
+            "web.work/seen",
+            "web.work/rules-readings",
+            "web.work/rules-checkouts",
+            "web.work/rules-requests",
+            "web.work/rules-figures",
+            "web.work/rules-sessions",
+            "web.work/rules-facts"
+          ],
           "effects": ["web.work/reads-change-nothing"],
           "refusal": ["web.work/refusals"]
         },
@@ -3073,7 +3081,12 @@
             "web.work/requests",
             "web.work/figures",
             "web.work/together",
-            "web.work/sources"
+            "web.work/seven-days",
+            "web.work/sources",
+            "web.work/rules-order",
+            "web.work/rules-found",
+            "web.work/rules-together",
+            "web.work/rules-sources"
           ],
           "effects": ["web.work/reads-change-nothing"],
           "refusal": ["web.work/refusals"]

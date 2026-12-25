@@ -1,6 +1,5 @@
 import { canonicalJson, type JsonValue } from '../digest';
 import { type Observation, recordOf, valueAt } from '../replay/action';
-import { LABEL } from '../replay/opaque';
 import { listIn, type Row } from './projections';
 
 /** What a question of an action was answered, by the name of the question. */
@@ -21,9 +20,9 @@ const at = (value: JsonValue, ...keys: readonly string[]): JsonValue => valueAt(
 const moment = (value: JsonValue | undefined): JsonValue =>
   typeof value === 'string' ? value.replace('2026-07-', '').replace(':00.000Z', '') : (value ?? null);
 
-/** Short values in one line of text. Which Session one names follows from what stands beside it. */
-const line = (...told: readonly (JsonValue | undefined)[]): string =>
-  told.map((value) => String(value ?? '-').replaceAll(LABEL, '…')).join(' ');
+/** Short values in one line of text. */
+export const line = (...told: readonly (JsonValue | undefined)[]): string =>
+  told.map((value) => String(value ?? '-')).join(' ');
 
 export const tasksIn = (list: JsonValue | undefined): Row[] => listIn(list ?? null, ['rows']);
 export const titleOf = (task: Row): string => String(at(task, 'thread', 'title'));
@@ -37,9 +36,9 @@ export const byTitle = (list: JsonValue | undefined, describe: (task: Row) => Js
       .filter(([, told]) => !(told === null || (Array.isArray(told) && told.length === 0))),
   );
 
-/** The first and the last thing that happened in it. */
+/** Which one it is, and the first and the last thing that happened in it. */
 export const activityOf = (task: Row): string =>
-  line(titleOf(task), moment(task.firstActivityAt), moment(task.lastActivityAt));
+  line(titleOf(task), moment(task.firstActivityAt), moment(task.lastActivityAt), at(task, 'thread', 'threadId'));
 
 /** Where a task stands, what is next and since when it waits, and then everything that is left. */
 export const readingOf = ({ reading = null }: Row): string[] => [
@@ -95,11 +94,16 @@ export const figuresOf = ({ delegatedSessionCount, runningSessions, sessionCount
     ? null
     : { sessions: line(sessionCount, delegatedSessionCount, runningSessions), ...(volume as Row) };
 
-/** A Session of a task, and then those below it. */
+/** A Session of a task with what it takes to go on with it, and then those below it. */
 const episodeOf = (episode: Row): string[] => [
-  line(episode.title, episode.harness, episode.origin, 'running', episode.running),
-  line(moment(episode.startedAt), moment(episode.endedAt), episode.spanMs, episode.activeMs),
-  line(at(episode, 'resume', 'command') ?? at(episode, 'resume', 'reason'), at(episode, 'resume', 'cwd')),
+  line(
+    episode.title,
+    episode.harness,
+    episode.origin,
+    at(episode, 'resume', 'command') ?? at(episode, 'resume', 'reason'),
+    at(episode, 'resume', 'cwd'),
+  ),
+  line(moment(episode.startedAt), moment(episode.endedAt), episode.spanMs, episode.activeMs, episode.running),
   ...listIn(episode, ['children']).flatMap((child) =>
     episodeOf(child).map((told) => line('  below', at(child, 'launchedBy', 'title'), told)),
   ),
@@ -149,3 +153,7 @@ export const sourcesIn = (answer: JsonValue | undefined): string[] =>
   listIn(answer ?? null, ['sources']).map(({ lastRunAt, message, source, state }) =>
     line(source, state, moment(lastRunAt), message),
   );
+
+/** What the one question of an action was answered, or the first of them. */
+export const pageIn = (observation: Observation, action: string): JsonValue =>
+  answersByName({ page: null }, observation, action).page ?? null;

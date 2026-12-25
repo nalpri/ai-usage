@@ -1,26 +1,25 @@
 import type { JsonValue } from '../digest';
 import { type ProcedureCall, type ProductAction, valueAt } from '../replay/action';
 import type { Row } from '../scenarios/projections';
-import { webWork } from '../scenarios/web-work';
+import { DETAILS, LISTS, REFUSED, webWork } from '../scenarios/web-work';
 import { titleOf } from '../scenarios/work-answers';
 import type { Mutation } from './mutation';
 
 type Change = (told: Row) => Row;
 
-/** The place of the list of all open tasks among what `listed` asks. */
-const OPEN = 4;
-/** The places of these tasks among what `seen` asks. */
-const [UNKNOWN, MERGED, SEVERAL_SESSIONS] = [1, 3, 5];
+/** The place of a question among those that an action asks. */
+const placeOf = (name: string, asked: object): number => Object.keys(asked).indexOf(name);
 
-/** The answer with something else in one of those it consists of. */
-const answering =
+/** One of the answers to an action is another one. */
+const answered =
   (index: number, change: Change) =>
   (answer: JsonValue): JsonValue => ({
     ...(answer as Row),
-    answers: (valueAt(answer, ['answers']) as Row[]).map((one, position) =>
-      position === index ? { ...one, value: change((one.value ?? {}) as Row) } : one,
-    ),
+    answers: (valueAt(answer, ['answers']) as Row[]).map((one, position) => (position === index ? change(one) : one)),
   });
+/** One of them says something else. */
+const answering = (index: number, change: Change) =>
+  answered(index, (one) => ({ ...one, value: change((one.value ?? {}) as Row) }));
 const at =
   (field: string, change: (value: JsonValue) => JsonValue): Change =>
   (told) => ({
@@ -37,7 +36,8 @@ const inTask = (title: string, change: Change): Change =>
     'rows',
     inEach((task) => (titleOf(task) === title ? change(task) : task)),
   );
-const listing = (change: Change) => ({ action: 'listed', change: answering(OPEN, change), kind: 'answer' }) as const;
+const listing = (change: Change) =>
+  ({ action: 'listed', change: answering(placeOf('open', LISTS), change), kind: 'answer' }) as const;
 
 /** The same questions, with something else in the input of one of them. */
 const asking =
@@ -55,27 +55,43 @@ const asking =
 
 const LISTED = { 'parity.result': ['listed'] } as const;
 const SEEN = { 'parity.result': ['seen'] } as const;
+/** What the store with a task for each rule tells, in the lists and of each task by itself. */
+const RULES = { 'parity.result': ['rules listed', 'rules seen'] } as const;
 
-/**
- * The server of the pages is built beforehand, so that these faults are in what it is asked and in what it answers, and
- * not in its source.
- */
+/** The server of the pages runs what was built of its source, and so a fault of its source is in that. */
+const BUILT = 'apps/web/.output-build/sveltekit/server/chunks';
+const inBuilt = (file: string, from: string, to: string) =>
+  ({ file: `${BUILT}/${file}.js`, from, kind: 'source', to }) as const;
+
 export const WORK_MUTATIONS: readonly Mutation[] = [
   {
-    // It was looked at on the fifth, and changed on the fourth.
-    fault: listing(
-      inTask(
-        'Read long ago',
-        at('lastActivityAt', () => '2026-07-05T09:00:00.000Z'),
-      ),
+    fault: inBuilt(
+      'reader',
+      "MAX(COALESCE(updated_at, ''), COALESCE(merged_at, '')",
+      "MAX(observed_at, COALESCE(updated_at, ''), COALESCE(merged_at, '')",
     ),
     id: 'look-at-a-source-counts-as-activity',
-    invariants: ['order'],
-    parity: LISTED,
+    invariants: ['found', 'order', 'pages', 'readings', 'rules-order', 'seen', 'tabs'],
+    parity: {
+      'parity.result': [
+        'an old report',
+        'first page',
+        'last page',
+        'listed',
+        'next page',
+        'rules listed',
+        'searched',
+        'with rows nobody can read',
+      ],
+    },
     scenario: webWork,
   },
   {
-    fault: { action: 'listed', change: asking(1, { project: 'example/shop' }), kind: 'confusion' },
+    fault: {
+      action: 'listed',
+      change: asking(placeOf('of a project', LISTS), { project: 'example/shop' }),
+      kind: 'confusion',
+    },
     id: 'spelling-of-a-project-does-not-count',
     invariants: ['tabs'],
     parity: LISTED,
@@ -89,21 +105,29 @@ export const WORK_MUTATIONS: readonly Mutation[] = [
     scenario: webWork,
   },
   {
-    fault: {
-      action: 'searched',
-      change: answering(
-        3,
-        at('rows', () => []),
-      ),
-      kind: 'answer',
-    },
-    id: 'name-of-a-session-finds-no-task',
-    invariants: ['found'],
-    parity: { 'parity.result': ['searched'] },
+    fault: inBuilt('reader', 'instr(lower(t.title), lower(?)) > 0', "t.title LIKE '%' || ? || '%'"),
+    id: 'percent-sign-stands-for-any-letters',
+    invariants: ['rules-found'],
+    parity: { 'parity.result': ['rules listed'] },
     scenario: webWork,
   },
   {
-    fault: { action: 'refused', change: asking(0, { search: null }), kind: 'confusion' },
+    fault: inBuilt(
+      'reader',
+      'ON a.machine_id = t.machine_id AND a.kind = l.kind AND a.link_key',
+      'ON a.kind = l.kind AND a.link_key',
+    ),
+    id: 'request-as-another-machine-saw-it-counts',
+    invariants: ['rules-order'],
+    parity: { 'parity.result': ['rules listed'] },
+    scenario: webWork,
+  },
+  {
+    fault: {
+      action: 'refused',
+      change: asking(placeOf('a cursor of another search', REFUSED), { search: null }),
+      kind: 'confusion',
+    },
     id: 'cursor-of-another-question-is-taken',
     invariants: ['refusals'],
     parity: { 'parity.result': ['refused'] },
@@ -128,27 +152,33 @@ export const WORK_MUTATIONS: readonly Mutation[] = [
     scenario: webWork,
   },
   {
-    fault: listing(
-      inTask(
-        'Answer a question of Claude',
-        inside(['reading', 'situation', 'remainders'], (left) => [(left as Row[])[0] ?? null, ...(left as Row[])]),
-      ),
+    // One about the request with the number 99, which nobody linked, and another that names it by its address.
+    fault: inBuilt(
+      'work-thread-situation',
+      'references.every((number) => number !== void 0 && numbers.has(number)) && qualified.every((url) => url !== void 0 && urls.has(url))',
+      'references.length >= 0 && qualified.length >= 0',
     ),
     id: 'question-about-another-request-is-left-to-answer',
-    invariants: ['readings'],
-    parity: LISTED,
+    invariants: ['readings', 'rules-readings'],
+    parity: { 'parity.result': ['first page', 'listed', 'rules listed', 'rules seen', 'seen'] },
     scenario: webWork,
   },
   {
-    fault: listing(
-      inTask(
-        'Nobody came back',
-        inside(['reading', 'band'], () => 'yours'),
-      ),
+    fault: inBuilt(
+      'work-thread-situation',
+      'states.includes("MERGED") ? "merged" : "closed"',
+      'states.every((state) => state === "MERGED") ? "merged" : "closed"',
     ),
-    id: 'silent-task-is-not-dormant',
-    invariants: ['readings'],
-    parity: LISTED,
+    id: 'request-that-was-given-up-hides-the-merged-one',
+    invariants: ['rules-readings'],
+    parity: RULES,
+    scenario: webWork,
+  },
+  {
+    fault: inBuilt('work-thread-situation', '> 6048e5) remainders.push', '> 8640e5) remainders.push'),
+    id: 'source-read-nine-days-ago-is-as-good-as-new',
+    invariants: ['rules-readings', 'seven-days'],
+    parity: { 'parity.result': ['a minute later', 'rules listed', 'rules seen'] },
     scenario: webWork,
   },
   {
@@ -161,30 +191,21 @@ export const WORK_MUTATIONS: readonly Mutation[] = [
     scenario: webWork,
   },
   {
-    fault: listing(
-      inTask(
-        'Answer a question of Codex',
-        at(
-          'nativeRequests',
-          inEach((request) => (request.state === 'withdrawn' ? { ...request, state: 'open' } : request)),
-        ),
-      ),
-    ),
-    id: 'withdrawn-question-stays-open',
-    invariants: ['requests'],
-    parity: LISTED,
+    fault: inBuilt('work-thread-read', 'if (archived) return {', 'if (false) return {'),
+    id: 'question-of-a-session-that-was-put-away-stays-open',
+    invariants: ['rules-readings', 'rules-requests'],
+    parity: RULES,
     scenario: webWork,
   },
   {
-    fault: listing(
-      inTask(
-        'What it cost',
-        inside(['volume', 'apiValue', 'unpricedFreshTokens'], () => 0),
-      ),
+    fault: inBuilt(
+      'work-thread-view',
+      'if (volume?.rootOwnedCandidate && rootMeasuredInTask) rootOwnedSessions++;\n\telse if',
+      'if',
     ),
-    id: 'tokens-without-a-price-are-not-told',
-    invariants: ['figures', 'seen'],
-    parity: LISTED,
+    id: 'fork-that-its-root-paid-counts-as-well',
+    invariants: ['rules-figures'],
+    parity: RULES,
     scenario: webWork,
   },
   {
@@ -200,54 +221,58 @@ export const WORK_MUTATIONS: readonly Mutation[] = [
     scenario: webWork,
   },
   {
-    fault: listing(inside(['combineSuggestions', 'items'], inEach(at('blockers', () => [])))),
-    id: 'task-with-a-note-can-be-combined',
-    invariants: ['together'],
-    parity: LISTED,
+    fault: inBuilt('work-thread', 'if (intent === "review") reasons.push({', 'if (false) reasons.push({'),
+    id: 'review-can-be-combined',
+    invariants: ['rules-together'],
+    parity: { 'parity.result': ['rules listed'] },
     scenario: webWork,
   },
   {
-    fault: listing(
-      at(
-        'sources',
-        inEach((source) => (source.state === 'unauthenticated' ? { ...source, state: 'failed' } : source)),
-      ),
-    ),
-    id: 'source-that-was-refused-only-failed',
-    invariants: ['sources'],
-    parity: LISTED,
+    fault: inBuilt('work-thread-read', '|| observations.some((item) => item?.outcome === "unauthenticated")', ''),
+    id: 'source-that-refused-one-request-only-failed',
+    invariants: ['rules-sources'],
+    parity: { 'parity.result': ['an old report', 'with rows nobody can read'] },
     scenario: webWork,
   },
   {
-    fault: {
-      action: 'seen',
-      change: answering(
-        MERGED,
-        at('factEvents', (events) => [
-          ...(events as Row[]),
-          { ...(events as Row[]).at(-1), actor: 'synthetic-owner', kind: 'pull-request-closed' },
-        ]),
-      ),
-      kind: 'answer',
-    },
+    fault: inBuilt('work-thread-read', 'var MERGE_CLOSURE_WINDOW_MS = 6e4;', 'var MERGE_CLOSURE_WINDOW_MS = 0;'),
     id: 'merge-is-also-a-closing',
-    invariants: ['seen'],
-    parity: SEEN,
+    invariants: ['rules-facts'],
+    parity: RULES,
+    scenario: webWork,
+  },
+  {
+    fault: inBuilt(
+      'work-thread-read',
+      'return canRoot(linkKey) && (parent === void 0 || !episodes.has(parent));',
+      'return canRoot(linkKey);',
+    ),
+    id: 'session-stands-below-another-one-and-beside-it',
+    invariants: ['rules-sessions'],
+    parity: RULES,
+    scenario: webWork,
+  },
+  {
+    fault: inBuilt(
+      'work-thread-read',
+      '|| links.some((link) => link.key === linkKey && link.detachedAt !== null))) jiraIssues',
+      ')) jiraIssues',
+    ),
+    id: 'ticket-that-was-taken-away-comes-back-with-the-branch',
+    invariants: ['rules-checkouts', 'rules-order'],
+    parity: RULES,
     scenario: webWork,
   },
   {
     fault: {
       action: 'seen',
-      change: answering(SEVERAL_SESSIONS, at('episodes', inEach(at('children', () => [])))),
+      change: answered(placeOf('a task that nobody knows', DETAILS), (one) => ({
+        ...one,
+        status: 404,
+        value: { code: 'NOT_FOUND', data: {}, defined: true, message: 'Synthetic refusal' },
+      })),
       kind: 'answer',
     },
-    id: 'session-hides-those-below-it',
-    invariants: ['seen'],
-    parity: SEEN,
-    scenario: webWork,
-  },
-  {
-    fault: { action: 'seen', change: asking(UNKNOWN, { threadId: 'unknown' }), kind: 'confusion' },
     id: 'task-that-nobody-knows-is-a-failure',
     invariants: ['seen'],
     parity: SEEN,
