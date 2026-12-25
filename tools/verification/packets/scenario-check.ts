@@ -45,4 +45,5 @@ export const scenarioCheck = (packet: string, scenario: Scenario): Check => ({
       fixtureSha256: first.fixtureSha256,
     });
   },
+  scenario: scenario.id,
 });

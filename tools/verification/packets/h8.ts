@@ -78,6 +78,7 @@ const standInPasses: Check = {
 };
 
 const detectsCandidateMutations = comparingCheck({
+  faults: CANDIDATE_MUTATIONS.map(({ id }) => id),
   id: 'H8.detects-candidate-mutations',
   isLeftOutOfFastRun: true,
   kind: 'challenge',

@@ -35,7 +35,7 @@ export interface CheckContext {
 }
 
 export interface Check {
-  /** The deliberate faults that it puts in, by their names. */
+  /** The faults of `faults/` that it puts in, by their names. */
   readonly faults?: readonly string[];
   readonly id: string;
   /** It repeats at length what other checks sample, or it depends on real time. A fast run leaves it out. */
@@ -43,6 +43,8 @@ export interface Check {
   /** A challenge injects one fault and passes only when the named detector rejects it. */
   readonly kind: 'challenge' | 'requirement';
   readonly run: (context: CheckContext) => Promise<CheckReport>;
+  /** The scenario that it holds the reference to, by its name. */
+  readonly scenario?: string;
   /** Past this, the check is given up without a verdict. */
   readonly timeoutMs?: number;
 }
