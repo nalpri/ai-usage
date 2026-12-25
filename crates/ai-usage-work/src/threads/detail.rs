@@ -156,7 +156,7 @@ fn note_omitted(source: &mut SourceStatus) {
     if source.state == TaskSourceState::Ok {
         source.state = TaskSourceState::Truncated;
     }
-    source.message = Some(match source.message.take() {
+    source.message = Some(match source.message.take().filter(|message| !message.is_empty()) {
         Some(message) => format!("{message} {OMITTED}"),
         None => OMITTED.to_owned(),
     });
