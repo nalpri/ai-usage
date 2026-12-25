@@ -113,7 +113,7 @@ fn whole(key: &str) -> Option<&str> {
 }
 
 /// `KEY-number`
-fn is_jira_issue(text: &str) -> bool {
+pub(crate) fn is_jira_issue(text: &str) -> bool {
     text.split_once('-').is_some_and(|(project, number)| {
         project.len() >= 2
             && project.starts_with(|character: char| character.is_ascii_uppercase())

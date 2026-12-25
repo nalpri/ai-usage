@@ -10,8 +10,8 @@ use ai_usage_platform::process::environment::Environment;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::answers::{instant_of, whole_number};
-use super::{Gh, SIGNED_OUT, TOKEN, trouble};
+use super::{GH, Gh, SIGNED_OUT, TOKEN};
+use crate::client_answers::{instant_of, whole_number};
 use crate::http_status::http_status;
 
 /// The most that one search gives.
@@ -32,36 +32,6 @@ pub struct Found {
     pub is_truncated: bool,
     /// Why the searches ended early. What was found until then counts.
     pub failure: Option<SearchFailure>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SearchFailure {
-    pub outcome: SearchOutcome,
-    pub message: String,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SearchOutcome {
-    Invalid,
-    Network,
-    NotFound,
-    Timeout,
-    Unauthenticated,
-    /// `gh` is not there.
-    Unavailable,
-}
-
-impl SearchOutcome {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Invalid => "invalid",
-            Self::Network => "network",
-            Self::NotFound => "not-found",
-            Self::Timeout => "timeout",
-            Self::Unauthenticated => "unauthenticated",
-            Self::Unavailable => "unavailable",
-        }
-    }
 }
 
 /// Searches with a login of `gh`, or with the active one, in the repositories of these owners, or in all without any.
@@ -125,22 +95,7 @@ fn is_owned(link: &PullRequestLink, owners: &[String]) -> bool {
 
 /// What a call printed that went well.
 fn output_of(answer: Result<Completed<()>, ProcessError>) -> Result<String, SearchFailure> {
-    let answer = answer.map_err(|error| {
-        let (outcome, trouble) = match error {
-            ProcessError::Unavailable | ProcessError::Refused => (SearchOutcome::Unavailable, trouble(error)),
-            ProcessError::TimedOut => (SearchOutcome::Timeout, "timed-out"),
-            ProcessError::OutputLimit
-            | ProcessError::Signalled
-            | ProcessError::OutputHeld
-            | ProcessError::Undecodable
-            | ProcessError::Closed
-            | ProcessError::Cancelled => (SearchOutcome::Invalid, trouble(error)),
-        };
-        SearchFailure {
-            outcome,
-            message: format!("gh discovery {trouble}"),
-        }
-    })?;
+    let answer = answer.map_err(|error| SearchFailure::of_call(GH, error))?;
     if answer.exit_code == 0 {
         return Ok(answer.output);
     }
@@ -151,10 +106,7 @@ fn output_of(answer: Result<Completed<()>, ProcessError>) -> Result<String, Sear
         Some(404) => SearchOutcome::NotFound,
         _ => SearchOutcome::Network,
     };
-    Err(SearchFailure {
-        outcome,
-        message: format!("gh discovery {} (exit {})", outcome.as_str(), answer.exit_code),
-    })
+    Err(SearchFailure::of_status(GH, outcome, answer.exit_code))
 }
 
 /// Reads the list that `gh search prs --json` prints. `None` when one of it is not what was asked for.

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::fmt::{self, Write as _};
 
 /// Without the blanks at both ends, as `String.trim` leaves it: a byte order mark is one, and U+0085 is none.
 pub fn trimmed(text: &str) -> &str {
@@ -45,6 +46,73 @@ pub fn cut(text: &str, units: usize) -> Cow<'_, str> {
             Cow::Owned(format!("{start}\u{fffd}"))
         }
         Some(start) => Cow::Borrowed(start),
+    }
+}
+
+/// A text that JavaScript cut and wrote into JSON: the half of a character that this may leave at the end is told apart,
+/// where [`cut`] gives U+FFFD.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CutText {
+    text: String,
+    /// The first unit of the pair that the end fell into.
+    half: Option<u16>,
+}
+
+impl CutText {
+    /// The first `units` UTF-16 units.
+    pub fn new(text: &str, units: usize) -> Self {
+        let mut length = 0;
+        for (end, character) in text.char_indices() {
+            length += character.len_utf16();
+            if length > units {
+                let mut pair = [0; 2];
+                character.encode_utf16(&mut pair);
+                return Self {
+                    text: text.get(..end).unwrap_or_default().to_owned(),
+                    half: (length == units + 1 && character.len_utf16() == 2).then_some(pair[0]),
+                };
+            }
+        }
+        Self {
+            text: text.to_owned(),
+            half: None,
+        }
+    }
+
+    /// Without the blanks that the cut left at its end.
+    pub fn trimmed(self) -> Self {
+        if self.half.is_some() {
+            return self;
+        }
+        Self {
+            text: self.text.trim_end_matches(is_blank).to_owned(),
+            half: None,
+        }
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.half.is_none()
+    }
+
+    /// As `JSON.stringify` writes it, with the half as `\ud83c`.
+    pub fn json(&self) -> Result<String, serde_json::Error> {
+        let mut json = crate::json_output::to_string(&self.text)?;
+        if let Some(half) = self.half {
+            json.pop();
+            json.push_str(&format!("\\u{half:04x}\""));
+        }
+        Ok(json)
+    }
+}
+
+/// As SQLite holds it: U+FFFD for the half.
+impl fmt::Display for CutText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.text)?;
+        if self.half.is_some() {
+            formatter.write_char('\u{fffd}')?;
+        }
+        Ok(())
     }
 }
 

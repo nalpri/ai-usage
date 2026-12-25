@@ -19,7 +19,7 @@ use ai_usage_platform::process::{ProcessCommand, ProcessError};
 use tokio_util::sync::CancellationToken;
 
 pub use self::look::look_at;
-pub use self::search::{Found, SearchFailure, SearchOutcome, search};
+pub use self::search::{Found, search};
 
 /// The client of GitHub, which holds the tokens of its logins.
 pub const GH: &str = "gh";

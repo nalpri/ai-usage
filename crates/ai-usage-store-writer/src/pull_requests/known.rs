@@ -22,7 +22,7 @@ use crate::desktop_sessions::rule::{
     MAYBE_DETAIL, MAYBE_INSTANT, MAYBE_PATH, MAYBE_SHORT, MAYBE_UTC, Rule, keeps, value_of,
 };
 use crate::desktop_sessions::stored::{ListedPullRequest, sessions_since};
-use crate::work;
+use crate::work::{self, OpenLinks};
 
 const READ_TASKS: &str = "queryActiveWorkThreadLinks";
 const READ_DESKTOP: &str = "queryClaudeDesktopSessions";
@@ -73,7 +73,7 @@ impl Declared {
 /// with everything that happened to it, unless a task still waits for its review.
 pub fn task_links(writer: &mut StoreWriter, machine_id: &str, most: usize) -> Result<Linked, StoreError> {
     writer.transaction(READ_TASKS, |store| {
-        let (keys, is_truncated) = work::open_pull_request_keys(store, machine_id, most)?;
+        let (keys, is_truncated) = work::open_link_keys(store, machine_id, OpenLinks::PullRequestsToRead, most)?;
         Ok(Linked {
             links: keys.iter().filter_map(|key| PullRequestLink::of_key(key)).collect(),
             is_truncated,

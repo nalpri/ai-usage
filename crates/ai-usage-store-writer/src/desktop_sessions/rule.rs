@@ -20,6 +20,8 @@ pub(crate) enum Rule {
     Text(usize),
     /// A text that is not blank.
     Named(usize),
+    /// The name of a person, and never an address.
+    Person(usize),
     Word(&'static [&'static str]),
     /// 0 or 1.
     Bit,
@@ -58,6 +60,9 @@ impl Rule {
             Self::Named(most) => value
                 .as_str()
                 .is_some_and(|text| units(text) <= *most && !trimmed(text).is_empty()),
+            Self::Person(most) => {
+                Self::Named(*most).accepts(value, zone) && !value.as_str().is_some_and(|name| name.contains('@'))
+            }
             Self::Word(words) => value.as_str().is_some_and(|text| words.contains(&text)),
             // Only 1 says yes, and any other number says no.
             Self::Bit => value.is_number(),

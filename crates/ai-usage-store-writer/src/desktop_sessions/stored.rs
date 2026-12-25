@@ -72,6 +72,7 @@ const ORIGIN: &[(&str, Rule)] = &[
 
 const PRIOR_SESSIONS: &str = "prior_cli_session_ids_json";
 const PULL_REQUESTS: &str = "declared_pull_requests_json";
+const WRITTEN_BRANCHES: &str = "written_branches_json";
 
 /// The columns whose text is JSON.
 const LISTS: &[(&str, Rule)] = &[
@@ -118,7 +119,7 @@ const LISTS: &[(&str, Rule)] = &[
             MAX_NOTES,
         ),
     ),
-    ("written_branches_json", Rule::List(&Rule::Named(MAX_SHORT), MAX_LIST)),
+    (WRITTEN_BRANCHES, Rule::List(&Rule::Named(MAX_SHORT), MAX_LIST)),
 ];
 
 /// What this engine uses of what Claude Desktop says of a Session.
@@ -130,6 +131,8 @@ pub(crate) struct StoredSession {
     /// Where it works, as Desktop writes it: in the directory made for the work, or else in the one it was opened in.
     pub(crate) checkout: String,
     pub(crate) pull_requests: Vec<ListedPullRequest>,
+    /// The branches that it wrote, then the one it is on and the one that this came from, then those of the pull requests.
+    pub(crate) branches: Vec<String>,
 }
 
 /// A pull request that a Session of Claude Desktop lists. It also lists those that it saw in a checkout it shares.
@@ -152,6 +155,7 @@ impl StoredSession {
         }
         let mut prior = Vec::new();
         let mut pull_requests = Vec::new();
+        let (mut branches, mut of_pull_requests) = (Vec::new(), Vec::new());
         for (column, rule) in LISTS {
             let list = value_of(row.get_ref(*column)?);
             let list = list.as_str().and_then(|text| json_input::from_str::<Value>(text).ok());
@@ -159,9 +163,14 @@ impl StoredSession {
                 return Ok(None);
             };
             let items = list.as_array().into_iter().flatten();
+            let branch = |pull_request: &Value| Some(pull_request.get("branch")?.as_str()?.to_owned());
             match *column {
                 PRIOR_SESSIONS => prior.extend(items.filter_map(Value::as_str).map(str::to_owned)),
-                PULL_REQUESTS => pull_requests.extend(items.filter_map(listed)),
+                PULL_REQUESTS => {
+                    of_pull_requests.extend(items.clone().filter_map(branch));
+                    pull_requests.extend(items.filter_map(listed));
+                }
+                WRITTEN_BRANCHES => branches.extend(items.filter_map(Value::as_str).map(str::to_owned)),
                 _ => {}
             }
         }
@@ -169,12 +178,17 @@ impl StoredSession {
             let value = value_of(row.get_ref(column)?);
             Ok::<_, rusqlite::Error>(value.as_str().unwrap_or_default().to_owned())
         };
+        for column in ["branch", "source_branch"] {
+            branches.push(text(column)?);
+        }
+        branches.extend(of_pull_requests);
         Ok(Some(Self {
             machine_id: text("machine_id")?,
             title: text("title")?,
             checkout: text(if has("worktree_path")? { "worktree_path" } else { "cwd" })?,
             session_ids: [text("cli_session_id")?].into_iter().chain(prior).collect(),
             pull_requests,
+            branches,
         }))
     }
 }

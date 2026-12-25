@@ -8,6 +8,7 @@
 mod cache;
 pub mod checkouts;
 pub mod claude_sessions;
+pub mod client_answers;
 mod codex_app_server;
 pub mod codex_sessions;
 pub mod desktop_sessions;
@@ -15,6 +16,7 @@ pub mod executors;
 mod foreign_database;
 mod http_status;
 pub mod input;
+pub mod jira_issues;
 mod jsonl;
 pub mod local_git;
 pub mod opencode_sessions;

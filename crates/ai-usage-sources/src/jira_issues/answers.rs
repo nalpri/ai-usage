@@ -1,0 +1,274 @@
+//! What `acli` prints of one issue. It is read with patience, since nobody recorded an answer: members that are not known
+//! are passed over, and the fields may be in a member of their own or beside the key. A field of another type than it has
+//! spoils the answer.
+
+use ai_usage_domain::jira_issue::{
+    Comment, Issue, IssueKey, MAX_COMMENTS, MAX_EXCERPT, MAX_PERSON, MAX_SHORT, Status, StatusCategory,
+};
+use ai_usage_domain::json_input;
+use ai_usage_domain::json_output::stringify;
+use ai_usage_domain::text::{CutText, cut, is_blank, single_spaced, trimmed};
+use serde_json::{Map, Value};
+
+use crate::client_answers::{instant_of, maybe_instant, whole_number};
+
+/// The parts of the text of a comment that are read, and how deep they may lie.
+const MAX_PARTS: usize = 2000;
+const MAX_DEPTH: usize = 20;
+/// Whoever has no name that can be told.
+const SOMEONE: &str = "someone";
+/// In the addresses that Jira gives for an issue whose site only `acli auth status` tells.
+const SERVICES: &str = ".atl-paas.net/";
+const SITES: &str = ".atlassian.net";
+
+/// What `acli jira workitem view --json` prints.
+pub(super) struct View {
+    pub(super) issue: Issue,
+    /// Whether the address in it is one that nobody can open.
+    pub(super) needs_site: bool,
+}
+
+impl View {
+    /// `None` when it is not what was asked for.
+    pub(super) fn of_answer(answer: &str, key: &IssueKey) -> Option<Self> {
+        let view: Value = json_input::from_str(answer).ok()?;
+        let view = view.as_object()?;
+        if let Some(named) = view.get("key") {
+            let named = trimmed(named.as_str()?).to_uppercase();
+            if named != key.as_str() {
+                return None;
+            }
+        }
+        let fields = view.get("fields").and_then(Value::as_object).unwrap_or(view);
+        let of = |name: &str| fields.get(name).filter(|value| !value.is_null());
+        let (comments, comment_count) = match of("comment").or_else(|| of("comments")) {
+            None => (Vec::new(), None),
+            Some(comments) => comments_of(comments).map(|(comments, count)| (comments, Some(count)))?,
+        };
+        // Whatever else is under the first of these two names is one that was read.
+        let address = |name: &str| view.get(name).filter(|value| !value.is_null());
+        let own = address("self").and_then(Value::as_str);
+        let issue = Issue {
+            address: address("self")
+                .or_else(|| address("url"))
+                .and_then(|address| key.page_at(address.as_str()?)),
+            assignee: match of("assignee") {
+                None => None,
+                Some(person @ (Value::String(_) | Value::Object(_))) => Some(person_of(Some(person)).to_string()),
+                Some(_) => return None,
+            },
+            comments,
+            comment_count,
+            is_handed_off: false,
+            parent: match of("parent") {
+                None => None,
+                Some(Value::String(parent)) => IssueKey::written(parent),
+                Some(Value::Object(parent)) => match parent.get("key") {
+                    None | Some(Value::Null) => None,
+                    Some(parent) => IssueKey::written(parent.as_str()?),
+                },
+                Some(_) => return None,
+            },
+            sprint: of("sprint").and_then(sprint_of),
+            status: match of("status") {
+                None => None,
+                Some(status) => Some(status_of(status)?),
+            },
+            summary: match of("summary") {
+                None => None,
+                Some(summary) => Some(short(summary.as_str()?)),
+            },
+            updated_at: maybe_instant(of("updated").or_else(|| of("updatedAt")).map(with_colon).as_ref())?,
+        };
+        Some(Self {
+            issue,
+            needs_site: own.is_some_and(|own| own.contains(SERVICES)),
+        })
+    }
+}
+
+fn short(text: &str) -> String {
+    cut(text, MAX_SHORT).into_owned()
+}
+
+/// Jira writes the offset of a date without a colon: `+0200`.
+fn with_colon(date: &Value) -> Value {
+    let Some(text) = date.as_str() else {
+        return date.clone();
+    };
+    let offset = text.len().checked_sub(5).and_then(|at| text.split_at_checked(at));
+    let is_offset = |offset: &str| {
+        let digits = offset.strip_prefix(['+', '-']);
+        digits.is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    match offset {
+        Some((time, offset)) if is_offset(offset) => {
+            let (hours, minutes) = offset.split_at(3);
+            format!("{time}{hours}:{minutes}").into()
+        }
+        _ => date.clone(),
+    }
+}
+
+/// The name of a person, and never an address: of one only what is before the `@` stays.
+fn person_of(person: Option<&Value>) -> CutText {
+    let name = match person {
+        Some(Value::String(name)) => name,
+        Some(Value::Object(person)) => {
+            let names = ["displayName", "name", "emailAddress"].into_iter();
+            let mut names = names.filter_map(|name| person.get(name)?.as_str());
+            names.next().unwrap_or_default()
+        }
+        _ => "",
+    };
+    let name = trimmed(name);
+    let name = name.split('@').next().map(trimmed).unwrap_or_default();
+    let name = CutText::new(name, MAX_PERSON).trimmed();
+    if name.is_empty() {
+        return CutText::new(SOMEONE, MAX_PERSON);
+    }
+    name
+}
+
+/// An object with a name, or a name alone.
+fn status_of(status: &Value) -> Option<Status> {
+    let (name, category) = match status {
+        Value::String(name) => (&**name, StatusCategory::Unknown),
+        Value::Object(status) => {
+            let category = status.get("statusCategory").and_then(Value::as_object);
+            (status.get("name")?.as_str()?, category.map_or(StatusCategory::Unknown, category_of))
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => return None,
+    };
+    Some(Status {
+        name: short(name),
+        category,
+    })
+}
+
+/// Its key is the same in every language, and its name is not.
+fn category_of(category: &Map<String, Value>) -> StatusCategory {
+    let text = |name: &str| category.get(name).and_then(Value::as_str).map(str::to_lowercase);
+    let by_key = text("key").and_then(|key| match &*key {
+        "done" => Some(StatusCategory::Done),
+        "indeterminate" => Some(StatusCategory::InProgress),
+        "new" => Some(StatusCategory::Todo),
+        "undefined" => Some(StatusCategory::Unknown),
+        _ => None,
+    });
+    let by_name = || {
+        text("name").and_then(|name| match &*name {
+            "done" => Some(StatusCategory::Done),
+            "in progress" => Some(StatusCategory::InProgress),
+            "to do" => Some(StatusCategory::Todo),
+            _ => None,
+        })
+    };
+    by_key.or_else(by_name).unwrap_or(StatusCategory::Unknown)
+}
+
+/// A name, an object with one, or a list of these, whose last one is the current one.
+fn sprint_of(sprint: &Value) -> Option<String> {
+    if let Value::String(name) = sprint {
+        return Some(short(name));
+    }
+    let current = sprint.as_array().map_or(Some(sprint), |sprints| sprints.last())?;
+    current.as_object()?.get("name")?.as_str().map(short)
+}
+
+/// The newest comments, the newest first, and how many there are. `None` when one of them is no comment, or has no date.
+fn comments_of(container: &Value) -> Option<(Vec<Comment>, u64)> {
+    let (comments, total) = match container {
+        Value::Array(comments) => (comments, None),
+        Value::Object(container) => (container.get("comments")?.as_array()?, container.get("total")),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => return None,
+    };
+    let given = u64::try_from(comments.len()).ok()?;
+    let comments = comments.iter().enumerate().map(|(at, comment)| comment_of(at, comment.as_object()?));
+    let mut comments = comments.collect::<Option<Vec<_>>>()?;
+    comments.sort_by_key(|comment| std::cmp::Reverse(comment.created_at));
+    comments.truncate(MAX_COMMENTS);
+    Some((comments, total.and_then(whole_number).unwrap_or(given)))
+}
+
+fn comment_of(at: usize, comment: &Map<String, Value>) -> Option<Comment> {
+    let of = |name: &str| comment.get(name).filter(|value| !value.is_null());
+    let created_at = with_colon(of("created").or_else(|| of("createdAt"))?);
+    Some(Comment {
+        author: person_of(of("author")),
+        created_at: instant_of(&created_at)?,
+        excerpt: excerpt_of(of("body")),
+        id: match of("id") {
+            Some(Value::String(id)) if !id.is_empty() => id.clone(),
+            Some(number @ Value::Number(_)) => stringify(number),
+            _ => format!("comment-{at}"),
+        },
+    })
+}
+
+fn excerpt_of(body: Option<&Value>) -> CutText {
+    let text = match body {
+        Some(Value::String(text)) => text.clone(),
+        Some(body) => {
+            let mut document = Document::default();
+            document.visit(body, 0);
+            document.texts.join(" ")
+        }
+        None => String::new(),
+    };
+    CutText::new(&single_spaced(&text), MAX_EXCERPT)
+}
+
+/// The texts in a document of Atlassian, as far as they are read.
+#[derive(Default)]
+struct Document<'a> {
+    texts: Vec<&'a str>,
+    parts: usize,
+    /// The UTF-16 units of the texts, with a blank for each.
+    units: usize,
+}
+
+impl<'a> Document<'a> {
+    fn visit(&mut self, part: &'a Value, depth: usize) {
+        if self.parts >= MAX_PARTS || depth > MAX_DEPTH || self.units >= MAX_EXCERPT {
+            return;
+        }
+        self.parts += 1;
+        match part {
+            Value::Array(parts) => {
+                for part in parts {
+                    self.visit(part, depth + 1);
+                }
+            }
+            Value::Object(part) => {
+                // The name of whoever is mentioned is in the attributes.
+                let mentioned = || part.get("attrs")?.as_object()?.get("text")?.as_str();
+                if let Some(text) = part.get("text").and_then(Value::as_str).or_else(mentioned) {
+                    self.texts.push(text);
+                    self.units += text.encode_utf16().count() + 1;
+                }
+                // One that is not there counts as well.
+                self.visit(part.get("content").unwrap_or(&Value::Null), depth + 1);
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+}
+
+/// The site that `acli jira auth status` says the login is for: a line with nothing but `Site:` and a host of Atlassian.
+pub(super) fn site_of(status: &str) -> Option<String> {
+    status.match_indices("Site:").find_map(|(at, label)| {
+        let (before, rest) = (status.get(..at)?, status.get(at + label.len()..)?);
+        let is_at_start = |text: &str| text.rsplit(is_line_end).next().is_some_and(|line| trimmed(line).is_empty());
+        let rest = rest.trim_start_matches(is_blank);
+        let is_of_host = |character: char| character.is_ascii_alphanumeric() || matches!(character, '.' | '-');
+        let (host, after) = rest.split_at(rest.find(|character| !is_of_host(character)).unwrap_or(rest.len()));
+        let is_alone = after.split(is_line_end).next().is_some_and(|line| trimmed(line).is_empty());
+        let is_site = host.strip_suffix(SITES).is_some_and(|name| !name.is_empty());
+        (is_at_start(before) && is_alone && is_site).then(|| format!("https://{}", host.to_ascii_lowercase()))
+    })
+}
+
+const fn is_line_end(character: char) -> bool {
+    matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}

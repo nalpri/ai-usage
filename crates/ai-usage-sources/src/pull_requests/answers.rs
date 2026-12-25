@@ -1,17 +1,14 @@
-//! What `gh` prints of one pull request. The dates in it are the ISO 8601 texts that GitHub writes. The TypeScript reader
-//! also takes numbers, lists and other spellings for a date, which no `gh` prints, and which are none here.
+//! What `gh` prints of one pull request.
 
-use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input;
 use ai_usage_domain::pull_request::{
-    Checks, History, LARGEST_INTEGER, MAX_ADDRESS, MAX_NAME, Milestone, MilestoneKind, PullRequest, PullRequestLink,
+    Checks, History, MAX_ADDRESS, MAX_NAME, Milestone, MilestoneKind, PullRequest, PullRequestLink,
     State,
 };
-use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::{cut, is_longer};
-use ai_usage_domain::usage_row::exact_count;
-use ai_usage_platform::time_zone;
 use serde_json::Value;
+
+use crate::client_answers::{instant_of, maybe_instant, whole_number};
 
 /// The members that are asked for.
 pub(super) const FIELDS: &str = "state,isDraft,reviewDecision,createdAt,closedAt,mergedAt,mergeable,mergeStateStatus,\
@@ -255,31 +252,6 @@ fn milestones(
     });
     let items = items.collect::<Option<Vec<_>>>()?;
     (given <= total).then_some((items, given == total))
-}
-
-/// `None` for a date that is none, and nothing for one that is not there.
-#[expect(
-    clippy::option_option,
-    reason = "a date that is missing is another thing than one that is wrong"
-)]
-fn maybe_instant(value: Option<&Value>) -> Option<Option<Instant>> {
-    match value {
-        None => Some(None),
-        Some(Value::String(text)) if text.is_empty() => Some(None),
-        Some(value) => instant_of(value).map(Some),
-    }
-}
-
-pub(super) fn instant_of(value: &Value) -> Option<Instant> {
-    instant_ms_in(value.as_str()?, &time_zone::of_host()).and_then(Instant::from_ms)
-}
-
-/// A number that JavaScript tells from the next one, however it is written.
-pub(super) fn whole_number(value: &Value) -> Option<u64> {
-    value
-        .as_number()
-        .and_then(exact_count)
-        .filter(|number| *number <= LARGEST_INTEGER)
 }
 
 #[cfg(test)]
