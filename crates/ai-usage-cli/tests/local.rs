@@ -183,8 +183,8 @@ fn an_old_report_is_not_given_for_one_that_could_not_be_published() {
     let changed = "UPDATE usage_store_metadata SET value = value + 1 WHERE key = 'generation'";
     assert_eq!(store.execute(changed, []).unwrap(), 1);
     drop(store);
-    let too_large = "The stored Sessions are more than a usage report can have, which is 50,000 Sessions and 128 MiB. \
-                     No new report is published until there are fewer.";
+    let too_large = "The stored Sessions are more than a usage report can have, which is 50,000 Sessions, 128 MiB \
+                     and a count of 9,007,199,254,740,991. No new report is published until there are fewer.";
     // An engine that is started for this command.
     assert_eq!(machine.run("snapshot --out out.json"), Answer::failed(too_large));
     // The clients of an engine that goes on have one text for every command that failed.
