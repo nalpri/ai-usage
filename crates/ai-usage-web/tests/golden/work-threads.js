@@ -107,9 +107,9 @@ const issuesToTakeIn = (count) => `DELETE FROM work_jira_intake;
   WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ${count})
   INSERT INTO work_jira_intake SELECT (SELECT machine_id FROM work_threads LIMIT 1), 'jira:default/MANY-' || n,
     '2026-07-12T09:00:00.000Z', 1, '2026-07-12T09:00:00.000Z', NULL FROM numbers;`;
-const lookAtEachPullRequest = (at, outcome, state, head) => `
+const lookAtEachPullRequest = (seenAt, outcome, state, head) => `
   INSERT INTO pull_request_observations (machine_id, host, repository, number, observed_at, outcome, state, head_ref)
-  SELECT DISTINCT machine_id, host, repository, number, '${at}', '${outcome}', ${state}, ${head}
+  SELECT DISTINCT machine_id, host, repository, number, '${seenAt}', '${outcome}', ${state}, ${head}
   FROM pull_request_observations;`;
 /** What the third store does not have by itself. Each of these changes makes one part of the reading decide. */
 const OTHERWISE = {
@@ -124,7 +124,12 @@ const OTHERWISE = {
     "'work/SHOP-999'",
   ),
   'one Session is served twice': changeSource(2207, 'sourceSessionId', `'${session(2206)}'`),
-  'the last look at a pull request failed': lookAtEachPullRequest('2026-07-15T09:50:00.000Z', 'timeout', 'NULL', 'NULL'),
+  'the last look at a pull request failed': lookAtEachPullRequest(
+    '2026-07-15T09:50:00.000Z',
+    'timeout',
+    'NULL',
+    'NULL',
+  ),
   'the last thing in each file is a message of the operator': `UPDATE codex_work_observations SET observation_json =
     json_set(observation_json, '$.latestUserMessageAt', json_extract(observation_json, '$.lastEventAt'));`,
   'the last look at Codex did not read all of it': `UPDATE codex_work_collection_coverage SET complete = 0
