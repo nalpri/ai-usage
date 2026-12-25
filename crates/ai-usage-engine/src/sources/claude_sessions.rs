@@ -155,7 +155,7 @@ mod tests {
     async fn a_machine_without_a_history_has_nothing_to_collect() {
         let used = Used::new().await;
         assert!(!used.source.detect().is_detected());
-        assert_eq!(used.run().await, Err(RunFailure::InputGone));
+        assert_eq!(used.run().await, Err(RunFailure::INPUT_GONE));
         // The requests of Sessions whose transcripts are gone.
         fs::create_dir(used.machine.path(".claude")).unwrap();
         let request = json!({ "display": "Fix the parser", "project": "/work", "sessionId": "old",
@@ -281,7 +281,7 @@ mod tests {
             match result {
                 Ok(report) => assert_ne!(report.warnings, []),
                 Err(failure) => assert!(
-                    [RunFailure::InputGone, RunFailure::Failed(unlisted)].contains(&failure),
+                    [RunFailure::INPUT_GONE, RunFailure::Failed(unlisted)].contains(&failure),
                     "{failure:?}"
                 ),
             }

@@ -5,7 +5,7 @@
 //!
 //! A report that says something new also says which Session worked on which branch, and the tasks of Work follow it.
 
-mod branches;
+pub(crate) mod branches;
 pub(crate) mod demand;
 
 use std::cell::RefCell;
@@ -144,7 +144,7 @@ impl Publisher {
             let mut findings = findings.lock().unwrap_or_else(PoisonError::into_inner);
             let published = match served::publish(writer, read_settings, now, &mut findings) {
                 Ok(published) => published,
-                Err(PublishError::Settings(_)) => return Ok(None),
+                Err(PublishError::Settings(error)) => return Ok(Err(events::of_configuration(&error))),
                 Err(PublishError::Store(error)) => return Err(error),
             };
             let event = log.begin(events::RETENTION).with(events::PHASE, "publication");
@@ -156,15 +156,15 @@ impl Publisher {
                 let event = log.begin(events::WORK_BRANCHES).with(events::PHASE, "publication");
                 events::end_work_branches(event, branches.reconcile(writer, github.take(), now));
             }
-            Ok(Some(published))
+            Ok(Ok(published))
         });
         let published = published.await.map_err(|error| Unpublished {
             failure: self.note_failure(&error),
             cause: events::of_write(&error),
         })?;
-        let published = published.ok_or_else(|| Unpublished {
+        let published = published.map_err(|cause| Unpublished {
             failure: PublicationFailure::Failed,
-            cause: events::configuration_refused(),
+            cause,
         })?;
         self.has_told_size.store(false, Ordering::Relaxed);
         Ok(published)
@@ -273,5 +273,46 @@ mod tests {
             .map(|event| json!([event["outcome"], event["error"]["code"]]))
             .collect();
         assert_eq!(told, [json!(["success", null]), json!(["failure", "corrupt"])]);
+    }
+
+    /// The log of events names what failed: the reading of the settings, or what they say.
+    #[tokio::test]
+    async fn a_publication_names_what_failed_when_its_settings_cannot_be_used() {
+        let place = tempfile::tempdir().unwrap();
+        let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
+        let files = ConfigFiles::new(place.path(), place.path());
+        let machine = OwnMachine::new(files.ensure_machine(&clock).unwrap());
+        let store = Store::open(place.path().join("store/usage.sqlite"), clock)
+            .await
+            .unwrap();
+        let own = machine.clone();
+        store.write(move |writer| own.record(writer, &clock)).await.unwrap();
+        let log = EventLog::start(
+            Some(place.path().join("logs")),
+            None,
+            Origin::new("engine", "engine-one", None),
+            clock,
+            Arc::clone(report::journal()),
+        );
+        let publisher = Publisher::new(
+            clock,
+            files.clone(),
+            place.path().to_path_buf(),
+            log.clone(),
+            machine,
+            store,
+        );
+        for settings in [&b"{ \"a\": \"\xff\" }"[..], b"{", b"{}"] {
+            std::fs::write(files.home_config(), settings).unwrap();
+            let publication = publisher.publish(log.begin(events::PUBLICATION)).await;
+            assert_eq!(publication.is_ok(), settings == b"{}");
+        }
+        log.finish();
+        let told: Vec<_> = events_in(&place.path().join("logs"))
+            .into_iter()
+            .filter(|event| event["boundary"] == events::PUBLICATION)
+            .map(|event| event["error"]["operation"].clone())
+            .collect();
+        assert_eq!(told, [json!("readText"), json!("readAiUsageConfig"), json!(null)]);
     }
 }

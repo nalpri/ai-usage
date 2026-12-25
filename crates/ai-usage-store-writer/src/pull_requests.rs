@@ -13,7 +13,7 @@ use rusqlite::{Connection, params};
 
 use crate::StoreWriter;
 use crate::desktop_sessions::json;
-pub use known::{Declared, Linked, desktop_links, reported_links, task_links, without_merged};
+pub use known::{Declared, Linked, declared_in_both, desktop_links, reported_links, task_links, without_merged};
 
 const IMPORT: &str = "importPullRequestObservations";
 /// Looks that stay of one pull request.

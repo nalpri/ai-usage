@@ -126,7 +126,7 @@ where
 {
     let now = Instant::from(host.clock.now());
     let read = move |cancellation: &CancellationToken| read(now, cancellation);
-    let collected = read_beside(source, &run, read).await?.ok_or(RunFailure::InputGone)?;
+    let collected = read_beside(source, &run, read).await?.ok_or(RunFailure::INPUT_GONE)?;
     collected.store(source, host, &run, memory).await
 }
 
@@ -175,21 +175,17 @@ impl<Row: Into<HeldRow>, Batches: Iterator<Item = Vec<Row>> + Send + 'static> Co
             emitted_and_retired,
             not_superseded,
         } = imported;
-        let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
+        let (sharing, noting) = (Arc::clone(host), unpublished.clone());
         let retire = move |writer: &mut StoreWriter| {
-            // Asked where nothing comes between the answer and the retirement.
-            if cancellation.is_cancelled() {
-                return Ok(None);
-            }
             let machine = sharing.machine.of_rows();
             let retired = retire_sessions(writer, &machine, harness_key, &to_retire, sharing.clock.now())?;
             noting.note(Changes {
                 has_other_facts: retired.retired > 0,
                 has_other_machine: false,
             });
-            Ok(Some(retired))
+            Ok(retired)
         };
-        let retired = host.write(retire).await?.ok_or(RunFailure::Stopped)?;
+        let retired = host.write_unless_stopped(run, retire).await?;
         if retired.retired > 0 {
             let sessions = if retired.retired == 1 { "session" } else { "sessions" };
             let message = format!(
@@ -200,12 +196,8 @@ impl<Row: Into<HeldRow>, Batches: Iterator<Item = Vec<Row>> + Send + 'static> Co
         }
         let mut not_superseded = [not_superseded, 0];
         if !reproduced.is_empty() {
-            let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
+            let (sharing, noting) = (Arc::clone(host), unpublished.clone());
             let supersede = move |writer: &mut StoreWriter| {
-                // Asked here for the same reason as above.
-                if cancellation.is_cancelled() {
-                    return Ok(None);
-                }
                 let machine = sharing.machine.of_rows();
                 let (version, now) = (turns.map(|turns| turns.key_version), sharing.clock.now());
                 let superseded = supersede_reproduced(writer, &machine, harness_key, version, &reproduced, now)?;
@@ -213,18 +205,14 @@ impl<Row: Into<HeldRow>, Batches: Iterator<Item = Vec<Row>> + Send + 'static> Co
                     has_other_facts: superseded.superseded > 0,
                     has_other_machine: false,
                 });
-                Ok(Some(superseded.skipped))
+                Ok(superseded.skipped)
             };
-            not_superseded[1] = host.write(supersede).await?.ok_or(RunFailure::Stopped)?;
+            not_superseded[1] = host.write_unless_stopped(run, supersede).await?;
         }
         if let Some(mut skills) = skills {
-            let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
+            let (sharing, noting) = (Arc::clone(host), unpublished.clone());
             let recorded = recorded.clone();
             let record = move |writer: &mut StoreWriter| {
-                // Asked here for the same reason as above.
-                if cancellation.is_cancelled() {
-                    return Ok(None);
-                }
                 let digests = recorded.leave_out_known(&mut skills);
                 let machine = sharing.machine.of_rows();
                 let has_other_facts = record_skills(writer, &machine.id, harness_key, &skills, sharing.clock.now())?;
@@ -233,9 +221,9 @@ impl<Row: Into<HeldRow>, Batches: Iterator<Item = Vec<Row>> + Send + 'static> Co
                     has_other_facts,
                     has_other_machine: false,
                 });
-                Ok(Some(()))
+                Ok(())
             };
-            host.write(record).await?.ok_or(RunFailure::Stopped)?;
+            host.write_unless_stopped(run, record).await?;
         }
         if let Some(work) = work {
             work.store(host, run).await?;

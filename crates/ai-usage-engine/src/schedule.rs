@@ -767,8 +767,8 @@ impl Scheduler {
                 }
             };
             match &result {
-                Ok(_) | Err(RunFailure::InputGone) => execution.end(Outcome::Success),
-                Err(RunFailure::Misconfigured | RunFailure::Failed(_)) => execution.end(Outcome::Failure),
+                Ok(_) | Err(RunFailure::Unavailable(..)) => execution.end(Outcome::Success),
+                Err(RunFailure::Failed(_) | RunFailure::Misconfigured(_)) => execution.end(Outcome::Failure),
                 // It was interrupted.
                 Err(RunFailure::TimedOut | RunFailure::Stopped) => drop(execution),
             }
@@ -873,8 +873,8 @@ impl Scheduler {
         let cadence = source.definition().cadence;
         let has_failed = match result {
             Ok(report) => report.has_to_back_off,
-            Err(RunFailure::Misconfigured | RunFailure::Failed(_) | RunFailure::TimedOut) => is_quota(source),
-            Err(RunFailure::InputGone | RunFailure::Stopped) => false,
+            Err(RunFailure::Failed(_) | RunFailure::Misconfigured(_) | RunFailure::TimedOut) => is_quota(source),
+            Err(RunFailure::Unavailable(..) | RunFailure::Stopped) => false,
         };
         if !has_failed {
             self.failures.remove(&source);

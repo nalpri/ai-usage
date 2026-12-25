@@ -10,7 +10,7 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::{cut, trimmed};
 use ai_usage_domain::work_link::{BranchKey, JiraIssueKey, is_branch_name, jira_issues_in};
-use ai_usage_domain::work_thread::{LinkProvenance, MAX_TITLE, WorkThread};
+use ai_usage_domain::work_thread::{LinkProvenance, MAX_TITLE, TaskIntent, WorkThread};
 use ai_usage_platform::time_zone;
 use ai_usage_store::work::threads::{answering_for, invalid};
 use ai_usage_store::work::tickets::Followers;
@@ -26,7 +26,7 @@ use crate::StoreWriter;
 const RECONCILE: &str = "reconcileWorkBranches";
 
 /// Branches that many people merge into, so that none is the work of one task.
-const SHARED_BRANCHES: [&str; 5] = ["main", "master", "develop", "development", "trunk"];
+pub(super) const SHARED_BRANCHES: [&str; 5] = ["main", "master", "develop", "development", "trunk"];
 
 /// Work that began longer than this before the first run makes no task, then or later.
 const NEW_TASK_WINDOW_MS: i64 = 21 * 24 * 60 * 60 * 1000;
@@ -176,7 +176,7 @@ impl Reconciliation<'_> {
             if !is_branch_name(&head.branch)
                 || self.is_shared(&head.branch)
                 || BranchKey::parse(&key).is_none()
-                || is_known(self.store, &key)?
+                || is_known(self.store, Linked::Branch(&key))?
             {
                 continue;
             }
@@ -195,7 +195,15 @@ impl Reconciliation<'_> {
     fn declare(&mut self, thread: &WorkThread, key: &str, reason: &str) -> Result<(), StoreFailure> {
         let linked = Linked::Branch(key);
         link(self.store, &thread.id, linked, LinkProvenance::Declared, self.now)?;
-        note(self.store, &thread.id, Happened::Linked { key, reason }, self.now)?;
+        note(
+            self.store,
+            &thread.id,
+            Happened::Linked {
+                key,
+                reason: Some(reason),
+            },
+            self.now,
+        )?;
         self.done.linked += 1;
         Ok(())
     }
@@ -253,7 +261,7 @@ impl Reconciliation<'_> {
             let Some(branch) = BranchKey::parse(&candidate.key) else {
                 continue;
             };
-            if is_known(self.store, &candidate.key)? {
+            if is_known(self.store, Linked::Branch(&candidate.key))? {
                 continue;
             }
             let mut is_default = || {
@@ -335,7 +343,8 @@ impl Reconciliation<'_> {
             machine_id: self.facts.machine_id,
             title: &cut(title.unwrap_or(branch.branch), MAX_TITLE),
             project: &cut(&candidate.repository, MAX_TITLE),
-            branch,
+            intent: TaskIntent::Change,
+            origin: Linked::Branch(&candidate.key),
             began_at,
         }
         .store(self.store, self.now)?;
@@ -348,13 +357,18 @@ impl Reconciliation<'_> {
             began_at,
         )?;
         let reason = format!("Sessions recorded branch {}", branch.branch);
-        note(self.store, &thread, Happened::Created { reason: &reason }, began_at)?;
+        note(
+            self.store,
+            &thread,
+            Happened::Created { reason: Some(&reason) },
+            began_at,
+        )?;
         if let Some(issue) = issue {
             let linked = Linked::JiraIssue(&issue.key);
             link(self.store, &thread, linked, LinkProvenance::Declared, began_at)?;
             let happened = Happened::Linked {
                 key: &issue.key,
-                reason: &issue.reason(),
+                reason: Some(&issue.reason()),
             };
             note(self.store, &thread, happened, began_at)?;
         }

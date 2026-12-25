@@ -40,7 +40,7 @@ impl CursorSessions {
     /// or the copies of the application are not as it made them.
     fn exports(&self) -> Result<CursorExports, RunFailure> {
         let files = &self.host.files;
-        let settings = files.read_effective().map_err(|_| RunFailure::Misconfigured)?;
+        let settings = files.read_effective()?;
         let settings = settings.cursor.unwrap_or_default();
         let kept = KeptExports::of(files.installation()).paths();
         let kept = kept.map_err(|_| RunFailure::Failed(events::exports_refused()))?;
@@ -132,6 +132,9 @@ mod tests {
     use jiff::Timestamp;
     use rusqlite::Connection;
     use serde_json::{Value, json};
+
+    use ai_usage_config::error::Operation;
+    use ai_usage_platform::event_log::Cause;
 
     use super::*;
     use crate::private_directory::ensure;
@@ -252,7 +255,7 @@ mod tests {
     async fn a_machine_without_a_database_has_nothing_to_collect() {
         let used = Used::new().await;
         assert_eq!(used.availability(), Availability::NotDetected);
-        assert_eq!(used.run().await, Err(RunFailure::InputGone));
+        assert_eq!(used.run().await, Err(RunFailure::INPUT_GONE));
         answer(&used.create(), "one", 5);
         assert_eq!(used.availability(), Availability::Detected);
         assert_eq!(used.run().await.unwrap().output_count, 1);
@@ -332,7 +335,7 @@ mod tests {
         assert_eq!(used.stored(), [("one".to_owned(), 6), ("two".to_owned(), 7)]);
 
         fs::remove_file(used.database()).unwrap();
-        assert_eq!(used.run().await, Err(RunFailure::InputGone));
+        assert_eq!(used.run().await, Err(RunFailure::INPUT_GONE));
         fs::write(used.database(), "no database").unwrap();
         assert_eq!(codes(used.run().await), ["openDatabase"]);
         assert_eq!(used.stored().len(), 2);
@@ -472,14 +475,28 @@ mod tests {
         let used = Used::new().await;
         answer(&used.create(), "one", 5);
         used.run().await.unwrap();
-        for file in [
-            used.machine.host.files.installation_config(),
-            used.machine.path(".config/ai-usage/config.json"),
+        for (file, operation) in [
+            (
+                used.machine.host.files.installation_config(),
+                Operation::ReadInstallation,
+            ),
+            (used.machine.path(".config/ai-usage/config.json"), Operation::ReadHome),
         ] {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
-            for text in ["{", r#"{ "cursor": { "user": 5 } }"#] {
+            for (text, operation) in [
+                (&b"{"[..], operation),
+                (br#"{ "cursor": { "user": 5 } }"#, operation),
+                (b"{ \"a\": \"\xff\" }", Operation::ReadText),
+            ] {
                 fs::write(&file, text).unwrap();
-                assert_eq!(used.run().await, Err(RunFailure::Misconfigured), "{text}");
+                assert_eq!(
+                    used.run().await,
+                    Err(RunFailure::Misconfigured(
+                        Cause::new("LocalHistoryError").with_operation(operation.as_str())
+                    )),
+                    "{}",
+                    text.escape_ascii()
+                );
             }
             fs::write(&file, "{}").unwrap();
             assert_eq!(used.run().await.unwrap().output_count, 1);
