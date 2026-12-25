@@ -6,7 +6,7 @@
  * - `bun make-jira-issue-answers.js <seed> <answers>` prints random ones.
  */
 import path from 'node:path';
-import { answersOf, BODIES, chanceOf, datesFor, LONG, linesOf, TEXTS, variantsOf } from './variants.js';
+import { answersOf, BODIES, chanceOf, datesFor, linesOf, TEXTS, variantsOf } from './variants.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
@@ -193,7 +193,19 @@ const SITES = [
 ];
 
 const { pick, random, spoilt } = chanceOf(seed, MEMBERS);
-const LINES = ['Site:', ' ', '\n', 'garden', '.atlassian.net', '.', 'x', '\t', '\r\n', '\u2028', 'Site: a.atlassian.net'];
+const LINES = [
+  'Site:',
+  ' ',
+  '\n',
+  'garden',
+  '.atlassian.net',
+  '.',
+  'x',
+  '\t',
+  '\r\n',
+  '\u2028',
+  'Site: a.atlassian.net',
+];
 const some = (make) => Array.from({ length: Number(amount) }, make);
 const randomView = () => {
   const view = spoilt(VIEW);
