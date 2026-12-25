@@ -42,10 +42,14 @@ const LEVELS: usize = 2;
 const QUESTION: f64 = 1.0;
 
 /// It is kept until the database changes, unless a folder could not be read.
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub(super) struct Reading {
+    /// When the database was read. A conversation without a date keeps the price of then.
+    pub(super) at: Instant,
     /// Those whose tokens are known come first.
     pub(super) conversations: Vec<Conversation>,
+    /// Those that were open where the conversations were held.
+    pub(super) folders: Vec<String>,
     /// The records whose counters make no sense.
     pub(super) refused_records: u64,
     /// That there are more folders than are looked at, when it is so.
@@ -107,6 +111,10 @@ impl Records {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn has(&self, id: &str) -> bool {
+        self.conversations.contains_key(id)
     }
 
     fn at(&mut self, id: &str) -> &mut Conversation {
@@ -196,7 +204,7 @@ impl Records {
     }
 
     /// Makes the Sessions. A conversation is none when neither its tokens are known nor what was asked.
-    pub(super) fn reading(self, folders: Folders) -> Reading {
+    pub(super) fn reading(self, folders: Folders, at: Instant) -> Reading {
         let Self {
             mut conversations,
             counted,
@@ -204,6 +212,7 @@ impl Records {
             refused_records,
         } = self;
         let Folders {
+            paths,
             mut of_conversations,
             beyond,
             unread,
@@ -226,7 +235,9 @@ impl Records {
             ..conversation
         });
         Reading {
+            at,
             conversations: conversations.collect(),
+            folders: paths,
             refused_records,
             folders_beyond: beyond,
             unread_folders: unread,

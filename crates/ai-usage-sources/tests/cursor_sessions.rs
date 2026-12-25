@@ -24,7 +24,8 @@ fn collected(home: &Path, now: Instant) -> Collected {
     let warnings = warnings.map(|warning| json!([warning.operation, warning.rejected_records]));
     Collected {
         row_count: found.row_count(),
-        retired: Vec::new(),
+        // The engine retires none, which its own tests hold it to.
+        retired: None,
         warnings: warnings.collect(),
         rows: found.flatten().collect(),
     }

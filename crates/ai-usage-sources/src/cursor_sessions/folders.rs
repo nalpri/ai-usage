@@ -30,15 +30,23 @@ const LEVELS: usize = 2;
 
 #[derive(Debug, Default)]
 pub(super) struct Folders {
-    pub(super) of_conversations: HashMap<String, String>,
+    /// Those in which a conversation was held.
+    pub(super) paths: Vec<String>,
+    /// Which one of them it was. A path can be long, and there can be many conversations.
+    pub(super) of_conversations: HashMap<String, usize>,
     /// Says how many there are, when some are not looked at.
     pub(super) beyond: Option<String>,
     pub(super) unread: Vec<CollectionWarning>,
 }
 
 impl Folders {
-    /// Those below `storage`. One that cannot be read costs its conversations the name of their project, and nothing else.
-    pub(super) fn below(storage: &Path, cancellation: &CancellationToken) -> Result<Self, Unread> {
+    /// Those below `storage`, for the conversations that the database of Cursor knows. One that cannot be read costs its
+    /// conversations the name of their project, and nothing else.
+    pub(super) fn below(
+        storage: &Path,
+        is_known: &impl Fn(&str) -> bool,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, Unread> {
         let mut folders = Self::default();
         let directories = match list(storage) {
             Ok(entries) => entries.into_iter().filter(|(_, metadata)| metadata.is_dir()),
@@ -59,7 +67,7 @@ impl Folders {
             folders.beyond = Some(beyond);
         }
         for name in names.into_iter().take(MOST_FOLDERS) {
-            folders.add(&storage.join(name), cancellation)?;
+            folders.add(&storage.join(name), is_known, cancellation)?;
         }
         Ok(folders)
     }
@@ -72,7 +80,12 @@ impl Folders {
         });
     }
 
-    fn add(&mut self, directory: &Path, cancellation: &CancellationToken) -> Result<(), Unread> {
+    fn add(
+        &mut self,
+        directory: &Path,
+        is_known: &impl Fn(&str) -> bool,
+        cancellation: &CancellationToken,
+    ) -> Result<(), Unread> {
         let (description, database) = (directory.join("workspace.json"), directory.join("state.vscdb"));
         if !(description.exists() && database.exists()) {
             return Ok(());
@@ -87,12 +100,15 @@ impl Folders {
         let Some(folder) = folder else {
             return Ok(());
         };
-        match foreign_database::read(&database, cancellation, conversations_in) {
+        // The first folder that names a conversation is the one.
+        let is_wanted = |id: &str| is_known(id) && !self.of_conversations.contains_key(id);
+        let look = |connection: &_| conversations_in(connection, &is_wanted);
+        match foreign_database::read(&database, cancellation, look) {
             Ok(conversations) => {
-                for conversation in conversations {
-                    self.of_conversations
-                        .entry(conversation)
-                        .or_insert_with(|| folder.clone());
+                if !conversations.is_empty() {
+                    let of_this_one = conversations.into_iter().map(|id| (id, self.paths.len()));
+                    self.of_conversations.extend(of_this_one);
+                    self.paths.push(folder);
                 }
             }
             Err(Unread::Cancelled) => return Err(Unread::Cancelled),
@@ -102,8 +118,8 @@ impl Folders {
     }
 }
 
-/// The ids in the list that the database of a folder has.
-fn conversations_in(connection: &Connection) -> Result<Vec<String>, Unread> {
+/// The ids in the list that the database of a folder has, of those that are wanted.
+fn conversations_in(connection: &Connection, is_wanted: &impl Fn(&str) -> bool) -> Result<Vec<String>, Unread> {
     let mut conversations = Vec::new();
     let mut statement = connection.prepare(CONVERSATIONS)?;
     let mut rows = statement.query(())?;
@@ -123,7 +139,8 @@ fn conversations_in(connection: &Connection) -> Result<Vec<String>, Unread> {
         let ids = listed
             .into_iter()
             .flatten()
-            .filter_map(|listed| some_text(listed, "composerId"));
+            .filter_map(|listed| some_text(listed, "composerId"))
+            .filter(|id| is_wanted(id));
         conversations.extend(ids.map(str::to_owned));
     }
     Ok(conversations)

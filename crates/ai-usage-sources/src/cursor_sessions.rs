@@ -76,7 +76,8 @@ pub struct CursorCollection {
     /// The worst ones first, since a source shows only some of them.
     pub warnings: Vec<CollectionWarning>,
     conversations: std::vec::IntoIter<Conversation>,
-    now: Instant,
+    folders: Vec<String>,
+    read_at: Instant,
 }
 
 impl CursorCollection {
@@ -91,7 +92,9 @@ impl Iterator for CursorCollection {
 
     fn next(&mut self) -> Option<Vec<UsageRow>> {
         let conversations = self.conversations.by_ref().take(ROWS_IN_A_BATCH);
-        let rows: Vec<UsageRow> = conversations.map(|conversation| conversation.row(self.now)).collect();
+        let rows: Vec<UsageRow> = conversations
+            .map(|conversation| conversation.row(&self.folders, self.read_at))
+            .collect();
         (!rows.is_empty()).then_some(rows)
     }
 }
@@ -108,12 +111,12 @@ pub fn collect(
     // Nothing that is kept depends on the zone of a date, as Cursor writes none.
     let mut known = KnownDatabases::open(&places.cache, CACHE_VERSION, &TimeZone::UTC, database.is_some());
     let mut warnings = Vec::new();
-    let mut reading = Reading::default();
+    let mut reading = None;
     if let Some(database) = database {
         // What failed there may not fail the next time, and nothing of the database tells.
         let is_whole = |reading: &Reading| reading.unread_folders.is_empty();
-        match known.reading_of(database, now, is_whole, |path| read(path, places, cancellation)) {
-            Ok(found) => reading = found,
+        match known.reading_of(database, now, is_whole, |path| read(path, places, now, cancellation)) {
+            Ok(found) => reading = Some(found),
             Err(unread) => warnings.push(CollectionWarning {
                 operation: unread.operation(),
                 detail: format!("the database {}: {unread}", database.display()),
@@ -122,8 +125,20 @@ pub fn collect(
         }
     }
     known.finish(|path| database != Some(path));
+    // Whatever failed, it may have failed for that.
+    go_on(cancellation).map_err(|fault| fault.at(&places.cache))?;
+    let Some(reading) = reading else {
+        return Ok(CursorCollection {
+            warnings,
+            conversations: Vec::new().into_iter(),
+            folders: Vec::new(),
+            read_at: now,
+        });
+    };
     let Reading {
+        at: read_at,
         conversations,
+        folders,
         refused_records,
         folders_beyond,
         unread_folders,
@@ -142,23 +157,27 @@ pub fn collect(
     }));
     // It costs nothing but time.
     warnings.extend(known.warning());
-    // Whatever failed, it may have failed for that.
-    go_on(cancellation).map_err(|fault| fault.at(&places.cache))?;
     Ok(CursorCollection {
         warnings,
         conversations: conversations.into_iter(),
-        now,
+        folders,
+        read_at,
     })
 }
 
-fn read(database: &Path, places: &CursorPlaces, cancellation: &CancellationToken) -> Result<Reading, Unread> {
+fn read(
+    database: &Path,
+    places: &CursorPlaces,
+    now: Instant,
+    cancellation: &CancellationToken,
+) -> Result<Reading, Unread> {
     let look = |connection: &_| reading::read(connection, cancellation);
     let records = foreign_database::read(database, cancellation, look)?;
     let folders = match first_of(&places.folders) {
-        Some(storage) => Folders::below(storage, cancellation)?,
+        Some(storage) => Folders::below(storage, &|id| records.has(id), cancellation)?,
         None => Folders::default(),
     };
-    Ok(records.reading(folders))
+    Ok(records.reading(folders, now))
 }
 
 #[cfg(test)]
@@ -236,6 +255,13 @@ mod tests {
             collect(&self.places, long_after(), cancellation)
         }
 
+        /// The price of its only Session, collected so many hours after the moment of the other tests.
+        fn price_after(&self, hours: i64) -> f64 {
+            let now = Instant::from_ms(long_after().ms() + hours * 3_600_000).unwrap();
+            let mut rows = collect(&self.places, now, &CancellationToken::new()).unwrap().flatten();
+            rows.next().unwrap().cost_approx
+        }
+
         fn collected(&self) -> CursorCollection {
             self.collect(&CancellationToken::new()).unwrap()
         }
@@ -287,7 +313,7 @@ mod tests {
             reading::read(&connection, &cancellation),
             Err(Unread::Cancelled)
         ));
-        let folders = Folders::below(&home.places.folders[0], &cancellation);
+        let folders = Folders::below(&home.places.folders[0], &|_| true, &cancellation);
         assert!(matches!(folders, Err(Unread::Cancelled)));
     }
 
@@ -307,6 +333,45 @@ mod tests {
         let found = home.collected();
         assert_eq!((found.row_count(), found.warnings.as_slice()), (2, [].as_slice()));
         assert_eq!(home.projects(), ["one", ""]);
+    }
+
+    /// Nobody knows when it was held, and this model costs twice as much at some hours.
+    #[test]
+    fn a_conversation_without_a_date_keeps_its_first_price() {
+        let undated = || {
+            let home = Home::with_sessions(1);
+            home.write(
+                r#"INSERT INTO cursorDiskKV VALUES
+                ('composerData:s00001', '{"modelConfig":{"modelName":"deepseek-flash"}}'),
+                ('bubbleId:s00001:b', '{"tokenCount":{"inputTokens":999999}}');"#,
+            );
+            home
+        };
+        let (at_the_peak, later) = (undated(), undated());
+        let (peak_price, price) = (at_the_peak.price_after(6), later.price_after(10));
+        assert!(peak_price > price, "{peak_price} {price}");
+        assert_eq!(at_the_peak.price_after(10).to_bits(), peak_price.to_bits());
+        assert_eq!(later.price_after(6).to_bits(), price.to_bits());
+        // It is read again, and priced as of now.
+        at_the_peak.write("CREATE TABLE other (value)");
+        assert_eq!(at_the_peak.price_after(10).to_bits(), price.to_bits());
+    }
+
+    /// The path of a folder can be long, and its list can name every conversation that there ever was.
+    #[test]
+    fn a_folder_is_kept_once_and_only_for_known_conversations() {
+        let home = Home::with_sessions(3);
+        home.open_folder("a", "none");
+        home.open_folder("b", "s00001");
+        let list = r#"{"allComposers":[{"composerId":"s00001"},{"composerId":"s00002"},{"composerId":"s00003"}]}"#;
+        Home::write_to(
+            &home.open_folder("c", "s00002").join("state.vscdb"),
+            &format!("UPDATE ItemTable SET value = '{list}';"),
+        );
+        let found = home.collected();
+        assert_eq!(found.folders, ["/work/b", "/work/c"]);
+        let projects: Vec<_> = found.flatten().map(|row| row.project).collect();
+        assert_eq!(projects, ["b", "c", "c"]);
     }
 
     #[test]
@@ -363,6 +428,9 @@ mod tests {
         let home = Home::with_sessions(1);
         fs::create_dir_all(&home.places.cache).unwrap();
         assert_eq!(home.operations(), ["collectionCache.unreadable"]);
+        // It has nothing to do with a database that cannot be read.
+        fs::write(home.database(), "no database").unwrap();
+        assert_eq!(home.operations(), ["openDatabase"]);
         fs::remove_file(home.database()).unwrap();
         assert!(!home.places.exists());
         assert!(home.operations().is_empty());

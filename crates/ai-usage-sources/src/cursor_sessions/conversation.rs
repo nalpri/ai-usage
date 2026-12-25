@@ -20,8 +20,8 @@ pub(super) struct Conversation {
     pub(super) questions: u64,
     /// The first one that says something, with single spaces.
     pub(super) first_question: Option<String>,
-    /// The one that was open in the window.
-    pub(super) folder: Option<String>,
+    /// Which one of the folders that were read was open in the window.
+    pub(super) folder: Option<usize>,
 }
 
 /// What Cursor says of a conversation as a whole.
@@ -53,7 +53,8 @@ pub(super) struct Work {
 }
 
 impl Conversation {
-    pub(super) fn row(self, now: Instant) -> UsageRow {
+    /// The row, with the prices of this moment when the conversation has no date.
+    pub(super) fn row(self, folders: &[String], read_at: Instant) -> UsageRow {
         let Self {
             id,
             record,
@@ -62,6 +63,7 @@ impl Conversation {
             first_question,
             folder,
         } = self;
+        let folder = folder.and_then(|index| folders.get(index));
         let lines = record.as_ref().map(|record| (record.lines_added, record.lines_deleted));
         let date = record.as_ref().and_then(|record| record.start);
         let (title, chosen_model, bill) = record.map_or_else(Default::default, |record| {
@@ -84,7 +86,7 @@ impl Conversation {
             title_source: Some(title_source),
             // How somebody worked with it does not say who began it.
             origin_provenance: Some(OriginProvenance::OriginUnsupported),
-            project: folder.as_deref().map(last_name).unwrap_or_default().to_owned(),
+            project: folder.map(|folder| last_name(folder)).unwrap_or_default().to_owned(),
             date,
             model,
             models,
@@ -100,11 +102,11 @@ impl Conversation {
             source: RowSource {
                 harness_key: "cursor".to_owned(),
                 source_session_id: Some(id),
-                source_path: folder.map(Some),
+                source_path: folder.map(|folder| Some(folder.clone())),
                 ..RowSource::default()
             },
             ..UsageRowInput::default()
         };
-        input.normalize(now)
+        input.normalize(read_at)
     }
 }
