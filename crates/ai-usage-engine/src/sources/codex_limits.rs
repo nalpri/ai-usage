@@ -210,6 +210,11 @@ mod tests {
             (true, false, 1)
         );
         assert_eq!(stored(&machine).await, (2, 1));
+        let with_label = "SELECT count(*) FROM provider_quota_observations WHERE machine_label <> ''";
+        assert_eq!(count(&machine, with_label).await, 1);
+        let read_now = "SELECT count(*) FROM provider_quota_source_state
+                        WHERE source_key = 'codex-rollout' AND updated_at = '2026-07-15T10:00:00.000Z'";
+        assert_eq!(count(&machine, read_now).await, 1);
 
         assert!(!run_at(&machine, NOW).await.has_stored);
 
