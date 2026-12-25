@@ -356,6 +356,17 @@ async fn serve(machine: &Machine, is_reference: bool) -> Engine {
     machine.ready(machine.start_program(engine)).await
 }
 
+/// Stops an engine whose log is compared. Either one drops events for half a minute when the disk takes more than a second
+/// for one of them, and says so.
+async fn stop_with_a_whole_log(engine: Engine) {
+    let (code, said) = engine.stop().await;
+    assert!(
+        !said.contains("[wide-event"),
+        "the machine is too slow for its log: {said}"
+    );
+    assert_eq!(code, Some(0));
+}
+
 async fn ask(machine: &Machine, command: Command) -> Result<ai_usage_control::output::Output, ErrorCode> {
     let ended = machine
         .client()
@@ -401,7 +412,7 @@ async fn both_engines_tell_the_same_of_a_collection_of_sessions() {
         for _ in 0..2 {
             ended.push(ask(&machine, run()).await);
         }
-        assert_eq!(engine.stop().await.0, Some(0));
+        stop_with_a_whole_log(engine).await;
         // The same Session is seen again, some hours later.
         rusqlite::Connection::open(machine.path("store/usage.sqlite"))
             .unwrap()
@@ -412,7 +423,7 @@ async fn both_engines_tell_the_same_of_a_collection_of_sessions() {
         std::fs::remove_dir_all(&sessions).unwrap();
         std::fs::write(&sessions, "").unwrap();
         ended.push(ask(&machine, run()).await);
-        assert_eq!(engine.stop().await.0, Some(0));
+        stop_with_a_whole_log(engine).await;
         let mut runs = Vec::new();
         for mut event in story::events(&machine) {
             let notes = event["annotations"].as_object_mut().unwrap();
@@ -507,7 +518,7 @@ async fn told_by_both(source_id: SourceId, prepare: impl Fn(&Machine), changes: 
             answers.push(ask(&machine, Command::RunSource { source_id }).await);
             known.push(known_of(&machine, source_id).await);
         }
-        assert_eq!(engine.stop().await.0, Some(0));
+        stop_with_a_whole_log(engine).await;
         let mut runs = story::events(&machine);
         runs.retain(|event| event["annotations"]["sourceId"] == source_id.as_str());
         for event in &mut runs {
@@ -647,10 +658,14 @@ async fn both_engines_look_at_a_checkout_as_soon_as_claude_desktop_names_it() {
         }
         let deadline = Instant::now() + LONGEST;
         while looks().is_empty() {
-            assert!(Instant::now() < deadline, "nothing looked at the new one");
+            assert!(
+                Instant::now() < deadline,
+                "nothing looked at the new one: {}",
+                engine.errors()
+            );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        assert_eq!(engine.stop().await.0, Some(0));
+        stop_with_a_whole_log(engine).await;
         let looks: Vec<String> = looks().iter().map(story::summary).collect();
         let mut found = rows_of(&machine, "checkout_status_observations");
         for look in &mut found {

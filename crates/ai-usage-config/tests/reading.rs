@@ -390,11 +390,17 @@ fn a_file_that_nobody_may_read_is_refused_by_the_reading() {
         assert!(matches!(error.fault(), ConfigFault::Io(_)), "{error:?}");
         assert_eq!(error.operation(), Operation::ReadText);
     }
-    fs::write(files.installation_config(), "{").unwrap();
+    // The TypeScript engine imports the one of the installation, whatever is wrong with it.
+    let installation = files.installation_config();
+    fs::write(&installation, "{").unwrap();
     assert_eq!(
         files.read_installation().unwrap_err().operation(),
         Operation::ReadInstallation
     );
+    fs::set_permissions(&installation, fs::Permissions::from_mode(0o000)).unwrap();
+    let error = files.read_installation().unwrap_err();
+    assert!(matches!(error.fault(), ConfigFault::Io(_)), "{error:?}");
+    assert_eq!(error.operation(), Operation::ReadInstallation);
 }
 
 #[test]

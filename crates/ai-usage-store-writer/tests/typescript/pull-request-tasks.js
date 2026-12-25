@@ -289,6 +289,16 @@ const RULES = {
       return meanwhile('UPDATE work_thread_combinations SET separated_at = NULL, separate_command_id = NULL');
     },
   ],
+  'while GitHub answers: a task is combined with one that waits for the same': [
+    (db) => {
+      waits(db, 'a');
+      // It is judged before the one that it is combined into.
+      waits(db, 'b');
+      combine(db, 'b', 'a', SEPARATED);
+      showed(db, 30, 'REVIEW_REQUIRED');
+      return meanwhile('UPDATE work_thread_combinations SET separated_at = NULL, separate_command_id = NULL');
+    },
+  ],
   'the sixth look before it still tells': [
     (db) => {
       waits(db, 'a');
@@ -381,6 +391,62 @@ const RULES = {
       task(db, 'member');
       link(db, 'member', 'jira-issue', ISSUE, DETACHED);
       combine(db, 'member', 'kept');
+      return { looks: [look(1, { headRef: 'fix/KEY-12' })] };
+    },
+  ],
+  'a combination whose kept task was ended follows the issue of a member no more': [
+    (db) => {
+      task(db, 'kept', { follow_state: 'done' });
+      task(db, 'member');
+      link(db, 'member', 'jira-issue', ISSUE);
+      combine(db, 'member', 'kept');
+      return { looks: [look(1, { headRef: 'fix/KEY-12' })] };
+    },
+  ],
+  'an issue does not lead to a task whose pull request was detached': [
+    (db) => {
+      task(db, 'a');
+      link(db, 'a', 'pull-request', 'github.com/garden/allotment#5', DETACHED);
+      observe(db, 5, { head_ref: 'fix/KEY-12' });
+      return { looks: [look(1, { headRef: 'fix/KEY-12' })] };
+    },
+  ],
+  'an issue leads to a task although the last look at its pull request failed': [
+    (db) => {
+      task(db, 'a');
+      link(db, 'a', 'pull-request', 'github.com/garden/allotment#5');
+      observe(db, 5, { head_ref: 'fix/KEY-12', observed_at: iso(START - 2 * HOUR) });
+      observe(db, 5, { head_ref: null, observed_at: iso(START - HOUR), outcome: 'timeout' });
+      return { looks: [look(1, { headRef: 'fix/KEY-12' })] };
+    },
+  ],
+  'an issue leads to a task by the last look at its pull request, whatever its capitals': [
+    (db) => {
+      task(db, 'a');
+      link(db, 'a', 'pull-request', 'github.com/garden/allotment#5');
+      observe(db, 5, { observed_at: iso(START - 2 * HOUR) });
+      observe(db, 5, {
+        head_ref: 'fix/KEY-12',
+        host: 'GitHub.com',
+        observed_at: iso(START - HOUR),
+        repository: 'Garden/Allotment',
+      });
+      return { looks: [look(1, { headRef: 'fix/KEY-12' })] };
+    },
+  ],
+  'each issue that a branch names leads to its task': [
+    (db) => {
+      task(db, 'a');
+      link(db, 'a', 'pull-request', 'github.com/garden/allotment#5');
+      observe(db, 5, { head_ref: 'fix/KEY-7/KEY-12' });
+      return { looks: [look(1, { headRef: 'fix/KEY-12' })] };
+    },
+  ],
+  'an issue does not lead to a task of another machine': [
+    (db) => {
+      task(db, 'a', { machine_id: 'laptop' });
+      link(db, 'a', 'pull-request', 'github.com/garden/allotment#5');
+      observe(db, 5, { head_ref: 'fix/KEY-12' });
       return { looks: [look(1, { headRef: 'fix/KEY-12' })] };
     },
   ],
