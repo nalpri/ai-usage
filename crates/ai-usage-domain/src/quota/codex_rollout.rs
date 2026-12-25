@@ -1,5 +1,7 @@
 //! The limits that Codex writes into a rollout with the answers of a model: what the provider said while a Session ran.
 
+mod line;
+
 use std::collections::HashSet;
 
 use jiff::Timestamp;
@@ -11,7 +13,7 @@ use super::instant::instant_text;
 use super::observation::{QuotaConfidence, QuotaObservation, QuotaSource, QuotaSourceMode, QuotaState};
 use super::payload::{instant_ms_of, instant_of_seconds, is_blank, members, number, percent, remaining_percent};
 use super::window::{QuotaWindow, QuotaWindowScope, WindowDuration};
-use crate::json_input;
+use line::Line;
 
 pub const SOURCE_KEY: &str = "codex-rollout";
 
@@ -59,15 +61,13 @@ impl RolloutLimits {
         if !may_hold_limits(line) {
             return None;
         }
-        let record: Value = json_input::from_str(line).ok()?;
-        let payload = members(record.get("payload"))?;
-        let said_at = instant_ms_of(record.get("timestamp"), &self.time_zone)?;
+        let Line { timestamp, payload } = Line::read(line)?;
+        let said_at = instant_ms_of(timestamp.as_ref(), &self.time_zone)?;
         let observed_at = instant_text(said_at).filter(|text| has_plain_year(text))?;
         if said_at < self.from.as_millisecond() {
             return None;
         }
-        let limits = members(payload.get("rate_limits"))
-            .or_else(|| members(members(payload.get("info"))?.get("rate_limits")))?;
+        let limits = members(payload.limits.as_ref()).or_else(|| members(payload.info.limits.as_ref()))?;
         let root = members(limits.get("rate_limit"));
         let windows = self.windows_of(limits, root)?;
         let mut resets = windows.iter().filter_map(|window| window.resets_at.as_ref()).peekable();

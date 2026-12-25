@@ -129,6 +129,7 @@ const WHOLE = [
 ];
 const said = (text) =>
   JSON.stringify({ timestamp: at(0), type: 'event_msg', payload: { type: 'agent_message', text } });
+const nested = (levels) => `${'['.repeat(levels)}${']'.repeat(levels)}`;
 /** What a line may be. */
 const LINES = [
   '',
@@ -153,6 +154,21 @@ const LINES = [
   JSON.stringify({ timestamp: at(0), rate_limits: limits() }),
   `[${line(at(0), limits())}]`,
   line(at(0), limits()).replace('"pro"', '1e999'),
+  // What nobody reads may be nested as deeply as it likes, and may be any JSON.
+  line(at(0), limits(), { more: 'here' }).replace('"here"', nested(5000)),
+  line(at(0), limits()).replace('{', `{"more":${nested(200)},"other":[1e999,"half\\ud800"],`),
+  line(at(0), limits()).replace('{', '{"other":[01],'),
+  line(at(0), limits()).replace('{', '{"other":"a\u0007b",'),
+  line(at(0), null, { info: { more: 'here', rate_limits: limits() } }).replace('"here"', nested(200)),
+  // Of what is repeated, the last one counts.
+  line(at(0), limits()).replace('{', '{"payload":{"rate_limits":{}},"timestamp":5,'),
+  `${line(at(0), limits()).slice(0, -1)},"payload":{"more":1}}`,
+  `${line(at(0), limits()).slice(0, -1)},"payload":[{}]}`,
+  `${line(at(0), limits()).slice(0, -1)},"payload":null}`,
+  `${line(at(0), limits()).slice(0, -2)},"rate_limits":true}}`,
+  `${line(at(0), null, { info: { rate_limits: limits() } }).slice(0, -2)},"info":7}}`,
+  `${line(at(0), null, { info: { rate_limits: limits() } }).slice(0, -2)},"info":{}}}`,
+  `${line(at(0), null, { info: { rate_limits: limits() } }).slice(0, -2)},"info":-1.5}}`,
   line(at(0), limits()).replace('"used_percent":10', '"used_percent":1e999'),
 ];
 /** The first ones are too old, or too far away to be written in four digits. */
@@ -442,7 +458,15 @@ const kept = (_, value) => {
     ? Object.fromEntries(Object.entries(value).toSorted(([left], [right]) => (left < right ? -1 : 1)))
     : value;
 };
-const digest = (text) => createHash('sha256').update(text).digest('hex');
+const digestOf = (readings) =>
+  createHash('sha256')
+    .update(readings.map((made) => `${JSON.stringify(made)}\n`).join(''))
+    .digest('hex');
+/** What somebody else makes of the places that the passes before it reached. */
+const changedBy = (place, places) =>
+  place === undefined
+    ? []
+    : [...places].map(([name, value]) => [name, isFilled(place) ? { ...value, ...place } : place]);
 const writeBelow = (sessions, file) => {
   const target = path.join(sessions, file.name);
   rmSync(target, { force: true });
@@ -476,11 +500,11 @@ const told = async (run) => {
   try {
     for (const { files, place } of run.passes) {
       const written = files.map((file) => writeBelow(sessions, file));
-      const changed = {};
-      for (const [name, value] of place === undefined ? [] : places) {
-        changed[outside(name)] = isFilled(place) ? { ...value, ...place } : place;
-        places.set(name, changed[outside(name)]);
+      const changes = changedBy(place, places);
+      for (const [name, value] of changes) {
+        places.set(name, value);
       }
+      const changed = Object.fromEntries(changes.map(([name, value]) => [outside(name), value]));
       const asked = [];
       const request = {
         ...MACHINE,
@@ -512,9 +536,7 @@ const told = async (run) => {
       );
       passes.push({
         ...pass,
-        ...(readings.length > 1000
-          ? { many: [readings.length, digest(readings.map((made) => `${JSON.stringify(made)}\n`).join(''))] }
-          : { readings }),
+        ...(readings.length > 1000 ? { many: [readings.length, digestOf(readings)] } : { readings }),
         places: checkpoints.map(({ key, value }) => [outside(key), JSON.stringify({ ...value, dev: 0, ino: 0 })]),
         unlisted: unlistedFiles,
       });
