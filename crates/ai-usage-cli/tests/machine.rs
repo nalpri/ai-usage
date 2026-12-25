@@ -3,42 +3,9 @@
 
 mod support;
 
-use std::fs::read_to_string;
-
 use rusqlite::Connection;
-use serde_json::{Value, json};
-use support::{Answer, INSTANCE, Machine, answering, status};
-
-/// What an engine writes after this command.
-fn done(command: &str, output: &Value) -> Value {
-    json!({
-        "completion": {
-            "command": command,
-            "commandId": "<command>",
-            "completedAt": support::GENERATED_AT,
-            "output": output,
-            "state": "succeeded",
-        },
-        "instanceId": INSTANCE,
-        "kind": "command-completed",
-        "protocolVersion": 5,
-        "status": status(),
-    })
-}
-
-/// Keeps what the engine was asked beside its answer.
-fn engine_that(machine: &Machine, outcome: &Value) {
-    let record = "printf '%s' \"$1\" > \"$AI_USAGE_TEMP_ROOT/seen\"\n";
-    machine.engine(&format!("{record}{}", answering(outcome)));
-}
-
-/// The command that the engine got, if one was started. The next one is told apart from it.
-fn asked(machine: &Machine) -> Option<Value> {
-    let place = machine.at("temporary/seen");
-    let request: Value = serde_json::from_str(&read_to_string(&place).ok()?).unwrap();
-    std::fs::remove_file(place).unwrap();
-    Some(request["command"].clone())
-}
+use serde_json::json;
+use support::{Answer, Machine, asked, done, engine_that};
 
 #[test]
 fn a_machine_that_is_known_needs_no_engine() {

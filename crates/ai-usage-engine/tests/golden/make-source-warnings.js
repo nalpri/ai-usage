@@ -16,6 +16,7 @@ const COUNTED = [
   'claudeDesktopSessions.oversized',
   'claudeDesktopSessions.rejectedFormat',
   'claudeDesktopSessions.unreadable',
+  'cursorCsv.sourceTurnsSkipped',
   'deferredUsageOwnership',
   'historyFileBudget',
   'historyRecordBudget',
@@ -24,6 +25,7 @@ const COUNTED = [
   'oversizedHistoryLine',
   'rowRetirement.emittedAndRetired',
   'rowRetirement.storeRefused',
+  'rowSupersession.storeRefused',
   'skillObservationValidation',
   'unreadableHistoryFile',
   'unrecognizedRecordType',
@@ -38,6 +40,9 @@ const UNCOUNTED = [
   'collectionCache.unwritable',
   'skillObservationTruncated',
   'cursor.workspaceStorage',
+  'cursorCsv.deferred',
+  'cursorCsv.input',
+  'cursorCsv.supersessionSkipped',
   'unlistedHistoryDirectory',
 ];
 const metrics = (rejectedRecords, affectedSessions, lastObservedAt) => ({
@@ -75,7 +80,7 @@ const warnings = [
   { operation: 'somethingNew', rejectedRecords: 2 },
   { operation: 'somethingNew' },
 ];
-const OF_THE_ENGINE = /^(rowRetirement|launchEvidence)\./;
+const OF_THE_ENGINE = /^(rowRetirement|rowSupersession|launchEvidence)\./;
 /** What the engine says comes before what a collector says, and a source shows only the first eight. */
 const collector = COUNTED.filter((operation) => !OF_THE_ENGINE.test(operation)).map((operation, index) => ({
   operation,
@@ -84,12 +89,14 @@ const collector = COUNTED.filter((operation) => !OF_THE_ENGINE.test(operation)).
 const retention = { operation: 'claude.settings' };
 const emitted = { operation: 'rowRetirement.emittedAndRetired', rejectedRecords: 1 };
 const refused = { operation: 'rowRetirement.storeRefused', rejectedRecords: 2 };
+const superseded = { operation: 'rowSupersession.storeRefused', rejectedRecords: 4 };
 const launches = { operation: 'launchEvidence.storeRefused', rejectedRecords: 3 };
 const lists = [
   [],
   collector,
   [...collector, retention],
   [...collector, retention, emitted, refused, launches],
+  [...collector, launches, superseded, emitted, refused],
   [...collector.slice(0, 2), refused, ...collector.slice(2, 4), emitted],
 ];
 const cases = [...warnings.map((warning) => [warning]), ...lists].map((collected) => ({

@@ -18,7 +18,7 @@ use tempfile::TempDir;
 
 /// What is under test, for the homes of one harness.
 pub(crate) struct Harness {
-    pub(crate) collect: fn(home: &Path, now: Instant) -> Collected,
+    pub(crate) collect: fn(home: &Path, now: Instant, asked: &Value) -> Collected,
     /// The directories with the databases of the harness, in which nothing may be made.
     pub(crate) beside: fn(home: &Path) -> Vec<PathBuf>,
 }
@@ -31,6 +31,8 @@ pub(crate) struct Collected {
     pub(crate) retired: Option<Vec<String>>,
     /// Of each its operation, its records and the unknown types that it names.
     pub(crate) warnings: Vec<Value>,
+    /// What only this harness tells.
+    pub(crate) told: Value,
 }
 
 /// A call without a date has the prices of then. It is long after the databases were written, unless they are dated so.
@@ -45,9 +47,14 @@ struct Home {
 /// A collection, and what happened to the home since the one before.
 #[derive(Deserialize)]
 struct Pass {
+    /// The settings of the harness.
+    #[serde(default)]
+    asked: Value,
     changes: Vec<Change>,
     retired: Option<Vec<String>>,
     rows: Vec<String>,
+    #[serde(default)]
+    told: Value,
     warnings: Vec<Value>,
 }
 
@@ -64,6 +71,10 @@ struct Change {
     #[serde(default)]
     is_locked: bool,
     text: Option<String>,
+    /// Bytes that may be no text.
+    hex: Option<String>,
+    /// When the text was written, in milliseconds.
+    modified: Option<u64>,
     link: Option<String>,
     #[serde(default)]
     is_gone: bool,
@@ -99,7 +110,13 @@ impl Change {
         if let Some(link) = &self.link {
             symlink(written(link), &target).unwrap();
         } else if !self.is_gone {
-            fs::write(&target, self.text.as_ref().unwrap()).unwrap();
+            let bytes = self.hex.as_ref().map(|hex| hex::decode(hex).unwrap());
+            let content = bytes.unwrap_or_else(|| self.text.clone().unwrap().into_bytes());
+            fs::write(&target, content).unwrap();
+            if let Some(modified) = self.modified {
+                let file = File::options().append(true).open(&target).unwrap();
+                file.set_modified(UNIX_EPOCH + Duration::from_millis(modified)).unwrap();
+            }
         }
     }
 
@@ -135,7 +152,7 @@ impl Home {
             }
             let before = files_in(&(harness.beside)(&home));
             ["changed", "unchanged"].into_iter().find_map(|files| {
-                let found = (harness.collect)(&home, now);
+                let found = (harness.collect)(&home, now, &pass.asked);
                 let made = (files_in(&(harness.beside)(&home)) != before)
                     .then(|| "it made a file beside a database".to_owned());
                 let difference = pass.difference(found, home.to_str().unwrap()).or(made);
@@ -160,28 +177,35 @@ impl Pass {
             rows,
             retired,
             warnings,
+            told,
         } = found;
-        let rows: Vec<String> = rows.into_iter().map(|row| stored(row, home)).collect();
+        let rows = rows.into_iter().map(|row| stored(row, home).to_json().unwrap());
+        let rows: Vec<String> = rows.collect();
         let warnings: Vec<String> = warnings.iter().map(Value::to_string).collect();
         let expected: Vec<String> = self.warnings.iter().map(Value::to_string).collect();
         first_difference("row", &self.rows, &rows)
             .or_else(|| (self.retired != retired).then(|| format!("retired {retired:?}, not {:?}", self.retired)))
             .or_else(|| first_difference("warning", &expected, &warnings))
+            .or_else(|| (told != self.told).then(|| format!("told: expected {}, found {told}", self.told)))
             .or_else(|| (row_count != rows.len()).then(|| format!("{row_count} rows were announced")))
     }
 }
 
-fn stored(mut row: UsageRow, home: &str) -> String {
+/// As the engine imports it.
+pub(crate) fn stored(mut row: UsageRow, home: &str) -> StoredRow {
     // Before the digests of the row are made, for every home has another name.
-    if let Some(Some(folder)) = &mut row.source.source_path {
-        *folder = folder.replace(home, "{home}");
+    for path in [&mut row.source.source_path, &mut row.source.artifact_path]
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        *path = path.replace(home, "{home}");
     }
     let machine = RowMachine {
         id: "machine-1".to_owned(),
         label: "Machine one".to_owned(),
     };
-    let row = StoredRow::new(row, &machine, RowStatus::Active).unwrap();
-    row.to_json().unwrap()
+    StoredRow::new(row, &machine, RowStatus::Active).unwrap()
 }
 
 fn first_difference(what: &str, expected: &[String], found: &[String]) -> Option<String> {

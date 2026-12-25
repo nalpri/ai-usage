@@ -1,9 +1,9 @@
 //! The files that commands name. One that the web server left in the inbox belongs to the engine: it is gone when the
 //! command has ended, and when the command never runs. One that a person named at the terminal stays where it is.
 
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::Metadata;
 use std::io::{self, Read as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,13 +12,12 @@ use ai_usage_control::bounds::PORTABLE_BYTES;
 use ai_usage_control::command::{Command, FileInput};
 use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_platform::event_log::EventLog;
-use rustix::fs::OFlags;
-use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::events;
 use crate::private_directory::{self, PrivateDirectoryError};
-use crate::private_file::{self, Identity, identity, is_closed_to_others, is_own};
+use crate::private_file::{self, Identity, Seen, identity, is_closed_to_others, is_own};
 use crate::recovery::InUse;
+use crate::schedule::Turn;
 
 const HANDOFF: &str = ".upload";
 
@@ -27,13 +26,8 @@ pub(crate) struct HandedFiles {
     /// Somebody may have told the engine to keep its store under the name of such a file.
     in_use: InUse,
     log: EventLog,
-    turn: Arc<Mutex<()>>,
     working_directory: PathBuf,
 }
-
-/// The right to have a file in memory. A command that is stopped leaves its reading behind, which goes on to its end, so
-/// the next file waits until that is over.
-pub(crate) type Turn = OwnedMutexGuard<()>;
 
 /// A whole file, as it was read at once.
 pub(crate) struct Document {
@@ -67,6 +61,11 @@ impl Document {
     pub(crate) fn text(&self) -> &str {
         self.text.strip_prefix('\u{feff}').unwrap_or(&self.text)
     }
+
+    /// As it is in the file.
+    pub(crate) fn content(&self) -> &[u8] {
+        self.text.as_bytes()
+    }
 }
 
 impl HandedFiles {
@@ -75,15 +74,20 @@ impl HandedFiles {
             inbox: paths.inbox.clone(),
             in_use,
             log,
-            turn: Arc::default(),
             working_directory: paths.working_directory.clone(),
         }
     }
 
     /// Reads the file of a command, and takes it out of the inbox. It is read to its end even when nobody waits for it any
-    /// more. Whoever has the turn is the only one with a file.
-    pub(crate) async fn take(self: &Arc<Self>, command: &Command) -> Result<(Document, Turn), HandedFileError> {
-        let turn = Arc::clone(&self.turn).lock_owned().await;
+    /// more.
+    ///
+    /// Whoever has the turn is the only one with a file, and is given it back with the file. No source reads a database
+    /// meanwhile, which may be the very file that somebody named: closing it would end the locks of that reading.
+    pub(crate) async fn take(
+        self: &Arc<Self>,
+        command: &Command,
+        turn: Turn,
+    ) -> Result<(Document, Turn), HandedFileError> {
         let files = Arc::clone(self);
         let command = command.clone();
         let read = move || {
@@ -170,44 +174,54 @@ fn read_whole(path: &Path, is_safe: impl Fn(&Metadata) -> bool) -> Result<Docume
         if !(1..=PORTABLE_BYTES).contains(&found.len()) {
             return Err(HandedFileError::WrongSize);
         }
-        Ok((identity(&found), found.len()))
+        Ok(Seen::of(&found))
     };
     let before = judge(std::fs::symlink_metadata(path)?)?;
-    let mut file = open(path)?;
+    let mut file = private_file::open(path)?;
     let mut bytes = Vec::new();
     // It may have grown since.
-    file.by_ref().take(before.1 + 1).read_to_end(&mut bytes)?;
-    let is_whole = u64::try_from(bytes.len()).is_ok_and(|length| length == before.1);
+    file.by_ref().take(before.size + 1).read_to_end(&mut bytes)?;
+    let is_whole = u64::try_from(bytes.len()).is_ok_and(|length| length == before.size);
     if !is_whole || judge(file.metadata()?)? != before || judge(std::fs::symlink_metadata(path)?)? != before {
         return Err(HandedFileError::Changed);
     }
     let text = String::from_utf8(bytes).map_err(|_| HandedFileError::NotText)?;
     Ok(Document {
-        bytes: before.1,
+        bytes: before.size,
         digest: sha256_hex(&text),
-        identity: before.0,
+        identity: before.identity,
         text,
     })
 }
 
-fn open(path: &Path) -> io::Result<File> {
-    // A pipe that nobody writes to would never be opened, and a link may lead anywhere.
-    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits().cast_signed())
-        .open(path)
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::fs::Permissions;
+    use std::fs::{OpenOptions, Permissions};
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use ai_usage_control::identity::HandoffId;
 
     use super::*;
     use crate::recovery::tests::paths;
+
+    impl Turn {
+        /// Of a schedule that is nowhere.
+        pub(crate) fn free() -> Self {
+            Self::new().0
+        }
+    }
+
+    impl Document {
+        /// Of a file that is nowhere.
+        pub(crate) fn of(text: &str) -> Self {
+            Self {
+                bytes: u64::try_from(text.len()).unwrap(),
+                digest: sha256_hex(text),
+                identity: (0, 0),
+                text: text.to_owned(),
+            }
+        }
+    }
 
     /// A machine with an inbox and a place of its own files.
     pub(crate) struct Place {
@@ -244,7 +258,7 @@ pub(crate) mod tests {
         }
 
         async fn text(&self, command: &Command) -> Result<String, String> {
-            let read = self.files.take(command).await;
+            let read = self.files.take(command, Turn::free()).await;
             read.map(|(document, _)| document.text().to_owned())
                 .map_err(|error| error.to_string())
         }
@@ -287,10 +301,9 @@ pub(crate) mod tests {
     async fn a_handed_file_is_read_once_and_that_of_a_person_stays() {
         let place = Place::new();
         let command = place.hand("one", "\u{feff}Été".as_bytes());
-        let (document, turn) = place.files.take(&command).await.unwrap();
+        let (document, _) = place.files.take(&command, Turn::free()).await.unwrap();
         assert_eq!((document.text(), document.bytes), ("Été", 8));
         assert_eq!(document.digest, sha256_hex("\u{feff}Été"));
-        drop(turn);
         assert!(place.waiting().is_empty());
         assert!(place.text(&command).await.is_err());
 
@@ -358,19 +371,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn one_file_at_a_time_is_in_memory() {
-        let place = Place::new();
-        let (first, second) = (place.hand("one", b"first"), place.hand("two", b"second"));
-        let (_, turn) = place.files.take(&first).await.unwrap();
-        let mut reading = Box::pin(place.text(&second));
-        let early = tokio::time::timeout(std::time::Duration::from_millis(100), &mut reading);
-        assert!(early.await.is_err());
-        assert_eq!(place.waiting(), ["two.upload"]);
-        drop(turn);
-        assert_eq!(reading.await.unwrap(), "second");
-    }
-
-    #[tokio::test]
     async fn a_file_that_others_can_reach_is_neither_read_nor_taken_away() {
         let place = Place::new();
         let elsewhere = place.path("elsewhere");
@@ -393,6 +393,29 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&elsewhere).unwrap(), b"{}");
     }
 
+    /// Whoever writes to it can give it its size and its date back.
+    #[test]
+    fn a_file_that_changes_while_it_is_read_is_not_used() {
+        let place = Place::new();
+        let path = place.path("export.csv");
+        for changing in 1..=2 {
+            private(&path, b"first");
+            let looks = std::cell::Cell::new(0);
+            let read = read_whole(&path, |found| {
+                looks.set(looks.get() + 1);
+                if looks.get() == changing {
+                    // The clock of a file system may have a step of some milliseconds.
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    std::fs::write(&path, b"other").unwrap();
+                    let file = OpenOptions::new().write(true).open(&path).unwrap();
+                    file.set_modified(found.modified().unwrap()).unwrap();
+                }
+                true
+            });
+            assert!(matches!(read, Err(HandedFileError::Changed)), "{changing}");
+        }
+    }
+
     #[tokio::test]
     async fn a_file_has_to_be_a_text_of_at_most_64_mib() {
         let place = Place::new();
@@ -407,7 +430,7 @@ pub(crate) mod tests {
                 .write(true)
                 .open(place.path("state/inbox/large.upload"));
             file.unwrap().set_len(bytes).unwrap();
-            let read = place.files.take(&command).await;
+            let read = place.files.take(&command, Turn::free()).await;
             let read = read
                 .map(|(document, _)| document.bytes)
                 .map_err(|error| error.to_string());
