@@ -8,7 +8,7 @@ use ai_usage_store::StoreError;
 use ai_usage_work::threads::StepOf;
 use ai_usage_work::threads::detail::{self, Detail, Episode, Resume};
 
-use super::{all, instant, link_of, maybe, misfit, reference_of, request_of, row_of, source_of, unread};
+use super::{all, fitting, instant, link_of, maybe, reference_of, request_of, row_of, source_of, unread};
 use crate::operation::{Answer, Encoded, Failure};
 use crate::services::Services;
 
@@ -22,8 +22,7 @@ impl Answer<contract::Detail> for Services {
             .read_served(move |snapshot| detail::detail(snapshot, &request.thread_id, now))
             .await?
             .map_err(|error: StoreError| Failure::new(unread::<contract::Detail>(error.reason()), error))?;
-        let answer = maybe(found, detail_of).ok_or_else(misfit::<contract::Detail>)?;
-        Encoded::of(&contract::FoundTask(answer))
+        fitting(maybe(found, detail_of).map(contract::FoundTask))
     }
 }
 

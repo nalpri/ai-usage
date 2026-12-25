@@ -26,8 +26,9 @@ const MAX_BLOCKERS: usize = 12;
 /// The UTF-16 units of a title inside a sentence.
 const MAX_TITLE_IN_SENTENCE: usize = 60;
 
-/// The branch of each pull request, as the last look that succeeded found it.
-const LATEST_HEADS: &str = "latest AS (
+/// The branch of each pull request, as the last look that succeeded found it. They are found once, and a cross join looks
+/// each link up in them.
+const LATEST_HEADS: &str = "latest AS MATERIALIZED (
   SELECT lower(host) || '/' || lower(repository) || '#' || number AS link_key, head_ref,
     ROW_NUMBER() OVER (PARTITION BY lower(host), lower(repository), number ORDER BY observed_at DESC, id DESC) AS rank
   FROM pull_request_observations WHERE machine_id = ?1 AND outcome = 'observed'
@@ -67,7 +68,7 @@ impl Followers {
                  SELECT t.*, latest.head_ref AS routed_head_ref FROM work_threads t
                  JOIN work_thread_links l
                    ON l.thread_id = t.thread_id AND l.kind = 'pull-request' AND l.detached_at IS NULL
-                 JOIN latest ON latest.link_key = lower(l.link_key) AND latest.rank = 1
+                 CROSS JOIN latest ON latest.link_key = lower(l.link_key) AND latest.rank = 1
                  WHERE t.machine_id = ?1 AND (t.intent IS NULL OR t.intent != 'review')
                    AND latest.head_ref LIKE '%' || ?2 || '%'"
             ),
@@ -254,14 +255,19 @@ fn blockers(store: &Connection, threads: &[WorkThread]) -> Result<Vec<String>, S
         blockers.push(format!("Together they hold more than {MAX_LINKS} links."));
     }
     let mut refused = store.prepare_cached(
-        "SELECT DISTINCT active.link_key AS key FROM work_thread_links active JOIN work_thread_links detached
+        "SELECT active.link_key FROM work_thread_links active JOIN work_thread_links detached
            ON detached.kind = active.kind AND detached.link_key = active.link_key AND detached.detached_at IS NOT NULL
            AND detached.thread_id != active.thread_id
          WHERE active.detached_at IS NULL AND active.thread_id IN (SELECT value FROM json_each(?1))
-           AND detached.thread_id IN (SELECT value FROM json_each(?1))",
+           AND detached.thread_id IN (SELECT value FROM json_each(?1))
+         ORDER BY detached.thread_id, detached.detached_at DESC, detached.rowid",
     )?;
+    let mut told = HashSet::new();
     for key in refused.query_map([&ids], |row| row.get::<_, String>(0))? {
-        blockers.push(format!("{} is detached from one task but active on another.", key?));
+        let key = key?;
+        if told.insert(key.clone()) {
+            blockers.push(format!("{key} is detached from one task but active on another."));
+        }
     }
     Ok(blockers)
 }
@@ -269,7 +275,7 @@ fn blockers(store: &Connection, threads: &[WorkThread]) -> Result<Vec<String>, S
 fn participant(store: &Connection, thread: WorkThread) -> Result<Participant, StoreFailure> {
     let mut links = store.prepare_cached(
         "SELECT kind, link_key FROM work_thread_links
-         WHERE thread_id = ? AND detached_at IS NULL AND kind IN ('pull-request', 'session')",
+         WHERE thread_id = ? AND detached_at IS NULL AND kind IN ('pull-request', 'session') ORDER BY rowid",
     )?;
     let mut rows = links.query([&thread.id])?;
     let (mut pull_request_keys, mut session_count) = (Vec::new(), 0);
@@ -323,14 +329,15 @@ fn by_ticket(store: &Connection, machine_id: &str) -> Result<Vec<(String, Vec<St
            WHERE t.machine_id = ?1 AND t.origin = 'jira-issue'
          UNION SELECT l.thread_id, l.link_key FROM work_thread_links l JOIN work_threads t USING (thread_id)
            WHERE t.machine_id = ?1 AND l.kind = 'jira-issue' AND l.detached_at IS NULL
-         LIMIT ?2",
+         ORDER BY 1, 2 LIMIT ?2",
     )?;
     let proposed = pairs(&format!(
         "WITH {LATEST_HEADS}
          SELECT t.thread_id, latest.head_ref FROM work_threads t
          JOIN work_thread_links l ON l.thread_id = t.thread_id AND l.kind = 'pull-request' AND l.detached_at IS NULL
-         JOIN latest ON latest.link_key = lower(l.link_key) AND latest.rank = 1
-         WHERE t.machine_id = ?1 AND (t.intent IS NULL OR t.intent != 'review') LIMIT ?2"
+         CROSS JOIN latest ON latest.link_key = lower(l.link_key) AND latest.rank = 1
+         WHERE t.machine_id = ?1 AND (t.intent IS NULL OR t.intent != 'review')
+         ORDER BY t.thread_id, l.link_key LIMIT ?2"
     ))?;
     let refused: HashSet<(String, String)> = store
         .prepare(

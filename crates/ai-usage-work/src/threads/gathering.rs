@@ -243,7 +243,7 @@ impl Facts {
             for link in task.active() {
                 match LinkKey::parse(link.kind, &link.key) {
                     Some(LinkKey::PullRequest(key)) => {
-                        if asked_for.insert((machine_id, link.key.as_str())) {
+                        if asked_for.insert((machine_id, key.name())) {
                             pull_requests.push((machine_id, key));
                         }
                     }
@@ -275,7 +275,7 @@ impl Facts {
                 .filter_map(|(source, skipped)| (skipped > 0).then_some(source))
                 .collect(),
             asked: requests::read(snapshot, tasks.iter().map(|task| &task.evidence))?,
-            pull_requests: Known::of(pull_requests, |look| (look.machine_id.clone(), look.key())),
+            pull_requests: Known::of(pull_requests, |look| (look.machine_id.clone(), look.name())),
             jira_issues: Known::of(jira_issues, |look| (look.machine_id.clone(), look.key.clone())),
             checkouts: Known::of(checkouts, |look| (look.machine_id.clone(), look.path.clone())),
         })

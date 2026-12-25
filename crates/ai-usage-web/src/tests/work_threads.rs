@@ -54,8 +54,8 @@ fn merge(full: &mut Map<String, Value>, changes: Map<String, Value>) {
 async fn server_of(golden: &Value, item: &Value) -> Server {
     // Some of the changes leave rows that point at none.
     let damage = item["damage"].as_str().unwrap();
-    let store =
-        Store::new(golden, item["store"].as_str().unwrap()).change(&format!("PRAGMA foreign_keys = OFF; {damage}"));
+    let store = Store::new(golden, item["store"].as_str().unwrap())
+        .change(&format!("PRAGMA foreign_keys = OFF; BEGIN; {damage}; COMMIT"));
     Server::at(item["now"].as_str().unwrap(), store).await
 }
 

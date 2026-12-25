@@ -113,6 +113,12 @@ pub(super) fn is_not_detached(alias: &str, key: &str) -> String {
     )
 }
 
+/// Every look at a pull request, with the key that a link to it has in lower case. They are made once: a page must not go
+/// through all pull requests again for every task that has one.
+const PULL_REQUESTS: &str = "pull_requests AS MATERIALIZED (
+  SELECT *, lower(host || '/' || repository || '#' || number) AS link_key FROM pull_request_observations
+)";
+
 /// When each source last changed. Each one is summed up once, before the tasks are looked at: a page must not read every
 /// Session again for every task.
 const SOURCE_ACTIVITY: &str = "
@@ -149,6 +155,8 @@ fn event_member(path: &str) -> String {
 
 /// When something last happened to the task `t`: what the operator did, and what changed in what it is linked to. That a
 /// source found or linked something is no activity of the task.
+///
+/// A cross join goes from the links of the task to what they lead to, and never the other way round.
 fn activity() -> String {
     let threads = task_and_members("t");
     let (kind, link_key) = (event_member("$.kind"), event_member("$.linkKey"));
@@ -176,10 +184,9 @@ fn activity() -> String {
                ON a.machine_id = t.machine_id AND a.kind = 'session' AND a.link_key = {BRANCH_SESSION}
              WHERE l.thread_id IN {threads} AND l.kind = 'branch' AND l.detached_at IS NULL AND {is_not_detached}
            UNION ALL
-           SELECT j.at FROM work_thread_links l JOIN pull_request_observations p
-             ON p.machine_id = t.machine_id
-             AND lower(l.link_key) = lower(p.host || '/' || p.repository || '#' || p.number)
-             JOIN source_activity j ON j.machine_id = t.machine_id AND j.kind = 'jira-issue'
+           SELECT j.at FROM work_thread_links l CROSS JOIN pull_requests p
+             ON p.machine_id = t.machine_id AND p.link_key = lower(l.link_key)
+             CROSS JOIN source_activity j ON j.machine_id = t.machine_id AND j.kind = 'jira-issue'
                AND instr('/' || p.head_ref || '/', '/' || substr(j.link_key, length('jira:default/') + 1) || '/') > 0
              WHERE l.thread_id IN {threads} AND l.kind = 'pull-request' AND l.detached_at IS NULL
                AND p.outcome = 'observed'
@@ -199,15 +206,13 @@ fn project() -> String {
     format!(
         "COALESCE((
            SELECT (
-             SELECT spelled.repository FROM pull_request_observations spelled
-             WHERE spelled.machine_id = chosen.machine_id AND spelled.host = chosen.host
-               AND spelled.number = chosen.number AND lower(spelled.repository) = chosen.repository
+             SELECT spelled.repository FROM pull_requests spelled
+             WHERE spelled.machine_id = chosen.machine_id AND spelled.link_key = chosen.link_key
+               AND spelled.host = chosen.host
              ORDER BY spelled.repository = lower(spelled.repository), spelled.observed_at DESC LIMIT 1
            ) FROM (
-             SELECT p.machine_id, p.host, p.number, lower(p.repository) AS repository
-             FROM work_thread_links l JOIN pull_request_observations p
-               ON p.machine_id = t.machine_id AND p.outcome = 'observed'
-               AND lower(l.link_key) = lower(p.host || '/' || p.repository || '#' || p.number)
+             SELECT p.machine_id, p.host, p.link_key FROM work_thread_links l CROSS JOIN pull_requests p
+               ON p.machine_id = t.machine_id AND p.outcome = 'observed' AND p.link_key = lower(l.link_key)
              WHERE l.thread_id IN {threads} AND l.kind = 'pull-request' AND l.detached_at IS NULL
              ORDER BY p.observed_at DESC, p.id DESC LIMIT 1
            ) chosen
@@ -246,7 +251,7 @@ fn is_found() -> String {
 /// The tasks are narrowed by what they hold themselves first, so that nothing is derived for one that is not shown.
 static PAGE: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "WITH source_activity AS MATERIALIZED ({SOURCE_ACTIVITY}),
+        "WITH {PULL_REQUESTS}, source_activity AS MATERIALIZED ({SOURCE_ACTIVITY}),
          activity AS MATERIALIZED (
            SELECT t.*, {} AS activity_at, {} AS effective_project FROM work_threads t
            WHERE (t.follow_state = 'done') = ?1 AND {} AND (?2 IS NULL OR {})
@@ -451,7 +456,7 @@ fn link_of(columns: &Map<String, Value>, zone: &TimeZone) -> Result<ThreadLink, 
 pub fn one(snapshot: &StoreSnapshot, id: &str) -> Result<Option<WorkThread>, StoreError> {
     read(snapshot, "queryWorkThreadById", |store| {
         let sql = format!(
-            "SELECT t.*, {} AS effective_project FROM work_threads t WHERE t.thread_id = ?",
+            "WITH {PULL_REQUESTS} SELECT t.*, {} AS effective_project FROM work_threads t WHERE t.thread_id = ?",
             project()
         );
         Ok(each(store, &sql, [id], thread_of)?.pop())
@@ -554,7 +559,8 @@ pub fn counts(snapshot: &StoreSnapshot) -> Result<Counts, StoreError> {
 pub fn projects(snapshot: &StoreSnapshot) -> Result<Vec<String>, StoreError> {
     read(snapshot, "queryWorkThreadProjects", |store| {
         let sql = format!(
-            "SELECT DISTINCT project_label FROM (SELECT {} AS project_label FROM work_threads t WHERE {})
+            "WITH {PULL_REQUESTS}
+             SELECT DISTINCT project_label FROM (SELECT {} AS project_label FROM work_threads t WHERE {})
              WHERE project_label IS NOT NULL ORDER BY project_label LIMIT ?",
             project(),
             is_not_combined("t")

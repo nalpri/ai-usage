@@ -2,6 +2,9 @@
 
 mod detail;
 
+use std::error::Error;
+
+use ai_usage_contract::bounds;
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
 use ai_usage_contract::operation::Operation;
@@ -41,21 +44,23 @@ impl Answer<contract::List> for Services {
             .read_served(move |snapshot| threads::list(snapshot, &query, now))
             .await?
             .map_err(|error: StoreError| Failure::new(unread::<contract::List>(error.reason()), error))?;
-        let answer = list_of(list).ok_or_else(misfit::<contract::List>)?;
-        Encoded::of(&answer)
+        fitting(list_of(list))
     }
+}
+
+/// The answer, unless it is past what the contract allows. The page only learns that the output of the server says why.
+fn fitting<Op: Operation>(answer: Option<Op::Answer>) -> Result<Encoded<Op>, Failure> {
+    let does_not_fit = |cause: Box<dyn Error + Send + Sync>| {
+        let message = "The task data does not fit what this version can display; its output names the cause.";
+        Failure::new(unavailable::<Op>(message), cause)
+    };
+    let answer = answer.ok_or_else(|| does_not_fit("the store holds something that no answer can name".into()))?;
+    bounds::check(&answer).map_err(|unbound| does_not_fit(unbound.into()))?;
+    Encoded::of(&answer)
 }
 
 fn unavailable<Op: Operation>(message: &'static str) -> Refusal {
     Refusal::of_operation::<Op>(Family::Unavailable, message, None)
-}
-
-/// Something is stored that no answer can name.
-fn misfit<Op: Operation>() -> Failure {
-    Failure::new(
-        unavailable::<Op>("The task data does not fit what this version can display; its output names the cause."),
-        "the store holds something that no answer can name",
-    )
 }
 
 fn unread<Op: Operation>(reason: StoreErrorReason) -> Refusal {

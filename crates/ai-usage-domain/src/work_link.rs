@@ -68,6 +68,12 @@ impl<'key> PullRequestKey<'key> {
             number,
         })
     }
+
+    /// The name of the pull request, whichever way its key is written: one is in any case, and may have zeros in front of
+    /// its number.
+    pub fn name(&self) -> String {
+        format!("{}/{}#{}", self.host, self.repository, self.number).to_lowercase()
+    }
 }
 
 /// `jira:site/KEY-number`

@@ -171,7 +171,7 @@ pub fn pull_requests(
     PULL_REQUESTS.latest(
         snapshot,
         &wanted,
-        |look| (look.machine_id.clone(), look.key()),
+        |look| (look.machine_id.clone(), look.name()),
         pull_request_of,
     )
 }

@@ -10,7 +10,7 @@ use ai_usage_domain::work_reading as reading;
 use ai_usage_domain::work_thread as thread;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use utoipa::openapi::schema::{ObjectBuilder, Type};
+use utoipa::openapi::schema::{Array, ArrayBuilder, ObjectBuilder, Type};
 use utoipa::openapi::{RefOr, Schema};
 use utoipa::{PartialSchema, ToSchema};
 
@@ -57,6 +57,15 @@ const MAX_PAGE_SIZE: u32 = 100;
 const MAX_CURSOR_UNITS: usize = 4096;
 /// How long the name of a project may be, and the text that is looked for.
 const MAX_VALUE_UNITS: usize = 200;
+
+/// A list of at most `ITEMS` texts, none of them empty or longer than `UNITS`.
+fn texts<const ITEMS: usize, const UNITS: usize>() -> Array {
+    let text = ObjectBuilder::new()
+        .schema_type(Type::String)
+        .min_length(Some(1))
+        .max_length(Some(UNITS));
+    ArrayBuilder::new().items(text).max_items(Some(ITEMS)).build()
+}
 
 /// A page of the tasks.
 #[derive(Clone, Copy, Debug)]
@@ -134,12 +143,13 @@ pub struct TaskList {
     pub generated_at: Instant,
     pub jira_intake: JiraIntake,
     /// The machine that this store is of.
+    #[schema(min_length = 1, max_length = 640)]
     pub machine_id: String,
     /// Null on the last page.
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 4096)]
     pub next_cursor: Option<String>,
     /// The projects of all tasks.
-    #[schema(max_items = 200)]
+    #[schema(schema_with = texts::<200, 640>)]
     pub projects: Vec<String>,
     #[schema(max_items = 100)]
     pub rows: Vec<Task>,
@@ -162,7 +172,7 @@ pub struct CombineSuggestions {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CombineSuggestion {
     /// What the operator has to settle before, as sentences. While there is one, the tasks cannot be combined.
-    #[schema(max_items = 12)]
+    #[schema(schema_with = texts::<12, 512>)]
     pub blockers: Vec<String>,
     /// Null when nobody has read it.
     #[schema(required)]
@@ -172,6 +182,7 @@ pub struct CombineSuggestion {
     #[schema(min_items = 2, max_items = 16)]
     pub participants: Vec<CombineParticipant>,
     /// `jira:<site>/<KEY>`
+    #[schema(min_length = 1, max_length = 640)]
     pub ticket_key: String,
 }
 
@@ -181,10 +192,11 @@ pub struct CombineParticipant {
     pub follow_revision: Count,
     pub origin: TaskOrigin,
     /// The keys of its own pull requests.
-    #[schema(max_items = 64)]
+    #[schema(schema_with = texts::<64, 640>)]
     pub pull_request_keys: Vec<String>,
     pub session_count: Count,
     pub thread_id: String,
+    #[schema(min_length = 1, max_length = 200)]
     pub title: String,
 }
 
@@ -215,6 +227,7 @@ pub struct JiraIntakeItem {
     #[schema(required)]
     pub issue: Option<JiraIssue>,
     /// `jira:<site>/<KEY>`
+    #[schema(min_length = 1, max_length = 640)]
     pub key: String,
 }
 
@@ -224,7 +237,7 @@ pub struct JiraIntakeItem {
 pub struct WorkSource {
     #[schema(required)]
     pub last_run_at: Option<Instant>,
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 512)]
     pub message: Option<String>,
     pub source: TaskSource,
     pub state: TaskSourceState,
@@ -238,7 +251,7 @@ pub struct Task {
     #[schema(required)]
     pub after_done: Option<AfterDone>,
     /// The tasks that are combined into this one. Their links and their history are among its own.
-    #[schema(max_items = 7)]
+    #[schema(max_items = 8)]
     pub combined_threads: Vec<TaskReference>,
     /// The Sessions that the linked ones started.
     pub delegated_session_count: Count,
@@ -284,6 +297,7 @@ pub struct AfterDone {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskReference {
     pub thread_id: String,
+    #[schema(min_length = 1, max_length = 200)]
     pub title: String,
 }
 
@@ -294,29 +308,31 @@ pub struct TaskThread {
     pub created_at: Instant,
     #[schema(required)]
     pub done_at: Option<Instant>,
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 512)]
     pub done_reason: Option<String>,
     /// Grows with each change of the state. A command names the one it was decided on.
     pub follow_revision: Count,
     pub follow_state: FollowState,
     #[schema(required)]
     pub intent: Option<TaskIntent>,
+    #[schema(min_length = 1, max_length = 640)]
     pub machine_id: String,
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 2000)]
     pub note: Option<String>,
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 512)]
     pub objective: Option<String>,
     pub origin: TaskOrigin,
     /// The key of what it was made from. Null for a task that the operator wrote.
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 640)]
     pub origin_key: Option<String>,
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 200)]
     pub project_label: Option<String>,
     pub thread_id: String,
+    #[schema(min_length = 1, max_length = 200)]
     pub title: String,
     pub updated_at: Instant,
     /// Only while it waits.
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 256)]
     pub waiting_for: Option<String>,
     #[schema(required)]
     pub waiting_on: Option<TaskWait>,
@@ -327,6 +343,7 @@ pub struct TaskThread {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskWait {
     pub kind: WaitKind,
+    #[schema(min_length = 1, max_length = 640)]
     pub link_key: String,
     pub since: Instant,
 }
@@ -337,6 +354,7 @@ pub struct TaskLink {
     pub created_at: Instant,
     #[schema(required)]
     pub detached_at: Option<Instant>,
+    #[schema(min_length = 1, max_length = 640)]
     pub key: String,
     pub kind: LinkKind,
     pub link_id: String,
@@ -360,6 +378,7 @@ pub struct TaskMarkers {
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JiraIssueMarker {
+    #[schema(min_length = 1, max_length = 640)]
     pub key: String,
     /// The last look, whether it succeeded or not. Null when nobody looked yet.
     #[schema(required)]
@@ -372,9 +391,10 @@ pub struct JiraIssueMarker {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CheckoutMarker {
     /// Null when a Session names an empty one.
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 4096)]
     pub checkout_path: Option<String>,
     /// The key of the branch or of the Session that led there.
+    #[schema(min_length = 1, max_length = 640)]
     pub key: String,
     /// The last activity there of a Session of the task.
     #[schema(required)]
@@ -391,6 +411,7 @@ pub struct CheckoutMarker {
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestMarker {
+    #[schema(min_length = 1, max_length = 640)]
     pub key: String,
     /// The last look, whether it succeeded or not. Null when nobody looked yet.
     #[schema(required)]
@@ -400,7 +421,7 @@ pub struct PullRequestMarker {
     /// To be behind the base is no conflict.
     #[schema(required)]
     pub mergeable: Option<Mergeability>,
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 640)]
     pub merge_state_status: Option<String>,
     /// Why it concerns the operator. Null when only the link says so.
     #[schema(required)]
@@ -583,10 +604,10 @@ pub struct TaskMark {
     #[schema(required)]
     pub fact: Option<PullRequestStep>,
     /// Null for a mark that is no Session.
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 640)]
     pub harness: Option<String>,
     pub kind: MarkKind,
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 1000)]
     pub label: Option<String>,
     /// The pull request.
     #[schema(required)]
@@ -604,8 +625,10 @@ pub enum MarkKind {
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MarkSource {
+    #[schema(min_length = 1, max_length = 640)]
     pub key: String,
     /// `PR #12`
+    #[schema(min_length = 1, max_length = 640)]
     pub label: String,
 }
 
@@ -616,18 +639,24 @@ pub struct NativeRequest {
     #[schema(required)]
     pub answered_at: Option<Instant>,
     pub asked_at: Instant,
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 640)]
     pub call_id: Option<String>,
     /// Why it is in this state, as a sentence.
+    #[schema(min_length = 1, max_length = 512)]
     pub detail: String,
     pub evidence: RequestEvidence,
+    #[schema(min_length = 1, max_length = 640)]
     pub harness: String,
+    #[schema(min_length = 1, max_length = 4096)]
     pub key: String,
+    #[schema(min_length = 1, max_length = 640)]
     pub machine_id: String,
     pub observed_at: Instant,
-    #[schema(required)]
+    #[schema(required, min_length = 1, max_length = 640)]
     pub question_id: Option<String>,
+    #[schema(min_length = 1, max_length = 640)]
     pub session_key: String,
+    #[schema(min_length = 1, max_length = 640)]
     pub source_session_id: String,
     pub state: RequestState,
     #[schema(max_length = 1000)]
@@ -706,6 +735,7 @@ macro_rules! remainders {
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             pub struct $name {
                 /// What it is about.
+                #[schema(min_length = 1, max_length = 4096)]
                 pub key: String,
                 #[schema(inline)]
                 pub kind: $kind,
@@ -752,11 +782,11 @@ remainders! {
     "unpushed-commits" => UnpushedCommits(UnpushedCommitsLeft of UnpushedCommitsKind) { count: Count }
     "unresolved-review-threads" => UnresolvedReviewThreads(UnresolvedReviewThreadsLeft of UnresolvedReviewThreadsKind) { count: Count }
     "merge-conflict" => MergeConflict(MergeConflictLeft of MergeConflictKind) {
-        #[schema(required)]
+        #[schema(required, max_length = 640)]
         base_ref: Option<String>,
     }
     "behind-base" => BehindBase(BehindBaseLeft of BehindBaseKind) {
-        #[schema(required)]
+        #[schema(required, max_length = 640)]
         base_ref: Option<String>,
     }
     "failing-checks" => FailingChecks(FailingChecksLeft of FailingChecksKind) {}

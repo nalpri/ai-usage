@@ -9,7 +9,7 @@ use ai_usage_sources::opencode_sessions::{self, OpencodeCollection, OpencodePlac
 use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
-use super::session_rows::{Collected, Unpublished, collect};
+use super::session_rows::{Collected, Memory, collect};
 use super::{Detection, Host, Lane, Run, RunResult, Source};
 
 const SOURCE: SourceId = SourceId::OpencodeSessions;
@@ -17,14 +17,14 @@ const SOURCE: SourceId = SourceId::OpencodeSessions;
 pub(super) struct OpencodeSessions {
     host: Arc<Host>,
     places: OpencodePlaces,
-    unpublished: Unpublished,
+    memory: Memory,
 }
 
 impl OpencodeSessions {
     pub(super) fn new(host: Arc<Host>) -> Self {
         Self {
             places: OpencodePlaces::below(&host.home),
-            unpublished: Unpublished::default(),
+            memory: Memory::default(),
             host,
         }
     }
@@ -53,7 +53,7 @@ impl OpencodeSessions {
     async fn collect(self: Arc<Self>, run: Run) -> RunResult {
         let source = Arc::clone(&self);
         let read = move |now, cancellation: &CancellationToken| source.read(now, cancellation);
-        collect(SOURCE, &self.host, run, &self.unpublished, read).await
+        collect(SOURCE, &self.host, run, &self.memory, read).await
     }
 }
 

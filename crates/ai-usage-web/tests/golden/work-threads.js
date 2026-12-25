@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { inOrpc, withoutOrpc } from './orpc.js';
+import { BOUNDS, CASES, LARGE, SOURCES } from './work-cases.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
@@ -168,8 +169,14 @@ const NO_TASK_OF_THESE = [
   JSON.stringify({ limit: 1 }),
   JSON.stringify({ limit: 1, threadId: '70000000-0000-4000-8000-000000000001' }),
 ];
+const storedTasks = (store, damage = '') => rowsOf(storeAfter(damage, store)).work_threads.map((row) => row.thread_id);
 /** The tasks of a store, by their identities. */
-const tasksOf = (store) => rowsOf(storeAfter('', store)).work_threads.map((row) => detail(row.thread_id));
+const tasksOf = (store) => storedTasks(store).map(detail);
+/** Those that these statements add to a store. */
+const addedBy = (damage, store) => {
+  const before = new Set(storedTasks(store));
+  return storedTasks(store, damage).filter((id) => !before.has(id));
+};
 /** More links than are kept were taken away from this task, one after the other. */
 const manyTakenAway = (number, count) => `
   WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ${count})
@@ -253,6 +260,18 @@ const ASKED = [
     questions: [list({ limit: 100 })],
     store: 'work-more',
   })),
+  {
+    damage: CASES,
+    minute: 8,
+    questions: [list({ limit: 100 }), list({ limit: 100, tab: 'done' })],
+    store: 'work-more',
+  },
+  ...Object.values(BOUNDS).map((damage) => ({
+    damage,
+    minute: 9,
+    questions: [list({ limit: 100 })],
+    store: 'work-more',
+  })),
 ];
 
 /** The tasks that are asked for by themselves. */
@@ -276,6 +295,20 @@ const SEEN = [
     damage,
     minute: 7,
     questions: numbers.map(task),
+    store: 'work-more',
+  })),
+  { damage: CASES, minute: 8, questions: addedBy(CASES, 'work-more').map(detail), store: 'work-more' },
+  { damage: LARGE, minute: 8, questions: addedBy(LARGE, 'work-more').map(detail), store: 'work-more' },
+  ...Object.values(SOURCES).map((damage) => ({
+    damage,
+    minute: 8,
+    questions: [1034, 1035].map(task),
+    store: 'work-more',
+  })),
+  ...Object.values(BOUNDS).map((damage) => ({
+    damage,
+    minute: 9,
+    questions: [201, 1100].map(task),
     store: 'work-more',
   })),
 ];

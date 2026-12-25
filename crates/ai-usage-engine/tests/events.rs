@@ -324,8 +324,11 @@ async fn a_collection_of_histories_is_told_with_its_failure() {
             )
         })
         .collect();
-    let of = |outcome: &str, domain: &str| (format!("{outcome:?}"), format!("{domain:?}"), "false".to_owned());
-    assert_eq!(told, [of("success", "success"), of("failure", "failed")]);
+    let of = |outcome: &str, domain: &str, has_changed: bool| {
+        (format!("{outcome:?}"), format!("{domain:?}"), has_changed.to_string())
+    };
+    // The first one stores that no Skill was missed, which nobody knew before.
+    assert_eq!(told, [of("success", "success", true), of("failure", "failed", false)]);
 }
 
 #[tokio::test]
