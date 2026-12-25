@@ -11,8 +11,9 @@
 //! What is there afterwards is whole and either the old text or the new one. What does not fit together is left as it is,
 //! all of it, for a person to look at: it is their file, and nobody else has a copy.
 //!
-//! Somebody may still write to a file that they opened before its name was taken. So the claim is looked at once more right
-//! before it goes. Whoever writes between that look and the removal loses what they wrote: no system call does both.
+//! Somebody may still write to a file that they opened before its name was taken, or give the name to another one. So each
+//! file is looked at once more right before it goes. Whoever writes to it between that look and the removal loses what they
+//! wrote: no system call does both.
 
 use std::io;
 
@@ -209,9 +210,13 @@ fn with_both(
         return take_back(directory, seen, claim, sync);
     }
     sync(directory)?;
-    // The old text goes first: as long as the journal is there, it tells what the claim was. It has no other name.
-    let is_as_before =
-        || Ok(is_unchanged(directory, seen) && rest(directory, CLAIM, &seen.journal.base) == Rest::Known(claim));
+    // The old text goes first: as long as the journal is there, it tells what the claim was. It has no other name, so the
+    // new one has to be there.
+    let is_as_before = || {
+        Ok(is_unchanged(directory, seen)
+            && rest(directory, MARKDOWN, &seen.journal.new) == Rest::Known(identity)
+            && rest(directory, CLAIM, &seen.journal.base) == Rest::Known(claim))
+    };
     Ok(Recovery::ready_if(
         directory.remove_if(CLAIM, is_as_before)? && clean(directory, seen)?,
     ))
@@ -220,15 +225,14 @@ fn with_both(
 /// Removes the temporary file and then the journal, if both are still the ones that were seen.
 fn clean(directory: &Directory, seen: &Seen) -> io::Result<bool> {
     let temporary = seen.journal.temporary();
-    if rest(directory, &temporary, &seen.journal.new) != seen.temporary || !is_unchanged(directory, seen) {
-        return Ok(false);
-    }
-    if let Rest::Known(identity) = seen.temporary
-        && !directory.remove(&temporary, identity)?
-    {
-        return Ok(false);
-    }
-    directory.remove(JOURNAL, seen.identity)
+    let is_as_seen =
+        || Ok(rest(directory, &temporary, &seen.journal.new) == seen.temporary && is_unchanged(directory, seen));
+    let is_gone = if seen.temporary == Rest::Missing {
+        is_as_seen()?
+    } else {
+        directory.remove_if(&temporary, is_as_seen)?
+    };
+    Ok(is_gone && directory.remove_if(JOURNAL, || Ok(is_unchanged(directory, seen)))?)
 }
 
 fn journal_in(contents: &Contents) -> Option<(Journal, Identity)> {
@@ -444,13 +448,19 @@ mod tests {
             fs::rename(place.join("new"), place.join(MARKDOWN)).unwrap();
         };
         let more_in_the_old_file = |place: &Path| fs::write(place.join(CLAIM), "theirs").unwrap();
-        // The last two are nobody's loss as long as the text has its name again, or the new one has it already.
-        let acts: [Act; 3] = [
+        let nothing_in_it = |place: &Path| {
+            fs::write(place.join(MARKDOWN), "").unwrap();
+        };
+        let no_file = |place: &Path| fs::remove_file(place.join(MARKDOWN)).unwrap();
+        // Who writes to the old file writes to the one that has its name again, if the edit is taken back.
+        let acts: [Act; 5] = [
             (another_edit, |_| true),
-            (another_file, |is_published| !is_published),
+            (another_file, |_| true),
             (more_in_the_old_file, |is_published| is_published),
+            (nothing_in_it, |is_published| is_published),
+            (no_file, |_| true),
         ];
-        let mut blocked = [0; 3];
+        let mut blocked = [0; 5];
         for planted in all().iter().filter(|planted| planted.is_ready) {
             for ((act, blocks), blocked) in acts.iter().zip(&mut blocked) {
                 let place = planted.place();
@@ -491,22 +501,27 @@ mod tests {
         }
     }
 
-    /// Whoever has the file open does not see that its name was taken, and saves into it. Once the last name is gone, nothing
-    /// can be done for them any more.
+    /// Whoever has the file open does not see that its name was taken, and saves into it. Another one may even give the name
+    /// to a file of their own right before that. Once the last name is gone, nothing can be done for them any more.
     #[test]
     fn what_somebody_saves_into_an_open_file_stays() {
         const THEIRS: &str = "what was typed in the meantime\n";
         let mut saved = 0;
         for planted in all().iter().filter(|planted| planted.is_ready) {
-            for name in [CLAIM, MARKDOWN] {
+            for (name, is_replaced) in [(CLAIM, false), (MARKDOWN, false), (CLAIM, true), (MARKDOWN, true)] {
                 for changes in 0.. {
                     let place = planted.place();
+                    let (new, markdown) = (place.path().join("new"), place.path().join(MARKDOWN));
                     let Ok(mut open) = fs::File::options().write(true).open(place.path().join(name)) else {
                         break;
                     };
                     let had_name = Rc::new(Cell::new(false));
                     let has_name = Rc::clone(&had_name);
                     let save = move || {
+                        if is_replaced {
+                            fs::write(&new, "another file").unwrap();
+                            fs::rename(new, markdown).unwrap();
+                        }
                         has_name.set(open.metadata().unwrap().nlink() > 0);
                         open.set_len(0).unwrap();
                         open.write_all(THEIRS.as_bytes()).unwrap();
@@ -521,13 +536,51 @@ mod tests {
                     let left = texts(place.path());
                     let is_there = left.values().any(|text| text == THEIRS);
                     assert!(is_there, "{name} before change {changes}: {planted:?}\n{left:?}");
-                    if recovery == Recovery::Ready {
+                    if is_replaced {
+                        assert_eq!(
+                            left[MARKDOWN], "another file",
+                            "{name} before change {changes}: {planted:?}"
+                        );
+                    } else if recovery == Recovery::Ready {
                         assert_eq!(left[MARKDOWN], THEIRS, "{name} before change {changes}: {planted:?}");
                     }
                 }
             }
         }
         assert!(saved > 50, "{saved}");
+    }
+
+    #[test]
+    fn a_journal_that_somebody_changes_at_any_moment_stays() {
+        let mut changed = 0;
+        for planted in all().iter().filter(|planted| planted.is_ready) {
+            for changes in 0.. {
+                let place = planted.place();
+                let journal = place.path().join(JOURNAL);
+                let Ok(text) = fs::read_to_string(&journal) else {
+                    break;
+                };
+                let another = text.replace("an-edit", "another-edit");
+                let was_there = Rc::new(Cell::new(false));
+                let (is_there, path, change) = (Rc::clone(&was_there), journal.clone(), another.clone());
+                let act = move || {
+                    if path.exists() {
+                        fs::write(path, change).unwrap();
+                        is_there.set(true);
+                    }
+                };
+                let directory = opened(place.path());
+                let work = || recover(&directory, &Directory::sync).unwrap();
+                let (recovery, _) = moment::meanwhile(changes, act, work);
+                if !was_there.get() {
+                    break;
+                }
+                changed += 1;
+                assert_eq!(recovery, Recovery::Blocked, "before change {changes}: {planted:?}");
+                assert_eq!(fs::read_to_string(journal).unwrap(), another);
+            }
+        }
+        assert!(changed > 40, "{changed}");
     }
 
     /// Most editors write a new file and give it the name of the old one.

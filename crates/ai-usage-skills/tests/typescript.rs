@@ -107,8 +107,8 @@ fn check_identities(answer: &mut Value) {
     }
 }
 
-/// What was found out while a directory was read comes in the order of the disk, which is another one in every tree. What
-/// is said of the state comes before that, in the order of the file.
+/// The Skills of a library are read in the order of the disk, which is another one in every tree. What is said of them is
+/// put in the order of their names. What is said of one Skill stays in its order, and all else stays where it is.
 fn in_order(answer: &mut Value) {
     answer.sort_all_objects();
     if let Value::Array(answers) = answer {
@@ -116,15 +116,27 @@ fn in_order(answer: &mut Value) {
     }
     for whole in ["/diagnostics", "/snapshot/diagnostics"] {
         if let Some(Value::Array(diagnostics)) = answer.pointer_mut(whole) {
-            diagnostics.sort_by_key(|found| {
-                let is_of_state = matches!(
-                    found["code"].as_str(),
-                    Some("InvalidSkillOriginMetadata" | "InvalidSourceState")
-                );
-                if is_of_state { String::new() } else { found.to_string() }
-            });
+            for run in diagnostics.chunk_by_mut(|left, right| is_of_the_library(left) == is_of_the_library(right)) {
+                if is_of_the_library(&run[0]) {
+                    run.sort_by_key(skill_of);
+                }
+            }
         }
     }
+}
+
+fn is_of_the_library(found: &Value) -> bool {
+    let is_of_the_state = matches!(
+        found["code"].as_str(),
+        Some("InvalidSkillOriginMetadata" | "InvalidSourceState")
+    );
+    !is_of_the_state && found.get("targetId").is_none()
+}
+
+/// The name, or the path of a directory whose name is none.
+fn skill_of(found: &Value) -> String {
+    let name = found.get("skillName").or_else(|| found.get("path"));
+    name.and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
 /// The first lines that are not the same.

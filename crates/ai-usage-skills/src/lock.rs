@@ -480,10 +480,17 @@ mod tests {
                 });
                 // Another lock beside it is nobody's business.
                 alone(&place.directory(), "another.lock", &clock(), || Ok::<_, LockError>(()))?;
+                let owner = || {
+                    let lock: Value = serde_json::from_slice(&fs::read(place.lock()).unwrap()).unwrap();
+                    lock["ownerId"].clone()
+                };
+                let own = owner();
                 assert!(tell.recv_timeout(Duration::from_millis(300)).is_err());
-                Ok::<_, LockError>(place.lock().exists())
+                // Nor did the other one take the file away before it waited.
+                assert_eq!(owner(), own);
+                Ok::<_, LockError>(())
             });
-            assert!(first.unwrap());
+            first.unwrap();
         });
         assert_eq!(tell.recv().unwrap(), "second");
         assert!(!place.lock().exists());
