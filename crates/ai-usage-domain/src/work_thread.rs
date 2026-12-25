@@ -37,7 +37,7 @@ vocabulary!(FollowState {
 
 vocabulary!(
     /// What the operator means to do.
-    Intent {
+    TaskIntent {
         Analysis = "analysis",
         Change = "change",
         Review = "review",
@@ -46,7 +46,7 @@ vocabulary!(
 
 vocabulary!(
     /// What a task was made from.
-    Origin {
+    TaskOrigin {
         User = "user",
         PullRequest = "pull-request",
         JiraIssue = "jira-issue",
@@ -63,11 +63,11 @@ vocabulary!(LinkKind {
 
 vocabulary!(
     /// Why a task has a link.
-    Provenance {
+    LinkProvenance {
         /// The operator made it.
         User = "user",
         /// The task was made from it.
-        Origin = "origin",
+        TaskOrigin = "origin",
         /// A source names it.
         Declared = "declared",
         /// Something that was started from the task made it.
@@ -107,8 +107,8 @@ pub struct WorkThread {
     pub title: String,
     pub objective: Option<String>,
     pub project: Option<String>,
-    pub intent: Option<Intent>,
-    pub origin: Origin,
+    pub intent: Option<TaskIntent>,
+    pub origin: TaskOrigin,
     /// Only a task that the operator wrote has none.
     pub origin_key: Option<String>,
     pub follow_state: FollowState,
@@ -131,7 +131,7 @@ pub struct ThreadLink {
     pub thread_id: String,
     pub kind: LinkKind,
     pub key: String,
-    pub provenance: Provenance,
+    pub provenance: LinkProvenance,
     pub created_at: Instant,
     pub detached_at: Option<Instant>,
 }

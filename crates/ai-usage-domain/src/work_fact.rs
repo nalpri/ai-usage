@@ -53,7 +53,7 @@ vocabulary!(PullRequestState {
 
 vocabulary!(
     /// The checks of a pull request together.
-    Checks {
+    PullRequestChecks {
         Success = "success",
         Failure = "failure",
         Pending = "pending",
@@ -131,7 +131,7 @@ pub struct PullRequestObservation {
     pub url: Option<String>,
     pub head: Option<String>,
     pub base: Option<String>,
-    pub checks: Option<Checks>,
+    pub checks: Option<PullRequestChecks>,
     pub role: Option<PullRequestRole>,
     pub mergeable: Option<Mergeable>,
     pub merge_state: Option<String>,
