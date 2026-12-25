@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::text::cut;
 use ai_usage_domain::work_link::{JiraIssueKey, jira_issues_in};
-use ai_usage_domain::work_thread::{FollowState, Intent, MAX_COMBINED, MAX_LINKS, WorkThread};
+use ai_usage_domain::work_thread::{FollowState, MAX_COMBINED, MAX_LINKS, TaskIntent, WorkThread};
 use ai_usage_platform::time_zone;
 use rusqlite::{Connection, params};
 
@@ -223,7 +223,7 @@ fn blockers(store: &Connection, threads: &[WorkThread]) -> Result<Vec<String>, S
             FollowState::Waiting => blockers.push(format!("{title} is Waiting; resume following it first.")),
             FollowState::Done => blockers.push(format!("{title} is Done; resume following it first.")),
         }
-        if task.intent == Some(Intent::Review) {
+        if task.intent == Some(TaskIntent::Review) {
             blockers.push(format!("{title} is a review; a review stays its own task."));
         }
         if task.note.is_some() {

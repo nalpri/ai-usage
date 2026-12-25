@@ -29,6 +29,8 @@ const MAX_ID: usize = 512;
 #[derive(Clone, Copy, Debug)]
 pub struct Scope<'task> {
     pub thread_id: &'task str,
+    /// The machine whose branches and directories count for it. A linked Session names its own.
+    pub machine_id: &'task str,
     pub links: &'task [ThreadLink],
 }
 
@@ -141,10 +143,12 @@ pub struct Campaign {
 }
 
 /// The Sessions of each of these tasks, in their order.
-pub fn evidence(snapshot: &StoreSnapshot, machine_id: &str, tasks: &[Scope<'_>]) -> Result<Vec<Evidence>, StoreError> {
+pub fn evidence(snapshot: &StoreSnapshot, tasks: &[Scope<'_>]) -> Result<Vec<Evidence>, StoreError> {
     read(snapshot, "queryWorkThreadSessionEvidence", |store| {
-        let is_sound =
-            !machine_id.is_empty() && tasks.len() <= MAX_PAGE && tasks.iter().all(|task| task.links.len() <= MAX_LINKS);
+        let is_sound = tasks.len() <= MAX_PAGE
+            && tasks
+                .iter()
+                .all(|task| !task.machine_id.is_empty() && task.links.len() <= MAX_LINKS);
         if !is_sound {
             return Err(refused("Invalid linked session evidence scope"));
         }
@@ -155,16 +159,17 @@ pub fn evidence(snapshot: &StoreSnapshot, machine_id: &str, tasks: &[Scope<'_>])
                 links.map(|link| link.key.as_str()).collect::<Vec<_>>()
             };
             let (linked, branches) = (of_kind(LinkKind::Session), of_kind(LinkKind::Branch));
-            let (of_branches, has_more) = branches::sessions(store, machine_id, task.thread_id, &branches, &linked)?;
+            let (of_branches, has_more) = branches::sessions(store, task, &branches, &linked)?;
             scopes.push(FullScope {
                 thread_id: task.thread_id,
+                machine_id: task.machine_id,
                 linked,
                 branches,
                 of_branches,
                 has_more,
             });
         }
-        let served = served::Served::read(store, &scopes, machine_id)?;
+        let served = served::Served::read(store, &scopes)?;
         scopes.iter().map(|scope| evidence::of(&served, scope)).collect()
     })
 }
@@ -179,6 +184,7 @@ pub fn served_at(snapshot: &StoreSnapshot) -> Result<Option<Instant>, StoreError
 /// The keys of what a task is linked to, with the Sessions that its branches lead to.
 struct FullScope<'task> {
     thread_id: &'task str,
+    machine_id: &'task str,
     linked: Vec<&'task str>,
     branches: Vec<&'task str>,
     of_branches: Vec<String>,

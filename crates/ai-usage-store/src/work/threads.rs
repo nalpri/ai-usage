@@ -9,8 +9,8 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input::from_str;
 use ai_usage_domain::work_link::{self, LinkKey, canonical};
 use ai_usage_domain::work_thread::{
-    LinkKind, MAX_ACKNOWLEDGED, MAX_EVENTS, MAX_NOTE, MAX_OBJECTIVE, MAX_REASON, MAX_TITLE, MAX_WAITING_FOR, Origin,
-    ThreadEvent, ThreadLink, ThreadTab, Wait, WorkThread, is_id,
+    LinkKind, MAX_ACKNOWLEDGED, MAX_EVENTS, MAX_NOTE, MAX_OBJECTIVE, MAX_REASON, MAX_TITLE, MAX_WAITING_FOR,
+    TaskOrigin, ThreadEvent, ThreadLink, ThreadTab, Wait, WorkThread, is_id,
 };
 use ai_usage_platform::time_zone;
 use base64::Engine as _;
@@ -389,7 +389,7 @@ pub(super) fn thread_of(columns: &Map<String, Value>, zone: &TimeZone) -> Result
     let thread = || {
         let origin = record.word("origin")?;
         let mut origin_key = record.maybe_named("origin_key", work_link::MAX_KEY)?;
-        if origin == Origin::PullRequest {
+        if origin == TaskOrigin::PullRequest {
             origin_key = origin_key.map(|key| canonical(LinkKind::PullRequest, &key).into_owned());
         }
         Some(WorkThread {

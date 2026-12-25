@@ -6,7 +6,7 @@ use serde::ser::SerializeMap as _;
 use serde::{Serialize, Serializer};
 
 use ai_usage_domain::work_link::LinkKey;
-use ai_usage_domain::work_thread::{FollowState, Intent, LinkKind, WaitKind};
+use ai_usage_domain::work_thread::{FollowState, LinkKind, TaskIntent, WaitKind};
 
 use crate::bounds::{self, LARGEST_INTEGER};
 use crate::identity::{Instant, WorkThreadId};
@@ -68,7 +68,7 @@ pub struct Participant {
 pub enum WorkThreadCommand {
     Create {
         command_id: WorkThreadId,
-        intent: Option<Intent>,
+        intent: Option<TaskIntent>,
         links: Vec<Link>,
         objective: Option<String>,
         project_label: Option<String>,

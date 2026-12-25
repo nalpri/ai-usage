@@ -10,7 +10,7 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::{cut, trimmed};
 use ai_usage_domain::work_link::{BranchKey, JiraIssueKey, is_branch_name, jira_issues_in};
-use ai_usage_domain::work_thread::{MAX_TITLE, Provenance, WorkThread};
+use ai_usage_domain::work_thread::{LinkProvenance, MAX_TITLE, WorkThread};
 use ai_usage_platform::time_zone;
 use ai_usage_store::work::threads::{answering_for, invalid};
 use ai_usage_store::work::tickets::Followers;
@@ -194,7 +194,7 @@ impl Reconciliation<'_> {
     /// Links a branch to a task that is there.
     fn declare(&mut self, thread: &WorkThread, key: &str, reason: &str) -> Result<(), StoreFailure> {
         let linked = Linked::Branch(key);
-        link(self.store, &thread.id, linked, Provenance::Declared, self.now)?;
+        link(self.store, &thread.id, linked, LinkProvenance::Declared, self.now)?;
         note(self.store, &thread.id, Happened::Linked { key, reason }, self.now)?;
         self.done.linked += 1;
         Ok(())
@@ -340,12 +340,18 @@ impl Reconciliation<'_> {
         }
         .store(self.store, self.now)?;
         let key = &candidate.key;
-        link(self.store, &thread, Linked::Branch(key), Provenance::Origin, began_at)?;
+        link(
+            self.store,
+            &thread,
+            Linked::Branch(key),
+            LinkProvenance::TaskOrigin,
+            began_at,
+        )?;
         let reason = format!("Sessions recorded branch {}", branch.branch);
         note(self.store, &thread, Happened::Created { reason: &reason }, began_at)?;
         if let Some(issue) = issue {
             let linked = Linked::JiraIssue(&issue.key);
-            link(self.store, &thread, linked, Provenance::Declared, began_at)?;
+            link(self.store, &thread, linked, LinkProvenance::Declared, began_at)?;
             let happened = Happened::Linked {
                 key: &issue.key,
                 reason: &issue.reason(),

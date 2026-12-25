@@ -6,15 +6,14 @@ use rusqlite::{Connection, params};
 
 use super::super::json_list;
 use super::super::threads::{BRANCH_SESSION, ROOT_ROLES, invalid, is_not_detached};
-use super::MAX_OF_BRANCHES;
+use super::{MAX_OF_BRANCHES, Scope};
 use crate::StoreFailure;
 
 /// The keys of the newest Sessions of these branches, and whether there are more. Those of `linked`, which have a link of
 /// their own, and those that the operator detached from the task are not among them.
 pub(super) fn sessions(
     store: &Connection,
-    machine_id: &str,
-    thread_id: &str,
+    task: &Scope<'_>,
     branches: &[&str],
     linked: &[&str],
 ) -> Result<(Vec<String>, bool), StoreFailure> {
@@ -32,9 +31,10 @@ pub(super) fn sessions(
         is_not_detached("t", BRANCH_SESSION)
     ))?;
     let most = MAX_OF_BRANCHES + linked.len() + 1;
-    let found = statement.query_map(params![thread_id, json_list(&branches)?, machine_id, most], |row| {
-        row.get::<_, String>(0)
-    })?;
+    let found = statement.query_map(
+        params![task.thread_id, json_list(&branches)?, task.machine_id, most],
+        |row| row.get::<_, String>(0),
+    )?;
     let mut keys = Vec::new();
     for key in found {
         let key = key?;

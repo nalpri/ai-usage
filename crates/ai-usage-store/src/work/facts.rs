@@ -56,6 +56,7 @@ impl<T> Default for Facts<T> {
 #[derive(Clone, Debug)]
 pub struct Run {
     pub source: SourceId,
+    pub machine_id: String,
     pub ran_at: Instant,
     pub is_disabled: bool,
     pub is_unauthenticated: bool,
@@ -100,7 +101,7 @@ impl Things {
         &self,
         snapshot: &StoreSnapshot,
         wanted: &[Value],
-        name_of: impl Fn(&T) -> String,
+        name_of: impl Fn(&T) -> (String, String),
         of: impl Fn(Record<'_>) -> Option<T>,
     ) -> Result<Facts<T>, StoreError> {
         if wanted.is_empty() {
@@ -132,7 +133,7 @@ impl Things {
                 Ok((record.count("rank_all") == Some(1), of(record)))
             })?;
             let mut facts = Facts::default();
-            let mut places: HashMap<String, usize> = HashMap::new();
+            let mut places: HashMap<(String, String), usize> = HashMap::new();
             for (is_last, look) in looks {
                 let Some(look) = look else {
                     facts.skipped += 1;
@@ -155,42 +156,49 @@ impl Things {
     }
 }
 
+/// What is known of these pull requests, each as a machine saw it.
 pub fn pull_requests(
     snapshot: &StoreSnapshot,
-    machine_id: &str,
-    wanted: &[PullRequestKey<'_>],
+    wanted: &[(&str, PullRequestKey<'_>)],
 ) -> Result<Facts<PullRequestObservation>, StoreError> {
     let wanted: Vec<Value> = wanted
         .iter()
-        .map(|key| {
-            json!([
-                machine_id,
-                key.host.to_ascii_lowercase(),
-                key.repository.to_ascii_lowercase(),
-                key.number
-            ])
+        .map(|(machine, key)| {
+            let (host, repository) = (key.host.to_ascii_lowercase(), key.repository.to_ascii_lowercase());
+            json!([machine, host, repository, key.number])
         })
         .collect();
-    PULL_REQUESTS.latest(snapshot, &wanted, PullRequestObservation::key, pull_request_of)
+    PULL_REQUESTS.latest(
+        snapshot,
+        &wanted,
+        |look| (look.machine_id.clone(), look.key()),
+        pull_request_of,
+    )
 }
 
-pub fn checkouts(
-    snapshot: &StoreSnapshot,
-    machine_id: &str,
-    paths: &[&str],
-) -> Result<Facts<CheckoutObservation>, StoreError> {
-    let wanted: Vec<Value> = paths.iter().map(|path| json!([machine_id, path])).collect();
-    CHECKOUTS.latest(snapshot, &wanted, |look| look.path.clone(), checkout_of)
+/// What is known of these directories, each with its machine.
+pub fn checkouts(snapshot: &StoreSnapshot, wanted: &[(&str, &str)]) -> Result<Facts<CheckoutObservation>, StoreError> {
+    let wanted: Vec<Value> = wanted.iter().map(|wanted| json!(wanted)).collect();
+    CHECKOUTS.latest(
+        snapshot,
+        &wanted,
+        |look| (look.machine_id.clone(), look.path.clone()),
+        checkout_of,
+    )
 }
 
-/// The issues are named as `KEY-1`.
+/// What is known of these issues, each as `KEY-1` and with the machine that saw it.
 pub fn jira_issues(
     snapshot: &StoreSnapshot,
-    machine_id: &str,
-    issues: &[&str],
+    wanted: &[(&str, &str)],
 ) -> Result<Facts<JiraIssueObservation>, StoreError> {
-    let wanted: Vec<Value> = issues.iter().map(|issue| json!([machine_id, issue])).collect();
-    JIRA_ISSUES.latest(snapshot, &wanted, |look| look.key.clone(), jira_issue_of)
+    let wanted: Vec<Value> = wanted.iter().map(|wanted| json!(wanted)).collect();
+    JIRA_ISSUES.latest(
+        snapshot,
+        &wanted,
+        |look| (look.machine_id.clone(), look.key.clone()),
+        jira_issue_of,
+    )
 }
 
 fn pull_request_of(record: Record<'_>) -> Option<PullRequestObservation> {
@@ -336,9 +344,9 @@ fn run_of(columns: &Map<String, Value>, zone: &TimeZone) -> Option<Run> {
         SourceId::JiraIssues,
     ];
     let record = Record::of(columns, zone);
-    record.text("machine_id", usize::MAX).filter(|id| !id.is_empty())?;
     Some(Run {
         source: SourceId::parse(record.get("source_id").as_str()?).filter(|source| SOURCES.contains(source))?,
+        machine_id: record.text("machine_id", usize::MAX).filter(|id| !id.is_empty())?,
         ran_at: record.instant("ran_at")?,
         is_disabled: record.bit("disabled")?,
         is_unauthenticated: match record.maybe_text("outcome_code", usize::MAX)?.as_deref() {

@@ -118,7 +118,7 @@ fn is_not_detached(machine: &str, harness: &str, session: &str) -> String {
 }
 
 impl Served {
-    pub(super) fn read(store: &Connection, scopes: &[FullScope<'_>], machine_id: &str) -> Result<Self, StoreFailure> {
+    pub(super) fn read(store: &Connection, scopes: &[FullScope<'_>]) -> Result<Self, StoreFailure> {
         // Each Session is asked for once, whatever tasks have it.
         let keys: BTreeMap<&str, SessionKey<'_>> = scopes
             .iter()
@@ -149,7 +149,7 @@ impl Served {
         served.children = served.children_of(store, &revision, scopes, &keys)?;
         let found = served.desktops_of_children(store)?;
         served.desktops.extend(found);
-        served.directories = directories(store, &revision, scopes, machine_id)?;
+        served.directories = directories(store, &revision, scopes)?;
         served.members = served.members_of(store, &revision, scopes)?;
         Ok(served)
     }
@@ -409,19 +409,14 @@ fn desktops(store: &Connection, sessions: &[(&str, SessionKey<'_>)]) -> Result<H
 }
 
 /// The directories in which Sessions worked on the linked branches.
-fn directories(
-    store: &Connection,
-    revision: &str,
-    scopes: &[FullScope<'_>],
-    machine_id: &str,
-) -> Result<Groups, StoreFailure> {
+fn directories(store: &Connection, revision: &str, scopes: &[FullScope<'_>]) -> Result<Groups, StoreFailure> {
     let mut wanted = Vec::new();
     for scope in scopes {
         for key in &scope.branches {
             if let Some(branch) = BranchKey::parse(key) {
                 wanted.push(json!([
                     of_task(scope.thread_id, key),
-                    machine_id,
+                    scope.machine_id,
                     branch.host.to_lowercase(),
                     branch.repository.to_lowercase(),
                     branch.branch,

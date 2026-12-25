@@ -3,7 +3,7 @@
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::text::{is_longer, trimmed};
 use ai_usage_domain::work_link::{self, BranchKey};
-use ai_usage_domain::work_thread::{MAX_LINKS, MAX_TITLE, Provenance};
+use ai_usage_domain::work_thread::{LinkProvenance, MAX_LINKS, MAX_TITLE};
 use ai_usage_store::work::threads::OPERATION;
 use ai_usage_store::{StoreErrorReason, StoreFailure};
 use rusqlite::{Connection, params};
@@ -45,7 +45,7 @@ pub(super) fn link(
     store: &Connection,
     thread: &str,
     linked: Linked<'_>,
-    provenance: Provenance,
+    provenance: LinkProvenance,
     at: Instant,
 ) -> Result<(), StoreFailure> {
     let (kind, key) = match linked {

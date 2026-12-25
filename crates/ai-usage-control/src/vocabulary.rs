@@ -20,7 +20,7 @@ macro_rules! words_of_work_threads {
         })+
     };
 }
-words_of_work_threads!(FollowState, Intent, LinkKind, WaitKind);
+words_of_work_threads!(FollowState, TaskIntent, LinkKind, WaitKind);
 
 /// An enum whose variants are written as the given words.
 macro_rules! vocabulary {
