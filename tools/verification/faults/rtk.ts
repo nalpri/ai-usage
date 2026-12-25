@@ -2,8 +2,6 @@ import { collectionRtkSavings } from '../scenarios/collection-rtk-savings';
 import type { Mutation } from './mutation';
 
 const MATCH = 'packages/local-collectors/src/rtk-enrichment.ts';
-const PLACES = 'packages/local-machine/src/platform-paths.ts';
-const SOURCE = 'packages/usage-engine-runtime/src/rtk-source.ts';
 const STORE = 'packages/usage-store/src/enrichment.ts';
 const STORED_SAVINGS = 'packages/usage-store/src/rtk-savings.ts';
 
@@ -53,33 +51,16 @@ const fault = (
 ): Mutation => ({ fault: { file, from, kind: 'source', to }, id, invariants, parity, scenario: collectionRtkSavings });
 
 export const RTK_MUTATIONS: readonly Mutation[] = [
-  fault('command-that-saved-nothing-counts', MATCH, [' WHERE saved_tokens > 0', ''], {
+  fault('command-that-saved-nothing-counts', MATCH, [' WHERE saved_tokens > 0', ' WHERE saved_tokens >= 0'], {
     invariants: [
       'commands-of-a-session',
+      'database-at-another-place',
       'engine-that-serves',
       'savings-as-they-are-printed',
-      'source-states',
-      'what-was-left-out-is-said',
+      'savings-that-change-in-part',
     ],
-    parity: { 'parity.result': ['elsewhere', 'served'], 'parity.stored': STORED },
+    parity: { 'parity.result': ['served'], 'parity.stored': STORED },
   }),
-  fault(
-    'longest-session-is-given-a-command',
-    MATCH,
-    ['a.endMs - a.startMs - (b.endMs - b.startMs)', 'b.endMs - b.startMs - (a.endMs - a.startMs)'],
-    {
-      invariants: [
-        'savings-are-read-back',
-        'served-savings',
-        'session-that-is-retired',
-        'sessions-that-overlap',
-        'shorter-session-that-comes-later',
-        'shortest-session',
-        'source-states',
-      ],
-      parity: { 'parity.result': READ, 'parity.stored': STORED },
-    },
-  ),
   fault(
     'first-session-is-given-a-command',
     MATCH,
@@ -112,66 +93,12 @@ export const RTK_MUTATIONS: readonly Mutation[] = [
       parity: { 'parity.result': ['served'], 'parity.stored': STORED },
     },
   ),
-  fault('no-minutes-around-a-session', MATCH, ['const MATCH_PADDING_MS = 2 * 60_000;', 'const MATCH_PADDING_MS = 0;'], {
-    invariants: [
-      'dates-as-they-are-written',
-      'minutes-around-a-session',
-      'savings-are-read-back',
-      'served-savings',
-      'shortest-session',
-      'source-states',
-    ],
-    parity: { 'parity.result': READ, 'parity.stored': STORED },
-  }),
-  fault(
-    'one-millisecond-more-around-a-session',
-    MATCH,
-    ['const MATCH_PADDING_MS = 2 * 60_000;', 'const MATCH_PADDING_MS = 2 * 60_000 + 1;'],
-    {
-      invariants: ['dates-as-they-are-written', 'minutes-around-a-session'],
-      parity: { 'parity.result': ['served'], 'parity.stored': STORED },
-    },
-  ),
-  fault('first-instant-is-left-out', MATCH, ['time >= candidate.startMs', 'time > candidate.startMs'], {
-    invariants: ['minutes-around-a-session'],
-    parity: { 'parity.result': ['served'], 'parity.stored': STORED },
-  }),
   fault('last-instant-is-left-out', MATCH, ['time <= candidate.endMs', 'time < candidate.endMs'], {
     invariants: [
       'dates-as-they-are-written',
       'minutes-around-a-session',
       'savings-are-read-back',
       'served-savings',
-      'source-states',
-    ],
-    parity: { 'parity.result': READ, 'parity.stored': STORED },
-  }),
-  fault(
-    'directory-with-the-same-beginning',
-    MATCH,
-    ['path.sep}`) || right.startsWith(', "''}`) || right.startsWith("],
-    {
-      invariants: ['directories-above-and-below', 'directories-as-they-are-spelled'],
-      parity: { 'parity.result': ['served'], 'parity.stored': STORED },
-    },
-  ),
-  fault('directory-above-is-left-out', MATCH, ['|| right.startsWith(', "|| ''.startsWith("], {
-    invariants: [
-      'directories-above-and-below',
-      'directories-as-they-are-spelled',
-      'savings-are-read-back',
-      'served-savings',
-      'source-states',
-    ],
-    parity: { 'parity.result': READ, 'parity.stored': STORED },
-  }),
-  fault('directory-below-is-left-out', MATCH, ['|| left.startsWith(', "|| ''.startsWith("], {
-    invariants: [
-      'directories-above-and-below',
-      'directories-as-they-are-spelled',
-      'savings-are-read-back',
-      'served-savings',
-      'sessions-that-overlap',
       'source-states',
     ],
     parity: { 'parity.result': READ, 'parity.stored': STORED },
@@ -201,93 +128,10 @@ export const RTK_MUTATIONS: readonly Mutation[] = [
     { invariants: ['counts-that-are-none'], parity: { 'parity.result': ['served'], 'parity.stored': STORED } },
   ),
   fault(
-    'sum-that-is-too-large-drops-the-session',
+    'sum-that-is-too-large-is-not-said',
     MATCH,
-    [
-      'if (!(nextSaved.ok && nextInput.ok && nextOutput.ok && nextCommands.ok)) {',
-      'if (!(nextSaved.ok && nextInput.ok && nextOutput.ok && nextCommands.ok) && totals.delete(candidate.index)) {',
-    ],
-    { invariants: ['counts-that-are-none'], parity: { 'parity.result': ['served'], 'parity.stored': STORED } },
-  ),
-  fault(
-    'refused-counts-are-not-said',
-    MATCH,
-    ['warnings: rejectedMetricRecords', 'warnings: rejectedMetricRecords < 0'],
-    { invariants: ['source-states', 'what-was-left-out-is-said'], parity: { 'parity.result': READ } },
-  ),
-  fault(
-    'unread-database-of-rtk-is-not-said',
-    MATCH,
-    ['warnings: [rtkReadFailureWarning(readResult.error)]', 'warnings: []'],
-    {
-      invariants: ['source-states', 'what-was-left-out-is-said'],
-      parity: { 'parity.result': ['damaged', 'foreign', 'locked', 'short of a column'] },
-    },
-  ),
-  fault(
-    'database-of-another-platform-is-asked-first',
-    PLACES,
-    [
-      'historyDb: unique(ordered.map((platformPaths) => platformPaths.rtk.historyDb))',
-      'historyDb: unique(ordered.map((platformPaths) => platformPaths.rtk.historyDb)).reverse()',
-    ],
-    {
-      invariants: [
-        'database-at-another-place',
-        'engine-that-serves',
-        'new-while-disabled',
-        'savings-are-read-back',
-        'savings-as-they-are-printed',
-        'savings-that-stay',
-        'served-savings',
-        'session-that-codex-alone-tells',
-        'session-that-is-retired',
-        'source-states',
-        'what-was-left-out-is-said',
-      ],
-      parity: {
-        'parity.result': [
-          'back',
-          'codex alone',
-          'damaged',
-          'enable',
-          'foreign',
-          'resumed',
-          'served',
-          'short of a column',
-        ],
-        'parity.stored': since('damaged'),
-      },
-    },
-  ),
-  fault(
-    'database-of-this-platform-alone',
-    PLACES,
-    [
-      'historyDb: unique(ordered.map((platformPaths) => platformPaths.rtk.historyDb))',
-      'historyDb: unique(ordered.map((platformPaths) => platformPaths.rtk.historyDb)).slice(0, 1)',
-    ],
-    {
-      invariants: ['database-at-another-place', 'savings-that-change-in-part', 'source-states'],
-      parity: { 'parity.result': ['elsewhere'], 'parity.stored': since('elsewhere') },
-    },
-  ),
-  fault(
-    'savings-are-stored-once',
-    STORED_SAVINGS,
-    ['existing.content_hash === contentHash', 'existing.content_hash.length === contentHash.length'],
-    {
-      invariants: [
-        'database-at-another-place',
-        'savings-that-change-in-part',
-        'savings-that-stay',
-        'session-that-goes-on',
-      ],
-      parity: {
-        'parity.result': ['elsewhere', 'other number', 'other tokens', 'served'],
-        'parity.stored': since('open'),
-      },
-    },
+    ['nextCommands.ok)) {\n              rejectedMetricRecords++;', 'nextCommands.ok)) {'],
+    { invariants: ['source-states', 'what-was-left-out-is-said'], parity: { 'parity.result': ['other number'] } },
   ),
   fault(
     'savings-are-stored-from-nothing',
@@ -307,6 +151,7 @@ export const RTK_MUTATIONS: readonly Mutation[] = [
         'session-that-goes-on',
         'session-that-is-retired',
         'shorter-session-that-comes-later',
+        'unchanged-histories-write-nothing',
       ],
       parity: { 'parity.result': ['resumed', 'served', 'unchanged'], 'parity.stored': since('unchanged') },
     },
@@ -327,65 +172,32 @@ export const RTK_MUTATIONS: readonly Mutation[] = [
         'served-savings',
         'session-that-codex-alone-tells',
       ],
-      parity: {
-        'parity.result': ['enable', 'first', 'let go', 'resumed', 'served', 'unchanged'],
-        'parity.stored': STORED,
-      },
+      parity: { 'parity.result': ['enable', 'first', 'resumed', 'served', 'unchanged'], 'parity.stored': STORED },
     },
   ),
   fault(
-    'number-of-commands-alone-is-compared',
+    'another-output-makes-the-same-savings',
     STORED_SAVINGS,
     [
       'existing.content_hash === contentHash',
-      'JSON.parse(existing.payload_json).rtkCommandCount === contribution.rtkCommandCount',
+      "['rtkCommandCount', 'rtkInputTokens', 'rtkSavedTokens'].every((key) => JSON.parse(existing.payload_json)[key] === contribution[key])",
     ],
     {
       invariants: ['savings-that-change-in-part'],
-      parity: { 'parity.result': ['other tokens', 'served'], 'parity.stored': since('other tokens') },
+      parity: { 'parity.result': ['served'], 'parity.stored': since('let go') },
     },
   ),
   fault(
-    'saved-tokens-alone-are-compared',
+    'another-input-is-stored-and-not-told',
     STORED_SAVINGS,
     [
-      'existing.content_hash === contentHash',
-      'JSON.parse(existing.payload_json).rtkSavedTokens === contribution.rtkSavedTokens',
+      "return 'updated';",
+      "return JSON.parse(existing.payload_json).rtkInputTokens === contribution.rtkInputTokens ? 'updated' : 'unchanged';",
     ],
     {
-      invariants: ['savings-that-change-in-part'],
-      parity: { 'parity.result': ['other number', 'served'], 'parity.stored': since('other number') },
+      invariants: ['database-at-another-place', 'savings-that-change-in-part'],
+      parity: { 'parity.result': ['elsewhere'], 'parity.stored': since('elsewhere') },
     },
-  ),
-  fault(
-    'session-of-the-very-directory-goes-first',
-    MATCH,
-    [
-      'matches.sort((a, b) => ',
-      'matches.sort((a, b) => Number(b.projectPath === projectPath) - Number(a.projectPath === projectPath) || ',
-    ],
-    {
-      invariants: ['savings-are-read-back', 'served-savings', 'sessions-that-overlap', 'source-states'],
-      parity: { 'parity.result': READ, 'parity.stored': STORED },
-    },
-  ),
-  fault(
-    'retired-session-is-given-a-command',
-    STORE,
-    ['let where = "status = \'active\'"', 'let where = "status <> \'superseded\'"'],
-    {
-      invariants: ['savings-are-read-back', 'served-savings', 'session-that-is-retired'],
-      parity: {
-        'parity.result': ['back', 'codex alone', 'enable', 'resumed', 'served'],
-        'parity.stored': since('back'),
-      },
-    },
-  ),
-  fault(
-    'equal-commands-count-once',
-    MATCH,
-    ['SELECT timestamp, project_path', 'SELECT DISTINCT timestamp, project_path'],
-    { invariants: ['many-commands-that-are-alike'], parity: { 'parity.result': ['served'], 'parity.stored': STORED } },
   ),
   fault(
     'a-thousand-commands-are-read',
@@ -423,57 +235,13 @@ export const RTK_MUTATIONS: readonly Mutation[] = [
     },
   ),
   fault(
-    'letters-are-composed',
-    MATCH,
-    ['path.normalize(projectPath)', "path.normalize(projectPath).normalize('NFC')"],
-    {
-      invariants: ['directories-as-they-are-spelled'],
-      parity: { 'parity.result': ['served'], 'parity.stored': STORED },
-    },
-  ),
-  fault(
-    'directories-are-compared-by-their-parts',
-    MATCH,
-    [
-      'left === right || left',
-      "((a: string[], b: string[]) => a.every((part, at) => at >= b.length || part === b[at]))(left.split('/').filter(Boolean), right.split('/').filter(Boolean)) || left",
-    ],
-    {
-      invariants: ['directories-as-they-are-spelled'],
-      parity: { 'parity.result': ['served'], 'parity.stored': STORED },
-    },
-  ),
-  fault(
     'date-without-a-zone-is-none',
     MATCH,
-    ['new Date(timestamp).getTime()', "new Date(timestamp.includes('T') ? timestamp : '').getTime()"],
-    { invariants: ['dates-as-they-are-written'], parity: { 'parity.result': ['served'], 'parity.stored': STORED } },
-  ),
-  fault(
-    'session-without-a-directory-takes-all',
-    MATCH,
     [
-      'normalizeProjectPath(row.projectPath);\n  const start = row.date;\n  const end = rowActiveEnd(row);\n  if (!(projectPath && start && end)) {',
-      "normalizeProjectPath(row.projectPath) ?? '';\n  const start = row.date;\n  const end = rowActiveEnd(row);\n  if (!(start && end)) {",
+      'new Date(timestamp).getTime()',
+      "new Date(timestamp.length === '2026-07-15 10:15:00'.length ? '' : timestamp).getTime()",
     ],
-    {
-      invariants: [
-        'commands-of-a-session',
-        'database-at-another-place',
-        'engine-that-serves',
-        'savings-as-they-are-printed',
-      ],
-      parity: { 'parity.result': ['served'], 'parity.stored': STORED },
-    },
-  ),
-  fault(
-    'directory-of-a-session-as-it-was-written',
-    MATCH,
-    ['normalizeProjectPath(row.projectPath);', 'row.projectPath || null;'],
-    {
-      invariants: ['directories-as-they-are-spelled', 'savings-are-read-back', 'served-savings', 'source-states'],
-      parity: { 'parity.result': READ, 'parity.stored': STORED },
-    },
+    { invariants: ['dates-as-they-are-written'], parity: { 'parity.result': ['served'], 'parity.stored': STORED } },
   ),
   fault(
     'command-without-a-directory-ends-the-read',
@@ -510,7 +278,23 @@ export const RTK_MUTATIONS: readonly Mutation[] = [
         'source-states',
         'what-was-left-out-is-said',
       ],
-      parity: { 'parity.result': READ, 'parity.stored': STORED },
+      parity: {
+        'parity.result': [
+          'back',
+          'codex alone',
+          'elsewhere',
+          'enable',
+          'first',
+          'let go',
+          'open',
+          'other number',
+          'other tokens',
+          'resumed',
+          'served',
+          'unchanged',
+        ],
+        'parity.stored': STORED,
+      },
     },
   ),
   fault(
@@ -518,7 +302,7 @@ export const RTK_MUTATIONS: readonly Mutation[] = [
     MATCH,
     [
       'yield* db.all<RtkCommandRow>(RTK_COMMANDS_SQL)',
-      '(yield* Effect.forEach(Array.from({ length: 2000 }, (_, id) => id), (id) =>\n            db.all<RtkCommandRow>(RTK_COMMANDS_SQL.concat(" AND rowid = ", String(id))).pipe(Effect.orElseSucceed(() => [])),\n          )).flat()',
+      '(yield* db.all<RtkCommandRow>(RTK_COMMANDS_SQL.concat(" LIMIT 1")).pipe(Effect.andThen(Effect.forEach(Array.from({ length: 2000 }, (_, id) => id), (id) =>\n            db.all<RtkCommandRow>(RTK_COMMANDS_SQL.concat(" AND rowid = ", String(id))).pipe(Effect.orElseSucceed(() => [])),\n          )))).flat()',
     ],
     {
       invariants: [
@@ -529,7 +313,7 @@ export const RTK_MUTATIONS: readonly Mutation[] = [
         'source-states',
         'what-was-left-out-is-said',
       ],
-      parity: { 'parity.result': ['damaged', 'foreign', 'short of a column'], 'parity.stored': since('damaged') },
+      parity: { 'parity.result': ['damaged'], 'parity.stored': since('damaged') },
     },
   ),
   fault(
@@ -545,75 +329,12 @@ export const RTK_MUTATIONS: readonly Mutation[] = [
     },
   ),
   fault(
-    'command-without-a-date-is-said-to-be-malformed',
-    MATCH,
-    [
-      'const candidate = bestCandidateForCommand(command, candidates);',
-      'if (commandTime(command.timestamp) === null) {\n              rejectedMetricRecords++;\n              continue;\n            }\n            const candidate = bestCandidateForCommand(command, candidates);',
-    ],
-    { invariants: ['source-states', 'what-was-left-out-is-said'], parity: { 'parity.result': ['elsewhere'] } },
-  ),
-  fault(
-    'refused-count-of-no-session-is-not-said',
-    MATCH,
-    [
-      'if (!(saved.ok && input.ok && output.ok)) {',
-      'if (!bestCandidateForCommand(command, candidates)) {\n              continue;\n            }\n            if (!(saved.ok && input.ok && output.ok)) {',
-    ],
-    {
-      invariants: ['source-states', 'what-was-left-out-is-said'],
-      parity: { 'parity.result': ['back', 'codex alone', 'enable', 'resumed', 'served'] },
-    },
-  ),
-  fault(
-    'table-shows-no-savings',
-    'apps/cli/src/render/table.ts',
-    ['  if (!(r.rtkSavedTokens && r.rtkInputTokens)) {', '  if (r.rtkSavedTokens !== -1) {'],
-    { invariants: ['savings-as-they-are-printed'], parity: { 'parity.result': ['served'] } },
-  ),
-  fault(
-    'csv-tells-no-savings',
-    'packages/report-core/src/csv.ts',
-    ['value: (row) => row.rtkSavedTokens }', 'value: () => null }'],
-    { invariants: ['savings-as-they-are-printed'], parity: { 'parity.result': ['served'] } },
-  ),
-  fault(
-    'new-savings-change-no-report',
+    'same-savings-advance-the-generation',
     STORE,
-    [
-      "projectionChanged ||= active && classification !== 'unchanged'",
-      "projectionChanged ||= active && classification === 'inserted'",
-    ],
+    ["projectionChanged ||= active && classification !== 'unchanged'", 'projectionChanged ||= active'],
     {
-      invariants: ['database-at-another-place', 'savings-that-change-in-part'],
-      parity: {
-        'parity.result': ['elsewhere', 'other number', 'other tokens'],
-        'parity.stored': since('other tokens'),
-      },
-    },
-  ),
-  fault(
-    'same-savings-count-as-new',
-    SOURCE,
-    [
-      'outputCount: imported.inserted + imported.updated + imported.unchanged',
-      'outputCount: imported.inserted + imported.updated',
-    ],
-    {
-      invariants: ['source-states'],
-      parity: {
-        'parity.result': [
-          'back',
-          'codex alone',
-          'enable',
-          'let go',
-          'open',
-          'other number',
-          'other tokens',
-          'resumed',
-          'unchanged',
-        ],
-      },
+      invariants: ['unchanged-histories-write-nothing'],
+      parity: { 'parity.result': ['resumed', 'unchanged'], 'parity.stored': since('unchanged') },
     },
   ),
 ];

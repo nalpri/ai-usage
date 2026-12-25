@@ -108,10 +108,10 @@ const sessionOf = (name: Name, to: number = SESSIONS[name].to): Fixture['files']
 const OF_CLAUDE_CODE: readonly Name[] = ['of claude code', 'both in claude', 'retired', 'instant', 'relative'];
 const ofClaudeCode = (name: Name): Fixture['files'] => {
   const { directory, from, to } = SESSIONS[name];
-  const [id, end, cwd] = [idOf(name), instant(name, to), directory ?? undefined];
+  const [id, end, place] = [idOf(name), instant(name, to), directory === null ? {} : { cwd: directory }];
   const records = [
-    claudeRequest(id, instant(name, from), `About ${name}`, { cwd }),
-    claudeAnswer(id, { at: end, id: 'one', usage: { input: 600, output: 60 } }, { cwd }),
+    claudeRequest(id, instant(name, from), `About ${name}`, place),
+    claudeAnswer(id, { at: end, id: 'one', usage: { input: 600, output: 60 } }, place),
   ];
   return claudeFile(`${id}.jsonl`, claudeLines(records), end);
 };
@@ -199,7 +199,7 @@ const COMMANDS: Partial<Readonly<Record<Name, readonly string[]>>> = {
   'other tokens': [command('other tokens', 15, 10)],
   plain: [
     // RTK writes more digits than a date of the application has, and may be anywhere.
-    command('plain', 12, 100, { at: '2026-07-14T00:12:00.123456789+00:00', input: 150, output: 50 }),
+    command('plain', 12, 100, { at: '2026-07-14T00:12:00.123456789+00:00', input: 147, output: 50 }),
     command('plain', 18, 30, { at: '2026-07-14T02:18:00+02:00', input: 40, output: 10 }),
     // A command that saved nothing is none of them.
     command('plain', 15, 0, { input: 5000, output: 5000 }),
@@ -222,6 +222,8 @@ const COMMANDS: Partial<Readonly<Record<Name, readonly string[]>>> = {
 const OTHER_TOKENS = [command('other tokens', 15, 25)];
 /** One command, which saved as much as two did. */
 const OTHER_NUMBER = [command('other number', 15, 30)];
+/** It saved as much as before, of another output. */
+const OTHER_OUTPUT = [command('alike', 15, 10, { output: 3 })];
 const but = (...names: readonly Name[]) => NAMES.filter((name) => !names.includes(name)).map((name) => COMMANDS[name]);
 
 const historyOf = (...commands: readonly (readonly string[] | undefined)[]): string =>
@@ -238,9 +240,10 @@ const BESIDE = [command('beside the engine', 15, 95)];
 /** RTK forgets what is old, and every count that is none but one, which is of no Session. */
 const REFUSED_BEFORE = ['miscounted', 'largest', 'largest input', 'largest output'] as const;
 const KEPT = [
-  ...but('forgotten', 'half forgotten', 'other number', 'other tokens', ...REFUSED_BEFORE),
+  ...but('alike', 'forgotten', 'half forgotten', 'other number', 'other tokens', ...REFUSED_BEFORE),
   [command('plain', 15, 1.5, { directory: '/elsewhere' })],
   OTHER_NUMBER,
+  OTHER_OUTPUT,
   OTHER_TOKENS,
   [command('half forgotten', 18, 20)],
   LOGGED,
@@ -256,13 +259,14 @@ const FOREIGN = databaseOf('CREATE TABLE savings (id INTEGER PRIMARY KEY, data T
 
 /** What RTK has at the place of another platform. None of it is refused: what counts nowhere is left out in silence. */
 const ELSEWHERE = [
-  command('plain', 15, 5000),
+  // As many commands saved as much as before, of another input.
+  command('plain', 12, 100, { input: 4900, output: 50 }),
+  command('plain', 18, 30, { input: 100, output: 10 }),
   command('plain', 15, 0),
   command('plain', 15, -5),
   command('plain', 15, 1000, { at: 'yesterday' }),
   command('plain', 15, 1000, { directory: '' }),
-  // It saved as much as before, of another output.
-  command('alike', 15, 10, { input: 7 }),
+  command('plain', 15, 1000, { directory: null }),
 ];
 
 /** All that is asked for of the table of RTK. */
@@ -363,31 +367,33 @@ const servedOf = (observation: Observation, action: string, name: Name): JsonVal
 /** The generation of the store, which tells whoever serves a report that there is another one to make. */
 const generationOf = (observation: Observation, action: string): number =>
   Number(rowsOf(observation, action, 'usage_store_metadata')[0]?.value ?? 0);
-const before = (action: string): string => COLLECTIONS[COLLECTIONS.indexOf(action) - 1] ?? 'absent';
-const CHANGED_IN_PART = ['other tokens', 'other number', 'alike'] as const;
-/** How many commands people read of in a Session, what they saved, and of how much. */
-type Counts = readonly [commands: number, tokens: number, input: number];
-const servedCounts = (observation: Observation, action: string, name: Name): JsonValue => {
+/** How often one collection changed it. */
+const advancedIn = (observation: Observation, action: string): number =>
+  generationOf(observation, action) - generationOf(observation, COLLECTIONS[COLLECTIONS.indexOf(action) - 1] ?? action);
+/** Of each one something else changes than of the others. */
+const CHANGED_IN_PART = ['alike', 'other tokens', 'other number', 'plain'] as const;
+/** How many commands people read of in a Session, what they saved, of how much and what was left of that. */
+type Counts = readonly [commands: number, tokens: number, input: number, output: number];
+const servedCounts = (observation: Observation, action: string, name: Name): JsonValue[] => {
   const { source_row_json = null } =
     servedRows(observation, action).find((row) => valueAt(row.source_row_json ?? null, SESSION_ID) === idOf(name)) ??
     {};
-  return ['rtkCommandCount', 'rtkSavedTokens', 'rtkInputTokens'].map(
+  return ['rtkCommandCount', 'rtkSavedTokens', 'rtkInputTokens', 'rtkOutputTokens'].map(
     (key) => valueAt(source_row_json, ['json', key]) ?? null,
   );
 };
 const changedInPart = (
-  steps: readonly (readonly [string, Readonly<Record<'alike' | 'number' | 'tokens', Counts>>])[],
+  steps: Readonly<Record<string, Readonly<Record<'input' | 'number' | 'output' | 'tokens', Counts>>>>,
 ): JsonValue =>
-  steps.map(([action, { alike, number, tokens }]) => {
-    const counts = [tokens, number, alike];
-    return {
-      action,
-      advanced: 1,
-      served: counts,
-      stored: CHANGED_IN_PART.map((name, index) => savedOf(name, ...(counts[index] as Counts))),
-    };
-  });
-const PLACES = changing({ back: 130, elsewhere: 5000, first: 130 });
+  Object.fromEntries(
+    Object.entries(steps).map(([action, { input, number, output, tokens }]) => {
+      const counts = [output, tokens, number, input];
+      const stored = CHANGED_IN_PART.map((name, index) => savedOf(name, ...(counts[index] as Counts)));
+      return [action, { served: counts, stored }];
+    }),
+  );
+/** Of how much the commands of one Session saved something, which is all that the other place tells otherwise. */
+const PLACES = changing({ back: 187, elsewhere: 5000, first: 187 });
 const STORED_SAVINGS = changing({ absent: 0, back: 33, first: 28, 'let go': 31, open: 30, resumed: 34 });
 
 /** That counts were refused is said, and not how many. */
@@ -460,7 +466,7 @@ export const collectionRtkSavings: Scenario = {
       ],
     }),
     {
-      expected: [savedOf('plain', 2, 130, 190, 60), savedOf('of claude code', 1, 40, 60, 20)],
+      expected: [savedOf('plain', 2, 130, 187, 60), savedOf('of claude code', 1, 40, 60, 20)],
       id: 'collection.rtk-savings/commands-of-a-session',
       project: (observation) => savedIn(observation, 'first', ['plain', 'of claude code', 'quiet', 'nowhere']),
     },
@@ -539,22 +545,41 @@ export const collectionRtkSavings: Scenario = {
       }),
     },
     {
-      // One of the counts is enough to change what is stored, the generation of the store and the report. Only savings
-      // changed in each of these collections.
-      expected: changedInPart([
-        ['let go', { alike: [1, 10, 0], number: [2, 30, 0], tokens: [1, 10, 0] }],
-        ['other tokens', { alike: [1, 10, 0], number: [2, 30, 0], tokens: [1, 25, 0] }],
-        ['other number', { alike: [1, 10, 0], number: [1, 30, 0], tokens: [1, 25, 0] }],
-        ['elsewhere', { alike: [1, 10, 7], number: [1, 30, 0], tokens: [1, 25, 0] }],
-      ]),
+      // One of the counts is enough to change what is stored and the report. In the last three collections nothing else
+      // changed, and the generation of the store follows the tokens, the number and the input.
+      expected: {
+        advanced: { elsewhere: 1, 'other number': 1, 'other tokens': 1 },
+        savings: changedInPart({
+          elsewhere: { input: [2, 130, 5000, 60], number: [1, 30, 0, 0], output: [1, 10, 0, 3], tokens: [1, 25, 0, 0] },
+          'let go': { input: [2, 130, 187, 60], number: [2, 30, 0, 0], output: [1, 10, 0, 3], tokens: [1, 10, 0, 0] },
+          locked: { input: [2, 130, 187, 60], number: [2, 30, 0, 0], output: [1, 10, 0, 0], tokens: [1, 10, 0, 0] },
+          'other number': {
+            input: [2, 130, 187, 60],
+            number: [1, 30, 0, 0],
+            output: [1, 10, 0, 3],
+            tokens: [1, 25, 0, 0],
+          },
+          'other tokens': {
+            input: [2, 130, 187, 60],
+            number: [2, 30, 0, 0],
+            output: [1, 10, 0, 3],
+            tokens: [1, 25, 0, 0],
+          },
+        }),
+      },
       id: 'collection.rtk-savings/savings-that-change-in-part',
-      project: (observation) =>
-        ['let go', 'other tokens', 'other number', 'elsewhere'].map((action) => ({
-          action,
-          advanced: generationOf(observation, action) - generationOf(observation, before(action)),
-          served: CHANGED_IN_PART.map((name) => servedCounts(observation, action, name)),
-          stored: savedIn(observation, action, CHANGED_IN_PART),
-        })),
+      project: (observation) => {
+        const inEach = (actions: readonly string[], tell: (action: string) => JsonValue): JsonValue =>
+          Object.fromEntries(actions.map((action) => [action, tell(action)]));
+        const alone = ['elsewhere', 'other number', 'other tokens'];
+        return {
+          advanced: inEach(alone, (action) => advancedIn(observation, action)),
+          savings: inEach([...alone, 'let go', 'locked'], (action) => ({
+            served: CHANGED_IN_PART.map((name) => servedCounts(observation, action, name)),
+            stored: savedIn(observation, action, CHANGED_IN_PART),
+          })),
+        };
+      },
     },
     {
       // Whoever opens the store with the application in use finds them all.
@@ -598,11 +623,11 @@ export const collectionRtkSavings: Scenario = {
     },
     {
       // Nothing else changed then, and the report says it.
-      expected: { served: { ...PLACES, absent: 0 }, stored: PLACES },
+      expected: { served: PLACES, stored: PLACES },
       id: 'collection.rtk-savings/database-at-another-place',
       project: (observation) => ({
-        served: byCollection((action) => servedOf(observation, action, 'plain')),
-        stored: savedBy(observation, 'plain'),
+        served: byCollection((action) => servedCounts(observation, action, 'plain')[2] ?? null),
+        stored: byCollection((action) => savedIn(observation, action, ['plain'])[0]?.input ?? null),
       }),
     },
     {
@@ -616,14 +641,15 @@ export const collectionRtkSavings: Scenario = {
         back: read(26),
         damaged: read(0),
         disabled: notRead('detected', 'policy-disabled'),
-        elsewhere: read(2, 'success'),
+        elsewhere: read(1, 'success'),
         first: read(28),
         foreign: read(0),
         gone: notRead('not-detected', 'input-missing'),
         'let go': read(30),
         locked: read(0),
         open: read(29),
-        'other number': read(30),
+        // The sums that are too large are all that is refused then.
+        'other number': read(29),
         'other tokens': read(30),
         resumed: read(27),
         'short of a column': read(0),
@@ -652,6 +678,7 @@ export const collectionRtkSavings: Scenario = {
     },
     {
       expected: {
+        advanced: 0,
         files: [],
         published: 1,
         report: 'the same',
@@ -660,7 +687,10 @@ export const collectionRtkSavings: Scenario = {
         term: 'later',
       },
       id: 'collection.rtk-savings/unchanged-histories-write-nothing',
-      project: (observation) => changedBetween(observation, ['first', 'unchanged']),
+      project: (observation) => ({
+        ...changedBetween(observation, ['first', 'unchanged']),
+        advanced: advancedIn(observation, 'unchanged'),
+      }),
     },
     {
       // A Session that came while RTK could not be read is there without its savings.
@@ -696,7 +726,7 @@ export const collectionRtkSavings: Scenario = {
     },
     {
       expected: [
-        { csv: ['130', '190', '60', '68.42', '2'], session: 'plain', table: '68%' },
+        { csv: ['130', '187', '60', '69.52', '2'], session: 'plain', table: '70%' },
         { csv: ['', '', '', '', ''], session: 'quiet', table: '' },
       ],
       id: 'collection.rtk-savings/savings-as-they-are-printed',
@@ -754,12 +784,12 @@ export const collectionRtkSavings: Scenario = {
     const alone = await rtk(LOCKED, { alone: true });
     await collect('locked');
     await alone.close();
-    await history(historyOf(...AT_FIRST, LOGGED, LOCKED));
+    await history(historyOf(...but('alike'), OTHER_OUTPUT, LOGGED, LOCKED));
     await collect('let go');
-    const settled = but('other number', 'other tokens');
-    await history(historyOf(...settled, LOGGED, LOCKED, COMMANDS['other number'], OTHER_TOKENS));
+    await history(historyOf(...but('alike', 'other tokens'), OTHER_OUTPUT, LOGGED, LOCKED, OTHER_TOKENS));
     await collect('other tokens');
-    await history(historyOf(...settled, LOGGED, LOCKED, OTHER_NUMBER, OTHER_TOKENS));
+    const settled = but('alike', 'miscounted', 'other number', 'other tokens');
+    await history(historyOf(...settled, OTHER_OUTPUT, LOGGED, LOCKED, OTHER_NUMBER, OTHER_TOKENS));
     await collect('other number');
 
     await write(sessionOf('while damaged'));
