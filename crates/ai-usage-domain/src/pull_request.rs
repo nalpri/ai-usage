@@ -8,6 +8,7 @@ use url::Url;
 
 use crate::instant::Instant;
 use crate::text::{is_longer, trimmed};
+use crate::work_link::is_pull_request_key;
 
 /// The only host that pull requests are looked at on.
 pub const GITHUB: &str = "github.com";
@@ -60,11 +61,14 @@ impl PullRequestLink {
             && (1..=LARGEST_INTEGER).contains(&self.number)
     }
 
-    /// From the key of a link of a task: `host/owner/name#number`.
+    /// From the key of a link of a task: `host/owner/name#number`. A task may name what is no pull request of GitHub.
     pub fn of_key(key: &str) -> Option<Self> {
+        if !is_pull_request_key(key) {
+            return None;
+        }
         let (path, number) = key.rsplit_once('#')?;
         let (host, repository) = path.split_once('/')?;
-        Self::new(host, repository, number.parse().ok()?)
+        Some(Self::listed(host, repository, number.parse().ok()?))
     }
 
     /// From an address that a Session recorded: `https://host/owner/name/pull/number`, and nothing after it.
@@ -325,6 +329,12 @@ mod tests {
             (listed.key().as_str(), listed.is_sound()),
             ("github.com/allotment#7", false)
         );
+        let followed = PullRequestLink::of_key("github.com/garden-/plot#7").unwrap();
+        assert_eq!(
+            (followed.key().as_str(), followed.is_sound()),
+            ("github.com/garden-/plot#7", false)
+        );
+        assert_eq!(PullRequestLink::of_key("github.com/plot#7"), None);
         let long = |units: usize| format!("g/{}", "a".repeat(units - 2));
         assert!(PullRequestLink::new(GITHUB, &long(MAX_NAME), 1).is_some());
         assert_eq!(PullRequestLink::new(GITHUB, &long(MAX_NAME + 1), 1), None);
@@ -340,6 +350,7 @@ mod tests {
             "github.com/garden/allotment/pull/7",
             "http://github.com/garden/allotment/pull/7",
             "https://user@github.com/garden/allotment/pull/7",
+            "https://:word@github.com/garden/allotment/pull/7",
             "https://github.com/garden/allotment/pull/7/files",
             "https://github.com/garden/allotment/pull/7/",
             "https://github.com/garden/allotment/pull/7?w=1",

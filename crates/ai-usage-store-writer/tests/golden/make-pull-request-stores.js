@@ -161,7 +161,7 @@ const tasks = () => {
     };
   });
   const linked = threads.flatMap(({ thread_id }) =>
-    [...new Set(times(below(4), () => (random() < 0.7 ? keyOf(link()).toLowerCase() : keyOf(link()))))].map(
+    [...new Set(times(below(4), () => pick([keyOf(link()).toLowerCase(), keyOf(link()).toLowerCase(), keyOf(link()), 'github.com/garden-/x#1'])))].map(
       (link_key) => ({
         created_at: date(),
         detached_at: random() < 0.15 ? date() : null,
@@ -285,9 +285,13 @@ const REVISION = {
   private_capture_fingerprint: 'c'.repeat(64),
   revision: '00000000-0000-4000-8000-000000000001',
 };
-const report = () => {
-  const rows = times(below(10), (ordinal) => {
-    const urls = times(below(4), () => (random() < 0.6 ? addressOf(link()) : pick(RECORDED)));
+/** Two rows may be of one Session. A large report names more than are taken from it, 16 in each row. */
+const SAME = id();
+const report = (isLarge) => {
+  const rows = times(isLarge ? 13 : below(10), (ordinal) => {
+    const urls = isLarge
+      ? times(16, (index) => addressOf({ ...link(), number: 100 + ordinal * 16 + index }))
+      : times(below(4), () => (random() < 0.6 ? addressOf(link()) : pick(RECORDED)));
     const vcs = pick([null, contextOf(urls), contextOf(urls)]);
     return {
       machine_id: pick(MACHINES),
@@ -296,7 +300,7 @@ const report = () => {
       row_id: String(ordinal),
       sort_date: longAgo(),
       source_authority: pick(['local-observed', 'local-observed', 'local-observed', 'portable-opaque']),
-      source_row_json: JSON.stringify(session(vcs, pick([null, id()]))),
+      source_row_json: JSON.stringify(session(vcs, pick([null, SAME, id()]))),
     };
   });
   return {
@@ -323,9 +327,10 @@ const desktop = () => ({
       state: 'open',
       url: null,
       ...link(),
-      // Claude Desktop may list what names no pull request.
-      ...(random() < 0.15 ? { repository: pick(['garden', '-example/garden', 'example/garden/plot']) } : {}),
+      // Claude Desktop may list what names no pull request, and the same one again.
+      ...(random() < 0.2 ? { repository: pick(['garden', 'garden-/x', '-example/garden', 'example/garden/plot']) } : {}),
     }));
+    const again = random() < 0.3 ? declared.slice(0, 1) : [];
     return {
       account_directory: 'one',
       archived: below(2),
@@ -333,7 +338,7 @@ const desktop = () => ({
       content_hash: 'x',
       created_at: date(),
       cwd: '/work/garden',
-      declared_pull_requests_json: JSON.stringify(declared),
+      declared_pull_requests_json: JSON.stringify([...declared, ...again]),
       desktop_session_id: `local_${String(index)}`,
       file_modified_at: date(),
       file_path: '/registry/one.json',
@@ -460,7 +465,7 @@ try {
       reader.close(true);
       steps.push({ observations, rows: seed === GOLDEN && steps.length < 11 ? rows.map(([row]) => row) : rows });
     }
-    const named = { ...tasks(), ...report(), ...desktop() };
+    const named = { ...tasks(), ...report(index === Number(amount) - 1), ...desktop() };
     const database = new Database(dbPath);
     for (const [table, rows] of Object.entries(named)) {
       for (const row of rows) {
