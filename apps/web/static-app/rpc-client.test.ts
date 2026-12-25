@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { isDefinedError, ORPCError } from '@orpc/client';
 import { isExpectedPrefetchFailure } from '../src/lib/features/shell/prefetch-errors';
-import { createBrowserWebRpcClient, createLimitedWebRpcClient } from './rpc-client';
+import { createBrowserWebRpcClient, createLimitedWebRpcClient, UnreadableAnswerError } from './rpc-client';
 
 const RANGE = { from: '2026-07-15T09:00:00.000Z', to: '2026-07-15T11:00:00.000Z' };
 const HISTORY = {
@@ -132,11 +132,9 @@ describe('the client of the static pages', () => {
   test('does not take an answer of another shape for one', async () => {
     const rpc = createBrowserWebRpcClient();
     answer = () => Promise.resolve(Response.json({ ...HISTORY, skipped: 'none' }));
-    expect(await refusalOf(rpc.quota.history(RANGE))).toMatchObject({
-      code: 'IncompatibleAnswer',
-      defined: false,
-      status: 500,
-    });
+    const unread: unknown = await rpc.quota.history(RANGE).catch((error: unknown) => error);
+    expect(unread).toBeInstanceOf(UnreadableAnswerError);
+    expect(unread).not.toBeInstanceOf(ORPCError);
     answer = () => Promise.resolve(new Response('', { status: 502 }));
     expect(await refusalOf(rpc.quota.history(RANGE))).toMatchObject({ code: 'IncompatibleAnswer', status: 502 });
   });
@@ -190,7 +188,8 @@ describe('the client of the static pages', () => {
     expect(isExpectedPrefetchFailure(refusal)).toBe(true);
 
     answer = () => Promise.resolve(Response.json({}));
-    expect(await refusalOf(rpc.quota.announcements({}))).toMatchObject({ code: 'IncompatibleAnswer' });
+    const unread: unknown = await rpc.quota.announcements({}).catch((error: unknown) => error);
+    expect(unread).toBeInstanceOf(UnreadableAnswerError);
   });
 
   test('gives up with the caller before its limit', async () => {

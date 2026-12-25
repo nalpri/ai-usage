@@ -3,6 +3,8 @@
 //! What is wrong is named in the order of the TypeScript application: in each object the members that it does not have come
 //! first, then its own in their order.
 
+use std::ops::RangeInclusive;
+
 use serde_json::{Map, Value};
 
 use ai_usage_domain::json_input::is_out_of_range;
@@ -150,6 +152,44 @@ impl Reader {
             return self.refuse("string");
         };
         Some(text)
+    }
+
+    /// A text of at least `minimum` and at most `maximum` UTF-16 units.
+    pub(crate) fn bounded_text(&mut self, value: Value, minimum: usize, maximum: usize) -> Option<String> {
+        let text = self.text(value)?;
+        let length = text.encode_utf16().count();
+        if length < minimum {
+            return self.refuse(&format!("a value with a length of at least {minimum}"));
+        }
+        if length > maximum {
+            return self.refuse(&format!("a value with a length of at most {maximum}"));
+        }
+        Some(text)
+    }
+
+    /// The same, or a null.
+    pub(crate) fn text_or_null(&mut self, value: Value, minimum: usize, maximum: usize) -> Option<Option<String>> {
+        match value {
+            Value::Null => Some(None),
+            Value::String(_) => self.bounded_text(value, minimum, maximum).map(Some),
+            Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => self.refuse("string | null"),
+        }
+    }
+
+    /// A whole number of the range. All that is wrong with another one is told.
+    pub(crate) fn whole_within(&mut self, value: &Value, range: RangeInclusive<u32>) -> Option<u32> {
+        let number = self.number(value)?;
+        let (least, greatest) = (*range.start(), *range.end());
+        if number.fract() != 0.0 {
+            self.note("Expected an integer".to_owned());
+        }
+        if number < f64::from(least) {
+            return self.refuse(&format!("a value greater than or equal to {least}"));
+        }
+        if number > f64::from(greatest) {
+            return self.refuse(&format!("a value less than or equal to {greatest}"));
+        }
+        range.into_iter().find(|whole| f64::from(*whole) == number)
     }
 
     /// JSON may write a number that no double holds.

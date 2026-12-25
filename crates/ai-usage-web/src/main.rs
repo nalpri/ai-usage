@@ -75,6 +75,7 @@ mod sync;
 mod tests;
 mod trust;
 mod withheld;
+mod work_threads;
 
 use std::io::Write as _;
 use std::process::ExitCode;

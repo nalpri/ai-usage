@@ -9,11 +9,11 @@ use rusqlite::{Connection, Row};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use super::fields::{count_or_zero, some_text, text};
+use super::fields::{count_or_zero, some_text};
 use super::layout::{Layout, TABLES, layouts_among};
 use super::session::{Description, Session};
 use super::work::{Call, Message, Names, Work};
-use crate::foreign_database::Unread;
+use crate::foreign_database::{Unread, text};
 
 /// The unknown types whose names are kept.
 const MAX_UNKNOWN_TYPES: usize = 8;

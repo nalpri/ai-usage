@@ -50,6 +50,7 @@ mod report;
 mod revision;
 mod session;
 mod sync;
+mod work_threads;
 
 const HISTORY: &str = "/api/v1/quota/history";
 const ANNOUNCEMENTS: &str = "/api/v1/quota/announcements";
@@ -166,12 +167,13 @@ fn no_configuration() -> ConfigFiles {
 }
 
 /// What a server of these tests is made of, and what it has when a test does not say: no store, no configuration, no
-/// engine, and announcements that fail.
+/// engine, the moment of the golden answers, and announcements that fail.
 struct Parts {
     places: Places,
     configuration: ConfigFiles,
     engine: Engine,
     stopping: CancellationToken,
+    clock: Clock,
     zone: TimeZone,
     announcements: AnnouncementReader,
     pages: Option<Pages>,
@@ -188,6 +190,7 @@ impl Default for Parts {
             configuration: no_configuration(),
             engine: no_engine(),
             stopping: CancellationToken::new(),
+            clock: Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
             zone: TimeZone::UTC,
             announcements: reader("http://127.0.0.1:1/", || 0),
             pages: None,
@@ -206,7 +209,7 @@ impl Parts {
             self.configuration,
             self.engine,
             self.stopping,
-            Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
+            self.clock,
             self.zone,
             self.announcements,
         )
@@ -350,6 +353,16 @@ impl Server {
     async fn of(store: Store) -> Self {
         let started = Self::start(store.path(), reader("http://127.0.0.1:1/", || 0)).await;
         started.keeping(store)
+    }
+
+    /// A server at another time than the golden answers of the others are made at.
+    async fn at(now: &str, store: Store) -> Self {
+        let parts = Parts {
+            places: places(store.path()),
+            clock: Clock::frozen(now.parse().unwrap()),
+            ..Parts::default()
+        };
+        parts.serve().await.keeping(store)
     }
 
     async fn of_zone(zone: &str, store: Store) -> Self {

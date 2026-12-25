@@ -430,6 +430,48 @@ fn it_does_not_start_with_a_wrong_setting_of_its_log() {
 }
 
 #[test]
+fn it_says_which_part_of_the_tasks_no_page_can_show_and_not_what_it_holds() {
+    let home = TempDir::new().unwrap();
+    let database = home.path().join(".config/ai-usage/usage-store.sqlite");
+    StoreWriter::open(&database, &Clock::from_environment().unwrap())
+        .unwrap()
+        .quiesce()
+        .unwrap();
+    Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO usage_local_machine VALUES (1, 'machine-one', 'Study desk', '2026-07-15T09:00:00.000Z');
+             INSERT INTO work_fact_run_state (source_id, machine_id, ran_at, observed, failed, disabled, message)
+             VALUES ('checkouts.status', 'machine-one', '2026-07-15T09:40:00.000Z', 0, 1, 0,
+               replace(hex(zeroblob(513)), '00', 'x'))",
+        )
+        .unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let head = "POST /api/v1/workThreads/list HTTP/1.1\r\nhost: localhost\r\nconnection: close";
+    let body = r#"{"cursor":null,"limit":50,"project":null,"search":null,"tab":"open"}"#;
+    let length = body.len();
+    write!(
+        connection,
+        "{head}\r\ncontent-type: application/json\r\ncontent-length: {length}\r\n\r\n{body}"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    connection.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 500 Internal Server Error\r\n"), "{answer}");
+
+    let mut told = String::new();
+    BufReader::new(running.0.stderr.take().unwrap())
+        .read_line(&mut told)
+        .unwrap();
+    assert_eq!(
+        told,
+        "Operation workThreads.list failed: .sources[0].message has 513 units, and the contract allows 1 to 512\n"
+    );
+}
+
+#[test]
 fn it_answers_and_stops_when_nobody_reads_its_output() {
     let home = TempDir::new().unwrap();
     let port = free_port();

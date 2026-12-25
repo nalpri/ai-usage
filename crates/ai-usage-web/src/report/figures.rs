@@ -13,7 +13,7 @@ use crate::operation::Failure;
 use crate::question::Question;
 
 /// Why what was read makes no answer.
-pub(super) enum Unanswerable {
+pub(crate) enum Unanswerable {
     /// Numbers that the API does not allow, alone or together, which rows that are valid one by one can still add up to.
     OutOfBounds,
     /// A defect of this program.
@@ -26,7 +26,7 @@ impl From<Failure> for Unanswerable {
     }
 }
 
-pub(super) type Described<T> = Result<T, Unanswerable>;
+pub(crate) type Described<T> = Result<T, Unanswerable>;
 
 /// An answer with the data, or one that says that the question failed.
 pub(super) fn told<O: Operation, T>(
@@ -87,7 +87,7 @@ pub(super) fn tokens(value: f64) -> Described<Count> {
     count(value as u64)
 }
 
-pub(super) fn price(price: ApiPrice) -> Described<session_contract::PriceMeasurement> {
+pub(crate) fn price(price: ApiPrice) -> Described<session_contract::PriceMeasurement> {
     Ok(session_contract::PriceMeasurement {
         known_cost: amount(price.known_cost)?,
         state: match price.state {

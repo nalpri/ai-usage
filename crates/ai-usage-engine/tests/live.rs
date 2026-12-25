@@ -432,6 +432,69 @@ async fn both_engines_tell_the_same_of_a_collection_of_sessions() {
     assert_eq!(found.len(), 6, "{found:?}");
 }
 
+/// Somebody writes the settings that the source reads, or changes what the application keeps for it.
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_keep_what_they_know_of_a_source_that_is_misconfigured_while_they_serve() {
+    const SESSIONS: SourceId = SourceId::CursorSessions;
+    let mut told = Vec::new();
+    for is_reference in [true, false] {
+        let machine = Machine::new("exit 3");
+        let database = machine.path("home/.config/Cursor/User/globalStorage/state.vscdb");
+        std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute_batch(
+                r#"CREATE TABLE cursorDiskKV (key, value); INSERT INTO cursorDiskKV VALUES
+                ('bubbleId:one:1', '{"type":2,"tokenCount":{"inputTokens":5}}');"#,
+            )
+            .unwrap();
+        let engine = serve(&machine, is_reference).await;
+        let mut known = vec![machine.ran(SESSIONS).await];
+        let mut ended = Vec::new();
+        let settings = machine.path("home/.config/ai-usage/config.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let kept = machine.path("installation/.ai-usage/cursor-exports");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        let mut run = async || {
+            ended.push(ask(&machine, Command::RunSource { source_id: SESSIONS }).await);
+            known.push(machine.ran(SESSIONS).await);
+        };
+        for text in ["{", r#"{ "cursor": { "clusterGapMs": "long" } }"#, "{}"] {
+            std::fs::write(&settings, text).unwrap();
+            run().await;
+        }
+        std::fs::write(&kept, "no directory").unwrap();
+        run().await;
+        std::fs::remove_file(&kept).unwrap();
+        run().await;
+        assert_eq!(engine.stop().await.0, Some(0));
+        let known = known.into_iter().map(|entry| {
+            (
+                (entry.availability, entry.reason, entry.last_outcome),
+                (entry.input_count, entry.output_count, entry.warnings),
+            )
+        });
+        let mut runs = story::events(&machine);
+        runs.retain(|event| event["annotations"]["sourceId"] == "cursor.sessions");
+        for event in &mut runs {
+            let notes = event["annotations"].as_object_mut().unwrap();
+            // Sources that this engine does not have count changes of their own.
+            notes.remove("publicationDataGeneration");
+        }
+        let runs: Vec<_> = runs.iter().map(story::summary).collect();
+        told.push((known.collect::<Vec<_>>(), ended, runs));
+    }
+    let [expected, found] = told.as_slice() else {
+        unreachable!();
+    };
+    assert_eq!(found, expected);
+    let (known, _, runs) = found;
+    assert_eq!((known.len(), runs.len()), (6, 6));
+    let counts = |index: usize| (known[index].1.0, known[index].1.1);
+    assert_eq!([counts(1), counts(2), counts(4)], [counts(0); 3]);
+}
+
 /// The next look after the start is due after minutes.
 #[tokio::test]
 #[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]

@@ -10,6 +10,7 @@ use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::{cut, is_longer, trimmed};
 use ai_usage_domain::text_order::TextOrder;
 use ai_usage_domain::work_link::{BranchKey, is_branch_name};
+use ai_usage_domain::work_thread::MAX_TITLE;
 use ai_usage_platform::time_zone;
 use ai_usage_store::{StoreErrorReason, StoreFailure};
 use jiff::tz::TimeZone;
@@ -17,7 +18,6 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 use serde_json::{Value, json};
 
-use super::threads::MAX_TITLE;
 use crate::projection::DesktopTitles;
 
 /// The UTF-16 units that the Sessions a Session handed work to can take, and how many of them are read.
