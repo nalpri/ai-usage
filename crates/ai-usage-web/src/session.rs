@@ -40,7 +40,10 @@ impl Answer<contract::Page> for Services {
             question,
             move |snapshot, now| {
                 let page = lists.page(snapshot, &query, now);
-                drop(reading);
+                // One that failed may have been given up because nobody waits for it any more, which the event knows.
+                if page.is_ok() {
+                    reading.end();
+                }
                 page
             },
             move |page, question| {
@@ -62,7 +65,7 @@ impl Answer<contract::Page> for Services {
                 }))
             },
             contract::SessionPageResult::Failed,
-            unavailable::<contract::Page>(),
+            unavailable::<contract::Page>().into(),
         );
         let told = told.await;
         event.end(Arc::into_inner(listed).and_then(OnceLock::into_inner), &told);
@@ -169,7 +172,7 @@ impl Services {
         describe: impl FnOnce(T, &Question) -> Result<O::Answer, Failure> + Send + 'static,
         failed: fn(FailedRead) -> O::Answer,
     ) -> Result<Encoded<O>, Failure> {
-        self.answer_from_revision(question, read, describe, failed, unavailable::<O>())
+        self.answer_from_revision(question, read, describe, failed, unavailable::<O>().into())
             .await
     }
 }

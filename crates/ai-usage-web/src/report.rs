@@ -9,7 +9,7 @@ mod support;
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
 use ai_usage_contract::operation::Operation;
-use ai_usage_contract::refusal::Refusal;
+use ai_usage_contract::refusal::{Family, Refusal};
 use ai_usage_contract::report as contract;
 use ai_usage_contract::request::EmptyRequest;
 use ai_usage_contract::text::{Instant, Revision};
@@ -124,6 +124,14 @@ fn manifest_of(manifest: ServedManifest) -> Result<contract::ReportManifest, &'s
         support_bytes: count(manifest.support_bytes, "supportBytes")?,
         capture_fingerprint: manifest.capture_fingerprint,
     })
+}
+
+/// How an operation fails whose answer is too large.
+fn too_large<O: Operation>(message: &'static str) -> Failure {
+    Failure::new(
+        Refusal::of_operation::<O>(Family::IncompatibleStore, message, None),
+        "its answer is larger than the operation allows",
+    )
 }
 
 fn unanswerable(cause: &str) -> Failure {

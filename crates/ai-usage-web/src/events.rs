@@ -2,6 +2,7 @@
 //! `lib/server/rpc/procedure-observation.server.ts` and `server/revision-query-runner.server.ts`.
 
 use std::error::Error;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use ai_usage_contract::operation::{Access, Operation};
@@ -10,6 +11,7 @@ use ai_usage_contract::refusal::{Code, Refusal};
 use ai_usage_control::execution::CompletionError;
 use ai_usage_platform::event_log::{Cause, EventLog, Execution, Note, Outcome, Step, Within};
 use ai_usage_store::StoreError;
+use uuid::Uuid;
 
 use crate::announcements::AnnouncementError;
 use crate::operation::Failure;
@@ -70,24 +72,47 @@ fn cause_of(cause: &(dyn Error + Send + Sync + 'static)) -> Cause {
     )
 }
 
-/// The part of it that reads the store. It ends when it is dropped, as it does with a store that cannot be opened, and
-/// has done its work whatever came of it.
+/// The part of it that reads the store, on a thread that knows nothing of whoever asked.
+#[derive(Clone)]
 pub(crate) struct Reading {
-    step: Option<Step>,
+    step: Arc<Mutex<Option<Step>>>,
     begun: Instant,
 }
 
-impl Drop for Reading {
-    fn drop(&mut self) {
-        if let Some(mut step) = self.step.take() {
+impl Reading {
+    /// It has done its work, whatever came of it.
+    pub(crate) fn end(&self) {
+        if let Some(mut step) = self.take() {
             step.note("sqliteReadMs", self.begun.elapsed());
             step.end(Outcome::Success);
         }
     }
+
+    fn take(&self) -> Option<Step> {
+        self.step.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
 }
 
-/// The read of a list of Sessions, which has an event beside the one of its request.
-pub(crate) struct ListEvent(Execution);
+const QUERY_FAILED: &str = "query-failed";
+
+/// The read of a list of Sessions, which has an event beside the one of its request. Nobody ends it when the client leaves,
+/// and it tells that.
+pub(crate) struct ListEvent {
+    /// Until it is told.
+    event: Option<Execution>,
+    reading: Reading,
+    within: Within,
+}
+
+impl Drop for ListEvent {
+    fn drop(&mut self) {
+        if let Some(mut event) = self.event.take() {
+            // The thread still reads, and what it did not end is no part of the event.
+            drop(self.reading.take());
+            event.note("failureKind", QUERY_FAILED);
+        }
+    }
+}
 
 /// What was asked of a list, and what it held.
 pub(crate) struct Listed {
@@ -102,33 +127,46 @@ pub(crate) struct Listed {
 
 impl ListEvent {
     pub(crate) fn begin(log: &EventLog, question: &Question) -> Self {
-        Self(
-            log.begin("web.sessions.read")
-                .with("fingerprint", Note::text(&question.fingerprint))
-                .with("revision", Note::text(&question.revision)),
-        )
-    }
-
-    pub(crate) fn within(&self) -> Within {
-        self.0.within()
-    }
-
-    pub(crate) fn reading(&self) -> Reading {
-        Reading {
-            step: Some(self.0.step("revision.execute")),
-            begun: Instant::now(),
+        let mut event = log
+            .begin("web.sessions.read")
+            .with("fingerprint", Note::text(&question.fingerprint));
+        // The contract takes other names too, and what somebody made up is no matter of the log.
+        if Uuid::try_parse(&question.revision).is_ok() {
+            event.note("revision", Note::text(&question.revision));
+        }
+        Self {
+            reading: Reading {
+                step: Arc::new(Mutex::new(Some(event.step("revision.execute")))),
+                begun: Instant::now(),
+            },
+            within: event.within(),
+            event: Some(event),
         }
     }
 
-    pub(crate) fn end<O: Operation>(self, listed: Option<Listed>, told: &Result<Told<O>, Failure>) {
-        let Self(mut event) = self;
+    pub(crate) fn within(&self) -> Within {
+        self.within.clone()
+    }
+
+    pub(crate) fn reading(&self) -> Reading {
+        self.reading.clone()
+    }
+
+    pub(crate) fn end<O: Operation>(mut self, listed: Option<Listed>, told: &Result<Told<O>, Failure>) {
+        // Nothing was read when the store could not be opened.
+        self.reading.end();
+        let Some(mut event) = self.event.take() else {
+            return;
+        };
         let failure = match told {
             Ok((_, failure)) => *failure,
+            // The list is one, and only the answer around it is too large.
+            Err(_) if listed.is_some() => None,
             Err(_) => Some(ReadErrorTag::QueryFailed),
         };
         if let Some(failure) = failure {
             let kind = match failure {
-                ReadErrorTag::QueryFailed => "query-failed",
+                ReadErrorTag::QueryFailed => QUERY_FAILED,
                 ReadErrorTag::RevisionExpired => "revision-expired",
             };
             event.note("failureKind", kind);
