@@ -6,6 +6,7 @@
     "collection.checkouts-without-git",
     "collection.claude-histories",
     "collection.codex-histories",
+    "collection.cursor-histories",
     "collection.desktop-registry",
     "collection.skills",
     "config.invalid-values",

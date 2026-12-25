@@ -3,11 +3,11 @@
  * `bun crates/ai-usage-sources/tests/golden/make-opencode-homes.js [seed] [homes] [file]`, where the last three are for
  * other homes than the ones that are kept.
  */
-import { Database } from 'bun:sqlite';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { below, chance, maybe, pick, seedWith, several } from './claude-records';
+import { apply, closeAll } from './database-changes';
 import { fixedHomes } from './opencode-fixed-homes';
 import { changesOf, databaseOf, idsOf, LIVE, OF_MACOS, STABLE } from './opencode-records';
 
@@ -70,44 +70,6 @@ const homeOf = () => {
   return { passes };
 };
 
-/** The databases that somebody holds open, so that what was written last is only in the log. */
-const open = new Map();
-const close = (target) => {
-  open.get(target)?.close();
-  open.delete(target);
-};
-
-const apply = (home, { path: name, sql, isOpen = false, isLocked = false, text, link, isGone = false }) => {
-  const target = path.join(home, name);
-  const placed = (value) => value.replaceAll('{home}', home);
-  close(target);
-  mkdirSync(path.dirname(target), { recursive: true });
-  if (isLocked) {
-    const database = new Database(target);
-    database.exec('BEGIN EXCLUSIVE');
-    open.set(target, database);
-    return;
-  }
-  if (sql !== undefined) {
-    const database = new Database(target, { create: true });
-    database.exec('PRAGMA synchronous = OFF');
-    database.exec(placed(sql));
-    open.set(target, database);
-    if (!isOpen) {
-      close(target);
-    }
-    return;
-  }
-  for (const ending of ['', '-wal', '-shm']) {
-    rmSync(`${target}${ending}`, { force: true });
-  }
-  if (link !== undefined) {
-    symlinkSync(placed(link), target);
-  } else if (!isGone) {
-    writeFileSync(target, text);
-  }
-};
-
 /** What a warning says of the types that are not known. */
 const TYPES = /\(types: (.*)\)/;
 const MACHINE = { id: 'machine-1', label: 'Machine one' };
@@ -165,7 +127,7 @@ try {
       }
       collected.push({ changes, ...found });
     }
-    [...open.keys()].forEach(close);
+    closeAll();
     rmSync(home, { recursive: true });
     homes.push({ name, passes: collected });
   }
