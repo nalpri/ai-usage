@@ -104,14 +104,8 @@ fn the_sessions_of_this_machine_are_exported_and_merged_as_the_reference_does_it
     }
 }
 
-/// Says that no Session was read, and nothing of why. The engine has every source, or none.
-fn failing(is_ported: bool) -> String {
-    let mut status = status();
-    if !is_ported {
-        for source in status["sourceControl"]["sources"].as_array_mut().unwrap() {
-            source["availability"] = json!("unsupported");
-        }
-    }
+/// Says that no Session was read, and nothing of why.
+fn failing() -> String {
     answering(&json!({
         "completion": {
             "command": "collect-fresh-report",
@@ -123,7 +117,7 @@ fn failing(is_ported: bool) -> String {
         "instanceId": INSTANCE,
         "kind": "command-completed",
         "protocolVersion": 5,
-        "status": status,
+        "status": status(),
     }))
 }
 
@@ -135,23 +129,14 @@ fn nothing_is_exported_or_merged_that_the_engine_did_not_read() {
     write(machine.at("work/out.json"), "before").unwrap();
     machine.engine("exit 9");
     let before = machine.files();
-    for (line, family) in [
-        ("snapshot --out out.json", "snapshot"),
-        ("merge --local", "merge --local"),
-        ("merge --payload-json --local", "merge --local"),
-        ("projects list --local --paths", "projects list --local"),
+    machine.engine(&failing());
+    for line in [
+        "snapshot --out out.json",
+        "merge --local",
+        "merge --payload-json --local",
+        "projects list --local --paths",
     ] {
-        machine.engine(&failing(true));
         assert_eq!(machine.run(line), Answer::failed("The collection failed."), "{line}");
-        machine.engine(&failing(false));
-        let not_ported = Answer {
-            code: Some(64),
-            stdout: String::new(),
-            stderr: format!(
-                "The Rust command line does not have the command `{family}` yet. Use the TypeScript application.\n"
-            ),
-        };
-        assert_eq!(machine.run(line), not_ported, "{line}");
     }
     assert_eq!(read_to_string(machine.at("work/out.json")).unwrap(), "before");
     machine.engine("exit 9");

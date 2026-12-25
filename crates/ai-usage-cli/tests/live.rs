@@ -388,6 +388,71 @@ fn both_name_the_machine_through_the_same_engine() {
     drop(serving);
 }
 
+/// The first import of a file is said to be one, so each program imports a file that no one has imported.
+#[test]
+#[ignore = "starts the TypeScript engine, which needs bun and the installed packages"]
+fn both_import_an_export_through_the_same_engine() {
+    let machine = Machine::new();
+    machine.engine(&format!("{} \"$0\" \"$@\"\n", typescript_engine()));
+    let export = |place: &str, tokens: usize| {
+        let columns = "Date,User,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost";
+        let request =
+            format!("2026-05-01T10:00:00.000Z,one@example.com,Included,gpt-5,No,0,{tokens},0,0,{tokens},0.01");
+        write(machine.at(place), format!("{columns}\n{request}\n")).unwrap();
+    };
+    let import = |what: &str, first: usize| {
+        let both = Both {
+            machine: &machine,
+            line: "cursor import usage.csv",
+        };
+        let imported = both.commands().map(|mut command| {
+            export(
+                "work/usage.csv",
+                first + usize::from(command.get_program() == machine.program()),
+            );
+            Answer::of(
+                command
+                    .env("AI_USAGE_ROOT_DIR", machine.at("installation"))
+                    .output()
+                    .unwrap(),
+            )
+        });
+        for answer in &imported {
+            let is_told = answer.stdout.starts_with("Imported Cursor usage export: ");
+            assert!(is_told, "{what}: {answer:?}");
+        }
+        let without_name = imported.map(|mut answer| {
+            answer.stdout.truncate(answer.stdout.rfind('/').unwrap());
+            answer
+        });
+        assert_same(what, without_name);
+        write(machine.at("work/none.csv"), "Date,User\n").unwrap();
+        for (line, code, told) in [
+            ("cursor import usage.csv", 0, "Already imported: "),
+            ("cursor import ../work/./usage.csv", 0, "Already imported: "),
+            ("cursor import none.csv", 1, ""),
+            ("cursor import missing.csv", 1, ""),
+            ("cursor import .", 1, ""),
+            ("cursor import", 1, ""),
+        ] {
+            let answers = Both {
+                machine: &machine,
+                line,
+            }
+            .answers(|command| {
+                command.env("AI_USAGE_ROOT_DIR", machine.at("installation"));
+            });
+            assert_eq!(answers[0].code, Some(code), "{line}, {what}: {answers:?}");
+            assert!(answers[0].stdout.starts_with(told), "{line}, {what}: {answers:?}");
+            assert_same(&format!("{line}, {what}"), answers);
+        }
+    };
+    import("an engine for the command", 10);
+    let serving = serve(&machine);
+    import("an engine that runs", 20);
+    drop(serving);
+}
+
 fn typescript_engine() -> String {
     let engine = repository().join("apps/usage-engine/src/main.ts");
     format!(

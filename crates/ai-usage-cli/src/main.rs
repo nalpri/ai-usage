@@ -4,6 +4,7 @@
 //! No crate depends on it.
 
 mod arguments;
+mod cursor;
 mod engine;
 mod error;
 mod machine;

@@ -9,7 +9,7 @@ use jiff::tz::TimeZone;
 use tokio_util::sync::CancellationToken;
 
 use crate::arguments::Command;
-use crate::engine::{Engine, EngineError};
+use crate::engine::Engine;
 use crate::error::CliError;
 use crate::output::Output;
 use crate::style::{Colours, Style};
@@ -36,25 +36,21 @@ pub(crate) struct Program<'a> {
 impl Program<'_> {
     /// Does what the arguments ask for, and gives the exit code.
     pub(crate) async fn run(&self, arguments: &[String], output: &Output, errors: &Output) -> Result<u8, CliError> {
-        // Its form that needs the Sessions of this machine, with the command.
-        let (family, ended) = match Command::parse(arguments)? {
+        match Command::parse(arguments)? {
             Command::Help => {
                 output.tell(format!("{HELP}\n")).await;
                 return Ok(0);
             }
-            Command::Machine(arguments) => ("machine", self.machine(arguments, output).await),
-            Command::Merge(arguments) => ("merge --local", self.merge(arguments, output, errors).await),
+            Command::Cursor(arguments) => self.cursor(arguments, output).await?,
+            Command::Machine(arguments) => self.machine(arguments, output).await?,
+            Command::Merge(arguments) => self.merge(arguments, output, errors).await?,
             Command::NotPorted(family) => return Ok(refuse(family, errors).await),
-            Command::Projects(arguments) => ("projects list --local", self.projects(arguments, output, errors).await),
-            Command::Quota(arguments) => ("quota", self.quota(arguments, output, errors).await),
-            Command::Report(arguments) => ("report", self.report(arguments, output, errors).await),
-            Command::Snapshot(arguments) => ("snapshot", self.snapshot(arguments, output, errors).await),
-        };
-        match ended {
-            // A report or a file would be without the Sessions of that source, and nobody could tell.
-            Err(CliError::Engine(EngineError::SourceNotPorted)) => Ok(refuse(family, errors).await),
-            ended => ended.map(|()| 0),
+            Command::Projects(arguments) => self.projects(arguments, output, errors).await?,
+            Command::Quota(arguments) => self.quota(arguments, output, errors).await?,
+            Command::Report(arguments) => self.report(arguments, output, errors).await?,
+            Command::Snapshot(arguments) => self.snapshot(arguments, output, errors).await?,
         }
+        Ok(0)
     }
 
     pub(crate) fn engine(&self) -> Engine<'_> {

@@ -588,62 +588,36 @@ fn an_engine_that_cannot_be_used_is_never_replaced() {
     assert!(machine.at("temporary/started").exists());
 }
 
-/// It lacks a source of the report, but it never got the command.
 #[test]
-fn a_request_that_failed_is_no_source_that_is_missing() {
+fn an_engine_that_refuses_a_request_failed() {
     let machine = Machine::new();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     leave(&machine, &file_of(&machine, &listener));
-    let mut found = status();
-    for source in found["sourceControl"]["sources"].as_array_mut().unwrap() {
-        source["availability"] = json!("unsupported");
-    }
     let serving = std::thread::spawn(move || {
         let failure = json!({
             "error": { "code": "command-failed", "message": "It broke." },
             "ok": false,
             "protocolVersion": 5,
         });
-        serve_once(&listener, 200, &found);
+        serve_once(&listener, 200, &status());
         serve_once(&listener, 500, &failure);
     });
     assert_eq!(machine.run("report"), Answer::failed("Usage engine command failed."));
     serving.join().unwrap();
 }
 
-/// The command failed because of the source only if the engine lacks one, and says nothing but that it failed.
+/// What it says of the failure itself may be about this machine, so only its code is told.
 #[test]
-fn a_running_engine_without_every_source_fails_as_a_report_that_is_not_ported() {
+fn a_command_that_failed_in_a_running_engine_is_told_by_its_code() {
     let machine = Machine::new();
-    let not_ported = "The Rust command line does not have the command `report` yet. Use the TypeScript application.\n";
-    let not_ported = Answer {
-        code: Some(64),
-        stdout: String::new(),
-        stderr: not_ported.to_owned(),
-    };
-    for (availability, code, expected) in [
-        ("unsupported", "command-failed", not_ported),
-        (
-            "detected",
-            "command-failed",
-            Answer::failed("Usage engine command failed."),
-        ),
-        (
-            "unsupported",
-            "aborted",
-            Answer::failed("Usage engine request was aborted."),
-        ),
+    for (code, told) in [
+        ("command-failed", "Usage engine command failed."),
+        ("aborted", "Usage engine request was aborted."),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         leave(&machine, &file_of(&machine, &listener));
-        let mut found = status();
-        for source in found["sourceControl"]["sources"].as_array_mut().unwrap() {
-            if source["id"] == "cursor.sessions" {
-                source["availability"] = json!(availability);
-            }
-        }
-        let serving = std::thread::spawn(move || fail_a_report(&listener, &found, code));
-        assert_eq!(machine.run("report"), expected, "{availability}, {code}");
+        let serving = std::thread::spawn(move || fail_a_report(&listener, &status(), code));
+        assert_eq!(machine.run("report"), Answer::failed(told), "{code}");
         serving.join().unwrap();
     }
 }
