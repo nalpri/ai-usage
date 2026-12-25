@@ -185,7 +185,7 @@ const git = gitWith(
 const THOUGHT = 'Synthetic thought before the answer';
 const MUTTERED = 'Synthetic complaint of the reviewer';
 const THINKING: JsonValue = { message: { content: [{ text: THOUGHT, type: 'text' }] }, type: 'assistant' };
-const speaking = { afterMs: 300, stderr: `${MUTTERED}\n` } as const;
+const speaking = { afterMs: 1000, stderr: `${MUTTERED}\n` } as const;
 /** An end that is told without its length and its turns. */
 const { duration_ms: _length, num_turns: _turns, ...BARE_RESULT } = RESULT;
 /** What each of them says is in a file for a client that ends well, or in one for a client that does not. */

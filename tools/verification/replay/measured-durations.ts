@@ -11,9 +11,11 @@ const FIELDS = [
  * reviewer that says itself how long it took says more in every scenario, and its time is compared as it is.
  */
 export const LONGEST_MS = 600_000;
+/** Every reviewer whose time is measured waits longer than this before it says a word, and is waited for. */
+const SHORTEST_MS = 250;
 
 const isMeasured = (duration: JsonValue | undefined): duration is number =>
-  Number.isInteger(duration) && Number(duration) > 0 && Number(duration) <= LONGEST_MS;
+  Number.isInteger(duration) && Number(duration) >= SHORTEST_MS && Number(duration) <= LONGEST_MS;
 
 /**
  * Names the times that the application measured in one play, which are others in every run: of a review that was

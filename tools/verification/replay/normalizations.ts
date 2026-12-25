@@ -531,6 +531,7 @@ export const NORMALIZATIONS: readonly Normalization[] = [
         'more than a scenario takes': reviews(600_001),
         'no time': reviews(null),
         'no time at all, as a number': reviews(0),
+        'the time in seconds': reviews(2),
         'the time in a text': reviews('2461'),
         'the time that a reviewer said itself': reviews(2461, { ofOther: 1_241_007 }),
       },

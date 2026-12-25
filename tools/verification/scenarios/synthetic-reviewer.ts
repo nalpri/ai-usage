@@ -86,7 +86,7 @@ export const clientOf = (...reviews: readonly Omit<ScriptedAnswer, 'asked' | 're
   kind: 'script',
 });
 
-const thinking = { afterMs: THINKS_MS, tellsVariables: true } as const;
+const thinking = { afterMs: THINKS_MS, tellsVariables: true, variables: ['HOME', 'PATH'] } as const;
 /** Its review of one checkout ends by itself, and that of any other one goes on. */
 export const reviewingClaude = clientOf(
   { ...thinking, stdoutOf: '/work/claude<directory>/review.jsonl' },
