@@ -30,8 +30,8 @@ const [
 ]);
 
 const ORIGIN = 'http://127.0.0.1:3000';
-/** A longer answer is written as its digest. */
-const MAXIMUM_WRITTEN_BYTES = 7000;
+/** A longer list is written as its digest, and so is a longer task: there are many of them. */
+const MAXIMUM_WRITTEN_BYTES = { detail: 2000, list: 7000 };
 /** What no list reads: the commands that were sent, and the quotas. */
 const NOT_READ = ['provider_quota_', 'work_thread_commands'];
 /** Texts of JSON that are written as what they hold. */
@@ -151,7 +151,66 @@ const OTHERWISE = {
     UPDATE work_thread_links SET link_key = link_key || '${'0'.repeat(300)}' WHERE link_key LIKE '%${session(2010)}';`,
 };
 
-/** What is asked of each store at which minute, once these statements changed what no writer would. */
+const detail = (threadId) => JSON.stringify({ threadId });
+const task = (number) => detail(`70000000-0000-4000-8000-${String(number).padStart(12, '0')}`);
+/** The first one asks for a task that nobody knows, and the others are no question. */
+const NO_TASK_OF_THESE = [
+  task(9999),
+  detail('70000000-0000-4000-8000-0000000000AB'),
+  detail('70000000000040008000000000000001'),
+  detail(''),
+  detail(5),
+  detail(null),
+  '{}',
+  '[]',
+  'null',
+  '',
+  JSON.stringify({ limit: 1 }),
+  JSON.stringify({ limit: 1, threadId: '70000000-0000-4000-8000-000000000001' }),
+];
+/** The tasks of a store, by their identities. */
+const tasksOf = (store) => rowsOf(storeAfter('', store)).work_threads.map((row) => detail(row.thread_id));
+/** More links than are kept were taken away from this task, one after the other. */
+const manyTakenAway = (number, count) => `
+  WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ${count})
+  INSERT INTO work_thread_links SELECT printf('80000000-0000-4000-9000-%012d', n),
+    '70000000-0000-4000-8000-${String(number).padStart(12, '0')}', iif(n % 2, 'jira-issue', 'pull-request'),
+    iif(n % 2, 'jira:default/GONE-' || n, 'github.com/example/gone#' || n), 'user', '2026-07-01T09:00:00.000Z',
+    strftime('%Y-%m-%dT%H:%M:%fZ', '2026-07-02T09:00:00.000Z', '+' || (n / 3) || ' minutes') FROM numbers;`;
+/** What only the task by itself tells, by the numbers of the tasks that show it. */
+const OF_ONE_TASK = [
+  [manyTakenAway(201, 70), 201],
+  [manyTakenAway(201, 520), 201],
+  [OTHERWISE['one Session is served twice'], 247, 248],
+  [OTHERWISE['the last look at Claude Desktop saw every Session'], 204, 205],
+  [OTHERWISE['two Sessions of Codex worked for one of Claude Code'], 241],
+  [OTHERWISE['the identity of a Session is too long'], 201, 202],
+  // A shell takes the quote of an identity for the end of it.
+  [
+    `${changeSource(2010, 'sourceSessionId', "'it''s'")}
+     UPDATE work_thread_links SET link_key = replace(link_key, '${session(2010)}', 'it''s');`,
+    201,
+  ],
+  ["UPDATE served_report_rows SET project_label = '';", 201],
+  [`${changeSource(2010, 'sourcePath', "''")} ${changeSource(2010, 'checkoutPath', "''")}`, 201],
+  [
+    `${changeSource(2010, 'harnessKey', "'cursor'")}
+    UPDATE work_thread_links SET link_key = replace(link_key, '/codex/', '/cursor/');`,
+    201,
+    202,
+  ],
+  [
+    "UPDATE served_report_rows SET duration_ms = -1, source_row_json = json_set(source_row_json, '$.durationMs', -1);",
+    201,
+  ],
+  [
+    "UPDATE served_report_rows SET origin = NULL, source_row_json = json_remove(source_row_json, '$.origin');",
+    240,
+    242,
+  ],
+];
+
+/** The lists that are asked of each store at which minute, once these statements changed what no writer would. */
 const ASKED = [
   { minute: 0, questions: [...TASKS, ...REFUSED], store: 'work-tasks' },
   { minute: 1, questions: [list({ search: 'seven days' })], store: 'work-tasks' },
@@ -192,6 +251,31 @@ const ASKED = [
     damage,
     minute: 7,
     questions: [list({ limit: 100 })],
+    store: 'work-more',
+  })),
+];
+
+/** The tasks that are asked for by themselves. */
+const SEEN = [
+  { minute: 0, questions: [...tasksOf('work-tasks'), ...NO_TASK_OF_THESE], store: 'work-tasks' },
+  { damage: UNREADABLE_WAIT, minute: 1, questions: tasksOf('work-tasks').slice(0, 2), store: 'work-tasks' },
+  { damage: 'PRAGMA user_version = 4;', minute: 1, questions: [task(1)], store: 'work-tasks' },
+  { damage: 'DROP TABLE work_threads;', minute: 1, questions: [task(1)], store: 'work-tasks' },
+  { damage: unreadableRequest(89), minute: 2, questions: tasksOf('work-rules'), store: 'work-rules' },
+  { minute: 3, questions: tasksOf('work-old'), store: 'work-old' },
+  {
+    damage: `${UNREADABLE_RUN} ${unreadableRequest(1)}`,
+    minute: 4,
+    questions: tasksOf('work-old'),
+    store: 'work-old',
+  },
+  { damage: NO_REPORT, minute: 5, questions: tasksOf('work-few'), store: 'work-few' },
+  { damage: UNREADABLE_EVENT, minute: 6, questions: tasksOf('work-more'), store: 'work-more' },
+  { damage: `${NO_REPORT} ${PARTIAL_LOOK}`, minute: 7, questions: [204, 205, 243].map(task), store: 'work-more' },
+  ...OF_ONE_TASK.map(([damage, ...numbers]) => ({
+    damage,
+    minute: 7,
+    questions: numbers.map(task),
     store: 'work-more',
   })),
 ];
@@ -239,14 +323,14 @@ globalThis.Date = new Proxy(RealDate, {
 // The causes of the refusals go to the output of a server.
 console.error = () => undefined;
 
-const answerTo = async (question) => {
-  const response = await handleWebRpcRequest(inOrpc(ORIGIN, '/workThreads/list', question));
-  return { answer: await withoutOrpc(response), status: response.status };
+const answerTo = async (question, operation = 'list') => {
+  const response = await handleWebRpcRequest(inOrpc(ORIGIN, `/workThreads/${operation}`, question));
+  return { answer: await withoutOrpc(response), operation, status: response.status };
 };
-const written = ({ answer, status }) => {
+const written = ({ answer, operation, status }) => {
   const canonical = canonicalJson(answer);
   const bytes = Buffer.byteLength(canonical);
-  return bytes > MAXIMUM_WRITTEN_BYTES
+  return bytes > MAXIMUM_WRITTEN_BYTES[operation]
     ? { bytes, digest: createHash('sha256').update(canonical).digest('hex'), status }
     : { answer, status };
 };
@@ -254,13 +338,18 @@ const written = ({ answer, status }) => {
 const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-'));
 process.env.HOME = directory;
 const exchanges = [];
+const seen = [];
+/** Makes the store with these changes the one that is asked. */
+const serve = async (name, damage, store) => {
+  const dbPath = path.join(directory, name, 'usage-store.sqlite');
+  await mkdir(path.dirname(dbPath), { mode: 0o700 });
+  await writeFile(dbPath, storeAfter(damage, store), { mode: 0o600 });
+  process.env.AI_USAGE_DATABASE_PATH = dbPath;
+};
 try {
   for (const [index, { damage = '', minute, questions, store }] of ASKED.entries()) {
     now = at(minute);
-    const dbPath = path.join(directory, String(index), 'usage-store.sqlite');
-    await mkdir(path.dirname(dbPath), { mode: 0o700 });
-    await writeFile(dbPath, storeAfter(damage, store), { mode: 0o600 });
-    process.env.AI_USAGE_DATABASE_PATH = dbPath;
+    await serve(`list-${index}`, damage, store);
     const about = { damage, now: new RealDate(now).toISOString(), store };
     for (const question of questions) {
       exchanges.push({ ...about, question, ...written(await answerTo(question)) });
@@ -287,6 +376,15 @@ try {
       cursor = answered.answer.nextCursor;
     } while (cursor !== null);
   }
+  for (const [index, { damage = '', minute, questions, store }] of SEEN.entries()) {
+    now = at(minute);
+    await serve(`detail-${index}`, damage, store);
+    const answers = [];
+    for (const question of questions) {
+      answers.push({ question, ...written(await answerTo(question, 'detail')) });
+    }
+    seen.push({ answers, damage, now: new RealDate(now).toISOString(), store });
+  }
 } finally {
   await rm(directory, { force: true, recursive: true });
 }
@@ -294,6 +392,6 @@ try {
 const lines = (items) => `[\n${items.map((item) => JSON.stringify(item)).join(',\n')}\n]`;
 await Bun.write(
   path.join(import.meta.dir, 'work-threads.json'),
-  `{\n"rows": ${lines(rows)},\n"exchanges": ${lines(exchanges)}\n}\n`,
+  `{\n"rows": ${lines(rows)},\n"exchanges": ${lines(exchanges)},\n"seen": ${lines(seen)}\n}\n`,
 );
-console.log(`${rows.length} rows, ${exchanges.length} exchanges`);
+console.log(`${rows.length} rows, ${exchanges.length} exchanges, ${seen.length} stores`);

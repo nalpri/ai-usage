@@ -174,6 +174,17 @@ vocabulary!(
 );
 
 vocabulary!(
+    /// Who started a Session of a task.
+    SessionOrigin {
+        Human = "human",
+        /// Another Session.
+        Delegated = "delegated",
+        /// The harness itself, to look at the work.
+        AutomatedReview = "automated-review",
+    }
+);
+
+vocabulary!(
     /// What led to a directory.
     CheckoutVia {
         Branch = "branch-link",

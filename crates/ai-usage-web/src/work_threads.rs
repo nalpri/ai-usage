@@ -1,7 +1,10 @@
-//! `workThreads.list`.
+//! `workThreads.list`, and what the answers about the tasks have in common.
+
+mod detail;
 
 use ai_usage_contract::choice::Is;
 use ai_usage_contract::number::Count;
+use ai_usage_contract::operation::Operation;
 use ai_usage_contract::refusal::{Family, Refusal};
 use ai_usage_contract::text::Instant;
 use ai_usage_contract::word::Word;
@@ -37,28 +40,31 @@ impl Answer<contract::List> for Services {
         let list = self
             .read_served(move |snapshot| threads::list(snapshot, &query, now))
             .await?
-            .map_err(|error: StoreError| Failure::new(unread(error.reason()), error))?;
-        let answer = list_of(list).ok_or_else(|| {
-            Failure::new(
-                unavailable("The task data does not fit what this version can display; its output names the cause."),
-                "the store holds a number that no answer can name",
-            )
-        })?;
+            .map_err(|error: StoreError| Failure::new(unread::<contract::List>(error.reason()), error))?;
+        let answer = list_of(list).ok_or_else(misfit::<contract::List>)?;
         Encoded::of(&answer)
     }
 }
 
-fn unavailable(message: &'static str) -> Refusal {
-    Refusal::of_operation::<contract::List>(Family::Unavailable, message, None)
+fn unavailable<Op: Operation>(message: &'static str) -> Refusal {
+    Refusal::of_operation::<Op>(Family::Unavailable, message, None)
 }
 
-fn unread(reason: StoreErrorReason) -> Refusal {
+/// Something is stored that no answer can name.
+fn misfit<Op: Operation>() -> Failure {
+    Failure::new(
+        unavailable::<Op>("The task data does not fit what this version can display; its output names the cause."),
+        "the store holds something that no answer can name",
+    )
+}
+
+fn unread<Op: Operation>(reason: StoreErrorReason) -> Refusal {
     if reason == StoreErrorReason::SchemaTooOld {
-        return unavailable(
+        return unavailable::<Op>(
             "The usage store has not been upgraded for this version yet; the engine upgrades it when it next starts.",
         );
     }
-    unavailable("Tasks could not be read from the usage store.")
+    unavailable::<Op>("Tasks could not be read from the usage store.")
 }
 
 /// Everything below is `None` for a number that the contract does not allow.

@@ -447,6 +447,17 @@ fn link_of(columns: &Map<String, Value>, zone: &TimeZone) -> Result<ThreadLink, 
     link().ok_or_else(|| invalid("link"))
 }
 
+/// The task with this identity, with the project that a page tells of it.
+pub fn one(snapshot: &StoreSnapshot, id: &str) -> Result<Option<WorkThread>, StoreError> {
+    read(snapshot, "queryWorkThreadById", |store| {
+        let sql = format!(
+            "SELECT t.*, {} AS effective_project FROM work_threads t WHERE t.thread_id = ?",
+            project()
+        );
+        Ok(each(store, &sql, [id], thread_of)?.pop())
+    })
+}
+
 /// The links of these tasks: all that hold, and the last ones that were detached.
 pub fn links(snapshot: &StoreSnapshot, ids: &[&str]) -> Result<Vec<ThreadLink>, StoreError> {
     read(snapshot, "queryWorkThreadLinks", |store| {
