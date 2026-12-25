@@ -153,6 +153,34 @@ const RULES = {
     },
     () => ({ most: 3 }),
   ],
+  'what is linked to another site takes no place': [
+    (db) => {
+      task(db, 'a');
+      for (const [at, site] of ['garden.example', 'default', 'garden.example', 'default'].entries()) {
+        link(db, 'a', 'jira-issue', `jira:${site}/KEY-${at + 1}`, { created_at: iso(START - at * HOUR) });
+      }
+      return { most: 2 };
+    },
+    () => ({ most: 1 }),
+  ],
+  'the pull request that was looked at last comes first, also when that look failed': [
+    (db) => {
+      task(db, 'a');
+      for (const [number, minutes] of [
+        [1, 30],
+        [2, 10],
+        [3, 20],
+        [4, 20],
+      ]) {
+        link(db, 'a', 'pull-request', `github.com/garden/allotment#${number}`, {
+          created_at: iso(START + number * MINUTE - DAY),
+        });
+        observe(db, number, { head_ref: `KEY-2${number}`, observed_at: iso(START - minutes * MINUTE) });
+      }
+      observe(db, 1, { head_ref: null, observed_at: iso(START - MINUTE), outcome: 'timeout', state: null });
+    },
+    () => ({ most: 2 }),
+  ],
   'without all of them what was known stays': [
     (db) => {
       known(db, keyed(1, 2, 3));
