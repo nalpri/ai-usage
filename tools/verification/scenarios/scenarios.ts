@@ -8,6 +8,7 @@ import { collectionClaudeHistories } from './collection-claude-histories';
 import { collectionCodexHistories } from './collection-codex-histories';
 import { collectionDesktopRegistry } from './collection-desktop-registry';
 import { collectionOpencodeHistories } from './collection-opencode-histories';
+import { collectionSkills } from './collection-skills';
 import { configEffectiveValues } from './config-effective-values';
 import { configInvalidValues } from './config-invalid-values';
 import { delegationInterruptions } from './delegation-interruptions';
@@ -54,6 +55,7 @@ export const SCENARIOS: readonly Scenario[] = [
   collectionCodexHistories,
   collectionOpencodeHistories,
   collectionDesktopRegistry,
+  collectionSkills,
   storeRefusedVersions,
   webFileTransfer,
 ];
