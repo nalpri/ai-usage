@@ -40,7 +40,7 @@ impl CodexWorkPass {
                 .prepare_cached(
                     "INSERT INTO codex_work_collection_coverage (machine_id, source_session_id, collection_id, complete)
                      VALUES (?, '', ?, 0)
-                     ON CONFLICT DO UPDATE SET collection_id = excluded.collection_id, complete = 0",
+                     ON CONFLICT (machine_id, source_session_id) DO UPDATE SET collection_id = excluded.collection_id, complete = 0",
                 )?
                 .execute([&pass.machine_id, &pass.id])?;
             Ok(())
@@ -101,7 +101,7 @@ impl CodexWorkPass {
                 "INSERT INTO codex_work_observations
                    (machine_id, source_session_id, observed_at, last_event_at, content_hash, observation_json)
                  VALUES (?, ?, ?, ?, ?, ?)
-                 ON CONFLICT DO UPDATE SET
+                 ON CONFLICT (machine_id, source_session_id) DO UPDATE SET
                    observed_at = excluded.observed_at,
                    last_event_at = excluded.last_event_at,
                    content_hash = excluded.content_hash,
@@ -118,7 +118,7 @@ impl CodexWorkPass {
                 "INSERT INTO codex_work_collection_coverage (machine_id, source_session_id, collection_id, complete)
                  SELECT machine_id, ?, collection_id, 1 FROM codex_work_collection_coverage
                  WHERE machine_id = ? AND source_session_id = '' AND collection_id = ?
-                 ON CONFLICT DO UPDATE SET collection_id = excluded.collection_id, complete = 1",
+                 ON CONFLICT (machine_id, source_session_id) DO UPDATE SET collection_id = excluded.collection_id, complete = 1",
             )?
             .execute([session_id, &self.machine_id, &self.id])
             .map(drop)

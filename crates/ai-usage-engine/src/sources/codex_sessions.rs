@@ -231,18 +231,27 @@ mod tests {
     #[tokio::test]
     async fn a_session_that_goes_on_in_the_future_fails_the_run_after_its_rows_are_stored() {
         let machine = Fixture::new().await;
-        let source = Arc::new(CodexSessions::new(Arc::clone(&machine.host)));
-        write_at(&machine, "2999-01-01T00:00:00.000Z", "event_msg", &work());
+        let source = Arc::new(CodexSessions::new(machine.at("2026-05-01T09:59:59.999Z")));
+        let later = Arc::new(CodexSessions {
+            memory: source.memory.clone(),
+            ..CodexSessions::new(machine.at("2026-05-01T10:00:00.000Z"))
+        });
+        write_at(&machine, "2026-05-01T10:00:00.000Z", "event_msg", &work());
         let (run, _progress) = run_of(SOURCE);
-        assert!(matches!(Arc::clone(&source).run(run).await, Err(RunFailure::Failed(_))));
+        assert!(matches!(source.run(run).await, Err(RunFailure::Failed(_))));
         assert_eq!(asked(&machine), [(String::new(), false, None)]);
         let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
         let count = store.query_row("SELECT count(*) FROM usage_rows", [], |row| row.get::<_, usize>(0));
         assert_eq!(count.unwrap(), 1);
-        // The next run that ends well asks for the report that this one did not ask for.
-        write(&machine, &work());
-        let (run, _progress) = run_of(SOURCE);
-        assert!(source.run(run).await.unwrap().has_changed);
+        // Nothing changes but the time, and no row is written again. The next run that ends well tells once of the rows that
+        // this one stored.
+        for is_due in [true, false] {
+            let (run, _progress) = run_of(SOURCE);
+            let report = Arc::clone(&later).run(run).await.unwrap();
+            assert_eq!((report.has_changed, report.has_stored), (is_due, is_due));
+        }
+        let known = [("".to_owned(), true, None), ("one".to_owned(), true, Some(json!([])))];
+        assert_eq!(asked(&machine), known);
     }
 
     /// The scan waits for its cache. The one thread of this runtime has to give it back meanwhile.

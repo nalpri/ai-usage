@@ -127,6 +127,9 @@ const EDGES = [
   { requests: [{ ...askedAsync, questions: [nameless, nameless] }] },
   { requests: [{ ...askedAsync, questions: [named] }] },
   { requests: [{ ...askedAsync, questions: [{ ...nameless, answeredAt: at(11) }] }] },
+  { omittedRequests: Number.MAX_SAFE_INTEGER, rejectedRecords: Number.MAX_SAFE_INTEGER },
+  { omittedRequests: Number.MAX_SAFE_INTEGER + 1 },
+  { rejectedRecords: Number.MAX_SAFE_INTEGER + 1 },
 ].map((change, index) => ({
   format: 'codex-work-v1',
   sourceSessionId: `edge-${index}`,
