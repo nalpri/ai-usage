@@ -17,10 +17,10 @@ use ai_usage_domain::stored_row::{RowMachine, RowStatus, StoredRow};
 use ai_usage_domain::usage_row::UsageRow;
 use futures_util::future::{Either, select};
 use handed::{confirm, hand, inbox, preview};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 use rustix::process::Signal;
 use serde_json::{Value, json};
-use support::{Engine, Machine};
+use support::{Engine, LONGEST, Machine};
 
 const STORE: &str = "store/usage.sqlite";
 /// In every text of a file that could say anything.
@@ -89,13 +89,27 @@ fn pass_of(store: &Path, sessions: i64) -> u32 {
     rows.2
 }
 
-/// How many Sessions the newest report has.
-fn served(machine: &Machine) -> u64 {
+/// How many Sessions the newest report that has any has.
+fn served(machine: &Machine) -> Option<u64> {
     let store = Connection::open(machine.path(STORE)).unwrap();
     let newest = "SELECT rows.count FROM (
                     SELECT revision, count(*) AS count FROM served_report_rows GROUP BY revision
                   ) AS rows JOIN served_report_revisions USING (revision) ORDER BY published_at DESC LIMIT 1";
-    store.query_row(newest, [], |row| row.get(0)).unwrap()
+    store.query_row(newest, [], |row| row.get(0)).optional().unwrap()
+}
+
+/// Waits for the report of what a source found. It comes a moment after that source rests.
+async fn published(machine: &Machine, sessions: u64) {
+    let deadline = Instant::now() + LONGEST;
+    loop {
+        let state = machine.status().await.source_control.publication;
+        let rests = !(state.dirty || state.pending_demand || state.queued || state.running);
+        if rests && served(machine) == Some(sessions) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{state:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 #[tokio::test]
@@ -131,7 +145,7 @@ async fn a_file_of_another_machine_is_previewed_and_taken_in_once() {
     assert_eq!(take_in(2, &first).await, stale);
     assert_eq!(pass_of(&machine.path(STORE), 3), 0);
     assert_eq!(take_in(1, &first).await, Ok(Output::None));
-    assert_eq!(served(&machine), 3);
+    assert_eq!(served(&machine), Some(3));
     // The same again, and one that was previewed before the store changed.
     assert_eq!(take_in(1, &first).await, stale);
     assert_eq!(take_in(2, &second).await, stale);
@@ -187,6 +201,7 @@ async fn more_sessions_than_a_report_can_have_are_taken_in_and_told() {
     std::fs::write(history, format!("{own}\n")).unwrap();
     let engine = machine.serve().await;
     machine.ran(ai_usage_config::catalogue::SourceId::ClaudeSessions).await;
+    published(&machine, 1).await;
     // The JSON has digests of itself, so it stays the same. Only the key tells the copies apart.
     let copies = "WITH RECURSIVE numbers (number) AS (
                     SELECT 1 UNION ALL SELECT number + 1 FROM numbers WHERE number < 49998
@@ -219,7 +234,7 @@ async fn more_sessions_than_a_report_can_have_are_taken_in_and_told() {
         .unwrap();
     // An engine does not end well while another program has its store open.
     drop(store);
-    assert_eq!((rows, served(&machine)), (50_001, 1));
+    assert_eq!((rows, served(&machine)), (50_001, Some(1)));
     let publication = machine.status().await.source_control.publication;
     assert!(publication.last_failure.unwrap().contains("50,000 Sessions"));
     let (code, said) = engine.stop().await;
@@ -286,7 +301,7 @@ async fn a_kill_leaves_a_whole_file_or_nothing_of_it() {
     }
     assert!(taken_in > 3 && lost > 3, "{taken_in} were taken in, {lost} were not");
     let engine = machine.serve().await;
-    assert_eq!(served(&machine), u64::from(SESSIONS));
+    assert_eq!(served(&machine), Some(u64::from(SESSIONS)));
     assert!(
         machine.names_in("state/inbox").is_empty(),
         "nobody comes back for a file"

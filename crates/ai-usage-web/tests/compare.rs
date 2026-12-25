@@ -13,11 +13,12 @@
     reason = "the helpers of these tests fail with the test"
 )]
 
+mod support;
+
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File};
 use std::io::{BufRead as _, BufReader};
 use std::iter::from_fn;
-use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::{DirBuilderExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -26,6 +27,7 @@ use std::thread;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use support::free_port;
 use tempfile::TempDir;
 
 /// How many stores are asked about at once, each with two servers and the process that asks them.
@@ -232,12 +234,6 @@ fn bun() -> PathBuf {
         .map(|directory| directory.join("bun"))
         .find(|program| program.is_file())
         .unwrap_or_else(|| panic!("bun is not on the PATH"))
-}
-
-/// A port that was free a moment ago.
-fn free_port() -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 fn read<T: DeserializeOwned>(file: &Path) -> T {
