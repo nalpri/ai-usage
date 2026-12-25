@@ -52,7 +52,7 @@ impl Tier {
 }
 
 /// Only [`Sighting::observation`] makes one, so its texts have an end and are not blank.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[non_exhaustive]
 pub struct SkillObservation {
     pub session_id: String,

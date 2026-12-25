@@ -24,6 +24,7 @@ use ai_usage_store_writer::rows::retire::retire_sessions;
 use ai_usage_store_writer::skills::record_skills;
 use tokio_util::sync::CancellationToken;
 
+use super::recorded_skills::RecordedSkills;
 use super::{Host, Run, RunFailure, RunReport, RunResult, warnings};
 use crate::{events, report};
 
@@ -33,6 +34,13 @@ pub(super) const EMITTED_AND_RETIRED: &str = "rowRetirement.emittedAndRetired";
 pub(super) const NOT_RETIRED: &str = "rowRetirement.storeRefused";
 /// Sessions whose launches the store cannot name.
 pub(super) const LAUNCHES_REFUSED: &str = "launchEvidence.storeRefused";
+
+/// What a source knows of its runs before, for as long as the engine runs.
+#[derive(Clone, Default)]
+pub(super) struct Memory {
+    unpublished: Unpublished,
+    skills: RecordedSkills,
+}
 
 /// What a source changed that no publication was asked for yet. A run that stops after it stored the rows asks for none,
 /// so the next one that ends well does.
@@ -106,7 +114,7 @@ pub(super) async fn collect<Batches>(
     source: SourceId,
     host: &Arc<Host>,
     run: Run,
-    unpublished: &Unpublished,
+    memory: &Memory,
     read: impl FnOnce(Instant, &CancellationToken) -> Result<Option<Collected<Batches>>, HistoryError> + Send + 'static,
 ) -> RunResult
 where
@@ -115,7 +123,7 @@ where
     let now = Instant::from(host.clock.now());
     let read = move |cancellation: &CancellationToken| read(now, cancellation);
     let collected = read_beside(source, &run, read).await?.ok_or(RunFailure::InputGone)?;
-    collected.store(source, host, &run, unpublished).await
+    collected.store(source, host, &run, memory).await
 }
 
 /// The rows are in the store.
@@ -128,7 +136,11 @@ struct Imported {
 
 impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches> {
     /// Stores the rows, then retires what the collector takes back.
-    async fn store(mut self, source: SourceId, host: &Arc<Host>, run: &Run, unpublished: &Unpublished) -> RunResult {
+    async fn store(mut self, source: SourceId, host: &Arc<Host>, run: &Run, memory: &Memory) -> RunResult {
+        let Memory {
+            unpublished,
+            skills: recorded,
+        } = memory;
         let definition = source.definition();
         let (row_count, harness_key) = (count(self.row_count), self.harness_key);
         let mut warnings = std::mem::take(&mut self.warnings);
@@ -178,15 +190,18 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             );
             tell(ProgressPhase::Importing, stored, Some(message));
         }
-        if let Some(skills) = skills {
+        if let Some(mut skills) = skills {
             let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
+            let recorded = recorded.clone();
             let record = move |writer: &mut StoreWriter| {
                 // Asked here for the same reason as above.
                 if cancellation.is_cancelled() {
                     return Ok(None);
                 }
+                let digests = recorded.leave_out_known(&mut skills);
                 let machine = sharing.machine.of_rows();
                 let has_other_facts = record_skills(writer, &machine.id, harness_key, &skills, sharing.clock.now())?;
+                recorded.remember(digests);
                 noting.note(Changes {
                     has_other_facts,
                     has_other_machine: false,
@@ -299,6 +314,7 @@ pub(super) fn count(length: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use ai_usage_domain::launch_evidence::LaunchKind;
+    use ai_usage_domain::skill_observation::{Sighting, Tier};
     use serde_json::json;
 
     use super::*;
@@ -310,7 +326,7 @@ mod tests {
     /// What a source keeps between its runs.
     struct Collector {
         machine: Fixture,
-        unpublished: Unpublished,
+        memory: Memory,
         skills: Option<SkillEvidence>,
     }
 
@@ -318,7 +334,7 @@ mod tests {
         async fn new() -> Self {
             Self {
                 machine: Fixture::new().await,
-                unpublished: Unpublished::default(),
+                memory: Memory::default(),
                 skills: None,
             }
         }
@@ -358,9 +374,7 @@ mod tests {
                 skills: self.skills.clone(),
                 warnings: vec![unreadable, deleting],
             };
-            collected
-                .store(SOURCE, &self.machine.host, run, &self.unpublished)
-                .await
+            collected.store(SOURCE, &self.machine.host, run, &self.memory).await
         }
 
         fn connect(&self) -> rusqlite::Connection {
@@ -653,6 +667,82 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(collector.skill_state_count(), 1);
+        }
+    }
+
+    /// Each of these is a Session, a key and the Skill that it names.
+    type Uses<'a> = &'a [(&'a str, &'a str, &'a str)];
+
+    fn evidence_of(uses: Uses<'_>) -> SkillEvidence {
+        let observations = uses.iter().map(|&(session_id, key, skill)| {
+            let sighting = Sighting {
+                session_id,
+                tier: Tier::Declared,
+                key,
+                skill,
+                at: Instant::from_ms(0).unwrap(),
+                project_path: None,
+                resolved_path: None,
+                has_arguments: None,
+                has_succeeded: None,
+            };
+            sighting.observation().unwrap()
+        });
+        let mut evidence = SkillEvidence::default();
+        evidence.observations = observations.collect();
+        evidence
+    }
+
+    /// What is stored of Skills is taken away before each run. So what is there after it was written by it.
+    #[tokio::test]
+    async fn a_run_writes_only_the_skills_that_it_did_not_write_before() {
+        const REFUSE: &str = "CREATE TRIGGER refused BEFORE INSERT ON skill_observation_collection_state
+                              BEGIN SELECT RAISE(ABORT, 'refused'); END";
+        let mut collector = Collector::new().await;
+        let (one, two, other) = (("one", "1", "alpha"), ("two", "1", "beta"), ("two", "2", "gamma"));
+        let steps: [(&str, Uses<'_>, Option<&[&str]>); 9] = [
+            ("the first run", &[one, two], Some(&["one alpha", "two beta"])),
+            ("nothing new", &[one, two], Some(&[])),
+            (
+                "a Session went on",
+                &[one, two, other],
+                Some(&["two beta", "two gamma"]),
+            ),
+            ("a run that fails", &[("one", "1", "delta"), two, other], None),
+            (
+                "the next one",
+                &[("one", "1", "delta"), two, other],
+                Some(&["one delta"]),
+            ),
+            ("a Session is not found", &[two, other], Some(&[])),
+            ("it is back", &[("one", "1", "delta"), two, other], Some(&["one delta"])),
+            // The last one counts.
+            ("told in two ways", &[one, ("one", "1", "delta")], Some(&["one delta"])),
+            (
+                "the first way changes",
+                &[("one", "1", "beta"), ("one", "1", "delta")],
+                Some(&["one delta"]),
+            ),
+        ];
+        for (name, uses, written) in steps {
+            let store = collector.connect();
+            let forget = "DELETE FROM skill_observations; DELETE FROM skill_observation_collection_state;
+                          DROP TRIGGER IF EXISTS refused";
+            store.execute_batch(forget).unwrap();
+            if written.is_none() {
+                store.execute_batch(REFUSE).unwrap();
+            }
+            collector.skills = Some(evidence_of(uses));
+            let (run, _progress) = run_of(SOURCE);
+            let result = collector.store(batches(["one", "two"]), &[], &run).await;
+            assert_eq!(result.is_ok(), written.is_some(), "{name}: {result:?}");
+            let query = "SELECT session_id || ' ' || skill_name FROM skill_observations ORDER BY 1";
+            let mut statement = store.prepare(query).unwrap();
+            let found = statement.query_map([], |row| row.get(0)).unwrap();
+            let found: Vec<String> = found.collect::<Result<_, _>>().unwrap();
+            assert_eq!(found, written.unwrap_or_default(), "{name}");
+            // When the histories were looked at is written each time.
+            assert_eq!(collector.skill_state_count(), usize::from(written.is_some()), "{name}");
         }
     }
 

@@ -11,6 +11,7 @@ mod executor_capabilities;
 mod fixture;
 mod not_ported;
 mod opencode_sessions;
+mod recorded_skills;
 mod session_rows;
 mod usage_limits;
 mod warnings;

@@ -11,7 +11,7 @@ use ai_usage_sources::input::HistoryError;
 use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
-use super::session_rows::{Collected, Unpublished, collect};
+use super::session_rows::{Collected, Memory, collect};
 use super::{Detection, Host, Lane, Run, RunResult, Source};
 
 const SOURCE: SourceId = SourceId::CodexSessions;
@@ -19,14 +19,14 @@ const SOURCE: SourceId = SourceId::CodexSessions;
 pub(super) struct CodexSessions {
     host: Arc<Host>,
     places: CodexPlaces,
-    unpublished: Unpublished,
+    memory: Memory,
 }
 
 impl CodexSessions {
     pub(super) fn new(host: Arc<Host>) -> Self {
         Self {
             places: CodexPlaces::below(&host.home),
-            unpublished: Unpublished::default(),
+            memory: Memory::default(),
             host,
         }
     }
@@ -57,7 +57,7 @@ impl CodexSessions {
     async fn collect(self: Arc<Self>, run: Run) -> RunResult {
         let source = Arc::clone(&self);
         let read = move |now, cancellation: &CancellationToken| source.read(now, cancellation);
-        collect(SOURCE, &self.host, run, &self.unpublished, read).await
+        collect(SOURCE, &self.host, run, &self.memory, read).await
     }
 }
 
