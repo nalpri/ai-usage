@@ -14,6 +14,7 @@ import { differences } from './difference';
 import { type FileIdentities, storedFiles } from './file-identity';
 import { fileRecords } from './files';
 import { comparedHeaders } from './headers';
+import { nameMeasuredDurations } from './measured-durations';
 import { createLabeller } from './opaque';
 import { labelPlaces } from './places';
 import { namePreviewProofs } from './preview-proofs';
@@ -452,7 +453,13 @@ export const NORMALIZATIONS: readonly Normalization[] = [
     /** Four starts, numbered from `first`, and what is said of one of them. */
     const recorded = (first: number, start: number, others: Readonly<Record<string, JsonValue>> = {}) => ({
       first,
-      said: { line: `started pid=${first + start}`, pid: first + start, why: `runs (pid ${first + start})`, ...others },
+      said: {
+        line: `started pid=${first + start}`,
+        pid: first + start,
+        pids: [first + start],
+        why: `runs (pid ${first + start})`,
+        ...others,
+      },
     });
     const starts = [['--version'], ['exec', `-o=${A}`], ['exec', `-o=${B}`], ['--version']];
     return {
@@ -460,8 +467,10 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       near: {
         'a number of something else': recorded(7, 1, { count: 8 }),
         'a number that no tool had': recorded(7, 4),
+        'no number in the list': recorded(7, 1, { pids: [] }),
         'the number as a text': recorded(7, 1, { pid: '8' }),
         'the number of another start for the same': recorded(7, 2),
+        'the number of another start in the list': recorded(7, 1, { pids: [9] }),
         'the number of what was asked before': recorded(7, 0),
       },
       normalize: ({ first, said }) => {
@@ -469,6 +478,25 @@ export const NORMALIZATIONS: readonly Normalization[] = [
         return nameStartedTools(said, startedTools(calls));
       },
       permitted: { 'the same start under another number': recorded(20, 1) },
+    };
+  }),
+  normalization('measured-durations', 'replay/measured-durations.ts', () => {
+    const review = (durationMs: JsonValue, numTurns: JsonValue = null) => ({
+      answered: [{ durationMs, numTurns, state: 'failed' }],
+      stored: { duration_ms: durationMs, num_turns: numTurns, state: 'failed' },
+    });
+    return {
+      from: review(2461),
+      near: {
+        'a part of a millisecond': review(2461.5),
+        'a time before its beginning': review(-1),
+        'more than a scenario takes': review(60_001),
+        'no time': review(null),
+        'the time in a text': review('2461'),
+        'the time that a reviewer said itself': review(2461, 3),
+      },
+      normalize: nameMeasuredDurations,
+      permitted: { 'no time at all, as a number': review(0), 'the same review in another run': review(1987) },
     };
   }),
   normalization('selection-digests', 'replay/selection-digests.ts', () => {
