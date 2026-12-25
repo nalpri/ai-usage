@@ -11,8 +11,9 @@ const RECENT: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 /// Those that say something of all histories, not of one that was read. They come first, for a collector may have as many
 /// others as a source shows.
-const FIRST: [&str; 4] = [
+const FIRST: [&str; 5] = [
     "claude.settings",
+    super::desktop_sessions::WAKE_READ_FAILED,
     super::session_rows::LAUNCHES_REFUSED,
     super::session_rows::EMITTED_AND_RETIRED,
     super::session_rows::NOT_RETIRED,
@@ -89,6 +90,9 @@ fn sentence(label: &str, warning: &CollectionWarning) -> Option<String> {
             "{label} could not read {} session file(s) or their modification time this pass.",
             rejected?
         ),
+        super::desktop_sessions::WAKE_READ_FAILED => {
+            "Claude Desktop sessions could not be read back after the import; every work fact producer was asked to read them itself.".to_owned()
+        }
         "codex.threadMetadata" => {
             format!(
                 "{label} could not read its thread metadata; parent, model, origin and title are missing this pass."

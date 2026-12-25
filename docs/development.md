@@ -244,6 +244,15 @@ compares every table after each. A failure prints the `SEED` to set again, and
 bun crates/ai-usage-store-writer/tests/typescript/rows.js golden
 ```
 
+After a change to `packages/usage-store/src/peer-merge.ts`, or to what
+`/api/manual-merge/upload` answers:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/merges.js golden
+bun crates/ai-usage-web/tests/golden/merge-upload.js
+cargo test --package ai-usage-engine --test live -- --ignored
+```
+
 After a change to `work-thread-branches.ts` there, or to what it uses of the other
 `work-thread-*.ts`, write the cases of its rules again and compare random stores:
 
@@ -358,6 +367,16 @@ bun crates/ai-usage-store-writer/tests/golden/make-executors.js
 cargo test -p ai-usage-sources -p ai-usage-store-writer --test executors -- --include-ignored
 ```
 
+What Git answers about a checkout (`packages/local-collectors/src/checkout-status.ts`) is read, and the looks are stored
+(`packages/usage-store/src/work-fact-store.ts`). `SEED` chooses other answers and other looks:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-checkout-answers.js
+bun crates/ai-usage-store-writer/tests/golden/make-checkout-looks.js
+cargo test -p ai-usage-sources --lib checkouts -- --include-ignored
+cargo test -p ai-usage-store-writer --test checkouts -- --include-ignored
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 
@@ -407,8 +426,7 @@ answer that can be used. Readings that were due while the machine slept, or whil
 One reading follows soon after.
 
 `crates/parity.json` lists the scenarios of the harness the candidate claims to
-pass. CI will compare the candidate with the reference on each of them once the
-harness has its `candidate` operation; until then a claim fails the job. CI also
+pass. CI compares the candidate with the reference on each of them. CI also
 refuses a change that withdraws a claim, judged by the checker of the reviewed
 revision. A change limited to the Rust workspace runs only the Rust jobs.
 

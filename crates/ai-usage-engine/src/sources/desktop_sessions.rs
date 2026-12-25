@@ -6,24 +6,31 @@ use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::source_control::{Progress, ProgressPhase};
 use ai_usage_domain::instant::Instant;
 use ai_usage_sources::desktop_sessions::{self, DesktopPlaces};
+use ai_usage_sources::warning::CollectionWarning;
 use ai_usage_store_writer::StoreWriter;
+use ai_usage_store_writer::checkouts::desktop_checkouts;
 use ai_usage_store_writer::desktop_sessions::{begin_sweep, import_sweep};
 use futures_util::future::BoxFuture;
 
+use super::checkouts::{self, LookedAt};
 use super::session_rows::{Changes, Unpublished, count, read_beside};
 use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source, warnings};
 
 const SOURCE: SourceId = SourceId::ClaudeDesktopSessions;
+/// It is not known whether a Session names a directory that nobody looked at.
+pub(super) const WAKE_READ_FAILED: &str = "claudeDesktopSessions.wakeReadFailed";
 
 pub(super) struct DesktopSessions {
     host: Arc<Host>,
+    looked_at: LookedAt,
     places: DesktopPlaces,
     unpublished: Unpublished,
 }
 
 impl DesktopSessions {
-    pub(super) fn new(host: Arc<Host>) -> Self {
+    pub(super) fn new(host: Arc<Host>, looked_at: LookedAt) -> Self {
         Self {
+            looked_at,
             places: DesktopPlaces::below(&host.home),
             unpublished: Unpublished::default(),
             host,
@@ -67,24 +74,42 @@ impl DesktopSessions {
             if cancellation.is_cancelled() {
                 return Ok(None);
             }
-            let has_other_titles = import_sweep(writer, &machine_id, (&sessions, &coverage), collected_at)?;
+            let imported = import_sweep(writer, &machine_id, (&sessions, &coverage), collected_at)?;
             noting.note(Changes {
-                has_other_facts: has_other_titles,
+                has_other_facts: imported.has_other_titles,
                 has_other_machine: false,
             });
-            Ok(Some(()))
+            let named = imported
+                .has_other_sessions
+                .then(|| desktop_checkouts(writer, &machine_id, now));
+            Ok(Some(named))
         };
-        self.host.write(import).await?.ok_or(RunFailure::Stopped)?;
+        let named = self.host.write(import).await?.ok_or(RunFailure::Stopped)?;
         // Nobody listens to a run that was stopped, so what it changed has to be told by another one.
         run.go_on()?;
         let has_other_titles = self.unpublished.take().has_other_facts;
+        let mut told = Vec::new();
+        let has_other_checkouts = match named {
+            None => false,
+            Some(Ok(named)) => self.looked_at.lacks_any(&named),
+            // The source reads them itself.
+            Some(Err(_)) => {
+                told.push(CollectionWarning {
+                    operation: WAKE_READ_FAILED,
+                    ..CollectionWarning::default()
+                });
+                true
+            }
+        };
+        told.extend(sweep.warnings);
         Ok(RunReport {
             input_count: coverage.files_seen,
             output_count: session_count,
-            warnings: warnings::told(SOURCE.definition().label, sweep.warnings, now),
+            warnings: warnings::told(SOURCE.definition().label, told, now),
             has_changed: has_other_titles,
             has_stored: has_other_titles,
-            has_to_back_off: false,
+            wakes: has_other_checkouts.then_some(checkouts::SOURCE).into_iter().collect(),
+            ..RunReport::default()
         })
     }
 }
@@ -118,7 +143,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
-    use crate::sources::fixture::{Fixture, run_of};
+    use crate::sources::fixture::{Fixture, Turn, run_of};
 
     const REGISTRY: &str = ".config/Claude/claude-code-sessions";
 
@@ -130,7 +155,7 @@ mod tests {
     impl Registry {
         async fn new() -> Self {
             let machine = Fixture::new().await;
-            let source = Arc::new(DesktopSessions::new(Arc::clone(&machine.host)));
+            let source = Arc::new(DesktopSessions::new(Arc::clone(&machine.host), LookedAt::default()));
             Self { machine, source }
         }
 
@@ -224,11 +249,18 @@ mod tests {
         assert_eq!(registry.coverage(), (0, false));
     }
 
-    /// Goes on with a run until it has asked the store for the import.
-    async fn until_it_imports(
+    /// Goes on with a run until it has asked the store for the import, which waits for the end of the turn.
+    async fn until_it_imports<'a>(
+        registry: &'a Registry,
         running: &mut BoxFuture<'static, RunResult>,
         progress: &mut mpsc::Receiver<(SourceId, Progress)>,
-    ) {
+    ) -> Turn<'a> {
+        // The run asks for the beginning of the sweep between the two turns, and for the import behind the second.
+        let first = registry.machine.turn().await;
+        assert!(poll!(&mut *running).is_pending());
+        let mut turn = registry.machine.turn().await;
+        first.end().await;
+        turn.begin().await;
         let mut phase = ProgressPhase::Reading;
         while phase != ProgressPhase::Importing {
             assert!(poll!(&mut *running).is_pending());
@@ -237,6 +269,7 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
+        turn
     }
 
     #[tokio::test]
@@ -246,11 +279,7 @@ mod tests {
         let (run, mut progress) = run_of(SOURCE);
         let cancellation = run.cancellation.clone();
         let mut running = Arc::clone(&registry.source).run(run);
-        // It asks for the beginning of the sweep. The turn is behind that one, and before the import.
-        assert!(poll!(&mut running).is_pending());
-        let mut turn = registry.machine.turn().await;
-        turn.begin().await;
-        until_it_imports(&mut running, &mut progress).await;
+        let turn = until_it_imports(&registry, &mut running, &mut progress).await;
         cancellation.cancel();
         turn.end().await;
         assert_eq!(running.await, Err(RunFailure::Stopped));
@@ -264,7 +293,8 @@ mod tests {
         let (run, mut progress) = run_of(SOURCE);
         let cancellation = run.cancellation.clone();
         let mut running = Arc::clone(&registry.source).run(run);
-        until_it_imports(&mut running, &mut progress).await;
+        let turn = until_it_imports(&registry, &mut running, &mut progress).await;
+        turn.end().await;
         // The store does one thing after the other. The run is not polled until this one is done.
         registry.machine.host.store.write(|_| Ok(())).await.unwrap();
         cancellation.cancel();

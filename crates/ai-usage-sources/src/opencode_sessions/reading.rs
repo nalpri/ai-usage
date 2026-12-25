@@ -9,11 +9,11 @@ use rusqlite::{Connection, Row};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use super::database::Unread;
 use super::fields::{count_or_zero, some_text, text};
 use super::layout::{Layout, TABLES, layouts_among};
 use super::session::{Description, Session};
 use super::work::{Call, Message, Names, Work};
+use crate::foreign_database::Unread;
 
 /// The unknown types whose names are kept.
 const MAX_UNKNOWN_TYPES: usize = 8;
@@ -128,7 +128,10 @@ pub(super) fn read(connection: &Connection, zone: &TimeZone) -> Result<Records, 
     })?;
     let layouts = layouts_among(&tables);
     let Some((last, _)) = layouts.split_last() else {
-        return Err(Unread::UnknownLayout(Vec::from_iter(tables).join(", ")));
+        return Err(Unread::UnknownLayout {
+            operation: "opencode.schema",
+            tables: Vec::from_iter(tables).join(", "),
+        });
     };
     let mut records = Records::default();
     for layout in &layouts {
