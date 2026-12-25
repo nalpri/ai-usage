@@ -15,7 +15,6 @@ use ai_usage_store::session_filter::{LocalTimeCell, SessionFilter};
 use serde_json::Value;
 
 use crate::operation::{Encoded, Failure};
-use crate::output::tell_failure;
 use crate::services::Services;
 
 /// What an answer repeats of its question.
@@ -40,33 +39,29 @@ impl Question {
         &self,
         answer: &O::Answer,
         failed: fn(FailedRead) -> O::Answer,
-        unavailable: Refusal,
-    ) -> Result<Encoded<O>, Failure> {
+        too_large: Failure,
+    ) -> Result<Told<O>, Failure> {
         // What stands around the data, whose length only depends on these two.
         let envelope = r#"{"data":,"ok":true,"requestFingerprint":,"revision":}"#.len()
             + Value::from(self.fingerprint.as_str()).to_string().len()
             + Value::from(self.revision.as_str()).to_string().len();
         match Encoded::within(answer, O::MAXIMUM_ANSWER_BYTES + envelope) {
-            Ok(encoded) if encoded.len() > O::MAXIMUM_ANSWER_BYTES => {
-                let cause = format!("its answer has {} bytes", encoded.len());
-                Err(Failure::new(unavailable, cause))
-            }
+            Ok(encoded) if encoded.len() > O::MAXIMUM_ANSWER_BYTES => Err(too_large),
             Ok(encoded) if encoded.len() > MAXIMUM_BODY_BYTES => {
                 let cause = format!("its answer has {} bytes", encoded.len());
                 Err(Failure::too_large_to_send(cause))
             }
-            Ok(encoded) => Ok(encoded),
+            Ok(encoded) => Ok((encoded, None)),
             Err(Unwritten::TooLarge(_)) => {
-                let cause = format!("its data has more than {} bytes", O::MAXIMUM_ANSWER_BYTES);
-                tell_failure(O::ID, &cause);
-                Encoded::of(&failed(self.query_failed()))
+                let failure = self.query_failed();
+                let tag = failure.error.tag;
+                Ok((Encoded::of(&failed(failure))?, Some(tag)))
             }
             Err(Unwritten::Json(error)) => Err(Failure::new(Refusal::invalid_answer(), error)),
         }
     }
 
-    fn failed<O: Operation>(&self, error: &ReadError) -> FailedRead {
-        tell_failure(O::ID, &error.to_string());
+    fn failed(&self, error: &ReadError) -> FailedRead {
         if error.is_of_gone_revision() {
             return self.failure(
                 ReadErrorTag::RevisionExpired,
@@ -94,26 +89,46 @@ impl Question {
     }
 }
 
+/// An answer, and why the question failed when it says that it did.
+pub(crate) type Told<O> = (Encoded<O>, Option<ReadErrorTag>);
+
 impl Services {
     /// Reads a revision with the time it is. Of what was read `describe` makes the answer, on the thread that read it, and
-    /// `failed` makes one of why there is none. `unavailable` refuses an answer that is too large.
+    /// `failed` makes one of why there is none. `too_large` refuses an answer that is.
     pub(crate) async fn answer_from_revision<O: Operation<Answer: 'static> + 'static, T>(
         &self,
         question: Question,
         read: impl FnOnce(&StoreSnapshot, i64) -> Result<T, ReadError> + Send + 'static,
         describe: impl FnOnce(T, &Question) -> Result<O::Answer, Failure> + Send + 'static,
         failed: fn(FailedRead) -> O::Answer,
-        unavailable: Refusal,
+        too_large: Failure,
     ) -> Result<Encoded<O>, Failure> {
+        let told = self.told_from_revision(question, read, describe, failed, too_large);
+        told.await.map(|(answer, _)| answer)
+    }
+
+    /// The same, with the reason when the answer says that the question failed.
+    pub(crate) async fn told_from_revision<O: Operation<Answer: 'static> + 'static, T>(
+        &self,
+        question: Question,
+        read: impl FnOnce(&StoreSnapshot, i64) -> Result<T, ReadError> + Send + 'static,
+        describe: impl FnOnce(T, &Question) -> Result<O::Answer, Failure> + Send + 'static,
+        failed: fn(FailedRead) -> O::Answer,
+        too_large: Failure,
+    ) -> Result<Told<O>, Failure> {
         let clock = self.clock;
         let asked = question.clone();
         let read = self.read_served(move |snapshot| {
             let read = read(snapshot, clock.now().as_millisecond())?;
-            Ok(describe(read, &question).and_then(|answer| question.encoded(&answer, failed, unavailable)))
+            Ok(describe(read, &question).and_then(|answer| question.encoded(&answer, failed, too_large)))
         });
         match read.await? {
             Ok(answer) => answer,
-            Err(error) => Encoded::of(&failed(asked.failed::<O>(&error))),
+            Err(error) => {
+                let failure = asked.failed(&error);
+                let tag = failure.error.tag;
+                Ok((Encoded::of(&failed(failure))?, Some(tag)))
+            }
         }
     }
 }
