@@ -51,7 +51,8 @@ export const reviewFixture = (id: string): Fixture => ({
     ...reviewerFiles,
     ...workHistoryFiles,
     ...transcript(SLOW_SESSION, 'slow'),
-    ...transcript(SESSION_ELSEWHERE, 'elsewhere'),
+    // No directory: the second one of two replays has its own places below /work/elsewhere.
+    ...transcript(SESSION_ELSEWHERE, 'unlisted'),
     '.config/ai-usage/config.json': { content: `${JSON.stringify(reviewerSettings, null, 2)}\n` },
   },
   id,
