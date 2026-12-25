@@ -16,10 +16,11 @@ export const LEFT_TO_CHANCE = [`${TABLE}.id`];
 /** Five minutes after the action before it. */
 export const pass = (number: number): string => new Date(Date.UTC(2026, 6, 15, 10, number * 5)).toISOString();
 
-/** Those of the other repositories that have the number of the first one. */
-export const REEDS = `1 of ${REED}`;
+/** One of a repository that has the number of one of the first repository. */
+export const ofReed = (number: number): string => `${number} of ${REED}`;
+export const REEDS = ofReed(1);
 export const INDOORS = `1 of ${INDOOR}`;
-/** The same number means another pull request on another host, and in the repositories that have the number of another one. */
+/** The same number means another pull request on another host, and in the repositories that have the numbers of others. */
 const nameOf = ({ host, number, repository }: Row): string => {
   if (host !== 'github.com') {
     return `${number} of ${host}`;

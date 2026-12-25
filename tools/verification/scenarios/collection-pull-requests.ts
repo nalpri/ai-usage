@@ -25,6 +25,7 @@ import {
   NOT_FOUND,
   nobodyIsToldASecret,
   OTHER_HOST,
+  ofReed,
   outcomesIn,
   pass,
   pullRequestOf,
@@ -102,10 +103,8 @@ const SURROUNDINGS = {
   directory: '/work',
 };
 
-/** Those that have the number of another one. */
-const ONES: Row = { [INDOOR]: INDOORS, [REED]: REEDS };
-
-const FOLLOWED = { seen: '2 3 4 5 6 21 24 31 32 34 35 41 42', told: '3 4 5 6 21 24 31 32 34 35 41 42' };
+const FOLLOWED_TOO = `3 4 5 6 21 ${ofReed(22)} 24 31 ${ofReed(31)} 32 34 35 41 42`;
+const FOLLOWED = { seen: `2 ${FOLLOWED_TOO}`, told: FOLLOWED_TOO };
 const upTo = (count: number): readonly number[] => Array.from({ length: count }, (_, index) => index);
 const NO_TOKEN = 'gh has no stored account token';
 const caseId = (name: string): string => `collection.pull-requests/${name}`;
@@ -154,8 +153,11 @@ interface Told {
 }
 const SECONDS = /\.000Z$/;
 /** What became of a pull request, a line for each thing that happened, and whether these are all. */
-const historyOf = ({ history }: Row): JsonValue => {
-  const happened = JSON.parse(String(history)) as {
+const historyOf = (row: Row | undefined): JsonValue => {
+  if (row === undefined) {
+    return 'no look';
+  }
+  const happened = JSON.parse(String(row.history)) as {
     readonly complete: boolean;
     readonly items: readonly Told[];
   } | null;
@@ -195,9 +197,14 @@ export const collectionPullRequests: Scenario = {
           title: `é${'t'.repeat(254)}\ufffd`,
           unresolved_review_threads: 2,
         }),
-        // These have the number of the one before, and at most the name of its repository.
-        [REEDS]: shown(1, { unresolved_review_threads: 0, url: `https://github.com/${REED}/pull/1` }),
+        // They have the numbers of others, and at most the name of their repository.
         [INDOORS]: shown(1, { unresolved_review_threads: 3, url: `https://github.com/${INDOOR}/pull/1` }),
+        ...Object.fromEntries(
+          [1, 22, 31].map((number) => [
+            ofReed(number),
+            shown(number, { unresolved_review_threads: 0, url: `https://github.com/${REED}/pull/${number}` }),
+          ]),
+        ),
         2: shown(2, {
           checks_rollup: 'pending',
           cross_repository: 1,
@@ -234,7 +241,7 @@ export const collectionPullRequests: Scenario = {
           review_decision: 'APPROVED',
         }),
         22: shown(22, { ...MERGED, checks_rollup: 'failure', outcome_message: NO_HISTORY }),
-        24: shown(24, { checks_rollup: 'failure', closed_at: '2026-07-14T18:00:00.000Z', state: 'CLOSED' }),
+        24: shown(24, { checks_rollup: 'failure', closed_at: '2026-07-14T18:00:00.000Z', draft: 1, state: 'CLOSED' }),
         28: shown(28, {
           checks_rollup: 'pending',
           created_at: null,
@@ -307,6 +314,7 @@ export const collectionPullRequests: Scenario = {
           },
           21: { complete: true, items: [] },
           22: null,
+          [ofReed(22)]: { complete: true, items: [] },
           24: { complete: true, items: ['2026-07-14T18:00:00 closed by gardener'] },
           28: null,
           31: {
@@ -318,6 +326,7 @@ export const collectionPullRequests: Scenario = {
               '2026-07-12T08:00:00 ready-for-review by gardener',
             ],
           },
+          [ofReed(31)]: { complete: true, items: [] },
           // One review has no date.
           41: null,
         },
@@ -326,7 +335,7 @@ export const collectionPullRequests: Scenario = {
       project: (observation) => ({
         first: Object.fromEntries(observedIn(observation, 'first').map(([number, row]) => [number, historyOf(row)])),
         later: {
-          1: historyOf(foundIn(observation, 'later')['1'] ?? {}),
+          1: historyOf(foundIn(observation, 'later')['1']),
           3: keptOf(observation, 'without logins', 3).map(({ state }) => state ?? null),
         },
       }),
@@ -341,7 +350,9 @@ export const collectionPullRequests: Scenario = {
         3: 'gardener review-requested github.com/synthetic-gardens/pond',
         4: 'gardener team-review-requested github.com/synthetic-gardens/pond',
         6: 'gardener author github.com/synthetic-gardens/pond',
-        ...each([...FAILING, 21, 22, 24, 28, 31], 'gardener null github.com/synthetic-gardens/pond'),
+        ...each([...FAILING, 21, 22, 24, 26, 28, 31], 'gardener null github.com/synthetic-gardens/pond'),
+        [ofReed(22)]: `gardener null github.com/${REED}`,
+        [ofReed(31)]: `gardener null github.com/${REED}`,
         '31 of git.example.com': 'null null git.example.com/synthetic-gardens/pond',
         32: `null null github.com/${APPLES}`,
         41: `Farmer author github.com/${BARLEY}`,
@@ -382,6 +393,7 @@ export const collectionPullRequests: Scenario = {
           18: 'invalid: gh returned an unexpected pull request shape',
           19: 'invalid: gh output exceeded the size ceiling',
           20: 'invalid: gh returned an unexpected pull request shape',
+          26: NOT_FOUND,
           '31 of git.example.com': OTHER_HOST,
           32: NOT_FOUND,
         },
@@ -405,10 +417,10 @@ export const collectionPullRequests: Scenario = {
           active: { refused: '32', seen: '32' },
           Farmer: { searched: ALL_SEARCHES, seen: '41', told: '41' },
           gardener: {
-            refused: '7 11 12 13 14 15 16',
+            refused: '7 11 12 13 14 15 16 26',
             searched: ALL_SEARCHES,
-            seen: `1 ${INDOORS} ${REEDS} 2 3 4 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 24 28 31`,
-            told: `1 ${INDOORS} ${REEDS} 2 3 4 6 21 22 24 28 31`,
+            seen: `1 ${INDOORS} ${REEDS} 2 3 4 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 ${ofReed(22)} 24 26 28 31 ${ofReed(31)}`,
+            told: `1 ${INDOORS} ${REEDS} 2 3 4 6 21 22 ${ofReed(22)} 24 28 31 ${ofReed(31)}`,
           },
           null: EVERY_LOGIN,
         },
@@ -419,8 +431,8 @@ export const collectionPullRequests: Scenario = {
           gardener: {
             refused: '2',
             searched: ALL_SEARCHES,
-            seen: `1 ${INDOORS} ${REEDS} 2 3 4 5 6 21 22 24 31`,
-            told: `1 ${INDOORS} ${REEDS} 3 4 5 6 21 22 24 31`,
+            seen: `1 ${INDOORS} ${REEDS} 2 3 4 5 6 21 22 ${ofReed(22)} 24 31 ${ofReed(31)}`,
+            told: `1 ${INDOORS} ${REEDS} 3 4 5 6 21 22 ${ofReed(22)} 24 31 ${ofReed(31)}`,
           },
           null: EVERY_LOGIN,
         },
@@ -430,8 +442,8 @@ export const collectionPullRequests: Scenario = {
           gardener: {
             refused: '2',
             searched: ALL_SEARCHES,
-            seen: '2 3 4 5 6 21 24 31',
-            told: '3 4 5 6 21 24 31',
+            seen: `2 3 4 5 6 21 ${ofReed(22)} 24 31 ${ofReed(31)}`,
+            told: `3 4 5 6 21 ${ofReed(22)} 24 31 ${ofReed(31)}`,
           },
           null: EVERY_LOGIN,
         },
@@ -457,7 +469,7 @@ export const collectionPullRequests: Scenario = {
     {
       expected: [
         // Those of Desktop, those of the report from its newest Session, and then what each login finds.
-        ...[21, 22, 24, 31, ...FAILING.slice(3), 28, 7, 8, 9],
+        ...[21, 22, ofReed(22), 24, 26, 31, ofReed(31), ...FAILING.slice(3), 28, 7, 8, 9],
         ...[2, REEDS, INDOORS, 1, 6, 3, 4],
         // The one that nobody is asked about, and those of the login in use and of the other one.
         ...[31, 32, 41],
@@ -466,7 +478,9 @@ export const collectionPullRequests: Scenario = {
       project: (observation) =>
         Object.values(foundIn(observation, 'first'))
           .sort((left, right) => Number(left.id) - Number(right.id))
-          .map((row) => ONES[`${row.repository}`] ?? row.number ?? null),
+          .map(({ number, repository }) =>
+            repository === REED || repository === INDOOR ? `${number} of ${repository}` : (number ?? null),
+          ),
     },
     {
       expected: {
@@ -525,10 +539,10 @@ export const collectionPullRequests: Scenario = {
     {
       expected: {
         nothing: told('10:00', 0, {}),
-        first: told('10:15', 29, { failed: 15, observed: 13 }),
-        later: told('10:20', 16, { failed: 1, observed: 14 }),
+        first: told('10:15', 32, { failed: 16, observed: 15 }),
+        later: told('10:20', 18, { failed: 1, observed: 16 }),
         disable: {
-          ...told('10:20', 0, { failed: 1, observed: 14 }),
+          ...told('10:20', 0, { failed: 1, observed: 16 }),
           availability: 'not-detected',
           message: 'Collection is disabled.',
           outcome: 'not-run',
@@ -536,13 +550,13 @@ export const collectionPullRequests: Scenario = {
           sessions: '<absent>',
         },
         disabled: {
-          ...told('10:20', 0, { failed: 1, observed: 14 }),
+          ...told('10:20', 0, { failed: 1, observed: 16 }),
           message: 'Collection is disabled.',
           outcome: 'not-run',
           reason: 'policy-disabled',
           sessions: '<absent>',
         },
-        enable: told('10:35', 12, { failed: 1, observed: 10 }),
+        enable: told('10:35', 14, { failed: 1, observed: 12 }),
         'switched off': {
           ...told('10:40', 0, { disabled: 1, message: SWITCHED_OFF }),
           availability: 'not-detected',
@@ -550,11 +564,11 @@ export const collectionPullRequests: Scenario = {
           outcome: 'skipped',
           reason: 'policy-disabled',
         },
-        'without logins': told('10:45', 14, { failed: 1, observed: 12 }),
+        'without logins': told('10:45', 16, { failed: 1, observed: 14 }),
         // There is room for so many letters, and for eight warnings.
         'many logins': {
-          ...told('10:50', 14, {
-            failed: 33,
+          ...told('10:50', 16, {
+            failed: 35,
             message: upTo(20)
               .map(() => NO_TOKEN)
               .join(' ')

@@ -2,15 +2,18 @@
   "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
   "attemptBudget": 3,
   "behaviours": [
-    "What a collection keeps of the histories of a coding tool: each call once, whoever copied it, and nothing it could not read without saying so"
+    "What a collection keeps of the histories of a coding tool: each call once, whoever copied it, and nothing it could not read without saying so",
+    "Which readings of its limits Codex left in its rollouts, each of them once, a part of them at a time, beside what Codex says itself"
   ],
   "checks": [
     "H9.collection-claude-histories",
     "H9.collection-codex-histories",
     "H9.collection-opencode-histories",
+    "H9.collection-codex-quotas",
     "H9.detects-collection-mutations",
     "H9.detects-codex-mutations",
-    "H9.detects-opencode-mutations"
+    "H9.detects-opencode-mutations",
+    "H9.detects-codex-quota-mutations"
   ],
   "data": [],
   "forbiddenEffects": [
