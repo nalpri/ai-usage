@@ -23,16 +23,16 @@
   import { strongCell } from './styles';
 
   let {
-    importUnavailable = null,
+    cursorImportUnavailable = null,
     mutationAvailable,
     onCompleted,
   }: {
-    /** Why this server takes in no file. */
-    importUnavailable?: string | null;
+    /** Why this server takes in no export of Cursor. */
+    cursorImportUnavailable?: string | null;
     mutationAvailable: boolean;
     onCompleted?: () => Promise<void> | void;
   } = $props();
-  const canImport = $derived(mutationAvailable && importUnavailable === null);
+  const canImportCursor = $derived(mutationAvailable && cursorImportUnavailable === null);
 
   type PendingOperation = ManualTransferOperation;
   let fileInput: HTMLInputElement;
@@ -195,7 +195,7 @@
   };
 
   const previewFile = async (file: File | undefined): Promise<void> => {
-    if (!(file && canImport)) {
+    if (!(file && mutationAvailable)) {
       return;
     }
     const signal = begin('preview');
@@ -220,7 +220,7 @@
   // Separate from the merge drop zone on purpose: a Cursor export is not a merge bundle, and it is
   // staged for collection rather than merged into the store.
   const importCursorExport = async (file: File | undefined): Promise<void> => {
-    if (!(file && canImport)) {
+    if (!(file && canImportCursor)) {
       return;
     }
     const signal = begin('cursor');
@@ -255,7 +255,7 @@
 
   const confirmImport = async (): Promise<void> => {
     const current = preview;
-    if (!(current && canImport)) {
+    if (!(current && mutationAvailable)) {
       return;
     }
     const signal = begin('confirm');
@@ -294,7 +294,7 @@
     <h2 class={panelTitle}>Manual transfer</h2>
     <div class={panelSub}>Export usage as a file or import a file from another machine.</div>
   </div>
-  <Notice message={notice?.message ?? importUnavailable} tone={notice?.kind === 'error' ? 'error' : 'info'} />
+  <Notice message={notice?.message ?? null} tone={notice?.kind === 'error' ? 'error' : 'info'} />
   <div class={transferGrid}>
     <div class={exportSection}>
       <span class={sectionLabel}>Export</span>
@@ -308,7 +308,7 @@
     </div>
     <input
       accept=".json,application/json"
-      disabled={!canImport || pending !== null}
+      disabled={!mutationAvailable || pending !== null}
       hidden
       onchange={async (event) => {
         const input = event.currentTarget;
@@ -320,7 +320,7 @@
     >
     <button
       class={css(dropZone, dragActive && dropZoneActive, preview && dropZoneCompact)}
-      disabled={!canImport || pending !== null}
+      disabled={!mutationAvailable || pending !== null}
       onclick={() => fileInput.click()}
       ondragenter={() => (dragActive = true)}
       ondragleave={() => (dragActive = false)}
@@ -328,7 +328,7 @@
       ondrop={async (event) => {
         event.preventDefault();
         dragActive = false;
-        if (canImport && pending === null) {
+        if (mutationAvailable && pending === null) {
           await previewFile(event.dataTransfer?.files[0]);
         }
       }}
@@ -375,7 +375,12 @@
       {/if}
       <div class={panelSub}>Peer provenance is preserved; local history is not replaced wholesale.</div>
       <div class={actionRow}>
-        <button class={commandButton} disabled={!canImport || pending !== null} onclick={confirmImport} type="button">
+        <button
+          class={commandButton}
+          disabled={!mutationAvailable || pending !== null}
+          onclick={confirmImport}
+          type="button"
+        >
           {pending === 'confirm' ? 'Confirming' : 'Confirm import'}
         </button>
         <button class={ghostButton} disabled={pending !== null} onclick={() => (preview = null)} type="button">
@@ -390,9 +395,12 @@
       From cursor.com &rarr; usage events export. Copied into local ignored storage, then collected like any other
       source.
     </div>
+    {#if cursorImportUnavailable !== null}
+      <div class={panelSub}>{cursorImportUnavailable}</div>
+    {/if}
     <input
       accept=".csv,text/csv"
-      disabled={!canImport || pending !== null}
+      disabled={!canImportCursor || pending !== null}
       hidden
       onchange={async (event) => {
         const input = event.currentTarget;
@@ -405,7 +413,7 @@
     <div class={actionRow}>
       <button
         class={ghostButton}
-        disabled={!canImport || pending !== null}
+        disabled={!canImportCursor || pending !== null}
         onclick={() => cursorInput.click()}
         type="button"
       >

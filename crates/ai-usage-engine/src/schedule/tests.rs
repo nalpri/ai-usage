@@ -156,7 +156,7 @@ impl Default for Start {
 pub(super) struct Scheduled {
     pub(super) schedule: Schedule,
     pub(super) serving: JoinHandle<()>,
-    closing: CancellationToken,
+    pub(super) closing: CancellationToken,
     pub(super) stopping: CancellationToken,
     pub(super) told: Arc<Mutex<Vec<Snapshot>>>,
     slept: Arc<Mutex<Duration>>,
@@ -240,7 +240,7 @@ impl Scheduled {
         self.told.lock().unwrap().iter().map(|told| told.generation).collect()
     }
 
-    fn entry(&self, id: SourceId) -> SourceEntry {
+    pub(super) fn entry(&self, id: SourceId) -> SourceEntry {
         let told = self.told.lock().unwrap();
         entry_in(told.last().unwrap(), id).clone()
     }

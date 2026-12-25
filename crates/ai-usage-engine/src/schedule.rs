@@ -10,7 +10,8 @@
 //! A demand for a source that has a job joins it. Whoever asked can stop waiting, and the run goes on for the others.
 //!
 //! A publication has its turn among the sources that read histories, for it reads what they write. One that follows a
-//! change lets those that are due go first, so that their changes are published with it.
+//! change lets those that are due go first, so that their changes are published with it. And whenever Sessions changed,
+//! RTK is asked what it saved in them before they are published.
 
 #[cfg(test)]
 pub(crate) mod event_tests;
@@ -45,7 +46,7 @@ use crate::publication::PublicationFailure;
 use crate::publication::demand::{Attempt, Next, Owed};
 use crate::report;
 use crate::sources::{Detection, Lane, ProgressReport, Run, RunFailure, RunResult, Source};
-use state::{Job, Start, State};
+use state::{Finish, Job, Start, State};
 
 /// How long a run may take to end once it was stopped. Then it is dropped, which kills what it started.
 const ENDING: Duration = Duration::from_secs(10);
@@ -195,6 +196,7 @@ impl Schedule {
             closing: setup.closing,
             collecting: setup.collecting,
             failures: BTreeMap::new(),
+            has_held_publication: false,
             lanes: Lane::ALL.map(|_| LaneState::default()),
             log: setup.log,
             progress,
@@ -333,6 +335,8 @@ struct Scheduler {
     collecting: Collecting,
     /// How many times in a row each source got no answer.
     failures: BTreeMap<SourceId, u32>,
+    /// A publication had its turn while RTK was still to be asked, and was taken out of the queue.
+    has_held_publication: bool,
     lanes: [LaneState; Lane::ALL.len()],
     log: EventLog,
     progress: mpsc::Sender<(SourceId, Progress)>,
@@ -585,6 +589,7 @@ impl Scheduler {
 
     /// Starts the next job of each lane where nothing runs.
     fn start_runs(&mut self) {
+        self.release_publication();
         for lane in Lane::ALL {
             while !self.lane(lane).is_running
                 && let Some(queued) = self.lane(lane).queue.pop_front()
@@ -593,6 +598,7 @@ impl Scheduler {
                     Queued::Run(run) => self.start_run(&run, lane),
                     Queued::Publication { patience } => self.start_publication(patience),
                 }
+                self.release_publication();
                 self.tell();
             }
         }
@@ -600,17 +606,29 @@ impl Scheduler {
 
     fn start_run(&mut self, &QueuedRun { job, trigger }: &QueuedRun, lane: Lane) {
         let now = self.clock.now();
-        if self.closing.is_cancelled() && !self.is_awaited(job.source) {
+        // What RTK saved in Sessions that changed belongs to the last publication too, unless it was only due. Whatever
+        // another source found something for before the end began is begun as well, as long as somebody is waited for.
+        let is_for_publication = match trigger {
+            Trigger::Dependency => true,
+            Trigger::Manual => job.source == SourceId::RtkSavings && self.state.holds_publication(),
+            Trigger::Cadence | Trigger::Detection => false,
+        };
+        if self.closing.is_cancelled() && !is_for_publication && !self.is_awaited(job.source) {
             self.state.withdraw(job, now);
             self.release(job.source, None);
             return;
         }
         match self.state.start(job, now) {
             Start::Run => {
+                let named = |event: Execution| {
+                    let event = event.with("sourceId", job.source.as_str());
+                    event.with("trigger", trigger.as_str())
+                };
                 let event = self.log.begin(events::SOURCE_RUN);
-                let event = event.with("queueDelayMs", job.queue_delay(now));
-                let event = event.with("sourceId", job.source.as_str());
-                self.run(job.source, lane, event.with("trigger", trigger.as_str()));
+                let event = named(event.with("queueDelayMs", job.queue_delay(now)));
+                let has_its_own = job.source == SourceId::RtkSavings;
+                let enrichment = has_its_own.then(|| named(self.log.begin(events::ENRICHMENT)));
+                self.run(job.source, lane, event, enrichment);
             }
             Start::Skip { again: Some(job) } => self.queue(job, trigger),
             Start::Skip { again: None } => self.release(job.source, None),
@@ -637,6 +655,12 @@ impl Scheduler {
             }
             return;
         }
+        // Only now: one that is held begins anew, and Sessions that change at each run would keep it back for ever.
+        if self.state.holds_publication() {
+            self.state.withdraw_publication(self.clock.now());
+            self.has_held_publication = true;
+            return;
+        }
         self.lane(Lane::Heavy).is_running = true;
         let now = self.clock.now();
         let published_generation = self.state.publications().state().published_generation;
@@ -656,6 +680,18 @@ impl Scheduler {
         });
     }
 
+    /// Queues the publication that was held, once RTK was asked or is not to be asked any more. It goes behind what was
+    /// queued in the meantime, whose changes it then has too.
+    fn release_publication(&mut self) {
+        if self.has_held_publication && !self.state.holds_publication() {
+            self.has_held_publication = false;
+            // One that failed and is about to be tried again has the same.
+            if self.publication_due.is_none() {
+                self.queue_publication(PATIENCE);
+            }
+        }
+    }
+
     /// How long a publication lets the sources go first that may change the report: not at all when one is queued, for
     /// it is enough to be queued behind it. `None` when none is queued or due soon.
     fn wait_for_others(&self) -> Option<Duration> {
@@ -669,13 +705,13 @@ impl Scheduler {
         (next <= SOON).then_some(next.max(SHORTEST_WAIT))
     }
 
-    fn run(&mut self, id: SourceId, lane: Lane, event: Execution) {
+    fn run(&mut self, id: SourceId, lane: Lane, event: Execution, enrichment: Option<Execution>) {
         let Some(source) = self.source(id).cloned() else {
             return;
         };
         self.lane(lane).is_running = true;
         let cancellation = self.stopping.child_token();
-        let execution = event.step(events::EXECUTE);
+        let execution = enrichment.as_ref().unwrap_or(&event).step(events::EXECUTE);
         let run = Run {
             cancellation: cancellation.clone(),
             progress: ProgressReport {
@@ -709,6 +745,9 @@ impl Scheduler {
                 Err(RunFailure::Failed(_)) => execution.end(Outcome::Failure),
                 // It was interrupted.
                 Err(RunFailure::TimedOut | RunFailure::Stopped) => drop(execution),
+            }
+            if let Some(enrichment) = enrichment {
+                events::end_enrichment(enrichment, &result);
             }
             EndedWork::Run(EndedRun {
                 event,
@@ -759,10 +798,16 @@ impl Scheduler {
         // A sleep during the run is over, and moves nothing that is set from here on.
         self.note_sleep();
         let now = self.clock.now();
-        let request = self.state.finish(source, &result, now);
+        let Finish { request, savings } = self.state.finish(source, &result, now);
+        if let Some(job) = savings {
+            self.timers.remove(&job.source);
+            self.queue(job, Trigger::Dependency);
+        }
         self.tell();
         let changes = self.state.publications().state().dirty_generation;
-        events::end_run(event, &result, request.map(|_| changes));
+        // A run of RTK may let changes through without making one.
+        let has_changed = result.as_ref().is_ok_and(|report| report.has_changed);
+        events::end_run(event, &result, has_changed.then_some(changes));
         if let Ok(report) = &result {
             self.wake(&report.wakes);
         }
