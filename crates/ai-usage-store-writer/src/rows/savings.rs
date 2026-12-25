@@ -5,7 +5,7 @@ use std::ops::ControlFlow;
 
 use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_domain::usage_row::{MAX_EXACT_INTEGER, RtkSavings};
-use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
+use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, usage_row};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
@@ -26,14 +26,14 @@ pub struct SavingsImport {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Kept {
+pub(crate) enum Kept {
     Inserted,
     Unchanged,
     Updated,
 }
 
 /// The savings of one row, in the text and with the digest that are stored.
-pub(super) struct Savings {
+pub(crate) struct Savings {
     json: String,
     content_hash: String,
 }
@@ -87,6 +87,13 @@ pub fn store_savings<Reason>(
     })
 }
 
+impl From<usage_row::RtkSavings> for Savings {
+    /// Of counts that a report can show.
+    fn from(usage_row::RtkSavings { content_hash, json }: usage_row::RtkSavings) -> Self {
+        Self { json, content_hash }
+    }
+}
+
 impl Savings {
     /// Refuses counts that no report could show: nothing saved, or more than JavaScript counts to.
     pub(super) fn of(counts: &RtkSavings) -> Result<Self, StoreFailure> {
@@ -113,7 +120,7 @@ impl Savings {
 }
 
 /// Stores the savings of one row, inside the transaction of the caller.
-pub(super) fn keep(store: &Connection, row_key: &str, savings: &Savings, now: &str) -> Result<Kept, rusqlite::Error> {
+pub(crate) fn keep(store: &Connection, row_key: &str, savings: &Savings, now: &str) -> Result<Kept, rusqlite::Error> {
     let Savings { json, content_hash } = savings;
     let is_same: Option<bool> = store
         .prepare_cached(
@@ -155,7 +162,7 @@ pub(super) fn keep(store: &Connection, row_key: &str, savings: &Savings, now: &s
     }
 }
 
-fn refused() -> StoreFailure {
+pub(crate) fn refused() -> StoreFailure {
     StoreFailure::stated(
         StoreErrorReason::StorageFailure,
         "RTK savings contribution failed strict validation",

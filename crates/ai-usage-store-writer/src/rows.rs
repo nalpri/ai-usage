@@ -5,8 +5,8 @@
 //! that was cancelled, or that read only a part of its files, takes nothing away. Only [`retire`] takes a row out of the
 //! reports, and the row keeps its place in the store.
 //!
-//! These functions write the rows that were read on this machine. A row that a merge brought from another one is left
-//! alone, until this machine reads the same Session itself.
+//! These functions write the rows that were read on this machine. A row that a [merge](crate::merge) brought from another
+//! one is left alone, until this machine reads the same Session itself.
 
 mod coverage;
 pub mod import;
@@ -14,15 +14,13 @@ pub mod local;
 pub mod relabel;
 pub mod retire;
 pub mod savings;
+pub(crate) mod write;
 
 use ai_usage_domain::stored_row::RowMachine;
 use ai_usage_store::{StoreErrorReason, StoreFailure};
 use rusqlite::{Connection, OptionalExtension as _, Row};
 
 use crate::fleet_order;
-
-/// Writes the name of the machine beside a row. A trigger takes it off with every change of the row, so this comes after.
-const NAME_MACHINE: &str = "UPDATE usage_rows SET machine_label = ?, fleet_metadata_valid = 1 WHERE row_key = ?";
 
 /// A text of a stored row. SQLite also keeps bytes in a column of texts: they are read as no text, and one such row stops
 /// nothing.
@@ -49,7 +47,7 @@ pub(crate) fn advance_generation(store: &Connection) -> Result<(), rusqlite::Err
 }
 
 /// Tells the readers that the machines changed: their names, or when they were last seen.
-fn advance_fleet_generation(store: &Connection) -> Result<(), rusqlite::Error> {
+pub(crate) fn advance_fleet_generation(store: &Connection) -> Result<(), rusqlite::Error> {
     advance(store, "machine_fleet_generation")
 }
 
@@ -61,7 +59,7 @@ fn advance(store: &Connection, counter: &str) -> Result<(), rusqlite::Error> {
 }
 
 /// Writes the order of the machines again when this one has another name there than in its row that was seen last.
-fn keep_fleet_order(store: &Connection, machine_id: &str) -> Result<(), StoreFailure> {
+pub(crate) fn keep_fleet_order(store: &Connection, machine_id: &str) -> Result<(), StoreFailure> {
     let seen = store
         .prepare_cached(
             "SELECT COALESCE(NULLIF(machine_label, ''), origin_machine_id)
