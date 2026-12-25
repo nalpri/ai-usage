@@ -1121,7 +1121,12 @@
             "collection.pull-requests-refused/which-are-asked-about",
             "collection.pull-requests-refused/nobody-is-told-a-secret",
             "collection.pull-requests-too-slow/it-is-not-waited-for",
-            "collection.pull-requests-too-slow/nobody-is-told-a-secret"
+            "collection.pull-requests-too-slow/nobody-is-told-a-secret",
+            "work.pull-requests/what-a-task-is-made-of",
+            "work.pull-requests/which-tasks-they-belong-to",
+            "work.pull-requests/what-is-told-of-a-new-task",
+            "work.pull-requests/what-a-run-says",
+            "work.pull-requests/nobody-is-told-a-secret"
           ],
           "disabled": ["collection.pull-requests/what-a-run-says"],
           "healthy": [
@@ -1134,12 +1139,7 @@
             "collection.pull-requests/as-they-are-spelled",
             "collection.pull-requests/what-a-run-says",
             "collection.pull-requests/no-look-makes-another-report",
-            "collection.pull-requests/nobody-is-told-a-secret",
-            "work.pull-requests/what-a-task-is-made-of",
-            "work.pull-requests/which-tasks-they-belong-to",
-            "work.pull-requests/what-is-told-of-a-new-task",
-            "work.pull-requests/what-a-run-says",
-            "work.pull-requests/nobody-is-told-a-secret"
+            "collection.pull-requests/nobody-is-told-a-secret"
           ],
           "resumed": [
             "collection.pull-requests/what-a-run-says",
