@@ -462,6 +462,8 @@ const digestOf = (readings) =>
   createHash('sha256')
     .update(readings.map((made) => `${JSON.stringify(made)}\n`).join(''))
     .digest('hex');
+/** Without what the file system of this machine gave to the file. Nobody reads it. */
+const anywhere = (place) => (isFilled(place) ? { ...place, dev: 0, ino: 0 } : place);
 /** What somebody else makes of the places that the passes before it reached. */
 const changedBy = (place, places) =>
   place === undefined
@@ -504,7 +506,7 @@ const told = async (run) => {
       for (const [name, value] of changes) {
         places.set(name, value);
       }
-      const changed = Object.fromEntries(changes.map(([name, value]) => [outside(name), value]));
+      const changed = Object.fromEntries(changes.map(([name, value]) => [outside(name), anywhere(value)]));
       const asked = [];
       const request = {
         ...MACHINE,
@@ -537,7 +539,7 @@ const told = async (run) => {
       passes.push({
         ...pass,
         ...(readings.length > 1000 ? { many: [readings.length, digestOf(readings)] } : { readings }),
-        places: checkpoints.map(({ key, value }) => [outside(key), JSON.stringify({ ...value, dev: 0, ino: 0 })]),
+        places: checkpoints.map(({ key, value }) => [outside(key), JSON.stringify(anywhere(value))]),
         unlisted: unlistedFiles,
       });
     }
