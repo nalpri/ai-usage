@@ -3,7 +3,7 @@ import type { JsonValue } from '../digest';
 import type { Observation } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import type { Fixture } from '../sandbox/fixture';
-import { collecting, warningsIn } from './collections';
+import { collecting, storedSessions, warningsIn } from './collections';
 import { pick, type Row, rowsOf } from './projections';
 import { sharedCases } from './shared-cases';
 import { SCRIPTS, SHELL_COMMANDS } from './skill-commands';
@@ -17,6 +17,7 @@ import {
   claudeSkillCall,
   claudeSkillResult,
   claudeSkillText,
+  openedAndClosed,
 } from './synthetic-claude';
 import {
   command,
@@ -42,6 +43,8 @@ const KEPT_MS = 400 * DAY_MS;
 
 const FIRST_MS = Date.UTC(2026, 6, 15, 10, 0, 0, 250);
 const GROWN_MS = Date.UTC(2026, 6, 15, 10, 5, 0, 250);
+const CROWDED_MS = Date.UTC(2026, 6, 15, 10, 10, 0, 250);
+const LAST_MS = Date.UTC(2026, 6, 15, 10, 15, 0, 250);
 const instant = (milliseconds: number): string => new Date(milliseconds).toISOString();
 
 /** The Sessions of Codex, by the numbers that their identities end with. */
@@ -57,6 +60,7 @@ const SHELL = 13;
 const SCRIPT = 14;
 const OTHERWISE = 15;
 const LONG = 16;
+const WITHOUT_A_LIST = 17;
 /** Their lists are as old as one may be, at one of the two collections, or older by a millisecond. */
 const OLD_AT_FIRST = 8;
 const TOO_OLD_AT_FIRST = 9;
@@ -79,7 +83,7 @@ const SPACED = '/opt/shared tools/skills/spaced/SKILL.md';
 const ABROAD = '/opt/été/skills/abroad/SKILL.md';
 
 /** What was asked of a Skill, and what else a command that read one was for. Nobody keeps either. */
-const ARGUMENTS = '--only glacier-7431';
+const ASKED = 'glacier-7431';
 const SOUGHT = 'quartz-5127';
 
 const LISTED_ALPHA = `- alpha: Reviews a change: in two rounds. (file: ${ALPHA})`;
@@ -148,10 +152,14 @@ const shell = (at: string): string[] =>
 const script = (at: string): string[] =>
   SCRIPTS.map(({ text }, index) => toolInput(secondOf(at, 5), `call_${index}`, 'exec', text));
 
-/** The longest name that a Skill may have is shorter by a letter. */
+/** The longest name that a Skill may have, and one more letter. */
+const LONGEST = 'm'.repeat(512);
 const TOO_LONG = 'n'.repeat(513);
 
-/** A list in one block of several, with entries of other shapes, and calls that nothing names or that are dated otherwise. */
+/**
+ * A list in one block of several, with entries of other shapes and a blank that JSON allows, and calls that nothing
+ * names or that are dated otherwise.
+ */
 const otherwise = (at: string): string[] => [
   message(secondOf(at, 4), 'developer', '### Available skills\nNone yet.'),
   message(
@@ -166,10 +174,11 @@ const otherwise = (at: string): string[] => [
       '- prose: See (file: /opt/prose/SKILL.md) for more.',
       '- two words: No name has a blank.',
       '- été: Nor such a letter.',
+      `- ${LONGEST}: As many as may be.`,
       `- ${TOO_LONG}: Nor so many.`,
     ].join('\n'),
     'What else there is.',
-  ),
+  ).replace('"role":', '"role": '),
   command(secondOf(at, 6), null, `cat ${ALPHA}`),
   command(secondOf(at, 5), null, `cat ${BETA}`),
   command(secondOf(at, 7), 'call_both', 'cat /opt/skills/both/SKILL.md'),
@@ -177,6 +186,8 @@ const otherwise = (at: string): string[] => [
   command(Date.parse(secondOf(at, 9)), 'call_number', `cat ${ALPHA}`),
   olderCommand(secondOf(at, 10), 'call_text', `ls && cat ${ALPHA}`),
   command(secondOf(at, 11), 'call_long', `cat /opt/skills/${TOO_LONG}/SKILL.md`),
+  command(secondOf(at, 12), 'call_none', 'ls'),
+  command(secondOf(at, 13), null, `cat ${ALPHA}`),
 ];
 
 const readingAlpha = (at: string): string[] => [
@@ -277,7 +288,7 @@ const asking = (): string => {
     requested(ASKING),
     claudeSkillCall(id, calling(ASKING, 1), { id: 'refused', skill: 'nowhere' }),
     claudeSkillResult(id, at(2), 'refused', 'Error: Unknown skill: nowhere'),
-    claudeSkillCall(id, calling(ASKING, 3), { args: ARGUMENTS, id: 'with-arguments', skill: 'review' }),
+    claudeSkillCall(id, calling(ASKING, 3), { args: `--only ${ASKED}`, id: 'with-arguments', skill: 'review' }),
     claudeSkillResult(id, at(4), 'with-arguments', { commandName: 'review', success: true }),
     claudeSkillText(id, at(5), 'with-arguments', '/opt/shared skills/été'),
     claudeSkillCall(id, calling(ASKING, 6), { args: ' ', id: 'again', skill: 'review' }),
@@ -349,41 +360,43 @@ const COMPRESSED_ROLLOUT = linesOf(
 /** How many Skills of a list, and how many that commands read, are taken from one rollout. */
 const MOST = 4096;
 
-/** A Session with a list of so many, and two commands that read so many. Codex wrote it in the given second. */
-const long = (listed: number, read: number, second: number): Fixture['files'] => {
-  const at = startOf(LONG);
+interface Many {
+  readonly listed: number;
+  readonly read: number;
+}
+
+/** A list of so many Skills, if there is one, and two commands that read so many. */
+const many = (at: string, { listed, read }: Many): string[] => {
   const skills = Array.from({ length: Math.max(listed, read) }, (_, index) => `s${index}`);
+  const entries = skills.slice(0, listed).map((skill) => `- ${skill}: One of many.`);
   const documents = skills.slice(0, read).map((skill) => `/skills/${skill}/SKILL.md`);
-  const does = [
-    skillList(
-      secondOf(at, 4),
-      skills.slice(0, listed).map((skill) => `- ${skill}: One of many.`),
-    ),
-    command(secondOf(at, 5), 'call_most', `cat ${documents.slice(0, 4000).join(' ')}`),
+  return [
+    ...(listed === 0 ? [] : [skillList(secondOf(at, 4), entries)]),
+    // The first one of two places, which counts once.
+    command(secondOf(at, 5), 'call_most', `cat /skills/s0/SKILL.md /opt${documents.slice(0, 4000).join(' ')}`),
     command(secondOf(at, 6), 'call_others', `cat ${documents.slice(4000).join(' ')}`),
   ];
-  return rolloutFile(rolloutPath(at, sessionId(LONG)), linesOf(session(LONG, () => does)), secondOf(at, second));
 };
 
-/** A rollout that never says of which Session it is. */
-const nameless = (): Fixture['files'] => {
+/** A Session that did so much. Codex wrote it in the given second. */
+const long = (number: number, amount: Many, second: number): Fixture['files'] => {
+  const at = startOf(number);
+  const content = linesOf(session(number, () => many(at, amount)));
+  return rolloutFile(rolloutPath(at, sessionId(number)), content, secondOf(at, second));
+};
+
+/** A rollout that did so much and never says of which Session it is. */
+const nameless = (amount: Many, second: number): Fixture['files'] => {
   const at = startOf(NAMELESS);
   const start = rolloutLine(at, 'session_meta', { cwd: '/work/repository', source: 'cli', timestamp: at });
-  return fileOf(
-    NAMELESS,
-    linesOf([
-      start,
-      skillList(at, [LISTED_ALPHA, '- beta: (file: /b)']),
-      command(at, 'call_two', `cat ${ALPHA} ${BETA}`),
-    ]),
-  );
+  const path = rolloutPath(at, sessionId(NAMELESS));
+  return rolloutFile(path, linesOf([start, ...many(at, amount)]), secondOf(at, second));
 };
 
 const transcript = (number: number, content: string, modifiedAt = secondOf(startOf(number), 40)): Fixture['files'] =>
   claudeFile(`${sessionId(number)}.jsonl`, content, modifiedAt);
 
 /** Gone before the second collection. */
-const USED_LONG_AGO = transcript(LONG_AGO, LONG_AGO_USES, LONG_AGO_AT);
 const IN_A_SHELL = fileOf(SHELL, linesOf(session(SHELL, shell)));
 
 const HISTORIES: Fixture['files'] = {
@@ -391,7 +404,7 @@ const HISTORIES: Fixture['files'] = {
   ...transcript(ASKING, asking()),
   ...transcript(WAITING, WAITING_START),
   ...transcript(PLACED, PLACED_START),
-  ...USED_LONG_AGO,
+  ...transcript(LONG_AGO, LONG_AGO_USES, LONG_AGO_AT),
   ...fileOf(OFFERED, linesOf(session(OFFERED, offered))),
   ...archived(COMPRESSED, COMPRESSED_ROLLOUT, startOf(COMPRESSED), 100),
   ...fileOf(GROWING, GROWING_START),
@@ -402,8 +415,8 @@ const HISTORIES: Fixture['files'] = {
   ...IN_A_SHELL,
   ...fileOf(SCRIPT, linesOf(session(SCRIPT, script))),
   ...fileOf(OTHERWISE, linesOf(session(OTHERWISE, otherwise))),
-  ...long(MOST, MOST + 1, 40),
-  ...nameless(),
+  ...long(LONG, { listed: MOST, read: MOST }, 40),
+  ...nameless({ listed: MOST, read: MOST }, 40),
   ...listedAt(OLD_AT_FIRST, FIRST_MS - KEPT_MS),
   ...listedAt(TOO_OLD_AT_FIRST, FIRST_MS - KEPT_MS - 1),
   ...listedAt(OLD_AT_GROWN, GROWN_MS - KEPT_MS),
@@ -419,9 +432,11 @@ const TAKEN_UP_AT = startOf(TWO_FILES).replace('T09', 'T19');
 const GROWN: Fixture['files'] = {
   ...appended(transcript(WAITING, WAITING_END)),
   ...appended(transcript(PLACED, PLACED_END)),
+  // Nothing but that it was opened and closed, so its Session is retired.
+  ...transcript(LONG_AGO, claudeLines(openedAndClosed(sessionId(LONG_AGO), LONG_AGO_AT)), startOf(LONG_AGO)),
   ...appended(fileOf(GROWING, GROWING_END)),
   ...archived(COMPRESSED, COMPRESSED_ROLLOUT),
-  ...long(MOST + 1, MOST, 41),
+  ...long(LONG, { listed: MOST + 1, read: MOST + 1 }, 41),
   ...archived(
     TWO_FILES,
     linesOf(
@@ -443,6 +458,12 @@ const GROWN: Fixture['files'] = {
   ),
 };
 
+/** Too much of both once more, in a rollout that nobody knows the Session of. */
+const CROWDED: Fixture['files'] = {
+  ...long(LONG, { listed: MOST, read: MOST }, 42),
+  ...nameless({ listed: MOST + 1, read: MOST + 1 }, 41),
+};
+
 const NAMES: ReadonlyMap<JsonValue, string> = new Map([
   [sessionId(OFFERED), 'offered'],
   [sessionId(COMPRESSED), 'compressed'],
@@ -455,6 +476,7 @@ const NAMES: ReadonlyMap<JsonValue, string> = new Map([
   [sessionId(SCRIPT), 'script'],
   [sessionId(OTHERWISE), 'otherwise'],
   [sessionId(LONG), 'long'],
+  [sessionId(WITHOUT_A_LIST), 'without a list'],
   [sessionId(OLD_AT_FIRST), 'old at first'],
   [sessionId(TOO_OLD_AT_FIRST), 'too old at first'],
   [sessionId(OLD_AT_GROWN), 'old at grown'],
@@ -555,6 +577,7 @@ export const collectionSkills: Scenario = {
       // The first message has a list of nothing, which is none.
       expected: {
         'Big_Name.v2': '/opt/skills/beta',
+        [LONGEST]: null,
         one: '/opt/skills/both',
         prose: null,
         two: '/opt/skills/both',
@@ -563,7 +586,7 @@ export const collectionSkills: Scenario = {
       project: (observation) => offeredIn(skillsOf(observation, 'first', 'otherwise')),
     },
     {
-      // Calls without a name are numbered as they come. A directory with two names in the list gives none.
+      // Calls without a name are numbered among all that read a Skill. A directory with two names in the list gives none.
       expected: {
         'exec:call_both:both': ['both', '2026-07-14T09:15:07.000Z'],
         'exec:call_number:alpha': ['alpha', '2026-07-14T09:15:09.000Z'],
@@ -571,6 +594,7 @@ export const collectionSkills: Scenario = {
         'exec:call_text:alpha': ['alpha', '2026-07-14T09:15:10.000Z'],
         'exec:record-1:alpha': ['alpha', '2026-07-14T09:15:06.000Z'],
         'exec:record-2:beta': ['Big_Name.v2', '2026-07-14T09:15:05.000Z'],
+        'exec:record-8:alpha': ['alpha', '2026-07-14T09:15:13.000Z'],
       },
       id: 'collection.skills/calls-that-are-written-otherwise',
       project: (observation) =>
@@ -693,13 +717,24 @@ export const collectionSkills: Scenario = {
       project: (observation) => usesIn(skillsOf(observation, 'first', 'asking')),
     },
     {
-      // It stays, however old it is, and also when Claude Code took the transcript away. One without a name is counted.
-      expected: inBoth(() => ({
-        'record-1-block-2': { args_present: 0, resolved_path: null, skill_name: 'by-its-old-name', success: null },
-        toolu_one: { args_present: 0, resolved_path: null, skill_name: 'review', success: null },
-      })),
+      // It stays, however old it is, and also when its Session is retired. One without a name is counted.
+      expected: {
+        ...(inBoth(() => ({
+          'record-1-block-2': { args_present: 0, resolved_path: null, skill_name: 'by-its-old-name', success: null },
+          toolu_one: { args_present: 0, resolved_path: null, skill_name: 'review', success: null },
+        })) as Row),
+        session: ['active', 'deleted'],
+      },
       id: 'collection.skills/used-long-ago',
-      project: (observation) => inBoth((action) => usesIn(skillsOf(observation, action, 'long ago'))),
+      project: (observation) => ({
+        ...(inBoth((action) => usesIn(skillsOf(observation, action, 'long ago'))) as Row),
+        session: ['first', 'grown'].map(
+          (action) =>
+            storedSessions(observation, action, (id) => NAMES.get(id) ?? null).find(
+              (stored) => stored.session === 'long ago',
+            )?.status ?? null,
+        ),
+      }),
     },
     {
       expected: [],
@@ -734,68 +769,91 @@ export const collectionSkills: Scenario = {
       }),
     },
     {
-      expected: inBoth(() => ({ offered: MOST, read: MOST })),
+      expected: {
+        ...(inBoth(() => ({ offered: MOST, read: MOST })) as Row),
+        withoutAList: { offered: 0, read: MOST },
+      },
       id: 'collection.skills/as-many-as-one-rollout-may-tell',
-      project: (observation) =>
-        inBoth((action) => {
-          const rows = skillsOf(observation, action, 'long');
+      project: (observation) => {
+        const counted = (action: string, name: string): Row => {
+          const rows = skillsOf(observation, action, name);
           const exposed = rows.filter(({ tier }) => tier === 'exposed').length;
           return { offered: exposed, read: rows.length - exposed };
-        }),
+        };
+        return {
+          ...(inBoth((action) => counted(action, 'long')) as Row),
+          withoutAList: counted('last', 'without a list'),
+        };
+      },
     },
     {
-      // Counted of the lists: two of the damaged Session, one without a date and one that is cut; both entries of the
-      // rollout without a Session; and the name that is too long. Then at first the archive that nobody can read, and at
-      // last two in the rollout of a Session that was taken up again, one that is cut and one without a date.
-      // Of the reads: three of the damaged Session, for a call without a date counts for each Skill that it reads; two
-      // of the rollout without a Session; the name that is too long; and at first the archive, and the half of a call at
-      // the end of the growing rollout.
-      // That one rollout has more reads than may be is said at first, and at last that one has more on its list.
+      // Counted of the lists: two of the damaged Session, one without a date and one that is cut, and the name that
+      // is too long. Then at first the archive that nobody can read, and later two in the rollout of a Session that was
+      // taken up again, one that is cut and one without a date.
+      // Of the reads: three of the damaged Session, for a call without a date counts for each Skill that it reads, and
+      // the name that is too long. At first the archive too, and the half of a call at the end of the growing rollout.
+      // All that the rollout without a Session tells counts for both, until it goes.
+      // That there was more than is taken is said of a Session, then of that rollout, then of reads without a list.
       expected: {
+        crowded: {
+          claude: { cut: 0, left: 0 },
+          lists: { cut: 1, left: 5 + MOST + 1 },
+          reads: { cut: 1, left: 4 + MOST + 1 },
+          said: ['malformedHistoryLine: 6', 'skillObservationValidation: 8203', 'skillObservationTruncated: no number'],
+        },
         first: {
           claude: { cut: 0, left: 1 },
-          lists: { cut: 0, left: 6 },
-          reads: { cut: 1, left: 8 },
-          said: [
-            'unreadableHistoryFile: 1',
-            'malformedHistoryLine: 5',
-            'skillObservationValidation: 12',
-            'skillObservationTruncated: no number',
-          ],
+          lists: { cut: 0, left: 4 + MOST },
+          reads: { cut: 0, left: 6 + MOST },
+          said: ['unreadableHistoryFile: 1', 'malformedHistoryLine: 5', 'skillObservationValidation: 8200'],
         },
         grown: {
           claude: { cut: 0, left: 0 },
-          lists: { cut: 1, left: 7 },
-          reads: { cut: 0, left: 6 },
-          said: ['malformedHistoryLine: 6', 'skillObservationValidation: 13', 'skillObservationTruncated: no number'],
+          lists: { cut: 1, left: 5 + MOST },
+          reads: { cut: 1, left: 4 + MOST },
+          said: ['malformedHistoryLine: 6', 'skillObservationValidation: 8201', 'skillObservationTruncated: no number'],
+        },
+        last: {
+          claude: { cut: 0, left: 0 },
+          lists: { cut: 0, left: 5 },
+          reads: { cut: 1, left: 4 },
+          said: ['malformedHistoryLine: 6', 'skillObservationValidation: 9', 'skillObservationTruncated: no number'],
         },
       },
       id: 'collection.skills/what-was-left-out-is-said',
       project: (observation) =>
-        inBoth((action) => {
-          const missedIn = (harness: string, tier: string): Row => {
-            const states = rowsOf(observation, action, 'skill_observation_collection_state');
-            const state = states.find((row) => row.harness_key === harness);
-            return { cut: state?.[`${tier}_truncated`] ?? null, left: state?.[`${tier}_rejected`] ?? null };
-          };
-          return {
-            claude: missedIn('claude', 'invocation'),
-            lists: missedIn('codex', 'exposure'),
-            reads: missedIn('codex', 'invocation'),
-            said: warningsIn(observation, action, 'codex.sessions'),
-          };
-        }),
+        Object.fromEntries(
+          ['first', 'grown', 'crowded', 'last'].map((action) => {
+            const missedIn = (harness: string, tier: string): Row => {
+              const states = rowsOf(observation, action, 'skill_observation_collection_state');
+              const state = states.find((row) => row.harness_key === harness);
+              return { cut: state?.[`${tier}_truncated`] ?? null, left: state?.[`${tier}_rejected`] ?? null };
+            };
+            const missed = {
+              claude: missedIn('claude', 'invocation'),
+              lists: missedIn('codex', 'exposure'),
+              reads: missedIn('codex', 'invocation'),
+              said: warningsIn(observation, action, 'codex.sessions'),
+            };
+            return [action, missed];
+          }),
+        ),
     },
   ],
   collects: ['collection.source/claude.sessions', 'collection.source/codex.sessions'],
-  confidential: [ARGUMENTS, SOUGHT],
+  confidential: [ASKED, SOUGHT],
   fixture: { files: machineFiles, id: 'collection.skills', tools: {}, version: 1 },
   id: 'collection.skills',
   perform: async ({ play, remove, write }) => {
     await write(HISTORIES);
     await play('first', collecting(1, null), instant(FIRST_MS));
-    await remove([...Object.keys(USED_LONG_AGO), ...Object.keys(IN_A_SHELL)]);
+    await remove(Object.keys(IN_A_SHELL));
     await write(GROWN);
     await play('grown', collecting(2, null), instant(GROWN_MS));
+    await write(CROWDED);
+    await play('crowded', collecting(3, null), instant(CROWDED_MS));
+    await remove(Object.keys(nameless({ listed: 0, read: 0 }, 41)));
+    await write(long(WITHOUT_A_LIST, { listed: 0, read: MOST + 1 }, 40));
+    await play('last', collecting(4, null), instant(LAST_MS));
   },
 };

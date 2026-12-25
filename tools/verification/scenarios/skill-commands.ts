@@ -11,13 +11,14 @@ const documentOf = (skill: string): string => `/opt/skills/${skill}/SKILL.md`;
 export const SHELL_COMMANDS: readonly Written[] = [
   {
     // Each command of a text is one, whatever is between them.
-    reads: ['either', 'line', 'next', 'pipe'],
+    reads: ['beside', 'either', 'line', 'next', 'pipe'],
     text: [
       'set -e',
       `LC_ALL=C /usr/bin/sed -n '1,200p' \\`,
       `  ${documentOf('line')} 2>/dev/null`,
       'tail -n 5 ./skills/next/SKILL.md || nl ../skills/either/SKILL.md',
       `ls | cat ${documentOf('pipe')}`,
+      `sleep 1 & cat ${documentOf('beside')}`,
     ].join('\n'),
   },
   {
@@ -40,7 +41,8 @@ export const SHELL_COMMANDS: readonly Written[] = [
   },
   // A flag that is not known says nothing of the words behind it.
   { reads: [], text: `head -40 ${documentOf('unknown-flag')}` },
-  { reads: [], text: `cat ${documentOf('unclosed')} 'and what else` },
+  // The shell refuses all of it, also the command that is whole.
+  { reads: [], text: `cat ${documentOf('unclosed')}; echo 'and what else` },
   // A shell would say otherwise of these three.
   { reads: ['here'], text: `cat <<'END' > notes.md\ncat ${documentOf('here')}\nEND` },
   { reads: [], text: `cat \\\n${documentOf('continued')}` },
@@ -54,6 +56,7 @@ export const SCRIPTS: readonly Written[] = [
   {
     reads: ['quoted', 'template'],
     text: [
+      'await tools.exec_command({ cmd: "pwd" });',
       `const one = await tools.exec_command({ cmd: 'cat ${documentOf('quoted')}' }); // ${running('comment')}`,
       `/* ${running('long-comment')} */`,
       `const two = await tools.exec_command({ "cmd": \`set -e`,
@@ -72,5 +75,10 @@ export const SCRIPTS: readonly Written[] = [
       `await tools.exec_command({ command: "cat ${documentOf('other-name')}" });`,
       running('unfinished').slice(0, -1),
     ].join('\n'),
+  },
+  // The text that begins there.
+  {
+    reads: ['goes-on'],
+    text: `await tools.exec_command({ cmd: "cat ${documentOf('goes-on')}" + " ${documentOf('added')}" });`,
   },
 ];
