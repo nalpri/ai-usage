@@ -187,7 +187,7 @@ const stateFrom = (random) => {
   const document = random.weighted([
     [10, { skillEnabledByName: enabled, version: 1 }],
     [
-      2,
+      8,
       { skillEnabledByName: enabled, skillOriginByName: { alpha: 'here', gamma: 4, 'Bad Name': 'there' }, version: 1 },
     ],
     [1, { skillEnabledByName: enabled, skillOriginByName: 'here', version: 1 }],
