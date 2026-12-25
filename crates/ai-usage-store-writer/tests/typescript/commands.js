@@ -161,6 +161,22 @@ const RULES = {
       ['b', 2],
     ]),
   ],
+  'a combination of others than those that are shown': [
+    combineAll('a', [['a'], ['x']], (database) => {
+      both(database);
+      task(database, 'x');
+    }),
+    // The revision that is told is the one of the task that changed.
+    combineAll(
+      'a',
+      [
+        ['a', 5],
+        ['b', 2],
+      ],
+      (database) => database.run('UPDATE work_threads SET follow_revision = 5 WHERE thread_id = ?', [uuid('a')]),
+    ),
+    separate('a', 9),
+  ],
   'a name is told whole, and in a reason up to a point': [
     combineAll('a', [['a', 2], ['b']], following({ a: { note: 'n', title: '\u{1f33f}'.repeat(100) }, b: {} })),
     combineAll('a', [['a'], ['b']]),
@@ -177,7 +193,10 @@ const RULES = {
     rename('a', 'Task a'),
     rename('a', 'Task A'),
     rename('nobody', 'Task A'),
+    setNote('a', ' Call the gardener.\n'),
+    rename('a', ' Task A '),
   ],
+  'a refusal comes again as it was': [toState('a', 9, 'done', { before: (database) => task(database, 'a') }), same()],
   'a Session is taken away for good': [
     detachSession('a', SESSION, (database) => {
       task(database, 'a');
@@ -191,6 +210,11 @@ const RULES = {
     toLink('a', 'session', 'session:desk/claude/s2'),
     detachSession('a', 'session:desk/claude/s2'),
     detachSession('a', 'session:desk/claude/S2'),
+    detachSession('a', 'session:desk/claude/s3', (database) => {
+      task(database, 'b');
+      link(database, 'b', 'session', 'session:desk/claude/s3', DETACHED);
+      combine(database, 'b', 'a');
+    }),
   ],
   'a task has as many links as it can hold': [
     toLink('a', 'branch', `${BRANCH}b`, (database) => {
@@ -295,6 +319,31 @@ const RULES = {
           machine_id: machine,
         });
       }
+    }),
+  ],
+  'a wait keeps a combination as long as only another task has the link': [
+    separate('a', 1, (database) => {
+      both(database);
+      combine(database, 'b', 'a');
+      link(database, 'a', 'pull-request', 'GitHub.com/Garden/Allotment#1', DETACHED);
+      database.run("UPDATE work_threads SET follow_state = 'waiting', waiting_on_json = ? WHERE thread_id = ?", [
+        JSON.stringify(REVIEW),
+        uuid('a'),
+      ]);
+    }),
+    separate('a', 1, (database) => {
+      database.run('DELETE FROM work_thread_links WHERE thread_id = ?', [uuid('a')]);
+      database.run('UPDATE work_threads SET waiting_on_json = ? WHERE thread_id = ?', [
+        JSON.stringify({ ...REVIEW, kind: 'jira-update', linkKey: ISSUE }),
+        uuid('a'),
+      ]);
+    }),
+    separate('a', 1, (database) => {
+      link(database, 'a', 'pull-request', 'GitHub.com/Garden/Allotment#1');
+      database.run('UPDATE work_threads SET waiting_on_json = ? WHERE thread_id = ?', [
+        JSON.stringify({ ...REVIEW, linkKey: PULL_REQUEST }),
+        uuid('a'),
+      ]);
     }),
   ],
   'a wait, an end and a new start': [
