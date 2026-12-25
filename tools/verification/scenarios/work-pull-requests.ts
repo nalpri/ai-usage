@@ -63,8 +63,8 @@ export const workPullRequests: Scenario = askedTwice({
         '#13': made('About 13', ['#13 origin']),
         // A ticket that two follow is of neither. A branch of small letters is another one.
         '#14': made('About 14', ['#14 origin', '@SHOP-14 declared']),
-        // A branch that names two tickets is of neither, though somebody follows one of them.
-        '#16': made('About 16', ['#16 origin', '@SHOP-16/SHOP-10 declared']),
+        // A branch that names two tickets is of neither, though the task of #11 follows one of them.
+        '#16': made('About 16', ['#16 origin', '@SHOP-16/SHOP-11 declared']),
         // No ticket has the number 0.
         '#19': made('About 19', ['#19 origin', '@SHOP-0/paint declared']),
         // Somebody who is asked for a review does not work on the branch, nor on its ticket.
