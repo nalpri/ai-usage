@@ -59,8 +59,10 @@ const CASES = {
   'answered-twice': [ask(), answer({ one: yes }), answer({ one: yes })],
   'answered-with-nothing': [ask(), answer({ one: { answers: [] }, two: { answers: ['yes', ' '] } })],
   'answered-by-another-call': [ask(), come(JSON.stringify({ answers: { one: yes } }), { call_id: 'other' })],
+  'answered-first-of-two': [ask(), ask(undefined, { call_id: 'later' }), answer({ one: yes })],
   // This tool says that it was asked, and never what was answered.
   'answered-later': [askLater(), answer({ one: yes })],
+  'accepted-later': [askLater(), come(JSON.stringify({ accepted: true, answers: { one: yes } }))],
 };
 
 /** A task of the Session that it is a fork of, which began before it, and then one of its own. */
