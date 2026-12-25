@@ -506,7 +506,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 270,
+      "covered": 298,
       "pending": 0
     },
     "cli.command": {
@@ -574,8 +574,8 @@
       "pending": 3
     },
     "web.rpc": {
-      "covered": 52,
-      "pending": 98
+      "covered": 58,
+      "pending": 92
     },
     "web.server-load": {
       "covered": 0,
@@ -3074,17 +3074,45 @@
       },
       "workThreads.detail": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.work/seen",
+            "web.work/rules-readings",
+            "web.work/rules-checkouts",
+            "web.work/rules-requests",
+            "web.work/rules-figures",
+            "web.work/rules-sessions",
+            "web.work/rules-facts"
+          ],
+          "effects": ["web.work/reads-change-nothing"],
+          "refusal": ["web.work/refusals"]
         },
         "packet": "C3"
       },
       "workThreads.list": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.work/order",
+            "web.work/tabs",
+            "web.work/pages",
+            "web.work/found",
+            "web.work/readings",
+            "web.work/markers",
+            "web.work/requests",
+            "web.work/figures",
+            "web.work/together",
+            "web.work/seven-days",
+            "web.work/sources",
+            "web.work/rules-order",
+            "web.work/rules-found",
+            "web.work/rules-together",
+            "web.work/rules-sources",
+            "web.work/more-order",
+            "web.work/more-readings",
+            "web.work/more-requests",
+            "web.work/more-together"
+          ],
+          "effects": ["web.work/reads-change-nothing"],
+          "refusal": ["web.work/refusals"]
         },
         "packet": "C3"
       }
