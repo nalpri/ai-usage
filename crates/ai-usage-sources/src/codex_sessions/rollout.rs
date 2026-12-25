@@ -20,6 +20,7 @@ use self::tokens::{Counter, Pending, PendingResponse};
 use super::fields::{instant, is, is_name, is_number, is_object, object, text};
 use super::origin::{Subagent, reviewed_session};
 use super::session::{CodexSession, Phase, SubagentKind, UNNAMED_MODEL};
+use super::skills::SkillReader;
 use super::work::WorkObserver;
 use crate::session_label::{derived_label, is_usable};
 use crate::session_vcs;
@@ -33,6 +34,7 @@ pub(super) struct RolloutReader<'zone> {
     zone: &'zone TimeZone,
     session: CodexSession,
     work: WorkObserver,
+    skills: SkillReader,
     records: u64,
     /// The model and the effort that answer now.
     current: Effort,
@@ -70,6 +72,13 @@ impl Effort {
     }
 }
 
+/// What the beginning of a record says of the rest.
+#[derive(Clone, Copy)]
+struct Signs {
+    is_tool_call: bool,
+    is_skill_list: bool,
+}
+
 /// A Session that another one started, or that goes on from another one.
 struct Child {
     born: Instant,
@@ -89,6 +98,7 @@ impl<'zone> RolloutReader<'zone> {
                 ..CodexSession::default()
             },
             work: WorkObserver::default(),
+            skills: SkillReader::default(),
             records: 0,
             current: Effort {
                 model: UNNAMED_MODEL.to_owned(),
@@ -119,13 +129,20 @@ impl<'zone> RolloutReader<'zone> {
             Record::Response => self.pending_response = Some(PendingResponse::new(line)),
             Record::Known => {}
             Record::Unknown(name) => self.count_unknown(name),
-            Record::Read => match json_input::from_str::<Value>(line) {
-                Ok(event) if is_object(&event) => self.visit_event(&event, beginning.is_tool_call()),
-                _ => {
-                    self.pending_response = None;
-                    self.session.unreadable_records += 1;
+            Record::Read => {
+                let signs = Signs {
+                    is_tool_call: beginning.is_tool_call(),
+                    is_skill_list: beginning.is_skill_list(line),
+                };
+                match json_input::from_str::<Value>(line) {
+                    Ok(event) if is_object(&event) => self.visit_event(&event, signs),
+                    _ => {
+                        self.pending_response = None;
+                        self.session.unreadable_records += 1;
+                        self.skills.miss_line(signs.is_tool_call, signs.is_skill_list);
+                    }
                 }
-            },
+            }
         }
     }
 
@@ -159,6 +176,7 @@ impl<'zone> RolloutReader<'zone> {
         session.active_ms = tasks::covered_ms(self.intervals);
         session.oversized_records = oversized_records;
         session.work = self.work.finish();
+        session.skills = self.skills.finish(session.id.as_deref(), session.directory.as_deref());
         session
     }
 
@@ -173,13 +191,14 @@ impl<'zone> RolloutReader<'zone> {
         }
     }
 
-    fn visit_event(&mut self, event: &Value, is_tool_call: bool) {
+    fn visit_event(&mut self, event: &Value, signs: Signs) {
         let payload = object(event, "payload").unwrap_or(&Value::Null);
         let Some(at) = instant(event.get("timestamp"), self.zone) else {
             self.pending_response = None;
             self.session.unreadable_records += 1;
             let is_owned = self.owns_work(payload);
             self.work.visit_undated(event, is_owned);
+            self.visit_skills(payload, signs, None);
             return;
         };
         if is(event, "type", "compacted") {
@@ -200,9 +219,10 @@ impl<'zone> RolloutReader<'zone> {
         let session = &mut self.session;
         session.start = Some(session.start.map_or(at, |start| start.min(at)));
         session.end = session.end.max(Some(at));
-        if is_tool_call {
+        if signs.is_tool_call {
             self.visit_tool_call(payload, at);
         }
+        self.visit_skills(payload, signs, Some(at));
         if self.session.id.is_none()
             && is(event, "type", "session_meta")
             && let Some(id) = text(payload, "id")
@@ -306,6 +326,15 @@ impl<'zone> RolloutReader<'zone> {
         {
             task.seen = task.seen.max(at);
             self.session.tools += 1;
+        }
+    }
+
+    fn visit_skills(&mut self, payload: &Value, signs: Signs, at: Option<Instant>) {
+        if signs.is_tool_call {
+            self.skills.visit_call(payload, at);
+        }
+        if signs.is_skill_list {
+            self.skills.visit_list(payload, at);
         }
     }
 

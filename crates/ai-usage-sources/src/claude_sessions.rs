@@ -294,7 +294,7 @@ fn read_all(
 ) -> Result<Pass, HistoryError> {
     let method = Method::new(CACHE_VERSION, budget.limits(), zone);
     let mut cache = if files.paths.is_empty() {
-        FileCache::unused(method)
+        FileCache::open_to_forget(&places.cache, method)
     } else {
         FileCache::open(&places.cache, method)
     };
@@ -325,8 +325,17 @@ fn read_all(
         });
     }
     let listed: HashSet<&Path> = files.paths.iter().map(PathBuf::as_path).collect();
-    // A file that was left out may be read the next time.
-    cache.finish(|path| files.omitted.is_empty() && !listed.contains(path));
+    let read = pass.readings.iter().filter(|reading| reading.transcript.is_some());
+    let read: HashSet<&Path> = read.map(|reading| reading.path.as_path()).collect();
+    cache.finish(|path| {
+        if listed.contains(path) {
+            // What was known of it says nothing any more.
+            !read.contains(path)
+        } else {
+            // A file that was left out may be read the next time.
+            files.omitted.is_empty()
+        }
+    });
     pass.cache_trouble = cache.trouble();
     Ok(pass)
 }
@@ -736,6 +745,25 @@ mod tests {
             std::os::unix::fs::symlink("nowhere", settings).unwrap();
             assert_eq!(home.cache_warnings(), unwritable);
         }
+    }
+
+    /// It names Skills and projects, so it says nothing of a transcript that is gone or that nobody can read.
+    #[test]
+    fn the_cache_keeps_nothing_of_a_transcript_that_is_not_read() {
+        let home = Home::with_sessions(2);
+        let cached = || {
+            home.collect(&CancellationToken::new()).unwrap();
+            let cache = rusqlite::Connection::open(&home.places.cache).unwrap();
+            let query = "SELECT count(*) FROM readings";
+            cache.query_row(query, (), |row| row.get::<_, i64>(0)).unwrap()
+        };
+        assert_eq!(cached(), 2);
+        let [first, second] = ["one/s0000.jsonl", "one/s0001.jsonl"].map(|path| home.places.projects.join(path));
+        fs::set_permissions(&first, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        assert_eq!(cached(), 1);
+        fs::remove_file(first).unwrap();
+        fs::remove_file(second).unwrap();
+        assert_eq!(cached(), 0);
     }
 
     #[test]
