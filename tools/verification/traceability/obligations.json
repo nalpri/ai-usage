@@ -558,7 +558,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 372,
+      "covered": 382,
       "pending": 0
     },
     "cli.command": {
@@ -570,8 +570,8 @@
       "pending": 21
     },
     "engine.command": {
-      "covered": 16,
-      "pending": 59
+      "covered": 19,
+      "pending": 56
     },
     "engine.endpoint": {
       "covered": 3,
@@ -590,8 +590,8 @@
       "pending": 4
     },
     "store.object": {
-      "covered": 153,
-      "pending": 8
+      "covered": 156,
+      "pending": 5
     },
     "store.query": {
       "covered": 0,
@@ -1451,9 +1451,24 @@
       },
       "work-thread": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "engine.work-commands/each",
+            "engine.work-commands/together",
+            "engine.work-commands/again",
+            "engine.work-commands/identified"
+          ],
+          "effects": [
+            "engine.work-commands/tasks",
+            "engine.work-commands/links",
+            "engine.work-commands/history",
+            "engine.work-commands/tickets",
+            "engine.work-commands/kept"
+          ],
+          "refusal": [
+            "engine.work-commands/no-command",
+            "engine.work-commands/each",
+            "engine.work-commands/together"
+          ]
         },
         "packet": "C3"
       }
@@ -1485,12 +1500,18 @@
       },
       "POST /v1/commands": {
         "evidence": {
-          "answer": ["engine.command-refusal/accepted-controls"],
+          "answer": [
+            "engine.command-refusal/accepted-controls",
+            "engine.work-commands/identified"
+          ],
           "effects": [
             "engine.command-refusal/store-while-serving",
             "engine.command-refusal/effects-while-serving"
           ],
-          "refusal": ["engine.command-refusal/engine-answers"]
+          "refusal": [
+            "engine.command-refusal/engine-answers",
+            "engine.work-commands/identified"
+          ]
         },
         "packet": "Q"
       }
@@ -2338,7 +2359,7 @@
       "table work_jira_intake": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["engine.work-commands/tickets"]
         },
         "packet": "B3"
       },
@@ -2359,35 +2380,35 @@
       "table work_thread_combinations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["engine.work-commands/kept"]
         },
         "packet": "B3"
       },
       "table work_thread_commands": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["engine.work-commands/kept"]
         },
         "packet": "B3"
       },
       "table work_thread_events": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["work.pull-requests/parity/first"]
+          "rows": ["engine.work-commands/history"]
         },
         "packet": "B3"
       },
       "table work_thread_links": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["work.pull-requests/parity/first"]
+          "rows": ["engine.work-commands/links"]
         },
         "packet": "B3"
       },
       "table work_threads": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["work.pull-requests/parity/first"]
+          "rows": ["engine.work-commands/tasks"]
         },
         "packet": "B3"
       },
