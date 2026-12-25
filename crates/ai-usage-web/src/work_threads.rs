@@ -1,4 +1,6 @@
-//! `workThreads.list`.
+//! `workThreads.list`, and what the answers about the tasks have in common.
+
+mod detail;
 
 use std::error::Error;
 
@@ -41,33 +43,33 @@ impl Answer<contract::List> for Services {
         let list = self
             .read_served(move |snapshot| threads::list(snapshot, &query, now))
             .await?
-            .map_err(|error: StoreError| Failure::new(unread(error.reason()), error))?;
+            .map_err(|error: StoreError| Failure::new(unread::<contract::List>(error.reason()), error))?;
         fitting(list_of(list))
     }
 }
 
 /// The answer, unless it is past what the contract allows. The page only learns that the output of the server says why.
-fn fitting<O: Operation>(answer: Option<O::Answer>) -> Result<Encoded<O>, Failure> {
+fn fitting<Op: Operation>(answer: Option<Op::Answer>) -> Result<Encoded<Op>, Failure> {
     let does_not_fit = |cause: Box<dyn Error + Send + Sync>| {
         let message = "The task data does not fit what this version can display; its output names the cause.";
-        Failure::new(unavailable(message), cause)
+        Failure::new(unavailable::<Op>(message), cause)
     };
-    let answer = answer.ok_or_else(|| does_not_fit("the store holds a number that no answer can name".into()))?;
+    let answer = answer.ok_or_else(|| does_not_fit("the store holds something that no answer can name".into()))?;
     bounds::check(&answer).map_err(|unbound| does_not_fit(unbound.into()))?;
     Encoded::of(&answer)
 }
 
-fn unavailable(message: &'static str) -> Refusal {
-    Refusal::of_operation::<contract::List>(Family::Unavailable, message, None)
+fn unavailable<Op: Operation>(message: &'static str) -> Refusal {
+    Refusal::of_operation::<Op>(Family::Unavailable, message, None)
 }
 
-fn unread(reason: StoreErrorReason) -> Refusal {
+fn unread<Op: Operation>(reason: StoreErrorReason) -> Refusal {
     if reason == StoreErrorReason::SchemaTooOld {
-        return unavailable(
+        return unavailable::<Op>(
             "The usage store has not been upgraded for this version yet; the engine upgrades it when it next starts.",
         );
     }
-    unavailable("Tasks could not be read from the usage store.")
+    unavailable::<Op>("Tasks could not be read from the usage store.")
 }
 
 /// Everything below is `None` for a number that the contract does not allow.
