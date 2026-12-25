@@ -67,9 +67,11 @@ const counts = (column, ...values) =>
   );
 
 /** The date is the last one of the columns, so that the counts of each line are whole. */
-const cutDates = (dates) => {
+const cutDates = (dates, after = () => '') => {
   const columns = [...COLUMNS.slice(1), 'Date'];
-  const starts = dates.flatMap((date) => Array.from(date, (_none, index) => date.slice(0, index + 1)));
+  const starts = dates.flatMap((date) =>
+    Array.from(date, (_none, index) => date.slice(0, index + 1) + after(date.slice(index + 1))),
+  );
   const lines = [...new Set(starts)].map((start) => line({ Date: start }, columns));
   return [columns.join(','), ...lines].join('\n');
 };
@@ -268,6 +270,21 @@ export const fixedHomes = () => [
     pass([database(), file('a', cutDates(['2026-10-14T08:31:45.678Z', '1999-12-31T08:31:45+02:00']))], {
       files: named('a'),
     }),
+  ),
+  home(
+    'dates with a zero byte',
+    pass(
+      [
+        database(),
+        file(
+          'a',
+          cutDates(['2026-10-14T08:31:45.678Z'], (rest) => `\u0000${rest}`),
+        ),
+      ],
+      {
+        files: named('a'),
+      },
+    ),
   ),
   one('models', [
     line({ Model: '' }),
@@ -493,9 +510,14 @@ const requestOf = () => {
     User: pick(['one@example.com', 'one@example.com', 'x']),
   };
 };
-/** What a person, a spreadsheet or a disk may do to an export. */
+/**
+ * What a person, a spreadsheet or a disk may do to an export. No line breaks within the seconds of a date: for JavaScript
+ * the rest, as `5.678Z`, is a date of another century, and the Rust collector takes it for none.
+ */
 const spoiled = (text) => {
-  const place = below(text.length + 1);
+  const somewhere = below(text.length + 1);
+  const inDate = text.slice(somewhere).match(/^[:.\d]+Z/)?.[0] ?? '';
+  const place = somewhere + inDate.length;
   return pick([
     text.slice(0, place),
     `${text.slice(0, place)}${pick(['"', ',', '\n', '\r', '$', ' ', 'é', '\u0000', '-'])}${text.slice(place)}`,

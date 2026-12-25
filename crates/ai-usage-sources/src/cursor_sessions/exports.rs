@@ -185,6 +185,8 @@ impl Lines<'_> {
         if self.user.is_some_and(|wanted| wanted != user) {
             return Line::Nothing;
         }
+        // For JavaScript a date ends at a zero byte, which a disk may have put there.
+        let date = date.split_once('\0').map_or(date, |(date, _)| date);
         let at = instant_ms_in(date, self.zone).or_else(|| cut_date(date, self.zone));
         let Some(at) = at.and_then(Instant::from_ms) else {
             return Line::Nonsense;

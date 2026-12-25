@@ -51,6 +51,9 @@ const collect = async (home, { directory, files, rules, user }) => {
     return prepareMergeRow(toSerializedMergeRow(stripProjectPath(named), MACHINE));
   };
   const { retiredSourceSessionIds, rows, sourceTurns, supersededSessionlessRows, warnings } = collected;
+  if (retiredSourceSessionIds.length > 0) {
+    throw new Error('A Session of Cursor was retired');
+  }
   const turnOf = ({ atMs, costActual, costQuota, key, model, tokCr, tokCw, tokIn, tokOut }) =>
     JSON.stringify([
       [key, atMs, model, [tokIn, tokOut, tokCr, tokCw]],
@@ -63,7 +66,6 @@ const collect = async (home, { directory, files, rules, user }) => {
     leadMs: sourceTurns.sessionLeadMs,
   };
   return {
-    retired: retiredSourceSessionIds,
     rows: rows.map((row) => JSON.stringify(prepared(row).row)),
     told: {
       reproduced: (supersededSessionlessRows ?? []).map(({ row, supersededBy }) => [row, supersededBy].map(digestOf)),
