@@ -261,6 +261,14 @@ bun crates/ai-usage-store-writer/tests/typescript/branches.js golden
 cargo test --package ai-usage-store-writer --test branches -- --include-ignored
 ```
 
+The same after a change to `work-thread-seeding.ts`, `work-thread-waits.ts` or `work-thread-session-evidence.ts`, which
+give pull requests to tasks:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/pull-request-tasks.js golden
+cargo test --package ai-usage-store-writer --test pull_request_tasks -- --include-ignored
+```
+
 After a change to `session-launch-edge-store.ts` there:
 
 ```sh
