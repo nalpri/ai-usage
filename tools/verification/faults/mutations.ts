@@ -1,5 +1,6 @@
 import { CLI_MUTATIONS } from './cli';
 import { CODEX_MUTATIONS } from './codex';
+import { CODEX_QUOTA_MUTATIONS } from './codex-quotas';
 import { COLLECTION_MUTATIONS } from './collection';
 import { CONFIG_MUTATIONS } from './config';
 import { DELEGATION_MUTATIONS } from './delegation';
@@ -33,6 +34,7 @@ export const MUTATIONS: readonly Mutation[] = [
   ...DESKTOP_MUTATIONS,
   ...RTK_MUTATIONS,
   ...SKILL_MUTATIONS,
+  ...CODEX_QUOTA_MUTATIONS,
   ...SESSION_MUTATIONS,
   ...REFUSED_STORE_MUTATIONS,
   ...FILE_TRANSFER_MUTATIONS,

@@ -500,11 +500,46 @@
       "packet": "C3",
       "source": "docs/mcp.md",
       "statement": "An answer over 192 KiB becomes a fixed error that holds none of it"
+    },
+    "quota.history-counts-once": {
+      "evidence": [
+        "collection.codex-quotas/what-a-reading-says",
+        "collection.codex-quotas/lines-without-a-reading",
+        "collection.codex-quotas/as-old-as-is-read",
+        "collection.codex-quotas/growing-rollout",
+        "collection.codex-quotas/rollout-written-anew",
+        "collection.codex-quotas/compressed-rollout"
+      ],
+      "packet": "Q",
+      "source": "packages/local-collectors/src/codex-quota-history.ts",
+      "statement": "A reading that Codex left in a rollout is stored once, also when the rollout grows, is compressed or is written anew"
+    },
+    "quota.history-is-read-in-parts": {
+      "evidence": [
+        "collection.codex-quotas/twenty-rollouts-at-a-time",
+        "collection.codex-quotas/two-mebibytes-at-a-time",
+        "collection.codex-quotas/archive-that-cannot-be-read"
+      ],
+      "packet": "Q",
+      "source": "packages/local-collectors/src/codex-quota-history.ts",
+      "statement": "One collection reads at most twenty rollouts and two mebibytes, and the next one goes on where it ended"
+    },
+    "quota.codex-itself-comes-first": {
+      "evidence": ["collection.codex-quotas/codex-itself-comes-first"],
+      "packet": "Q",
+      "source": "packages/usage-engine-runtime/src/provider-quota-refresh.ts",
+      "statement": "What Codex says itself stays shown whatever its rollouts tell, and they are read also when it says nothing"
+    },
+    "quota.history-repeats-nothing-else": {
+      "evidence": ["collection.codex-quotas/what-was-asked-is-not-repeated"],
+      "packet": "Q",
+      "source": "packages/local-machine/src/internal/codex-history.ts",
+      "statement": "What else a rollout says is in no output, log, cache or store when its limits are read"
     }
   },
   "counts": {
     "cases": {
-      "covered": 238,
+      "covered": 249,
       "pending": 0
     },
     "cli.command": {
@@ -512,8 +547,8 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 27,
-      "pending": 38
+      "covered": 28,
+      "pending": 37
     },
     "engine.command": {
       "covered": 13,
@@ -588,7 +623,7 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 31,
+      "covered": 35,
       "pending": 32
     }
   },
@@ -947,11 +982,15 @@
       "codex.usage-limits": {
         "evidence": {
           "absent": [],
-          "degraded": [],
+          "degraded": [
+            "collection.codex-quotas/archive-that-cannot-be-read",
+            "collection.codex-quotas/codex-itself-comes-first"
+          ],
           "disabled": [],
           "healthy": [
             "quota.provider-poll/conversation",
-            "quota.provider-poll/stored-observation"
+            "quota.provider-poll/stored-observation",
+            "collection.codex-quotas/what-a-reading-says"
           ],
           "resumed": []
         },
@@ -1938,28 +1977,44 @@
       "table provider_quota_latest_heads": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.window-coverage/parity/import"]
+          "rows": [
+            "quota.window-coverage/parity/import",
+            "collection.codex-quotas/codex-itself-comes-first"
+          ]
         },
         "packet": "B3"
       },
       "table provider_quota_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.window-coverage/parity/import"]
+          "rows": [
+            "quota.window-coverage/parity/import",
+            "collection.codex-quotas/what-a-reading-says",
+            "collection.codex-quotas/lines-without-a-reading"
+          ]
         },
         "packet": "B3"
       },
       "table provider_quota_source_events": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.window-coverage/parity/import"]
+          "rows": [
+            "quota.window-coverage/parity/import",
+            "collection.codex-quotas/growing-rollout",
+            "collection.codex-quotas/compressed-rollout",
+            "collection.codex-quotas/rollout-written-anew"
+          ]
         },
         "packet": "B3"
       },
       "table provider_quota_source_state": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.provider-poll/parity/first"]
+          "rows": [
+            "quota.provider-poll/parity/first",
+            "collection.codex-quotas/twenty-rollouts-at-a-time",
+            "collection.codex-quotas/two-mebibytes-at-a-time"
+          ]
         },
         "packet": "B3"
       },
@@ -1973,7 +2028,10 @@
       "table provider_quota_windows": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.window-coverage/parity/import"]
+          "rows": [
+            "quota.window-coverage/parity/import",
+            "collection.codex-quotas/what-a-reading-says"
+          ]
         },
         "packet": "B3"
       },

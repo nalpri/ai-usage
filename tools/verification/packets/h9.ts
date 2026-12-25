@@ -1,4 +1,5 @@
 import { CODEX_MUTATIONS } from '../faults/codex';
+import { CODEX_QUOTA_MUTATIONS } from '../faults/codex-quotas';
 import { COLLECTION_MUTATIONS } from '../faults/collection';
 import { DESKTOP_MUTATIONS } from '../faults/desktop';
 import { FILE_TRANSFER_MUTATIONS } from '../faults/file-transfer';
@@ -9,6 +10,7 @@ import { RTK_MUTATIONS } from '../faults/rtk';
 import { SKILL_MUTATIONS } from '../faults/skills';
 import { collectionClaudeHistories } from '../scenarios/collection-claude-histories';
 import { collectionCodexHistories } from '../scenarios/collection-codex-histories';
+import { collectionCodexQuotas } from '../scenarios/collection-codex-quotas';
 import { collectionDesktopRegistry } from '../scenarios/collection-desktop-registry';
 import { collectionOpencodeHistories } from '../scenarios/collection-opencode-histories';
 import { collectionRtkSavings } from '../scenarios/collection-rtk-savings';
@@ -27,6 +29,7 @@ const SCENARIOS_OF_HISTORIES = [
   collectionDesktopRegistry,
   collectionRtkSavings,
   collectionSkills,
+  collectionCodexQuotas,
   reportSessionsAtScaleSmall,
   storeRefusedVersions,
   webFileTransfer,
@@ -40,6 +43,7 @@ export const h9 = definePacket(import.meta.path, [
   detectsMutations('H9.detects-desktop-mutations', DESKTOP_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-rtk-mutations', RTK_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-skill-mutations', SKILL_MUTATIONS, { isLeftOutOfFastRun: true }),
+  detectsMutations('H9.detects-codex-quota-mutations', CODEX_QUOTA_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-session-mutations', SESSION_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-refused-store-mutations', REFUSED_STORE_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-file-transfer-mutations', FILE_TRANSFER_MUTATIONS, { isLeftOutOfFastRun: true }),

@@ -4,6 +4,7 @@
   "behaviours": [
     "What a collection keeps of the histories of a coding tool: each call once, whoever copied it, and nothing it could not read without saying so",
     "In which Session a command counts with what RTK saved in it, and that what was counted stays",
+    "Which readings of its limits Codex left in its rollouts, each of them once, a part of them at a time, beside what Codex says itself",
     "Which Skills a Session was offered, read or used, told apart, and for how long that is kept",
     "What pages, searches, filters, cursors, campaigns and activity tell of a few hundred Sessions, and what they refuse",
     "What is said of a store of another version, of another shape or in pieces, which is left as it is",
@@ -16,6 +17,7 @@
     "H9.collection-desktop-registry",
     "H9.collection-rtk-savings",
     "H9.collection-skills",
+    "H9.collection-codex-quotas",
     "H9.report-sessions-at-scale-small",
     "H9.store-refused-versions",
     "H9.web-file-transfer",
@@ -25,6 +27,7 @@
     "H9.detects-desktop-mutations",
     "H9.detects-rtk-mutations",
     "H9.detects-skill-mutations",
+    "H9.detects-codex-quota-mutations",
     "H9.detects-session-mutations",
     "H9.detects-refused-store-mutations",
     "H9.detects-file-transfer-mutations"
