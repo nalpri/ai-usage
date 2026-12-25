@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{GH, Gh, SIGNED_OUT, TOKEN};
-use crate::client_answers::{instant_of, whole_number};
+use crate::client_answers::{SearchFailure, SearchOutcome, instant_of, whole_number};
 use crate::http_status::http_status;
 
 /// The most that one search gives.

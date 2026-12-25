@@ -235,7 +235,7 @@ pub fn end_waits_for_reviews(
         };
         Some((canonical(WaitKind::PullRequestReview, &look.link.key()), fact))
     });
-    end_waits(writer, machine_id, waiting, seen.collect(), now)
+    end_waits(writer, machine_id, waiting, &seen.collect::<Vec<_>>(), now)
 }
 
 /// The same for the tasks that wait for another status of an issue. One whose status is told without a look from the time
@@ -258,14 +258,14 @@ pub fn end_waits_for_issues(
         };
         Some((look.key.link(), fact))
     });
-    end_waits(writer, machine_id, waiting, seen.collect(), now)
+    end_waits(writer, machine_id, waiting, &seen.collect::<Vec<_>>(), now)
 }
 
 fn end_waits(
     writer: &mut StoreWriter,
     machine_id: &str,
     waiting: &[Waiting],
-    seen: Vec<(String, Fact)>,
+    seen: &[(String, Fact)],
     now: Timestamp,
 ) -> Result<u64, StoreError> {
     let now = Instant::from(now);
@@ -276,7 +276,7 @@ fn end_waits(
                 continue;
             }
             let mut facts = waiting.facts.clone();
-            for (key, fact) in &seen {
+            for (key, fact) in seen {
                 if *key == waiting.key && fact.looked_at <= now {
                     // Another look at the same instant was there first, and this one was not stored.
                     let stored = stored_facts(store, machine_id, waiting.kind, key, Some(fact.looked_at))?;

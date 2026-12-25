@@ -97,11 +97,7 @@ pub fn is_branch_name(name: &str) -> bool {
 pub fn jira_issues_in(branch: &str) -> Vec<&str> {
     let mut issues = Vec::new();
     for segment in branch.split('/') {
-        let is_issue = is_jira_issue(segment)
-            && segment
-                .rsplit_once('-')
-                .is_some_and(|(_, number)| number.contains(|digit| digit != '0'));
-        if is_issue && !issues.contains(&segment) {
+        if names_an_issue(segment) && !issues.contains(&segment) {
             issues.push(segment);
         }
     }
@@ -113,7 +109,13 @@ fn whole(key: &str) -> Option<&str> {
 }
 
 /// `KEY-number`
-pub(crate) fn is_jira_issue(text: &str) -> bool {
+/// Whether it is the key of an issue. `KEY-0` stands for none.
+pub(crate) fn names_an_issue(text: &str) -> bool {
+    let is_none = text.rsplit_once('-').is_none_or(|(_, number)| number.bytes().all(|digit| digit == b'0'));
+    is_jira_issue(text) && !is_none
+}
+
+fn is_jira_issue(text: &str) -> bool {
     text.split_once('-').is_some_and(|(project, number)| {
         project.len() >= 2
             && project.starts_with(|character: char| character.is_ascii_uppercase())

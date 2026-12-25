@@ -7,8 +7,8 @@
  *
  * A date in them is a text, or nothing: what else the TypeScript readers take for one is not taken by the others.
  */
-import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { answersOf, BODIES, chanceOf, datesFor, LONG, linesOf, TEXTS, variantsOf } from './variants.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
@@ -61,24 +61,7 @@ const ROW = {
 };
 
 /** What each member can be besides, by its name. */
-const DATES = [
-  '2026-07-14T10:00:00+02:00',
-  '2026-07-14T10:00:00.123456Z',
-  // The zone of the machine says which instant this is, so it is in no recorded answer.
-  ...(seed === undefined ? [] : ['2026-07-14T10:00:00']),
-  '2026-07-14T10:00Z',
-  '2026-07-14',
-  '2026-02-30T10:00:00Z',
-  '2026-07-14T24:00:00Z',
-  '2026-07-14T10:61:00Z',
-  ' 2026-07-14T10:00:00Z',
-  '2026-07-14 10:00:00Z',
-  '',
-  'x',
-  null,
-];
-const LONG = ['x'.repeat(256), 'x'.repeat(257), `${'x'.repeat(255)}🌱`, `${'é'.repeat(254)}🌱x`, '\ud83c'];
-const TEXTS = ['', ' ', 'été 🌱', ...LONG];
+const DATES = datesFor(seed === undefined);
 const COUNTS = [0, 1, 2, 3, -1, 1.5, 100, 101, 9_007_199_254_740_991, 9_007_199_254_740_992, null, '1'];
 const check = (status) => [{ state: status }];
 const run = (status, conclusion) => [{ conclusion, status }];
@@ -133,7 +116,6 @@ const MEMBERS = {
     address(`example/garden/pull/7?${'x'.repeat(4056)}`),
   ],
 };
-const OTHERS = [null, '', 'x', 7, true, {}, []];
 const DATE_NAMES = new Set(['closedAt', 'createdAt', 'mergedAt', 'submittedAt', 'updatedAt']);
 const isDated = (value) =>
   typeof value !== 'object' ||
@@ -141,22 +123,6 @@ const isDated = (value) =>
   Object.entries(value).every(([name, member]) =>
     DATE_NAMES.has(name) ? member === null || typeof member === 'string' : isDated(member),
   );
-/** Each member of it replaced by each of its values. */
-const variantsOf = (base) => {
-  const variants = [];
-  const walk = (value, put) => {
-    for (const [name, member] of Object.entries(value)) {
-      const replace = (other) =>
-        put(Array.isArray(value) ? value.with(Number(name), other) : { ...value, [name]: other });
-      variants.push(...(MEMBERS[name] ?? []).map(replace));
-      if (typeof member === 'object' && member !== null) {
-        walk(member, replace);
-      }
-    }
-  };
-  walk(base, (whole) => whole);
-  return variants;
-};
 const events = [
   ['ReopenedEvent', '2026-07-14T10:00:00Z'],
   ['ClosedEvent', '2026-07-14T10:00:00Z'],
@@ -183,9 +149,9 @@ const manyOf = (reviews, timelineItems) =>
     reviews: { nodes: many.reviews, totalCount: reviews },
     timelineItems: { nodes: many.timelineItems, totalCount: timelineItems },
   });
-const VIEWS = [VIEW, ...singleMutations(VIEW).map(([, body]) => body), ...variantsOf(VIEW)];
+const VIEWS = [VIEW, ...singleMutations(VIEW).map(([, body]) => body), ...variantsOf(VIEW, MEMBERS)];
 const DETAILS = [
-  ...[PULL_REQUEST, ...singleMutations(PULL_REQUEST).map(([, body]) => body), ...variantsOf(PULL_REQUEST)].map(
+  ...[PULL_REQUEST, ...singleMutations(PULL_REQUEST).map(([, body]) => body), ...variantsOf(PULL_REQUEST, MEMBERS)].map(
     answerOf,
   ),
   ...[null, [], [1], {}, 0, '', false].map((errors) => ({ ...answerOf(PULL_REQUEST), errors })),
@@ -205,7 +171,7 @@ const SEARCHES = [
   [ROW],
   [ROW, { ...ROW, number: 8, url: address('example/garden/pull/8') }],
   [ROW, { ...ROW, title: null }],
-  ...[...singleMutations(ROW).map(([, body]) => body), ...variantsOf(ROW)].map((row) => [row]),
+  ...[...singleMutations(ROW).map(([, body]) => body), ...variantsOf(ROW, MEMBERS)].map((row) => [row]),
   ...MEMBERS.nameWithOwner.map((name) => [
     { ...ROW, repository: { nameWithOwner: name }, url: address(`${name}/pull/7`) },
   ]),
@@ -213,26 +179,7 @@ const SEARCHES = [
     { ...ROW, number, url: address(`example/garden/pull/${String(number)}`) },
   ]),
 ];
-const BODIES = ['', ' \n', 'not json', '{"a":', 'null', '"x"', '7', '[]', '{}', '[7]', '[null]'];
-
-let state = seed ?? '';
-const random = () => {
-  state = createHash('sha256').update(state).digest('hex');
-  return Number.parseInt(state.slice(0, 12), 16) / 2 ** 48;
-};
-const pick = (values) => values[Math.floor(random() * values.length)];
-/** Some members replaced, one out of eight, and most of them by what they can be. */
-const spoilt = (value, name) => {
-  if (name !== undefined && random() < 0.06) {
-    return pick(random() < 0.85 ? (MEMBERS[name] ?? OTHERS) : OTHERS);
-  }
-  if (Array.isArray(value)) {
-    return value.map((member) => spoilt(member));
-  }
-  return typeof value === 'object' && value !== null
-    ? Object.fromEntries(Object.entries(value).map(([key, member]) => [key, spoilt(member, key)]))
-    : value;
-};
+const { pick, random, spoilt } = chanceOf(seed, MEMBERS);
 const randomDetail = () => {
   const some = (values) => values.filter(() => random() < 0.7);
   const listed = (nodes) => ({ nodes, totalCount: nodes.length + (random() < 0.2 ? 1 : 0) });
@@ -279,22 +226,18 @@ const shown = (observation, names) =>
     Object.entries(observation).filter(([name]) => (names === undefined ? !ASKED.has(name) : names.has(name))),
   );
 const DETAIL_NAMES = new Set(['history', 'outcomeMessage', 'unresolvedReviewThreads']);
-const lines = async (texts, read) =>
-  (await Promise.all(texts.map(async (text) => JSON.stringify([text, await read(text)])))).join(',\n');
 const DETAIL = JSON.stringify(answerOf(PULL_REQUEST));
 const parts = {
-  details: await lines(textsOf(details), async (told) =>
+  details: await linesOf(textsOf(details), async (told) =>
     shown(await observe(JSON.stringify(VIEW), told), DETAIL_NAMES),
   ),
-  searches: await lines(textsOf(searches), parsePullRequestSearch),
-  views: await lines(textsOf(views), async (view) => {
+  searches: await linesOf(textsOf(searches), parsePullRequestSearch),
+  views: await linesOf(textsOf(views), async (view) => {
     const observation = await observe(view, DETAIL);
     return observation.outcome === 'observed' ? shown(observation) : null;
   }),
 };
-const answers = `{\n${Object.entries(parts)
-  .map(([name, listed]) => `${JSON.stringify(name)}: [\n${listed}\n]`)
-  .join(',\n')}\n}\n`;
+const answers = answersOf(parts);
 await (seed === undefined
   ? Bun.write(path.join(import.meta.dir, 'pull-request-answers.json'), answers)
   : Bun.write(Bun.stdout, answers));

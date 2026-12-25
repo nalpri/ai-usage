@@ -272,3 +272,88 @@ pub(super) fn site_of(status: &str) -> Option<String> {
 const fn is_line_end(character: char) -> bool {
     matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use ai_usage_domain::jira_issue::comments_json;
+    use serde::Deserialize;
+    use serde_json::json;
+
+    use super::super::search::found_in;
+    use super::*;
+
+    /// Answers of `acli`, each with what the TypeScript reader makes of it.
+    #[derive(Deserialize)]
+    struct Answers {
+        searches: Vec<(String, Value)>,
+        sites: Vec<(String, Option<String>)>,
+        views: Vec<(String, Value)>,
+    }
+
+    fn read(view: &str) -> Option<Value> {
+        let key = IssueKey::new("KEY-7").unwrap();
+        let View { issue, needs_site } = View::of_answer(view, &key)?;
+        let mut told = json!({
+            "assigneeLabel": issue.assignee, "commentCount": issue.comment_count,
+            "comments": comments_json(&issue.comments).unwrap(), "parentKey": issue.parent.as_ref().map(IssueKey::as_str),
+            "sprint": issue.sprint, "status": issue.status.as_ref().map(|status| &*status.name),
+            "statusCategory": issue.status.map(|status| status.category.as_str()), "summary": issue.summary,
+            "updatedAt": issue.updated_at,
+        });
+        // One of these that says nothing is left out, and is no `null`.
+        if let Some(address) = issue.address {
+            told["url"] = address.into();
+        }
+        if needs_site {
+            told["browserSiteRequired"] = true.into();
+        }
+        Some(told)
+    }
+
+    fn compare(answers: &str) {
+        let Answers { searches, sites, views } = json_input::from_str(answers).unwrap();
+        for (view, expected) in views {
+            assert_eq!(read(&view).unwrap_or_default(), expected, "{view}");
+        }
+        for (search, expected) in searches {
+            let found = found_in(&search).map(|found| found.keys);
+            let keys = expected.get("keys").and_then(Value::as_array).map(|keys| {
+                let mut each: Vec<IssueKey> = Vec::new();
+                for key in keys.iter().filter_map(|key| IssueKey::new(key.as_str()?)) {
+                    if !each.contains(&key) {
+                        each.push(key);
+                    }
+                }
+                each
+            });
+            assert_eq!(found, keys, "{search}");
+        }
+        for (status, expected) in sites {
+            assert_eq!(site_of(&status), expected, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn an_answer_of_acli_is_read_as_the_typescript_reader_reads_it() {
+        compare(include_str!("../../tests/golden/jira-issue-answers.json"));
+    }
+
+    #[test]
+    #[ignore = "needs the dependencies of the TypeScript application"]
+    fn other_answers_are_read_alike() {
+        let seed = std::env::var("SEED").unwrap_or_else(|_| std::process::id().to_string());
+        eprintln!("SEED={seed}");
+        let generator = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/make-jira-issue-answers.js");
+        let home = tempfile::TempDir::new().unwrap();
+        let made = std::process::Command::new("bun")
+            .arg(generator)
+            .args([&seed, "3000"])
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        compare(std::str::from_utf8(&made.stdout).unwrap());
+    }
+}

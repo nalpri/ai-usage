@@ -7,6 +7,7 @@ use serde::Serialize;
 use url::Url;
 
 use crate::instant::Instant;
+use crate::unseen::Unseen;
 use crate::text::{is_longer, trimmed};
 use crate::work_link::is_pull_request_key;
 

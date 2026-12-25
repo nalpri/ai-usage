@@ -7,7 +7,7 @@
 mod checkpoint;
 mod known;
 
-use ai_usage_domain::jira_issue::{Comment, IssueLook, comments_json};
+use ai_usage_domain::jira_issue::{Comment, IssueKey, IssueLook, comments_json};
 use ai_usage_store::{StoreError, StoreFailure};
 use rusqlite::{Connection, params};
 
@@ -65,7 +65,7 @@ fn insert(store: &Connection, look: &IssueLook) -> Result<(), StoreFailure> {
             found.and_then(|found| found.updated_at).map(|at| at.to_string()),
             found.and_then(|found| found.assignee.as_ref()),
             found.and_then(|found| found.sprint.as_ref()),
-            found.and_then(|found| found.parent.as_ref()).map(|key| key.as_str()),
+            found.and_then(|found| found.parent.as_ref()).map(IssueKey::as_str),
             found.and_then(|found| found.comment_count),
             comments,
             found.and_then(|found| found.address.as_ref()),

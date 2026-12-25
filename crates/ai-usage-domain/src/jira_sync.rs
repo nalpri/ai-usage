@@ -113,7 +113,7 @@ impl Scope {
 
     /// What is to be looked at now, given what the question was answered with. Those that nobody has tried yet come
     /// first, and those whose last look failed come last.
-    pub fn plan(self, question: Question, changes: Changes, last: &LastLooks, now: Instant) -> Checkpoint {
+    pub fn plan(self, question: Question, changes: &Changes, last: &LastLooks, now: Instant) -> Checkpoint {
         let Self { previous, followed, .. } = self;
         let is_known = |key: &IssueKey| previous.as_ref().is_some_and(|previous| previous.known.contains(key));
         let missing = followed.iter().filter(|key| !(last.told.contains(key) && is_known(key)));
@@ -247,17 +247,17 @@ mod tests {
             are_incomplete,
         };
         let since = Question::ChangedSince(at(0));
-        let plan = scope().plan(since, changes(false), &last, at(5));
+        let plan = scope().plan(since, &changes(false), &last, at(5));
         // 5 is told of, and nobody knew it.
         assert_eq!(plan.pending, keys(&[3, 4, 5, 7, 2, 6]));
         assert_eq!((plan.checked_through, plan.full_check_at), (at(5), at(-60)));
         assert_eq!(plan.known, keys(&[2, 3, 1, 4, 5, 6, 7]));
-        let plan = scope().plan(since, changes(true), &last, at(5));
+        let plan = scope().plan(since, &changes(true), &last, at(5));
         assert_eq!((plan.checked_through, plan.full_check_at), (at(0), at(-60)));
-        let plan = scope().plan(Question::None, Changes::default(), &last, at(1));
+        let plan = scope().plan(Question::None, &Changes::default(), &last, at(1));
         assert_eq!(plan.pending, keys(&[2, 3, 5, 6, 7]));
         assert_eq!((plan.checked_through, plan.full_check_at), (at(0), at(-60)));
-        let plan = scope().plan(Question::All, Changes::default(), &last, at(5));
+        let plan = scope().plan(Question::All, &Changes::default(), &last, at(5));
         assert_eq!(plan.pending, keys(&[2, 3, 1, 4, 5, 6, 7]));
         assert_eq!((plan.checked_through, plan.full_check_at), (at(5), at(5)));
     }

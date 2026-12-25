@@ -6,6 +6,7 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::pull_request::{
     Checks, History, Milestone, MilestoneKind, PullRequest, PullRequestLink, PullRequestLook, Role, State,
 };
+use ai_usage_domain::unseen::Unseen;
 use serde::Deserialize;
 
 #[derive(Clone, Deserialize)]

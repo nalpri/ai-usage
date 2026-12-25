@@ -11,7 +11,7 @@ use crate::instant::Instant;
 use crate::json_output;
 use crate::text::{CutText, is_longer, trimmed};
 use crate::unseen::Unseen;
-use crate::work_link;
+use crate::work_link::names_an_issue;
 
 /// The issues that one run looks at.
 pub const MAX_LOOKS: usize = 20;
@@ -38,7 +38,7 @@ pub struct IssueKey(String);
 impl IssueKey {
     /// `None` when the text is no such key as it stands.
     pub fn new(text: &str) -> Option<Self> {
-        let is_key = !is_longer(text, MAX_SHORT) && work_link::is_jira_issue(text);
+        let is_key = !is_longer(text, MAX_SHORT) && names_an_issue(text);
         is_key.then(|| Self(text.to_owned()))
     }
 
