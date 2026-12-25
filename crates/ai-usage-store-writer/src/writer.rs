@@ -31,20 +31,6 @@ pub struct StoreWriter {
     held: StoreIdentity,
 }
 
-/// The files that a [`StoreWriter`] has open.
-#[derive(Clone, Debug)]
-pub(crate) struct HeldFiles {
-    path: PathBuf,
-    held: StoreIdentity,
-}
-
-impl HeldFiles {
-    /// Whether they are still what the path of the store names, and open to nobody but their user.
-    pub(crate) fn are_unchanged(&self) -> bool {
-        private_files::absolute(&self.path).is_ok_and(|path| private_files::require_unchanged(&path, self.held).is_ok())
-    }
-}
-
 impl StoreWriter {
     /// Opens the store, and makes it when there is none: the directory with mode 0700, the files with mode 0600, and the
     /// schema of this version. A newer store is refused.
@@ -77,11 +63,9 @@ impl StoreWriter {
         })
     }
 
-    pub(crate) fn files(&self) -> HeldFiles {
-        HeldFiles {
-            path: self.path.clone(),
-            held: self.held,
-        }
+    /// The files that it has open.
+    pub(crate) const fn held(&self) -> StoreIdentity {
+        self.held
     }
 
     pub fn path(&self) -> &Path {

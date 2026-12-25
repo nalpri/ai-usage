@@ -18,13 +18,14 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use crate::events;
 use crate::private_directory::{self, PrivateDirectoryError};
 use crate::private_file::{self, Identity, identity, is_closed_to_others, is_own};
+use crate::recovery::InUse;
 
 const HANDOFF: &str = ".upload";
 
 pub(crate) struct HandedFiles {
     inbox: PathBuf,
-    /// Where the engine keeps something itself. Somebody may have told it to keep its store under the name of such a file.
-    in_use: Vec<PathBuf>,
+    /// Somebody may have told the engine to keep its store under the name of such a file.
+    in_use: InUse,
     log: EventLog,
     turn: Arc<Mutex<()>>,
     working_directory: PathBuf,
@@ -69,7 +70,7 @@ impl Document {
 }
 
 impl HandedFiles {
-    pub(crate) fn new(paths: &RuntimePaths, in_use: Vec<PathBuf>, log: EventLog) -> Self {
+    pub(crate) fn new(paths: &RuntimePaths, in_use: InUse, log: EventLog) -> Self {
         Self {
             inbox: paths.inbox.clone(),
             in_use,
@@ -109,6 +110,7 @@ impl HandedFiles {
         let is_gone = self
             .handed(handoff_id.as_str())
             .is_ok_and(|path| match std::fs::symlink_metadata(&path) {
+                Ok(found) if self.in_use.has(&path, &found) => false,
                 Ok(found) => private_file::remove(&path, read.unwrap_or_else(|| identity(&found))),
                 Err(error) => error.kind() == io::ErrorKind::NotFound,
             });
@@ -120,19 +122,17 @@ impl HandedFiles {
 
     fn handed(&self, id: &str) -> Result<PathBuf, HandedFileError> {
         private_directory::check(&self.inbox)?;
-        let path = self.inbox.join(format!("{id}{HANDOFF}"));
-        if self.in_use.contains(&path) {
-            Err(HandedFileError::Unsafe)
-        } else {
-            Ok(path)
-        }
+        Ok(self.inbox.join(format!("{id}{HANDOFF}")))
     }
 
+    /// A file of the store is not even opened: a program that closes a file loses all its locks on it, those of SQLite too.
     fn read(&self, input: &FileInput) -> Result<Document, HandedFileError> {
         match input {
             FileInput::InboxHandoff { handoff_id } => {
                 let path = self.handed(handoff_id.as_str())?;
-                read_whole(&path, |file| is_single(file) && is_closed_to_others(file))
+                read_whole(&path, |file| {
+                    is_single(file) && is_closed_to_others(file) && !self.in_use.has(&path, file)
+                })
             }
             FileInput::OperatorFile { file_path } => {
                 let path = resolve_from(&self.working_directory, Path::new(file_path));
@@ -140,7 +140,7 @@ impl HandedFiles {
                 if !std::fs::symlink_metadata(directory)?.is_dir() {
                     return Err(HandedFileError::Unsafe);
                 }
-                read_whole(&path, is_single)
+                read_whole(&path, |file| is_single(file) && !self.in_use.is_of_store(file))
             }
         }
     }
@@ -207,6 +207,7 @@ pub(crate) mod tests {
     use ai_usage_control::identity::HandoffId;
 
     use super::*;
+    use crate::recovery::tests::paths;
 
     /// A machine with an inbox and a place of its own files.
     pub(crate) struct Place {
@@ -217,18 +218,10 @@ pub(crate) mod tests {
     impl Place {
         pub(crate) fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
-            let place = root.path().canonicalize().unwrap();
-            let inbox = place.join("state/inbox");
-            private_directory::ensure(&inbox).unwrap();
-            let files = HandedFiles {
-                in_use: vec![inbox.join("store.upload")],
-                working_directory: place,
-                ..nowhere(inbox)
-            };
-            Self {
-                root,
-                files: Arc::new(files),
-            }
+            let paths = paths(&root.path().canonicalize().unwrap());
+            private_directory::ensure(&paths.inbox).unwrap();
+            let files = files_of(&paths, &paths.database);
+            Self { root, files }
         }
 
         fn path(&self, name: &str) -> PathBuf {
@@ -273,19 +266,16 @@ pub(crate) mod tests {
         }
     }
 
-    fn nowhere(inbox: PathBuf) -> HandedFiles {
-        HandedFiles {
-            inbox,
-            in_use: Vec::new(),
-            log: EventLog::none(),
-            turn: Arc::default(),
-            working_directory: "/nowhere".into(),
-        }
+    /// Those of an engine that opened the store at `opened`.
+    fn files_of(paths: &RuntimePaths, opened: &Path) -> Arc<HandedFiles> {
+        let in_use = InUse::of(paths, None, opened);
+        Arc::new(HandedFiles::new(paths, in_use, EventLog::none()))
     }
 
     /// For commands without a file.
     pub(crate) fn no_files() -> Arc<HandedFiles> {
-        Arc::new(nowhere("/nowhere".into()))
+        let paths = paths(Path::new("/nowhere"));
+        files_of(&paths, &paths.database)
     }
 
     fn private(path: &Path, bytes: &[u8]) {
@@ -346,11 +336,25 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn what_the_engine_keeps_in_its_inbox_is_no_file_for_it() {
-        let place = Place::new();
+        let mut place = Place::new();
         let command = place.hand("store", b"rows");
-        assert_eq!(place.text(&command).await, Err(HandedFileError::Unsafe.to_string()));
-        place.files.discard(&command);
-        assert_eq!(place.waiting(), ["store.upload"]);
+        let store = place.path("state/inbox/store.upload");
+        std::fs::create_dir(place.path("elsewhere")).unwrap();
+        symlink(place.path("state/inbox"), place.path("linked")).unwrap();
+        let mut paths = paths(&place.root.path().canonicalize().unwrap());
+        paths.database = place.path("linked/store.upload");
+        for is_link_moved in [false, true] {
+            if is_link_moved {
+                std::fs::remove_file(place.path("linked")).unwrap();
+                symlink(place.path("elsewhere"), place.path("linked")).unwrap();
+            }
+            place.files = files_of(&paths, &store);
+            for command in [&command, &operator_file(store.to_str().unwrap())] {
+                assert_eq!(place.text(command).await, Err(HandedFileError::Unsafe.to_string()));
+                place.files.discard(command);
+                assert_eq!(place.waiting(), ["store.upload"], "{is_link_moved}");
+            }
+        }
     }
 
     #[tokio::test]

@@ -37,6 +37,7 @@ use crate::merges::Merges;
 use crate::own_machine::OwnMachine;
 use crate::publication::Publisher;
 use crate::publication::demand::Publications;
+use crate::recovery::InUse;
 use crate::rendezvous_file::{PublishedRendezvous, RendezvousFileError};
 use crate::report::{self, Cleanup, Phase, StartupFailure};
 use crate::schedule::state::State;
@@ -367,12 +368,10 @@ impl Runtime {
         });
         let recovered = unless_stuck(stopping, recovered).await.ok_or(StartupFailure::Unnamed)?;
         recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
-        let (places, logs) = (
-            paths.clone(),
-            environment.get(log_settings::DIRECTORY).map(PathBuf::from),
-        );
+        let (places, opened) = (paths.clone(), store.clone());
+        let logs = environment.get(log_settings::DIRECTORY).map(PathBuf::from);
         let removing = blocking(stopping, move || {
-            let in_use = recovery::places_in_use(&places, logs.as_deref());
+            let in_use = InUse::of(&places, logs.as_deref(), opened.database());
             recovery::remove_leftovers(&places, &in_use, now).map(|removed| (removed, in_use))
         });
         let (removed, in_use) = finished(removing.await, Phase::Recovery)?;
@@ -443,6 +442,7 @@ impl Runtime {
             configuration: ConfigurationWriter::new(*clock, ConfigFiles::of(paths)),
             merges: Merges {
                 clock: *clock,
+                database: paths.database.clone(),
                 files: Arc::clone(&files),
                 machine: machine.clone(),
                 store: store.clone(),

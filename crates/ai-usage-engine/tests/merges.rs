@@ -5,6 +5,7 @@ mod handed;
 mod story;
 mod support;
 
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::pin::pin;
 use std::time::{Duration, Instant};
@@ -149,6 +150,29 @@ async fn a_file_of_another_machine_is_previewed_and_taken_in_once() {
     let of_merges = |line: &&String| line.contains("-merge\"");
     assert_eq!(events.iter().filter(of_merges).count(), 8);
     assert!(events.iter().all(|line| !line.contains(MARK)));
+}
+
+/// The engine goes on with the store that it opened. Whoever confirms means the one that the path leads to.
+#[tokio::test]
+async fn a_file_is_not_taken_in_while_the_path_of_the_store_leads_elsewhere() {
+    let mut machine = Machine::new(&answering());
+    machine.database = "linked/store/usage.sqlite";
+    let (link, away) = (machine.path("linked"), machine.path("away"));
+    symlink(machine.path(""), &link).unwrap();
+    let engine = machine.serve().await;
+    let text = file(3, 1);
+    let previewed = preview(&machine, hand(&machine, "one", &text)).await.unwrap();
+    let (token, digest) = (&previewed.confirmation_token, &previewed.document_digest);
+
+    std::fs::rename(&link, &away).unwrap();
+    let refused = confirm(&machine, hand(&machine, "one", &text), token, digest).await;
+    assert_eq!(refused.unwrap_err().0, ErrorCode::PreviewStale.as_str());
+    assert_eq!(pass_of(&machine.path(STORE), 3), 0);
+    std::fs::rename(&away, &link).unwrap();
+    let taken_in = confirm(&machine, hand(&machine, "one", &text), token, digest).await;
+    assert_eq!(taken_in, Ok(Output::None));
+    assert_eq!(pass_of(&machine.path(STORE), 3), 1);
+    assert_eq!(engine.stop().await.0, Some(0));
 }
 
 /// The file is what the other machine has. That a report of all of it cannot be made is told, and takes nothing back.
