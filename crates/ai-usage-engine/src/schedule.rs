@@ -606,9 +606,13 @@ impl Scheduler {
 
     fn start_run(&mut self, &QueuedRun { job, trigger }: &QueuedRun, lane: Lane) {
         let now = self.clock.now();
-        // What RTK saved in Sessions that changed belongs to the last publication too.
-        let is_needed = trigger == Trigger::Dependency || self.is_awaited(job.source);
-        if self.closing.is_cancelled() && !is_needed {
+        // What RTK saved in Sessions that changed belongs to the last publication too, unless it was only due.
+        let is_for_publication = match trigger {
+            Trigger::Dependency => true,
+            Trigger::Manual => job.source == SourceId::RtkSavings && self.state.holds_publication(),
+            Trigger::Cadence | Trigger::Detection => false,
+        };
+        if self.closing.is_cancelled() && !is_for_publication && !self.is_awaited(job.source) {
             self.state.withdraw(job, now);
             self.release(job.source, None);
             return;
@@ -638,11 +642,6 @@ impl Scheduler {
 
     /// Publishes, unless something else is about to change the report again and nobody asked for it now.
     fn start_publication(&mut self, patience: u8) {
-        if self.state.holds_publication() {
-            self.state.withdraw_publication(self.clock.now());
-            self.has_held_publication = true;
-            return;
-        }
         if let Some(patience) = patience.checked_sub(1)
             && !self.state.publications().has_request()
             && let Some(wait) = self.wait_for_others()
@@ -653,6 +652,12 @@ impl Scheduler {
                 let at = Instant::now() + wait;
                 self.publication_due = Some(PublicationDue { at, patience });
             }
+            return;
+        }
+        // Only now: one that is held begins anew, and Sessions that change at each run would keep it back for ever.
+        if self.state.holds_publication() {
+            self.state.withdraw_publication(self.clock.now());
+            self.has_held_publication = true;
             return;
         }
         self.lane(Lane::Heavy).is_running = true;

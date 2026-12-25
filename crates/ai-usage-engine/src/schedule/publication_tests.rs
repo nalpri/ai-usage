@@ -574,3 +574,55 @@ async fn a_publication_goes_on_to_its_end_when_the_engine_stops() {
         (false, false, 0)
     );
 }
+
+/// Sessions that change at each run, and an RTK that takes longer than they stay as they are.
+#[tokio::test(start_paused = true)]
+async fn sessions_that_never_rest_are_published_all_the_same() {
+    use SourceId::{ClaudeSessions, RtkSavings};
+    let cadence = ClaudeSessions.definition().cadence;
+    let (reports, order) = (reports([]), Arc::default());
+    let rtk = noted(RtkSavings, 61, false, &order);
+    let sources = vec![Arc::clone(&rtk), noted(ClaudeSessions, 0, true, &order)];
+    let scheduled = publishing(&reports, sources).await;
+    pass(100 * cadence).await;
+    // The report has two runs of the Sessions each time, as with the TypeScript engine.
+    let (asked, published) = (rtk.started(), reports.count());
+    assert!(
+        published.abs_diff(asked / 2) <= 2,
+        "{published} reports, RTK asked {asked} times"
+    );
+
+    // Somebody asks while RTK runs, once the Sessions are due behind it.
+    pass(Duration::from_secs(1)).await;
+    let asking = tokio::time::timeout(4 * cadence, scheduled.ask(Demand::Publish));
+    assert!(asking.await.is_ok(), "nobody is answered");
+}
+
+/// Somebody asked for every source and is gone. Then Sessions changed, and RTK is still to be asked about them.
+#[tokio::test(start_paused = true)]
+async fn an_engine_that_ends_asks_rtk_though_whoever_wanted_it_is_gone() {
+    use SourceId::{ClaudeSessions, CodexSessions, RtkSavings};
+    let seconds = Duration::from_secs;
+    let (reports, order) = (reports([]), Arc::default());
+    let rtk = noted(RtkSavings, 3, false, &order);
+    let sources = vec![
+        noted(ClaudeSessions, 2, true, &order),
+        noted(CodexSessions, 2, false, &order),
+        Arc::clone(&rtk),
+    ];
+    let scheduled = publishing(&reports, sources).await;
+    pass(seconds(30)).await;
+    let (asked, published) = (rtk.started(), reports.count());
+    let of_all = scheduled.schedule.demand(Demand::RunAllEnabled).await.unwrap();
+    // Codex runs then.
+    pass(seconds(3)).await;
+    drop(of_all);
+    let publishing = tokio::time::timeout(seconds(20), scheduled.ask(Demand::Publish));
+    let (is_published, ()) = tokio::join!(publishing, async {
+        pass(MOMENT).await;
+        assert_eq!(scheduled.entry(RtkSavings).lifecycle, Lifecycle::Queued);
+        scheduled.closing.cancel();
+    });
+    assert!(is_published.is_ok(), "nobody made it");
+    assert_eq!((rtk.started(), reports.count()), (asked + 1, published + 1));
+}
