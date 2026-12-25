@@ -108,6 +108,7 @@ mod tests {
         assert!(source.detect().is_detected());
         let (run, _progress) = run_of(SOURCE);
         assert_eq!(Arc::clone(&source).run(run).await.unwrap().output_count, 0);
+        assert_eq!(asked(&machine), [(String::new(), true, None)]);
         // Its place is taken by something else, which is no reason to say that there is no history.
         fs::write(machine.path(".codex/sessions"), "").unwrap();
         let (run, _progress) = run_of(SOURCE);
@@ -187,11 +188,6 @@ mod tests {
     async fn what_a_session_asked_is_stored_and_makes_no_other_report() {
         let machine = Fixture::new().await;
         let source = Arc::new(CodexSessions::new(Arc::clone(&machine.host)));
-        fs::create_dir(machine.path(".codex")).unwrap();
-        let (run, _progress) = run_of(SOURCE);
-        assert!(!Arc::clone(&source).run(run).await.unwrap().has_changed);
-        assert_eq!(asked(&machine), [(String::new(), true, None)]);
-
         write(&machine, &work());
         let (run, _progress) = run_of(SOURCE);
         assert!(Arc::clone(&source).run(run).await.unwrap().has_changed);
