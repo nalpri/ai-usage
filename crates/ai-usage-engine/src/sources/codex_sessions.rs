@@ -58,7 +58,7 @@ impl CodexSessions {
     }
 
     async fn collect(self: Arc<Self>, run: Run) -> RunResult {
-        let pass = codex_work::begin(&self.host).await?;
+        let pass = codex_work::begin(&self.host, &run).await?;
         let source = Arc::clone(&self);
         let read = move |now, cancellation: &CancellationToken| source.read(pass, now, cancellation);
         collect(SOURCE, &self.host, run, &self.memory, read).await
