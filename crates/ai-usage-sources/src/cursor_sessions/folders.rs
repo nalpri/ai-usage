@@ -183,8 +183,8 @@ mod tests {
 
     use super::*;
 
-    /// What `fileURLToPath(new URL(address))` gives in Bun 1.4.4, on Linux. Two differ, and Cursor writes neither: `file:///C|/x`
-    /// is `/C:/x` there, and `file:////x` is `//x`.
+    /// What `fileURLToPath(new URL(address))` gives in Bun 1.4.4, on Linux. Three kinds differ, and Cursor writes none of
+    /// them: `file:///C|/x` is `/C:/x` there, `file:////x` is `//x`, and `file:///work/C:/..` is `/work/`.
     #[test]
     fn an_address_spells_a_path_of_this_machine_or_none() {
         for (address, expected) in [

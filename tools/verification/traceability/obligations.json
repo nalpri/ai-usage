@@ -503,11 +503,62 @@
       "packet": "C3",
       "source": "docs/mcp.md",
       "statement": "An answer over 192 KiB becomes a fixed error that holds none of it"
+    },
+    "quota.history-counts-once": {
+      "evidence": [
+        "collection.codex-quotas/what-a-reading-says",
+        "collection.codex-quotas/when-a-reading-was",
+        "collection.codex-quotas/lines-without-a-reading",
+        "collection.codex-quotas/readings-that-say-the-same",
+        "collection.codex-quotas/as-old-as-is-read",
+        "collection.codex-quotas/which-rollouts-are-read",
+        "collection.codex-quotas/growing-rollout",
+        "collection.codex-quotas/rollout-written-anew",
+        "collection.codex-quotas/compressed-rollout"
+      ],
+      "packet": "Q",
+      "source": "packages/local-collectors/src/codex-quota-history.ts",
+      "statement": "A reading that Codex left in a rollout is stored once, also when the rollout grows or is compressed. One that is written anew gives only what stands where nothing was read before"
+    },
+    "quota.history-is-read-in-parts": {
+      "evidence": [
+        "collection.codex-quotas/twenty-rollouts-at-a-time",
+        "collection.codex-quotas/two-mebibytes-at-a-time",
+        "collection.codex-quotas/archive-that-cannot-be-read",
+        "collection.codex-quotas/place-that-another-version-left",
+        "collection.codex-quotas/nothing-new-changes-nothing"
+      ],
+      "packet": "Q",
+      "source": "packages/local-collectors/src/codex-quota-history.ts",
+      "statement": "One collection gets on by at most twenty rollouts and two mebibytes, and beyond these only by the rest of the archive or of the line that it is at. The next one goes on where it ended, and one that finds nothing new changes nothing"
+    },
+    "quota.old-readings-are-thinned": {
+      "evidence": [
+        "collection.codex-quotas/one-old-reading-of-each-hour-is-kept"
+      ],
+      "packet": "Q",
+      "source": "packages/usage-store/src/provider-quota-store.ts",
+      "statement": "Of the readings older than thirty days an engine that starts keeps the one of each hour that was stored first and the one that a machine has now, and it keeps every later one"
+    },
+    "quota.codex-itself-comes-first": {
+      "evidence": [
+        "collection.codex-quotas/when-codex-is-asked",
+        "collection.codex-quotas/codex-itself-comes-first"
+      ],
+      "packet": "Q",
+      "source": "packages/usage-engine-runtime/src/provider-quota-refresh.ts",
+      "statement": "What Codex says itself stays shown whatever its rollouts tell, and they are read also when it says nothing"
+    },
+    "quota.history-repeats-nothing-else": {
+      "evidence": ["collection.codex-quotas/what-was-asked-is-not-repeated"],
+      "packet": "Q",
+      "source": "packages/local-machine/src/internal/codex-history.ts",
+      "statement": "What else a rollout says is in no output, log, cache or store when its limits are read"
     }
   },
   "counts": {
     "cases": {
-      "covered": 322,
+      "covered": 342,
       "pending": 0
     },
     "cli.command": {
@@ -515,8 +566,8 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 36,
-      "pending": 29
+      "covered": 39,
+      "pending": 26
     },
     "engine.command": {
       "covered": 16,
@@ -591,7 +642,7 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 31,
+      "covered": 36,
       "pending": 32
     }
   },
@@ -973,13 +1024,17 @@
       "codex.usage-limits": {
         "evidence": {
           "absent": [],
-          "degraded": [],
-          "disabled": [],
+          "degraded": [
+            "collection.codex-quotas/archive-that-cannot-be-read",
+            "collection.codex-quotas/when-codex-is-asked"
+          ],
+          "disabled": ["collection.codex-quotas/switched-off-and-on-again"],
           "healthy": [
             "quota.provider-poll/conversation",
-            "quota.provider-poll/stored-observation"
+            "quota.provider-poll/stored-observation",
+            "collection.codex-quotas/when-codex-is-asked"
           ],
-          "resumed": []
+          "resumed": ["collection.codex-quotas/switched-off-and-on-again"]
         },
         "packet": "Q"
       },
@@ -2013,28 +2068,46 @@
       "table provider_quota_latest_heads": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.window-coverage/parity/import"]
+          "rows": [
+            "quota.window-coverage/parity/import",
+            "collection.codex-quotas/codex-itself-comes-first"
+          ]
         },
         "packet": "B3"
       },
       "table provider_quota_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.window-coverage/parity/import"]
+          "rows": [
+            "quota.window-coverage/parity/import",
+            "collection.codex-quotas/what-a-reading-says",
+            "collection.codex-quotas/lines-without-a-reading",
+            "collection.codex-quotas/readings-that-say-the-same",
+            "collection.codex-quotas/one-old-reading-of-each-hour-is-kept"
+          ]
         },
         "packet": "B3"
       },
       "table provider_quota_source_events": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.window-coverage/parity/import"]
+          "rows": [
+            "quota.window-coverage/parity/import",
+            "collection.codex-quotas/growing-rollout",
+            "collection.codex-quotas/compressed-rollout",
+            "collection.codex-quotas/rollout-written-anew"
+          ]
         },
         "packet": "B3"
       },
       "table provider_quota_source_state": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.provider-poll/parity/first"]
+          "rows": [
+            "quota.provider-poll/parity/first",
+            "collection.codex-quotas/twenty-rollouts-at-a-time",
+            "collection.codex-quotas/two-mebibytes-at-a-time"
+          ]
         },
         "packet": "B3"
       },
@@ -2048,7 +2121,10 @@
       "table provider_quota_windows": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.window-coverage/parity/import"]
+          "rows": [
+            "quota.window-coverage/parity/import",
+            "collection.codex-quotas/what-a-reading-says"
+          ]
         },
         "packet": "B3"
       },
@@ -2784,7 +2860,8 @@
           "answer": [
             "quota.window-coverage/history",
             "quota.window-coverage/complete-history",
-            "quota.two-accounts/history"
+            "quota.two-accounts/history",
+            "collection.codex-quotas/history-of-the-readings"
           ],
           "effects": [
             "quota.window-coverage/stored-read-effects",
