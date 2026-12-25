@@ -150,7 +150,7 @@ jobs:
         # one part, which tools/pr-checks-verification-parts.test.ts holds.
         # H3 and H4 use the same clean runs, and H7 some of them. H3 and H8 both
         # grow with every scenario.
-        packets: ['H3 H4 H7', 'H0 H1 H2 H5 H6 H8', 'H9', 'H10', 'H11', 'H12']
+        packets: ['H3 H4 H7', 'H0 H1 H2 H5 H6 H8', 'H9', 'H10', 'H11', 'H12', 'H13']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -243,6 +243,8 @@ jobs:
           REGISTRIES=100 cargo test --locked --package ai-usage-engine --test desktop_registries -- --ignored
           cargo test --locked --package ai-usage-sources --lib checkouts -- --ignored
           cargo test --locked --package ai-usage-store-writer --test checkouts -- --ignored
+          cargo test --locked --package ai-usage-sources --lib pull_requests -- --ignored
+          cargo test --locked --package ai-usage-store-writer --test pull_requests -- --ignored
 
   # Builds the production candidate, and opens its pages in a browser through its
   # own web server. The pages are those of the application, so a change of either
