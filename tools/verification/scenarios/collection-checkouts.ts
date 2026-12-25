@@ -165,7 +165,7 @@ export const collectionCheckouts: Scenario = {
           behind: 1,
           dirty: 1,
           modified_count: 4,
-          staged_count: 4,
+          staged_count: 5,
           untracked_count: 1,
           upstream: 'origin/main',
         }),
@@ -190,6 +190,7 @@ export const collectionCheckouts: Scenario = {
         '/': 'not-a-repository',
         apart: 'invalid',
         endless: 'invalid',
+        failed: 'invalid',
         file: 'missing',
         followed: 'not stored',
         [GONE]: 'missing',
@@ -204,6 +205,8 @@ export const collectionCheckouts: Scenario = {
         plain: 'not-a-repository',
         refused: 'invalid',
         short: 'invalid',
+        shortened: 'invalid',
+        unsigned: 'invalid',
       },
       id: caseId('what-cannot-be-told'),
       project: (observation) => {
@@ -228,6 +231,7 @@ export const collectionCheckouts: Scenario = {
           ...[
             'apart',
             'endless',
+            'failed',
             'followed',
             'hangs',
             'headless',
@@ -240,7 +244,9 @@ export const collectionCheckouts: Scenario = {
             'plain',
             'refused',
             'short',
+            'shortened',
             'unborn',
+            'unsigned',
           ],
         ].sort(),
         later: [...EVERY_TIME, 'clean', 'missing', 'undated'].sort(),
@@ -291,9 +297,9 @@ export const collectionCheckouts: Scenario = {
     },
     {
       // Neither another commit nor a count that is unknown, now or before, is a change of the counts. The date outlives the
-      // look that found it. One with an earlier clock does not move it when it comes before all that are kept, and does
-      // when it says between two of them what the later one says. The one that was away in between is compared with what
-      // it was before, and changed twice.
+      // look that found it. One with an earlier clock leaves it when it comes before the change and before all that are
+      // kept. It takes the date over when it already counts what the next one counts, and makes the next one the change
+      // when it counts otherwise. The one that was away in between is compared with what it was before, and changed twice.
       expected: {
         away: {
           first: null,
@@ -321,7 +327,8 @@ export const collectionCheckouts: Scenario = {
         ),
     },
     {
-      // The first one is kept, although the second one found a new file: nothing in the store is another one.
+      // Both told the counts. The first one is kept, although the second one found a new file: nothing in the store is
+      // another one.
       expected: { asked: ['between', 'between again'], stored: ['between'] },
       id: caseId('two-looks-at-one-moment'),
       project: (observation) => {
@@ -370,7 +377,7 @@ export const collectionCheckouts: Scenario = {
       // A branch whose name is too long to be stored counts as observed all the same. The date of a run has whole seconds,
       // although those of its looks have more.
       expected: {
-        first: ran(pass(3), 15, 10, '3 known paths no longer exist. 2 known paths are not repositories.'),
+        first: ran(pass(3), 15, 13, '3 known paths no longer exist. 2 known paths are not repositories.'),
         later: ran(pass(4), 9, 0, '1 known path no longer exists. 2 known paths are not repositories.'),
         many: ran(pass(13), 8, 0, '91 known paths no longer exist. 1 known path is not a repository.'),
         between: ran(
@@ -400,7 +407,7 @@ export const collectionCheckouts: Scenario = {
       expected: {
         disabled: state('<absent>', { outcome: 'not-run', reason: 'policy-disabled' }),
         between: state(100, { outcome: 'warning', warnings: ['checkouts-truncated: 100'] }),
-        first: state(30),
+        first: state(33),
         many: state(100),
         nothing: state(0),
       },

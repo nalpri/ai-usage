@@ -9,9 +9,13 @@ export const LONG_HEAD = 'b'.repeat(64);
 
 const BRANCH = [`# branch.oid ${HEAD}`, '# branch.head main'];
 const FOLLOWED = ['# branch.upstream origin/main', '# branch.ab +2 -1'];
-const entry = (kind: string, state: string, name: string, submodule = 'N...'): string =>
-  `${kind} ${state} ${submodule} 100644 100644 100644 ${HEAD} ${HEAD} ${name}`;
-const CONFLICT = `u UU N... 100644 100644 100644 100644 ${HEAD} ${HEAD} ${HEAD} conflict`;
+const COMMITTED = 'c'.repeat(40);
+const STAGED = 'd'.repeat(40);
+/** A changed file with what Git says of it: its modes in the commit, in the index and in the directory come first. */
+const entry = (kind: string, state: string, name: string, modes = '100644 100644 100644', submodule = 'N...'): string =>
+  `${kind} ${state} ${submodule} ${modes} ${COMMITTED} ${state.startsWith('.') ? COMMITTED : STAGED} ${name}`;
+const ADDED = `1 A. N... 000000 100644 100644 ${'0'.repeat(40)} ${STAGED} staged`;
+const CONFLICT = `u UU N... 100644 100644 100644 100644 ${COMMITTED} ${STAGED} ${HEAD} conflict`;
 
 type Files = Fixture['files'];
 
@@ -29,13 +33,15 @@ const checkout = (
 /** The most bytes of an answer of Git that are read. */
 const MOST_BYTES = 1024 * 1024;
 const NEW_FILE = '? a new file';
-/** An answer of so many bytes: one new file in each line, and one more whose name fills it up. */
+const numbered = (index: number): string => `? new ${String(index).padStart(6, '0')}`;
+/** An answer of so many bytes: another new file in each line, and one more whose name fills it up. */
 const answerOf = (bytes: number): string[] => {
   const left = bytes - [...BRANCH, ''].join('\n').length;
-  const lines = Math.floor(left / (NEW_FILE.length + 1)) - 2;
-  const last = left - lines * (NEW_FILE.length + 1) - 1;
-  // One of its letters has two bytes.
-  return [...BRANCH, ...Array.from({ length: lines }, () => NEW_FILE), `${NEW_FILE.padEnd(last - 2, 'e')}é`];
+  const each = numbered(0).length + 1;
+  const lines = Math.floor(left / each) - 2;
+  // One of its letters has two bytes, as Git writes it when it is set not to quote.
+  const last = `${numbered(lines).padEnd(left - lines * each - 3, 'e')}é`;
+  return [...BRANCH, ...Array.from({ length: lines }, (_, index) => numbered(index)), last];
 };
 /** How many new files are in the longest answer that is read. */
 export const MOST_NEW_FILES = answerOf(MOST_BYTES).length - BRANCH.length;
@@ -70,6 +76,7 @@ export const readingGit: ToolBehaviour = {
     // Later than anybody waits, but not by much.
     told({ afterMs: 6200, asked: asked('hangs'), stdoutOf: '<argument after -C>/.status' }),
     told({ asked: asked('killed'), endsBy: 'SIGTERM', stdoutOf: '<argument after -C>/.status' }),
+    told({ asked: asked('failed'), code: 1, stderr: 'error: bad index\n', stdoutOf: '<argument after -C>/.status' }),
     told({ asked: asked('refused'), code: 129, stderr: 'error: bad index\n', stdoutOf: '<argument after -C>/.status' }),
     told({ asked: asked('plain'), code: 128, stderr: 'fatal: detected dubious ownership in repository\n' }),
     told({ asked: asked('changed'), stderr: WARNINGS, stdoutOf: '<argument after -C>/.status' }),
@@ -136,15 +143,18 @@ export const LONGEST = `feat/${'é'.repeat(251)}`;
 export const FIRST: Files = {
   // Its directory for the work, not the one it was opened in.
   ...workedIn('changed', 59, { cwd: '/work/elsewhere', worktreePath: '/work/changed' }),
+  // As Git writes it, but for the last line: it names no ignored file when it is asked so. The application in use passes
+  // over one all the same.
   ...checkout('changed', [
     ...BRANCH,
     ...FOLLOWED,
     '# stash 2',
-    entry('1', 'T.', 'staged'),
-    entry('1', '.M', 'two words', 'SCMU'),
     entry('1', 'MM', '"b\\303\\264th"'),
-    entry('2', 'RM', 'R087 renamed\told'),
-    entry('2', 'C.', 'C100 copy\toriginal'),
+    entry('2', 'C.', 'C91 copy\toriginal'),
+    entry('1', 'T.', 'kind', '100644 120000 120000'),
+    entry('2', 'RM', 'R87 renamed\told'),
+    entry('1', '.M', 'two words', '160000 160000 160000', 'SCMU'),
+    entry('2', 'R.', 'R97 "\\303\\251 new"\t"\\303\\251 old"'),
     CONFLICT,
     '? new/',
     '! left out',
@@ -152,6 +162,7 @@ export const FIRST: Files = {
   // The same directory in other words, which is not looked at twice.
   ...workedIn('again', 58, { cwd: '/work/elsewhere/.././/changed/' }),
   ...onlyTwice('clean'),
+  // Git ends its lines so nowhere that this application runs, but the application in use reads them.
   ...checkout('clean', BRANCH, '2026-07-13T16:00:00Z', '\r\n'),
   // Nothing was committed yet, so nobody asks when.
   ...onlyFirst('unborn'),
@@ -177,18 +188,24 @@ export const FIRST: Files = {
   ...checkout('odd', [...BRANCH, 'x something new']),
   ...onlyFirst('short'),
   ...checkout('short', [`# branch.oid ${'a'.repeat(50)}`, '# branch.head main']),
+  ...onlyFirst('shortened'),
+  ...checkout('shortened', ['# branch.oid abc', '# branch.head main']),
   ...onlyFirst('headless'),
   ...checkout('headless', ['# branch.head main']),
   ...onlyFirst('nameless'),
   ...checkout('nameless', [`# branch.oid ${HEAD}`]),
   ...onlyFirst('refused'),
   ...checkout('refused', BRANCH),
+  ...onlyFirst('failed'),
+  ...checkout('failed', BRANCH),
   ...onlyFirst('endless'),
   ...checkout('endless', answerOf(MOST_BYTES + 1)),
   ...onlyFirst('most'),
   ...checkout('most', answerOf(MOST_BYTES), 'yesterday'),
   ...onlyFirst('apart'),
   ...checkout('apart', [...BRANCH, '# branch.upstream origin/main', '# branch.ab +2 -1 more']),
+  ...onlyFirst('unsigned'),
+  ...checkout('unsigned', [...BRANCH, '# branch.upstream origin/main', '# branch.ab 2 1']),
   // The name of its branch has a letter that is no UTF-8.
   ...onlyFirst('latin'),
   '<work>/latin/.status': {
@@ -224,8 +241,8 @@ export const LATER: Files = {
   // One count in each of the others.
   ...checkout('gardens', [...BRANCH, '# branch.upstream origin/main', '# branch.ab +3 -1']),
   ...checkout('gardens/packages/web', [...BRANCH, '# branch.upstream origin/main', '# branch.ab +2 -2']),
-  ...checkout('beds', [...BRANCH, entry('1', 'A.', 'staged')]),
-  ...checkout('fields', [...BRANCH, entry('1', '.D', 'gone')]),
+  ...checkout('beds', [...BRANCH, ADDED]),
+  ...checkout('fields', [...BRANCH, entry('1', '.D', 'gone', '100644 100644 000000')]),
   ...checkout(SECOND_CHECKOUT, [...BRANCH, NEW_FILE]),
 };
 export const NO_LONGER_THERE = ['<work>/away/.status', '<work>/detached/.status'];
