@@ -12,16 +12,19 @@ export const STATE_TABLES = `CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT
 CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);`;
 
 type Json = Readonly<Record<string, JsonValue>>;
-/** A text is kept as it is, damaged or not. */
-const keep = (table: string, key: string, value: Json | string): string =>
-  insert(table, { key, value: typeof value === 'string' ? value : JSON.stringify(value) });
+const isBytes = (value: Json | Uint8Array): value is Uint8Array => value instanceof Uint8Array;
+/** A text is kept as it is, damaged or not, and so are bytes. */
+const keep = (table: string, key: string, value: Json | string | Uint8Array): string =>
+  insert(table, { key, value: typeof value === 'string' || isBytes(value) ? value : JSON.stringify(value) });
+/** Cursor's columns take a text as bytes too. */
+export const asBytes = (value: Json): Uint8Array => new TextEncoder().encode(JSON.stringify(value));
 
 /** What Cursor knows of a conversation as a whole. */
-export const conversation = (id: string, about: Json | string): string =>
+export const conversation = (id: string, about: Json | string | Uint8Array): string =>
   keep('cursorDiskKV', `composerData:${id}`, about);
 
 /** One message of a conversation: `1` is written by a person and `2` by a model. */
-export const message = (id: string, name: string, content: Json | string): string =>
+export const message = (id: string, name: string, content: Json | string | Uint8Array): string =>
   keep('cursorDiskKV', `bubbleId:${id}:${name}`, content);
 export const question = (id: string, name: string, text: string): string => message(id, name, { type: 1, text });
 

@@ -9,6 +9,7 @@ import { cli, stepsOf } from './step-results';
 import { MACHINE, machineFiles, UNPRICED_MODEL } from './synthetic';
 import {
   answer,
+  asBytes,
   type CursorUse,
   conversation,
   conversationsOf,
@@ -51,6 +52,7 @@ const NAMES = [
   'at another place',
   'while disabled',
   'beside the engine',
+  'in bytes',
 ] as const;
 type Name = (typeof NAMES)[number];
 /** A conversation without a name is told by the first eight characters. */
@@ -159,6 +161,9 @@ const AT_FIRST = [
   }),
   told('cut', { about: '{"createdAt":17', answers: [{ input: 90 }] }),
   message(idOf('cut'), 'a-cut', '{"type":2,"tokenCount":{"inputTokens":9'),
+  conversation(idOf('in bytes'), asBytes({ createdAt: startOf('in bytes'), name: 'Kept as bytes' })),
+  message(idOf('in bytes'), 'q0', asBytes({ type: 1, text: 'A question in bytes' })),
+  message(idOf('in bytes'), 'a0', asBytes({ type: 2, tokenCount: { inputTokens: 170, outputTokens: 17 } })),
   // Neither is a question: the type only begins alike, and the other one names it alone.
   message(idOf('chosen'), 'q-other', { text: 'Not asked by anybody', type: 10 }),
   message(idOf('chosen'), 'q-inner', { inner: { type: 1 }, text: 'Not asked by anybody', type: 2 }),
@@ -186,9 +191,9 @@ const DAMAGED = databaseOf(stateOf(AT_FIRST)).fill(7, 4096);
 const FOREIGN = databaseOf('CREATE TABLE savings (id INTEGER PRIMARY KEY, data TEXT);');
 
 const HOME_OF_WORKSPACES: Fixture['files'] = {
-  // The first one that names a conversation has it. A directory may have any letter.
-  ...workspaceOf('0a', { folder: 'file:///work/the%20garden' }, [idOf('metered'), idOf('chosen')], written(0)),
-  ...workspaceOf('1b', { folder: 'file:///work/other/' }, [idOf('metered'), idOf('without counts')], written(0)),
+  // The first one that names a conversation has it, in the order of the alphabet and not in the one of the bytes.
+  ...workspaceOf('a0', { folder: 'file:///work/the%20garden' }, [idOf('metered'), idOf('chosen')], written(0)),
+  ...workspaceOf('B1', { folder: 'file:///work/other/' }, [idOf('metered'), idOf('without counts')], written(0)),
   // Neither of these is a directory of this machine.
   ...workspaceOf('2c', { folder: 'vscode-remote://ssh-remote%2Bhost/work/far' }, [idOf('alike')], written(0)),
   ...workspaceOf('3d', { workspace: 'file:///work/two.code-workspace' }, [idOf('untitled')], written(0)),
@@ -209,10 +214,14 @@ const SAVINGS = databaseOf(
     ),
   ].join('\n'),
 );
-/** A folder that is opened while Cursor runs, in pieces at first. */
+/** Two folders that are opened while Cursor runs: one in pieces at first, and one of which too much is said. */
 const LATER = '6a';
 const LATER_FOLDER = { folder: 'file:///work/later' };
 const LATER_CONVERSATIONS = [idOf('in the log'), idOf('growing')];
+const WORDY = '7b';
+const WORDY_FOLDER = { folder: 'file:///work/wordy' };
+const WORDY_CONVERSATIONS = [idOf('alike')];
+const TOO_LONG = 'x'.repeat(64 * 1024);
 
 /** Every action that collects, in the order they happen. */
 const COLLECTIONS = [
@@ -364,9 +373,11 @@ export const collectionCursorHistories: Scenario = {
         { ...ANSWERED, session: 'chosen', tokIn: 20, turns: 3 },
         { ...ANSWERED, session: 'unpriced', tokIn: 40 },
         { ...ANSWERED, session: 'unbilled', tokIn: 80 },
+        { ...ANSWERED, session: 'in bytes', tokIn: 170, tokOut: 17, turns: 1 },
       ],
       id: 'collection.cursor-histories/counts-of-a-conversation',
-      project: (observation) => shown(observation, ['metered', 'alike', 'chosen', 'unpriced', 'unbilled'], MEASURES),
+      project: (observation) =>
+        shown(observation, ['metered', 'alike', 'chosen', 'unpriced', 'unbilled', 'in bytes'], MEASURES),
     },
     {
       expected: [
@@ -500,6 +511,7 @@ export const collectionCursorHistories: Scenario = {
         },
         { ...NAMED, date: dated('growing'), model: 'cursor', name: 'It goes on', project: '', session: 'growing' },
         { ...NAMED, date: dated('forgotten'), model: 'gpt-5.3', name: 'forgotten', project: '', session: 'forgotten' },
+        { ...NAMED, date: dated('in bytes'), model: 'cursor', name: 'Kept as bytes', project: '', session: 'in bytes' },
       ],
       id: 'collection.cursor-histories/names-models-and-places',
       project: (observation) =>
@@ -532,11 +544,13 @@ export const collectionCursorHistories: Scenario = {
     },
     {
       expected: {
+        alike: changing({ first: '', repaired: 'wordy' }),
         growing: changing({ first: '', repaired: 'later' }),
         logged: changing({ open: '', repaired: 'later' }),
       },
       id: 'collection.cursor-histories/folder-opened-later',
       project: (observation) => ({
+        alike: over(observation, 'alike', 'project'),
         growing: over(observation, 'growing', 'project'),
         logged: over(observation, 'in the log', 'project'),
       }),
@@ -566,7 +580,7 @@ export const collectionCursorHistories: Scenario = {
     },
     {
       expected: {
-        ...changing({ first: { ...DETECTED, sessions: 15 }, open: { ...DETECTED, sessions: 16 } }),
+        ...changing({ first: { ...DETECTED, sessions: 16 }, open: { ...DETECTED, sessions: 17 } }),
         absent: NOT_FOUND,
         damaged: { ...DETECTED, sessions: 0 },
         disabled: { availability: 'detected', outcome: 'not-run', reason: 'policy-disabled', sessions: ABSENT },
@@ -574,7 +588,7 @@ export const collectionCursorHistories: Scenario = {
         foreign: { ...DETECTED, sessions: 0 },
         gone: NOT_FOUND,
         locked: { ...DETECTED, sessions: 0 },
-        resumed: { ...DETECTED, sessions: 17 },
+        resumed: { ...DETECTED, sessions: 18 },
       },
       id: 'collection.cursor-histories/source-states',
       project: (observation) => byCollection((action) => sourceStateIn(observation, action, SOURCE)),
@@ -589,7 +603,7 @@ export const collectionCursorHistories: Scenario = {
         foreign: ['sqlite.all: no number', ...UNREAD],
         gone: [],
         locked: ['openDatabase: no number', ...UNREAD],
-        open: ['openDatabase: no number', ...REFUSED],
+        open: ['openDatabase: no number', 'readText: no number', ...REFUSED],
       },
       id: 'collection.cursor-histories/what-was-left-out-is-said',
       project: (observation) => byCollection((action) => warningsIn(observation, action, SOURCE)),
@@ -664,13 +678,19 @@ export const collectionCursorHistories: Scenario = {
     await collect('first');
     await collect('unchanged');
     // Nothing but the folder is new, and Cursor's own database says nothing of it.
-    await write(workspaceOf(LATER, LATER_FOLDER, LATER_CONVERSATIONS, written(sequence)));
+    await write({
+      ...workspaceOf(LATER, LATER_FOLDER, LATER_CONVERSATIONS, written(sequence)),
+      ...workspaceOf(WORDY, { ...WORDY_FOLDER, note: TOO_LONG }, WORDY_CONVERSATIONS, written(sequence)),
+    });
     await collect('opened elsewhere');
 
     await write({ [`${WORKSPACES}/${LATER}/state.vscdb`]: { content: 'in pieces', modifiedAt: written(sequence) } });
     const open = await cursor([...LOGGED, ...GROWN]);
     await collect('open');
-    await write(conversationsOf(LATER, LATER_CONVERSATIONS, written(sequence)));
+    await write({
+      ...conversationsOf(LATER, LATER_CONVERSATIONS, written(sequence)),
+      ...workspaceOf(WORDY, WORDY_FOLDER, WORDY_CONVERSATIONS, written(sequence)),
+    });
     await collect('repaired');
     await open.close();
 
