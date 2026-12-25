@@ -32,9 +32,12 @@ use crate::commands::{Commands, Queue};
 use crate::configuration::{Configuration, ConfigurationWriter};
 use crate::control::{Control, ControlServer};
 use crate::executor::Executor;
+use crate::handed_files::HandedFiles;
+use crate::merges::Merges;
 use crate::own_machine::OwnMachine;
 use crate::publication::Publisher;
 use crate::publication::demand::Publications;
+use crate::recovery::InUse;
 use crate::rendezvous_file::{PublishedRendezvous, RendezvousFileError};
 use crate::report::{self, Cleanup, Phase, StartupFailure};
 use crate::schedule::state::State;
@@ -365,14 +368,14 @@ impl Runtime {
         });
         let recovered = unless_stuck(stopping, recovered).await.ok_or(StartupFailure::Unnamed)?;
         recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
-        let (places, logs) = (
-            paths.clone(),
-            environment.get(log_settings::DIRECTORY).map(PathBuf::from),
-        );
+        let (places, opened) = (paths.clone(), store.clone());
+        let logs = environment.get(log_settings::DIRECTORY).map(PathBuf::from);
         let removing = blocking(stopping, move || {
-            recovery::remove_leftovers(&places, logs.as_deref(), now)
+            let in_use = InUse::of(&places, logs.as_deref(), opened.database());
+            recovery::remove_leftovers(&places, &in_use, now).map(|removed| (removed, in_use))
         });
-        report::line(finished(removing.await, Phase::Recovery)?);
+        let (removed, in_use) = finished(removing.await, Phase::Recovery)?;
+        report::line(removed);
 
         go_on()?;
         let publisher = Publisher::new(
@@ -404,7 +407,8 @@ impl Runtime {
         let state = State::new(instance_id.clone(), &policies, Publications::new(published), now);
         let schema_version = u64::try_from(USAGE_STORE_SCHEMA_VERSION).map_err(|_| StartupFailure::Unnamed)?;
         let board = Arc::new(Board::new(*clock, state.snapshot(), schema_version));
-        let commands = Arc::new(Commands::new(Arc::clone(&board), *clock));
+        let files = Arc::new(HandedFiles::new(paths, in_use, log.clone()));
+        let commands = Arc::new(Commands::new(Arc::clone(&board), *clock, Arc::clone(&files)));
         let halting = CancellationToken::new();
         let told = Arc::clone(&board);
         let starting = Schedule::start(Setup {
@@ -436,6 +440,14 @@ impl Runtime {
         let executor = Arc::new(Executor {
             board: Arc::clone(&board),
             configuration: ConfigurationWriter::new(*clock, ConfigFiles::of(paths)),
+            merges: Merges {
+                clock: *clock,
+                database: paths.database.clone(),
+                files: Arc::clone(&files),
+                machine: machine.clone(),
+                store: store.clone(),
+            },
+            files,
             machine,
             store: store.clone(),
             log: log.clone(),
@@ -536,6 +548,7 @@ mod tests {
 
     use super::*;
     use crate::commands::tests::{board, clock};
+    use crate::handed_files::tests::no_files;
 
     #[tokio::test]
     async fn an_engine_that_is_told_to_stop_while_it_starts_has_not_failed() {
@@ -603,7 +616,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn commands_that_do_not_end_are_waited_for_once() {
         let board = board();
-        let commands = Arc::new(Commands::new(Arc::clone(&board), clock()));
+        let commands = Arc::new(Commands::new(Arc::clone(&board), clock(), no_files()));
         let request = CommandRequest {
             command: Command::Publish,
             command_id: CommandId::random(),

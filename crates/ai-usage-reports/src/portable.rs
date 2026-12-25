@@ -6,7 +6,6 @@
 mod cuts;
 mod datasets;
 mod local;
-mod parts;
 mod projects;
 mod report;
 pub(crate) mod rows;
@@ -18,6 +17,8 @@ use std::collections::HashMap;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input::ExactJson;
 use ai_usage_domain::json_output::stringify;
+use ai_usage_domain::json_parts;
+use ai_usage_store::report_warning::is_warning;
 use ai_usage_store::source_row::is_source_row;
 use ai_usage_store::text_order::TextOrder;
 use indexmap::IndexMap;
@@ -25,7 +26,7 @@ use indexmap::map::Entry;
 use serde_json::{Map, Value};
 
 use crate::report::{Warning, WrittenWarning};
-use crate::support::stored::{has_exactly, has_some, is_filled, is_one_of, is_warning};
+use crate::support::stored::{has_exactly, has_some, is_filled, is_one_of};
 use cuts::Cuts;
 use datasets::Datasets;
 pub use local::{ExportError, LocalSnapshot};
@@ -209,7 +210,7 @@ struct Origin<'a> {
 
 fn read(text: &str, order: &TextOrder) -> Option<Snapshot> {
     // A member that is repeated has its last value.
-    let members: HashMap<String, &str> = parts::members(text)?.into_iter().collect();
+    let members: HashMap<String, &str> = json_parts::members(text)?.into_iter().collect();
     if !members.keys().all(|name| MEMBERS.contains(&name.as_str())) {
         return None;
     }
@@ -227,7 +228,7 @@ fn read(text: &str, order: &TextOrder) -> Option<Snapshot> {
         has_model_segments: version > 1,
         has_vcs: version > 2,
     };
-    let rows = parts::items(members.get("rows")?, MAX_ROWS)?;
+    let rows = json_parts::items(members.get("rows")?, MAX_ROWS)?;
     let mut cuts = Cuts::default();
     let rows = rows.into_iter().map(|json| origin.row(json, &mut cuts));
     let rows: Vec<Row> = rows.collect::<Option<_>>()?;
@@ -239,7 +240,7 @@ fn read(text: &str, order: &TextOrder) -> Option<Snapshot> {
     }
     let datasets =
         optional("datasets").map_or_else(|| Some(datasets::Exported::default()), datasets::Exported::read)?;
-    let said = parts::items(optional("warnings").unwrap_or("[]"), usize::MAX)?;
+    let said = json_parts::items(optional("warnings").unwrap_or("[]"), usize::MAX)?;
     let mut warnings = Vec::with_capacity(said.len());
     for json in said {
         let json = ExactJson::read(json).ok().filter(|json| is_warning(json.value()))?;

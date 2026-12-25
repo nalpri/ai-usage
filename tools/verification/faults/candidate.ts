@@ -70,7 +70,7 @@ export const OPENCODE_ENDED: Alteration = {
   from: "db.exec('PRAGMA cache_size = -65536');",
   to: `db.exec('PRAGMA cache_size = -65536');
       for (const pid of fs.readdirSync('/proc').filter((name) => Number(name) > 0)) {
-        try { if (fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').includes('opencode-writer')) { process.kill(Number(pid), 'SIGKILL'); } } catch {}
+        try { if (fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').includes('database-writer')) { process.kill(Number(pid), 'SIGKILL'); } } catch {}
       }`,
 };
 
