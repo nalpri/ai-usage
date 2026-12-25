@@ -89,8 +89,8 @@ const worldOf = () => {
 };
 
 /** The rows of a collection that finds these conversations and exports, each with the requests that it holds. */
-const collectionOf = (conversations, exports) => {
-  const { heldTurns, sessions } = reconcileCursorSessions(conversations, dedupeCursorCsvTurns(exports), RULES);
+const collectionOf = (conversations, exports, rules = RULES) => {
+  const { heldTurns, sessions } = reconcileCursorSessions(conversations, dedupeCursorCsvTurns(exports), rules);
   return sessions.map((session, index) => ({
     row: sessionToUsageRow(session),
     turns: (heldTurns[index] ?? []).map(cursorSourceTurn),
@@ -220,7 +220,117 @@ const answer = async (dbPath, step) => {
   }
 };
 
-const CHOICES = { answerTo: answer, nextOf: next };
+const passWith = (rows) => (_last, at) => ({
+  at,
+  harnessKey: 'cursor',
+  kind: 'pass',
+  machine: MACHINE,
+  rows,
+  rules: { keyVersion: 1, leadMs: LEAD },
+});
+const pairWith = (row, heldBy) => (_last, at) => ({
+  at,
+  harnessKey: 'cursor',
+  keyVersion: null,
+  kind: 'pairs',
+  machine: MACHINE,
+  rows: [{ heldBy: heldBy.row, row: row.row }],
+});
+/** As a version before the records stored them. */
+const rowsWith =
+  (...rows) =>
+  (_last, at) => ({ at, kind: 'rows', machine: MACHINE, rows });
+const requestAt = (minutes, model = 'gpt-5') => ({
+  costActual: 0.1,
+  costApprox: 0.01,
+  costKnown: true,
+  costQuota: 0.2,
+  date: new Date(DAY + minutes * MINUTE),
+  model,
+  tokens: { cr: 1, cw: 2, in: minutes, out: 3 },
+});
+const exportWith = (name, ...turns) => {
+  const filePath = `/fixture/${name}.csv`;
+  return { filePath, turns: turns.map((turn) => ({ ...turn, artifactPath: filePath })) };
+};
+const conversationAt = (index, minutes, more = {}) => ({
+  ...conversationOf(undefined, index),
+  calls: 0,
+  cost: { _tag: 'ActualCost', amount: null },
+  costQuota: undefined,
+  date: new Date(DAY + minutes * MINUTE),
+  partial: undefined,
+  tokens: { cr: 0, cw: 0, in: 0, out: 0 },
+  usageUnavailable: true,
+  ...more,
+});
+const later = (date, seconds) => new Date(date.getTime() + seconds * 1000);
+const withoutSegments = ({ modelSegments: _segments, ...row }) => row;
+/** A row that was stored without a record is the one of these requests as long as it says what they add up to. */
+const ALTERED = [
+  (row) => row,
+  (row) => ({ ...row, endDate: later(row.endDate, 30) }),
+  (row) => ({ ...row, date: later(row.date, -30) }),
+  (row) => ({ ...row, calls: row.calls + 1 }),
+  (row) => ({ ...row, costActual: row.costActual + 0.5 }),
+  (row) => ({ ...row, costActual: row.costActual + 1e-12 }),
+  (row) => ({ ...row, costActual: null }),
+  (row) => ({ ...row, costQuota: row.costQuota + 0.5 }),
+  (row) => ({ ...row, costQuota: null }),
+  withoutSegments,
+  (row) => ({ ...withoutSegments(row), tokOut: row.tokOut + 1 }),
+  (row) => ({ ...withoutSegments(row), models: [row.model, 'another'] }),
+  (row) => ({
+    ...row,
+    modelSegments: row.modelSegments.map((one, index) => ({ ...one, tokOut: one.tokOut + (index === 0 ? 1 : -1) })),
+  }),
+  (row) => ({ ...row, source: { ...row.source, artifactPath: undefined } }),
+];
+const TWO = exportWith('two', requestAt(10), requestAt(12, 'composer-1'));
+const THREE = exportWith('three', requestAt(7), ...TWO.turns);
+const [OF_NOBODY] = collectionOf([], [TWO]);
+const [LONGER] = collectionOf([], [THREE]);
+const [ANOTHER] = collectionOf([], [exportWith('another', requestAt(11))]);
+const [OF_A_CONVERSATION] = collectionOf([conversationAt(1, 12)], [TWO]);
+/** Far enough apart for a conversation between requests of nobody. */
+const APART = { clusterGapMs: 30 * MINUTE, maxSessionSpanMs: MINUTE, reconcileWindowMs: LEAD };
+const AROUND = exportWith('around', requestAt(10), requestAt(20));
+const WITHIN = exportWith('within', requestAt(5), requestAt(15));
+const FORGET_WHAT_COUNTS = {
+  kind: 'sql',
+  sql: "DELETE FROM usage_row_source_turns WHERE row_key IN (SELECT row_key FROM usage_rows WHERE status = 'active')",
+};
+const SCRIPTS = [
+  // An export that comes later begins the Session of nobody earlier.
+  ...ALTERED.map((alter) => [rowsWith(alter(OF_NOBODY.row)), passWith(collectionOf([], [THREE]))]),
+  // A conversation that is gone leaves its requests to nobody.
+  ...ALTERED.map((alter) => [rowsWith(alter(OF_A_CONVERSATION.row)), passWith(collectionOf([], [THREE]))]),
+  // A conversation was found meanwhile that has a request in the time of the row.
+  [
+    rowsWith(collectionOf([], [AROUND], APART)[0].row),
+    passWith(collectionOf([conversationAt(1, 15)], [AROUND, WITHIN], APART)),
+  ],
+  // The requests of a conversation went to another one, and the first one is there without them.
+  [
+    rowsWith(OF_A_CONVERSATION.row),
+    passWith([...collectionOf([conversationAt(1, 12)], []), ...collectionOf([conversationAt(2, 12)], [TWO])]),
+  ],
+  // Of two rows with the same requests one counts again once no other row has them.
+  [
+    passWith(collectionOf([], [TWO])),
+    passWith(collectionOf([], [THREE])),
+    passWith(collectionOf([conversationAt(1, 12)], [THREE])),
+    () => FORGET_WHAT_COUNTS,
+    passWith([]),
+  ],
+  // A row that was made again goes, unless it is of a conversation or the one that has its requests does not count.
+  [rowsWith(OF_NOBODY.row, LONGER.row), pairWith(OF_NOBODY, LONGER)],
+  [rowsWith(OF_A_CONVERSATION.row, LONGER.row), pairWith(OF_A_CONVERSATION, LONGER)],
+  [passWith([OF_NOBODY]), passWith([LONGER]), rowsWith(ANOTHER.row), pairWith(ANOTHER, OF_NOBODY)],
+  [passWith([OF_NOBODY, { ...OF_A_CONVERSATION, turns: OF_NOBODY.turns.slice(1) }])],
+];
+
+const CHOICES = { answerTo: answer, nextOf: next, scripts: SCRIPTS };
 const operations = {
   compare: async (args) => await compare(args, CHOICES),
   golden: async () => await writeGolden({ name: 'passes.jsonl', seed: 'golden', sequences: 12, steps: 16 }, CHOICES),
