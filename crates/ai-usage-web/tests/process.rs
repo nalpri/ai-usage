@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use rusqlite::Connection;
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::free_port;
 use tempfile::TempDir;
 
@@ -459,6 +459,30 @@ fn it_says_which_part_of_the_tasks_no_page_can_show_and_not_what_it_holds() {
     assert_eq!(
         told,
         "Operation workThreads.list failed: .sources[0].message has 513 units, and the contract allows 1 to 512\n"
+    );
+}
+
+/// The log has the failure too, but only by its kind.
+#[test]
+fn it_says_why_when_it_cannot_send_what_it_read() {
+    let home = TempDir::new().unwrap();
+    let settings = home.path().join(".config/ai-usage");
+    fs::create_dir_all(&settings).unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o700)).unwrap();
+    let named = |campaign: u32| json!({ "campaignKey": campaign.to_string(), "label": "x".repeat(200) });
+    let labels: Vec<Value> = (0..5000).map(named).collect();
+    let file = settings.join("config.json");
+    fs::write(&file, json!({ "campaignLabelOverrides": labels }).to_string()).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let answer = ask(port, LABELS, "{}");
+    assert!(answer.starts_with("HTTP/1.1 500 Internal Server Error\r\n"), "{answer}");
+    running.terminate();
+    assert_eq!(running.end().code(), Some(0));
+    assert_eq!(
+        said_by(&mut running).lines().last(),
+        Some("Operation campaign.labelOverrides failed: it has more than 524288 bytes")
     );
 }
 
