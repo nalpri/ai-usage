@@ -8,6 +8,7 @@
     "collection.claude-histories",
     "collection.codex-histories",
     "collection.codex-quotas",
+    "collection.cursor-histories",
     "collection.desktop-registry",
     "collection.rtk-savings",
     "collection.skills",

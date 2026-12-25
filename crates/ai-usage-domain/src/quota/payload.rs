@@ -121,16 +121,3 @@ pub(super) fn instant_of_ms(ms: f64) -> Option<String> {
 const fn whole_ms(ms: f64) -> i64 {
     ms as i64
 }
-
-/// The members in the order JavaScript gives them: the keys that are array indexes first and ascending, then the others
-/// as they were written.
-pub(super) fn values_in_order(members: &Map<String, Value>) -> Vec<&Value> {
-    let mut entries: Vec<(&String, &Value)> = members.iter().collect();
-    entries.sort_by_key(|(key, _)| index_of(key).unwrap_or(u32::MAX));
-    entries.into_iter().map(|(_, value)| value).collect()
-}
-
-fn index_of(key: &str) -> Option<u32> {
-    let is_plain = key == "0" || (!key.starts_with('0') && key.bytes().all(|byte| byte.is_ascii_digit()));
-    if is_plain { key.parse().ok() } else { None }
-}

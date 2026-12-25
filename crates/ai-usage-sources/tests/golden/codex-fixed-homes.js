@@ -4,11 +4,12 @@ import { fixedWorkFiles } from './codex-fixed-work.js';
 
 const FIXED_START = Date.parse('2026-08-20T23:59:00Z');
 /** One record each ten seconds. */
+/** Each step comes ten seconds after the one before it, unless it says how many. */
 const fixedFile = (id, steps, meta = {}, name = `rollout-${id}`) => {
   let at = FIXED_START;
   const all = [['session_meta', { id, cwd: '/work/family', source: 'cli', ...meta }], ...steps];
-  const lines = all.map(([type, payload]) => {
-    at += 10_000;
+  const lines = all.map(([type, payload, seconds = 10]) => {
+    at += seconds * 1000;
     return JSON.stringify({ timestamp: new Date(at).toISOString(), type, payload });
   });
   // No value of JavaScript is written so.

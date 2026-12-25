@@ -36,6 +36,7 @@ mod snapshot;
 pub mod source_row;
 pub mod text_order;
 pub mod usage_row;
+pub mod work;
 
 use std::path::{Path, PathBuf};
 

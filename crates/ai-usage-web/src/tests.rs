@@ -47,6 +47,7 @@ mod report;
 mod revision;
 mod session;
 mod sync;
+mod work_threads;
 
 const HISTORY: &str = "/api/v1/quota/history";
 const ANNOUNCEMENTS: &str = "/api/v1/quota/announcements";
@@ -186,7 +187,17 @@ impl Server {
         announcements: AnnouncementReader,
         longest_read: Duration,
     ) -> Self {
-        let clock = Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap());
+        let now = golden()["now"].as_str().unwrap().parse().unwrap();
+        Self::start_at(Clock::frozen(now), zone, database, announcements, longest_read).await
+    }
+
+    async fn start_at(
+        clock: Clock,
+        zone: &str,
+        database: PathBuf,
+        announcements: AnnouncementReader,
+        longest_read: Duration,
+    ) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let zone = TimeZone::get(zone).unwrap();
@@ -340,6 +351,16 @@ impl Server {
     /// A server whose announcements fail: no test of it asks for them.
     async fn of(store: Store) -> Self {
         let started = Self::start(store.path(), reader("http://127.0.0.1:1/", || 0)).await;
+        Self {
+            store: Some(store),
+            ..started
+        }
+    }
+
+    /// A server at another time than the golden answers of the others are made at.
+    async fn at(now: &str, store: Store) -> Self {
+        let clock = Clock::frozen(now.parse().unwrap());
+        let started = Self::start_at(clock, "UTC", store.path(), reader("http://127.0.0.1:1/", || 0), IDLE).await;
         Self {
             store: Some(store),
             ..started

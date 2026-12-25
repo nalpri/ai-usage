@@ -15,16 +15,20 @@
 //! - JSON written again from a cut text, and a digest over it: `JSON.stringify` spells the half that is left, `\ud800`,
 //!   and here it is U+FFFD. What one application stored is new to the other, once.
 //! - Two members whose names differ only in the half that is left are one here, with the value of the last.
-//! - A value nested deeper than 127 levels is refused. A number out of range counts as one level.
+//! - A value nested deeper than 127 levels is refused, but by [`members`]. A number out of range counts as one level.
 //! - A whole number written `1.0` or `1e3` is no integer to a derived type. Read a double where that may come.
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::fmt;
 use std::hash::{BuildHasher as _, RandomState};
 use std::sync::LazyLock;
 
-use serde::de::{DeserializeOwned, Error as _, IgnoredAny};
-use serde_json::Value;
+use serde::de::{
+    self, DeserializeOwned, DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Unexpected,
+    Visitor,
+};
+use serde_json::{Map, Value};
 
 /// The only member of the object that stands for a number out of range. Each run of the program has a name of its own for
 /// it, so nobody can write a text that is taken for one.
@@ -46,6 +50,157 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error>
             Err(error) => Err(without_position(&error)),
         }
     })
+}
+
+/// Reads an object, and of its members only those with one of these `names`. Another value is refused.
+///
+/// They are read down to the `levels` that are asked for: a list or an object below them is empty. What is left out may be
+/// nested as deep as it likes, and takes no memory.
+pub fn members(text: &str, names: &[&str], levels: usize) -> Result<Value, serde_json::Error> {
+    let read = |text: &str| {
+        let mut json = serde_json::Deserializer::from_str(text);
+        let object = json.deserialize_map(Members { names, levels })?;
+        json.end().map(|()| object)
+    };
+    read(text).or_else(|refused| match replaced(text, &|_| "\u{fffd}".to_owned()) {
+        Some(replaced) => read(&replaced).map_err(|error| without_position(&error)),
+        None => Err(refused),
+    })
+}
+
+/// The members in the order JavaScript gives them: the names that are array indexes first and ascending, then the others
+/// as they were written.
+pub fn in_order(members: &Map<String, Value>) -> Vec<(&String, &Value)> {
+    let mut entries: Vec<(&String, &Value)> = members.iter().collect();
+    entries.sort_by_key(|(name, _)| index_of(name).unwrap_or(u32::MAX));
+    entries
+}
+
+fn index_of(name: &str) -> Option<u32> {
+    let is_plain = name == "0" || (!name.starts_with('0') && name.bytes().all(|byte| byte.is_ascii_digit()));
+    if is_plain { name.parse().ok() } else { None }
+}
+
+/// What [`members`] reads.
+struct Members<'names> {
+    names: &'names [&'names str],
+    levels: usize,
+}
+
+impl<'de> Visitor<'de> for Members<'_> {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Value, A::Error> {
+        let mut members = Map::new();
+        while let Some(name) = access.next_key_seed(OneOf(self.names))? {
+            match name {
+                Some(name) => {
+                    members.insert(name.to_owned(), access.next_value_seed(Down(self.levels))?);
+                }
+                None => drop(access.next_value::<IgnoredAny>()?),
+            }
+        }
+        Ok(Value::Object(members))
+    }
+}
+
+/// One of the names, or `None` for another one.
+struct OneOf<'names>(&'names [&'names str]);
+
+impl<'de, 'names> DeserializeSeed<'de> for OneOf<'names> {
+    type Value = Option<&'names str>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl<'names> Visitor<'_> for OneOf<'names> {
+    type Value = Option<&'names str>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a name")
+    }
+
+    fn visit_str<E: de::Error>(self, name: &str) -> Result<Self::Value, E> {
+        if name == *OUT_OF_RANGE {
+            return Err(E::invalid_type(Unexpected::Float(f64::INFINITY), &"an object"));
+        }
+        Ok(self.0.iter().copied().find(|known| *known == name))
+    }
+}
+
+/// A value down to so many levels.
+struct Down(usize);
+
+impl<'de> DeserializeSeed<'de> for Down {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Down {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(Value::Bool(value))
+    }
+
+    fn visit_u64<E>(self, number: u64) -> Result<Value, E> {
+        Ok(number.into())
+    }
+
+    fn visit_i64<E>(self, number: i64) -> Result<Value, E> {
+        Ok(number.into())
+    }
+
+    fn visit_f64<E>(self, number: f64) -> Result<Value, E> {
+        Ok(number.into())
+    }
+
+    fn visit_str<E>(self, text: &str) -> Result<Value, E> {
+        Ok(text.into())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut access: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        match self.0.checked_sub(1) {
+            Some(below) => {
+                while let Some(item) = access.next_element_seed(Down(below))? {
+                    items.push(item);
+                }
+            }
+            None => while access.next_element::<IgnoredAny>()?.is_some() {},
+        }
+        Ok(Value::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Value, A::Error> {
+        let mut members = Map::new();
+        match self.0.checked_sub(1) {
+            Some(below) => {
+                while let Some(name) = access.next_key::<String>()? {
+                    members.insert(name, access.next_value_seed(Down(below))?);
+                }
+            }
+            None => while access.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {},
+        }
+        Ok(Value::Object(members))
+    }
 }
 
 /// Whether a text in the JSON holds half of a surrogate pair, which [`from_str`] gives as U+FFFD.
@@ -319,7 +474,7 @@ mod tests {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
-    use super::{ExactJson, Halves, from_str, is_out_of_range};
+    use super::{ExactJson, Halves, from_str, in_order, is_out_of_range, members};
 
     #[test]
     fn a_text_that_was_written_with_the_replacement_character_has_no_half() {
@@ -488,6 +643,44 @@ mod tests {
             assert_eq!(error.to_string(), "key must be a string", "{text}");
             assert_eq!((error.line(), error.column()), (0, 0));
         }
+    }
+
+    #[test]
+    fn of_an_object_only_what_is_asked_for_is_read() {
+        let deep = format!("{}{}", "[".repeat(400), "]".repeat(400));
+        let text = format!(
+            r#" {{"other":{deep},"b":{{"list":[1,[2,[3]]],"object":{{"c":{{"d":1}}}}}},"a":"cut \ud83d","b":{{"more":{{"e":[{deep}],"f":-0.0}}}},"\ud800":1e999}} "#
+        );
+        let expected = json!({ "b": { "more": { "e": [], "f": -0.0 } }, "a": "cut \u{fffd}" });
+        assert_eq!(members(&text, &["a", "b", "z"], 2).unwrap(), expected);
+        let whole = json!({ "a": [1, -1, 1.5, true, null, "x", { "b": [] }] });
+        assert_eq!(members(&whole.to_string(), &["a"], 3).unwrap(), whole);
+        assert_eq!(members(&whole.to_string(), &["a"], 0).unwrap(), json!({ "a": [] }));
+        assert!(is_out_of_range(&members(r#"{"a":1e999}"#, &["a"], 1).unwrap()["a"]));
+        assert!(members("1e999", &["a"], 1).is_err());
+        for text in [
+            "[]",
+            "1",
+            "null",
+            "\"a\"",
+            "{} {}",
+            r#"{"a":1,}"#,
+            r#"{"b":[1,]}"#,
+            r#"{"a":"\ud800",}"#,
+            "",
+        ] {
+            assert!(members(text, &["a"], 1).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn names_that_are_indexes_come_first() {
+        let object = json!({ "b": 1, "10": 2, "a": 3, "2": 4, "01": 5, "0": 6, "-1": 7 });
+        let names: Vec<&str> = in_order(object.as_object().unwrap())
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(names, ["0", "2", "10", "b", "a", "01", "-1"]);
     }
 
     #[test]

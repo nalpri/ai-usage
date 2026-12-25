@@ -9,11 +9,11 @@ use super::observation::{
 };
 use super::payload::{
     identifier, instant_of_ms, instant_of_seconds, is_given, members, number, percent, remaining_percent, safe_integer,
-    text, values_in_order,
+    text,
 };
 use super::reading::{Provider, Reading};
 use super::window::{QuotaWindow, QuotaWindowScope, WindowDuration};
-use crate::json_input::is_out_of_range;
+use crate::json_input::{in_order, is_out_of_range};
 
 pub const PROVIDER: Provider = Provider {
     key: "codex",
@@ -35,7 +35,10 @@ pub fn observe(reading: Reading, result: &Value) -> Option<QuotaObservation> {
     let mut windows = IndexMap::new();
     append_windows(&mut windows, root, &reading);
     if let Some(by_limit) = result.get("rateLimitsByLimitId").and_then(Value::as_object) {
-        for snapshot in values_in_order(by_limit).into_iter().filter_map(Value::as_object) {
+        for snapshot in in_order(by_limit)
+            .into_iter()
+            .filter_map(|(_, snapshot)| snapshot.as_object())
+        {
             append_windows(&mut windows, snapshot, &reading);
         }
     }

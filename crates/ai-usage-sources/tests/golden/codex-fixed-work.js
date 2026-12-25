@@ -26,8 +26,8 @@ const refused = come('{"error":"not now"}');
 
 const CASES = {
   // As many letters as are kept, and one more.
-  'kept-whole': [ask([{ id: 'one', question: 'é'.repeat(256) }])],
-  'cut-short': [ask([{ id: 'one', question: 'é'.repeat(257) }])],
+  'kept-whole': [ask([{ id: 'one', question: 'é'.repeat(512) }])],
+  'cut-short': [ask([{ id: 'one', question: 'é'.repeat(513) }])],
   private: [ask([{ id: 'one', isSecret: true, question: 'Which word?' }])],
   'without-an-answer': [ask()],
   'of-another-kind': [
@@ -47,6 +47,8 @@ const CASES = {
   'refused-for-no-reason': [ask(), come('{"error":" "}')],
   'refused-twice': [ask(), refused, refused],
   'refused-then-accepted': [ask(), refused, accepted],
+  'refused-at-once': [ask(), [...refused, 0]],
+  'refused-before-it-asked': [ask(), [...refused, -1]],
   'refused-then-answered': [ask(), refused, answer({ one: yes })],
   // Codex says it in words when the mode has no such tool.
   'not-in-this-mode': [ask(), come('request_user_input is unavailable in Default mode\n')],
