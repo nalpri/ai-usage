@@ -183,6 +183,7 @@ const LISTS = {
   carriage: `${HEADING}\r\n- a: One. (file: /x)\r\n- b: Two. (file: /x)\n- c: Th\u2028ree. (file: /x)`,
   headings: `${HEADING}\n#more\n####### x\n- a: One. (file: /x)\n###### x\n- b: Two. (file: /x)`,
   tabbed: `${HEADING}\n- a: One. (file: /x)\n##\tMore\n- b: Two. (file: /x)`,
+  calls: `${HEADING}\n- alpha: One. (file: ${ALPHA})\n- exec:two:alpha: Two. (file: ${BETA})`,
   ambiguous: `${HEADING}\n- one:alpha: (file: ${ALPHA})\n- two:alpha: (file: ${ALPHA})\n- tools:beta: (file: ${BETA})`,
 };
 const EMPTY = `${HEADING}\n\n### How to use\n- omega: After the list.`;
@@ -274,9 +275,9 @@ export const fixedSkillFiles = (fixedFile) => {
     fixedFile('long-place', both, { cwd: `/${'d'.repeat(4096)}` }),
     fixedFile('i'.repeat(513), both, {}, 'long-id'),
     { ...old, text: old.text.replaceAll('2026-08-', '2025-08-') },
-    // One file tells the same as the other one, and more.
+    // One file tells the same as the other one, and more. A Skill has the name that a command is known by.
     fixedFile('two-files', [run('one', RUN)], {}, 'a'),
-    fixedFile('two-files', [run('one', `cat /opt/other${ALPHA}`), run('two', RUN), list(LISTS.plain)], {}, 'b'),
+    fixedFile('two-files', [run('one', `cat /opt/other${ALPHA}`), run('two', RUN), list(LISTS.calls)], {}, 'b'),
   ];
 };
 
