@@ -1,34 +1,38 @@
 import { byCodeUnit, canonicalJson, type JsonValue, sha256 } from '../digest';
 import { type Observation, type ProcedureCall, recordOf, valueAt } from '../replay/action';
-import { contentOf } from '../replay/files';
 import type { Scenario } from '../replay/replay';
 import { listIn, type Row } from './projections';
 import { sharedCases } from './shared-cases';
 import {
   AGENTS,
+  ALL_SETTINGS,
+  ALL_SORTS,
   BYTES_TAKEN,
   CLAUDE,
   configurationWith,
   FIRST_NOTES,
+  GONE,
   LEFT_BEHIND,
   LIBRARY,
   LIBRARY_FILES,
   LIBRARY_LINKS,
-  LONG,
-  MOST_BYTES,
+  lockOfTheDead,
+  MARKED,
   markdown,
   NEW,
   NOTES,
   ONE_TARGET,
-  OTHER_NOTES,
   SECOND,
   settingsOf,
   stateOf,
   stateWith,
+  TAKEN,
+  TAKEN_AND_NOTED,
   textAfter,
   textBefore,
   textOf,
   UNKNOWN_TARGET,
+  UNREAD,
 } from './skill-libraries';
 
 const instant = (minute: number): string => new Date(Date.UTC(2026, 6, 15, 10, minute)).toISOString();
@@ -36,10 +40,8 @@ const instant = (minute: number): string => new Date(Date.UTC(2026, 6, 15, 10, m
 export const NOTES_CHANGED = `${NOTES}Shorter — 短い.\n`;
 export const NOTES_OF_ANOTHER_PROGRAM = `${NOTES}Changed in an editor.\n`;
 const NOTES_AFTER_ALL = `${NOTES_OF_ANOTHER_PROGRAM}Changed on the page.\n`;
-/** As many bytes as a Skill may have, most of them two for a letter, and one more. */
-const SPARE = MOST_BYTES - OTHER_NOTES.length;
-const LONGEST = `${OTHER_NOTES}${'.'.repeat(SPARE % 2)}${'é'.repeat(Math.floor(SPARE / 2))}`;
-const TOO_LONG = `${LONGEST}.`;
+/** One byte more than a Skill may have, and one letter less. */
+const TOO_LONG = `${'é'.repeat(131_072)}.`;
 
 const ask = (procedure: string, input: ProcedureCall['input'] = {}): ProcedureCall => ({
   input,
@@ -109,19 +111,43 @@ const ACTIONS = {
   },
   'turned to another library': { saved: ask('saveConfig', settingsOf(SECOND)), previewed: ask('previewReconcileAll') },
   repaired: { all: ask('reconcileAll') },
-  'read in the second library': {
-    'a long one': read('long'),
-    'one that is too long': read('too-long'),
-    'over one that is too long': save(NOTES, NOTES, 'too-long'),
-    'as long as one may be': save(LONGEST, OTHER_NOTES),
-  },
   'configured otherwise': {
     'a kind of target that nobody knows': ask('saveConfig', settingsOf(LIBRARY, UNKNOWN_TARGET)),
     'a member that nobody knows': ask('saveConfig', { ...settingsOf(SECOND), note: 'synthetic' }),
     'an empty path': ask('saveConfig', { sourceRepoPath: ' ' }),
   },
-  // Whoever names no target gets the usual ones.
-  'turned to the usual targets': { saved: ask('saveConfig', { sourceRepoPath: at(SECOND) }) },
+  // The first switch of a library makes the file of them.
+  'switched on in another library': { 'one that is on': toggle('write-notes', true) },
+  'turned to all sorts': { saved: ask('saveConfig', ALL_SETTINGS), 'one switched off': toggle('windows', false) },
+  'changed all sorts': {
+    all: ask('reconcileAll'),
+    'an invalid one': reconcile('misnamed'),
+    'an invalid one switched off': toggle('misnamed', false),
+    'below a link': create('behind'),
+    'by another name': read('again'),
+    'beside the Skills': read('beside'),
+    marked: read('marked'),
+    'marked and saved': ask('saveManagedMarkdown', {
+      baseSha256: new Bun.CryptoHasher('sha256').update(MARKED).digest('hex'),
+      content: '\uFEFFSynthetic.\n',
+      skillName: 'marked',
+    }),
+    'one that is too long': save(NOTES, 'a'.repeat(262_145), 'too-long'),
+    'one that is too long to be read': read('too-long'),
+    'as long as it may be': save('a'.repeat(262_144), NOTES, 'no-such'),
+  },
+  'turned to switches nobody can read': {
+    ...Object.fromEntries(
+      UNREAD.map((library) => [library, ask('saveConfig', { sourceRepoPath: `<home>/${library}`, targets: {} })]),
+    ),
+    'one switched off': toggle('two', false),
+  },
+  'turned to what is gone': {
+    saved: ask('saveConfig', { sourceRepoPath: `<home>/${GONE}` }),
+    'all links': ask('reconcileAll'),
+    'one that nobody has': reconcile('no-such'),
+    'one switched off': toggle('write-notes', false),
+  },
   // What each interrupted edit left is brought to an end by the first look at the library.
   'turned to what was left behind': { saved: ask('saveConfig', settingsOf(LEFT_BEHIND, ONE_TARGET)) },
   'read what was left behind': Object.fromEntries(
@@ -132,6 +158,7 @@ const ACTIONS = {
       'taken',
       'placed',
       'restored',
+      'copied-since',
       'published',
       'put-back',
       'in-conflict',
@@ -144,7 +171,10 @@ const ACTIONS = {
     // Nobody can read which Skills are off.
     'all links': ask('reconcileAll'),
     'one switched off': toggle('announced', false),
+    previewed: ask('previewReconcileAll'),
   },
+  // Its first look ends the edit that was taken, and a text is no switch.
+  'saved what was left behind': { taken: save(NOTES, textBefore('taken'), 'taken') },
   'turned to nothing': {
     saved: ask('saveConfig', {}),
     previewed: ask('previewReconcileAll'),
@@ -158,10 +188,10 @@ const ACTIONS = {
     'a link': reconcile('write-notes'),
     'a new target': create('new'),
     previewed: ask('previewReconcileAll'),
-    read: read('write-notes'),
     saved: ask('saveConfig', settingsOf(LIBRARY)),
-    'saved a text': save(NOTES, NOTES),
-    'switched off': toggle('write-notes', false),
+    'a text': read('write-notes'),
+    'a new text': save(NOTES, NOTES_AFTER_ALL),
+    'one switched off': toggle('write-notes', false),
   },
 } satisfies Readonly<Record<string, Calls>>;
 
@@ -196,11 +226,23 @@ const made = (action: Action, path: string, mode: string) => ({
 });
 const SETTINGS = '.config/ai-usage/config.json';
 const BOTH = ['plan-work', 'write-notes'];
+const traces = (action: Action, skill: string, ...names: readonly string[]) =>
+  removed(action, ...names.map((name) => `${LEFT_BEHIND}/skills/${skill}/.SKILL.md.ai-usage.${name}`));
 const leftIn = (skill: string, ...names: readonly string[]) =>
-  removed(
-    'turned to what was left behind',
-    ...names.map((name) => `${LEFT_BEHIND}/skills/${skill}/.SKILL.md.ai-usage.${name}`),
-  );
+  traces('turned to what was left behind', skill, ...names);
+/** A text that is in its place again. */
+const inItsPlace = (action: Action, skill: string, text = textBefore(skill)) => ({
+  ...written(action, textOf(LEFT_BEHIND, skill), text),
+  change: 'added',
+});
+/** The path is made of the one in the settings, written plainly. */
+const repairedThrough = (skill: string) => ({
+  action: 'changed all sorts',
+  change: 'modified',
+  kind: 'symlink',
+  leadsTo: at(`by-name/skills/${skill}`),
+  path: at(`${ALL_SORTS}/tools/${skill}`),
+});
 
 /** The text of an interrupted edit, at its place again. */
 const back = (skill: string, content: JsonValue = textBefore(skill)) => ({
@@ -210,7 +252,12 @@ const back = (skill: string, content: JsonValue = textBefore(skill)) => ({
 
 /** Whatever else an action does is none of its business: no other file is touched, and no trace of an edit stays. */
 const CHANGED_FILES = [
-  written('before anything was linked', stateOf(LIBRARY), stateWith({ 'plan-work': true, 'switched-off': false })),
+  written(
+    'before anything was linked',
+    stateOf(LIBRARY),
+    stateWith({ 'plan-work': true, 'switched-off': false }),
+    '644',
+  ),
   written('before anything was linked', textOf(LIBRARY, 'write-notes'), NOTES, '640'),
   linkTo('applied', 'added', AGENTS, LIBRARY)('plan-work'),
   ...BOTH.map(linkTo('applied', 'modified', CLAUDE, LIBRARY)),
@@ -219,16 +266,19 @@ const CHANGED_FILES = [
   // The other program wrote a file of its own, which has another mode.
   written('saved after all', textOf(LIBRARY, 'write-notes'), NOTES_AFTER_ALL),
   ...removed('switched off', `${AGENTS}/write-notes`, `${CLAUDE}/switched-off`, `${CLAUDE}/write-notes`),
+  // Others may still read it.
   written(
     'switched off',
     stateOf(LIBRARY),
     stateWith({ copied: false, 'plan-work': true, 'switched-off': false, 'write-notes': false }),
+    '644',
   ),
   ...[AGENTS, CLAUDE].map((target) => linkTo('switched on', 'added', target, LIBRARY)('write-notes')),
   written(
     'switched on',
     stateOf(LIBRARY),
     stateWith({ copied: false, 'no-such': true, 'plan-work': true, 'switched-off': false, 'write-notes': true }),
+    '644',
   ),
   ...['.new', '.new/deep', NEW].map((path) => made('created', path, '755')),
   written('turned to another library', SETTINGS, configurationWith(settingsOf(SECOND))),
@@ -238,20 +288,57 @@ const CHANGED_FILES = [
   ]),
   ...['long', ...BOTH].map(linkTo('repaired', 'added', NEW, SECOND)),
   made('repaired', `${SECOND}/.skill-tracker`, '700'),
-  written('read in the second library', textOf(SECOND, 'write-notes'), contentOf(LONGEST)),
   // Written once more, with what it says already.
   { action: 'configured otherwise', change: 'touched', path: at(SETTINGS) },
-  written('turned to the usual targets', SETTINGS, configurationWith({ sourceRepoPath: at(SECOND) })),
+  {
+    ...written('switched on in another library', stateOf(SECOND), {
+      skillEnabledByName: { 'write-notes': true },
+      version: 1,
+    }),
+    change: 'added',
+  },
+  written('turned to all sorts', SETTINGS, configurationWith(ALL_SETTINGS)),
+  // A name that nobody may give, and an origin that is none, are gone, and so is what nobody knows.
+  written('turned to all sorts', stateOf(ALL_SORTS), {
+    ...stateWith({ windows: false }),
+    skillOriginByName: { 'all-fields': 'own' },
+  }),
+  written('changed all sorts', stateOf(ALL_SORTS), {
+    ...stateWith({ misnamed: false, windows: false }),
+    skillOriginByName: { 'all-fields': 'own' },
+  }),
+  written('changed all sorts', textOf(ALL_SORTS, 'marked'), '\uFEFFSynthetic.\n'),
+  ...['all-fields', 'marked'].map(repairedThrough),
+  ...removed('changed all sorts', `${ALL_SORTS}/tools/misnamed`),
+  { ...repairedThrough('new'), change: 'added' },
+  written(
+    'turned to switches nobody can read',
+    SETTINGS,
+    configurationWith({ sourceRepoPath: at(UNREAD.at(-1) ?? ''), targets: {} }),
+  ),
+  written('turned to what is gone', SETTINGS, configurationWith({ sourceRepoPath: at(GONE) })),
   written('turned to what was left behind', SETTINGS, configurationWith(settingsOf(LEFT_BEHIND, ONE_TARGET))),
   ...leftIn('announced', 'journal.json'),
   ...removed('turned to what was left behind', `${textOf(LEFT_BEHIND, 'announced')}.ai-usage.lock`),
   ...leftIn('claimed', 'claim', 'journal.json'),
   back('claimed', { sha256: sha256(BYTES_TAKEN), text: BYTES_TAKEN.toString('utf8') }),
+  ...leftIn('named', 'journal.json'),
+  ...leftIn('noted', 'claim', 'journal.json', 'noted.tmp'),
   ...leftIn('placed', 'claim', 'journal.json', 'placed.tmp'),
   ...leftIn('published', 'journal.json', 'published.tmp'),
   ...leftIn('put-back', 'claim'),
+  ...leftIn('restored', 'claim', 'journal.json', 'restored.tmp'),
   ...leftIn('taken', 'claim', 'journal.json', 'taken.tmp'),
-  back('taken'),
+  inItsPlace('turned to what was left behind', 'taken'),
+  // Whoever held it lived on this machine, and is no more.
+  ...removed('turned to what was left behind', `${textOf(LEFT_BEHIND, 'taken')}.ai-usage.lock`),
+  ...leftIn('without-text', 'claim', 'journal.json'),
+  inItsPlace('turned to what was left behind', 'without-text'),
+  // Without a look at the whole library before it.
+  ...traces('read what was left behind', 'announced', 'claim', 'journal.json'),
+  inItsPlace('read what was left behind', 'announced'),
+  ...traces('saved what was left behind', 'taken', 'claim', 'journal.json'),
+  inItsPlace('saved what was left behind', 'taken', NOTES),
   written('turned to nothing', SETTINGS, configurationWith({})),
 ];
 
@@ -294,6 +381,14 @@ const diagnosticsIn = (snapshot: JsonValue): JsonValue =>
   textsIn(snapshot, ['diagnostics'], ['code', 'skillName', 'targetId'])
     .filter((text) => !text.startsWith('MissingTarget'))
     .sort(byCodeUnit);
+
+/** Each with what its text says of it, as the page lists it. */
+const skillIn = (skill: Row): string =>
+  [
+    ...['name', 'enabled', 'validationStatus'].map((member) => skill[member]),
+    ...['skillMd', 'references'].map((member) => valueAt(skill, ['tokenCount', member])),
+    ...(listIn(skill, ['manifest', 'fields']) as Row[]).map(({ key, value }) => `${key}=${value}`),
+  ].join(' ');
 
 const missingTargetsIn = (snapshot: JsonValue): JsonValue =>
   (listIn(snapshot, ['targets']) as Row[]).filter(({ missing }) => missing === true).map(({ id = null }) => id);
@@ -653,12 +748,7 @@ export const webSkillChanges: Scenario = {
               'refuse linked write-notes refusing to mutate missing-target',
               'create-symlink new write-notes',
             ],
-            // The one that is too long is no Skill, and a long one is.
-            diagnostics: [
-              'SkillMarkdownTokenHigh long',
-              'SkillMarkdownTooLarge too-long',
-              'UnreadableTarget below-a-file',
-            ],
+            diagnostics: ['SkillMarkdownTokenHigh long', 'UnreadableTarget below-a-file'],
             entries: [
               'agents/long linked <home>/second-library/skills/long',
               'agents/plan-work linked <home>/second-library/skills/plan-work',
@@ -678,20 +768,6 @@ export const webSkillChanges: Scenario = {
             skills: ['long warning', 'plan-work valid', 'write-notes valid'],
           },
         },
-        'read in the second library': {
-          'a long one': contentOf(LONG),
-          'one that is too long': [503, 'Unavailable'],
-          'over one that is too long': [200, 'too-large'],
-          'as long as one may be': contentOf(LONGEST),
-        },
-        'turned to the usual targets': [
-          'standard-agents true true <home>/.agents/skills',
-          'claude-code true true <home>/.claude/skills',
-          'codex true false <home>/.codex/skills',
-          'opencode true false <home>/.config/opencode/skills',
-          'github-copilot false false <home>/.config/github-copilot/skills',
-          'cursor false true <home>/.cursor/skills',
-        ],
         'turned to nothing': {
           saved: { actions: [], configured: false },
           previewed: { actions: [], configured: null },
@@ -707,14 +783,6 @@ export const webSkillChanges: Scenario = {
           entries: entriesAfter(value),
           skills: textsIn(value, ['snapshot', 'skills'], ['name', 'validationStatus']),
         })),
-        'read in the second library': byName(observation, 'read in the second library', (value, status) => {
-          const document = documentIn(value, status);
-          return typeof document === 'string' ? contentOf(document) : document;
-        }),
-        'turned to the usual targets':
-          byName(observation, 'turned to the usual targets', (value) =>
-            textsIn(value, ['targets'], ['id', 'enabled', 'observed', 'path']),
-          ).saved ?? null,
         'turned to nothing': byName(observation, 'turned to nothing', (value, status) =>
           status === 200 ? { actions: actionsIn(value), configured: valueAt(value, ['configured']) ?? null } : status,
         ),
@@ -722,12 +790,121 @@ export const webSkillChanges: Scenario = {
     },
     {
       expected: {
+        shown: {
+          skills: [
+            'all-fields true warning 45 5 name=all-fields description=Use when: there is a colon disable-model-invocation=true allowed-tools=Read,Write hooks= metadata= # of nobody=this description=again',
+            'marked true warning 18 0',
+            'misnamed true invalid 19 0 name=other-name description=To have another name',
+            'new true warning 17 0 name=new description=To be linked',
+            'windows false warning 19 0',
+          ],
+          targets: [
+            'through Through custom false true <home>/by-name/tools',
+            'off Off native false false <home>/own-things/off',
+            'behind Behind native true false <home>/by-name/not-there/skills',
+          ],
+          entries: [
+            'through/all-fields wrong-target <home>/library-of-all-sorts/skills/all-fields',
+            'through/marked broken-link <home>/by-name/tools/marked',
+            'through/misnamed linked <home>/by-name/skills/misnamed',
+            'through/windows wrong-target <home>/own-things/outside',
+            // It is off, and the target is as well, so its owner has to see to it.
+            'off/windows disabled-exposed <home>/by-name/skills/windows',
+            'through .system unmanaged-copy',
+            'through .windows.0f0e0d0c-0b0a-4908-8706-050403020100.old unmanaged-symlink',
+            'through a.txt unmanaged-copy',
+            'through B.txt unmanaged-copy',
+            'off keep.txt unmanaged-copy',
+          ],
+          diagnostics: [
+            'BinarySkillFileSkipped all-fields',
+            'InvalidSkillDirectoryName',
+            'MissingSkillDescription marked',
+            'MissingSkillDescription windows',
+            'MissingSkillMarkdown without-text',
+            'SkillFileTooLarge all-fields',
+            'SkillMarkdownTokenHigh all-fields',
+            'SkillMarkdownTokenWarning marked',
+            'SkillMarkdownTokenWarning misnamed',
+            'SkillMarkdownTokenWarning new',
+            'SkillMarkdownTokenWarning windows',
+            'SkillMarkdownTooLarge too-long',
+            'SkillNameMismatch misnamed',
+            'SkillReferenceTokenWarning all-fields',
+            'SkillTotalTokenWarning all-fields',
+            'UnknownFrontmatterField all-fields',
+            'UnsupportedSkillFile all-fields',
+            'UnsupportedSkillFile all-fields',
+          ],
+        },
+        changed: {
+          // The link of one that is invalid stays until it is switched off.
+          all: ['repair-symlink through all-fields', 'repair-symlink through marked', 'create-symlink through new'],
+          'an invalid one': ['refuse through misnamed invalid skills cannot be projected'],
+          'an invalid one switched off': ['unlink-managed-symlink through misnamed'],
+          'below a link': [503, 'Unavailable'],
+          'beside the Skills': [503, 'Unavailable'],
+          marked: '\uFEFF---\nname: marked\ndescription: To be marked\n---\n# To be marked\nf\uFFFD\n',
+          'marked and saved': '\uFEFFSynthetic.\n',
+          'one that is too long': [200, 'too-large'],
+          'one that is too long to be read': [503, 'Unavailable'],
+          'as long as it may be': [200, 'not-found'],
+        },
+        unread: {
+          ...Object.fromEntries(UNREAD.map((library) => [library, ['InvalidSourceState']])),
+          'one switched off': [503, 'Unavailable'],
+        },
+        gone: {
+          saved: [
+            'standard-agents standard-interop true <home>/.agents/skills',
+            'claude-code standard-interop true <home>/.claude/skills',
+            'codex standard-interop true <home>/.codex/skills',
+            'opencode standard-interop true <home>/.config/opencode/skills',
+            'github-copilot standard-interop false <home>/.config/github-copilot/skills',
+            'cursor standard-interop false <home>/.cursor/skills',
+          ],
+          'all links': [],
+          'one that nobody has': [],
+          'one switched off': [503, 'Unavailable'],
+        },
+      },
+      id: 'web.skill-changes/all-sorts',
+      project: (observation) => {
+        const [, [, { value: shown = null } = {}] = []] = answersIn(observation, 'turned to all sorts');
+        const snapshot = valueAt(shown, ['snapshot']) ?? null;
+        const { 'by another name': _, ...changedThere } = byName(observation, 'changed all sorts', (value, status) =>
+          valueAt(value, ['actions']) === undefined ? documentIn(value, status) : actionsIn(value),
+        );
+        return {
+          shown: {
+            skills: (listIn(snapshot, ['skills']) as Row[]).map(skillIn),
+            targets: textsIn(snapshot, ['targets'], ['id', 'label', 'kind', 'missing', 'enabled', 'path']),
+            entries: entriesIn(snapshot),
+            diagnostics: diagnosticsIn(snapshot),
+          },
+          changed: changedThere,
+          unread: byName(observation, 'turned to switches nobody can read', (value, status) =>
+            status === 200 ? diagnosticsIn(value) : statusOf(value, status),
+          ),
+          gone: byName(observation, 'turned to what is gone', (value, status) => {
+            if (status !== 200) {
+              return statusOf(value, status);
+            }
+            return valueAt(value, ['actions']) === undefined
+              ? textsIn(value, ['targets'], ['id', 'kind', 'enabled', 'path'])
+              : actionsIn(value);
+          }),
+        };
+      },
+    },
+    {
+      expected: {
         diagnostics: {
           saved: [
             'InvalidSourceState',
-            'SkillMarkdownRecoveryConflict half-written',
-            'SkillMarkdownRecoveryConflict in-conflict',
-            'SkillMarkdownRecoveryConflict restored',
+            ...['copied-since', 'cut-short', 'half-written', 'in-conflict', 'other-text', 'without-note'].map(
+              (skill) => `SkillMarkdownRecoveryConflict ${skill}`,
+            ),
             'UnreadableSkillMarkdown locked',
           ],
         },
@@ -737,7 +914,8 @@ export const webSkillChanges: Scenario = {
           'half-written': [503, 'Unavailable'],
           taken: textBefore('taken'),
           placed: textAfter('placed'),
-          restored: [503, 'Unavailable'],
+          restored: textBefore('restored'),
+          'copied-since': [503, 'Unavailable'],
           published: textAfter('published'),
           'put-back': textBefore('put-back'),
           'in-conflict': [503, 'Unavailable'],
@@ -748,6 +926,8 @@ export const webSkillChanges: Scenario = {
           'one that is locked': [503, 'Unavailable'],
           'all links': [503, 'Unavailable'],
           'one switched off': [503, 'Unavailable'],
+          // It changes nothing, and says so.
+          previewed: [200, null],
         },
       },
       id: 'web.skill-changes/left-behind',
@@ -765,10 +945,10 @@ export const webSkillChanges: Scenario = {
         'a link': [503, 'Unavailable'],
         'a new target': [503, 'Unavailable'],
         previewed: [503, 'Unavailable'],
-        read: [503, 'Unavailable'],
         saved: [503, 'Unavailable'],
-        'saved a text': [503, 'Unavailable'],
-        'switched off': [503, 'Unavailable'],
+        'a text': [503, 'Unavailable'],
+        'a new text': [503, 'Unavailable'],
+        'one switched off': [503, 'Unavailable'],
       },
       id: 'web.skill-changes/unreadable-settings',
       project: (observation) => byName(observation, 'settings nobody can read', statusOf),
@@ -776,20 +956,31 @@ export const webSkillChanges: Scenario = {
   ],
   fixture: { files: LIBRARY_FILES, id: 'web.skill-changes', links: LIBRARY_LINKS, tools: {}, version: 1 },
   id: 'web.skill-changes',
-  perform: async ({ play, write }) => {
+  perform: async ({ play, remove, write }) => {
     /** What another program writes before an action. */
-    const meanwhile = {
+    const meanwhile = (now: string) => ({
       applied: { [`${AGENTS}/copied/SKILL.md`]: { content: markdown('copied', 'be in the way') } },
       'edited elsewhere': { [textOf(LIBRARY, 'write-notes')]: { content: NOTES_OF_ANOTHER_PROGRAM } },
       'settings nobody can read': { [SETTINGS]: { content: JSON.stringify(configurationWith({ sourceRepoPath: 5 })) } },
-    } as const;
+      'read what was left behind': TAKEN,
+      'saved what was left behind': TAKEN_AND_NOTED,
+      'turned to what was left behind': lockOfTheDead(now),
+    });
+    const gone: Readonly<Record<string, readonly string[]>> = {
+      'read what was left behind': [textOf(LEFT_BEHIND, 'announced')],
+      'saved what was left behind': [textOf(LEFT_BEHIND, 'taken')],
+    };
     let minute = 0;
     for (const [name, calls] of Object.entries(ACTIONS)) {
-      const brought = Object.entries(meanwhile).find(([action]) => action === name)?.[1];
+      const now = instant(minute);
+      const brought = Object.entries(meanwhile(now)).find(([action]) => action === name)?.[1];
       if (brought !== undefined) {
         await write(brought);
       }
-      await play(name, { calls: Object.values(calls), kind: 'procedures' }, instant(minute));
+      if (gone[name] !== undefined) {
+        await remove(gone[name]);
+      }
+      await play(name, { calls: Object.values(calls), kind: 'procedures' }, now);
       minute += 1;
     }
   },

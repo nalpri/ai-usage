@@ -1,7 +1,7 @@
 import type { JsonValue } from '../digest';
 import { type ProcedureCall, type ProductAction, valueAt } from '../replay/action';
 import type { Row } from '../scenarios/projections';
-import { AGENTS, CLAUDE, LEFT_BEHIND, LIBRARY, NEW, NOTES, OWN, stateOf, textOf } from '../scenarios/skill-libraries';
+import { AGENTS, CLAUDE, LEFT_BEHIND, LIBRARY, NEW, NOTES, stateOf, textOf } from '../scenarios/skill-libraries';
 import { type Action, NOTES_OF_ANOTHER_PROGRAM, placeOf, save, webSkillChanges } from '../scenarios/web-skill-changes';
 import type { Mutation } from './mutation';
 
@@ -145,9 +145,9 @@ export const SKILL_CHANGE_MUTATIONS: readonly Mutation[] = [
         'created',
         'turned to another library',
         'repaired',
-        'read in the second library',
         'configured otherwise',
-        'turned to the usual targets',
+        'switched on in another library',
+        'turned to what is gone',
       ],
     },
     scenario: webSkillChanges,
@@ -169,9 +169,9 @@ export const SKILL_CHANGE_MUTATIONS: readonly Mutation[] = [
         'created',
         'turned to another library',
         'repaired',
-        'read in the second library',
         'configured otherwise',
-        'turned to the usual targets',
+        'switched on in another library',
+        'turned to what is gone',
       ],
     },
     scenario: webSkillChanges,
@@ -225,23 +225,9 @@ export const SKILL_CHANGE_MUTATIONS: readonly Mutation[] = [
 delete state.skillOriginByName;
 fs.writeFileSync(at('${stateOf(LIBRARY)}'), JSON.stringify(state));`,
     ),
-    id: 'switch-forgets-where-a-skill-comes-from',
+    id: 'switch-drops-where-the-skills-come-from',
     invariants: ['public-files'],
     parity: { 'parity.files': ['switched off', 'switched on'], 'parity.result': ['switched on', 'created'] },
-    scenario: webSkillChanges,
-  },
-  {
-    fault: doingAlso('saved', `fs.copyFileSync(at('${textOf(LIBRARY, 'write-notes')}'), at('${OWN}/notes.md'));`),
-    id: 'edit-reaches-the-second-name-of-a-file',
-    invariants: ['public-files'],
-    parity: { 'parity.files': ['saved'] },
-    scenario: webSkillChanges,
-  },
-  {
-    fault: saying('created', ['new once more'], () => ({ status: 503, value: { code: 'Unavailable' } })),
-    id: 'target-that-is-there-cannot-be-created',
-    invariants: ['targets'],
-    parity: { 'parity.result': ['created'] },
     scenario: webSkillChanges,
   },
   {
@@ -264,7 +250,9 @@ fs.writeFileSync(file, JSON.stringify({ skills }));`,
       'parity.files': [
         'turned to another library',
         'configured otherwise',
-        'turned to the usual targets',
+        'turned to all sorts',
+        'turned to switches nobody can read',
+        'turned to what is gone',
         'turned to what was left behind',
         'turned to nothing',
       ],
@@ -277,7 +265,7 @@ fs.writeFileSync(file, JSON.stringify({ skills }));`,
     invariants: ['public-files'],
     parity: {
       'parity.files': ['repaired'],
-      'parity.result': ['read in the second library', 'configured otherwise', 'turned to the usual targets'],
+      'parity.result': ['configured otherwise', 'switched on in another library'],
     },
     scenario: webSkillChanges,
   },
@@ -302,7 +290,7 @@ for (const name of ['claim', 'in-conflict.tmp', 'journal.json']) { fs.rmSync(fol
     invariants: ['public-files', 'left-behind'],
     parity: {
       'parity.files': ['turned to what was left behind', 'refused what was left behind'],
-      'parity.result': ['read what was left behind', 'refused what was left behind'],
+      'parity.result': ['read what was left behind', 'refused what was left behind', 'saved what was left behind'],
     },
     scenario: webSkillChanges,
   },
@@ -313,12 +301,29 @@ for (const name of ['claim', 'in-conflict.tmp', 'journal.json']) { fs.rmSync(fol
     ),
     id: 'switches-that-nobody-can-read-are-written-anew',
     invariants: ['public-files'],
-    parity: { 'parity.files': ['refused what was left behind'] },
+    parity: {
+      'parity.files': ['refused what was left behind'],
+      'parity.result': ['saved what was left behind'],
+    },
     scenario: webSkillChanges,
   },
   {
-    fault: saying('settings nobody can read', EVERY_LOOK, () => ({ status: 200, value: { configured: false } })),
-    id: 'settings-that-nobody-can-read-are-none',
+    fault: saying('created', ['in the place of a link'], () => ({ status: 200, value: { targets: [] } })),
+    id: 'target-in-the-place-of-a-link-is-told-as-made',
+    invariants: ['targets'],
+    parity: { 'parity.result': ['created'] },
+    scenario: webSkillChanges,
+  },
+  {
+    fault: saying('turned to what is gone', ['one switched off'], () => ({ status: 200, value: { actions: [] } })),
+    id: 'switch-of-a-library-that-is-gone-is-told-as-made',
+    invariants: ['all-sorts'],
+    parity: { 'parity.result': ['turned to what is gone'] },
+    scenario: webSkillChanges,
+  },
+  {
+    fault: saying('settings nobody can read', ['previewed'], () => ({ status: 200, value: { actions: [] } })),
+    id: 'settings-that-nobody-can-read-are-taken-for-none',
     invariants: ['unreadable-settings'],
     parity: { 'parity.result': ['settings nobody can read'] },
     scenario: webSkillChanges,
