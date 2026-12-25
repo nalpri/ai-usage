@@ -14,15 +14,15 @@ use jiff::Timestamp;
 use crate::own_machine::OwnMachine;
 
 #[derive(Clone)]
-pub(super) struct LocalBranches {
-    pub(super) home: PathBuf,
-    pub(super) machine: OwnMachine,
+pub(crate) struct LocalBranches {
+    pub(crate) home: PathBuf,
+    pub(crate) machine: OwnMachine,
 }
 
 impl LocalBranches {
     /// Brings the branches of the report that is served to the tasks. The configuration may add names of hosts to those
     /// of `~/.ssh/config`, or give another host to one of them. The memory that this took is given back.
-    pub(super) fn reconcile(
+    pub(crate) fn reconcile(
         &self,
         writer: &mut StoreWriter,
         settings: Option<GithubSettings>,

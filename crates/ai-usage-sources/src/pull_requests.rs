@@ -21,7 +21,8 @@ use tokio_util::sync::CancellationToken;
 pub use self::look::look_at;
 pub use self::search::{Found, SearchFailure, SearchOutcome, search};
 
-const GH: &str = "gh";
+/// The client of GitHub, which holds the tokens of its logins.
+pub const GH: &str = "gh";
 /// For each call.
 const LIMITS: ProcessLimits = ProcessLimits {
     output_bytes: 1024 * 1024,
