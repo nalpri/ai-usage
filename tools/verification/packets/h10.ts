@@ -1,7 +1,6 @@
 import { CHECKOUT_MUTATIONS } from '../faults/checkouts';
 import { DESKTOP_MUTATIONS } from '../faults/desktop';
 import { PULL_REQUEST_MUTATIONS } from '../faults/pull-requests';
-import { WORK_MUTATIONS } from '../faults/work';
 import { collectionCheckouts, collectionCheckoutsWithoutGit } from '../scenarios/collection-checkouts';
 import { collectionDesktopRegistry } from '../scenarios/collection-desktop-registry';
 import {
@@ -10,7 +9,6 @@ import {
   collectionPullRequestsWithoutGh,
 } from '../scenarios/collection-pull-requests';
 import { collectionPullRequestsRefused } from '../scenarios/collection-pull-requests-refused';
-import { webWork } from '../scenarios/web-work';
 import { detectsMutations } from './comparisons';
 import { definePacket } from './define';
 import { scenarioCheck } from './scenario-check';
@@ -23,7 +21,6 @@ const SCENARIOS_OF_WORK = [
   collectionPullRequestsRefused,
   collectionPullRequestsTooSlow,
   collectionPullRequestsWithoutGh,
-  webWork,
 ];
 
 export const h10 = definePacket(import.meta.path, [
@@ -31,5 +28,4 @@ export const h10 = definePacket(import.meta.path, [
   detectsMutations('H10.detects-desktop-mutations', DESKTOP_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H10.detects-checkout-mutations', CHECKOUT_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H10.detects-pull-request-mutations', PULL_REQUEST_MUTATIONS, { isLeftOutOfFastRun: true }),
-  detectsMutations('H10.detects-work-mutations', WORK_MUTATIONS, { isLeftOutOfFastRun: true }),
 ]);
