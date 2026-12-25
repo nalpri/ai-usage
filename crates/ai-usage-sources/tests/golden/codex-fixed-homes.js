@@ -1,5 +1,6 @@
 /** Homes of Codex in which one rule more or less changes the outcome, for `make-codex-sessions.js`. */
 import { fixedSkillFiles, largeSkillFiles } from './codex-fixed-skills.js';
+import { fixedWorkFiles } from './codex-fixed-work.js';
 
 const FIXED_START = Date.parse('2026-08-20T23:59:00Z');
 /** One record each ten seconds. */
@@ -250,14 +251,16 @@ const sameDateHome = () => ({
   budget: { files: 3, record_bytes: null },
 });
 
-/** What tells of a Skill and what does not, each in a call of its own. */
-const homeOfSkills = (files) => ({
+const homeOfFiles = (files) => ({
   files: files.map((made, index) => ({ ...made, modified: 1_790_000_000 + index })),
   database: null,
   budget: { files: null, record_bytes: null },
 });
-const skillsHome = () => homeOfSkills(fixedSkillFiles(fixedFile));
+/** What tells of a Skill and what does not, each in a call of its own. */
+const skillsHome = () => homeOfFiles(fixedSkillFiles(fixedFile));
 /** Too long to be kept. */
-export const largeSkillsHome = () => homeOfSkills(largeSkillFiles(fixedFile));
+export const largeSkillsHome = () => homeOfFiles(largeSkillFiles(fixedFile));
+/** The first record is ten seconds after the start. */
+const workHome = () => homeOfFiles(fixedWorkFiles(fixedFile, FIXED_START / 1000 + 10));
 
-export const FIXED = [familyHome, requestsHome, rulesHome, closedArchiveHome, sameDateHome, skillsHome];
+export const FIXED = [familyHome, requestsHome, rulesHome, closedArchiveHome, sameDateHome, skillsHome, workHome];

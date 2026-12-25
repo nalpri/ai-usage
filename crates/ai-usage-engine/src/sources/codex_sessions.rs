@@ -187,6 +187,11 @@ mod tests {
     async fn what_a_session_asked_is_stored_and_makes_no_other_report() {
         let machine = Fixture::new().await;
         let source = Arc::new(CodexSessions::new(Arc::clone(&machine.host)));
+        fs::create_dir(machine.path(".codex")).unwrap();
+        let (run, _progress) = run_of(SOURCE);
+        assert!(!Arc::clone(&source).run(run).await.unwrap().has_changed);
+        assert_eq!(asked(&machine), [(String::new(), true, None)]);
+
         write(&machine, &work());
         let (run, _progress) = run_of(SOURCE);
         assert!(Arc::clone(&source).run(run).await.unwrap().has_changed);
