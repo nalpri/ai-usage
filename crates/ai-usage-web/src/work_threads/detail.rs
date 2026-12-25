@@ -4,7 +4,6 @@ use ai_usage_contract::number::{Amount, Count};
 use ai_usage_contract::word::Word;
 use ai_usage_contract::work_threads as contract;
 use ai_usage_domain::work_thread::ThreadEvent;
-use ai_usage_store::StoreError;
 use ai_usage_work::threads::StepOf;
 use ai_usage_work::threads::detail::{self, Detail, Episode, Resume};
 
@@ -21,7 +20,7 @@ impl Answer<contract::Detail> for Services {
         let found = self
             .read_served(move |snapshot| detail::detail(snapshot, &request.thread_id, now))
             .await?
-            .map_err(|error: StoreError| Failure::new(unread::<contract::Detail>(error.reason()), error))?;
+            .map_err(unread::<contract::Detail>)?;
         fitting(maybe(found, detail_of).map(contract::FoundTask))
     }
 }

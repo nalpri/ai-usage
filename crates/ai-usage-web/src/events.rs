@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::announcements::AnnouncementError;
 use crate::operation::Failure;
 use crate::question::{Question, Told};
+use crate::work_threads::UnreadTasks;
 
 /// A request whose body is JSON. It is not known yet whether the operation can read it.
 pub(crate) fn begin<O: Operation>(log: &EventLog) -> Execution {
@@ -58,6 +59,9 @@ fn cause_of(cause: &(dyn Error + Send + Sync + 'static)) -> Cause {
             return Cause::new("UsageEngineControlError").with_code(error.code().as_str());
         }
         None => {}
+    }
+    if cause.is::<UnreadTasks>() {
+        return Cause::new("WorkThreadServiceUnavailableError");
     }
     Cause::new(
         cause

@@ -21,6 +21,7 @@ import { randomOf } from './random.js';
 import { reportConversations } from './report.js';
 import { sessionConversations } from './session.js';
 import { syncConversations } from './sync.js';
+import { workConversations } from './work.js';
 
 /** The conversations about each kind of operation. */
 const CONVERSATIONS = [
@@ -31,6 +32,7 @@ const CONVERSATIONS = [
   breakdownConversations,
   syncConversations,
   quotaConversations,
+  workConversations,
 ];
 
 const LONGEST_MS = 60_000;
@@ -63,10 +65,10 @@ const KNOWN = [
   },
   {
     isSeen: ({ operation }, { path, reference, candidate }) =>
-      operation === 'quota.history' &&
+      ['quota.history', 'workThreads.list'].includes(operation) &&
       path === '$.generatedAt' &&
       Math.abs(Date.parse(reference) - Date.parse(candidate)) < LONGEST_MS,
-    name: 'the moment of a history of quotas: each server has its own',
+    name: 'the moment of an answer: each server has its own',
   },
 ];
 

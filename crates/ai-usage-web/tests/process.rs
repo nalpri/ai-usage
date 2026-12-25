@@ -448,17 +448,8 @@ fn it_says_which_part_of_the_tasks_no_page_can_show_and_not_what_it_holds() {
         .unwrap();
     let port = free_port();
     let mut running = Running::start(&home, port);
-    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-    let head = "POST /api/v1/workThreads/list HTTP/1.1\r\nhost: localhost\r\nconnection: close";
-    let body = r#"{"cursor":null,"limit":50,"project":null,"search":null,"tab":"open"}"#;
-    let length = body.len();
-    write!(
-        connection,
-        "{head}\r\ncontent-type: application/json\r\ncontent-length: {length}\r\n\r\n{body}"
-    )
-    .unwrap();
-    let mut answer = String::new();
-    connection.read_to_string(&mut answer).unwrap();
+    let everything = r#"{"cursor":null,"limit":50,"project":null,"search":null,"tab":"open"}"#;
+    let answer = ask(port, "/api/v1/workThreads/list", everything);
     assert!(answer.starts_with("HTTP/1.1 500 Internal Server Error\r\n"), "{answer}");
 
     let mut told = String::new();
