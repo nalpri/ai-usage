@@ -1,0 +1,233 @@
+[
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "web.sessions.read",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "success",
+   "durationMs": 4,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "web"
+   },
+   "annotations": {
+    "fingerprint": "f1",
+    "revision": "r1",
+    "sqliteReadMs": 1.5,
+    "hasCursor": false,
+    "hasMore": true,
+    "itemCount": 50,
+    "sessionCount": 120
+   },
+   "services": [
+    {
+     "name": "revision.execute",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 2
+    },
+    {
+     "name": "revision.parse",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 1
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[32m✓\u001b[0m  sessions  4.0ms  items=50  sessions=120  more  event=7ed8d83d\n├─ \u001b[32m✓\u001b[0m revision.execute 2.0ms\n└─ \u001b[32m✓\u001b[0m revision.parse 1.0ms",
+  "debug": "04:14:40.179Z  \u001b[32m✓\u001b[0m  sessions  4.0ms  items=50  sessions=120  more  event=7ed8d83d\n├─ \u001b[32m✓\u001b[0m revision.execute 2.0ms\n└─ \u001b[32m✓\u001b[0m revision.parse 1.0ms\nannotations fingerprint=f1 hasCursor=false hasMore=true itemCount=50 revision=r1 sessionCount=120 sqliteReadMs=1.5\nresource web/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "web.sessions.read",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "success",
+   "durationMs": 4,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "web"
+   },
+   "annotations": {
+    "fingerprint": "f1",
+    "revision": "r1",
+    "sqliteReadMs": 2,
+    "hasMore": false,
+    "itemCount": 0
+   },
+   "services": [
+    {
+     "name": "revision.execute",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 2
+    },
+    {
+     "name": "revision.parse",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 1
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[32m✓\u001b[0m  sessions  4.0ms  items=0  complete  event=7ed8d83d\n├─ \u001b[32m✓\u001b[0m revision.execute 2.0ms\n└─ \u001b[32m✓\u001b[0m revision.parse 1.0ms",
+  "debug": "04:14:40.179Z  \u001b[32m✓\u001b[0m  sessions  4.0ms  items=0  complete  event=7ed8d83d\n├─ \u001b[32m✓\u001b[0m revision.execute 2.0ms\n└─ \u001b[32m✓\u001b[0m revision.parse 1.0ms\nannotations fingerprint=f1 hasMore=false itemCount=0 revision=r1 sqliteReadMs=2\nresource web/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "web.sessions.read",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "failure",
+   "durationMs": 4,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "web"
+   },
+   "annotations": {
+    "fingerprint": "f1",
+    "revision": "r1",
+    "failureKind": "revision-expired"
+   },
+   "services": [
+    {
+     "name": "revision.execute",
+     "traceId": "0123456789abcdef0123456789abcdef",
+     "spanId": "0123456789abcdef",
+     "outcome": "success",
+     "durationMs": 2
+    }
+   ]
+  },
+  "info": "04:14:40.179Z  \u001b[31m✗\u001b[0m  sessions  4.0ms  event=7ed8d83d\nfailureKind=revision-expired",
+  "debug": "04:14:40.179Z  \u001b[31m✗\u001b[0m  sessions  4.0ms  event=7ed8d83d\n└─ \u001b[32m✓\u001b[0m revision.execute 2.0ms\nfailureKind=revision-expired\nannotations failureKind=revision-expired fingerprint=f1 revision=r1\nresource web/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "web.rpc",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "success",
+   "durationMs": 5,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "web"
+   },
+   "annotations": {
+    "caller": "http",
+    "procedure": "/session/page",
+    "transport": "query"
+   },
+   "services": []
+  },
+  "info": "04:14:40.179Z  \u001b[32m✓\u001b[0m  web.rpc  5.0ms  event=7ed8d83d",
+  "debug": "04:14:40.179Z  \u001b[32m✓\u001b[0m  web.rpc  5.0ms  event=7ed8d83d\nannotations caller=http procedure=/session/page transport=query\nresource web/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "web.rpc",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "degraded",
+   "durationMs": 5,
+   "error": {
+    "tag": "UsageStoreError",
+    "code": "busy",
+    "operation": "openUsageStoreReader"
+   },
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "web"
+   },
+   "annotations": {
+    "caller": "http",
+    "procedure": "/session/page",
+    "transport": "query",
+    "status": 503,
+    "rpcErrorCode": "Unavailable",
+    "rpcErrorReason": "busy"
+   },
+   "services": []
+  },
+  "info": "04:14:40.179Z  \u001b[33m!\u001b[0m  web.rpc  5.0ms  event=7ed8d83d\nerror UsageStoreError/busy@openUsageStoreReader",
+  "debug": "04:14:40.179Z  \u001b[33m!\u001b[0m  web.rpc  5.0ms  event=7ed8d83d\nerror UsageStoreError/busy@openUsageStoreReader\nannotations caller=http procedure=/session/page rpcErrorCode=Unavailable rpcErrorReason=busy status=503 transport=query\nresource web/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ },
+ {
+  "event": {
+   "schemaVersion": 2,
+   "event": "wide-event",
+   "boundary": "web.rpc",
+   "emittedAt": "2026-12-24T04:14:40.179Z",
+   "eventId": "7ed8d83d-708d-4000-8000-000000000001",
+   "spanId": "0123456789abcdef",
+   "startedAt": "2026-12-24T04:14:39.000Z",
+   "traceId": "0123456789abcdef0123456789abcdef",
+   "outcome": "interrupted",
+   "durationMs": 5,
+   "error": null,
+   "resource": {
+    "instanceId": "10000000-0000-4000-8000-000000000001",
+    "runtimeMode": "development",
+    "serviceName": "ai-usage",
+    "serviceVersion": "0.1.0",
+    "surface": "web"
+   },
+   "annotations": {
+    "caller": "http",
+    "procedure": "/session/page",
+    "transport": "query"
+   },
+   "services": []
+  },
+  "info": "04:14:40.179Z  \u001b[33m!\u001b[0m  web.rpc  5.0ms  event=7ed8d83d",
+  "debug": "04:14:40.179Z  \u001b[33m!\u001b[0m  web.rpc  5.0ms  event=7ed8d83d\nannotations caller=http procedure=/session/page transport=query\nresource web/development ai-usage@0.1.0 instance=10000000-0000-4000-8000-000000000001"
+ }
+]

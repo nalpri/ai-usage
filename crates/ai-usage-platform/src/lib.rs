@@ -7,8 +7,10 @@
 //! The `verification` feature adds what the verification harness steers from outside: the stated clock of [`clock`] and
 //! the interruption points of [`interruption`]. A production build has neither.
 
+mod aside;
 pub mod clock;
 pub mod event_log;
 pub mod interruption;
+pub mod journal;
 pub mod process;
 pub mod time_zone;

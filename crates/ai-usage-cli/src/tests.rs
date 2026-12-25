@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use ai_usage_config::paths::RuntimePaths;
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::EventLog;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
 use jiff::Timestamp;
@@ -137,6 +138,7 @@ fn program_at<'a>(home: &Path, now: Timestamp, zone: &str, cancelled: &'a Cancel
         clock: Clock::frozen(now),
         engine: PathBuf::from("/dev/null/no-engine"),
         is_terminal: false,
+        log: EventLog::none(),
         paths: paths_in(home),
         zone: TimeZone::get(zone).unwrap(),
     }

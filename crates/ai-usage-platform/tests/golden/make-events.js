@@ -1,6 +1,7 @@
 // Writes what the TypeScript programs make of the events of their log:
 //
 // - event-copies.json: what they show of each event on a terminal. The tests of src/event_log/copy.rs make the same events.
+// - web-event-copies.json: the same for the web server, which has a form of its own.
 // - event-texts.json: what becomes of a text in an event.
 //
 //   bun crates/ai-usage-platform/tests/golden/make-events.js
@@ -10,6 +11,7 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '../../../..');
 const runtime = path.join(root, 'packages/effect-runtime/src');
 const { renderPrettyWideEvent } = await import(path.join(runtime, 'node/console-sink.ts'));
+const { projectWebWideEvent } = await import(path.join(root, 'apps/web/src/server/wide-event-presentation.server.ts'));
 const { sanitizeWideEventAnnotations } = await import(path.join(runtime, 'sanitize.ts'));
 
 const write = async (name, value) =>
@@ -102,12 +104,43 @@ const events = [
 ];
 
 // Half a character is written as the sign for a character that is not one.
-const copies = events.map((each) => ({
+const copied = (each, options) => ({
   event: each,
-  info: renderPrettyWideEvent(each, { detail: 'info' }).toWellFormed(),
-  debug: renderPrettyWideEvent(each, { detail: 'debug' }).toWellFormed(),
-}));
-await write('event-copies.json', copies);
+  info: renderPrettyWideEvent(each, { ...options, detail: 'info' }).toWellFormed(),
+  debug: renderPrettyWideEvent(each, { ...options, detail: 'debug' }).toWellFormed(),
+});
+await write(
+  'event-copies.json',
+  events.map((each) => copied(each, {})),
+);
+
+const asked = { caller: 'http', procedure: '/session/page', transport: 'query' };
+const list = { fingerprint: 'f1', revision: 'r1' };
+const read = [step('revision.execute', 'success', 2), step('revision.parse', 'success', 1)];
+const webEvents = [
+  event('web.sessions.read', 'success', 4, {
+    annotations: { ...list, sqliteReadMs: 1.5, hasCursor: false, hasMore: true, itemCount: 50, sessionCount: 120 },
+    services: read,
+  }),
+  event('web.sessions.read', 'success', 4, {
+    annotations: { ...list, sqliteReadMs: 2, hasMore: false, itemCount: 0 },
+    services: read,
+  }),
+  event('web.sessions.read', 'failure', 4, {
+    annotations: { ...list, failureKind: 'revision-expired' },
+    services: read.slice(0, 1),
+  }),
+  event('web.rpc', 'success', 5, { annotations: asked }),
+  event('web.rpc', 'degraded', 5, {
+    annotations: { ...asked, status: 503, rpcErrorCode: 'Unavailable', rpcErrorReason: 'busy' },
+    error: { tag: 'UsageStoreError', code: 'busy', operation: 'openUsageStoreReader' },
+  }),
+  event('web.rpc', 'interrupted', 5, { annotations: asked }),
+].map((each) => ({ ...each, resource: { ...each.resource, surface: 'web' } }));
+await write(
+  'web-event-copies.json',
+  webEvents.map((each) => copied(each, { projector: projectWebWideEvent })),
+);
 
 const texts = [
   '',

@@ -249,7 +249,7 @@ mod tests {
             None,
             Origin::new("engine", "engine-one", None),
             Clock::frozen(published_at),
-            report::StandardError,
+            Arc::clone(report::journal()),
         );
         let concluded = ["revision-one", "no revision"].map(|revision| {
             let published = served::Publication {
@@ -273,5 +273,46 @@ mod tests {
             .map(|event| json!([event["outcome"], event["error"]["code"]]))
             .collect();
         assert_eq!(told, [json!(["success", null]), json!(["failure", "corrupt"])]);
+    }
+
+    /// The log of events names what failed: the reading of the settings, or what they say.
+    #[tokio::test]
+    async fn a_publication_names_what_failed_when_its_settings_cannot_be_used() {
+        let place = tempfile::tempdir().unwrap();
+        let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
+        let files = ConfigFiles::new(place.path(), place.path());
+        let machine = OwnMachine::new(files.ensure_machine(&clock).unwrap());
+        let store = Store::open(place.path().join("store/usage.sqlite"), clock)
+            .await
+            .unwrap();
+        let own = machine.clone();
+        store.write(move |writer| own.record(writer, &clock)).await.unwrap();
+        let log = EventLog::start(
+            Some(place.path().join("logs")),
+            None,
+            Origin::new("engine", "engine-one", None),
+            clock,
+            Arc::clone(report::journal()),
+        );
+        let publisher = Publisher::new(
+            clock,
+            files.clone(),
+            place.path().to_path_buf(),
+            log.clone(),
+            machine,
+            store,
+        );
+        for settings in [&b"{ \"a\": \"\xff\" }"[..], b"{", b"{}"] {
+            std::fs::write(files.home_config(), settings).unwrap();
+            let publication = publisher.publish(log.begin(events::PUBLICATION)).await;
+            assert_eq!(publication.is_ok(), settings == b"{}");
+        }
+        log.finish();
+        let told: Vec<_> = events_in(&place.path().join("logs"))
+            .into_iter()
+            .filter(|event| event["boundary"] == events::PUBLICATION)
+            .map(|event| event["error"]["operation"].clone())
+            .collect();
+        assert_eq!(told, [json!("readText"), json!("readAiUsageConfig"), json!(null)]);
     }
 }

@@ -792,6 +792,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_of_a_task_is_looked_at_although_another_machine_saw_it_merged() {
+        let work = Work::new().await;
+        work.has("example/garden", [1]);
+        work.finds("active", AUTHOR, "example/garden", [1]);
+        work.run().await.unwrap();
+        work.finds("active", AUTHOR, "example/garden", []);
+        let change = "UPDATE pull_request_observations SET state = 'MERGED', merged_at = '2026-07-15T08:00:00.000Z',
+             history = '{\"complete\":true,\"items\":[]}', machine_id = 'laptop'";
+        assert_eq!(work.store().execute(change, []), Ok(1));
+        assert_eq!(work.run().await.unwrap().input_count, 1);
+    }
+
+    #[tokio::test]
+    async fn those_of_the_tasks_come_in_the_order_of_their_latest_links() {
+        let work = Work::new().await;
+        work.has("example/garden", 1..=2);
+        work.finds("active", AUTHOR, "example/garden", 1..=2);
+        work.run().await.unwrap();
+        work.finds("active", AUTHOR, "example/garden", []);
+        // The task of the second one gets the first one too, after its own.
+        work.store()
+            .execute_batch(
+                "UPDATE work_thread_links SET created_at = '2026-07-15T0' || substr(link_key, -1) || ':00:00.000Z'
+                 WHERE kind = 'pull-request';
+                 INSERT INTO work_thread_links
+                 SELECT '00000000-0000-4000-8000-000000000003', other.thread_id, link.kind, link.link_key, 'user',
+                   '2026-07-15T03:00:00.000Z', NULL
+                 FROM work_thread_links link JOIN work_thread_links other ON other.link_key LIKE '%#2'
+                 WHERE link.link_key LIKE '%#1'",
+            )
+            .unwrap();
+        work.run().await.unwrap();
+        let asked = work.asked_about();
+        assert_eq!(asked[2..], ["active example/garden/1", "active example/garden/2"]);
+    }
+
+    #[tokio::test]
     async fn more_tasks_than_one_run_looks_at_are_told() {
         let work = Work::new().await;
         for numbers in [1..=40, 41..=41] {
@@ -1207,7 +1244,8 @@ mod tests {
         assert_eq!(work.store().execute(change, []), Ok(1));
         work.has("example/garden", [2]);
         let report = work.run().await.unwrap();
-        assert_eq!(report.input_count, 3);
+        // The one without an owner has no look.
+        assert_eq!((report.input_count, report.output_count), (3, 2));
         let [(code, message)] = warned(&report)[..] else {
             unreachable!("{report:?}");
         };

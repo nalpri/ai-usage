@@ -360,6 +360,19 @@ impl Refusal {
         self.code
     }
 
+    /// Why, in one word, when the operation says it.
+    pub fn reason(&self) -> Option<&'static str> {
+        match self.data {
+            Data::Family { reason } => reason,
+            Data::Issues(_) | Data::None => None,
+        }
+    }
+
+    /// Whether the operation declares it, or the client is to blame. The rest is a defect of the server.
+    pub fn is_expected(&self) -> bool {
+        matches!(self.data, Data::Family { .. }) || self.status < 500
+    }
+
     pub fn message(&self) -> &str {
         &self.message
     }
