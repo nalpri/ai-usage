@@ -367,6 +367,16 @@ bun crates/ai-usage-store-writer/tests/golden/make-executors.js
 cargo test -p ai-usage-sources -p ai-usage-store-writer --test executors -- --include-ignored
 ```
 
+What Git answers about a checkout (`packages/local-collectors/src/checkout-status.ts`) is read, and the looks are stored
+(`packages/usage-store/src/work-fact-store.ts`). `SEED` chooses other answers and other looks:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-checkout-answers.js
+bun crates/ai-usage-store-writer/tests/golden/make-checkout-looks.js
+cargo test -p ai-usage-sources --lib checkouts -- --include-ignored
+cargo test -p ai-usage-store-writer --test checkouts -- --include-ignored
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 
@@ -416,7 +426,7 @@ answer that can be used. Readings that were due while the machine slept, or whil
 One reading follows soon after.
 
 `crates/parity.json` lists the scenarios of the harness the candidate claims to
-pass. CI compares the candidate with the reference on each of them. It also
+pass. CI compares the candidate with the reference on each of them. CI also
 refuses a change that withdraws a claim, judged by the checker of the reviewed
 revision. A change limited to the Rust workspace runs only the Rust jobs.
 

@@ -12,7 +12,7 @@ use super::readable::{require_projected_columns, require_readable};
 use super::{MAX_CAPTURE_BYTES, MAX_PROJECTION_BYTES};
 
 /// Tells the projections of two versions of the code apart. A revision of another one is assembled again.
-pub(super) const PROJECTION_SCHEMA_VERSION: i64 = 18;
+pub(crate) const PROJECTION_SCHEMA_VERSION: i64 = 18;
 
 /// How many times each kind of data changed. A report is as old as the generations it was read from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
