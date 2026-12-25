@@ -25,20 +25,18 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::text::utf16_order;
 use ai_usage_domain::usage_row::UsageRow;
 use jiff::tz::TimeZone;
-use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use self::reading::{Reading, UnknownTypes};
 use self::repository::versions_of;
 use self::session::Session;
-use crate::cache::{CacheTrouble, FileCache, Method};
-use crate::foreign_database::{self, Files, Unread};
-use crate::input::{HistoryError, Stamp, go_on};
-use crate::jsonl::ReadLimits;
+use crate::foreign_database;
+use crate::input::{HistoryError, go_on};
+use crate::known_databases::KnownDatabases;
 use crate::local_git::Repositories;
 use crate::warning::CollectionWarning;
 
-/// Of what [`CachedDatabase`] holds and of how it is read. Another number makes the next collection read every database.
+/// Of what [`Reading`] holds and of how it is read. Another number makes the next collection read every database.
 ///
 /// What is kept has its price, so another price needs another number too.
 const CACHE_VERSION: u32 = 2;
@@ -108,17 +106,6 @@ impl Iterator for OpencodeCollection {
     }
 }
 
-/// What is kept of a database until it changes.
-#[derive(Deserialize, Serialize)]
-struct CachedDatabase {
-    /// The log beside it, which changes without it.
-    log: Option<(u64, i64, i64, u64)>,
-    /// Whether nobody had written to it lately. Otherwise the last thing that was written may be missing in the reading,
-    /// which counts only while the database cannot be read then.
-    is_settled: bool,
-    reading: Reading,
-}
-
 /// Collects every Session of OpenCode. It works for as long as it takes, so it belongs on a thread that may wait.
 ///
 /// It fails when it is cancelled, and never otherwise: a database that cannot be read is a warning. What it read until then
@@ -142,7 +129,7 @@ struct Pass {
     unread: Vec<CollectionWarning>,
     refused_records: u64,
     unknown: UnknownTypes,
-    cache_trouble: Option<CacheTrouble>,
+    cache: Option<CollectionWarning>,
 }
 
 impl Pass {
@@ -154,27 +141,17 @@ impl Pass {
     ) -> Result<Self, HistoryError> {
         let mut pass = Self::default();
         let databases: Vec<(&str, &Path)> = places.databases().filter(|(_, path)| path.exists()).collect();
-        // A database has none of these limits.
-        let limits = ReadLimits {
-            file_bytes: 0,
-            archive_content_bytes: 0,
-            record_bytes: 0,
-        };
-        let method = Method::new(CACHE_VERSION, limits, zone);
-        let mut cache = if databases.is_empty() {
-            FileCache::open_to_forget(&places.cache, method)
-        } else {
-            FileCache::open(&places.cache, method)
-        };
+        let mut known = KnownDatabases::open(&places.cache, CACHE_VERSION, zone, !databases.is_empty());
         for (kind, path) in &databases {
             go_on(cancellation).map_err(|fault| fault.at(path))?;
-            let reading = reading_of(path, &mut cache, now, |path| {
+            let is_whole = |_: &Reading| true;
+            let reading = known.reading_of(path, now, is_whole, |path| {
                 let records = foreign_database::read(path, cancellation, |connection| reading::read(connection, zone))?;
                 records.reading(now, cancellation)
             });
             // Whatever failed, it may have failed for that.
             go_on(cancellation).map_err(|fault| {
-                cache.save();
+                known.save();
                 fault.at(path)
             })?;
             match reading {
@@ -186,8 +163,8 @@ impl Pass {
                 }),
             }
         }
-        cache.finish(|path| databases.iter().all(|(_, database)| *database != path));
-        pass.cache_trouble = cache.trouble();
+        known.finish(|path| databases.iter().all(|(_, database)| *database != path));
+        pass.cache = known.warning();
         Ok(pass)
     }
 
@@ -251,19 +228,10 @@ impl Pass {
             })
         };
         let refused = "records that cannot be read, or whose counters make no sense";
-        let cache = self.cache_trouble.map(|trouble| CollectionWarning {
-            operation: if trouble == CacheTrouble::Unreadable {
-                "collectionCache.unreadable"
-            } else {
-                "collectionCache.unwritable"
-            },
-            detail: "every database may be read again".to_owned(),
-            ..CollectionWarning::default()
-        });
         let unknown = format!("of types that are not known: {}", self.unknown.names.join(", "));
         let others = [
             rejected("metricValidation", self.refused_records, refused.to_owned()),
-            cache,
+            self.cache.clone(),
             rejected("unrecognizedRecordType", self.unknown.records, unknown),
         ];
         self.unread
@@ -272,46 +240,6 @@ impl Pass {
             .chain(others.into_iter().flatten())
             .collect()
     }
-}
-
-/// What the cache knows of a database, or what is read of it now.
-///
-/// A database that does not change says the same, also while it cannot be read. If nothing were said of it then, another
-/// database would decide alone what becomes of the Sessions that are in both.
-fn reading_of(
-    path: &Path,
-    cache: &mut FileCache<CachedDatabase>,
-    now: Instant,
-    read: impl FnOnce(&Path) -> Result<Reading, Unread>,
-) -> Result<Reading, Unread> {
-    let files = Files::of(path)?;
-    let Files { database, log } = files;
-    let log = log.map(|log| {
-        let Stamp {
-            size,
-            modified,
-            changed,
-            inode,
-        } = log;
-        (size, modified, changed, inode)
-    });
-    let last = match cache.get(path, database).filter(|cached| cached.log == log) {
-        Some(cached) if cached.is_settled => return Ok(cached.reading),
-        unsettled => unsettled,
-    };
-    let reading = match (read(path), last) {
-        (Ok(reading), _) => reading,
-        (Err(_), Some(last)) => return Ok(last.reading),
-        (Err(unread), None) => return Err(unread),
-    };
-    let read = CachedDatabase {
-        log,
-        is_settled: files.are_settled(now),
-        reading,
-    };
-    // Under the stamps from before it was read, so one that OpenCode writes to meanwhile is read again the next time.
-    cache.keep(path, database, &read);
-    Ok(read.reading)
 }
 
 #[cfg(test)]
@@ -324,6 +252,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::foreign_database::Unread;
     use crate::input::HistoryFault;
 
     /// The databases of the tests are written now, and what was read of them is to be kept.
@@ -367,13 +296,6 @@ mod tests {
 
         fn collected(&self) -> OpencodeCollection {
             self.collect(&CancellationToken::new()).unwrap()
-        }
-
-        fn kept_readings(&self) -> i64 {
-            let cache = Connection::open(&self.places.cache).unwrap();
-            cache
-                .query_row("SELECT count(*) FROM readings", (), |row| row.get(0))
-                .unwrap()
         }
 
         fn operations(&self) -> Vec<&'static str> {
@@ -425,135 +347,6 @@ mod tests {
         writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let found = home.collected();
         assert_eq!((found.row_count(), found.warnings), (2, Vec::new()));
-    }
-
-    /// A database, its cache, and how often it was read.
-    struct Kept<'home> {
-        path: &'home Path,
-        cache: FileCache<CachedDatabase>,
-        reads: usize,
-    }
-
-    impl<'home> Kept<'home> {
-        fn of(home: &'home Home) -> Self {
-            let limits = ReadLimits {
-                file_bytes: 0,
-                archive_content_bytes: 0,
-                record_bytes: 0,
-            };
-            Self {
-                path: &home.places.live[0],
-                cache: FileCache::open(&home.places.cache, Method::new(CACHE_VERSION, limits, &TimeZone::UTC)),
-                reads: 0,
-            }
-        }
-
-        /// Whether it is read when it is asked for, and `meanwhile` is what happens then.
-        fn is_read(&mut self, now: Instant, meanwhile: impl FnOnce()) -> bool {
-            let before = self.reads;
-            reading_of(self.path, &mut self.cache, now, |_| {
-                self.reads += 1;
-                meanwhile();
-                Ok(Reading::default())
-            })
-            .unwrap();
-            self.cache.save();
-            self.reads > before
-        }
-
-        /// How many records were refused in what counts, when `read` is what a look at the database gives.
-        fn counts(&mut self, now: Instant, read: Result<u64, Unread>) -> Result<u64, Unread> {
-            let reading = reading_of(self.path, &mut self.cache, now, |_| {
-                Ok(Reading {
-                    refused_records: read?,
-                    ..Reading::default()
-                })
-            });
-            self.cache.save();
-            Ok(reading?.refused_records)
-        }
-    }
-
-    #[test]
-    fn what_changes_while_it_is_read_is_read_again() {
-        let home = Home::with_sessions(1);
-        let mut kept = Kept::of(&home);
-        assert!(kept.is_read(long_after(), || home.write("CREATE TABLE other (value)")));
-        assert!(kept.is_read(long_after(), || {}));
-        assert!(!kept.is_read(long_after(), || {}));
-    }
-
-    #[test]
-    fn a_log_changes_without_its_database() {
-        let home = Home::with_sessions(1);
-        let mut kept = Kept::of(&home);
-        let (path, log) = (kept.path, home.places.live[0].with_extension("db-wal"));
-        let writer = Connection::open(path).unwrap();
-        writer
-            .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE other (value)")
-            .unwrap();
-        assert!(kept.is_read(long_after(), || {}));
-        let before = Stamp::of(path);
-        writer.execute_batch("INSERT INTO other VALUES (1)").unwrap();
-        assert!(kept.is_read(long_after(), || {}));
-        assert!(!kept.is_read(long_after(), || {}));
-        assert_eq!(Stamp::of(path), before);
-
-        // It begins again from its start once it was copied, and keeps its length.
-        writer
-            .query_row("PRAGMA wal_checkpoint(RESTART)", (), |_| Ok(()))
-            .unwrap();
-        assert!(kept.is_read(long_after(), || {}));
-        // Files have dates of a few milliseconds.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let (database, length) = (Stamp::of(path), fs::metadata(&log).unwrap().len());
-        writer.execute_batch("INSERT INTO other VALUES (2)").unwrap();
-        assert_eq!((Stamp::of(path), fs::metadata(&log).unwrap().len()), (database, length));
-        assert!(kept.is_read(long_after(), || {}));
-    }
-
-    /// The program may have written it, and not said so yet to those who read.
-    #[test]
-    fn a_database_that_was_just_written_is_read_again() {
-        let home = Home::with_sessions(1);
-        let mut kept = Kept::of(&home);
-        let writer = Connection::open(kept.path).unwrap();
-        for statement in [
-            "DROP TABLE part",
-            "PRAGMA journal_mode = WAL; CREATE TABLE other (value)",
-        ] {
-            // The log is written last of both.
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            writer.execute_batch(statement).unwrap();
-            let Files { database, log } = Files::of(kept.path).unwrap();
-            let written = log.map_or(database.modified, |log| log.modified) / 1_000_000;
-            for (after, is_read) in [(0, true), (59_999, true), (60_000, true), (60_000, false), (0, false)] {
-                let now = Instant::from_ms(written + after).unwrap();
-                assert_eq!(kept.is_read(now, || {}), is_read, "{statement}, after {after} ms");
-                assert_eq!(home.kept_readings(), 1);
-            }
-        }
-    }
-
-    #[test]
-    fn the_first_reading_of_what_was_just_written_counts_only_while_there_is_no_other() {
-        let home = Home::with_sessions(1);
-        let mut kept = Kept::of(&home);
-        let locked = || Err(Unread::Closed(rusqlite::Error::InvalidQuery));
-        let written = Instant::from_ms(Files::of(kept.path).unwrap().database.modified / 1_000_000).unwrap();
-        assert!(kept.counts(written, locked()).is_err());
-        assert_eq!(kept.counts(written, Ok(1)).unwrap(), 1);
-        for now in [written, long_after()] {
-            assert_eq!(kept.counts(now, locked()).unwrap(), 1);
-        }
-        assert_eq!(kept.counts(written, Ok(2)).unwrap(), 2);
-        assert_eq!(kept.counts(written, locked()).unwrap(), 2);
-        // It is as it was then, and that is long ago.
-        assert_eq!(kept.counts(long_after(), Ok(3)).unwrap(), 3);
-        assert_eq!(kept.counts(long_after(), Ok(4)).unwrap(), 3);
-
-        home.write("CREATE TABLE other (value)");
-        assert!(kept.counts(long_after(), locked()).is_err());
     }
 
     #[test]

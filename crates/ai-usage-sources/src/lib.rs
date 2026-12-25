@@ -15,6 +15,7 @@ pub mod executors;
 mod foreign_database;
 pub mod input;
 mod jsonl;
+mod known_databases;
 pub mod local_git;
 pub mod opencode_sessions;
 mod pattern;
