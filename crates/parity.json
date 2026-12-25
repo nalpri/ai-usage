@@ -16,6 +16,7 @@
     "quota.two-accounts",
     "quota.window-coverage",
     "report.pinned-revision",
-    "web.file-transfer"
+    "web.file-transfer",
+    "web.work"
   ]
 }
