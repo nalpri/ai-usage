@@ -181,7 +181,7 @@ export const BEFORE_REQUESTS: readonly Write[] = [
     title: 'Reviewed one of the ticket',
   }),
   wasMerged(94, 'SHOP-9/look', { discoveryRole: 'review-requested' }),
-  ...task({ links: [issueKey('SHOP-10')], number: 10, title: 'Has the ticket of a review, and one of two' }),
+  ...task({ links: [issueKey('SHOP-10')], number: 10, title: 'Has the ticket of a review' }),
   ...task({ links: [issueKey('SHOP-11')], machine: OTHER, number: 11, title: 'Has the ticket on another machine' }),
   ...task({ links: [pullKey(95)], machine: OTHER, number: 12, title: 'Has a request of the ticket there' }),
   wasMerged(95, 'SHOP-11/old'),
@@ -237,8 +237,9 @@ export const BEFORE_REQUESTS: readonly Write[] = [
   }),
   // Those that have the request, or had it.
   ...task({
-    changes: [detached(july(13), linkOfTask(23, 0))],
-    links: [pullKey(23), branchKey('SHOP-9/lamp')],
+    // It has the branch of the first one. The task that has the second one has no room for a branch.
+    changes: [0, 1].map((link) => detached(july(13), linkOfTask(23, link))),
+    links: [pullKey(23), pullKey(39), branchKey('SHOP-9/lamp')],
     number: 23,
     title: 'Had the request, which somebody took away, and has its branch',
   }),
@@ -318,7 +319,7 @@ export const REQUESTS: Files = {
   ...seen(8, from('release')),
   ...seen(9, from('SHOP-9/SHOP-9')),
   ...seen(13, from('change-13')),
-  ...seen(16, from('SHOP-16/SHOP-10')),
+  ...seen(16, from('SHOP-16/SHOP-11')),
   ...seen(19, from('SHOP-0/paint')),
   ...seen(24, from('SHOP-24/change')),
   ...seen(26, from('SHOP-26/change')),
