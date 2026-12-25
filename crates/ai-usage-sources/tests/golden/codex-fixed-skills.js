@@ -89,6 +89,39 @@ const COMMANDS = [
   `grep -i needle ${ALPHA}`,
   `sed -eip ${ALPHA}`,
 ];
+/** The long flags of each command that reads files. */
+const LONG_FLAGS = {
+  cat: 'show-all number-nonblank show-ends number squeeze-blank show-tabs show-nonprinting',
+  head: 'quiet silent verbose zero-terminated lines bytes',
+  tail: 'quiet silent verbose zero-terminated follow retry lines bytes sleep-interval pid max-unchanged-stats',
+  nl: 'no-renumber body-numbering section-delimiter footer-numbering header-numbering line-increment join-blank-lines number-format number-separator starting-line-number number-width',
+  wc: 'bytes chars lines max-line-length words files0-from',
+  less: 'quit-at-eof RAW-CONTROL-CHARS chop-long-lines tabs prompt',
+  more: '',
+  view: '',
+  bat: 'plain number show-all no-config force-colorization list-themes language style theme paging color decorations line-range wrap tabs italic-text map-syntax pager terminal-width',
+  sed: 'quiet silent regexp-extended separate unbuffered null-data debug posix sandbox expression file line-length',
+  grep: 'extended-regexp fixed-strings basic-regexp perl-regexp text byte-offset count with-filename no-filename ignore-case files-without-match files-with-matches line-number only-matching quiet silent recursive dereference-recursive no-messages invert-match word-regexp line-regexp null null-data initial-tab line-buffered no-ignore-case after-context before-context context devices directories exclude exclude-dir exclude-from file include max-count regexp binary-files color colour label group-separator',
+  rg: 'fixed-strings follow pcre2 smart-case multiline count count-matches hidden ignore-case files-with-matches files-without-match line-number no-line-number only-matching no-filename with-filename quiet case-sensitive unrestricted invert-match word-regexp line-regexp null json files no-ignore no-heading heading vimgrep text search-zip trim stats debug no-config one-file-system crlf column block-buffered line-buffered after-context before-context context dfa-size-limit encoding engine file glob iglob ignore-file max-columns max-count max-depth max-filesize regex-size-limit regexp replace sort sortr threads type type-add type-not colors color colour context-separator field-context-separator field-match-separator path-separator pre binary-files',
+  awk: 'posix traditional lint assign field-separator file source exec',
+};
+const LETTERS = [...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+const TAKES_PATTERN = new Set(['awk', 'grep', 'rg', 'sed']);
+/** Which of the files behind a flag are read says whether the flag is known, takes a value and brings a pattern. */
+const withFlags = (verb) => {
+  const flags = [
+    ...LETTERS.map((letter) => `-${letter}`),
+    ...LONG_FLAGS[verb]
+      .split(' ')
+      .filter(Boolean)
+      .map((name) => `--${name}`),
+  ];
+  const files = TAKES_PATTERN.has(verb) ? [1, 2, 3] : [1, 2];
+  const commands = flags.map((flag) =>
+    [verb, flag, ...files.map((file) => `/skills/x${flag}${file}/SKILL.md`)].join(' '),
+  );
+  return run(`flags-${verb}`, commands.join('\n'));
+};
 const RUN = `cat ${ALPHA}`;
 /** The same for pieces of JavaScript. */
 const SNIPPETS = [
@@ -134,7 +167,7 @@ const SNIPPETS = [
   `exec_command({ cmd: "${RUN}" }) + "never ends`,
   `/* exec_command({ cmd: "${RUN}" })`,
   `exec_command({ cmd: exec_command({ cmd: "${RUN}" }) })`,
-  `exec_command({ note: "${RUN}", cmd: "ls" })`,
+  `exec_command({ "note": "${RUN}", "cmd": "ls" })`,
   `const a = "never ends; exec_command({ cmd: '${RUN}' })`,
 ];
 
@@ -224,6 +257,7 @@ export const fixedSkillFiles = (fixedFile) => {
       SNIPPETS.map((snippet, index) => call(`snippet-${index}`, snippet)),
     ),
     fixedFile('shapes', SHAPES),
+    fixedFile('flags', Object.keys(LONG_FLAGS).map(withFlags)),
     ...Object.entries(LISTS).map(([name, content]) =>
       fixedFile(`list-${name}`, [list(content), run('one', RUN), run('two', `cat ${BETA}`)]),
     ),
