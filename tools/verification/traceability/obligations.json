@@ -506,7 +506,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 317,
+      "covered": 324,
       "pending": 0
     },
     "cli.command": {
@@ -538,8 +538,8 @@
       "pending": 4
     },
     "store.object": {
-      "covered": 149,
-      "pending": 12
+      "covered": 152,
+      "pending": 9
     },
     "store.query": {
       "covered": 0,
@@ -1042,12 +1042,19 @@
             "collection.pull-requests/as-they-are-spelled",
             "collection.pull-requests/what-a-run-says",
             "collection.pull-requests/no-look-makes-another-report",
-            "collection.pull-requests/nobody-is-told-a-secret"
+            "collection.pull-requests/nobody-is-told-a-secret",
+            "work.pull-requests/what-a-task-is-made-of",
+            "work.pull-requests/which-tasks-they-belong-to",
+            "work.pull-requests/what-is-told-of-a-new-task",
+            "work.pull-requests/what-a-run-says",
+            "work.pull-requests/nobody-is-told-a-secret"
           ],
           "resumed": [
             "collection.pull-requests/what-a-run-says",
             "collection.pull-requests/which-are-asked-about",
-            "collection.pull-requests/as-they-are-spelled"
+            "collection.pull-requests/as-they-are-spelled",
+            "work.pull-requests/which-waits-end",
+            "work.pull-requests/nothing-is-made-twice"
           ]
         },
         "packet": "C3"
@@ -2243,21 +2250,21 @@
       "table work_thread_events": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["work.pull-requests/parity/first"]
         },
         "packet": "B3"
       },
       "table work_thread_links": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["work.pull-requests/parity/first"]
         },
         "packet": "B3"
       },
       "table work_threads": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["work.pull-requests/parity/first"]
         },
         "packet": "B3"
       },
