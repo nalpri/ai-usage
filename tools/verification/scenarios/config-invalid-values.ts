@@ -89,7 +89,10 @@ export const configInvalidValues: Scenario = {
     for (const [index, [name, { home, installation }]] of Object.entries(INVALID).entries()) {
       await homeFile(home ?? '{}');
       await configure(installation ?? NAMED);
-      await play(name, atOnce({ collect: cli('--json'), stored: cli('--stored', '--json') }), instant(index + 1));
+      // One after the other. An engine that ends while somebody else has the store open cannot close it, and then
+      // leaves its lock to the next one. The reader comes last, so that it also reads after the last refusal.
+      const steps = { collect: cli('--json'), stored: cli('--stored', '--json') };
+      await play(name, { kind: 'steps', steps }, instant(index + 1));
     }
     await configure(NAMED);
     await play('repaired', atOnce({ collect: cli('--json') }), instant(NAMES.length + 1));
