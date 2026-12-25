@@ -118,7 +118,7 @@ fn append_windows(windows: &mut IndexMap<String, QuotaWindow>, snapshot: &Snapsh
     let scope = Scope::of(snapshot);
     let Some(is_denied) = (match scope {
         Scope::Unknown => Some(false),
-        Scope::Global | Scope::Model(_) => denial_of(snapshot, reading.observed_at.as_millisecond()),
+        Scope::Global | Scope::Model(_) => denial_of(snapshot, reading.observed_ms()),
     }) else {
         return;
     };

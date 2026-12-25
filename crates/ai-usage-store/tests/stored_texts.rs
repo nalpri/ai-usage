@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 
-use ai_usage_domain::json_input;
+use ai_usage_domain::json_input::{self, ExactJson};
 use ai_usage_domain::json_output::{canonical, sha256_hex, stringify};
 use ai_usage_store::quota_observation::{fingerprint, instant_ms, parse, reset_credits_text};
 use ai_usage_store::text_order::TextOrder;
@@ -63,14 +63,17 @@ fn a_quota_observation_is_accepted_and_hashed_as_before() {
         .as_array()
         .unwrap()
     {
-        let value = &case["value"];
+        let exact = match case["text"].as_str() {
+            Some(text) => ExactJson::read(text).unwrap(),
+            None => case["value"].clone().into(),
+        };
+        let value = exact.value();
+        assert_eq!(case["fingerprint"], json!(fingerprint(&exact).unwrap()), "{value}");
         let Some(observation) = parse(value) else {
-            assert_eq!(case["fingerprint"], Value::Null, "refused: {value}");
             continue;
         };
-        assert_eq!(case["fingerprint"], fingerprint(&observation).unwrap(), "{value}");
         assert_eq!(case["windows"], observation.windows.len(), "{value}");
-        assert_eq!(case["resetCredits"], json!(reset_credits_text(value)), "{value}");
+        assert_eq!(case["resetCredits"], json!(reset_credits_text(&exact)), "{value}");
     }
 }
 

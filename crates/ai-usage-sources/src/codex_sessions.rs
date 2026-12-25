@@ -7,6 +7,7 @@
 
 mod fields;
 mod files;
+pub mod limits;
 mod lineage;
 mod origin;
 mod rollout;
@@ -84,6 +85,16 @@ pub struct Budget {
     pub file_bytes: u64,
     pub archive_content_bytes: u64,
     pub record_bytes: usize,
+}
+
+impl Budget {
+    const fn limits(&self) -> ReadLimits {
+        ReadLimits {
+            file_bytes: self.file_bytes,
+            archive_content_bytes: self.archive_content_bytes,
+            record_bytes: self.record_bytes,
+        }
+    }
 }
 
 impl Default for Budget {
@@ -173,15 +184,11 @@ fn read_all(
     cancellation: &CancellationToken,
 ) -> Result<Pass, HistoryError> {
     let zone = TimeZone::system();
-    let limits = ReadLimits {
-        file_bytes: budget.file_bytes,
-        archive_content_bytes: budget.archive_content_bytes,
-        record_bytes: budget.record_bytes,
-    };
+    let limits = budget.limits();
     let read = |path: &Path| {
         let mut reader = RolloutReader::new(&zone);
-        let oversized = read_records(path, limits, cancellation, |record| reader.visit(record))?;
-        Ok(reader.finish(oversized))
+        let whole = read_records(path, limits, cancellation, |record| reader.visit(record))?;
+        Ok(reader.finish(whole.oversized))
     };
     let method = Method::new(CACHE_VERSION, limits, &zone);
     let mut cache = if files.paths.is_empty() {
