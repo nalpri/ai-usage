@@ -65,7 +65,8 @@ pub(crate) fn scan(
     let mut diagnostics = Vec::new();
     let read = (|| -> io::Result<_> {
         // The directory of each Skill is opened from this one, so that what takes the name of one is not written to.
-        let opened = Directory::at(&path::canonical(&directory)?)?;
+        // It is there, so one that cannot be opened is not a missing one.
+        let opened = Directory::at(&path::canonical(&directory)?).map_err(io::Error::other)?;
         let mut skills = Vec::new();
         for (index, entry) in files::entries(&directory)?.enumerate() {
             let entry = entry?;
@@ -130,7 +131,11 @@ fn finish_edit(skills: &Directory, skill: &str, name: &SkillName, clock: &Clock)
 
 fn recovered(skills: &Directory, name: &SkillName, clock: &Clock) -> Result<Recovery, LockError> {
     let directory = skills.below(name.as_str())?;
-    lock::alone(&directory, LOCK, clock, || {
+    lock::alone_to_look(&directory, LOCK, clock, |lock| {
+        if !recovery::is_needed(&directory)? {
+            return Ok(Recovery::Ready);
+        }
+        lock.sync()?;
         Ok(recovery::recover(&directory, &Directory::sync)?)
     })
 }
@@ -327,9 +332,13 @@ impl Found {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::ffi::OsStr;
     use std::fs;
+    use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+    use std::rc::Rc;
 
     use tempfile::TempDir;
 
@@ -391,6 +400,92 @@ mod tests {
         let name = SkillName::parse("one").unwrap();
         assert!(recovered(&skills, &name, &clock()).is_err());
         assert_eq!(place.names("outside/one"), [CLAIM, MARKDOWN]);
+    }
+
+    /// It was there when it was looked for, so nobody is told that there are no Skills.
+    #[test]
+    fn a_library_whose_path_is_no_text_is_not_taken_for_an_empty_one() {
+        let place = Place::new();
+        let (order, settings) = (TextOrder::new().unwrap(), Settings::default());
+        let scanner = Scanner {
+            order: &order,
+            thresholds: settings.thresholds(),
+        };
+        let odd = place.root.join(OsStr::from_bytes(b"biblioth\xe8que"));
+        fs::create_dir(&odd).unwrap();
+        fs::rename(place.root.join("library"), odd.join("library")).unwrap();
+        let link = place.root.join("link");
+        symlink(odd.join("library"), &link).unwrap();
+        let (skills, diagnostics) = scan(link.to_str().unwrap(), &SourceState::default(), &scanner, &clock());
+        let codes: Vec<_> = diagnostics.iter().map(|found| found.code).collect();
+        assert_eq!((skills.len(), &codes[..]), (0, &["UnreadableSkillsDirectory"][..]));
+    }
+
+    /// The first changes are the lock and its line. The lock has to last before anything of an edit goes.
+    #[test]
+    fn a_lock_lasts_before_an_edit_is_finished() {
+        let place = Place::new();
+        let skills = || Directory::at(place.root.join("library/skills").to_str().unwrap()).unwrap();
+        let one = SkillName::parse("one").unwrap();
+        // What an edit left may appear after the Skill was found, and right before the lock is there.
+        fs::remove_file(place.root.join("library/skills/one").join(CLAIM)).unwrap();
+        for is_refused in [true, false] {
+            let skill = place.root.join("library/skills/one");
+            let act = move |made| {
+                if made == 0 {
+                    fs::hard_link(skill.join(MARKDOWN), skill.join(CLAIM))?;
+                }
+                if made == 2 && is_refused {
+                    return Err(io::Error::other("the disk is full"));
+                }
+                Ok(())
+            };
+            let recovered = moment::before_each(act, || recovered(&skills(), &one, &clock()));
+            if is_refused {
+                assert!(matches!(recovered, Err(LockError::Io(_))));
+                assert_eq!(place.names("library/skills/one"), [CLAIM, MARKDOWN]);
+                fs::remove_file(place.root.join("library/skills/one").join(CLAIM)).unwrap();
+            } else {
+                assert!(matches!(recovered, Ok(Recovery::Ready)));
+                assert_eq!(place.names("library/skills/one"), [MARKDOWN]);
+            }
+        }
+        // With nothing left, the lock is made, signed and taken away, and nobody waits for the disk.
+        let made = Rc::new(Cell::new(0));
+        let changes = Rc::clone(&made);
+        let act = move |before| {
+            changes.set(before + 1);
+            Ok(())
+        };
+        let recovered = moment::before_each(act, || recovered(&skills(), &one, &clock()));
+        assert!(matches!(recovered, Ok(Recovery::Ready)));
+        assert_eq!(made.get(), 3);
+    }
+
+    #[test]
+    fn a_link_that_takes_the_place_of_all_skills_is_not_followed() {
+        let place = Place::new();
+        let (order, settings) = (TextOrder::new().unwrap(), Settings::default());
+        let scanner = Scanner {
+            order: &order,
+            thresholds: settings.thresholds(),
+        };
+        let library = place.root.join("library");
+        let root = place.root.clone();
+        let replace = move || {
+            fs::rename(root.join("library/skills"), root.join("moved")).unwrap();
+            symlink(root.join("outside"), root.join("library/skills")).unwrap();
+        };
+        let read = || {
+            let state = SourceState::default();
+            scan(library.to_str().unwrap(), &state, &scanner, &clock())
+        };
+        let (_, has_acted) = moment::meanwhile(0, replace, read);
+        assert!(has_acted);
+        for name in ["one", "two"] {
+            assert_eq!(place.names(&format!("outside/{name}")), [CLAIM, MARKDOWN]);
+            assert_eq!(place.names(&format!("moved/{name}")), [MARKDOWN]);
+        }
     }
 
     #[test]

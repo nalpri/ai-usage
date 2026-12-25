@@ -133,54 +133,66 @@ impl Directory {
 pub(crate) mod moment {
     use std::cell::{Cell, RefCell};
     use std::io;
+    use std::rc::Rc;
 
-    type Act = Box<dyn FnMut() -> io::Result<()>>;
+    type Act = Box<dyn FnMut(usize) -> io::Result<()>>;
 
     thread_local! {
-        static HAS_ACTED: Cell<bool> = const { Cell::new(false) };
-        static CHANGES_LEFT: Cell<usize> = const { Cell::new(0) };
+        static CHANGES: Cell<usize> = const { Cell::new(0) };
         static ACT: RefCell<Option<Act>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `work`, and `act` before each change, with how many there were before it. A change fails when `act` does.
+    pub(crate) fn before_each<T>(act: impl FnMut(usize) -> io::Result<()> + 'static, work: impl FnOnce() -> T) -> T {
+        CHANGES.set(0);
+        ACT.set(Some(Box::new(act)));
+        let done = work();
+        ACT.set(None);
+        done
     }
 
     /// Runs `work` until it has made so many changes. All that it tries afterwards fails, as it was killed.
     pub(crate) fn killed_after<T>(changes: usize, work: impl FnOnce() -> T) -> T {
-        with(
-            changes,
-            Box::new(|| Err(io::Error::other("the process was killed"))),
-            work,
-        )
-        .0
+        let act = move |made| {
+            if made < changes {
+                return Ok(());
+            }
+            Err(io::Error::other("the process was killed"))
+        };
+        before_each(act, work)
+    }
+
+    /// Runs `work`, and refuses the one change after so many.
+    pub(crate) fn refused_after<T>(changes: usize, work: impl FnOnce() -> T) -> T {
+        let act = move |made| {
+            if made == changes {
+                return Err(io::Error::other("the disk is full"));
+            }
+            Ok(())
+        };
+        before_each(act, work)
     }
 
     /// Runs `work`, and `act` before the change after so many. Says too whether there was one.
     pub(crate) fn meanwhile<T>(changes: usize, act: impl FnOnce() + 'static, work: impl FnOnce() -> T) -> (T, bool) {
-        let mut act = Some(act);
-        let once = move || {
-            if let Some(act) = act.take() {
+        let has_acted = Rc::new(Cell::new(false));
+        let (mut act, acted) = (Some(act), Rc::clone(&has_acted));
+        let once = move |made| {
+            if made == changes
+                && let Some(act) = act.take()
+            {
                 act();
+                acted.set(true);
             }
             Ok(())
         };
-        with(changes, Box::new(once), work)
-    }
-
-    fn with<T>(changes: usize, act: Act, work: impl FnOnce() -> T) -> (T, bool) {
-        CHANGES_LEFT.set(changes);
-        HAS_ACTED.set(false);
-        ACT.set(Some(act));
-        let done = work();
-        ACT.set(None);
-        (done, HAS_ACTED.get())
+        (before_each(once, work), has_acted.get())
     }
 
     pub(crate) fn before_a_change() -> io::Result<()> {
-        let left = CHANGES_LEFT.get();
-        if left > 0 {
-            CHANGES_LEFT.set(left - 1);
-            return Ok(());
-        }
-        HAS_ACTED.set(true);
-        ACT.with_borrow_mut(|act| act.as_mut().map_or(Ok(()), |act| act()))
+        let made = CHANGES.get();
+        CHANGES.set(made + 1);
+        ACT.with_borrow_mut(|act| act.as_mut().map_or(Ok(()), |act| act(made)))
     }
 }
 

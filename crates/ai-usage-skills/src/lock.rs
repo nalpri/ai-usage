@@ -16,7 +16,7 @@ use std::fs::File;
 use std::io::{self, Read as _};
 use std::os::unix::fs::FileExt as _;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant as Moment, SystemTime};
 
@@ -61,9 +61,23 @@ pub(crate) fn alone<T, E: From<LockError>>(
     clock: &Clock,
     work: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
+    alone_to_look(directory, name, clock, |lock| {
+        lock.sync().map_err(LockError::Io)?;
+        work()
+    })
+}
+
+/// The same for whoever may find that there is nothing to change. Before it changes anything, `work` has to
+/// [`Held::sync`] the lock.
+pub(crate) fn alone_to_look<T, E: From<LockError>>(
+    directory: &Directory,
+    name: &str,
+    clock: &Clock,
+    work: impl FnOnce(&Held<'_>) -> Result<T, E>,
+) -> Result<T, E> {
     let _turn = Turn::take(directory, name).map_err(LockError::Io)?;
     let held = Held::acquire(directory, name, *clock)?;
-    let done = work()?;
+    let done = work(&held)?;
     held.release().map_err(LockError::Io)?;
     Ok(done)
 }
@@ -96,11 +110,11 @@ impl Drop for Turn {
     }
 }
 
-struct Held<'a> {
+pub(crate) struct Held<'a> {
     directory: &'a Directory,
     name: &'a str,
     /// Open until the lock is gone, so that no other file is given its number.
-    _file: File,
+    file: Arc<File>,
     identity: Identity,
     heartbeat: Option<Heartbeat>,
 }
@@ -116,7 +130,7 @@ impl<'a> Held<'a> {
         let deadline = Moment::now() + LONGEST_WAIT;
         let file = loop {
             match directory.create(name) {
-                Ok(file) => break file,
+                Ok(file) => break Arc::new(file),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),
             }
@@ -136,7 +150,7 @@ impl<'a> Held<'a> {
         let mut held = Self {
             directory,
             name,
-            _file: file.try_clone()?,
+            file: Arc::clone(&file),
             identity,
             heartbeat: None,
         };
@@ -146,6 +160,7 @@ impl<'a> Held<'a> {
         let beat = move || {
             while ended.recv_timeout(HEARTBEAT) == Err(RecvTimeoutError::Timeout) {
                 owner.sign(&file, owner.clock.now().into())?;
+                file.sync_all()?;
             }
             Ok(())
         };
@@ -154,6 +169,13 @@ impl<'a> Held<'a> {
             thread: thread::Builder::new().name("skills lock".to_owned()).spawn(beat)?,
         });
         Ok(held)
+    }
+
+    /// A disk may say only here that it did not take the line. Whoever cannot say that they hold a lock does not hold it.
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        #[cfg(test)]
+        moment::before_a_change()?;
+        self.file.sync_all()
     }
 
     /// Gives it up, and says whether it was kept until now.
@@ -199,8 +221,7 @@ impl Owner {
         }
     }
 
-    /// Every line of one owner is as long as the others, so that none is ever read half. A disk may say only at the end that
-    /// it did not take the line. Whoever cannot say that they hold a lock does not hold it.
+    /// Every line of one owner is as long as the others, so that none is ever read half.
     fn sign(&self, lock: &File, alive: Instant) -> io::Result<()> {
         #[cfg(test)]
         moment::before_a_change()?;
@@ -212,8 +233,7 @@ impl Owner {
             "pid": getpid().as_raw_nonzero(),
             "version": 1,
         });
-        lock.write_all_at(format!("{line}\n").as_bytes(), 0)?;
-        lock.sync_all()
+        lock.write_all_at(format!("{line}\n").as_bytes(), 0)
     }
 }
 
@@ -496,17 +516,74 @@ mod tests {
         assert!(!place.lock().exists());
     }
 
+    /// It is made with the first change, signed with the second one and lasts with the third.
     #[test]
-    fn a_lock_that_cannot_be_signed_is_none() {
+    fn a_lock_that_cannot_be_kept_is_none_and_goes() {
+        for changes in [1, 2] {
+            let place = Place::new();
+            let mut has_worked = false;
+            let refused = moment::refused_after(changes, || {
+                alone(&place.directory(), NAME, &clock(), || {
+                    has_worked = true;
+                    Ok::<_, LockError>(())
+                })
+            });
+            assert!(matches!(refused, Err(LockError::Io(_))));
+            assert!(!has_worked && !place.lock().exists(), "{changes}");
+        }
         let place = Place::new();
-        let refused = moment::killed_after(1, || {
-            alone(&place.directory(), NAME, &clock(), || Ok::<_, LockError>(()))
-        });
-        assert!(matches!(refused, Err(LockError::Io(_))));
+        let directory = place.directory();
+        let mut held = Held::acquire(&directory, NAME, clock()).unwrap();
+        held.sync().unwrap();
         // It takes every line, and says of none that it lasts.
-        let disk = File::options().write(true).open("/dev/null").unwrap();
-        let owner = Owner::new(clock());
-        assert!(owner.sign(&disk, owner.created).is_err());
+        held.file = Arc::new(File::options().write(true).open("/dev/null").unwrap());
+        assert!(held.sync().is_err());
+    }
+
+    /// Whoever waits for ever does so in a thread of its own here, so that the test ends.
+    #[test]
+    fn a_turn_is_one_for_each_directory_and_all_who_wait_are_told_of_its_end() {
+        let (first, second) = (Arc::new(Place::new()), Arc::new(Place::new()));
+        let (told, tell) = mpsc::channel();
+        let work = |place: &Arc<Place>, work: Box<dyn FnOnce() + Send>| {
+            let place = Arc::clone(place);
+            thread::spawn(move || {
+                alone(&place.directory(), NAME, &clock(), || {
+                    work();
+                    Ok::<_, LockError>(())
+                })
+                .unwrap();
+            });
+        };
+        let mut ends = Vec::new();
+        for place in [&first, &second] {
+            let (end, ended) = mpsc::channel::<()>();
+            let begun = told.clone();
+            work(
+                place,
+                Box::new(move || {
+                    begun.send("begun").unwrap();
+                    ended.recv().unwrap_err();
+                }),
+            );
+            // The other one is not over yet.
+            assert_eq!(tell.recv_timeout(Duration::from_secs(5)), Ok("begun"));
+            ends.push(end);
+        }
+        // Those who wait for the first one come last: whoever is woken in the order of their coming is not one of them.
+        for place in [&second, &first] {
+            for _ in 0..4 {
+                let told = told.clone();
+                work(place, Box::new(move || told.send("done").unwrap()));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        for end in ends {
+            drop(end);
+            for _ in 0..4 {
+                assert_eq!(tell.recv_timeout(Duration::from_secs(5)), Ok("done"));
+            }
+        }
     }
 
     #[test]

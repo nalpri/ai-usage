@@ -2,7 +2,9 @@
 #![allow(clippy::unwrap_used, reason = "a fixture that cannot be made fails its test")]
 
 use std::collections::BTreeMap;
+use std::env;
 use std::fs::{self, Permissions};
+use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,6 +17,7 @@ use ai_usage_skills::name::SkillName;
 use ai_usage_skills::project::{Invocation, Placement, RuntimeDirectory};
 use ai_usage_skills::projection::ProjectionState;
 use ai_usage_skills::settings::Settings;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -101,6 +104,39 @@ fn without_a_library_there_is_nothing() {
         library.markdown(&name("mine")).unwrap_err().to_string(),
         "skills.sourceRepoPath is required"
     );
+}
+
+/// A lock that stays and does not say whose it is holds everybody up for half a minute.
+#[test]
+fn a_process_that_can_open_no_more_files_leaves_no_lock() {
+    const TEST: &str = "a_process_that_can_open_no_more_files_leaves_no_lock";
+    const ROOT: &str = "AI_USAGE_TEST_ROOT_OF_A_PERSON";
+    let Some(root) = env::var_os(ROOT).map(PathBuf::from) else {
+        let person = Person::new();
+        person.write("library/skills/one/SKILL.md", WHOLE);
+        let mut reader = Command::new(env::current_exe().unwrap());
+        reader.args(["--exact", TEST]).env(ROOT, &person.root);
+        assert!(reader.env("HOME", person.at("home")).status().unwrap().success());
+        return;
+    };
+    let settings = json!({"sourceRepoPath": root.join("library"), "targets": {}});
+    let settings = Settings::new(serde_json::from_value(settings).unwrap()).unwrap();
+    let home = root.join("home");
+    let library = Library::new(settings, home.to_str().unwrap(), Clock::from_environment().unwrap()).unwrap();
+    let whole = getrlimit(Resource::Nofile);
+    let mut read = Vec::new();
+    for more in 0..12 {
+        let next = u64::try_from(fs::File::open("/dev/null").unwrap().as_raw_fd()).unwrap();
+        let current = Some(next + more);
+        setrlimit(Resource::Nofile, Rlimit { current, ..whole }).unwrap();
+        let snapshot = library.snapshot();
+        setrlimit(Resource::Nofile, whole).unwrap();
+        read.push(snapshot.is_ok_and(|snapshot| snapshot.diagnostics.is_empty() && !snapshot.skills.is_empty()));
+        let entries = fs::read_dir(root.join("library/skills/one")).unwrap();
+        let names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, ["SKILL.md"], "{more}");
+    }
+    assert_eq!((read.first(), read.last()), (Some(&false), Some(&true)));
 }
 
 #[test]

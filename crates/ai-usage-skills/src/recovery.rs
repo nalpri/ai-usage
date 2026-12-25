@@ -109,6 +109,11 @@ struct Seen {
     temporary: Rest,
 }
 
+/// Whether an edit left anything that has to be finished or taken back. The caller holds the [`LOCK`].
+pub(crate) fn is_needed(directory: &Directory) -> io::Result<bool> {
+    Ok(directory.entry(JOURNAL)?.is_some() || directory.entry(CLAIM)?.is_some())
+}
+
 /// Finishes an edit that was cut off, or takes it back. The caller holds the [`LOCK`].
 ///
 /// The directory is synced before the last thing goes that could bring the file back. When that fails, all of it stays
@@ -444,19 +449,25 @@ mod tests {
             fs::rename(place.join("new"), place.join(MARKDOWN)).unwrap();
         };
         let more_in_the_old_file = |place: &Path| fs::write(place.join(CLAIM), "theirs").unwrap();
+        // It has the same text, and is another file all the same.
+        let another_claim = |place: &Path| {
+            fs::copy(place.join(CLAIM), place.join("new")).unwrap();
+            fs::rename(place.join("new"), place.join(CLAIM)).unwrap();
+        };
         let nothing_in_it = |place: &Path| {
             fs::write(place.join(MARKDOWN), "").unwrap();
         };
         let no_file = |place: &Path| fs::remove_file(place.join(MARKDOWN)).unwrap();
         // Who writes to the old file writes to the one that has its name again, if the edit is taken back.
-        let acts: [Act; 5] = [
+        let acts: [Act; 6] = [
             (another_edit, |_| true),
+            (another_claim, |_| true),
             (another_file, |_| true),
             (more_in_the_old_file, |is_published| is_published),
             (nothing_in_it, |is_published| is_published),
             (no_file, |_| true),
         ];
-        let mut blocked = [0; 5];
+        let mut blocked = [0; 6];
         for planted in all().iter().filter(|planted| planted.is_ready) {
             for ((act, blocks), blocked) in acts.iter().zip(&mut blocked) {
                 let place = planted.place();
