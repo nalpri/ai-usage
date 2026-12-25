@@ -20,7 +20,7 @@ use handed::{confirm, hand, inbox, preview};
 use rusqlite::Connection;
 use rustix::process::Signal;
 use serde_json::{Value, json};
-use support::{Engine, Machine};
+use support::{Engine, LONGEST, Machine};
 
 const STORE: &str = "store/usage.sqlite";
 /// In every text of a file that could say anything.
@@ -89,13 +89,26 @@ fn pass_of(store: &Path, sessions: i64) -> u32 {
     rows.2
 }
 
-/// How many Sessions the newest report has.
+/// How many Sessions the report has that readers are given.
 fn served(machine: &Machine) -> u64 {
     let store = Connection::open(machine.path(STORE)).unwrap();
-    let newest = "SELECT rows.count FROM (
-                    SELECT revision, count(*) AS count FROM served_report_rows GROUP BY revision
-                  ) AS rows JOIN served_report_revisions USING (revision) ORDER BY published_at DESC LIMIT 1";
-    store.query_row(newest, [], |row| row.get(0)).unwrap()
+    let current = "SELECT (SELECT count(*) FROM served_report_rows WHERE revision = current.revision)
+                   FROM served_report_current AS current";
+    store.query_row(current, [], |row| row.get(0)).unwrap()
+}
+
+/// Waits for the report of what a source found. It comes a moment after that source rests.
+async fn published(machine: &Machine, sessions: u64) {
+    let deadline = Instant::now() + LONGEST;
+    loop {
+        let state = machine.status().await.source_control.publication;
+        let rests = !(state.dirty || state.pending_demand || state.queued || state.running);
+        if rests && served(machine) == sessions {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{state:?}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 #[tokio::test]
@@ -187,6 +200,7 @@ async fn more_sessions_than_a_report_can_have_are_taken_in_and_told() {
     std::fs::write(history, format!("{own}\n")).unwrap();
     let engine = machine.serve().await;
     machine.ran(ai_usage_config::catalogue::SourceId::ClaudeSessions).await;
+    published(&machine, 1).await;
     // The JSON has digests of itself, so it stays the same. Only the key tells the copies apart.
     let copies = "WITH RECURSIVE numbers (number) AS (
                     SELECT 1 UNION ALL SELECT number + 1 FROM numbers WHERE number < 49998

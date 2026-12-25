@@ -28,7 +28,7 @@ const MOMENT = /"generatedAt": "[^"]*"/;
 const TOLD = 6;
 const AROUND = 100;
 
-const [directory, program] = process.argv.slice(2);
+const [directory, program, port] = process.argv.slice(2);
 const [seed, count] = [Number(process.env.SEED), Number(process.env.COUNT)];
 
 const readable = async (response) => ({
@@ -45,18 +45,9 @@ const fromTypeScript = async (store) => {
   return await readable(await handleManualMergeDownloadEndpoint(request, 'live'));
 };
 
-/** A port that was free a moment ago. */
-const freePort = async () => {
-  const listener = Bun.serve({ fetch: () => new Response(''), hostname: '127.0.0.1', port: 0 });
-  const { port } = listener;
-  await listener.stop(true);
-  return port;
-};
-
 const fromRust = async (store) => {
-  const port = await freePort();
   const server = Bun.spawn([program], {
-    env: { ...process.env, AI_USAGE_DATABASE_PATH: store, PORT: String(port) },
+    env: { ...process.env, AI_USAGE_DATABASE_PATH: store, PORT: port },
     stderr: 'ignore',
     stdout: 'pipe',
   });
