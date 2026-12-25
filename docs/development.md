@@ -362,6 +362,13 @@ bun crates/ai-usage-store-writer/tests/golden/make-skills.js
 cargo test -p ai-usage-store-writer --lib skills -- --include-ignored
 ```
 
+So is what it keeps of the questions that the Sessions of Codex asked (`packages/usage-store/src/codex-work-store.ts`):
+
+```sh
+bun crates/ai-usage-store-writer/tests/golden/make-codex-work.js
+cargo test -p ai-usage-store-writer --test codex_work -- --include-ignored
+```
+
 What the installed clients say of themselves (`packages/local-collectors/src/executor-observations.ts`) is
 asked of stand-ins, and stored by both applications (`packages/usage-store/src/executor-observation-store.ts`).
 `SEED` chooses other observations to store:
