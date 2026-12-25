@@ -3,6 +3,8 @@
 #![allow(clippy::unwrap_used, reason = "the helpers of these tests fail with the test")]
 
 mod clients;
+#[path = "clients/machine.rs"]
+mod machine;
 
 use std::fs;
 use std::path::PathBuf;
@@ -10,12 +12,12 @@ use std::time::{Duration, Instant};
 
 use ai_usage_domain::pull_request::{GITHUB, PullRequestLink, PullRequestLook, Role};
 use ai_usage_platform::clock::Clock;
-use ai_usage_platform::process::environment::Environment;
 use ai_usage_sources::client_answers::SearchOutcome;
 use ai_usage_sources::pull_requests::{Found, look_at, search};
 use serde_json::{Value, json};
-use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
+
+use self::machine::{Machine, Way};
 
 /// The token that it gives, which is one of no account.
 const TOKEN: &str = "a-word-that-opens-nothing";
@@ -23,126 +25,55 @@ const TOKEN: &str = "a-word-that-opens-nothing";
 /// So much of an answer is read, and not a byte more.
 const READ: usize = 1024 * 1024;
 
-/// How a call fails in the process itself.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Way {
-    Silent,
-    Endless,
-    Killed,
+/// One where a login is signed in.
+fn signed_in() -> Machine {
+    let machine = signed_out();
+    machine.answers("token", 0, &format!("{TOKEN}\n"));
+    machine
 }
 
-struct Machine {
-    directory: TempDir,
-    /// What a run is given beside the variables of every process.
-    more: Vec<(&'static str, String)>,
+fn signed_out() -> Machine {
+    let mut machine = Machine::with("gh", READ);
+    for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
+        machine.more.push((name, "of-another-program".to_owned()));
+    }
+    machine
 }
 
-impl Machine {
-    /// One where a login is signed in.
-    fn new() -> Self {
-        let machine = Self::signed_out();
-        machine.answers("token", 0, &format!("{TOKEN}\n"));
-        machine
-    }
+/// A pull request that is open, with nothing to tell of it.
+fn has(machine: &Machine, number: u64) {
+    let view = json!({
+        "baseRefName": "main", "headRefName": "feat/plot", "isDraft": false, "state": "OPEN", "title": "Add a plot",
+        "updatedAt": "2026-07-15T08:30:00Z", "url": format!("https://github.com/example/garden/pull/{number}"),
+    });
+    machine.answers(&format!("view-{number}"), 0, &view.to_string());
+    let none = json!({ "nodes": [], "totalCount": 0 });
+    let node = json!({ "reviews": none, "reviewThreads": none, "timelineItems": none });
+    let detail = json!({ "data": { "repository": { "pullRequest": node } } });
+    machine.answers(&format!("detail-{number}"), 0, &detail.to_string());
+}
 
-    fn signed_out() -> Self {
-        let machine = Self {
-            directory: TempDir::new().unwrap(),
-            more: Vec::new(),
-        };
-        clients::stand_in("gh", machine.directory.path());
-        machine
-    }
+async fn looks(
+    machine: &Machine,
+    links: &[(PullRequestLink, Option<Role>)],
+    login: Option<&str>,
+) -> Vec<PullRequestLook> {
+    let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
+    let stop = CancellationToken::new();
+    let looks = look_at(links, login, &machine.environment(), "desk", &clock, &stop).await;
+    looks.unwrap()
+}
 
-    fn path(&self, name: &str) -> PathBuf {
-        self.directory.path().join(name)
-    }
+/// The outcome and the message of a look at each of these numbers.
+async fn endings(machine: &Machine, numbers: &[u64]) -> Vec<(&'static str, Option<String>)> {
+    let links: Vec<_> = numbers.iter().map(|number| (link(*number), None)).collect();
+    let looks = looks(machine, &links, None).await;
+    looks.into_iter().map(|look| (look.outcome(), look.message)).collect()
+}
 
-    fn answers(&self, name: &str, code: i32, text: &str) {
-        fs::write(self.path(name), text).unwrap();
-        fs::write(self.path(&format!("{name}.code")), code.to_string()).unwrap();
-    }
-
-    /// This call has no end of its own that anybody could read.
-    fn fails(&self, name: &str, way: Way) {
-        match way {
-            Way::Silent => fs::write(self.path(&format!("{name}.stays")), "").unwrap(),
-            Way::Endless => self.answers(name, 0, &" ".repeat(READ + 1)),
-            Way::Killed => fs::write(self.path(&format!("{name}.dies")), "").unwrap(),
-        }
-    }
-
-    /// Does this without waiting for a silent program: the clock stands still until it says nothing any more, and then leaps
-    /// to the end of its time. So the machine may be as slow as it is.
-    async fn without_waiting<Told>(&self, way: Way, run: impl Future<Output = Told>) -> Told {
-        if way != Way::Silent {
-            return run.await;
-        }
-        tokio::time::pause();
-        let started = tokio::time::Instant::now();
-        let (told, ()) = tokio::join!(run, clients::silence(self.directory.path()));
-        let waited = started.elapsed();
-        tokio::time::resume();
-        assert_eq!(waited.as_secs(), 10, "{waited:?}");
-        told
-    }
-
-    /// A pull request that is open, with nothing to tell of it.
-    fn has(&self, number: u64) {
-        let view = json!({
-            "baseRefName": "main", "headRefName": "feat/plot", "isDraft": false, "state": "OPEN", "title": "Add a plot",
-            "updatedAt": "2026-07-15T08:30:00Z", "url": format!("https://github.com/example/garden/pull/{number}"),
-        });
-        self.answers(&format!("view-{number}"), 0, &view.to_string());
-        let none = json!({ "nodes": [], "totalCount": 0 });
-        let node = json!({ "reviews": none, "reviewThreads": none, "timelineItems": none });
-        let detail = json!({ "data": { "repository": { "pullRequest": node } } });
-        self.answers(&format!("detail-{number}"), 0, &detail.to_string());
-    }
-
-    /// It finds no program of the machine that runs the tests, which may have a `gh` of its own.
-    fn environment(&self) -> Environment {
-        let own = [
-            ("PATH", self.directory.path().display().to_string()),
-            ("HOME", "/nowhere".to_owned()),
-            ("GH_TOKEN", "of-another-program".to_owned()),
-            ("GITHUB_TOKEN", "of-another-program".to_owned()),
-            ("SSH_AUTH_SOCK", "/secret".to_owned()),
-        ];
-        own.into_iter().chain(self.more.clone()).collect()
-    }
-
-    async fn look_at(&self, links: &[(PullRequestLink, Option<Role>)], login: Option<&str>) -> Vec<PullRequestLook> {
-        let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
-        let stop = CancellationToken::new();
-        let looks = look_at(links, login, &self.environment(), "desk", &clock, &stop).await;
-        looks.unwrap()
-    }
-
-    /// The outcome and the message of a look at each of these numbers.
-    async fn endings(&self, numbers: &[u64]) -> Vec<(&'static str, Option<String>)> {
-        let links: Vec<_> = numbers.iter().map(|number| (link(*number), None)).collect();
-        let looks = self.look_at(&links, None).await;
-        looks.into_iter().map(|look| (look.outcome(), look.message)).collect()
-    }
-
-    async fn search(&self, login: Option<&str>, owners: &[String]) -> Found {
-        let found = search(login, owners, &self.environment(), &CancellationToken::new()).await;
-        found.unwrap()
-    }
-
-    fn text(&self, name: &str) -> String {
-        fs::read_to_string(self.path(name)).unwrap_or_default()
-    }
-
-    /// The names of the calls.
-    fn calls(&self) -> Vec<String> {
-        let asked = self.text("asked");
-        asked
-            .lines()
-            .map(|call| call.split('\t').next().unwrap().to_owned())
-            .collect()
-    }
+async fn find(machine: &Machine, login: Option<&str>, owners: &[String]) -> Found {
+    let found = search(login, owners, &machine.environment(), &CancellationToken::new()).await;
+    found.unwrap()
 }
 
 fn link(number: u64) -> PullRequestLink {
@@ -163,14 +94,14 @@ const TEAM: &str = "search---review-requested=@me";
 
 #[tokio::test]
 async fn one_token_answers_for_a_login_and_only_gh_sees_it() {
-    let mut machine = Machine::new();
+    let mut machine = signed_in();
     machine
         .more
         .push(("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere/bus".to_owned()));
-    machine.has(7);
-    machine.has(8);
+    has(&machine, 7);
+    has(&machine, 8);
     let links = [(link(7), Some(Role::Author)), (link(8), None)];
-    let looks = machine.look_at(&links, Some("planter")).await;
+    let looks = looks(&machine, &links, Some("planter")).await;
     let told: Vec<_> = looks
         .iter()
         .map(|look| {
@@ -231,10 +162,10 @@ async fn one_token_answers_for_a_login_and_only_gh_sees_it() {
 
 #[tokio::test]
 async fn the_active_login_is_asked_for_by_no_name_and_an_empty_address_is_none() {
-    let mut machine = Machine::new();
+    let mut machine = signed_in();
     machine.more.push(("DBUS_SESSION_BUS_ADDRESS", String::new()));
-    machine.has(7);
-    assert_eq!(machine.endings(&[7]).await, [("observed", None)]);
+    has(&machine, 7);
+    assert_eq!(endings(&machine, &[7]).await, [("observed", None)]);
     let asked = machine.text("asked");
     assert_eq!(asked.lines().next(), Some("token\tauth\ttoken\t--hostname\tgithub.com"));
     assert!(!machine.text("variables").contains("DBUS_SESSION_BUS_ADDRESS"));
@@ -242,22 +173,22 @@ async fn the_active_login_is_asked_for_by_no_name_and_an_empty_address_is_none()
 
 #[tokio::test]
 async fn another_host_comes_first_and_needs_no_program() {
-    let machine = Machine::new();
-    machine.has(7);
+    let machine = signed_in();
+    has(&machine, 7);
     let other = PullRequestLink::new("git.example.com", "example/garden", 3).unwrap();
     let not_supported = Some("host not supported in this version".to_owned());
-    let looks = machine.look_at(&[(other.clone(), None)], None).await;
-    assert_eq!((looks[0].outcome(), &looks[0].message), ("disabled", &not_supported));
+    let alone = looks(&machine, &[(other.clone(), None)], None).await;
+    assert_eq!((alone[0].outcome(), &alone[0].message), ("disabled", &not_supported));
     assert_eq!(machine.text("asked"), "");
-    let looks = machine.look_at(&[(link(7), None), (other.clone(), None)], None).await;
+    let looks = looks(&machine, &[(link(7), None), (other.clone(), None)], None).await;
     assert_eq!((looks[0].outcome(), &looks[0].link), ("disabled", &other));
     assert_eq!((looks[1].outcome(), &looks[1].link), ("observed", &link(7)));
 }
 
 #[tokio::test]
 async fn each_one_is_looked_at_once_and_no_more_than_forty() {
-    let machine = Machine::new();
-    machine.has(7);
+    let machine = signed_in();
+    has(&machine, 7);
     let other = |number| PullRequestLink::new("git.example.com", "example/garden", number).unwrap();
     let mut links: Vec<_> = (1..=39).map(|number| (other(number), None)).collect();
     // One that can name no pull request takes no place, and neither does one that was named before.
@@ -266,18 +197,18 @@ async fn each_one_is_looked_at_once_and_no_more_than_forty() {
     let again = PullRequestLink::new("git.example.com", "Example/Garden", 1).unwrap();
     links.extend([(again.clone(), Some(Role::Reviewer)), (again, Some(Role::Author))]);
     links.push((link(7), None));
-    let looks = machine.look_at(&links, None).await;
-    let first = (&looks[0].link, looks[0].role);
+    let seen = looks(&machine, &links, None).await;
+    let first = (&seen[0].link, seen[0].role);
     assert_eq!(first, (&other(1), Some(Role::Reviewer)));
-    assert_eq!((looks.len(), &looks[39].link), (40, &link(7)));
+    assert_eq!((seen.len(), &seen[39].link), (40, &link(7)));
     links.push((link(8), None));
-    assert_eq!(machine.look_at(&links, None).await, looks);
+    assert_eq!(looks(&machine, &links, None).await, seen);
     assert_eq!(machine.calls(), ["token", "view-7", "detail-7"].repeat(2));
-    let machine = Machine::new();
-    assert_eq!(machine.look_at(&[unnamed], None).await, []);
+    let machine = signed_in();
+    assert_eq!(looks(&machine, &[unnamed], None).await, []);
     links.insert(0, (other(40), None));
-    let looks = machine.look_at(&links, None).await;
-    assert!(looks.len() == 40 && looks.iter().all(|look| look.outcome() == "disabled"));
+    let seen = looks(&machine, &links, None).await;
+    assert!(seen.len() == 40 && seen.iter().all(|look| look.outcome() == "disabled"));
     assert_eq!(machine.text("asked"), "");
 }
 
@@ -328,14 +259,14 @@ async fn what_is_wrong_with_one_pull_request_stops_no_other() {
             "GitHub returned an error without an HTTP status",
         ),
     ] {
-        let machine = Machine::new();
-        machine.has(8);
+        let machine = signed_in();
+        has(&machine, 8);
         machine.answers("view-7", view.0, view.1);
         if let Some((code, text)) = rest {
             machine.answers("rest-7", code, text);
         }
         let expected = [(outcome, Some(message.to_owned())), ("observed", None)];
-        assert_eq!(machine.endings(&[7, 8]).await, expected);
+        assert_eq!(endings(&machine, &[7, 8]).await, expected);
         let asked: &[&str] = if rest.is_some() {
             &["view-7", "rest-7"]
         } else {
@@ -379,12 +310,12 @@ async fn what_the_next_ones_would_meet_too_ends_the_questions() {
             "GitHub rejected the credentials (HTTP 401)",
         ),
     ] {
-        let machine = Machine::new();
+        let machine = signed_in();
         machine.answers("view-7", view, "");
         machine.answers("rest-7", 1, rest.unwrap_or_default());
         let skipped = (outcome, Some(format!("not attempted: {message}")));
         let expected = [(outcome, Some(message.to_owned())), skipped.clone(), skipped];
-        assert_eq!(machine.endings(&[7, 8, 9]).await, expected);
+        assert_eq!(endings(&machine, &[7, 8, 9]).await, expected);
         let asked: &[&str] = if rest.is_some() {
             &["token", "view-7", "rest-7"]
         } else {
@@ -397,28 +328,28 @@ async fn what_the_next_ones_would_meet_too_ends_the_questions() {
 #[tokio::test]
 async fn nobody_is_asked_without_a_token_or_without_the_program() {
     for (code, text) in [(1, ""), (0, ""), (0, " \n"), (1, TOKEN)] {
-        let machine = Machine::signed_out();
+        let machine = signed_out();
         machine.answers("token", code, text);
         let message = |login| format!("not attempted: gh has no stored token for {login} on github.com");
         assert_eq!(
-            machine.endings(&[7]).await,
+            endings(&machine, &[7]).await,
             [("unauthenticated", Some(message("the active account")))]
         );
-        let looks = machine.look_at(&[(link(7), None)], Some("planter")).await;
+        let looks = looks(&machine, &[(link(7), None)], Some("planter")).await;
         assert_eq!(looks[0].message, Some(message("planter")));
         assert_eq!(machine.calls(), ["token", "token"]);
-        let found = machine.search(None, &[]).await;
+        let found = find(&machine, None, &[]).await;
         let failure = found.failure.unwrap();
         assert_eq!(
             (failure.outcome, &*failure.message),
             (SearchOutcome::Unauthenticated, "gh has no stored account token")
         );
     }
-    let machine = Machine::signed_out();
+    let machine = signed_out();
     fs::rename(machine.path("gh"), machine.path("another")).unwrap();
     let missing = Some("not attempted: gh is not installed".to_owned());
-    assert_eq!(machine.endings(&[7]).await, [("disabled", missing)]);
-    let failure = machine.search(None, &[]).await.failure.unwrap();
+    assert_eq!(endings(&machine, &[7]).await, [("disabled", missing)]);
+    let failure = find(&machine, None, &[]).await.failure.unwrap();
     assert_eq!(
         (failure.outcome, &*failure.message),
         (SearchOutcome::Unavailable, "gh discovery unavailable")
@@ -427,11 +358,11 @@ async fn nobody_is_asked_without_a_token_or_without_the_program() {
 
 #[tokio::test]
 async fn details_beside_a_failure_are_none() {
-    let machine = Machine::new();
-    machine.has(7);
+    let machine = signed_in();
+    has(&machine, 7);
     machine.answers("detail-7", 1, &machine.text("detail-7"));
     let message = "Review threads unavailable: gh exited 1; Status history unavailable: gh exited 1";
-    assert_eq!(machine.endings(&[7]).await, [("observed", Some(message.to_owned()))]);
+    assert_eq!(endings(&machine, &[7]).await, [("observed", Some(message.to_owned()))]);
 }
 
 #[tokio::test]
@@ -473,13 +404,13 @@ async fn a_call_that_fails_in_the_process_itself_is_told_as_that() {
         ("token", Endless, "unauthenticated", no_token, true),
         ("token", Killed, "unauthenticated", no_token, true),
     ] {
-        let machine = Machine::new();
-        machine.has(8);
+        let machine = signed_in();
+        has(&machine, 8);
         if call == "rest-7" {
             machine.answers("view-7", 1, "");
         }
         machine.fails(call, way);
-        let endings = machine.without_waiting(way, machine.endings(&[7, 8])).await;
+        let endings = machine.without_waiting(way.silent(), endings(&machine, &[7, 8])).await;
         let next = match (is_for_all, message.strip_prefix("not attempted: ")) {
             (true, None) => (outcome, Some(format!("not attempted: {message}"))),
             (true, Some(_)) => (outcome, Some(message.to_owned())),
@@ -488,10 +419,10 @@ async fn a_call_that_fails_in_the_process_itself_is_told_as_that() {
         assert_eq!(endings, [(outcome, Some(message.to_owned())), next], "{call} {way:?}");
     }
     for (way, trouble) in [(Silent, "timeout"), (Endless, "output-limit"), (Killed, "failed")] {
-        let machine = Machine::new();
-        machine.has(7);
+        let machine = signed_in();
+        has(&machine, 7);
         machine.fails("detail-7", way);
-        let endings = machine.without_waiting(way, machine.endings(&[7])).await;
+        let endings = machine.without_waiting(way.silent(), endings(&machine, &[7])).await;
         let message = format!("Review threads unavailable: gh {trouble}; Status history unavailable: gh {trouble}");
         assert_eq!(endings, [("observed", Some(message))], "{way:?}");
     }
@@ -499,14 +430,14 @@ async fn a_call_that_fails_in_the_process_itself_is_told_as_that() {
 
 #[tokio::test]
 async fn a_look_that_is_stopped_ends_the_program_and_tells_nothing() {
-    let machine = Machine::new();
+    let machine = signed_in();
     fs::write(machine.path("view-7.stays"), "").unwrap();
     let stop = CancellationToken::new();
     let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
     let environment = machine.environment();
     let links = [(link(7), None), (link(8), None)];
     let stopping = async {
-        clients::silence(machine.directory.path()).await;
+        clients::silence(machine.directory.path(), 1).await;
         stop.cancel();
         Instant::now()
     };
@@ -520,7 +451,7 @@ async fn a_look_that_is_stopped_ends_the_program_and_tells_nothing() {
 
 #[tokio::test]
 async fn three_searches_say_what_a_login_has_to_do_with_a_pull_request() {
-    let machine = Machine::new();
+    let machine = signed_in();
     let rows = |rows: &[(&str, u64)]| {
         let rows = rows.iter().map(|(repository, number)| found_row(repository, *number));
         rows.collect::<Value>().to_string()
@@ -530,7 +461,7 @@ async fn three_searches_say_what_a_login_has_to_do_with_a_pull_request() {
     machine.answers(REVIEWER, 0, &rows(&others));
     machine.answers(TEAM, 0, &rows(&[("example/garden", 3), ("example/garden", 4)]));
     let owners = ["Example".to_owned(), "orchard".to_owned()];
-    let found = machine.search(Some("planter"), &owners).await;
+    let found = find(&machine, Some("planter"), &owners).await;
     // The number alone says nothing.
     let of_another = PullRequestLink::new("github.com", "Orchard/wall", 1).unwrap();
     let expected = [
@@ -563,14 +494,14 @@ async fn three_searches_say_what_a_login_has_to_do_with_a_pull_request() {
     assert!(!asked.contains(TOKEN));
 
     // Without an owner all of them count.
-    let all = machine.search(None, &[]).await;
+    let all = find(&machine, None, &[]).await;
     assert_eq!(all.links.len(), 5);
     assert!(!machine.text("asked").lines().last().unwrap().contains("--owner"));
 }
 
 #[tokio::test]
 async fn as_many_as_a_search_can_give_may_not_be_all() {
-    let machine = Machine::new();
+    let machine = signed_in();
     let rows = |count: u64| {
         (1..=count)
             .map(|number| found_row("example/garden", number))
@@ -580,13 +511,13 @@ async fn as_many_as_a_search_can_give_may_not_be_all() {
     machine.answers(AUTHOR, 0, &rows(49));
     machine.answers(REVIEWER, 0, "[]");
     machine.answers(TEAM, 0, "[]");
-    let found = machine.search(None, &[]).await;
+    let found = find(&machine, None, &[]).await;
     assert_eq!((found.links.len(), found.is_truncated), (49, false));
     machine.answers(TEAM, 0, &rows(51));
-    let found = machine.search(None, &[]).await;
+    let found = find(&machine, None, &[]).await;
     assert_eq!((found.links.len(), found.is_truncated), (50, true));
     // Those that no search was meant to find count for that too.
-    let found = machine.search(None, &["orchard".to_owned()]).await;
+    let found = find(&machine, None, &["orchard".to_owned()]).await;
     assert_eq!((found.links.len(), found.is_truncated), (0, true));
 }
 
@@ -625,14 +556,14 @@ async fn what_was_found_before_a_search_failed_counts() {
             "gh returned an unexpected pull request search shape",
         ),
     ] {
-        let machine = Machine::new();
+        let machine = signed_in();
         machine.answers(
             AUTHOR,
             0,
             &Value::from(vec![found_row("example/garden", 7)]).to_string(),
         );
         machine.answers(REVIEWER, code, text);
-        let found = machine.search(None, &[]).await;
+        let found = find(&machine, None, &[]).await;
         assert_eq!(found.links, [(link(7), Role::Author)]);
         let failure = found.failure.unwrap();
         assert_eq!((failure.outcome, &*failure.message), (outcome, message));
@@ -649,11 +580,11 @@ async fn a_search_that_fails_in_the_process_itself_is_told_as_that() {
         (Way::Killed, Invalid, "gh discovery failed"),
     ] {
         for (call, count) in [(REVIEWER, 1), ("token", 0)] {
-            let machine = Machine::new();
+            let machine = signed_in();
             let row = found_row("example/garden", 7);
             machine.answers(AUTHOR, 0, &Value::from(vec![row]).to_string());
             machine.fails(call, way);
-            let found = machine.without_waiting(way, machine.search(None, &[])).await;
+            let found = machine.without_waiting(way.silent(), find(&machine, None, &[])).await;
             assert_eq!(found.links.len(), count);
             let failure = found.failure.unwrap();
             assert_eq!(

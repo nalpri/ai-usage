@@ -1,6 +1,6 @@
 #!/bin/sh
 # Stands for `acli`. It keeps the arguments and the variables of each call beside the link that it was started by, and
-# answers with the file that is named after the call there.
+# answers with the file that is named after the call there. Several are started at once, so each line is written whole.
 
 root=${0%/*}
 # What it needs itself is on the path of the tests, which `tools` names. The program under test does not see that one.
@@ -13,9 +13,11 @@ case "$2 $3" in
     *) name=assigned ;;
   esac ;;
 esac
-{ printf '%s' "$name"; for argument in "$@"; do printf '\t%s' "$argument"; done; printf '\n'; } >> "$root/asked"
-{ echo "of $name"; env | sort; } >> "$root/variables"
-[ -e "$root/$name.stays" ] && { echo $$ > "$root/stays"; exec sleep 60; }
+line=$name
+for argument in "$@"; do line="$line	$argument"; done
+printf '%s\n' "$line" >> "$root/asked"
+env | sort > "$root/variables-$name"
+[ -e "$root/$name.stays" ] && { echo $$ >> "$root/stays"; exec sleep 60; }
 echo "something is wrong" >&2
 [ -e "$root/$name" ] && cat "$root/$name"
 [ -e "$root/$name.dies" ] && kill -9 $$

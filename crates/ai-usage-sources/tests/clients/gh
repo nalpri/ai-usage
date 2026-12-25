@@ -15,7 +15,7 @@ case "$1 $2" in
 esac
 { printf '%s' "$name"; for argument in "$@"; do printf '\t%s' "$argument"; done; printf '\n'; } >> "$root/asked"
 { echo "of $name"; env | sort; } >> "$root/variables"
-[ -e "$root/$name.stays" ] && { echo $$ > "$root/stays"; exec sleep 60; }
+[ -e "$root/$name.stays" ] && { echo $$ >> "$root/stays"; exec sleep 60; }
 echo "it says $GH_TOKEN aloud" >&2
 [ -e "$root/$name" ] && cat "$root/$name"
 [ -e "$root/$name.dies" ] && kill -9 $$
