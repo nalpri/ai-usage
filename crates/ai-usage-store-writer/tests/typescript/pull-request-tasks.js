@@ -289,6 +289,108 @@ const RULES = {
       return meanwhile('UPDATE work_thread_combinations SET separated_at = NULL, separate_command_id = NULL');
     },
   ],
+  'the sixth look before it still tells': [
+    (db) => {
+      waits(db, 'a');
+      showed(db, 50, 'REVIEW_REQUIRED');
+      for (const minutes of [45, 40, 35, 30, 25]) {
+        showed(db, minutes, null);
+      }
+      return reviewed('APPROVED');
+    },
+  ],
+  'while GitHub answers: the older link of a combination is detached': [
+    (db) => {
+      waits(db, 'a');
+      task(db, 'member');
+      link(db, 'member', 'pull-request', PULL_REQUEST, { created_at: iso(START - 4 * DAY) });
+      combine(db, 'member', 'a');
+      showed(db, 30, 'REVIEW_REQUIRED');
+      return meanwhile(`UPDATE work_thread_links SET detached_at = '${iso(START)}' WHERE thread_id = '${uuid('a')}'`);
+    },
+  ],
+  'while GitHub answers: the task is separated from another': [
+    (db) => {
+      waits(db, 'a');
+      task(db, 'kept');
+      combine(db, 'a', 'kept');
+      showed(db, 30, 'REVIEW_REQUIRED');
+      return meanwhile(
+        `UPDATE work_thread_combinations SET separated_at = '${iso(START)}', separate_command_id = '${uuid('separate')}'`,
+      );
+    },
+  ],
+  'a merge at this very moment ends the wait': [
+    (db) => {
+      waits(db, 'a');
+      return merged(0);
+    },
+  ],
+  'a review at the very moment of the look before it ends the wait': [
+    (db) => {
+      waits(db, 'a');
+      showed(db, 30, 'REVIEW_REQUIRED');
+      return reviewed('APPROVED', { updatedAt: iso(START - 30 * MINUTE) });
+    },
+  ],
+  'two tasks of a Session are asked about, and no third one': [
+    (db) => {
+      const [member, kept, third] = ['a', 'b', 'c'].sort((left, right) => (uuid(left) < uuid(right) ? -1 : 1));
+      for (const id of [member, kept, third]) {
+        task(db, id);
+        holds(db, id, 'one');
+      }
+      combine(db, member, kept);
+      return { declared: [own(1, 'one')], looks: [look(1)] };
+    },
+  ],
+  'one Session of a task that was recorded is enough': [
+    (db) => {
+      task(db, 'a');
+      holds(db, 'a', 'one');
+      holds(db, 'a', 'two');
+      return { declared: [own(1, 'one'), own(1, 'two', { recorded: false })], looks: [look(1)] };
+    },
+  ],
+  'a full task has no place for a Session that it never had, and needs none for one that was detached': [
+    (db) => {
+      task(db, 'a');
+      link(db, 'a', 'pull-request', PULL_REQUEST);
+      holds(db, 'a', 'one', DETACHED);
+      for (const at of many(63, (number) => number)) {
+        holds(db, 'a', at);
+      }
+      return { declared: [own(1, 'one')], looks: [] };
+    },
+    () => ({ declared: [own(1, 'two')] }),
+  ],
+  'a pull request goes to the task whose other one has the issue': [
+    (db) => {
+      task(db, 'a');
+      link(db, 'a', 'pull-request', 'github.com/garden/allotment#2');
+      observe(db, 2, { head_ref: 'fix/KEY-12/a' });
+      // Another machine looked later, and another issue begins with the same digits.
+      observe(db, 2, { head_ref: 'other', machine_id: 'laptop', observed_at: iso(START - HOUR) });
+      return { looks: [look(1, { headRef: 'fix/KEY-12/b' }), look(3, { headRef: 'fix/KEY-1' })] };
+    },
+  ],
+  'a combination does not take the issue that one of its members lost': [
+    (db) => {
+      task(db, 'kept');
+      link(db, 'kept', 'jira-issue', ISSUE);
+      task(db, 'member');
+      link(db, 'member', 'jira-issue', ISSUE, DETACHED);
+      combine(db, 'member', 'kept');
+      return { looks: [look(1, { headRef: 'fix/KEY-12' })] };
+    },
+  ],
+  'a Session that was detached from a task says nothing of it': [
+    (db) => {
+      task(db, 'a');
+      holds(db, 'a', 'one', DETACHED);
+      return { declared: [own(1, 'one')], looks: [look(1)] };
+    },
+  ],
   'a wait that cannot be read stops everything': [
     (db) => {
       waits(db, 'a', {}, { since: 'some day' });
@@ -571,6 +673,20 @@ const LARGE = {
       return { declared: [...others, own(2, 'last')], looks: [look(1)] };
     },
     () => ({ declared: [...many(499, (at) => own(3, at)), own(1, 'one')] }),
+  ],
+  'one Session more than are asked about leaves nothing sure': [
+    (db) => {
+      task(db, 'a');
+      holds(db, 'a', 'one');
+      return { declared: [own(1, 'one'), ...many(500, (at) => own(3, at))], looks: [look(1)] };
+    },
+  ],
+  'the Session after the 500th says nothing': [
+    (db) => {
+      task(db, 'a');
+      holds(db, 'a', 'one');
+      return { declared: [...many(500, (at) => own(3, at)), own(1, 'one')], looks: [look(1)] };
+    },
   ],
   'one run links 500 Sessions': [
     (db) => {

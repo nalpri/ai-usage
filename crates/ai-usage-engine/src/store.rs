@@ -84,7 +84,8 @@ impl Store {
         self.is_refusing.store(true, Ordering::Release);
     }
 
-    /// Runs `work` on the store. It is run whole even when nobody waits for it any more.
+    /// Runs `work` on the store. It is left out when nobody waits for it any more by the time that it has its turn. Once it
+    /// has begun it is run whole.
     pub(crate) async fn write<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
@@ -93,7 +94,7 @@ impl Store {
         let is_refusing = Arc::clone(&self.is_refusing);
         let work: Work = Box::new(move |writer| {
             // Whoever waits for the answer learns that the store is closed.
-            if !is_refusing.load(Ordering::Acquire) {
+            if !is_refusing.load(Ordering::Acquire) && !answer.is_closed() {
                 drop(answer.send(work(writer)));
             }
         });
@@ -134,15 +135,50 @@ fn write_what_is_asked(mut writer: StoreWriter, mut requests: mpsc::Receiver<Req
 mod tests {
     use super::*;
 
+    async fn store_below(directory: &tempfile::TempDir) -> Store {
+        let clock = Clock::from_environment().unwrap();
+        let opened = Store::open(directory.path().join("store/usage.sqlite"), clock);
+        opened.await.unwrap()
+    }
+
+    /// Whoever was stopped or timed out has said how it ended, and what it still asked for would come after that.
+    #[tokio::test]
+    async fn what_nobody_waits_for_is_not_begun_and_what_has_begun_is_finished() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store_below(&directory).await;
+        let (done, order) = std::sync::mpsc::channel();
+        let note = |name: &'static str| {
+            let done = done.clone();
+            move |_: &mut StoreWriter| {
+                done.send(name).unwrap();
+                Ok(())
+            }
+        };
+        let (begin, has_begun) = oneshot::channel();
+        let (release, is_released) = std::sync::mpsc::channel::<()>();
+        let finish = note("begun");
+        let mut begun = Box::pin(store.write(move |writer| {
+            begin.send(()).unwrap();
+            is_released.recv().unwrap();
+            finish(writer)
+        }));
+        assert!(futures_util::poll!(&mut begun).is_pending());
+        has_begun.await.unwrap();
+        let mut left = Box::pin(store.write(note("left")));
+        assert!(futures_util::poll!(&mut left).is_pending());
+        let mut waited_for = Box::pin(store.write(note("waited for")));
+        assert!(futures_util::poll!(&mut waited_for).is_pending());
+
+        drop((begun, left));
+        release.send(()).unwrap();
+        waited_for.await.unwrap();
+        assert_eq!(order.try_iter().collect::<Vec<_>>(), ["begun", "waited for"]);
+    }
+
     #[tokio::test]
     async fn what_was_asked_first_is_done_first_and_a_closed_store_refuses() {
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(
-            directory.path().join("store/usage.sqlite"),
-            Clock::from_environment().unwrap(),
-        )
-        .await
-        .unwrap();
+        let store = store_below(&directory).await;
         let (done, order) = std::sync::mpsc::channel();
         let note = |name: &'static str| {
             let done = done.clone();

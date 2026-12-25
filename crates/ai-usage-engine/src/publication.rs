@@ -127,7 +127,7 @@ impl Publisher {
 
     /// Publishes with the configuration of this moment, then deletes the revisions no reader can use any more. The tasks
     /// of Work follow a report that says something new, or that they could not follow before. Neither of the two makes a
-    /// publication fail. It is not interrupted: whoever waits for it no more leaves it to its end.
+    /// publication fail. Once it has begun it is not interrupted: whoever waits for it no more leaves it to its end.
     async fn publish_now(&self) -> Result<served::Publication, Unpublished> {
         let (clock, files, findings) = (self.clock, self.files.clone(), Arc::clone(&self.findings));
         let (branches, log) = (self.branches.clone(), self.log.clone());
@@ -144,7 +144,7 @@ impl Publisher {
             let mut findings = findings.lock().unwrap_or_else(PoisonError::into_inner);
             let published = match served::publish(writer, read_settings, now, &mut findings) {
                 Ok(published) => published,
-                Err(PublishError::Settings(error)) => return Ok(Err(error.operation())),
+                Err(PublishError::Settings(error)) => return Ok(Err(events::of_configuration(&error))),
                 Err(PublishError::Store(error)) => return Err(error),
             };
             let event = log.begin(events::RETENTION).with(events::PHASE, "publication");
@@ -162,9 +162,9 @@ impl Publisher {
             failure: self.note_failure(&error),
             cause: events::of_write(&error),
         })?;
-        let published = published.map_err(|operation| Unpublished {
+        let published = published.map_err(|cause| Unpublished {
             failure: PublicationFailure::Failed,
-            cause: events::configuration_refused(operation),
+            cause,
         })?;
         self.has_told_size.store(false, Ordering::Relaxed);
         Ok(published)

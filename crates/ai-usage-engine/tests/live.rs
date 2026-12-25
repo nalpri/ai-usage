@@ -15,6 +15,8 @@ mod older_stores;
 mod story;
 mod support;
 
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, Instant};
@@ -476,8 +478,16 @@ async fn known_of(machine: &Machine, source_id: SourceId) -> Known {
 /// Its bytes are no text in UTF-8.
 const NO_TEXT: &[u8] = b"{ \"synthetic\": \"\xff\" }";
 
-/// Both engines run a source again after each change of a file, which has another text then or is gone, and tell the same.
-async fn told_by_both(source_id: SourceId, prepare: impl Fn(&Machine), changes: &[(&str, Option<&[u8]>)]) -> Told {
+/// What somebody does to a file.
+enum Change<'a> {
+    Writes(&'a [u8]),
+    /// Nobody may read it.
+    Locks,
+    Removes,
+}
+
+/// Both engines run a source again after each change of a file, and tell the same.
+async fn told_by_both(source_id: SourceId, prepare: impl Fn(&Machine), changes: &[(&str, Change<'_>)]) -> Told {
     let mut told = Vec::new();
     for is_reference in [true, false] {
         let machine = Machine::new("exit 3");
@@ -486,12 +496,13 @@ async fn told_by_both(source_id: SourceId, prepare: impl Fn(&Machine), changes: 
         machine.ran(source_id).await;
         let mut known = vec![known_of(&machine, source_id).await];
         let mut answers = Vec::new();
-        for (name, text) in changes {
+        for (name, change) in changes {
             let path = machine.path(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            match text {
-                Some(text) => std::fs::write(path, text).unwrap(),
-                None => std::fs::remove_file(path).unwrap(),
+            match change {
+                Change::Writes(text) => std::fs::write(path, text).unwrap(),
+                Change::Locks => std::fs::set_permissions(path, Permissions::from_mode(0o000)).unwrap(),
+                Change::Removes => std::fs::remove_file(path).unwrap(),
             }
             answers.push(ask(&machine, Command::RunSource { source_id }).await);
             known.push(known_of(&machine, source_id).await);
@@ -533,13 +544,13 @@ async fn both_engines_keep_what_they_know_of_a_source_that_is_misconfigured_whil
             )
             .unwrap();
     };
-    let changes: [(&str, Option<&[u8]>); 6] = [
-        (SETTINGS, Some(b"{")),
-        (SETTINGS, Some(br#"{ "cursor": { "clusterGapMs": "long" } }"#)),
-        (SETTINGS, Some(NO_TEXT)),
-        (SETTINGS, Some(b"{}")),
-        (KEPT, Some(b"no directory")),
-        (KEPT, None),
+    let changes = [
+        (SETTINGS, Change::Writes(b"{")),
+        (SETTINGS, Change::Writes(br#"{ "cursor": { "clusterGapMs": "long" } }"#)),
+        (SETTINGS, Change::Writes(NO_TEXT)),
+        (SETTINGS, Change::Writes(b"{}")),
+        (KEPT, Change::Writes(b"no directory")),
+        (KEPT, Change::Removes),
     ];
     let Told { known, runs, .. } = told_by_both(SourceId::CursorSessions, used, &changes).await;
     assert_eq!(runs.len(), 7, "{runs:?}");
@@ -569,19 +580,21 @@ async fn both_engines_tell_the_same_of_pull_requests_while_the_settings_change()
         write("programs/token-of-active--author=@me", &json!([found]));
         write("programs/example/garden/1", &shown);
     };
-    let changes: [(&str, Option<&[u8]>); 6] = [
-        (SETTINGS, Some(b"{")),
-        (SETTINGS, Some(br#"{ "github": { "enabled": "yes" } }"#)),
-        (SETTINGS, Some(NO_TEXT)),
-        (SETTINGS, Some(b"{}")),
-        (SETTINGS, Some(br#"{ "github": { "enabled": false } }"#)),
-        (SETTINGS, None),
+    let changes = [
+        (SETTINGS, Change::Writes(b"{")),
+        (SETTINGS, Change::Writes(br#"{ "github": { "enabled": "yes" } }"#)),
+        (SETTINGS, Change::Writes(NO_TEXT)),
+        (SETTINGS, Change::Locks),
+        (SETTINGS, Change::Removes),
+        (SETTINGS, Change::Writes(br#"{ "github": { "enabled": false } }"#)),
+        (SETTINGS, Change::Removes),
     ];
     let Told { known, runs, .. } = told_by_both(SourceId::GithubPullRequests, followed, &changes).await;
     let counts: Vec<_> = known.iter().map(|known| known.counts.map(Option::unwrap)).collect();
-    assert_eq!(counts, [[1, 1], [1, 1], [1, 1], [1, 1], [1, 1], [0, 0], [0, 0]]);
+    assert_eq!(counts, [[1, 1], [1, 1], [1, 1], [1, 1], [1, 1], [1, 1], [0, 0], [0, 0]]);
     // One that is switched off is not there to be run, until it is looked for again.
-    assert_eq!(runs.len(), 6, "{runs:?}");
+    assert_eq!(runs.len(), 7, "{runs:?}");
+    assert!(runs.iter().any(|run| run.contains("EACCES")), "{runs:?}");
 }
 
 /// The next look after the start is due after minutes.
@@ -599,7 +612,7 @@ async fn both_engines_look_at_a_checkout_as_soon_as_claude_desktop_names_it() {
         let machine = Machine::new("exit 3");
         let git = machine.path("programs/git");
         std::fs::write(&git, GIT).unwrap();
-        std::fs::set_permissions(git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(git, Permissions::from_mode(0o755)).unwrap();
         let registry = machine.path("home/.config/Claude/claude-code-sessions/account/home");
         std::fs::create_dir_all(&registry).unwrap();
         let works_in = |name: &str, title: &str| {

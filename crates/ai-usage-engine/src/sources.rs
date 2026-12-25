@@ -6,6 +6,7 @@
 mod checkouts;
 mod claude_sessions;
 mod codex_sessions;
+mod codex_work;
 mod cursor_sessions;
 mod desktop_sessions;
 mod desktop_targets;
@@ -25,7 +26,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
-use ai_usage_config::error::{ConfigError, Operation};
+use ai_usage_config::error::ConfigError;
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_control::source_control::{Availability, Progress, Reason, ReasonCode, Warning};
@@ -120,6 +121,22 @@ impl Host {
             WriteError::Closed => RunFailure::Stopped,
             WriteError::Store(_) => RunFailure::Failed(events::of_write(&error)),
         })
+    }
+
+    /// The same for a run that may have been stopped. This is asked where nothing comes between the answer and the change.
+    async fn write_unless_stopped<T: Send + 'static>(
+        &self,
+        run: &Run,
+        work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, RunFailure> {
+        let cancellation = run.cancellation.clone();
+        let written = self.write(move |writer| {
+            if cancellation.is_cancelled() {
+                return Ok(None);
+            }
+            work(writer).map(Some)
+        });
+        written.await?.ok_or(RunFailure::Stopped)
     }
 }
 
@@ -220,9 +237,9 @@ pub(crate) struct RunReport {
 pub(crate) enum RunFailure {
     /// There is nothing to collect, and why.
     Unavailable(ReasonCode, &'static str),
-    /// The run reads settings that make no sense, or cannot be read. Somebody has to put them right. The operation that
-    /// failed is for the log of events.
-    Misconfigured(Operation),
+    /// The run reads settings that make no sense, or cannot be read. Somebody has to put them right. What failed is for the
+    /// log of events.
+    Misconfigured(Cause),
     /// Why, for the log of events. The journal knows it already.
     Failed(Cause),
     TimedOut,
@@ -240,7 +257,7 @@ impl RunFailure {
 
 impl From<ConfigError> for RunFailure {
     fn from(error: ConfigError) -> Self {
-        Self::Misconfigured(error.operation())
+        Self::Misconfigured(events::of_configuration(&error))
     }
 }
 

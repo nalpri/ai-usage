@@ -4,6 +4,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use rustix::io::Errno;
+
 /// A configuration file that cannot be read, used or replaced. Its text is the one the TypeScript application writes, and
 /// says also which member is wrong.
 #[derive(Debug, thiserror::Error)]
@@ -132,5 +134,10 @@ impl ConfigError {
 
     pub fn fault(&self) -> &ConfigFault {
         &self.fault
+    }
+
+    /// The system does not let this user read or write the file.
+    pub fn is_forbidden(&self) -> bool {
+        matches!(&self.fault, ConfigFault::Io(error) if Errno::from_io_error(error) == Some(Errno::ACCESS))
     }
 }
