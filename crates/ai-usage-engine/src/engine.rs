@@ -21,8 +21,11 @@ use ai_usage_platform::process::environment::Environment;
 use ai_usage_sources::quota::QuotaHost;
 use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
 use ai_usage_store_writer::quota::retain_observations;
-use ai_usage_store_writer::{LeaseError, LeaseRequest, WriterLease, record_local_machine};
+use ai_usage_store_writer::skills::retain_exposures;
+use ai_usage_store_writer::{LeaseError, LeaseRequest, WriterLease};
+use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
@@ -30,8 +33,12 @@ use crate::commands::{Commands, Queue};
 use crate::configuration::{Configuration, ConfigurationWriter};
 use crate::control::{Control, ControlServer};
 use crate::executor::Executor;
+use crate::handed_files::HandedFiles;
+use crate::merges::Merges;
+use crate::own_machine::OwnMachine;
 use crate::publication::Publisher;
 use crate::publication::demand::Publications;
+use crate::recovery::InUse;
 use crate::rendezvous_file::{PublishedRendezvous, RendezvousFileError};
 use crate::report::{self, Cleanup, Phase, StartupFailure};
 use crate::schedule::state::State;
@@ -41,10 +48,12 @@ use crate::{events, private_directory, publication, recovery, sources, suspensio
 
 /// Empty, for the clients that are asked for a quota. They must find no project where they start.
 const QUOTA_HELPERS: &str = "quota-helpers";
-/// How long what blocks on the disk may go on once the engine was told to stop. SQLite undoes what is not done then.
-const GIVING_UP: Duration = Duration::from_secs(20);
-/// How long the commands may take to end when the engine stops: longer than the source they wait for.
-const SETTLING: Duration = Duration::from_secs(15);
+/// How long each step may take once the engine was told to stop, which is longer than a source takes to end. SQLite undoes
+/// what is not done then.
+///
+/// Once it serves, there are five at most: the rendezvous file, the commands with the sources, what runs without them, the
+/// store and the lease. With the open requests they take less than the 90 seconds after which systemd kills a service.
+const GIVING_UP: Duration = Duration::from_secs(15);
 
 /// What an engine is started with.
 pub(crate) struct Settings {
@@ -175,7 +184,7 @@ enum Left {
     Nothing,
     /// Or the file of somebody else in its place.
     RendezvousFile,
-    /// Something that may still use the store, or change the disk.
+    /// Something that may still use the store or change the disk, or a store that the next start has to put right.
     Work,
 }
 
@@ -220,8 +229,9 @@ async fn hold_store<Done>(
     let (done, left) = match Runtime::start(settings, collecting, &store, stopping).await {
         Ok(runtime) => {
             let (done, left) = work(&runtime).await;
+            let over_by = runtime.settle().await;
             // What still runs then can still write.
-            let is_over = tokio::time::timeout(GIVING_UP, runtime.stop()).await.is_ok();
+            let is_over = tokio::time::timeout_at(over_by, runtime.stop()).await.is_ok();
             (done, if is_over { left } else { Left::Work })
         }
         Err(Unstarted { failure, left }) => (Err(failure), left),
@@ -301,8 +311,11 @@ struct Runtime {
     board: Arc<Board>,
     commands: Arc<Commands>,
     executing: [JoinHandle<()>; 2],
+    /// Ends the schedule.
     halting: CancellationToken,
     scheduling: JoinHandle<()>,
+    /// When whatever runs has to be over. Set once the commands have ended, or were given up.
+    settled: OnceCell<Instant>,
 }
 
 impl Runtime {
@@ -334,9 +347,10 @@ impl Runtime {
 
         go_on()?;
         let now = clock.now();
-        let own = machine.clone();
+        let machine = OwnMachine::new(machine);
+        let (own, own_clock) = (machine.clone(), *clock);
         // Readers find the readings of this machine by the identity in the store.
-        let recorded = store.write(move |writer| record_local_machine(writer, &own.id, &own.label, now));
+        let recorded = store.write(move |writer| own.record(writer, &own_clock));
         let recorded = unless_stuck(stopping, recorded).await.ok_or(StartupFailure::Unnamed)?;
         recorded.map_err(|error| of_store(Phase::ConfigValidation, &error))?;
 
@@ -344,20 +358,35 @@ impl Runtime {
         let event = log.begin(events::RETENTION).with(events::PHASE, events::STARTUP);
         let recovered = store.write(move |writer| {
             let served = publication::remove_expired(writer, now);
-            let observations = retain_observations(writer, now);
+            let observations = retain_observations(writer, now).and_then(|readings| {
+                Ok(events::DeletedObservations {
+                    readings,
+                    skills: retain_exposures(writer, now)?,
+                })
+            });
             events::end_startup_retention(event, served.as_ref().copied(), observations.as_ref().copied());
             observations
         });
         let recovered = unless_stuck(stopping, recovered).await.ok_or(StartupFailure::Unnamed)?;
         recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
-        let (places, logs) = (paths.clone(), environment.get(LOG_DIRECTORY).map(PathBuf::from));
+        let (places, opened) = (paths.clone(), store.clone());
+        let logs = environment.get(LOG_DIRECTORY).map(PathBuf::from);
         let removing = blocking(stopping, move || {
-            recovery::remove_leftovers(&places, logs.as_deref(), now)
+            let in_use = InUse::of(&places, logs.as_deref(), opened.database());
+            recovery::remove_leftovers(&places, &in_use, now).map(|removed| (removed, in_use))
         });
-        report::line(finished(removing.await, Phase::Recovery)?);
+        let (removed, in_use) = finished(removing.await, Phase::Recovery)?;
+        report::line(removed);
 
         go_on()?;
-        let publisher = Publisher::new(*clock, ConfigFiles::of(paths), log.clone(), store.clone());
+        let publisher = Publisher::new(
+            *clock,
+            ConfigFiles::of(paths),
+            paths.home.clone(),
+            log.clone(),
+            machine.clone(),
+            store.clone(),
+        );
         let published = unless_stuck(stopping, publisher.publish_first()).await;
         let published = published.ok_or(StartupFailure::Unnamed)?;
 
@@ -365,31 +394,27 @@ impl Runtime {
         let state = paths.state.clone();
         let empty_directory = blocking(stopping, move || quota_directory(&state)).await;
         let empty_directory = finished(empty_directory, Phase::SourceControlStart)?;
-        let sources = sources::ported(&Arc::new(sources::Host {
+        let sources = sources::all(&Arc::new(sources::Host {
             clock: *clock,
+            files: ConfigFiles::of(paths),
             home: paths.home.clone(),
-            machine,
+            machine: machine.clone(),
             quota: QuotaHost {
                 environment: environment.clone(),
                 empty_directory,
             },
             store: store.clone(),
         }));
-        let ported: Vec<_> = sources.iter().map(|source| source.id()).collect();
-        let state = State::new(
-            instance_id.clone(),
-            &ported,
-            &policies,
-            Publications::new(published),
-            now,
-        );
+        let state = State::new(instance_id.clone(), &policies, Publications::new(published), now);
         let schema_version = u64::try_from(USAGE_STORE_SCHEMA_VERSION).map_err(|_| StartupFailure::Unnamed)?;
         let board = Arc::new(Board::new(*clock, state.snapshot(), schema_version));
-        let commands = Arc::new(Commands::new(Arc::clone(&board), *clock));
+        let files = Arc::new(HandedFiles::new(paths, in_use, log.clone()));
+        let commands = Arc::new(Commands::new(Arc::clone(&board), *clock, Arc::clone(&files)));
         let halting = CancellationToken::new();
         let told = Arc::clone(&board);
         let starting = Schedule::start(Setup {
             clock: *clock,
+            closing: commands.closing(),
             collecting,
             log: log.clone(),
             publish: Box::new(move |event| {
@@ -416,8 +441,19 @@ impl Runtime {
         let executor = Arc::new(Executor {
             board: Arc::clone(&board),
             configuration: ConfigurationWriter::new(*clock, ConfigFiles::of(paths)),
+            merges: Merges {
+                clock: *clock,
+                database: paths.database.clone(),
+                files: Arc::clone(&files),
+                machine: machine.clone(),
+                store: store.clone(),
+            },
+            files,
+            machine,
+            store: store.clone(),
             log: log.clone(),
             schedule,
+            halting: halting.clone(),
         });
         let executing = [Queue::Ordinary, Queue::Overtaking]
             .map(|queue| tokio::spawn(Arc::clone(&executor).serve(Arc::clone(&commands), queue)));
@@ -428,20 +464,30 @@ impl Runtime {
             executing,
             halting,
             scheduling,
+            settled: OnceCell::new(),
         })
     }
 
-    /// Stops the sources and takes no more commands. Returns once those that ran were told to have ended, unless one of
-    /// them does not end.
-    async fn settle(&self) {
-        self.commands.close();
-        self.halting.cancel();
-        drop(tokio::time::timeout(SETTLING, self.commands.settled()).await);
+    /// Takes no more commands, starts nothing by itself any more, and stops the sources. Returns once the commands that ran
+    /// were told to have ended, or were given up, and says when whatever still runs has to be over. Who comes second waits
+    /// for nothing again.
+    ///
+    /// A command that has changed something may still wait for a source, or for the report that shows the change. So the
+    /// sources are stopped after it.
+    async fn settle(&self) -> Instant {
+        let settling = async || {
+            self.commands.close();
+            drop(tokio::time::timeout(GIVING_UP, self.commands.settled()).await);
+            self.halting.cancel();
+            let over_by = Instant::now() + GIVING_UP;
+            drop(tokio::time::timeout_at(over_by, self.commands.settled()).await);
+            over_by
+        };
+        *self.settled.get_or_init(settling).await
     }
 
     /// Waits for the programs the sources started, and for the commands that cannot be stopped.
     async fn stop(self) {
-        self.settle().await;
         let [ordinary, overtaking] = self.executing;
         // None of them fails: what a command or a source does wrong ends with it.
         drop(tokio::join!(self.scheduling, ordinary, overtaking));
@@ -498,7 +544,12 @@ fn of_store(phase: Phase, error: &WriteError) -> StartupFailure {
 
 #[cfg(test)]
 mod tests {
+    use ai_usage_control::command::Command;
+    use ai_usage_control::identity::CommandId;
+
     use super::*;
+    use crate::commands::tests::{board, clock};
+    use crate::handed_files::tests::no_files;
 
     #[tokio::test]
     async fn an_engine_that_is_told_to_stop_while_it_starts_has_not_failed() {
@@ -560,6 +611,37 @@ mod tests {
         assert!(heard.await.is_err());
         answer.send("written").unwrap();
         assert_eq!(working.await, Some(Ok("written")));
+    }
+
+    /// Both the server and whoever holds the store wait for the commands.
+    #[tokio::test(start_paused = true)]
+    async fn commands_that_do_not_end_are_waited_for_once() {
+        let board = board();
+        let commands = Arc::new(Commands::new(Arc::clone(&board), clock(), no_files()));
+        let request = CommandRequest {
+            command: Command::Publish,
+            command_id: CommandId::random(),
+        };
+        assert!(commands.admit(request).is_ok());
+        let _running = commands.next(Queue::Ordinary).await;
+        let endless = || tokio::spawn(std::future::pending());
+        let runtime = Runtime {
+            board,
+            commands,
+            executing: [endless(), endless()],
+            halting: CancellationToken::new(),
+            scheduling: endless(),
+            settled: OnceCell::new(),
+        };
+        let told = Instant::now();
+        let mut settling = std::pin::pin!(runtime.settle());
+        assert!(tokio::time::timeout(GIVING_UP / 2, &mut settling).await.is_err());
+        // The sources go on, for the command may need them.
+        assert!(!runtime.halting.is_cancelled());
+        let over_by = settling.await;
+        assert!(runtime.halting.is_cancelled());
+        assert_eq!(told.elapsed(), 2 * GIVING_UP);
+        assert_eq!((runtime.settle().await, over_by), (over_by, Instant::now()));
     }
 
     #[test]

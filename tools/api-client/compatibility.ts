@@ -1,4 +1,15 @@
-import type { Description, NumberShape, ObjectShape, Refusal, Shape, TextShape, UnionShape } from './description';
+import {
+  type ArrayShape,
+  type Description,
+  type JsonType,
+  jsonTypesOf,
+  type NumberShape,
+  type ObjectShape,
+  type Refusal,
+  type Shape,
+  type TextShape,
+  type UnionShape,
+} from './description';
 
 /**
  * Whether a page written for one description can go on with a server of another: the server must accept each request
@@ -15,6 +26,19 @@ interface Side {
 const resolved = ({ of, shape }: Side): Side => {
   const schema = shape.kind === 'reference' ? of.schemas.get(shape.name) : undefined;
   return schema === undefined ? { of, shape } : resolved({ of, shape: schema.shape });
+};
+
+/** The shape that a side has for each JSON type it allows: the values of two types are never the same. */
+const byType = (side: Side): ReadonlyMap<JsonType, Side> => {
+  const { of, shape } = resolved(side);
+  switch (shape.kind) {
+    case 'choice':
+      return new Map(shape.choices.flatMap((choice) => [...byType({ of, shape: choice })]));
+    case 'nullable':
+      return new Map([...byType({ of, shape: shape.shape }), ['null', { of, shape: { kind: 'null' } }]]);
+    default:
+      return new Map(jsonTypesOf(shape, of.schemas).map((type) => [type, { of, shape }]));
+  }
 };
 
 const isTextFree = (shape: TextShape): boolean =>
@@ -45,6 +69,19 @@ const textProblems = (given: TextShape, accepted: TextShape, at: string): readon
   isOver(given.minimumLength, accepted.minimumLength)
     ? []
     : [`${at}: a text that is not accepted`];
+
+const arrayProblems = (
+  given: Side & { shape: ArrayShape },
+  accepted: Side & { shape: ArrayShape },
+  at: string,
+): readonly string[] => [
+  ...(isUnder(given.shape.maximumItems, accepted.shape.maximumItems) ? [] : [`${at}: more items than are accepted`]),
+  // Each list has at least no item.
+  ...(isOver(given.shape.minimumItems ?? 0, accepted.shape.minimumItems)
+    ? []
+    : [`${at}: fewer items than are accepted`]),
+  ...problems({ of: given.of, shape: given.shape.items }, { of: accepted.of, shape: accepted.shape.items }, `${at}[]`),
+];
 
 const objectProblems = (
   given: Side & { shape: ObjectShape },
@@ -106,34 +143,26 @@ const literalProblems = (values: readonly (boolean | string)[], accepted: Shape,
   return values.filter((value) => !isAccepted(value)).map((value) => `${at}: the value ${value} is not accepted`);
 };
 
-/** What `given` allows and `accepted` refuses. */
-const problems = (givenSide: Side, acceptedSide: Side, at: string): readonly string[] => {
-  const { of: givenBy, shape: given } = resolved(givenSide);
-  const { of: acceptedBy, shape: accepted } = resolved(acceptedSide);
-  if (accepted.kind === 'nullable') {
-    if (given.kind === 'null') {
-      return [];
-    }
-    const inner = given.kind === 'nullable' ? given.shape : given;
-    return problems({ of: givenBy, shape: inner }, { of: acceptedBy, shape: accepted.shape }, at);
-  }
-  if (given.kind === 'nullable') {
-    return [`${at}: null is not accepted`];
-  }
+/** What `given` allows and `accepted` refuses, of the one JSON type that both have. */
+const problemsOfOneType = (
+  { of: givenBy, shape: given }: Side,
+  { of: acceptedBy, shape: accepted }: Side,
+  at: string,
+): readonly string[] => {
   if (given.kind === 'literals') {
     return literalProblems(given.values, accepted, at);
   }
   if (given.kind === 'array' && accepted.kind === 'array') {
-    return [
-      ...(isUnder(given.maximumItems, accepted.maximumItems) ? [] : [`${at}: more items than are accepted`]),
-      ...problems({ of: givenBy, shape: given.items }, { of: acceptedBy, shape: accepted.items }, `${at}[]`),
-    ];
+    return arrayProblems({ of: givenBy, shape: given }, { of: acceptedBy, shape: accepted }, at);
   }
   if (given.kind === 'number' && accepted.kind === 'number') {
     return numberProblems(given, accepted, at);
   }
   if (given.kind === 'object' && accepted.kind === 'object') {
     return objectProblems({ of: givenBy, shape: given }, { of: acceptedBy, shape: accepted }, at);
+  }
+  if (given.kind === 'table' && accepted.kind === 'table') {
+    return problems({ of: givenBy, shape: given.values }, { of: acceptedBy, shape: accepted.values }, `${at}{}`);
   }
   if (given.kind === 'text' && accepted.kind === 'text') {
     return textProblems(given, accepted, at);
@@ -142,6 +171,18 @@ const problems = (givenSide: Side, acceptedSide: Side, at: string): readonly str
     return unionProblems({ of: givenBy, shape: given }, { of: acceptedBy, shape: accepted }, at);
   }
   return given.kind === accepted.kind ? [] : [`${at}: ${given.kind} is not accepted, ${accepted.kind} is`];
+};
+
+/** What `given` allows and `accepted` refuses. */
+const problems = (given: Side, accepted: Side, at: string): readonly string[] => {
+  const known = byType(accepted);
+  return [...byType(given)].flatMap(([type, side]) => {
+    const counterpart = known.get(type);
+    if (counterpart === undefined) {
+      return [`${at}: ${type} is not accepted, ${[...known.keys()].join(' or ')} is`];
+    }
+    return problemsOfOneType(side, counterpart, at);
+  });
 };
 
 const refusalSide = (of: Description, refusal: Refusal | undefined): Side | null => {

@@ -22,8 +22,17 @@
   import ManualTransferProgress from './manual-transfer-progress.svelte';
   import { strongCell } from './styles';
 
-  let { mutationAvailable, onCompleted }: { mutationAvailable: boolean; onCompleted?: () => Promise<void> | void } =
-    $props();
+  let {
+    cursorImportUnavailable = null,
+    mutationAvailable,
+    onCompleted,
+  }: {
+    /** Why this server takes in no export of Cursor. */
+    cursorImportUnavailable?: string | null;
+    mutationAvailable: boolean;
+    onCompleted?: () => Promise<void> | void;
+  } = $props();
+  const canImportCursor = $derived(mutationAvailable && cursorImportUnavailable === null);
 
   type PendingOperation = ManualTransferOperation;
   let fileInput: HTMLInputElement;
@@ -211,7 +220,7 @@
   // Separate from the merge drop zone on purpose: a Cursor export is not a merge bundle, and it is
   // staged for collection rather than merged into the store.
   const importCursorExport = async (file: File | undefined): Promise<void> => {
-    if (!(file && mutationAvailable)) {
+    if (!(file && canImportCursor)) {
       return;
     }
     const signal = begin('cursor');
@@ -386,9 +395,12 @@
       From cursor.com &rarr; usage events export. Copied into local ignored storage, then collected like any other
       source.
     </div>
+    {#if cursorImportUnavailable !== null}
+      <div class={panelSub}>{cursorImportUnavailable}</div>
+    {/if}
     <input
       accept=".csv,text/csv"
-      disabled={!mutationAvailable || pending !== null}
+      disabled={!canImportCursor || pending !== null}
       hidden
       onchange={async (event) => {
         const input = event.currentTarget;
@@ -401,7 +413,7 @@
     <div class={actionRow}>
       <button
         class={ghostButton}
-        disabled={!mutationAvailable || pending !== null}
+        disabled={!canImportCursor || pending !== null}
         onclick={() => cursorInput.click()}
         type="button"
       >

@@ -1,3 +1,5 @@
+import type { Fault } from '../replay/faults';
+import { engineToldToEnd } from '../scenarios/engine-told-to-end';
 import { quotaTwoAccounts } from '../scenarios/quota-two-accounts';
 import { storeInterruptedWrite } from '../scenarios/store-interrupted-write';
 import { storeMissing } from '../scenarios/store-missing';
@@ -8,8 +10,79 @@ const PUBLISHER = 'packages/usage-store/src/served-report-store.ts';
 
 const CONNECTIONS = 'packages/usage-store/src/connections.ts';
 
+/**
+ * An engine that publishes nothing more once it is told to end, whatever it promised. Its commands are slow to publish,
+ * so that one that is not waited for is always cut short.
+ */
+export const GIVES_UP_ITS_COMMAND: Fault = {
+  file: 'packages/usage-engine-runtime/src/live.ts',
+  from: `    await ensureStarted(signal);
+    await run((service) => service.publish, signal);
+    return await currentSnapshot(signal);
+  };
+
+  const stopAutonomousCollection = async (): Promise<void> => await run((service) => service.stopAutonomousCollection);`,
+  kind: 'source',
+  to: `    await Bun.sleep(400);
+    if (isToldToEnd) {
+      throw new Error('told to end');
+    }
+    await ensureStarted(signal);
+    await run((service) => service.publish, signal);
+    return await currentSnapshot(signal);
+  };
+
+  let isToldToEnd = false;
+  const stopAutonomousCollection = async (): Promise<void> => {
+    isToldToEnd = true;
+    await run((service) => service.stopAutonomousCollection);
+  };`,
+};
+
 /** Some show only once the application was killed at the wrong moment, the others where there is nothing to read. */
 export const STORE_MUTATIONS: readonly Mutation[] = [
+  {
+    // It has a patience of its own, shorter than that of whoever writes the file it waits for.
+    fault: {
+      file: 'packages/usage-engine-runtime/src/runtime-lifecycle.ts',
+      from: 'await dependencies.settleCommands();',
+      kind: 'source',
+      to: 'setTimeout(() => process.exit(0), 4000);\n        await dependencies.settleCommands();',
+    },
+    id: 'engine-told-to-end-gives-up-its-command-after-four-seconds',
+    invariants: ['public-files', 'carried-out', 'after-the-next-start'],
+    parity: {
+      // It leaves its lock behind, which the next engine takes away.
+      'parity.files': ['told-to-end', 'started-again'],
+      'parity.stored': ['told-to-end', 'store', 'started-again', 'store-started-again'],
+    },
+    scenario: engineToldToEnd,
+  },
+  {
+    fault: GIVES_UP_ITS_COMMAND,
+    id: 'engine-told-to-end-gives-up-its-command',
+    // The next engine publishes the name all the same: only the report that was promised is missing meanwhile.
+    invariants: ['carried-out'],
+    parity: {
+      'parity.stored': ['told-to-end', 'store', 'started-again', 'store-started-again'],
+    },
+    scenario: engineToldToEnd,
+  },
+  {
+    fault: {
+      file: 'packages/usage-engine-runtime/src/runtime-command-coordinator.ts',
+      from: 'for (const job of [...commandQueue.splice(0), ...policyCommandQueue.splice(0)]) {',
+      kind: 'source',
+      to: 'for (const job of policyCommandQueue.splice(0)) {',
+    },
+    id: 'engine-told-to-end-carries-out-what-waited',
+    invariants: ['public-files', 'carried-out', 'after-the-next-start'],
+    parity: {
+      'parity.files': ['told-to-end'],
+      'parity.stored': ['told-to-end', 'store', 'store-started-again'],
+    },
+    scenario: engineToldToEnd,
+  },
   {
     fault: {
       file: QUOTA_WRITER,

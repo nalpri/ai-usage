@@ -2,6 +2,7 @@ import { expect, type Page, test } from '@playwright/test';
 
 const SCRIPTS_BY_HASH = /^script-src 'self'(?: 'sha256-[A-Za-z0-9+/]{43}=')+$/;
 const PROVIDER_OF_THE_RAIL = /Codex.*71/;
+const IMPORT_OF_A_FILE = /^Import Drop a merge file here/;
 const OF_CLAUDE = /[?&]provider=claude\b/;
 
 /** What the browser refused because of the policy, and what the application did not handle. */
@@ -87,11 +88,6 @@ test('Quotas follows the provider, the machine and the period of its address', a
 });
 
 const NOT_ANSWERED = [
-  ['/', 'This server does not answer report.revisionBootstrap yet.'],
-  ['/sessions/unknown', 'This server does not answer report.revisionBootstrap yet.'],
-  ['/campaigns/unknown', 'This server does not answer report.revisionBootstrap yet.'],
-  ['/campaigns', 'This server does not answer report.revisionBootstrap yet.'],
-  ['/observatory', 'This server does not answer report.revisionBootstrap yet.'],
   ['/delegation', 'This server does not answer delegation.settings yet.'],
   ['/work', 'This server does not answer workThreads.list yet.'],
   ['/work/sessions', 'This server does not answer delegation.jobs yet.'],
@@ -101,7 +97,6 @@ const NOT_ANSWERED = [
   ['/skills/global/one', 'Skills is unavailable.'],
   ['/skills/projects/one', 'Skills is unavailable.'],
   ['/skills/projects/one/two', 'Skills is unavailable.'],
-  ['/sync', 'Machine fleet is unavailable.'],
 ] as const;
 
 for (const [address, message] of NOT_ANSWERED) {
@@ -114,6 +109,37 @@ for (const [address, message] of NOT_ANSWERED) {
     expect(seen).toEqual([]);
   });
 }
+
+for (const way of ['by its address', 'by a link'] as const) {
+  test(`Sync, reached ${way}, says that this server takes in no exports of Cursor yet`, async ({ page }) => {
+    const seen = troubles(page);
+    if (way === 'by a link') {
+      await page.goto('/quotas');
+      await page.getByRole('link', { exact: true, name: 'Sync' }).first().click();
+    } else {
+      await page.goto('/sync');
+    }
+    await expect(page.getByRole('region', { name: 'Machine fleet' })).toContainText('Current machine');
+    await expect(page.getByText('This server does not import Cursor exports yet.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Export current machine' })).toBeEnabled();
+    for (const name of [IMPORT_OF_A_FILE, 'Import a Cursor usage CSV']) {
+      await expect(page.getByRole('button', { name })).toBeDisabled();
+    }
+    await expect(page.locator('[data-sync-engine-notice]')).toHaveText(
+      'The usage engine is disconnected. Imports are disabled while reconnecting; exports and stored fleet reads remain available.',
+    );
+    expect(seen).toEqual([]);
+  });
+}
+
+test('the panel of a campaign says in its place what the server does not answer', async ({ page }) => {
+  const seen = troubles(page);
+  await page.goto('/campaigns/machine-one:codex:parser');
+  const panel = page.getByRole('dialog');
+  await expect(panel).toContainText('Rebuild the parser');
+  await expect(panel).toContainText('This server does not answer session.detail yet.');
+  expect(seen).toEqual([]);
+});
 
 test('Sources says that no engine runs, and the rest of the application goes on', async ({ page }) => {
   const seen = troubles(page);

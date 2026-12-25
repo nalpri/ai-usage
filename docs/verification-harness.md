@@ -29,7 +29,8 @@ bun run verification candidate <directory> [<scenario>...] [--keep <directory>] 
 
 A complete run takes a few minutes. `verify --fast` leaves out the checks that
 repeat at length what others sample, and those that depend on real time. It
-names what it left out and files no receipt.
+names what it left out and files no receipt. `verify --part H2 H9` runs these two
+packets and not what they rest on. It says what that is, and files no receipt.
 
 The reference lives in `~/.cache/ai-usage-verification`, or in the absolute
 path `AI_USAGE_VERIFICATION_CACHE` names. It comes from the Git objects of the
@@ -121,16 +122,66 @@ directory, the operator, the machine or a credential is invalid.
 
 A *scenario* starts from one fixture and performs named actions, each at a
 declared instant: a command line, one engine command, requests to a serving
-engine, requests to the production web server, or a reading of the store. An
-*adapter* knows how one implementation performs them. The runner owns the
+engine, requests to the production web server, a conversation with the tool
+server, or a reading of the store. An *adapter* knows how one implementation performs them. The runner owns the
 sandbox, the fixture and everything observed: responses, exit codes, files
 changed, rows stored and what each fake tool was asked.
 
 One action may have several *steps*, one after the other or all at once, with a
 real engine beside them or without one. Each step has its own result, and what
 changed is told of the whole action. Many questions that change nothing cost
-about as much as one this way. A scenario names the home directory `<home>`, in
-an argument or in a file it brings: an implementation may have it anywhere.
+about as much as one this way. Nothing reads the store beside a command that
+starts an engine of its own: the reference cannot close a store that somebody
+else has open, and then leaves its lock to the next engine. A scenario names the
+home directory `<home>`, in an argument or in a file it brings: an implementation
+may have it anywhere.
+
+A scenario may also configure the installation. It says what the settings are,
+and each adapter writes them where its implementation reads them: the reference
+runs `ai-usage.config.ts`, a port reads `ai-usage.config.json`. A scenario that
+configures nothing leaves the installation as its owner has it, see
+[Candidate](#candidate). A configured installation has a directory of its own,
+`<installation>`, that the application may write to, and the scenario may change
+its settings on the way.
+
+A step may repeat what an earlier one was answered,
+`<from start: stdout/job/jobId>`, or one of an earlier action,
+`<from crashed/start: stdout/job/jobId>`. It may be asked again until it is
+answered what it waits for. It names the answers that it may have meanwhile, and
+any other one is final: a question that fails once is not asked until it
+succeeds. An engine that has taken commands at `POST /v1/commands` is told to end
+only once its event stream has told the end of each, because its status does not
+count them: an application that gives a command up on the way out would otherwise
+answer by chance. The ends of the commands that a step sent are part of its
+result, with their outcome: one for each, unless it never ended or ended twice at
+once. All ends together are read again when everything is done, and are told with
+the server. That includes those of commands that others sent, such as a command
+line beside the engine, and one that is told again later with another result.
+What the engine tells after that is not looked at. The reference tells a new
+listener the ends among its last 128 events, and the longest action with commands
+has 53. An end that never comes is waited for once in a replay and is then a
+difference like any other. What an engine owes to a command that it is still at
+has a scenario of its own,
+`engine.told-to-end`. There the harness holds the lock of a file which the first
+command needs, and tells the engine to end once somebody has looked at that lock:
+the command has then begun, and another one waits behind it. The lock is let go
+six seconds after the engine stopped listening. An engine that gives its command
+up sooner is noticed. One that has more patience is not, because a writer itself
+gives a lock up after 15 seconds. For the same reason the harness waits three
+seconds at most for the engine to stop listening: whatever it listens for longer
+is missing from the six. In a conversation with the tool server a greeting that fails, an
+answer marked as an error and a line too many are final too. An action may also kill its engine at the end, in place of telling it
+to stop. What the engine had started is then ended before the next action,
+unless the scenario has the next action meet it.
+
+A fake `git`, or a fake reviewer, is a *script*: what it prints for the words
+it is asked with, and whether it then ends or stays until it is stopped. What it
+prints may stand in a file that the scenario writes anew between two actions. It
+reports where it was started and what it was given to read, whole or, when it is
+long, by its size, its digest and how it begins. It refuses a question that
+nobody scripted. A fake reviewer also reads the file with the shape of its
+answer, reports it with its permissions, and fails when that is no schema. A checkout is a file below `<work>`, which every
+implementation has at the same place, because digests of its path are stored.
 
 | Scenario | What it holds the application to |
 | --- | --- |
@@ -139,6 +190,7 @@ an argument or in a file it brings: an implementation may have it anywhere.
 | `quota.provider-poll` | One poll asks the provider its four questions once. Credits the provider does not mention are unknown, not zero |
 | `report.pinned-revision` | A page answers from the revision it names after a newer one is served. A repeated call counts once. Tokens without a price stay counted |
 | `engine.command-refusal` | A refused command changes nothing, whichever way it is refused. The same command, allowed, is seen |
+| `engine.told-to-end` | An engine that is told to end finishes the command it is at, whose effect is stored, and starts none that waits. The next engine finds the one and not the other |
 | `store.interrupted-write` | An application killed while it imports quotas or publishes a report leaves nothing half written. Doing it again makes up for all of it, once |
 | `store.missing` | Readers that find no store answer that nothing is known, or say why. They make none and ask no provider, and the commands ask no engine either |
 | `cli.refused-lines` | Command lines that cannot be carried out, one for each rule that refuses one and those of retired commands included, each say why on standard error and exit with 1. No store is made |
@@ -146,10 +198,25 @@ an argument or in a file it brings: an implementation may have it anywhere.
 | `cli.portable-files` | An export only its owner can read. Files merged twice or in another order make one report, and what they disagree on is said. Only what this machine did itself is stored |
 | `cli.stored-lookups` | The identity and the name of the machine, a quota and its history, and delegated jobs that nobody knows, with an engine and without one |
 | `cli.work-context` | The sessions, the task and the open question of a checkout, a branch, a project or a directory above them, and nothing of another checkout |
+| `config.effective-values` | What the home directory and the installation set, which of them wins, where a relative path starts, what is imported below the installation, what a paused source keeps, and several settings changed at once |
+| `config.invalid-values` | Four configurations that cannot be used: what would write is refused, what was stored is still read, and nothing in the file is repeated, in an answer, in telemetry or in a log |
+| `mcp.conversation` | A client over standard input and output: what the seven tools say of themselves, what they answer without a store, without an engine and beside one, what they refuse, that each question has one answer, and how the server ends |
+| `mcp.delegated-review` | An assistant hands a review to another harness, watches it and stops it, and may judge neither what never finished nor what its owner wants |
+| `delegation.jobs` | A simulation starts nothing. One key starts one read-only review of what was qualified, which is told that it is one. That it ran, that it holds and that its owner wants it stay three facts |
+| `delegation.interruptions` | A review that runs keeps others from starting. It is cancelled, lost with an engine that was killed, or ended with one that was told to stop, and its checkout and its account are free again once it is gone, not before |
+| `delegation.rules` | Who may review is what the owner of the machine wrote down: rules saved over what was read, a reserve, a fact nobody knows, and nothing started on rules that changed, on a qualification that expired or by a reviewer, however it gives its request |
 | `report.sessions-at-scale-small` | Three hundred Sessions, one of them with five sub-agents. Searches, filters, orders with ties, lists followed to their last page, neighbours, campaigns, their names, activity by the hour, and the questions that are refused |
 | `store.refused-versions` | A store of a later or an earlier version, one without a table, one with a broken page and a file that is no store. Everybody who meets one says why, no provider is asked, and what is there stays as it is |
 | `collection.claude-histories` | Forked, resumed, damaged, growing and emptied transcripts, and sub-agents that only a file beside them names. Each call counts once, and what cannot be read is said, retires no Session and is read again later. The same histories collected again write nothing |
 | `collection.codex-histories` | Rollouts that are copied, compressed, damaged, taken up again and still written, with records as long as they can be and letters that a reader meets in two parts. Each answer counts once, and so does a summary. What changes while the source is disabled is read once it is enabled again |
+| `collection.opencode-histories` | The two databases of OpenCode, in both of its layouts, one of them migrated. One is there alone and whole. OpenCode is closed, writes its log again from the start, was killed or lets nobody read. A database is emptied beside its log, cut, of another program, gone and back. Each call counts once, and one that OpenCode handed to Claude Code is not counted here. What cannot be read is said and retires no Session. The databases stay as they are, and so does what OpenCode has begun to write. For what lies beside them, see [Readers](#readers) |
+| `web.file-transfer` | A page gives the Sessions of this machine as a file, a retired one as such, and none that came from another machine. A file of another machine is shown, and taken in with the proof of that preview: for that file alone, as long as the store is what it was, and also by another engine. After a later file, an earlier one again, one of version 2 and two under a new name, the store and the pages have what the last file said of each Session. Thirty requests are refused and change nothing, seven of them for a proof of another file or of an earlier store. No file that was brought stays in the directory of the engine |
+| `web.work` | The tasks that somebody follows, twenty-eight of them, with what GitHub, Jira, the checkouts and the Sessions told of each: the order of the list, its two tabs, projects, searches and pages, where a task stands, what is next and since when it waits, what was asked of its owner, what it cost, and which tasks could be one. A source that failed, was refused, was never asked or is disabled is said beside what was known before. Seven of these tasks by themselves, with their events, their Sessions and those below them, and one that nobody knows. Then a second store with a task for each rule that these leave open, such as a request that was merged and one that was given up beside it: all of them in the list, and each by itself. And a third one for what two implementations can read otherwise although they agree on what is regular: two questions in one call, milliseconds, two spellings of a repository, a moment that two things share, signs of two units, and tickets that a review or an ended task names. A read that is seven days old, and a minute older. Questions that are refused, a store without a report, one with an old report, and rows that nobody can read. No read writes |
+| `collection.skills` | Which Skills Codex offered a Session, which a command read, in the words of a shell or in JavaScript, and which a text or a command only mentions. Which Claude Code used, and what came of it. A Session that is copied, compressed, taken up again or still written tells of each once, and what is learnt later corrects what is stored. A list is kept for 400 days to the millisecond, what was read or used for good, also when its file is gone or its Session retired. What cannot be read or is refused is counted, and that one rollout told of more than is taken from it is said. Nobody repeats what a Skill was asked, or what else a command did |
+| `collection.desktop-registry` | The files in which Claude Desktop keeps what it knows of its Sessions: one that says all it can, one that another started, texts and lists that are too long, members of another shape, one written as no program of JavaScript would, and files that cannot be read or are none of a Session. The title names a Session of Claude Code in the report, also after it went on under another identity, unless Claude Code gave it one. A later turn ends the one before, what the person wrote in between is its answer, and a turn that comes back keeps both. A file counts as changed when its text or its date did, also at the same place and of the same size. A Session that is known and then has a member of another shape is stored again, and keeps its turns. A registry that says the same again makes no other report, and one that is emptied, or holds as many files as are read or one more, retires no Session. What a suggestion would be started with is repeated nowhere |
+| `collection.checkouts` | What Git says of the checkouts in which the Sessions of the last two weeks worked, and of those in the report: with changes, a conflict, no commit, no branch, an upstream, and second checkouts of one repository. A directory that is gone, is no repository, or gives an answer that is too late, too long or of another shape is told as that, and one with a branch of too long a name is not stored. How Git is asked, and with which variables. Counts that changed keep their date after the look that found it is forgotten. Three looks with a clock that was set back: one from before that change, and before all that are kept, leaves the date. One that already counts what the next one counts takes the date over, and one that counts otherwise makes the next one the change. Of two looks at the very same moment that both told the counts, the first one is kept. Five looks at each directory are kept, and the last one that told something. Of more than a hundred directories those that are there come first, then those of Claude Desktop, then those with the most Sessions. No look makes another report. Not here: a directory that nobody may read, links, the directories of another machine, how much sooner than after six seconds an answer is given up, and a Git that never says when the last commit was |
+| `collection.checkouts-without-git` | A machine on which Git is not installed. The source says why it looks at nothing, and nothing is stored |
+| `collection.rtk-savings` | What RTK saved, in the one Session of its place and time that a command counts in. The database of RTK is absent, closed, open with a log, locked, damaged, of another program, without a column that is read, gone, at the place of another platform, back, and disabled. Counts that are none are left out and said. What RTK forgets of a Session as a whole stays, as does all that cannot be read, and what it remembers in part is replaced. A Session keeps what it was given when a shorter one comes later. Savings of which one count alone changes are stored again, all of them can be read back by the application, and every collection serves its Sessions with their savings. Every replay runs in UTC, so a date without a zone is held to that one alone |
 
 Every scenario runs twice and the two observations must be equal. The checks of
 one verification share the first of these runs: it is also the one that other
@@ -158,14 +225,28 @@ scenario then has facts of its own to meet, so that two runs that fail alike do
 not pass. Four facts hold for every action of every scenario: each process
 ends as expected, none is left running, only the expected public files change,
 and the store is sound: once created it stays, SQLite finds it intact, it has the
-reference's version, and only its owner can open it. An answer in a shape that a
+reference's version, and only its owner can open it. What an engine had started
+may go on or not once a scenario kills that engine: only the comparison with the
+reference looks at it. An answer in a shape that a
 fact cannot read misses that fact. A probe of the harness that fails gives no
 verdict. A server that closes on a request, or a command that hangs, fails the
-application.
+application. So does a tool server that never answers, answers late or says more
+than anybody reads: its client asks nothing after the first question without an
+answer, and always ends in time. It also reports an answer that nobody waited
+for and a last line without an end.
 
 A scenario brings files as text, or as base64 for bytes that are no text. It may
 also add to the end of a file that is there, which stays the same file, as a
 coding tool does with the transcript it keeps open.
+
+It may take files away. And it may start a *companion*: a program of `sandbox/`
+that works on files of its own, as a coding tool does, and stays beside the
+actions until the scenario closes or kills it. A companion is none of what an
+action left running, a scenario that ends with one is refused, and one that is
+there when an action fails ends with the sandbox. `sandbox/database-writer.ts`
+stands for OpenCode or RTK: it writes to a database with a write-ahead log, which
+holds what was written last for as long as it runs. It may let nobody else read,
+or keep the lock of a writer. An implementation that ends a companion fails.
 
 A scenario may also put a store in the place of the application's own. It is read
 at once, so what the next action does to it is told from that store. For stores
@@ -173,6 +254,16 @@ that the application has to refuse, `scenarios/recorded-store.ts` makes copies o
 one that the reference recorded from synthetic data, so that every implementation
 meets the same bytes. A store of another version, or one that cannot be read, is
 compared by its bytes as well, after an engine as after a reader.
+
+The stores of `web.work` hold what the application would have written, as its own
+writers wrote it. `scenarios/work-tasks.ts`, `work-rules.ts`, `work-lineage.ts` and
+`work-more.ts` list what each writer is given, `scenarios/work-stores.ts` which of
+them make a store, and `bun scenarios/record-work-stores.ts <directory of the
+reference>` hands them to the writers of the pinned reference and keeps what comes
+of it. It has to run again after a change of these lists, with the pinned Bun, as
+another one writes the same rows into other bytes. A test compares the lists and
+the stores with the digests that it left. Only what no writer makes, such as an
+event that is no JSON, is put into the copy that a replay takes.
 
 A scenario may kill the application at a named *interruption point*: once a
 quota import has written its events and cursors, or once a publication has
@@ -182,6 +273,11 @@ port must have the same two built in. Before it dies, the process prints which
 point it reached and whether its transaction is open. The scenario fails unless
 both were. A killed process logs in a directory of its own: the lock it leaves
 on its log is waited for by the wall clock, which a frozen clock never moves.
+
+A scenario may declare values that nobody may be told. Each action is searched
+for them, in all that a program says and in every file it changed, before
+telemetry and logs are set aside. The observation says where one was found and
+never repeats it.
 
 Private files are `engine/`, `*-cache.json` and `*-cache.sqlite` in `~/.config/ai-usage`, and
 `ai-usage` and `bun` in `~/.cache`. A changed file anywhere else, a source
@@ -230,14 +326,19 @@ name:
 | --- | --- | --- |
 | `opaque-identifiers` | Other identifiers drawn at random | Every reference between them. An identifier the scenario chose is data |
 | `assigned-places` | Other directories and ports given by the harness | Which of them a value points to |
-| `row-order` | Another order of stored rows | Every row, repeated ones included |
+| `row-order` | Another order of stored rows | Every row, repeated ones included, with the number that the store gave it where its table has one, as `skill_observations` does. There the order in which rows were written counts |
 | `tool-start-order` | Another order between two started tools | The requests to each one, their order and their parameters |
 | `store-layout` | In a store of the reference's version: other pages, another write-ahead log, other spaces and comments in the statement of a table | Schema, version and rows, read by SQL after each action that touched the store. The words of a statement, in their order. What a reader does to the files, see [Readers](#readers) |
 | `stored-json` | The same spellings of JSON in a column named `*_json` as in an answer | Any other column to the letter, and a stored size, which counts the bytes of that spelling |
+| `stored-savings` | In `usage_row_enrichments`, where the reference reads no savings whose hash is another than that of their members in the stored order: other spaces and another spelling of a number | That order, as far as it decides whether the savings are read back |
 | `file-identities` | Another device and inode for a file whose identity the store keeps | Which file it is. A pair of numbers that no file has stays as it is |
 | `private-files` | Another log, other caches and other files in `engine/` | Any other file, with its kind, mode and content, whether `engine/rendezvous.json` or the writer's lock is left behind, an `engine/` that others can open, and whether only their owner can open the caches. Two runs of one implementation must also change the same private files |
-| `telemetry` | Lines of telemetry on standard error, and on the standard output of a server | Every other line |
+| `index-of-a-log` | Another content of the `-shm` file beside a database of OpenCode or RTK, in which SQLite draws a number at random and counts the readers | That it was made, changed or taken away, its mode and its size. The database and its log, with their content |
+| `telemetry` | Lines of telemetry on standard error, and on the standard output of a server. Where the log says that one write took longer than its deadline of one second, which tells how busy the machine was: that line, and those after it as far as this one write explains their numbers: one failure, and the records dropped until the log writes again | Every other line: a log that lost records without naming a slow write, or more of them than it explains, a write that failed, and records lost on the console |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
+| `process-numbers` | Another process number for a tool the application started, under `pid` and after `pid` in a text | Which start of which tool it was, by its first argument and the identifiers it was given, and by its turn among starts that are alike. Two that are alike and start at once have to do so in the same order. A number that no tool had stays as it is |
+| `selection-digests` | Another digest of the choice a job was started on, where the choice names another random identifier | That it is the digest of the choice stored beside it. Any other text, and none, stay as they are |
+| `preview-proofs` | Another digest in the token that a preview of a file proves itself with. It is taken of the store as it is written, statements and JSON included | That it is a token of the kind that a server takes. What it is good for, and what not, is seen when it is given back to the letter |
 | `procedure-question` | A procedure asked at the address of a candidate, with the input alone | The input to the letter, a key sent twice and an integer no JavaScript number holds included, the headers and the size in bytes, so that a limit is met by the same one |
 | `procedure-answer` | A result without its envelope | The result, the status and the headers |
 | `procedure-refusal` | A refusal of a procedure in the shape of a candidate, without the word of the contract library on whether the contract declares it | Code, message, data and status |
@@ -270,6 +371,29 @@ After any action at all, a log or an index beside a database that is not there i
 a change of files. All of these fail the comparison of files, the shared case
 `public-files` and the cases about effects.
 
+A database of OpenCode is a source, so whatever changes beside it is told. The
+reference opens one as SQLite does for a reader that may write in its directory:
+
+- beside a database that OpenCode closed, SQLite makes an empty `-wal` and a
+  `-shm`, and leaves them there;
+- beside an empty database it takes the log away, whatever the log holds.
+
+A port that has SQLite read the files as they are does neither, and leaves the
+directory of another program as it was. For that it fails, in
+`collection.opencode-histories`:
+
+- the case `public-files`;
+- the comparison of files after `alone`, `closed`, `let go`, `emptied` and `enable`;
+- the comparison of results after `emptied`. The reference took the log away, so it
+  says that the files changed while it read. Such a port says that the database has
+  no table that it knows.
+
+No claim of the register rests on these, and no rule sets them aside: which of the
+two a port shall do is [still to be decided](#decided-differences). The reference
+opens the database of RTK in the same way. No collection of
+`collection.rtk-savings` meets one that was closed with a log, so that the
+scenario does not ask the question a second time.
+
 The comparison is itself held to three things. The reference at other
 directories and ports must not differ from the reference. Neither must one
 whose store is rewritten or whose JSON keys change order, printed or stored.
@@ -289,7 +413,8 @@ such as an atomic import, are listed beside them with the file of the reference
 that decides them.
 
 Each *aspect* names the cases that show it. An empty list means that nothing
-does yet: the aspect is *pending*. The totals are written in the same file, so
+does yet: the aspect is *pending*. A behavior says why, where it is more than that
+nobody came to it. The totals are written in the same file, so
 an aspect cannot turn pending, nor a case disappear, without a line that says
 so. The register is joined to the inventory and to the scenarios in both
 directions:
@@ -337,17 +462,36 @@ harness:
 | `bin/ai-usage-web` | The page server, on the `PORT` it is given |
 | `bin/ai-usage-seams` | `import-quota`, which reads and prints what `sandbox/reference-seams.ts` does |
 | `seams/plot.js` | The drawing of the Quotas chart, run by Bun |
-| `bin/ai-usage-mcp`, `web` | The MCP server and the static pages. No scenario looks at them yet |
+| `bin/ai-usage-mcp` | The server of tools, on standard input and output |
+| `web` | The static pages. No scenario looks at them yet |
 
 It holds plain files and directories alone, at most 1 GiB in 50,000 entries and
 256 MiB in one file. A link, a pipe or a socket is refused, wherever it leads.
 The harness copies the candidate once into a private directory, and digests,
 reads and runs that copy. What becomes of the original meanwhile does not matter.
 
+The copy is also the installation of the candidate, so it gets the configuration
+that the reference has in its own. The two read it differently, which is an
+approved difference and not one that a normalization hides: the reference runs
+`ai-usage.config.ts`, a port reads the `ai-usage.config.json` that an owner makes
+of it with [`tools/export-config.ts`](../tools/export-config.ts). The harness may
+not run that program, because it belongs to the tree that is judged. It reads the
+module of the reference in a sandbox and writes the same file, which a test holds
+to what the program writes in a checkout, the name of the schema for editors
+included. The file comes into the copy after its digest was
+taken. The settings, and the fingerprint of them that every published revision
+has, are compared. A build that brings a configuration of its own is refused.
+
 `bun run verification candidate <directory>` replays every scenario, or those
 named, once on the reference and twice on the candidate. It prints one verdict per
-scenario, the first differences and every case they belong to. A candidate whose
-two runs differ fails: there is nothing to compare in what it does once.
+scenario, the first differences and every case they belong to. A case that the two
+runs of a candidate answer differently is rejected as `replay.runs-disagree`, by
+its own name: there is nothing to compare in what it does once. In all the others
+both runs are compared with the reference, so that their order decides nothing.
+Runs that did not take the same steps have no case left. A scenario in which both
+runs of the candidate have a slow log, and the reference beside them has none, is
+rejected as `candidate.slow-log`: such a log may lose every record. Whoever reads
+that has to find out whether the machine or the program is slow.
 
 - An answer that a scenario cannot read fails that scenario. So does a server that
   never listens, a store that cannot be read afterwards, and a run without an end: the
@@ -395,8 +539,8 @@ replay still ends.
 
 The engine is asked all the same, and its answers are compared. Only a document
 without a token that a client could send leaves nothing to ask it with. The
-action then has no answers, and says why. The engine is stopped while it may
-still be at work, so two such runs may differ in what it stored.
+action then has no answers, and says why. Such an engine is stopped while it may
+still be at work, so two of these runs may differ in what it stored.
 
 A candidate answers a procedure at `POST /api/v1/<namespace>/<procedure>`, with
 plain JSON in both directions and one shape of refusal:
@@ -428,7 +572,7 @@ pinned reference misses that case, and so does a port that ignores the decision.
 | Decision | Where it is held |
 | --- | --- |
 | A quota reading alone publishes no report. The next publication carries it, and an engine that starts publishes once | `quota.provider-poll/reading-publishes-no-report`, and the comparison of every scenario |
-| Above 50,000 Sessions a publication fails once with a clear error and is not tried again for ever | [`crates/ai-usage-engine/tests/publication.rs`](../crates/ai-usage-engine/tests/publication.rs), `a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_until_it_changes`: 50,001 Sessions are too heavy for a scenario. The workload `publication-160000` is above the limit, so there is still no measure of it |
+| Above 50,000 Sessions a publication fails once with a clear error and is not tried again for ever | [`crates/ai-usage-engine/tests/publication.rs`](../crates/ai-usage-engine/tests/publication.rs), `a_store_with_more_sessions_than_a_report_can_have_is_told_and_left_until_it_changes`: 50,001 Sessions are too heavy for a scenario. The workload `publication-160000` is above the limit and the reference never finishes it, so there is still no measure of it |
 
 A scenario must state facts that hold with and without these decisions. One whose
 facts are untrue of the reference so changed is `invalid` for a candidate, with
@@ -442,13 +586,11 @@ No port is needed to show that this works. The *stand-in* is a candidate made of
 the reference: small programs start its entry points, and a server written apart
 from the adapter puts the transport of a candidate in front of its pages. Its
 packages are files, where an installation of the reference has links. Every
-scenario must pass on it. Seven faults that only a candidate can have, a missing
-program, answers that no scenario can read, a command that never does the same
-twice, a page server that never listens, a store that is destroyed and invalid
-requests must each be rejected as expected.
-
-The performance workloads do not run on a candidate yet. Two of them ask the
-reference in its own words, and the baseline rests on the text of all of them.
+scenario must pass on it, with the configuration that the harness exports: it
+reads no other. Faults that only a candidate can have must each be rejected as
+expected: a missing program, answers that no scenario can read, a command that
+never does the same twice, alone and beside a wrong answer, a page server that
+never listens, a store that is destroyed or replaced, and invalid requests.
 
 ## Measurement
 
@@ -503,6 +645,23 @@ taken on one machine, which the file describes. Another machine can check the
 file but adds no numbers to it. The caches of the host are neither cleared nor
 warmed: every workload starts from new files, and an engine that is opened again
 finds them in the cache.
+
+`bun run verification measure --candidate <directory> [<workload>...]` runs the
+same workloads on a candidate and records nothing. It holds the numbers to the
+budgets, and each run to the one of the baseline: work that was left out, a run
+that failed or memory in another process is rejected, because it makes the rest
+look cheap. So is a report too many, and one too few unless only a quota had
+changed. The baseline counts the runs of all sources together. Which source ran,
+and how it ended, is therefore compared with one more run of the reference, made
+beside those of the candidate. A run with warnings did its work. One that failed,
+was skipped or ran out of time did not. The sources are compared over the whole
+workload: one that runs in another phase than in the reference, while as many
+others take its place there, is not noticed. `publication-160000` is refused:
+the reference never finishes it, so nothing says what a candidate has to do there,
+and one that does nothing would meet its budget. `quota-only`, `responsiveness` and `surfaces` are refused. They ask
+a page or the command line in the words of the reference, and the baseline rests
+on the text of the workloads. As long as the budgets are provisional, one that is
+exceeded is reported and fails nothing.
 
 What the numbers do not show:
 
@@ -653,12 +812,37 @@ attention.
 
 ### CI
 
-| Change | What the `Verification Harness` job runs |
+| Change | What runs |
 | --- | --- |
 | The harness itself | The guard, then the complete run |
 | A push to `main` | The complete run |
 | The toolchain only: `package.json`, `bun.lock`, `bunfig.toml` or the workflow | The guard, then the fast run |
 | Anything else | Nothing yet. The first port packet connects its own run |
+
+Either run is cut in five parts, which run side by side with `verify --part`. The
+matrix of the job `verification-parts` says which packets are in which part. Every
+packet has to be in exactly one, and `tools/pr-checks-verification-parts.test.ts`
+fails when a new one is forgotten. `packets/registry.test.ts` fails when a scenario
+of `scenarios/scenarios.ts` or a fault of the lists in `faults/` is in no packet, or
+in two. One that is taken out of its list is missed by no test.
+
+A part has 30 minutes. A new scenario goes into the packet that fits it, and a
+packet that takes more than about 18 minutes in CI is cut:
+
+| Packet | What its scenarios are about |
+| --- | --- |
+| H9 | The histories of the coding tools, and what is collected from them |
+| H10 | The work around Sessions: Claude Desktop, checkouts and tasks. Those about pull requests and issues belong here too, once there are any |
+| H11 | What is added to Sessions, shown of them, refused, or carried to another machine |
+
+Packets rest on each other, and a part does not wait for the others. Within a
+part the order holds, and nothing runs that rests on a packet of the same part
+which failed. What a part takes for granted from another one is printed as
+`restsOn`. So a part alone proves nothing. The job `Verification Harness` needs
+all of them, runs whatever became of them, and passes only if each one passed. It
+is the one to require. No packet reads what another one found. They only share
+clean runs of the reference, which a part makes again where it needs them: H3, H4
+and H7 stay together because they use the same ones.
 
 Receipts are recorded by hand after a complete run on the machine that measured
 the baseline. CI repeats the checks and does not read them.

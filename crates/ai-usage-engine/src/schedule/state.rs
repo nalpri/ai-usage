@@ -6,8 +6,9 @@
 
 use std::time::Duration;
 
-use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_config::sections::source_policies::SourcePolicies;
+use ai_usage_control::bounds::PORTABLE_ROWS;
 use ai_usage_control::identity::{InstanceId, Instant};
 use ai_usage_control::output::Publication;
 use ai_usage_control::source_control::{
@@ -86,29 +87,33 @@ pub(crate) enum Start {
     },
 }
 
+/// What follows a run that ended.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Finish {
+    /// The number of the publication request that whoever waits for the run waits for too.
+    pub(crate) request: Option<u64>,
+    /// The Sessions changed, so RTK is asked what it saved there. This job has to be queued.
+    pub(crate) savings: Option<Job>,
+}
+
 impl State {
-    /// `ported` are the sources this engine can collect. The others are told, with the reason why they never run.
+    /// Nobody looked for the input of a source yet.
     pub(crate) fn new(
         instance_id: InstanceId,
-        ported: &[SourceId],
         policies: &SourcePolicies,
         publications: Publications,
         now: Timestamp,
     ) -> Self {
         let source = |id: SourceId| {
             let is_enabled = policies.is_enabled(id);
-            let (availability, reason) = if !ported.contains(&id) {
-                let availability = Availability::Unsupported;
-                (availability, Detection::reason_for(availability))
-            } else if is_enabled {
-                let message = "Source detection has not completed.";
-                (Availability::NotDetected, told(ReasonCode::InputMissing, message))
+            let reason = if is_enabled {
+                told(ReasonCode::InputMissing, "Source detection has not completed.")
             } else {
-                (Availability::NotDetected, disabled())
+                disabled()
             };
             SourceState {
                 id,
-                availability,
+                availability: Availability::NotDetected,
                 is_enabled,
                 phase: JobPhase::None,
                 policy_revision: 0,
@@ -176,8 +181,23 @@ impl State {
         self.changed(now);
     }
 
+    /// Whether Sessions changed of which RTK is still to be asked. No report shows them without its answer, whoever asks
+    /// for one.
+    pub(crate) fn holds_publication(&self) -> bool {
+        self.publications.awaits_savings()
+            && self.is_eligible(SourceId::RtkSavings)
+            && self.is_busy(SourceId::RtkSavings)
+    }
+
     /// Queues a job, unless the source has one or must not run.
     pub(crate) fn admit(&mut self, id: SourceId, now: Timestamp) -> Option<Job> {
+        let job = self.enqueue(id, now)?;
+        self.changed(now);
+        Some(job)
+    }
+
+    /// The same as a part of another step.
+    fn enqueue(&mut self, id: SourceId, now: Timestamp) -> Option<Job> {
         let source = self.source_mut(id);
         if !source.is_eligible() || source.phase != JobPhase::None {
             return None;
@@ -187,7 +207,6 @@ impl State {
         source.reason = none();
         let policy_revision = source.policy_revision;
         self.queue_depth += 1;
-        self.changed(now);
         Some(Job {
             source: id,
             policy_revision,
@@ -208,8 +227,8 @@ impl State {
             } else if source.is_eligible() {
                 source.reason = told(ReasonCode::StalePolicy, "A stale queued job was skipped.");
             }
+            let again = if is_stale { self.enqueue(job.source, now) } else { None };
             self.changed(now);
-            let again = if is_stale { self.admit(job.source, now) } else { None };
             return Start::Skip { again };
         }
         source.phase = JobPhase::Running { since: now };
@@ -222,7 +241,7 @@ impl State {
         Start::Run
     }
 
-    /// Takes a job back that will never have its turn, because the engine stops.
+    /// Takes a job back that will never have its turn, because the engine ends.
     pub(crate) fn withdraw(&mut self, job: Job, now: Timestamp) {
         self.queue_depth = self.queue_depth.saturating_sub(1);
         self.source_mut(job.source).phase = JobPhase::None;
@@ -232,16 +251,34 @@ impl State {
     pub(crate) fn progress(&mut self, id: SourceId, progress: Progress, now: Timestamp) {
         let source = self.source_mut(id);
         if matches!(source.phase, JobPhase::Running { .. }) {
-            source.progress = Some(progress);
+            source.progress = Some(Progress {
+                completed: progress.completed.map(told_count),
+                total: progress.total.map(told_count),
+                ..progress
+            });
             self.changed(now);
         }
     }
 
-    /// Notes how a run ended. When it changed what is stored, that asks for a publication: the number of the request is
-    /// returned.
-    pub(crate) fn finish(&mut self, id: SourceId, result: &RunResult, now: Timestamp) -> Option<u64> {
+    /// Notes how a run ended. When it changed what is stored, that asks for a publication.
+    ///
+    /// The sources of Sessions and RTK run one after the other, so no Session changes while RTK is asked.
+    pub(crate) fn finish(&mut self, id: SourceId, result: &RunResult, now: Timestamp) -> Finish {
         let has_changed = result.as_ref().is_ok_and(|report| report.has_changed);
-        let request = has_changed.then(|| self.publications.note_change());
+        let mut request = has_changed.then(|| self.publications.note_change());
+        // A machine that was seen in another hour has no other Sessions.
+        let has_other_facts = result
+            .as_ref()
+            .is_ok_and(|report| report.has_changed && report.has_stored)
+            && matches!(id.definition().group, SourceGroup::Sessions { .. });
+        let needs_savings = has_other_facts && self.is_eligible(SourceId::RtkSavings);
+        if needs_savings {
+            self.publications.require_savings();
+        }
+        if id == SourceId::RtkSavings {
+            let awaited = self.publications.note_savings();
+            request = request.or(awaited);
+        }
         let source = self.source_mut(id);
         if let JobPhase::Running { since } = source.phase {
             source.duration_ms = Some(milliseconds(since, now).min(LONGEST_RUN));
@@ -252,8 +289,8 @@ impl State {
         let after_run = if source.is_enabled { none() } else { disabled() };
         (source.last_outcome, source.reason) = match result {
             Ok(report) => {
-                source.input_count = Some(report.input_count);
-                source.output_count = Some(report.output_count);
+                source.input_count = Some(told_count(report.input_count));
+                source.output_count = Some(told_count(report.output_count));
                 source.warnings.clone_from(&report.warnings);
                 source.last_success_at = Some(now.into());
                 let outcome = if report.warnings.is_empty() {
@@ -283,8 +320,14 @@ impl State {
                 (LastOutcome::Skipped, told(ReasonCode::ShuttingDown, message))
             }
         };
+        // No state is told in which RTK has to be asked and is not queued.
+        let savings = if needs_savings {
+            self.enqueue(SourceId::RtkSavings, now)
+        } else {
+            None
+        };
         self.changed(now);
-        request
+        Finish { request, savings }
     }
 
     /// Says when the source is due next. `false` when it is not to be collected by itself.
@@ -380,6 +423,11 @@ impl State {
     }
 }
 
+/// The largest count that a status can tell stands for every larger one. No client reads a status with another.
+fn told_count(count: u64) -> u64 {
+    count.min(PORTABLE_ROWS)
+}
+
 fn position(id: SourceId) -> usize {
     SourceId::ALL.into_iter().take_while(|source| *source != id).count()
 }
@@ -472,7 +520,6 @@ mod tests {
     fn state() -> State {
         State::new(
             InstanceId::parse("engine-one").unwrap(),
-            &[SOURCE],
             &SourcePolicies::default(),
             Publications::after_a_start(),
             at(0),
@@ -647,6 +694,34 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_queues_another_job_is_one_step() {
+        let sessions = SourceId::CodexSessions;
+        let mut state = state();
+        for id in [sessions, SourceId::RtkSavings] {
+            state.detect(id, &Detection::of(true), at(1));
+        }
+        let job = state.admit(sessions, at(2)).unwrap();
+        assert_eq!(state.start(job, at(3)), Start::Run);
+        let before = state.snapshot().generation;
+        let changed = RunReport {
+            has_changed: true,
+            has_stored: true,
+            ..RunReport::default()
+        };
+        let savings = state.finish(sessions, &Ok(changed), at(4)).savings.unwrap();
+        assert_eq!(state.snapshot().generation, before + 1);
+        assert!(state.holds_publication());
+        // Nor is there one in between for a job of an older policy.
+        state.set_enabled(SourceId::RtkSavings, false, at(5));
+        assert!(!state.holds_publication());
+        state.set_enabled(SourceId::RtkSavings, true, at(6));
+        let before = state.snapshot().generation;
+        assert!(matches!(state.start(savings, at(7)), Start::Skip { again: Some(_) }));
+        assert_eq!(state.snapshot().generation, before + 1);
+        assert!(state.holds_publication());
+    }
+
+    #[test]
     fn a_source_can_wait_for_longer_than_it_can_run() {
         // A machine can sleep for days while a source waits. A run is over long before that.
         let days = |days: i64| at(0) + jiff::SignedDuration::from_hours(24 * days);
@@ -673,6 +748,7 @@ mod tests {
                 message: Some("No answer.".to_owned()),
             }],
             has_to_back_off: true,
+            wakes: Vec::new(),
             has_changed: false,
             has_stored: false,
         };
@@ -712,16 +788,25 @@ mod tests {
 
     #[test]
     fn a_source_that_is_not_collected_yet_never_says_that_it_ran() {
-        let state = detected();
-        for id in SourceId::ALL.into_iter().filter(|id| *id != SOURCE) {
-            let entry = state.entry(id);
-            assert_eq!(entry.availability, Availability::Unsupported, "{id}");
-            assert_eq!(entry.last_outcome, LastOutcome::NotRun, "{id}");
-            assert_eq!(
-                entry.reason.message.as_deref(),
-                Some("This engine does not collect this source yet.")
-            );
+        let mut state = state();
+        let unsupported = Detection {
+            availability: Availability::Unsupported,
+            reason: Detection::reason_for(Availability::Unsupported),
+        };
+        state.detect(SOURCE, &unsupported, at(1));
+        assert_eq!(state.admit(SOURCE, at(2)), None);
+        // Neither once somebody wanted it, or did not want it.
+        for is_enabled in [false, true] {
+            state.set_enabled(SOURCE, is_enabled, at(3));
+            assert_eq!(state.admit(SOURCE, at(4)), None);
         }
+        let entry = state.entry(SOURCE);
+        assert_eq!(entry.availability, Availability::Unsupported);
+        assert_eq!(entry.last_outcome, LastOutcome::NotRun);
+        assert_eq!(
+            entry.reason.message.as_deref(),
+            Some("This engine does not collect this source yet.")
+        );
     }
 
     #[test]

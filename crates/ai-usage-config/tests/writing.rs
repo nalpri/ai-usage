@@ -10,12 +10,15 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Barrier;
+use std::time::{Duration, Instant};
 
 use ai_usage_config::error::ConfigFault;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use serde_json::{Value, json};
 use support::{Writers, clock, files, private_names, turn};
 use tempfile::TempDir;
@@ -93,27 +96,21 @@ fn another_name_leaves_the_rest_of_the_file_as_it_is_now() {
 }
 
 #[test]
-fn another_name_replaces_no_other_identity_and_no_damaged_file() {
+fn another_name_brings_the_identity_in_use_back() {
     let home = home_with(r#"{"id":"machine-1","label":""}"#);
     let files = files(home.path());
     let machine = files.read_machine().unwrap().unwrap();
-    for (text, expected) in [
-        (
-            r#"{"id":"machine-2","label":"private"}"#,
-            "machine config holds another identity than the one in use: ",
-        ),
-        ("{ private", "machine config is not valid JSON"),
-        (r#"{"id":"machine-1"}"#, "Invalid machine config: "),
-        ("", "machine config is not valid JSON"),
+    for text in [
+        r#"{"id":"machine-2","label":"Office"}"#,
+        "{ damaged",
+        r#"{"id":"machine-1"}"#,
+        "",
     ] {
         fs::write(files.machine_file(), text).unwrap();
-        let error = files
-            .rename_machine(&machine, "Desk", &clock())
-            .unwrap_err()
-            .to_string();
-        let start = format!("writeMachineConfig {}: {expected}", files.machine_file().display());
-        assert!(error.starts_with(&start) && !error.contains("private"), "{error}");
-        assert_eq!(fs::read_to_string(files.machine_file()).unwrap(), text);
+        let renamed = files.rename_machine(&machine, "Desk", &clock()).unwrap();
+        assert_eq!((renamed.id.as_str(), renamed.label.as_str()), ("machine-1", "Desk"));
+        let expected = "{\n  \"id\": \"machine-1\",\n  \"label\": \"Desk\"\n}\n";
+        assert_eq!(fs::read_to_string(files.machine_file()).unwrap(), expected);
         assert_eq!(private_names(home.path()), ["machine.json"]);
     }
 }
@@ -222,6 +219,62 @@ fn processes_that_start_together_get_one_identity() {
     }
     writers.finish();
     is_one(home.path(), 8);
+}
+
+/// Whatever it was doing at that moment.
+#[test]
+fn a_process_that_is_killed_stops_no_other_one() {
+    if let Some((home, _)) = turn() {
+        loop {
+            files(&home).ensure_machine(&clock()).unwrap();
+        }
+    }
+    let home = TempDir::new().unwrap();
+    let files = files(home.path());
+    let mut writers = Writers::new(home.path());
+    for index in 0..40 {
+        writers.start("a_process_that_is_killed_stops_no_other_one");
+        writers.kill_last(Duration::from_micros(index * 370));
+        let start = Instant::now();
+        files.ensure_machine(&clock()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5), "after kill {index}");
+    }
+    // What does not say yet whose it is goes when it is a minute old.
+    for name in private_names(home.path()) {
+        let left = fs::File::options()
+            .write(true)
+            .open(files.machine_file().with_file_name(name));
+        let left = left.unwrap();
+        let written = left.metadata().unwrap().modified().unwrap();
+        left.set_modified(written - Duration::from_secs(61)).unwrap();
+    }
+    files.ensure_machine(&clock()).unwrap();
+    // One that was writing the identity left what it wrote, which is no file of the lock.
+    let names = private_names(home.path());
+    assert!(
+        !names.iter().any(|name| name.starts_with("machine.json.lock")),
+        "{names:?}"
+    );
+}
+
+/// It reads its lock again once it has the name. When that failed, it would wait for itself.
+#[test]
+fn a_process_that_can_open_one_more_file_gets_the_lock() {
+    if let Some((home, _)) = turn() {
+        let next = fs::File::open("/dev/null").unwrap().as_raw_fd();
+        let limit = Rlimit {
+            current: u64::try_from(next).ok().map(|next| next + 1),
+            ..getrlimit(Resource::Nofile)
+        };
+        setrlimit(Resource::Nofile, limit).unwrap();
+        files(&home).ensure_machine(&clock()).unwrap();
+        return;
+    }
+    let home = TempDir::new().unwrap();
+    let mut writers = Writers::new(home.path());
+    writers.start("a_process_that_can_open_one_more_file_gets_the_lock");
+    writers.finish();
+    assert_eq!(private_names(home.path()), ["machine.json"]);
 }
 
 /// Each start may take the new lock of another one for the stale one that was there before it.

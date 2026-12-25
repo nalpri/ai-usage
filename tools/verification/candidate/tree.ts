@@ -3,12 +3,14 @@ import { readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { Schema } from 'effect';
 import { readRecordFile } from '../decode';
-import { digestTree } from '../digest';
+import { digestTree, type JsonValue } from '../digest';
 import type { Implementation } from '../packets/comparisons';
 import { errorCode, VerificationRefusal } from '../refusal';
 import { CANDIDATE_PROGRAMS, candidateAdapter } from '../replay/native-adapter';
 import { readElf, systemLibrariesOf } from '../sandbox/elf';
 import { resolveHostTools, withLibraries } from '../sandbox/host-tools';
+import type { ProductTree } from '../sandbox/namespace';
+import { configurationOf, configure } from './configuration';
 import { copySnapshot } from './snapshot';
 
 /** What a build says of itself. The names of its programs are not believed: what counts is what the directory holds. */
@@ -22,17 +24,18 @@ const CandidateRecord = Schema.Struct({
 });
 
 /** What a whole candidate is made of, whether or not a scenario starts it yet. */
-const AGREED = [...Object.values(CANDIDATE_PROGRAMS), 'bin/ai-usage-mcp', 'seams/plot.js', 'web'].sort();
+const AGREED = [...Object.values(CANDIDATE_PROGRAMS), 'seams/plot.js', 'web'].sort();
 
 export interface Candidate {
   /** The agreed parts it lacks. Nothing was judged of them, whatever the verdict. */
   readonly absent: readonly string[];
   readonly commit: string | null;
-  /** The private copy that is digested, read and run. */
+  /** The private copy that is digested, read and run, with the configuration that the harness gave it. */
   readonly directory: string;
   readonly implementation: Implementation;
   /** Its programs that are no native ones: a script needs what interprets it. */
   readonly interpreted: readonly string[];
+  /** Of what was built. The configuration of the installation is no part of it. */
   readonly sha256: string;
 }
 
@@ -50,9 +53,14 @@ const programsOf = async (directory: string): Promise<string[]> => {
 
 /**
  * Copies a candidate into `directory`, which must not exist, and opens the copy without running any of it: its record,
- * its digest and the headers of its programs are read. The original is not looked at again.
+ * its digest and the headers of its programs are read. The original is not looked at again. The copy is the installation
+ * as well, so it is then given the configuration that the reference has.
  */
-export const openCandidate = async (requested: string, bun: string, directory: string): Promise<Candidate> => {
+export const openCandidate = async (
+  requested: string,
+  { bun, configuration }: Pick<ProductTree, 'bun'> & { readonly configuration: JsonValue },
+  directory: string,
+): Promise<Candidate> => {
   const original = await realpath(requested).catch(() => {
     throw new VerificationRefusal('candidate.not-found', 'There is no candidate at this place.');
   });
@@ -77,6 +85,8 @@ export const openCandidate = async (requested: string, bun: string, directory: s
       interpreted.push(path.relative(directory, program));
     }
   }
+  const { sha256 } = await digestTree(directory);
+  await configure(directory, configuration);
   return {
     absent: AGREED.filter((part) => !existsSync(path.join(directory, part))),
     commit: record.commit,
@@ -87,6 +97,17 @@ export const openCandidate = async (requested: string, bun: string, directory: s
       tree: { bun, directory },
     },
     interpreted,
-    sha256: (await digestTree(directory)).sha256,
+    sha256,
   };
+};
+
+/** The same with the configuration of the reference it is compared with. `temporaryDirectory` gets the copy. */
+export const openLikeReference = async (
+  requested: string,
+  reference: ProductTree,
+  temporaryDirectory: string,
+): Promise<Candidate> => {
+  const configuration = await configurationOf(reference, path.join(temporaryDirectory, 'configuration'));
+  const { bun } = reference;
+  return await openCandidate(requested, { bun, configuration }, path.join(temporaryDirectory, 'candidate'));
 };

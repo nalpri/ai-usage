@@ -31,6 +31,7 @@ dependencies = [
  "ai-usage-work",
  "indexmap",
  "jiff",
+ "rusqlite",
  "rustix",
  "ryu-js",
  "serde",
@@ -39,6 +40,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "uuid",
 ]
 
 [[package]]
@@ -194,6 +196,7 @@ dependencies = [
  "hex",
  "indexmap",
  "jiff",
+ "ryu-js",
  "serde",
  "serde_json",
  "sha2",
@@ -263,6 +266,7 @@ dependencies = [
 name = "ai-usage-store"
 version = "0.1.0"
 dependencies = [
+ "ai-usage-config",
  "ai-usage-domain",
  "ai-usage-platform",
  "ai-usage-store-writer",
@@ -321,6 +325,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "tikv-jemallocator",
  "tokio",
  "tokio-util",
  "tower",
@@ -1971,6 +1976,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tikv-jemalloc-sys"
+version = "0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0252802f9e9ec5523cf1d5c0c961757c30782f53f96f5828c874690ec93f1a05"
+dependencies = [
+ "cc",
+ "libc",
+]
+
+[[package]]
+name = "tikv-jemallocator"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "380809168633d1a59f03cb1f0a11bffc0223cfb5ae827cb8f0e8379a62238bb0"
+dependencies = [
+ "libc",
+ "tikv-jemalloc-sys",
 ]
 
 [[package]]

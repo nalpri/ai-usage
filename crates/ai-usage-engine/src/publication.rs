@@ -2,10 +2,15 @@
 //!
 //! It is made of what the store holds, so nothing that is wrong with a published one keeps an engine from starting. A
 //! quota reading asks for none: whoever shows quotas reads them from the store, and the next report says them too.
+//!
+//! A report that says something new also says which Session worked on which branch, and the tasks of Work follow it.
 
+mod branches;
 pub(crate) mod demand;
 
+use std::cell::RefCell;
 use std::error::Error as _;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -16,12 +21,17 @@ use ai_usage_platform::clock::Clock;
 use ai_usage_platform::event_log::{Cause, EventLog, Execution, Outcome};
 use ai_usage_store::{StoreError, StoreErrorReason};
 use ai_usage_store_writer::StoreWriter;
-use ai_usage_store_writer::served::{self, PublishError, ReportSettings, RetainedRevisions, TrustedRevision};
+use ai_usage_store_writer::served::{
+    self, Findings, PublicationOutcome, PublishError, ReportSettings, RetainedRevisions,
+};
+use ai_usage_store_writer::work::has_reconciled_branches;
 use jiff::Timestamp;
 
 use crate::events;
+use crate::own_machine::OwnMachine;
 use crate::report;
 use crate::store::{Store, WriteError};
+use branches::LocalBranches;
 use demand::FirstPublication;
 
 /// Why there is no new report. Readers get the one before.
@@ -48,24 +58,34 @@ impl PublicationFailure {
 /// Publishes what the store holds.
 #[derive(Clone)]
 pub(crate) struct Publisher {
+    branches: LocalBranches,
     clock: Clock,
     files: ConfigFiles,
     log: EventLog,
     store: Store,
     /// Only the thread of the store takes it.
-    trusted: Arc<Mutex<TrustedRevision>>,
+    findings: Arc<Mutex<Findings>>,
     /// Whether the journal says already that the report is too large. It says so again after a report that was not.
     has_told_size: Arc<AtomicBool>,
 }
 
 impl Publisher {
-    pub(crate) fn new(clock: Clock, files: ConfigFiles, log: EventLog, store: Store) -> Self {
+    /// `machine` is the one it runs on, and `home` the home of whoever uses it.
+    pub(crate) fn new(
+        clock: Clock,
+        files: ConfigFiles,
+        home: PathBuf,
+        log: EventLog,
+        machine: OwnMachine,
+        store: Store,
+    ) -> Self {
         Self {
+            branches: LocalBranches { home, machine },
             clock,
             files,
             log,
             store,
-            trusted: Arc::default(),
+            findings: Arc::default(),
             has_told_size: Arc::default(),
         }
     }
@@ -105,40 +125,53 @@ impl Publisher {
         conclude(event, published)
     }
 
-    /// Publishes with the configuration of this moment, then deletes the revisions no reader can use any more. It is not
-    /// interrupted: whoever waits for it no more leaves it to its end.
+    /// Publishes with the configuration of this moment, then deletes the revisions no reader can use any more. The tasks
+    /// of Work follow a report that says something new, or that they could not follow before. Neither of the two makes a
+    /// publication fail. It is not interrupted: whoever waits for it no more leaves it to its end.
     async fn publish_now(&self) -> Result<served::Publication, Unpublished> {
-        let (clock, files, trusted) = (self.clock, self.files.clone(), Arc::clone(&self.trusted));
-        let log = self.log.clone();
+        let (clock, files, findings) = (self.clock, self.files.clone(), Arc::clone(&self.findings));
+        let (branches, log) = (self.branches.clone(), self.log.clone());
         let published = self.store.write(move |writer| {
             let now = clock.now();
-            let read_settings = || files.read_effective().map(|config| ReportSettings::of(&config));
-            let mut trusted = trusted.lock().unwrap_or_else(PoisonError::into_inner);
-            let published = match served::publish(writer, read_settings, now, &mut trusted) {
+            let github = RefCell::new(None);
+            let read_settings = || {
+                files.read_effective().map(|config| {
+                    let settings = ReportSettings::of(&config);
+                    github.replace(config.github);
+                    settings
+                })
+            };
+            let mut findings = findings.lock().unwrap_or_else(PoisonError::into_inner);
+            let published = match served::publish(writer, read_settings, now, &mut findings) {
                 Ok(published) => published,
                 Err(PublishError::Settings(_)) => return Ok(None),
                 Err(PublishError::Store(error)) => return Err(error),
             };
             let event = log.begin(events::RETENTION).with(events::PHASE, "publication");
             events::end_retention(event, remove_expired(writer, now));
+            // The look at this report may have failed when it was new. One that cannot tell fails too, and says so.
+            if published.outcome == PublicationOutcome::New
+                || !has_reconciled_branches(writer, &published.revision).unwrap_or(false)
+            {
+                let event = log.begin(events::WORK_BRANCHES).with(events::PHASE, "publication");
+                events::end_work_branches(event, branches.reconcile(writer, github.take(), now));
+            }
             Ok(Some(published))
         });
         let published = published.await.map_err(|error| Unpublished {
             failure: self.note_failure(&error),
             cause: events::of_write(&error),
         })?;
-        let published = published.ok_or_else(|| {
-            report::publication_failed("configuration-refused", None);
-            Unpublished {
-                failure: PublicationFailure::Failed,
-                cause: events::configuration_refused(),
-            }
+        let published = published.ok_or_else(|| Unpublished {
+            failure: PublicationFailure::Failed,
+            cause: events::configuration_refused(),
         })?;
         self.has_told_size.store(false, Ordering::Relaxed);
         Ok(published)
     }
 
-    /// Says why nothing was published.
+    /// What readers are told of a publication that failed. That a store has more Sessions than are published is also said
+    /// on standard error, once until a report is published again: whoever runs the engine has to do something about it.
     fn note_failure(&self, error: &WriteError) -> PublicationFailure {
         // Only this text is told: it holds counts, and those of other failures may hold what is stored.
         let too_large = match error {
@@ -146,11 +179,10 @@ impl Publisher {
             WriteError::Store(_) | WriteError::Closed => None,
         };
         let Some(detail) = too_large else {
-            report::publication_failed(error.reason(), None);
             return PublicationFailure::Failed;
         };
         if !self.has_told_size.swap(true, Ordering::Relaxed) {
-            report::publication_failed(error.reason(), Some(&detail.to_string()));
+            report::publication_too_large(error.reason(), &detail.to_string());
         }
         PublicationFailure::TooLarge
     }
@@ -159,11 +191,7 @@ impl Publisher {
 /// Deletes the revisions no reader can use any more, and gives back the memory that this took and a publication before
 /// it. They only take room, so nothing waits for them.
 pub(crate) fn remove_expired(writer: &mut StoreWriter, now: Timestamp) -> Result<RetainedRevisions, StoreError> {
-    let removed = served::retain(writer, now).and_then(|removed| writer.release_memory().map(|()| removed));
-    if let Err(error) = &removed {
-        report::revisions_kept(error.reason());
-    }
-    removed
+    served::retain(writer, now).and_then(|removed| writer.release_memory().map(|()| removed))
 }
 
 /// A publication that failed, and why, for the log of events.
@@ -177,13 +205,16 @@ fn conclude(
     event: Execution,
     published: Result<served::Publication, Unpublished>,
 ) -> Result<Publication, PublicationFailure> {
+    let published = published.and_then(|published| {
+        told(&published.revision, published.published_at).ok_or_else(|| Unpublished {
+            failure: PublicationFailure::Failed,
+            cause: events::revision_unsound(),
+        })
+    });
     match published {
         Ok(published) => {
             event.end(Outcome::Success, None);
-            told(&published.revision, published.published_at).ok_or_else(|| {
-                report::publication_failed(StoreErrorReason::Corrupt.as_str(), None);
-                PublicationFailure::Failed
-            })
+            Ok(published)
         }
         Err(Unpublished { failure, cause }) => {
             event.end(Outcome::Failure, Some(cause));
@@ -197,4 +228,50 @@ fn told(revision: &str, published_at: Timestamp) -> Option<Publication> {
         published_at: Instant::from(published_at),
         revision: PublicationRevision::parse(revision).ok()?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use ai_usage_platform::event_log::Origin;
+    use serde_json::json;
+
+    use super::*;
+    use crate::schedule::event_tests::events_in;
+
+    /// Whoever asked for the report gets none then, so the event must not say that there is one.
+    #[tokio::test]
+    async fn a_revision_that_is_none_is_a_failed_publication() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = directory.path().join("logs");
+        let published_at = "2026-07-15T10:00:00Z".parse().unwrap();
+        let log = EventLog::start(
+            Some(place.clone()),
+            None,
+            Origin::new("engine", "engine-one", None),
+            Clock::frozen(published_at),
+            Arc::clone(report::journal()),
+        );
+        let concluded = ["revision-one", "no revision"].map(|revision| {
+            let published = served::Publication {
+                revision: revision.to_owned(),
+                published_at,
+                row_count: 1,
+                rows_bytes: 1,
+                outcome: PublicationOutcome::New,
+                previous: None,
+                desktop_titles_skipped: 0,
+            };
+            conclude(log.begin(events::PUBLICATION), Ok(published)).map(|published| published.revision.to_string())
+        });
+        assert_eq!(
+            concluded,
+            [Ok("revision-one".to_owned()), Err(PublicationFailure::Failed)]
+        );
+        log.finish();
+        let told: Vec<_> = events_in(&place)
+            .into_iter()
+            .map(|event| json!([event["outcome"], event["error"]["code"]]))
+            .collect();
+        assert_eq!(told, [json!(["success", null]), json!(["failure", "corrupt"])]);
+    }
 }

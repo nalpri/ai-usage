@@ -20,25 +20,31 @@ fn is_own(metadata: &Metadata) -> bool {
     metadata.is_dir() && metadata.uid() == rustix::process::getuid().as_raw()
 }
 
+/// Fails unless it is a directory of this user that nobody else may open, and no link leads to it.
+pub(crate) fn check(path: &Path) -> Result<(), PrivateDirectoryError> {
+    check_that(path, |mode| mode & 0o077 == 0)
+}
+
+fn check_that(path: &Path, is_private: impl Fn(u32) -> bool) -> Result<(), PrivateDirectoryError> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if is_own(&metadata) && is_private(metadata.mode()) && std::fs::canonicalize(path)? == path {
+        Ok(())
+    } else {
+        Err(PrivateDirectoryError::Unsafe(path.to_owned()))
+    }
+}
+
 /// Makes the directory when it is missing. One that is there has to be private already, like the one it is in: others may
 /// have put something into it, so taking their rights away now would not be enough.
 pub(crate) fn require(path: &Path) -> Result<(), PrivateDirectoryError> {
-    let require = |path: &Path, is_private: &dyn Fn(u32) -> bool| {
-        let metadata = std::fs::symlink_metadata(path)?;
-        if is_own(&metadata) && is_private(metadata.mode()) && std::fs::canonicalize(path)? == path {
-            Ok(())
-        } else {
-            Err(PrivateDirectoryError::Unsafe(path.to_owned()))
-        }
-    };
     if let Some(parent) = path.parent() {
-        require(parent, &|mode| mode & 0o077 == 0)?;
+        check(parent)?;
     }
     match DirBuilder::new().mode(MODE).create(path) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error.into()),
         Ok(()) | Err(_) => {}
     }
-    require(path, &|mode| mode & 0o777 == MODE)
+    check_that(path, |mode| mode & 0o777 == MODE)
 }
 
 /// Makes the directory when it is missing, and takes the rights of others away when it is not.

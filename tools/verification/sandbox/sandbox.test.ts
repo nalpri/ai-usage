@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
@@ -9,6 +10,7 @@ import { sandboxEnvironment } from './environment';
 import { CALL_SOCKET_NAME } from './fake-tool-protocol';
 import { decodeFixture, digestFixture, installFixture } from './fixture';
 import { loadedObjects, programInterpreter, resolveHostTools } from './host-tools';
+import { isRunning, killIfRunning } from './processes';
 import {
   captureManifest,
   captureTree,
@@ -245,5 +247,90 @@ describe('recorded evidence', () => {
       '/~1work~1home~1.codex/0',
     ];
     expect(refusal(() => assertPublishable('Evidence', paths))).toBeUndefined();
+  });
+});
+
+describe('the program that has its database open', () => {
+  const FIRST = "CREATE TABLE session (id TEXT); INSERT INTO session VALUES ('a')";
+  const MODIFIED_AT = '2026-07-15T09:05:00.000Z';
+  const writers: number[] = [];
+  const database = () => path.join(root, 'opencode', 'opencode.db');
+
+  afterEach(() => {
+    writers.splice(0).forEach(killIfRunning);
+  });
+
+  /** Starts it as a replay does, and gives the process that stays. */
+  const write = async (statements: string, more: object = {}): Promise<number> => {
+    const request = { file: database(), modifiedAt: MODIFIED_AT, statements, ...more };
+    const child = Bun.spawn([process.execPath, path.join(import.meta.dir, 'database-writer.ts')], {
+      stderr: 'pipe',
+      stdin: new Blob([JSON.stringify(request)]),
+      stdout: 'pipe',
+    });
+    const [told, failed] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    if ((await child.exited) !== 0) {
+      throw new Error(failed);
+    }
+    const writer = Number(told);
+    writers.push(writer);
+    return writer;
+  };
+
+  const end = async (writer: number, signal: 'SIGKILL' | 'SIGTERM'): Promise<void> => {
+    process.kill(writer, signal);
+    while (isRunning(writer)) {
+      await Bun.sleep(5);
+    }
+  };
+
+  const sessions = (): unknown[] => {
+    const reader = new Database(database(), { readonly: true });
+    try {
+      return reader.query('SELECT id FROM session ORDER BY id').values().flat();
+    } finally {
+      reader.close();
+    }
+  };
+
+  test('writes to its log as long as it runs, and has it in the database once it is closed', async () => {
+    const writer = await write(FIRST);
+    expect(await readFile(database(), 'latin1')).not.toContain('CREATE TABLE session');
+    expect(await readFile(`${database()}-wal`, 'latin1')).toContain('CREATE TABLE session');
+    expect(sessions()).toEqual(['a']);
+    await end(writer, 'SIGTERM');
+    expect(await readdir(path.dirname(database()))).toEqual(['opencode.db']);
+    expect(await readFile(database(), 'latin1')).toContain('CREATE TABLE session');
+    const { mode, mtime } = await stat(database());
+    expect([mode % 0o1000, mtime.toISOString()]).toEqual([0o600, MODIFIED_AT]);
+  });
+
+  test('leaves its log behind when it is killed', async () => {
+    await end(await write(FIRST), 'SIGTERM');
+    await end(await write("INSERT INTO session VALUES ('b')"), 'SIGKILL');
+    expect((await stat(`${database()}-wal`)).size).toBeGreaterThan(0);
+    expect(sessions()).toEqual(['a', 'b']);
+  });
+
+  test('lets nobody read when it is alone, until it is closed', async () => {
+    const writer = await write(FIRST, { alone: true });
+    expect(sessions).toThrow('locked');
+    await end(writer, 'SIGTERM');
+    expect(sessions()).toEqual(['a']);
+  });
+
+  test('keeps the lock for what it has begun to write, and takes that back', async () => {
+    const writer = await write(FIRST, { begun: "INSERT INTO session VALUES ('b')" });
+    expect(sessions()).toEqual(['a']);
+    const other = new Database(database());
+    expect(() => other.exec('BEGIN IMMEDIATE')).toThrow('locked');
+    other.close();
+    await end(writer, 'SIGTERM');
+    expect(sessions()).toEqual(['a']);
+  });
+
+  test('tells what it cannot do', async () => {
+    const refused = await write('INSERT INTO session VALUES (1)').catch((error: unknown) => String(error));
+    expect(refused).toContain('no such table');
   });
 });

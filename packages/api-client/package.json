@@ -4,8 +4,12 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./campaign": "./generated/campaign.ts",
     "./quota": "./generated/quota.ts",
-    "./schemas": "./generated/schemas.ts"
+    "./report": "./generated/report.ts",
+    "./session": "./generated/session.ts",
+    "./schemas": "./generated/schemas.ts",
+    "./sync": "./generated/sync.ts"
   },
   "scripts": {
     "build": "bun run generate",

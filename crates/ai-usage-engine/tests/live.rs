@@ -7,6 +7,9 @@
 //! ```
 #![allow(clippy::panic, clippy::unwrap_used, reason = "helpers of the tests below")]
 
+mod handed;
+#[path = "live/merges.rs"]
+mod merges;
 #[path = "../../ai-usage-store-writer/tests/older_stores/mod.rs"]
 mod older_stores;
 mod story;
@@ -14,12 +17,18 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::time::{Duration, Instant};
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_control::command::Command;
+use ai_usage_control::error::ErrorCode;
+use ai_usage_control::execution::Execution;
 use ai_usage_control::identity::TargetId;
+use ai_usage_platform::clock::Clock;
 use older_stores::OlderStores;
-use serde_json::Value;
-use support::{Machine, answering};
+use serde_json::{Value, json};
+use support::{Engine, LONGEST, Machine, answering};
+use tokio_util::sync::CancellationToken;
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -141,7 +150,7 @@ async fn a_check_and_a_backup_say_what_the_typescript_engine_says() {
 #[ignore = "runs the TypeScript engine and command line, which need bun and the installed packages"]
 async fn the_typescript_command_line_drives_the_engine() {
     let machine = Machine::new("exit 3");
-    // The report that this engine cannot make yet, made by the engine that can.
+    // The other engine made the report.
     let publish = r#"{"command":{"command":"publish"},"commandId":"command-1","protocolVersion":5}"#;
     let published = run(&machine, "apps/usage-engine/src/main.ts", &["once", publish]).await;
     assert!(published.status.success(), "{published:?}");
@@ -162,22 +171,24 @@ async fn the_typescript_command_line_drives_the_engine() {
         shown.contains("Codex subscription quota") && shown.contains("20%"),
         "{shown}"
     );
-    let asked = machine.noted("processes").len();
+    let asked = machine.conversations();
     let stored = run(&machine, "apps/cli/src/main.ts", &["quota", "--stored", "--json"]).await;
     let stored: Value = serde_json::from_slice(&stored.stdout).unwrap();
     assert_eq!(stored["providers"][0]["windows"][0]["usedPercent"], 20);
-    assert_eq!(machine.noted("processes").len(), asked);
+    assert_eq!(machine.conversations(), asked);
 
-    let label = run(&machine, "apps/cli/src/main.ts", &["machine", "set-label", "Desk"]).await;
-    assert!(!label.status.success(), "{label:?}");
     assert!(machine.ran(SourceId::CodexUsageLimits).await.last_success_at.is_some());
     // Two readings, and the same report.
     assert_eq!(machine.status().await.source_control.publication.revision, revision);
+
+    let label = run(&machine, "apps/cli/src/main.ts", &["machine", "set-label", "Desk"]).await;
+    assert!(label.status.success(), "{label:?}");
+    assert!(text(&label.stdout).contains("Desk"), "{label:?}");
     assert_eq!(engine.stop().await.0, Some(0));
 }
 
 /// The notes that are not compared.
-const ONLY_THERE: [&str; 10] = [
+const ONLY_THERE: [&str; 9] = [
     // A quota reading changes no report of this engine, so it counts no change of the data for one, and publishes none.
     "dataTarget",
     "previousPublishedGeneration",
@@ -189,20 +200,14 @@ const ONLY_THERE: [&str; 10] = [
     "deletedRevisions",
     "deletedRows",
     "expiredRevisions",
-    // This engine observes no Skills yet.
-    "skillObservationsDeleted",
 ];
 
 /// What an engine told, one text for the start and the first command, one for each other command, and one for the stop.
 ///
-/// It leaves out what only the TypeScript engine does: the index of Work branches, a source that this engine does not have,
-/// and the publications that follow a quota reading, each with its retention. Such a publication may also be the one that
-/// a command waits for, and is not left out then. A publication and a run that a command asks for go on together, so
-/// their order is not compared.
+/// It leaves out what only the TypeScript engine does: the publications that follow a quota reading, each with its
+/// retention and its look at the branches of Work. Such a publication may also be the one that a command waits for, and is
+/// not left out then. A publication and a run that a command asks for go on together, so their order is not compared.
 fn told_by(mut events: Vec<Value>) -> Vec<String> {
-    events.retain(|event| {
-        event["boundary"] != "work.branches" && event["annotations"]["sourceId"] != "executors.capabilities"
-    });
     let mut told = Vec::new();
     for events in events.split_inclusive_mut(|event| event["boundary"] == "engine.command") {
         let asks_for_one = events.last().is_some_and(|event| {
@@ -220,12 +225,19 @@ fn told_by(mut events: Vec<Value>) -> Vec<String> {
         let after_readings = events.iter().filter(|event| follows_a_reading(event)).count();
         let mut publications = after_readings.min(not_asked_for);
         let mut retentions = publications;
+        let left_out = events
+            .iter()
+            .filter(|event| follows_a_reading(event))
+            .take(publications);
+        let mut looks_at_branches = left_out.filter(|event| event["annotations"]["changed"] == true).count();
         let mut lines = Vec::new();
         for event in events {
             let left_out = if follows_a_reading(event) {
                 &mut publications
             } else if is_later(event, "retention") {
                 &mut retentions
+            } else if event["boundary"] == "work.branches" {
+                &mut looks_at_branches
             } else {
                 &mut 0
             };
@@ -268,7 +280,12 @@ fn with_store(statement: &str) -> Machine {
 #[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
 async fn both_engines_tell_the_same_events() {
     // Half a character takes more bytes in a report of the TypeScript engine.
-    let machine = || with_store(r"UPDATE usage_rows SET row_json = replace(row_json, '\ud83d', '')");
+    let whole_characters = r"UPDATE usage_rows SET row_json = replace(row_json, '\ud83d', '');";
+    let machine = || {
+        let machine = with_store(&format!("{whole_characters} {}", story::OLD_SKILLS));
+        story::spoil_registry(&machine);
+        machine
+    };
     let mut attempts = 0;
     let reference = loop {
         let reference = machine();
@@ -292,7 +309,7 @@ async fn both_engines_tell_the_same_events() {
         assert_eq!(frame(&found[of_kind(&found)]), frame(&expected[of_kind(&expected)]));
     }
     let (expected, found) = (told_by(expected), told_by(found));
-    assert_eq!(expected.len(), 12, "one for each command, and the stop");
+    assert_eq!(expected.len(), 13, "one for each command, and the stop");
     for (found, expected) in found.iter().zip(&expected) {
         assert_eq!(found, expected);
     }
@@ -327,6 +344,346 @@ async fn both_engines_tell_the_same_of_a_single_command() {
     }
 }
 
+/// The engine of either language.
+async fn serve(machine: &Machine, is_reference: bool) -> Engine {
+    if !is_reference {
+        return machine.serve().await;
+    }
+    let engine = typescript(machine, "apps/usage-engine/src/main.ts", &["serve", "--port", "0"]);
+    machine.ready(machine.start_program(engine)).await
+}
+
+async fn ask(machine: &Machine, command: Command) -> Result<ai_usage_control::output::Output, ErrorCode> {
+    let ended = machine
+        .client()
+        .complete(&Execution::new(command, 5), &CancellationToken::new())
+        .await;
+    ended.map(|ended| ended.output).map_err(|error| error.code())
+}
+
+/// Every run of the Sessions of Codex, however it ends, and whatever it changes.
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_tell_the_same_of_a_collection_of_sessions() {
+    const SESSIONS: SourceId = SourceId::CodexSessions;
+    let run = || Command::RunSource { source_id: SESSIONS };
+    let used = |input: u64| {
+        let used =
+            json!({ "input_tokens": input, "cached_input_tokens": 0, "output_tokens": 10, "total_tokens": input + 10 });
+        json!({ "type": "token_count", "info": { "total_token_usage": used, "last_token_usage": used } })
+    };
+    let copied = json!({ "type": "task_started", "turn_id": "external-import-turn-1" });
+    let mut told = Vec::new();
+    for is_reference in [true, false] {
+        let machine = Machine::new("exit 3");
+        let sessions = machine.path("home/.codex/sessions");
+        let write = |id: &str, event: &Value, rest: &str| {
+            let meta = json!({ "id": id, "cwd": "/work/parser", "originator": "codex_cli_rs", "source": "cli" });
+            let line = |kind: &str, payload: &Value| {
+                let record = json!({ "timestamp": "2026-05-01T10:00:00.000Z", "type": kind, "payload": payload });
+                format!("{record}\n")
+            };
+            let text = [line("session_meta", &meta), line("event_msg", event), rest.to_owned()].concat();
+            let directory = sessions.join("2026/05/01");
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(directory.join(format!("rollout-2026-05-01T10-00-00-{id}.jsonl")), text).unwrap();
+        };
+        write("one", &used(100), "");
+        write("two", &used(200), "{\"cut\n");
+        let engine = serve(&machine, is_reference).await;
+        machine.ran(SESSIONS).await;
+        let mut ended = vec![ask(&machine, run()).await];
+        write("one", &used(300), "");
+        write("two", &copied, "");
+        for _ in 0..2 {
+            ended.push(ask(&machine, run()).await);
+        }
+        assert_eq!(engine.stop().await.0, Some(0));
+        // The same Session is seen again, some hours later.
+        rusqlite::Connection::open(machine.path("store/usage.sqlite"))
+            .unwrap()
+            .execute("UPDATE usage_rows SET last_seen_at = '2026-05-01T10:00:00.000Z'", [])
+            .unwrap();
+        let engine = serve(&machine, is_reference).await;
+        machine.ran(SESSIONS).await;
+        std::fs::remove_dir_all(&sessions).unwrap();
+        std::fs::write(&sessions, "").unwrap();
+        ended.push(ask(&machine, run()).await);
+        assert_eq!(engine.stop().await.0, Some(0));
+        let mut runs = Vec::new();
+        for mut event in story::events(&machine) {
+            let notes = event["annotations"].as_object_mut().unwrap();
+            if notes.get("sourceId") != Some(&json!("codex.sessions")) {
+                continue;
+            }
+            // Sources that this engine does not have count changes of their own.
+            if let Some(generation) = notes.get_mut("publicationDataGeneration") {
+                assert!(generation.take().is_u64());
+            }
+            runs.push(story::summary(&event));
+        }
+        told.push((ended, runs));
+    }
+    let [(expected_ends, expected), (ends, found)] = told.as_slice() else {
+        unreachable!();
+    };
+    assert_eq!(found, expected);
+    assert_eq!(ends, expected_ends);
+    assert_eq!(found.len(), 6, "{found:?}");
+}
+
+/// The next look after the start is due after minutes.
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_look_at_a_checkout_as_soon_as_claude_desktop_names_it() {
+    const CHECKOUTS: SourceId = SourceId::CheckoutsStatus;
+    const DESKTOP: SourceId = SourceId::ClaudeDesktopSessions;
+    /// It knows no last commit.
+    const GIT: &str = r#"#!/bin/sh
+        case "$*" in *status*) printf '# branch.oid (initial)\n# branch.head main\n? file\n' ;; *) exit 1 ;; esac"#;
+    let run = |source_id| Command::RunSource { source_id };
+    let mut told = Vec::new();
+    for is_reference in [true, false] {
+        let machine = Machine::new("exit 3");
+        let git = machine.path("programs/git");
+        std::fs::write(&git, GIT).unwrap();
+        std::fs::set_permissions(git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let registry = machine.path("home/.config/Claude/claude-code-sessions/account/home");
+        std::fs::create_dir_all(&registry).unwrap();
+        let works_in = |name: &str, title: &str| {
+            let directory = machine.path(name);
+            std::fs::create_dir_all(&directory).unwrap();
+            let now = Clock::from_environment().unwrap().now().as_millisecond();
+            let session = json!({
+                "cliSessionId": name, "createdAt": 0, "cwd": directory, "isArchived": false,
+                "lastActivityAt": now, "sessionId": format!("local_{name}"), "title": title,
+            });
+            std::fs::write(registry.join(format!("local_{name}.json")), session.to_string()).unwrap();
+        };
+        // Those after the one that was asked for. Its own event can come later than the answer.
+        let looks = || {
+            let mut events = story::events(&machine);
+            events.retain(|event| event["annotations"]["sourceId"] == CHECKOUTS.as_str());
+            let asked = |event: &Value| event["annotations"]["trigger"] == "manual";
+            events
+                .into_iter()
+                .skip_while(|event| !asked(event))
+                .skip(1)
+                .collect::<Vec<_>>()
+        };
+        works_in("one", "One");
+        let engine = serve(&machine, is_reference).await;
+        machine.ran(DESKTOP).await;
+        machine.ran(CHECKOUTS).await;
+        ask(&machine, run(CHECKOUTS)).await.unwrap();
+        for (name, title) in [("one", "Another title"), ("two", "Two")] {
+            works_in(name, title);
+            ask(&machine, run(DESKTOP)).await.unwrap();
+        }
+        let deadline = Instant::now() + LONGEST;
+        while looks().is_empty() {
+            assert!(Instant::now() < deadline, "nothing looked at the new one");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(engine.stop().await.0, Some(0));
+        let looks: Vec<String> = looks().iter().map(story::summary).collect();
+        let mut found = rows_of(&machine, "checkout_status_observations");
+        for look in &mut found {
+            // Its number and its date.
+            look.remove(3);
+            look.remove(0);
+        }
+        found.sort();
+        found.dedup();
+        let mut ran = rows_of(&machine, "work_fact_run_state");
+        ran.retain(|run| run[0].contains(CHECKOUTS.as_str()));
+        for run in &mut ran {
+            run.remove(2);
+        }
+        told.push((looks, found, ran));
+    }
+    let [expected, found] = told.as_slice() else {
+        unreachable!();
+    };
+    assert_eq!(found, expected);
+    let (looks, found, _) = found;
+    assert_eq!((looks.len(), found.len()), (1, 2), "{looks:?} {found:?}");
+    assert!(looks[0].contains("dependency"), "{looks:?}");
+}
+
+/// What both clients answer, whatever they are asked. `other` comes before the answers below it.
+fn clients(other: &str) -> String {
+    let account = json!({ "type": "chatgpt", "email": "person@example.test" });
+    let limits = json!({ "accountId": "account-one", "rateLimits": { "primary": { "usedPercent": 20 } } });
+    let signed_in = json!({ "loggedIn": true, "authMethod": "claude.ai", "orgId": "org-one" });
+    format!(
+        r#"case "$(basename "$0") $*" in
+        {other}
+        *' --version') say '1.2.3' ;;
+        'claude auth status') say '{signed_in}' ;;
+        'codex login status') ;;
+        *) ask; say '{{"id":1,"result":{{}}}}'; ask
+           ask; say '{{"id":2,"result":{{"account":{account}}}}}'
+           ask; say '{{"id":3,"result":{limits}}}'; ask ;;
+        esac"#
+    )
+}
+
+/// The rows of a table, each a list of its columns as text.
+fn rows_of(machine: &Machine, table: &str) -> Vec<Vec<String>> {
+    let root = machine.path("");
+    let root = root.to_str().unwrap().trim_end_matches('/');
+    let store = rusqlite::Connection::open(machine.path("store/usage.sqlite")).unwrap();
+    let mut statement = store.prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2")).unwrap();
+    let columns = statement.column_count();
+    let row = |row: &rusqlite::Row<'_>| {
+        let text = |column| Ok(format!("{:?}", row.get::<_, rusqlite::types::Value>(column)?).replace(root, "<root>"));
+        (0..columns).map(text).collect::<Result<Vec<_>, _>>()
+    };
+    statement.query_map([], row).unwrap().map(Result::unwrap).collect()
+}
+
+/// What is stored of the installed clients: the observations without their dates, and the accounts, which name the
+/// observation of the same client that has their date.
+fn executors_of(machine: &Machine) -> [Vec<Vec<String>>; 2] {
+    let mut seen = rows_of(machine, "executor_observations");
+    let mut accounts = rows_of(machine, "executor_account_changes");
+    for account in &mut accounts {
+        let harness = account[1].clone();
+        for date in account.iter_mut().skip(3).filter(|date| *date != "Null") {
+            let of_the_date = seen.iter().find(|row| row[2] == harness && row[3] == *date);
+            *date = of_the_date.unwrap()[0].clone();
+        }
+    }
+    for row in &mut seen {
+        row.remove(3);
+    }
+    [seen, accounts]
+}
+
+/// The installed clients are looked at once by each engine that starts.
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_observe_the_same_clients_at_each_start() {
+    const EXECUTORS: SourceId = SourceId::ExecutorsCapabilities;
+    let clients_of_starts = [
+        clients(""),
+        clients(""),
+        clients(r#"'claude auth status') say '{"loggedIn":true,"orgId":"org-two"}' ;;"#),
+        clients("'claude auth status' | 'codex login status') exit 1 ;;"),
+        clients("'claude --version') stay ;; 'codex app-server'*) say 'person@example.test' ;;"),
+        clients(r"'codex --version') printf '1.2\t(x)' ;;"),
+        clients("*' --version') while :; do say '1.2.3 of a client that goes on and on'; done ;;"),
+        clients(""),
+    ];
+    let mut told = Vec::new();
+    for is_reference in [true, false] {
+        let machine = Machine::new("");
+        machine.install("claude");
+        let mut starts = Vec::new();
+        // What each engine says is lost when the next one starts.
+        let mut said = String::new();
+        for (index, behaviour) in clients_of_starts.iter().enumerate() {
+            machine.behaves_always(behaviour);
+            // Then one client is there, and then none.
+            match clients_of_starts.len() - index {
+                2 => std::fs::remove_file(machine.path("programs/claude")).unwrap(),
+                1 => std::fs::remove_file(machine.path("programs/codex")).unwrap(),
+                _ => {}
+            }
+            let engine = serve(&machine, is_reference).await;
+            let entry = if machine.path("programs/codex").exists() {
+                machine.ran(SourceId::CodexUsageLimits).await;
+                machine.ran(EXECUTORS).await
+            } else {
+                // Every source was looked for once the last one was.
+                let deadline = Instant::now() + LONGEST;
+                loop {
+                    let sources = machine.status().await.source_control.sources;
+                    let entry = |id| sources.iter().find(|entry| entry.id == id).unwrap().clone();
+                    let last = entry(SourceId::JiraIssues).reason.message;
+                    if last != Some("Source detection has not completed.".to_owned()) {
+                        break entry(EXECUTORS);
+                    }
+                    assert!(Instant::now() < deadline, "{sources:?}");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            assert_eq!(engine.stop().await.0, Some(0));
+            said += &std::fs::read_to_string(machine.path("errors")).unwrap();
+            starts.push((
+                (entry.availability, entry.lifecycle, entry.reason, entry.last_outcome),
+                (entry.input_count, entry.output_count, entry.warnings),
+                entry.last_success_at.is_some(),
+                executors_of(&machine),
+                machine.noted("calls"),
+            ));
+        }
+        if !is_reference {
+            machine.has_no_client_left().await;
+        }
+        let mut runs = story::events(&machine);
+        runs.retain(|event| event["annotations"]["sourceId"] == "executors.capabilities");
+        let runs: Vec<String> = runs.iter().map(story::summary).collect();
+        assert!(!said.is_empty());
+        for personal in ["person@example.test", "org-one", "org-two", "account-one"] {
+            assert!(!said.contains(personal) && !format!("{starts:?}{runs:?}").contains(personal));
+        }
+        told.push((starts, runs));
+    }
+    let [(expected_starts, expected_runs), (starts, runs)] = told.as_slice() else {
+        unreachable!();
+    };
+    for (index, (found, expected)) in starts.iter().zip(expected_starts).enumerate() {
+        assert_eq!(found, expected, "start {index}");
+    }
+    assert_eq!(runs, expected_runs);
+    assert_eq!(runs.len(), clients_of_starts.len() - 1);
+}
+
+/// The store has another name than the configuration, and neither can be changed.
+#[tokio::test]
+#[ignore = "runs the TypeScript engine, which needs bun and the installed packages"]
+async fn both_engines_end_the_same_when_a_name_could_not_be_put_back() {
+    let mut ends = Vec::new();
+    for is_reference in [true, false] {
+        let machine = Machine::new("exit 3");
+        let engine = serve(&machine, is_reference).await;
+        machine.ran(SourceId::CodexUsageLimits).await;
+        let lock = machine.path("home/.config/ai-usage/machine.json.lock");
+        std::os::unix::fs::symlink("elsewhere", &lock).unwrap();
+        let store = || rusqlite::Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let rename = || Command::SetMachineLabel {
+            label: "Desk".to_owned(),
+        };
+        // The store takes the name before back, and then it does not.
+        let put_back = ask(&machine, rename()).await;
+        let kept = "CREATE TRIGGER kept BEFORE UPDATE ON usage_local_machine WHEN OLD.machine_label = 'Desk'
+                    BEGIN SELECT RAISE(ABORT, 'kept'); END";
+        store().execute_batch(kept).unwrap();
+        let renamed = ask(&machine, rename()).await;
+        let readiness = machine.status().await.readiness;
+        let refused = ask(&machine, Command::Publish).await;
+        let (code, said) = engine.stop().await;
+        let last_words: Vec<String> = said.lines().rev().take(2).map(str::to_owned).collect();
+        let mut commands = story::events(&machine);
+        commands.retain(|event| event["boundary"] == "engine.command");
+        let commands: Vec<String> = commands.iter().map(story::summary).collect();
+        // Either engine puts right what the other one left.
+        store().execute_batch("DROP TRIGGER kept").unwrap();
+        std::fs::remove_file(&lock).unwrap();
+        let engine = serve(&machine, !is_reference).await;
+        assert_eq!(engine.stop().await.0, Some(0));
+        let named: String = store()
+            .query_row("SELECT machine_label FROM usage_local_machine", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(named, "Machine one");
+        ends.push(((put_back, renamed, readiness, refused), code, last_words, commands));
+    }
+    assert_eq!(ends[1], ends[0]);
+    assert_eq!((ends[0].1, ends[0].3.len()), (Some(1), 2));
+}
+
 /// What a program copied for a terminal, one text for each event, without what is never the same twice. It leaves out the
 /// events that only the TypeScript engine has. A success shows its steps or not by how long they took, so at `info` only
 /// its first line is compared.
@@ -357,8 +714,7 @@ fn shown_by(output: &Output, level: &str) -> Vec<String> {
     events.retain(|event| {
         let has = |text: &str| event.iter().any(|line| line.contains(text));
         // The report of the start has no request before it.
-        let is_after_a_reading = event[0].contains("  publication  ") && has("queueDelayMs=");
-        !is_after_a_reading && !has("  work.branches  ") && !has("sourceId=executors.capabilities")
+        !(event[0].contains("  publication  ") && has("queueDelayMs="))
     });
     if level == "info" {
         for event in &mut events {

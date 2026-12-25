@@ -7,9 +7,14 @@
 //! one exception is `jiff`, which looks up the rules of a named time zone in the data of the host.
 
 pub mod campaigns;
+pub mod checkout;
+pub mod desktop_session;
+pub mod executor;
 pub mod instant;
 pub mod json_input;
 pub mod json_output;
+pub mod json_parts;
+pub mod launch_evidence;
 pub mod lineage;
 pub mod model_identity;
 pub mod pricing;
@@ -18,9 +23,11 @@ pub mod provenance;
 pub mod provider;
 pub mod quota;
 pub mod served_row;
+pub mod skill_observation;
 pub mod stored_row;
 pub mod text;
 pub mod text_order;
 pub mod time_zone;
 pub mod usage_row;
+pub mod work_link;
 pub mod work_observation;

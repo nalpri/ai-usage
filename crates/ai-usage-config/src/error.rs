@@ -51,9 +51,6 @@ pub enum ConfigFault {
     Invalid { path: PathBuf, field: String },
     #[error("Invalid machine config: {}{}", path.display(), place(field))]
     InvalidMachine { path: PathBuf, field: String },
-    /// Somebody gave this machine another identity than the one the engine runs under.
-    #[error("machine config holds another identity than the one in use: {}", .0.display())]
-    OtherMachine(PathBuf),
     /// The installation is configured by a module, which this program never runs.
     #[error("{} is not read. Write it as ai-usage.config.json with: bun --no-env-file tools/export-config.ts", .0.display())]
     NotExported(PathBuf),
@@ -68,6 +65,8 @@ pub enum ConfigFault {
     UnsafeDirectory(PathBuf),
     #[error("ai-usage config lock must not be a symlink: {}", .0.display())]
     LockIsLink(PathBuf),
+    #[error("ai-usage config lock needs a file system with hard links: {}", .0.display())]
+    NoHardLinks(PathBuf),
     /// Another writer kept the lock of the file for longer than any writer should.
     #[error("timed out waiting for ai-usage config lock: {}", .0.display())]
     LockTimeout(PathBuf),

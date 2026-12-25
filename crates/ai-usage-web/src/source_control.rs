@@ -22,8 +22,8 @@ use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE};
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::any;
 use serde::Serialize;
@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use crate::listener::Application;
 use crate::operation::{Unread, content_type, is_url_too_long, read_body};
 use crate::trust;
+use crate::withheld::{Withheld, json_answer, withheld};
 
 pub(crate) const EVENTS: &str = "/api/source-control";
 pub(crate) const COMMAND: &str = "/api/source-control/command";
@@ -44,7 +45,13 @@ pub(crate) fn routes() -> Router<Application> {
 
 async fn tell(State(application): State<Application>, request: Request) -> Response {
     if request.method() != Method::GET {
-        return withheld(&Withheld::Method("GET"));
+        // The other server names HEAD to every method but HEAD itself, which it refuses as well.
+        let allowed = if request.method() == Method::HEAD {
+            "GET"
+        } else {
+            "GET, HEAD"
+        };
+        return withheld(&Withheld::Method(request.method().clone(), allowed));
     }
     if is_url_too_long(&application, request.uri()) {
         return withheld(&Withheld::Url);
@@ -133,17 +140,9 @@ enum Refused {
     Malformed(StatusCode, &'static str, &'static str),
 }
 
-/// What holds for every request of a page, whatever it asks for.
-enum Withheld {
-    Body,
-    Method(&'static str),
-    Origin,
-    Url,
-}
-
 async fn read_command(application: &Application, request: Request) -> Result<Command, Refused> {
     if request.method() != Method::POST {
-        return Err(Refused::Withheld(Withheld::Method("POST")));
+        return Err(Refused::Withheld(Withheld::Method(request.method().clone(), "POST")));
     }
     if !trust::is_from_own_page(request.headers(), &application.origin) {
         return Err(Refused::Withheld(Withheld::Origin));
@@ -209,50 +208,9 @@ struct Done {
     snapshot: Snapshot,
 }
 
-fn json_answer(status: StatusCode, body: impl Into<Body>) -> Response {
-    (status, [(CONTENT_TYPE, "application/json;charset=utf-8")], body.into()).into_response()
-}
-
 fn failed(status: StatusCode, reason: &str, message: &str) -> Response {
     let error = json!({ "message": message, "reason": reason, "tag": "SourceControlCommandError" });
     json_answer(status, json!({ "error": error, "ok": false }).to_string())
-}
-
-fn withheld(why: &Withheld) -> Response {
-    let method_message;
-    let (status, tag, message) = match why {
-        Withheld::Body => (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "RequestTooLarge",
-            "The request exceeded its byte limit.",
-        ),
-        Withheld::Method(allowed) => {
-            method_message = format!("This operation requires {allowed}.");
-            (
-                StatusCode::METHOD_NOT_ALLOWED,
-                "MethodNotAllowed",
-                method_message.as_str(),
-            )
-        }
-        Withheld::Origin => (
-            StatusCode::FORBIDDEN,
-            "CsrfRejected",
-            "The request origin could not be verified.",
-        ),
-        Withheld::Url => (
-            StatusCode::URI_TOO_LONG,
-            "RequestTooLarge",
-            "The request URL exceeded its byte limit.",
-        ),
-    };
-    let body = json!({ "error": { "message": message, "tag": tag }, "ok": false });
-    let mut response = json_answer(status, body.to_string());
-    let headers = response.headers_mut();
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if let Withheld::Method(allowed) = why {
-        headers.insert(ALLOW, HeaderValue::from_static(allowed));
-    }
-    response
 }
 
 /// 503 while there is no engine to ask, and 409 for what it does not do.
@@ -303,4 +261,4 @@ fn message_of(code: ErrorCode) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

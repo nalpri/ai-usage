@@ -7,7 +7,7 @@ import { decodeFixture, type Fixture } from '../sandbox/fixture';
 import type { HostTools } from '../sandbox/host-tools';
 import type { ProductTree } from '../sandbox/namespace';
 import { type Sandbox, withSandbox } from '../sandbox/sandbox';
-import { captureTree } from '../sandbox/world';
+import { captureTree, manifestChanges } from '../sandbox/world';
 import {
   type Action,
   type ActionRecord,
@@ -18,21 +18,46 @@ import {
 } from './action';
 import type { Adapter, Places } from './adapter';
 import { withInterruption } from './alterations';
+import { type Companion, type CompanionProgram, type Companions, companionsIn } from './companions';
+import { listenFor, overheard } from './confidential';
 import { conversationsOf } from './conversations';
 import { operationsAskedFor, storeObjectsRead } from './exercised';
 import { type FileIdentities, nameFileIdentities } from './file-identity';
-import { type ChangedFiles, type FileRecord, fileRecords, isStorePrivate, sortedByPlace } from './files';
+import {
+  type ChangedFiles,
+  type FileRecord,
+  fileRecords,
+  isIndexOfLog,
+  isStorePrivate,
+  placeOf,
+  sortedByPlace,
+} from './files';
+import { configurationFiles, INSTALLATION } from './installation';
 import { createLabeller, identifiersIn } from './opaque';
-import { atPlaces, labelPlaces } from './places';
+import { atPlaces, fileBelowWork, labelPlaces } from './places';
+import { namePreviewProofs } from './preview-proofs';
+import { nameStartedTools, type StartedTools, startedTools } from './process-numbers';
+import { nameSelectionDigests } from './selection-digests';
+import { withEarlierAnswers } from './steps';
 import { decidedOf, labelContent, readContent, type StoreDump } from './store-content';
+import { saysSlowWrite } from './telemetry';
 
 export interface Player {
+  /** Gives the installation another configuration, as its owner would between two actions. */
+  readonly configure: (configuration: JsonValue) => Promise<void>;
   /**
-   * Performs one action at one instant and records what came of it under a name unique in the scenario. `<home>` in it
-   * is the home directory of the implementation.
+   * Performs one action at one instant and records what came of it under a name unique in the scenario. `<home>` and
+   * `<installation>` in it are those of the implementation.
    */
   readonly play: (name: string, action: Action, at: string) => Promise<JsonValue>;
-  /** Adds synthetic history below the home directory, as a coding tool would between two actions. */
+  /** Takes files away, as a coding tool would between two actions. One that the application took away is gone already. */
+  readonly remove: (files: readonly string[]) => Promise<void>;
+  /**
+   * Starts a program that works on its own files, as a coding tool does, and waits until it has done what `request` asks.
+   * It then stays beside every action until the scenario ends it. `<home>` in the request is that of the implementation.
+   */
+  readonly start: (program: CompanionProgram, request: JsonValue) => Promise<Companion>;
+  /** Adds files as a fixture has them, as a coding tool would between two actions. */
   readonly write: (files: Fixture['files']) => Promise<void>;
 }
 
@@ -48,7 +73,14 @@ export interface Scenario {
   readonly cases: readonly Case[];
   /** Sources that a command makes the application collect. Nothing the command says names them. */
   readonly collects?: readonly `collection.source/${string}`[];
-  /** File paths are relative to the home directory, which their content may name as `<home>`. */
+  /** Values that nobody may be told: each action is searched for them, in what it says, logs and writes. */
+  readonly confidential?: readonly string[];
+  /**
+   * What the installation is configured to do, whichever way an implementation reads it. The installation then has a
+   * directory of its own, which the application may write to. Without one it is the product's, with what that says.
+   */
+  readonly configuration?: JsonValue;
+  /** File paths are relative to the home directory, or start with `<installation>`. Their content may name both. */
   readonly fixture: Fixture;
   readonly id: string;
   /** The points at which it kills the application. */
@@ -126,8 +158,8 @@ const readStore = async (sandbox: Sandbox, places: Places, identities: FileIdent
       detail: stderr,
     });
   }
-  const content = readContent(JSON.parse(stdout) as StoreDump) as unknown as JsonValue;
-  return nameFileIdentities(content, identities, places) as unknown as StoreDump;
+  const content = nameSelectionDigests(readContent(JSON.parse(stdout) as StoreDump));
+  return nameFileIdentities(content as unknown as JsonValue, identities, places) as unknown as StoreDump;
 };
 
 /** An action as it was seen. The content of the store stays apart until its identifiers are named. */
@@ -217,6 +249,32 @@ const mayWrite = (action: Action): boolean => {
   }
 };
 
+/** What a process that is ending is given before it counts as one that goes on. */
+const GOES_ON_AFTER_MS = 1000;
+const REMOVE_TIMEOUT_MS = 15_000;
+
+/**
+ * How many processes an action leaves running. They are ended, unless the next action is to meet them: its scenario then
+ * knows that they change nothing more.
+ */
+const leftRunningAfter = (companions: Companions, action: Action): Promise<number> =>
+  action.kind !== 'steps' || action.leavesRunning === undefined
+    ? companions.endLeftovers()
+    : companions.othersAfter(GOES_ON_AFTER_MS);
+
+const removeFiles = async (sandbox: Sandbox, files: readonly string[]): Promise<void> => {
+  const { ending, exitCode, stderr } = await sandbox.run({
+    command: [INNER.bun, `${INNER.verifier}/remove-files.ts`],
+    stdin: JSON.stringify(files),
+    timeoutMs: REMOVE_TIMEOUT_MS,
+  });
+  if (ending !== 'exited' || exitCode !== 0) {
+    throw new VerificationRefusal('fixture.remove-failed', 'The sandbox could not remove its files.', {
+      detail: stderr,
+    });
+  }
+};
+
 /** The files of the store count where nobody may have written them, or where they are left without a database. */
 export const filesToTell = (
   action: Action,
@@ -231,24 +289,28 @@ interface Recording {
   readonly declared: ReadonlySet<string>;
   readonly exercised: ReadonlySet<string>;
   readonly inputs: readonly JsonValue[];
+  readonly slowLogs: ReadonlySet<string>;
+  readonly tools: StartedTools;
 }
 
 const record = async (
   sandbox: Sandbox,
   scenario: Scenario,
   { adapter, timeZone = 'UTC' }: ReplayOptions,
-  homeBelowWork: string,
 ): Promise<Recording> => {
   const { places } = adapter;
   const { work } = sandbox.world;
-  const belowHome = (file: string): string => path.posix.join(homeBelowWork, file);
-  const sources = new Set(Object.keys(scenario.fixture.files).map(belowHome));
+  const { configuration } = scenario;
+  const sources = new Set(Object.keys(scenario.fixture.files).map((file) => fileBelowWork(file, places)));
   const look = () => captureTree(work, isHarnessFile);
+  const companions = companionsIn(sandbox);
   const actions: Seen[] = [];
+  const results: Record<string, JsonValue> = {};
   const inputs: JsonValue[] = [{ timeZone }];
   const declared = new Set(identifiersIn(scenario.fixture as unknown as JsonValue));
   const observed = new Set<string>();
   const exercised = new Set<string>(scenario.collects ?? []);
+  const slowLogs = new Set<string>();
   // An identifier the scenario brings in is data, unless it repeats one the application drew.
   const declare = (value: JsonValue): void => {
     for (const identifier of identifiersIn(value)) {
@@ -257,9 +319,28 @@ const record = async (
       }
     }
   };
+  const configure = async (configured: JsonValue): Promise<void> => {
+    declare(configured);
+    inputs.push({ configuration: configured });
+    const files = configurationFiles(adapter.configuration(atPlaces(configured, places)));
+    await sandbox.write(files);
+    for (const file of Object.keys(files)) {
+      sources.add(file);
+    }
+  };
+  if (configuration !== undefined) {
+    await configure(configuration);
+  }
   let before = await look();
   let stored = await readStore(sandbox, places, before.identities);
   await scenario.perform({
+    configure: async (configured) => {
+      if (configuration === undefined) {
+        throw new VerificationRefusal('replay.no-installation', `${scenario.id} declares no configuration to change.`);
+      }
+      await configure(configured);
+      before = await look();
+    },
     play: async (name, action, at) => {
       if (actions.some((earlier) => earlier.record.name === name)) {
         throw new VerificationRefusal('replay.duplicate-action', `${scenario.id} performs ${name} twice.`);
@@ -273,10 +354,20 @@ const record = async (
       const clock: Clock = { at, mode: 'frozen' };
       const callsBefore = sandbox.calls().length;
       const isStore = action.kind === 'store';
-      const moment = { action: name, clock, timeZone };
-      const outcome = isStore ? null : await adapter.perform(sandbox, atPlaces(action, places), moment);
+      const installation = configuration === undefined ? {} : { installation: INSTALLATION };
+      const moment = { action: name, clock, ...installation, timeZone };
+      const heard = overheard(sandbox, ({ stderr, stdout }) => {
+        if (saysSlowWrite(stderr) || saysSlowWrite(stdout)) {
+          slowLogs.add(name);
+        }
+      });
+      const listening = listenFor(heard, scenario.confidential);
+      const outcome = isStore
+        ? null
+        : await adapter.perform(listening.sandbox, atPlaces(withEarlierAnswers(action, results), places), moment);
+      results[name] = outcome;
       // Before anything is read from the host: nothing may move the files meanwhile.
-      const leftRunning = await sandbox.endLeftovers();
+      const leftRunning = await leftRunningAfter(companions, action);
       const after = await look();
       const touched = [...sources].filter((file) => before.modified.get(file) !== after.modified.get(file));
       const states = { after: after.manifest, before: before.manifest, touched };
@@ -287,6 +378,7 @@ const record = async (
       actions.push({
         ...(isStore || hasStored ? { content: latest } : {}),
         record: {
+          ...(await listening.betrayed(work, states, places)),
           calls: conversationsOf(sandbox.calls().slice(callsBefore)),
           clock,
           files: filesToTell(action, hasStored, changed),
@@ -307,10 +399,37 @@ const record = async (
       before = after;
       return outcome;
     },
+    remove: async (files) => {
+      inputs.push({ removed: files });
+      await removeFiles(
+        sandbox,
+        files.map((file) => fileBelowWork(file, places)),
+      );
+      before = await look();
+    },
+    start: async (program, request) => {
+      declare(request);
+      inputs.push({ program, request });
+      const { close, kill } = await companions.start(program, atPlaces(request, places));
+      const after = await look();
+      for (const { path: file } of manifestChanges(before.manifest, after.manifest)) {
+        // What it writes is a source as well. A reader may write to the index of a log.
+        if (after.manifest.get(file)?.startsWith('file ') && !isIndexOfLog(placeOf(file, places))) {
+          sources.add(file);
+        }
+      }
+      before = after;
+      const ending = (name: string, end: () => Promise<void>) => async (): Promise<void> => {
+        inputs.push({ [name]: program });
+        await end();
+        before = await look();
+      };
+      return { close: ending('closed', close), kill: ending('killed', kill) };
+    },
     write: async (files) => {
       declare(files as unknown as JsonValue);
       inputs.push(files as unknown as JsonValue);
-      const placed = Object.entries(files).map(([file, content]) => [belowHome(file), content] as const);
+      const placed = Object.entries(files).map(([file, content]) => [fileBelowWork(file, places), content] as const);
       await sandbox.write(atPlaces(Object.fromEntries(placed), places));
       for (const [file] of placed) {
         sources.add(file);
@@ -322,21 +441,25 @@ const record = async (
       }
     },
   });
-  return { actions, declared, exercised, inputs };
+  if (companions.running() > 0) {
+    throw new VerificationRefusal('replay.program-goes-on', `${scenario.id} ends with a program that it started.`);
+  }
+  return { actions, declared, exercised, inputs, slowLogs, tools: startedTools(sandbox.calls()) };
 };
 
 /** The records in order, with everything the harness assigned or the application drew at random named. */
-const labelled = ({ actions, declared }: Recording, scenario: Scenario, places: Places): ActionRecord[] => {
+const labelled = ({ actions, declared, tools }: Recording, scenario: Scenario, places: Places): ActionRecord[] => {
   const labeller = createLabeller(declared);
+  const named = (value: JsonValue): JsonValue => labelPlaces(nameStartedTools(value, tools), places);
   const label = <Value>(value: Value): Value =>
-    labeller.label(labelPlaces(value as unknown as JsonValue, places)) as unknown as Value;
+    labeller.label(named(value as unknown as JsonValue)) as unknown as Value;
   return actions.map(({ content, record: { result, ...rest } }) => {
-    const observation = { ...label(rest), result: label(result) };
+    const observation = { ...label(rest), result: label(namePreviewProofs(result)) };
     if (content === undefined) {
       return observation;
     }
     const undecided = scenario.undecided?.[rest.name] ?? [];
-    const { tables = {}, ...described } = labelPlaces(content as unknown as JsonValue, places) as unknown as StoreDump;
+    const { tables = {}, ...described } = named(content as unknown as JsonValue) as unknown as StoreDump;
     return { ...observation, written: labelContent({ ...described, tables: decidedOf(tables, undecided) }, labeller) };
   });
 };
@@ -345,11 +468,7 @@ const performReplay = async (scenario: Scenario, options: ReplayOptions): Promis
   const declared = decodeFixture(scenario.fixture);
   const fixtureSha256 = digestJson(declared as unknown as JsonValue);
   const { places } = options.adapter;
-  const homeBelowWork = path.posix.relative(INNER.work, places.home);
-  const files = Object.entries(declared.files).map(([file, content]) => [
-    path.posix.join(homeBelowWork, file),
-    content,
-  ]);
+  const files = Object.entries(declared.files).map(([file, content]) => [fileBelowWork(file, places), content]);
   const fixture = { ...declared, files: atPlaces(Object.fromEntries(files), places) };
   let { tree } = options;
   for (const point of scenario.interruptions ?? []) {
@@ -358,7 +477,7 @@ const performReplay = async (scenario: Scenario, options: ReplayOptions): Promis
   const { hostTools, root, timeoutMs = REPLAY_TIMEOUT_MS } = options;
   const sandboxed = { fixture, layout: places, root, tree, ...(hostTools === undefined ? {} : { hostTools }) };
   const recording = await withSandbox(sandboxed, async (sandbox) => {
-    const recorded = await withDeadline(record(sandbox, scenario, options, homeBelowWork), timeoutMs, EXPIRED);
+    const recorded = await withDeadline(record(sandbox, scenario, options), timeoutMs, EXPIRED);
     if (recorded === EXPIRED) {
       throw new VerificationRefusal('harness.replay-timeout', `${scenario.id} did not end in ${timeoutMs / 1000} s.`);
     }
@@ -381,6 +500,7 @@ const performReplay = async (scenario: Scenario, options: ReplayOptions): Promis
     fixtureSha256,
     inputsSha256: digestJson(recording.inputs),
     scenario: scenario.id,
+    slowLogs: [...recording.slowLogs],
   };
 };
 

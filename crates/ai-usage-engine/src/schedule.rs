@@ -10,22 +10,23 @@
 //! A demand for a source that has a job joins it. Whoever asked can stop waiting, and the run goes on for the others.
 //!
 //! A publication has its turn among the sources that read histories, for it reads what they write. One that follows a
-//! change lets those that are due go first, so that their changes are published with it.
+//! change lets those that are due go first, so that their changes are published with it. And whenever Sessions changed,
+//! RTK is asked what it saved in them before they are published.
 
 #[cfg(test)]
-mod event_tests;
+pub(crate) mod event_tests;
 #[cfg(test)]
 mod publication_tests;
 pub(crate) mod state;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_control::output::Publication;
 use ai_usage_control::source_control::{
     Availability, LONGEST_SOURCE_RUN, LastOutcome, Policy, Progress, Snapshot, SourceEntry,
@@ -42,10 +43,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::events::{self, Trigger};
 use crate::publication::PublicationFailure;
-use crate::publication::demand::{Attempt, Next};
-use crate::report::{self, Miss};
+use crate::publication::demand::{Attempt, Next, Owed};
+use crate::report;
 use crate::sources::{Detection, Lane, ProgressReport, Run, RunFailure, RunResult, Source};
-use state::{Job, Start, State};
+use state::{Finish, Job, Start, State};
 
 /// How long a run may take to end once it was stopped. Then it is dropped, which kills what it started.
 const ENDING: Duration = Duration::from_secs(10);
@@ -53,7 +54,7 @@ const DEMANDS: usize = 16;
 const PROGRESS: usize = 32;
 /// A provider that keeps failing is asked at every second cadence. That is as slow as it gets: one that answers again is
 /// then never without a reading for three cadences.
-pub(crate) const LONGEST_BACK_OFF: u32 = 2;
+const LONGEST_BACK_OFF: u32 = 2;
 
 /// How many times a publication that follows a change lets the sources go first that are queued or due soon.
 const PATIENCE: u8 = 2;
@@ -68,6 +69,11 @@ const LOOK: Duration = Duration::from_secs(30);
 /// A shorter sleep moves nothing.
 const SHORTEST_SLEEP: Duration = Duration::from_secs(1);
 
+/// Whether the source asks a provider for the limits of a subscription.
+fn is_quota(source: SourceId) -> bool {
+    source.definition().group == SourceGroup::ProviderUsage
+}
+
 /// When sources run without being asked.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Collecting {
@@ -80,7 +86,11 @@ pub(crate) enum Collecting {
 /// What a client may ask for. A run that changes what is stored is over once that is published.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Demand {
+    /// Looks whether this engine leaves out the input of a source, and runs nothing.
+    Look(SourceId),
     Publish,
+    /// Publishes, unless the report has every change and answers every request.
+    PublishOwed,
     Run(SourceId),
     RunAllEnabled,
     /// Looks for the input of every source again, and runs those that have one.
@@ -157,6 +167,8 @@ pub(crate) type Publish = Box<dyn Fn(Execution) -> BoxFuture<'static, Result<Pub
 /// What a schedule starts with.
 pub(crate) struct Setup {
     pub(crate) clock: Clock,
+    /// From then on nothing is read that nobody waits for.
+    pub(crate) closing: CancellationToken,
     pub(crate) collecting: Collecting,
     pub(crate) log: EventLog,
     pub(crate) publish: Publish,
@@ -181,9 +193,10 @@ impl Schedule {
         let mut scheduler = Scheduler {
             awaiting: Vec::new(),
             clock: setup.clock,
+            closing: setup.closing,
             collecting: setup.collecting,
             failures: BTreeMap::new(),
-            first: BTreeSet::new(),
+            has_held_publication: false,
             lanes: Lane::ALL.map(|_| LaneState::default()),
             log: setup.log,
             progress,
@@ -205,7 +218,6 @@ impl Schedule {
         scheduler.retry_publication_after(scheduler.state.publications().retry_after());
         if setup.collecting == Collecting::AtItsCadence {
             scheduler.detect_all(Trigger::Detection).await;
-            scheduler.first = scheduler.ids().filter(|id| scheduler.state.is_busy(*id)).collect();
         }
         scheduler.tell();
         let (requests, received) = mpsc::channel(DEMANDS);
@@ -250,6 +262,18 @@ fn join(waiting: &mut Vec<Waiter>) -> oneshot::Receiver<Result<Ended, Publicatio
     joined
 }
 
+/// Whether a report lacks the source though its input is there. Whoever disables a source does not expect it.
+pub(crate) fn is_left_out(source: &SourceEntry) -> bool {
+    source.policy == Policy::Enabled && source.availability == Availability::Unsupported
+}
+
+/// The answer to whoever has nothing to wait for.
+fn answered(ended: Ended) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
+    let (waiter, waiting) = oneshot::channel();
+    drop(waiter.send(Ok(ended)));
+    waiting
+}
+
 #[derive(Default)]
 struct LaneState {
     is_running: bool,
@@ -266,41 +290,7 @@ enum Queued {
 
 struct QueuedRun {
     job: Job,
-    at: Instant,
-    /// Only of a job whose cadence came.
-    due: Option<Due>,
     trigger: Trigger,
-}
-
-/// When a source is to be read again.
-#[derive(Clone, Copy)]
-struct Due {
-    at: Instant,
-    /// How long the machine slept after that.
-    asleep: Duration,
-}
-
-impl Due {
-    /// The clock stood still for so long.
-    fn advance(&mut self, slept: Duration) {
-        self.at = self.at.checked_sub(slept).unwrap_or_else(Instant::now);
-        self.asleep += slept.min(self.at.elapsed());
-    }
-
-    /// Why nothing was read for a cadence or longer after it was due, and for how many. What was not read is unknown.
-    fn miss(self, cadence: Duration, queued_for: Duration) -> Option<(Miss, u64)> {
-        let late = self.at.elapsed();
-        let missed = late.as_secs() / cadence.as_secs().max(1);
-        // A nap does not explain a morning.
-        let miss = if self.asleep >= late / 2 {
-            Miss::MachineAsleep
-        } else if queued_for >= cadence {
-            Miss::LaneBusy
-        } else {
-            Miss::EngineHeldUp
-        };
-        (missed > 0).then_some((miss, missed))
-    }
 }
 
 struct EndedRun {
@@ -341,11 +331,12 @@ struct AwaitsPublication {
 struct Scheduler {
     awaiting: Vec<AwaitsPublication>,
     clock: Clock,
+    closing: CancellationToken,
     collecting: Collecting,
     /// How many times in a row each source got no answer.
     failures: BTreeMap<SourceId, u32>,
-    /// Those that were queued by the start and did not run yet.
-    first: BTreeSet<SourceId>,
+    /// A publication had its turn while RTK was still to be asked, and was taken out of the queue.
+    has_held_publication: bool,
     lanes: [LaneState; Lane::ALL.len()],
     log: EventLog,
     progress: mpsc::Sender<(SourceId, Progress)>,
@@ -363,7 +354,7 @@ struct Scheduler {
     stopping: CancellationToken,
     tell: Box<dyn Fn(Snapshot) + Send>,
     /// When each source that waits for its cadence is due.
-    timers: BTreeMap<SourceId, Due>,
+    timers: BTreeMap<SourceId, Instant>,
     told_generation: Option<u64>,
     waiting: BTreeMap<SourceId, Vec<Waiter>>,
 }
@@ -379,11 +370,12 @@ impl Scheduler {
             self.start_runs();
             self.tell();
             let publication_due = self.publication_due.map(|due| due.at);
-            let next_due = self.timers.values().map(|due| due.at).chain(publication_due).min();
+            let next_due = self.timers.values().copied().chain(publication_due).min();
             let next_look = next_due.map(|due| due.min(Instant::now() + LOOK));
             tokio::select! {
                 biased;
                 () = self.stopping.cancelled() => break,
+                () = self.closing.cancelled(), if !self.timers.is_empty() => self.timers.clear(),
                 () = tokio::time::sleep_until(next_look.unwrap_or_else(Instant::now)), if next_look.is_some() => {
                     self.admit_due();
                 }
@@ -401,7 +393,12 @@ impl Scheduler {
         let has_to_look = |source| match demand {
             Demand::Run(_) => is_on_demand,
             Demand::SetEnabled(_, true) => is_on_demand && self.state.entry(source).policy == Policy::Disabled,
-            Demand::SetEnabled(_, false) | Demand::Publish | Demand::RunAllEnabled | Demand::DetectAll => false,
+            Demand::SetEnabled(_, false)
+            | Demand::Look(_)
+            | Demand::Publish
+            | Demand::PublishOwed
+            | Demand::RunAllEnabled
+            | Demand::DetectAll => false,
         };
         if let Demand::Run(source) | Demand::SetEnabled(source, _) = demand
             && has_to_look(source)
@@ -409,7 +406,8 @@ impl Scheduler {
             self.detect(source, Trigger::Manual).await;
         }
         let runs = match demand {
-            Demand::Publish => Vec::new(),
+            Demand::Publish | Demand::PublishOwed => Vec::new(),
+            Demand::Look(source) => vec![self.look(source).await],
             Demand::Run(source) if self.state.is_eligible(source) => vec![self.demand(source)],
             Demand::Run(source) => vec![self.refuse(source)],
             Demand::RunAllEnabled if !is_on_demand => {
@@ -431,6 +429,7 @@ impl Scheduler {
             }
             Demand::SetEnabled(source, is_enabled) => {
                 let has_changed = self.state.set_enabled(source, is_enabled, self.clock.now());
+                self.tell();
                 if !is_enabled {
                     self.timers.remove(&source);
                 }
@@ -442,18 +441,24 @@ impl Scheduler {
                 }
             }
         };
+        // Whoever is answered finds this in the status.
+        self.tell();
         let publication = match demand {
             Demand::Publish | Demand::SetEnabled(..) => Some(self.demand_publication()),
-            Demand::Run(_) | Demand::RunAllEnabled | Demand::DetectAll => None,
+            Demand::PublishOwed => match self.state.publications().owed() {
+                Owed::Nothing => None,
+                Owed::Running(request) => Some(self.await_publication(request)),
+                Owed::Publication => Some(self.demand_publication()),
+            },
+            Demand::Look(_) | Demand::Run(_) | Demand::RunAllEnabled | Demand::DetectAll => None,
         };
-        // Whoever is answered finds this in the status. It may also have given up.
-        self.tell();
+        // Whoever asked may have given up.
         drop(answer.send(Asked { runs, publication }));
     }
 
     /// Joins the job of the source, or queues one.
     fn demand(&mut self, source: SourceId) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
-        if !self.state.is_busy(source) && !self.admit(source, Trigger::Manual, None) {
+        if !self.state.is_busy(source) && !self.admit(source, Trigger::Manual) {
             return self.refuse(source);
         }
         join(self.waiting.entry(source).or_default())
@@ -461,7 +466,6 @@ impl Scheduler {
 
     /// Answers at once for a source that must not run.
     fn refuse(&self, source: SourceId) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
-        let (waiter, waiting) = oneshot::channel();
         let entry = self.state.entry(source);
         let uncollected = Some(match entry.policy {
             _ if self.collecting == Collecting::OnDemand => Uncollected::NotAdmitted,
@@ -469,8 +473,27 @@ impl Scheduler {
             Policy::Enabled if entry.availability != Availability::Detected => Uncollected::NotDetected,
             Policy::Enabled => Uncollected::NotAdmitted,
         });
-        drop(waiter.send(Ok(Ended { entry, uncollected })));
-        waiting
+        answered(Ended { entry, uncollected })
+    }
+
+    /// What an engine found that reads at its cadence holds until it looks again, but an input that it leaves out may be
+    /// gone. Only such an input is noted: for any other one the run looks again.
+    async fn look(&mut self, source: SourceId) -> oneshot::Receiver<Result<Ended, PublicationFailure>> {
+        let mut entry = self.state.entry(source);
+        let was_left_out = is_left_out(&entry);
+        if (was_left_out || self.collecting == Collecting::OnDemand)
+            && let Some(detection) = self.find(source).await
+        {
+            entry.availability = detection.availability;
+            if was_left_out || is_left_out(&entry) {
+                self.state.detect(source, &detection, self.clock.now());
+                entry = self.state.entry(source);
+            }
+        }
+        answered(Ended {
+            entry,
+            uncollected: None,
+        })
     }
 
     /// Publishes as soon as what was queued before is done.
@@ -485,6 +508,11 @@ impl Scheduler {
         } else {
             self.queue_publication(0);
         }
+        self.await_publication(request)
+    }
+
+    /// The end of the publication that answers this request.
+    fn await_publication(&mut self, request: u64) -> oneshot::Receiver<Published> {
         let (waiter, waiting) = oneshot::channel();
         self.awaiting.push(AwaitsPublication {
             request,
@@ -513,20 +541,19 @@ impl Scheduler {
         });
     }
 
-    fn admit(&mut self, source: SourceId, trigger: Trigger, due: Option<Due>) -> bool {
+    fn admit(&mut self, source: SourceId, trigger: Trigger) -> bool {
         let Some(job) = self.state.admit(source, self.clock.now()) else {
             return false;
         };
+        self.tell();
         self.timers.remove(&source);
-        self.queue(job, trigger, due);
+        self.queue(job, trigger);
         true
     }
 
-    fn queue(&mut self, job: Job, trigger: Trigger, due: Option<Due>) {
+    fn queue(&mut self, job: Job, trigger: Trigger) {
         if let Some(lane) = self.source(job.source).map(|source| source.lane()) {
-            let at = Instant::now();
-            let run = QueuedRun { job, at, due, trigger };
-            self.lane(lane).queue.push_back(Queued::Run(run));
+            self.lane(lane).queue.push_back(Queued::Run(QueuedRun { job, trigger }));
         }
     }
 
@@ -538,23 +565,18 @@ impl Scheduler {
             return;
         }
         self.slept_before = slept;
-        let queued = self.lanes.iter_mut().flat_map(|lane| &mut lane.queue);
-        let queued = queued.filter_map(|queued| match queued {
-            Queued::Run(run) => run.due.as_mut(),
-            Queued::Publication { .. } => None,
-        });
-        for due in self.timers.values_mut().chain(queued) {
-            due.advance(slept_now);
+        for due in self.timers.values_mut() {
+            *due = due.checked_sub(slept_now).unwrap_or_else(Instant::now);
         }
     }
 
     fn admit_due(&mut self) {
         let now = Instant::now();
-        let is_due = |(source, due): (&SourceId, &Due)| (due.at <= now).then_some((*source, *due));
-        let due: Vec<(SourceId, Due)> = self.timers.iter().filter_map(is_due).collect();
-        for (source, due) in due {
+        let is_due = |(source, due): (&SourceId, &Instant)| (*due <= now).then_some(*source);
+        let due: Vec<SourceId> = self.timers.iter().filter_map(is_due).collect();
+        for source in due {
             self.timers.remove(&source);
-            self.admit(source, Trigger::Cadence, Some(due));
+            self.admit(source, Trigger::Cadence);
         }
         if let Some(PublicationDue { patience, .. }) = self.publication_due.take_if(|due| due.at <= now) {
             if self.state.publications().state().queued {
@@ -567,6 +589,7 @@ impl Scheduler {
 
     /// Starts the next job of each lane where nothing runs.
     fn start_runs(&mut self) {
+        self.release_publication();
         for lane in Lane::ALL {
             while !self.lane(lane).is_running
                 && let Some(queued) = self.lane(lane).queue.pop_front()
@@ -575,29 +598,47 @@ impl Scheduler {
                     Queued::Run(run) => self.start_run(&run, lane),
                     Queued::Publication { patience } => self.start_publication(patience),
                 }
+                self.release_publication();
+                self.tell();
             }
         }
     }
 
-    fn start_run(&mut self, &QueuedRun { job, at, due, trigger }: &QueuedRun, lane: Lane) {
+    fn start_run(&mut self, &QueuedRun { job, trigger }: &QueuedRun, lane: Lane) {
         let now = self.clock.now();
+        // What RTK saved in Sessions that changed belongs to the last publication too, unless it was only due. Whatever
+        // another source found something for before the end began is begun as well, as long as somebody is waited for.
+        let is_for_publication = match trigger {
+            Trigger::Dependency => true,
+            Trigger::Manual => job.source == SourceId::RtkSavings && self.state.holds_publication(),
+            Trigger::Cadence | Trigger::Detection => false,
+        };
+        if self.closing.is_cancelled() && !is_for_publication && !self.is_awaited(job.source) {
+            self.state.withdraw(job, now);
+            self.release(job.source, None);
+            return;
+        }
         match self.state.start(job, now) {
             Start::Run => {
-                // A history can still be read later. What a provider would have said is gone.
-                let cadence = job.source.definition().cadence;
-                if lane == Lane::Provider
-                    && let Some((miss, missed)) = due.and_then(|due| due.miss(cadence, at.elapsed()))
-                {
-                    report::source_missed(job.source, miss, missed);
-                }
+                let named = |event: Execution| {
+                    let event = event.with("sourceId", job.source.as_str());
+                    event.with("trigger", trigger.as_str())
+                };
                 let event = self.log.begin(events::SOURCE_RUN);
-                let event = event.with("queueDelayMs", job.queue_delay(now));
-                let event = event.with("sourceId", job.source.as_str());
-                self.run(job.source, lane, event.with("trigger", trigger.as_str()));
+                let event = named(event.with("queueDelayMs", job.queue_delay(now)));
+                let has_its_own = job.source == SourceId::RtkSavings;
+                let enrichment = has_its_own.then(|| named(self.log.begin(events::ENRICHMENT)));
+                self.run(job.source, lane, event, enrichment);
             }
-            Start::Skip { again: Some(job) } => self.queue(job, trigger, None),
+            Start::Skip { again: Some(job) } => self.queue(job, trigger),
             Start::Skip { again: None } => self.release(job.source, None),
         }
+    }
+
+    /// Whether somebody still waits for the source to run.
+    fn is_awaited(&self, source: SourceId) -> bool {
+        let waiters = self.waiting.get(&source);
+        waiters.is_some_and(|waiters| waiters.iter().any(|waiter| !waiter.is_closed()))
     }
 
     /// Publishes, unless something else is about to change the report again and nobody asked for it now.
@@ -614,6 +655,12 @@ impl Scheduler {
             }
             return;
         }
+        // Only now: one that is held begins anew, and Sessions that change at each run would keep it back for ever.
+        if self.state.holds_publication() {
+            self.state.withdraw_publication(self.clock.now());
+            self.has_held_publication = true;
+            return;
+        }
         self.lane(Lane::Heavy).is_running = true;
         let now = self.clock.now();
         let published_generation = self.state.publications().state().published_generation;
@@ -626,11 +673,23 @@ impl Scheduler {
         self.runs.spawn(async move {
             let published = AssertUnwindSafe(publication).catch_unwind().await;
             let result = published.unwrap_or_else(|_| {
-                report::publication_failed("panicked", None);
+                report::publication_panicked();
                 Err(PublicationFailure::Failed)
             });
             EndedWork::Publication { attempt, result }
         });
+    }
+
+    /// Queues the publication that was held, once RTK was asked or is not to be asked any more. It goes behind what was
+    /// queued in the meantime, whose changes it then has too.
+    fn release_publication(&mut self) {
+        if self.has_held_publication && !self.state.holds_publication() {
+            self.has_held_publication = false;
+            // One that failed and is about to be tried again has the same.
+            if self.publication_due.is_none() {
+                self.queue_publication(PATIENCE);
+            }
+        }
     }
 
     /// How long a publication lets the sources go first that may change the report: not at all when one is queued, for
@@ -641,25 +700,20 @@ impl Scheduler {
             return Some(Duration::ZERO);
         }
         let is_heavy = |id| self.source(id).is_some_and(|source| source.lane() == Lane::Heavy);
-        let due = self
-            .timers
-            .iter()
-            .filter(|(id, _)| is_heavy(**id))
-            .map(|(_, due)| due.at);
+        let due = self.timers.iter().filter(|(id, _)| is_heavy(**id)).map(|(_, due)| *due);
         let next = due.min()?.saturating_duration_since(Instant::now());
         (next <= SOON).then_some(next.max(SHORTEST_WAIT))
     }
 
-    fn run(&mut self, id: SourceId, lane: Lane, event: Execution) {
+    fn run(&mut self, id: SourceId, lane: Lane, event: Execution, enrichment: Option<Execution>) {
         let Some(source) = self.source(id).cloned() else {
             return;
         };
         self.lane(lane).is_running = true;
         let cancellation = self.stopping.child_token();
-        let execution = event.step(events::EXECUTE);
+        let execution = enrichment.as_ref().unwrap_or(&event).step(events::EXECUTE);
         let run = Run {
             cancellation: cancellation.clone(),
-            follows_a_stop: self.first.remove(&id),
             progress: ProgressReport {
                 source: id,
                 told: self.progress.clone(),
@@ -676,7 +730,7 @@ impl Scheduler {
             };
             let result = match ended {
                 Ok(ended) => ended.unwrap_or_else(|_| {
-                    report::source_failed(id, "panicked");
+                    report::source_panicked(id, "panicked");
                     Err(RunFailure::Failed(events::panicked()))
                 }),
                 Err(failure) => {
@@ -691,6 +745,9 @@ impl Scheduler {
                 Err(RunFailure::Failed(_)) => execution.end(Outcome::Failure),
                 // It was interrupted.
                 Err(RunFailure::TimedOut | RunFailure::Stopped) => drop(execution),
+            }
+            if let Some(enrichment) = enrichment {
+                events::end_enrichment(enrichment, &result);
             }
             EndedWork::Run(EndedRun {
                 event,
@@ -741,39 +798,55 @@ impl Scheduler {
         // A sleep during the run is over, and moves nothing that is set from here on.
         self.note_sleep();
         let now = self.clock.now();
-        let request = self.state.finish(source, &result, now);
+        let Finish { request, savings } = self.state.finish(source, &result, now);
+        if let Some(job) = savings {
+            self.timers.remove(&job.source);
+            self.queue(job, Trigger::Dependency);
+        }
         self.tell();
         let changes = self.state.publications().state().dirty_generation;
-        events::end_run(event, &result, request.map(|_| changes));
+        // A run of RTK may let changes through without making one.
+        let has_changed = result.as_ref().is_ok_and(|report| report.has_changed);
+        events::end_run(event, &result, has_changed.then_some(changes));
+        if let Ok(report) = &result {
+            self.wake(&report.wakes);
+        }
         // One that failed and is about to be tried again has this too.
         if request.is_some() && self.publication_due.is_none() {
             self.queue_publication(PATIENCE);
         }
-        self.schedule_next(source, lane, &result, now);
+        self.schedule_next(source, &result, now);
         self.release(source, Some(Ran { request }));
     }
 
-    fn schedule_next(&mut self, source: SourceId, lane: Lane, result: &RunResult, now: Timestamp) {
-        if self.collecting == Collecting::OnDemand {
+    /// Queues the sources for which another one found something. One that runs already read what was there before, and is
+    /// asked again when there is something else.
+    fn wake(&mut self, sources: &[SourceId]) {
+        if self.collecting == Collecting::OnDemand || self.closing.is_cancelled() {
             return;
         }
-        let due_in = self.next_delay(source, lane, result);
+        for source in sources {
+            self.admit(*source, Trigger::Dependency);
+        }
+    }
+
+    fn schedule_next(&mut self, source: SourceId, result: &RunResult, now: Timestamp) {
+        if self.collecting == Collecting::OnDemand || self.closing.is_cancelled() {
+            return;
+        }
+        let due_in = self.next_delay(source, result);
         let due_at = now.checked_add(SignedDuration::try_from(due_in).unwrap_or(SignedDuration::MAX));
         if !self.stopping.is_cancelled() && self.state.schedule(source, due_at.unwrap_or(now), now) {
-            let due = Due {
-                at: Instant::now() + due_in,
-                asleep: Duration::ZERO,
-            };
-            self.timers.insert(source, due);
+            self.timers.insert(source, Instant::now() + due_in);
         }
     }
 
     /// The cadence of the source, or more for a provider that keeps failing.
-    fn next_delay(&mut self, source: SourceId, lane: Lane, result: &RunResult) -> Duration {
+    fn next_delay(&mut self, source: SourceId, result: &RunResult) -> Duration {
         let cadence = source.definition().cadence;
         let has_failed = match result {
             Ok(report) => report.has_to_back_off,
-            Err(RunFailure::Failed(_) | RunFailure::TimedOut) => lane == Lane::Provider,
+            Err(RunFailure::Failed(_) | RunFailure::TimedOut) => is_quota(source),
             Err(RunFailure::InputGone | RunFailure::Stopped) => false,
         };
         if !has_failed {
@@ -813,27 +886,29 @@ impl Scheduler {
         }
     }
 
-    /// Looks for the input of a source, and queues the source when it has one. It does nothing once the engine stops.
+    /// Looks for the input of a source. It finds nothing out once the engine stops.
+    async fn find(&mut self, id: SourceId) -> Option<Detection> {
+        let source = Arc::clone(self.source(id)?);
+        let detecting = tokio::task::spawn_blocking(move || source.detect());
+        tokio::select! {
+            biased;
+            () = self.stopping.cancelled() => None,
+            detected = detecting => Some(detected.unwrap_or_else(|_| {
+                report::source_panicked(id, "detection-panicked");
+                Detection::of(false)
+            })),
+        }
+    }
+
+    /// Looks for the input of a source, and queues the source when it has one.
     async fn detect(&mut self, id: SourceId, trigger: Trigger) {
-        let Some(source) = self.source(id).cloned() else {
+        let Some(detection) = self.find(id).await else {
             return;
         };
-        let detecting = tokio::task::spawn_blocking(move || source.detect());
-        let detection = tokio::select! {
-            biased;
-            () = self.stopping.cancelled() => return,
-            detected = detecting => detected.unwrap_or_else(|_| {
-                report::source_failed(id, "detection-panicked");
-                Detection::of(false)
-            }),
-        };
         self.state.detect(id, &detection, self.clock.now());
-        // Those of the start are told together.
-        if self.told_generation.is_some() {
-            self.tell();
-        }
+        self.tell();
         if detection.is_detected() {
-            self.admit(id, trigger, None);
+            self.admit(id, trigger);
         } else {
             self.timers.remove(&id);
         }

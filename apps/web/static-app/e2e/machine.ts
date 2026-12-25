@@ -5,6 +5,9 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
+import { createStore, publishReport, storeSessions, upgradeStore } from './report-fixture';
+import { candidateDirectory, REPOSITORY_DIRECTORY, webCommand } from './web-program';
 
 /**
  * A machine that nothing else uses: a home and an installation of their own, and the programs of a candidate that run in
@@ -18,17 +21,8 @@ export type EngineKind = (typeof ENGINES)[number];
 const LONGEST_MS = 20_000;
 /** The web server then ends itself, and says that it ended well, with whatever is still open. */
 const WEB_DRAIN_MS = 2000;
-const REPOSITORY = path.resolve(import.meta.dirname, '../../../..');
 /** It notes what it is asked, and does what `behaviour` says in its home. */
-const CLIENT = path.join(REPOSITORY, 'crates/ai-usage-sources/tests/clients/client');
-
-const candidateOf = (): string => {
-  const candidate = process.env.AI_USAGE_STATIC_E2E_CANDIDATE;
-  if (candidate === undefined || !path.isAbsolute(candidate)) {
-    throw new Error('AI_USAGE_STATIC_E2E_CANDIDATE names no candidate. Make one: bun run build:rust --out <directory>');
-  }
-  return candidate;
-};
+const CLIENT = path.join(REPOSITORY_DIRECTORY, 'crates/ai-usage-sources/tests/clients/client');
 
 const freePort = async (): Promise<number> => {
   const server = createServer().listen(0, '127.0.0.1');
@@ -92,13 +86,15 @@ export class Machine {
   readonly #environment: Readonly<Record<string, string>>;
   readonly #programs = new Map<'engine' | 'web', ChildProcess>();
   readonly #root: string;
+  readonly #storePath: string;
 
   private constructor(root: string, port: number) {
     const at = (name: string): string => path.join(root, name);
     this.#root = root;
+    this.#storePath = at('store/usage.sqlite');
     this.origin = `http://127.0.0.1:${port}`;
     this.#environment = {
-      AI_USAGE_DATABASE_PATH: at('store/usage.sqlite'),
+      AI_USAGE_DATABASE_PATH: this.#storePath,
       AI_USAGE_ENGINE_STATE_DIR: at('state'),
       AI_USAGE_HOME: at('home'),
       AI_USAGE_LOG_DIR: at('logs'),
@@ -137,7 +133,17 @@ export class Machine {
 
   /** From now on the Codex client tells this much of its weekly allowance. */
   async codexUses(usedPercent: number): Promise<void> {
-    await writeFile(path.join(this.#root, 'home/behaviour'), answering(usedPercent));
+    await this.#codexDoes(answering(usedPercent));
+  }
+
+  /** From now on the Codex client ends before it tells anything. */
+  async codexFails(): Promise<void> {
+    await this.#codexDoes('exit 3');
+  }
+
+  /** From now on the Codex client tells nothing, and does not end by itself. */
+  async codexHangs(): Promise<void> {
+    await this.#codexDoes('stay');
   }
 
   /** How often the Codex client was started. */
@@ -146,11 +152,43 @@ export class Machine {
     return existsSync(notes) ? (await readFile(notes, 'utf8')).trim().split('\n').length : 0;
   }
 
+  /** A store that has no report yet. */
+  async createStore(): Promise<void> {
+    await createStore(this.#storePath, new Date());
+  }
+
+  /** The store as a later version of the application leaves it. */
+  upgradeStore(): void {
+    upgradeStore(this.#storePath);
+  }
+
+  /** Sessions of now that the engine has not published yet. */
+  async collect(sessions: (now: Date) => readonly UsageRowWithOptionalSource[]): Promise<void> {
+    const now = new Date();
+    await storeSessions(this.#storePath, now, sessions(now));
+  }
+
+  /** Publishes a report of now. The one before, if there is one, can be read until `expiresAt` of its own publication. */
+  async publish(
+    revision: string,
+    sessions: (now: Date) => readonly UsageRowWithOptionalSource[],
+    expiresAt?: Date,
+  ): Promise<void> {
+    const now = new Date();
+    await publishReport({
+      dbPath: this.#storePath,
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+      now,
+      revision,
+      sessions: sessions(now),
+    });
+  }
+
   async startEngine(kind: EngineKind): Promise<void> {
     const command: readonly [string, ...string[]] =
       kind === 'Rust'
-        ? [path.join(candidateOf(), 'bin/ai-usage-engine')]
-        : [process.execPath, '--no-env-file', path.join(REPOSITORY, 'apps/usage-engine/src/main.ts')];
+        ? [path.join(candidateDirectory(), 'bin/ai-usage-engine')]
+        : [process.execPath, '--no-env-file', path.join(REPOSITORY_DIRECTORY, 'apps/usage-engine/src/main.ts')];
     this.#start('engine', [...command, 'serve']);
     await until(() => existsSync(path.join(this.#root, 'state/rendezvous.json')), `The ${kind} engine`);
   }
@@ -161,7 +199,7 @@ export class Machine {
 
   /** On the same port each time, as the pages that are open expect it. */
   async startWeb(): Promise<void> {
-    this.#start('web', [path.join(candidateOf(), 'bin/ai-usage-web')]);
+    this.#start('web', webCommand());
     const isAnswering = async (): Promise<boolean> =>
       await fetch(`${this.origin}/quotas`).then(
         (response) => response.ok,
@@ -175,14 +213,23 @@ export class Machine {
   }
 
   async dispose(): Promise<void> {
-    const ends = await Promise.allSettled(
-      [...this.#programs].map(async ([name, program]) => await stop(name, program)),
-    );
+    const ends: PromiseSettledResult<void>[] = [];
+    // An engine that ends while the web server still reads the store does not end well.
+    for (const name of ['web', 'engine'] as const) {
+      const program = this.#programs.get(name);
+      if (program !== undefined) {
+        ends.push(...(await Promise.allSettled([stop(name, program)])));
+      }
+    }
     await rm(this.#root, { force: true, recursive: true });
     const failed = ends.find((end) => end.status === 'rejected');
     if (failed !== undefined) {
       throw failed.reason;
     }
+  }
+
+  async #codexDoes(behaviour: string): Promise<void> {
+    await writeFile(path.join(this.#root, 'home/behaviour'), behaviour);
   }
 
   #start(name: 'engine' | 'web', [program, ...args]: readonly string[]): void {

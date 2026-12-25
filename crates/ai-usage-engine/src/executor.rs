@@ -6,22 +6,33 @@ use std::sync::Arc;
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_control::command::{Command, fresh_report_sources};
 use ai_usage_control::output::{MachineIdentity, Output, Publication};
-use ai_usage_control::source_control::Availability;
+use ai_usage_control::source_control::SourceEntry;
 use ai_usage_control::status::Status;
-use ai_usage_platform::event_log::{EventLog, Note};
+use ai_usage_platform::event_log::{EventLog, Execution, Note};
 use futures_util::FutureExt as _;
+use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
 use crate::commands::{CommandFailure, Commands, Queue};
 use crate::configuration::{ConfigurationError, ConfigurationWriter};
 use crate::events;
-use crate::schedule::{Demand, Ended, Schedule, Unanswered};
+use crate::handed_files::HandedFiles;
+use crate::merges::Merges;
+use crate::own_machine::OwnMachine;
+use crate::schedule::{Demand, Ended, Schedule, Unanswered, is_left_out};
+use crate::store::{Store, WriteError};
 
 pub(crate) struct Executor {
     pub(crate) board: Arc<Board>,
     pub(crate) configuration: ConfigurationWriter,
+    pub(crate) files: Arc<HandedFiles>,
+    pub(crate) machine: OwnMachine,
+    pub(crate) merges: Merges,
     pub(crate) log: EventLog,
     pub(crate) schedule: Schedule,
+    pub(crate) store: Store,
+    /// Ends the schedule.
+    pub(crate) halting: CancellationToken,
 }
 
 type Outcome = Result<Output, CommandFailure>;
@@ -32,30 +43,64 @@ impl Executor {
         while let Some(turn) = commands.next(queue).await {
             let event = self.log.begin(events::COMMAND);
             let event = event.with("command", turn.command.name().as_str());
-            let event = event.with("commandId", Note::text(turn.command_id.as_str()));
+            let mut event = event.with("commandId", Note::text(turn.command_id.as_str()));
             // A command that is stopped no longer waits for its sources. They go on for whoever else waits.
             let outcome = tokio::select! {
                 biased;
                 () = turn.cancellation.cancelled() => Err(CommandFailure::Stopping),
                 // Whatever one command does, the next ones have their turn.
-                outcome = AssertUnwindSafe(self.execute(&turn.command)).catch_unwind() => {
+                outcome = AssertUnwindSafe(self.execute(&turn.command, &mut event)).catch_unwind() => {
                     outcome.unwrap_or(Err(CommandFailure::Panicked))
                 }
             };
+            if outcome.is_err() {
+                // One that was stopped may not have read its file.
+                self.files.discard(&turn.command);
+            }
+            let needs_recovery = outcome == Err(CommandFailure::Inconsistent);
             commands.finish(queue, turn, outcome, |failure| events::end_command(event, failure));
+            if needs_recovery {
+                self.halting.cancel();
+            }
         }
     }
 
-    async fn execute(&self, command: &Command) -> Outcome {
+    async fn execute(&self, command: &Command, event: &mut Execution) -> Outcome {
         match command {
+            Command::PreviewMerge { .. } => self.merges.preview(command).await.map(Output::MergePreview),
+            Command::ConfirmMerge {
+                confirmation_token,
+                document_digest,
+                ..
+            } => {
+                let confirming = self.merges.confirm(command, confirmation_token, document_digest, event);
+                confirming.await?;
+                // What was taken in stays, and is in the next report.
+                drop(self.schedule.ask(Demand::Publish).await);
+                Ok(Output::None)
+            }
             Command::CollectFreshQuota => {
                 let is_quota = |source: &SourceId| source.definition().group == SourceGroup::ProviderUsage;
-                self.collect(SourceId::ALL.into_iter().filter(is_quota).collect()).await
+                let quotas = SourceId::ALL.into_iter().filter(is_quota).collect();
+                Ok(Output::Collection {
+                    sources: self.collect(quotas).await?,
+                    // Quotas are read from the store, so it does not matter how old the report is.
+                    publication: self.publication()?,
+                })
             }
             Command::CollectFreshReport {
                 harness,
                 include_cursor,
-            } => self.collect(fresh_report_sources(*harness, *include_cursor)).await,
+            } => {
+                let sources = self.collect(fresh_report_sources(*harness, *include_cursor)).await?;
+                // Whoever waits for a run waits for the report of what that changed. What the store had before may be in no
+                // report either, because its publication failed. Then the one that is served is not the one asked for.
+                self.schedule.ask(Demand::PublishOwed).await?;
+                Ok(Output::Collection {
+                    publication: self.publication()?,
+                    sources,
+                })
+            }
             Command::Publish => {
                 self.schedule.ask(Demand::Publish).await?;
                 Ok(Output::Publication {
@@ -79,7 +124,8 @@ impl Executor {
                 uncollected.map_or(Ok(Output::None), |why| Err(CommandFailure::SourceNotCollected(why)))
             }
             Command::SetMachineLabel { label } => {
-                let machine = self.configuration.write_machine_label(label)?;
+                let renaming = self.configuration.rename_machine(&self.machine, label, &self.store);
+                let machine = renaming.await?;
                 self.schedule.ask(Demand::Publish).await?;
                 Ok(Output::Machine {
                     machine: MachineIdentity {
@@ -97,9 +143,7 @@ impl Executor {
                 uncollected.map_or(Ok(Output::None), |why| Err(CommandFailure::SourceNotCollected(why)))
             }
             Command::CancelDelegation { .. }
-            | Command::ConfirmMerge { .. }
             | Command::ImportCursor { .. }
-            | Command::PreviewMerge { .. }
             | Command::QualifyDelegation { .. }
             | Command::QualifyReviewRouting { .. }
             | Command::RecordDelegationEvaluation { .. }
@@ -116,33 +160,28 @@ impl Executor {
         }
     }
 
-    /// Reads the sources one after the other. One that cannot be read, or fails, is told in the output and does not keep
-    /// the others from being read. The answer names the report that is served, so without one the command fails, whatever
-    /// was stored. It fails as well when this engine does not have one of the sources: a report without it is not the one
-    /// that was asked for.
-    async fn collect(&self, ids: Vec<SourceId>) -> Outcome {
-        let snapshot = self.board.status().source_control;
-        let here = snapshot.sources.iter();
-        let is_missing = |id: &SourceId| {
-            !here
-                .clone()
-                .any(|source| source.id == *id && source.availability != Availability::Unsupported)
-        };
-        if ids.iter().any(is_missing) {
-            return Err(CommandFailure::NotPorted);
+    /// Reads the sources one after the other, and says how each one is then. One that cannot be read, or fails, does not
+    /// keep the others from being read. The command fails when this engine leaves out one of the sources: a report without
+    /// it is not the one that was asked for. Nothing is read then, unless the input of that source came meanwhile.
+    async fn collect(&self, ids: Vec<SourceId>) -> Result<Vec<SourceEntry>, CommandFailure> {
+        for id in &ids {
+            let found = self.schedule.ask(Demand::Look(*id)).await?;
+            if found.iter().any(|found| is_left_out(&found.entry)) {
+                return Err(CommandFailure::NotPorted);
+            }
         }
         let mut sources = Vec::with_capacity(ids.len());
         for id in ids {
             let ended = self.schedule.ask(Demand::Run(id)).await?;
             sources.extend(ended.into_iter().map(|ended| ended.entry));
+            if sources.iter().any(is_left_out) {
+                return Err(CommandFailure::NotPorted);
+            }
         }
-        Ok(Output::Collection {
-            publication: self.publication()?,
-            sources,
-        })
+        Ok(sources)
     }
 
-    /// The report that is served.
+    /// The report that is served. Without one the command fails, whatever was stored.
     fn publication(&self) -> Result<Publication, CommandFailure> {
         Status::current_publication(&self.board.status()).ok_or(CommandFailure::NoPublication)
     }
@@ -160,9 +199,12 @@ impl From<Unanswered> for CommandFailure {
 impl From<ConfigurationError> for CommandFailure {
     fn from(error: ConfigurationError) -> Self {
         match error {
-            ConfigurationError::NotWritable => Self::ConfigurationNotWritable,
-            ConfigurationError::Refused(_) => Self::ConfigurationRefused,
+            ConfigurationError::Refused(_) => Self::ConfigurationRefused(events::policy_refused()),
+            ConfigurationError::NameRefused(_) => Self::ConfigurationRefused(events::name_refused()),
+            ConfigurationError::Store(WriteError::Closed) => Self::Stopping,
+            ConfigurationError::Store(error @ WriteError::Store(_)) => Self::NotStored(events::of_write(&error)),
             ConfigurationError::Unwritten => Self::Panicked,
+            ConfigurationError::Inconsistent => Self::Inconsistent,
         }
     }
 }

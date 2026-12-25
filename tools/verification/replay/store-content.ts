@@ -1,9 +1,9 @@
-import { byCodeUnit, canonicalJson, type JsonValue } from '../digest';
+import { byCodeUnit, canonicalJson, type JsonValue, sha256 } from '../digest';
 import { valueAt } from './action';
 import type { Labeller } from './opaque';
 import { parsedWire } from './wire';
 
-type Row = Readonly<Record<string, JsonValue>>;
+export type Row = Readonly<Record<string, JsonValue>>;
 
 /** What `store-dump.ts` read, before anything in it was named or put in order. */
 export interface StoreDump {
@@ -50,6 +50,25 @@ const readCell = (column: string, cell: JsonValue): JsonValue => {
   return parsed === undefined ? cell : { json: parsed.value };
 };
 
+const SAVINGS = 'usage_row_enrichments';
+
+/**
+ * Whether the application reads these savings back: only when their hash is the one of the members in the order in which
+ * they are stored. So here, and nowhere else, that order is a part of what is stored.
+ */
+const areReadBack = ({ content_hash, payload_json }: Row): boolean => {
+  try {
+    return sha256(JSON.stringify(JSON.parse(String(payload_json)))) === content_hash;
+  } catch {
+    return false;
+  }
+};
+
+const readRow = (table: string, row: Row): Row => ({
+  ...Object.fromEntries(Object.entries(row).map(([column, cell]) => [column, readCell(column, cell)])),
+  ...(table === SAVINGS ? { areReadBack: areReadBack(row) } : {}),
+});
+
 /**
  * Two readings of one content are equal, whatever the pages of the file look like: rows in the order of their text,
  * and neither the spelling of JSON nor the layout of a statement. Only a store that the application has to refuse is
@@ -62,9 +81,7 @@ export const readContent = (dump: StoreDump): StoreDump => {
     return described;
   }
   const sorted = Object.entries(tables).map(([name, rows]) => {
-    const keyed = rows
-      .map((row) => Object.fromEntries(Object.entries(row).map(([column, cell]) => [column, readCell(column, cell)])))
-      .map((row) => ({ key: canonicalJson(row), row }));
+    const keyed = rows.map((row) => readRow(name, row)).map((row) => ({ key: canonicalJson(row), row }));
     return [name, keyed.sort((left, right) => byCodeUnit(left.key, right.key)).map(({ row }) => row)] as const;
   });
   return {

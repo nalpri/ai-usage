@@ -118,6 +118,7 @@ export const detectsMutations = (
 ): Check =>
   comparingCheck({
     ...options,
+    faults: mutations.map((mutation) => mutation.id),
     id,
     kind: 'challenge',
     replays: 2 * mutations.length,

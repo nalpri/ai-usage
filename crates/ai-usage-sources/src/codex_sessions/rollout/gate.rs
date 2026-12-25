@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use ai_usage_domain::text::cut;
 
 use super::super::fields::{is, object_in};
+use super::super::skills::HEADING;
 use super::super::work::WorkObserver;
 
 const BEGINNING_UNITS: usize = 300;
@@ -39,8 +40,6 @@ const TOOL_CALLS: [&str; 4] = [
     r#""type":"tool_search_call""#,
 ];
 const FROM_DEVELOPER: [&str; 2] = [r#""role":"developer""#, r#""role": "developer""#];
-/// The list of Skills that Codex gives the model. The record says when the Session was still at work.
-const SKILLS: &str = "### Available skills";
 
 pub(super) enum Record<'a> {
     Read,
@@ -63,6 +62,11 @@ impl<'a> Beginning<'a> {
         self.has_one_of(&TOOL_CALLS)
     }
 
+    /// The list of Skills that Codex gives the model.
+    pub(super) fn is_skill_list(&self, line: &str) -> bool {
+        self.has_one_of(&FROM_DEVELOPER) && line.contains(HEADING)
+    }
+
     pub(super) fn record(&self, line: &str, has_pending_response: bool, work: &WorkObserver) -> Record<'_> {
         let is_response = self.0.contains(r#""token_usage_record""#)
             && match self.record_type() {
@@ -76,7 +80,7 @@ impl<'a> Beginning<'a> {
         let is_read = self.has_one_of(&READ)
             || (has_pending_response && may_be_compaction)
             || self.is_tool_call()
-            || (self.has_one_of(&FROM_DEVELOPER) && line.contains(SKILLS))
+            || self.is_skill_list(line)
             || work.awaits(&self.0);
         if !is_read {
             return match self.record_type() {

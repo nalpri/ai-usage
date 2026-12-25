@@ -48,6 +48,16 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, serde_json::Error>
     })
 }
 
+/// Whether a text in the JSON holds half of a surrogate pair, which [`from_str`] gives as U+FFFD.
+pub fn has_half(json: &str) -> bool {
+    let has_half = Cell::new(false);
+    drop(replaced(json, &|_| {
+        has_half.set(true);
+        String::new()
+    }));
+    has_half.get()
+}
+
 /// Whether the value stands for a number out of the range of a double, which is an infinity to JavaScript.
 pub fn is_out_of_range(value: &Value) -> bool {
     value
@@ -95,6 +105,15 @@ impl ExactJson {
         &self.value
     }
 
+    pub fn value_mut(&mut self) -> &mut Value {
+        &mut self.value
+    }
+
+    /// A value made of parts of this one and of what [`adopted`](Self::adopted) gave, with the halves in it.
+    pub fn with_value(&self, value: Value) -> Self {
+        Self { value, mark: self.mark }
+    }
+
     /// A value from elsewhere, to be written with parts of this one: a mark in its texts is that character, and no half.
     pub fn adopted(&self, value: Value) -> Value {
         let Some(mark) = self.mark else {
@@ -110,6 +129,11 @@ impl ExactJson {
                 .collect(),
             Value::Null | Value::Bool(_) | Value::Number(_) => value,
         }
+    }
+
+    /// Whether a half is left in a text of this value.
+    pub fn is_cut(&self, text: &str) -> bool {
+        matches!(self.stored(text), Cow::Owned(_))
     }
 
     /// JSON that was written from this value or a part of it, with each half spelled as JavaScript spells it: `\ud800`.
@@ -238,6 +262,19 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{ExactJson, from_str, is_out_of_range};
+
+    #[test]
+    fn a_text_that_was_written_with_the_replacement_character_has_no_half() {
+        for (json, expected) in [
+            (r#"["\ud800"]"#, true),
+            (r#"{"\udfff":1}"#, true),
+            (r#""\ufffd \ud83d\ude00""#, false),
+            (r#""\\ud800""#, false),
+            (r"\ud800", false),
+        ] {
+            assert_eq!(super::has_half(json), expected, "{json}");
+        }
+    }
 
     #[test]
     fn half_of_a_surrogate_pair_reads_as_the_replacement_character() {

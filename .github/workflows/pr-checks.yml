@@ -100,6 +100,9 @@ jobs:
               # The Rust crates are compared with what these say.
               packages/report-core/src/*|packages/usage-store/src/*|packages/report-data/src/*|packages/local-collectors/src/*)
                 code=true; browser=true; rust=true ;;
+              # The Rust web server has to answer as these do.
+              packages/web-contract/src/*|apps/web/src/server/*|apps/web/src/lib/server/rpc/*)
+                code=true; browser=true; rust=true ;;
               # The verification candidate draws the Quotas chart with these.
               apps/web/src/lib/features/quotas/plot.ts|apps/web/src/lib/features/quotas/analysis.ts)
                 code=true; browser=true; rust=true ;;
@@ -133,12 +136,21 @@ jobs:
   # Rebuilds the pinned reference of plan 163 and replays the harness against
   # it (docs/verification-harness.md). No product change is judged here yet, but
   # no change may alter the product together with what the product is held to.
-  verification-harness:
-    name: Verification Harness
+  verification-parts:
+    name: Verification Part (${{ matrix.packets }})
     needs: changes
     if: needs.changes.outputs.verification != 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      # What the other parts find is worth knowing as well.
+      fail-fast: false
+      matrix:
+        # Side by side, each well within the limit above. Every packet is in exactly
+        # one part, which tools/pr-checks-verification-parts.test.ts holds.
+        # H3 and H4 use the same clean runs, and H7 some of them. H3 and H8 both
+        # grow with every scenario.
+        packets: ['H3 H4 H7', 'H0 H1 H2 H5 H6 H8', 'H9', 'H10', 'H11']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -166,7 +178,26 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Verify the harness against its reference
         # Not by the script of package.json, which the change could replace.
-        run: bun --no-env-file tools/verification/main.ts verify ${{ needs.changes.outputs.verification == 'fast' && '--fast' || '' }}
+        run: bun --no-env-file tools/verification/main.ts verify --part ${{ needs.changes.outputs.verification == 'fast' && '--fast' || '' }} ${{ matrix.packets }}
+
+  # A packet rests on earlier ones, which another part may run. So a part proves
+  # something only when all of them passed, and this job is the one to require.
+  verification-harness:
+    name: Verification Harness
+    needs: [changes, verification-parts]
+    # Also after a part that failed or was cancelled: a job that is skipped for
+    # that reason would count as passed.
+    if: always() && needs.changes.outputs.verification != 'none'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - id: parts
+        name: Require every part
+        env:
+          PARTS: ${{ needs.verification-parts.result }}
+        run: |
+          echo "The parts of the verification: $PARTS"
+          [ "$PARTS" = success ]
 
   rust:
     name: Rust
@@ -193,6 +224,8 @@ jobs:
         run: cargo test --locked --package ai-usage-config --test writing --test updating -- --ignored
       - name: Speak the engine protocol with the TypeScript application
         run: cargo test --locked --package ai-usage-control --test live -- --ignored
+      - name: Answer as the web server of the TypeScript application
+        run: cargo test --locked --package ai-usage-web --test compare -- --ignored
       - name: Drive the engine with the TypeScript application
         run: cargo test --locked --package ai-usage-engine --test live -- --ignored
       - name: Compare random data with the TypeScript application
@@ -203,6 +236,13 @@ jobs:
           cargo test --locked --package ai-usage-domain --test session_facts -- --ignored
           cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
           SEED=163 cargo test --locked --package ai-usage-store-writer --test rows_typescript -- --ignored
+          cargo test --locked --package ai-usage-store-writer --test branches -- --ignored
+          HOMES=100 cargo test --locked --package ai-usage-sources --test codex_sessions -- --ignored
+          HOMES=100 cargo test --locked --package ai-usage-sources --test opencode_sessions -- --ignored
+          cargo test --locked --package ai-usage-sources --test rtk_savings -- --ignored
+          REGISTRIES=100 cargo test --locked --package ai-usage-engine --test desktop_registries -- --ignored
+          cargo test --locked --package ai-usage-sources --lib checkouts -- --ignored
+          cargo test --locked --package ai-usage-store-writer --test checkouts -- --ignored
 
   # Builds the production candidate, and opens its pages in a browser through its
   # own web server. The pages are those of the application, so a change of either

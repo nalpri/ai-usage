@@ -1,40 +1,132 @@
-//! The sources this engine collects, one module for each kind. A source finds out whether its input is there, reads it
+//! The sources of the catalogue, one module for each kind that this engine collects. A source finds out whether its input is there, reads it
 //! and stores what it read. When it runs is up to the [schedule](crate::schedule).
 //!
-//! To add one: write its module, then add its line to [`ported`].
+//! To add one: write its module, then name it in [`source`].
 
+mod checkouts;
+mod claude_sessions;
+mod codex_sessions;
+mod desktop_sessions;
+mod executor_capabilities;
+#[cfg(test)]
+mod fixture;
+mod not_ported;
+mod opencode_sessions;
+mod recorded_skills;
+mod rtk_savings;
+mod session_rows;
 mod usage_limits;
+mod warnings;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
-use ai_usage_config::machine::Machine;
+use ai_usage_config::files::ConfigFiles;
+use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_control::source_control::{Availability, Progress, Reason, ReasonCode, Warning};
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::event_log::{Cause, Within};
 use ai_usage_sources::quota::{LiveQuota, QuotaHost};
+use ai_usage_store::StoreError;
+use ai_usage_store_writer::StoreWriter;
 use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::store::Store;
+use crate::own_machine::OwnMachine;
+use crate::store::{Store, WriteError};
+use crate::{events, report};
+use checkouts::{Checkouts, LookedAt};
+use claude_sessions::ClaudeSessions;
+use codex_sessions::CodexSessions;
+use desktop_sessions::DesktopSessions;
+use executor_capabilities::ExecutorCapabilities;
+use not_ported::NotPorted;
+use opencode_sessions::OpencodeSessions;
+use rtk_savings::RtkSource;
 use usage_limits::UsageLimits;
 
 /// What the sources share.
 pub(crate) struct Host {
     pub(crate) clock: Clock,
+    pub(crate) files: ConfigFiles,
     /// Below it the harnesses keep their histories.
-    pub(crate) home: std::path::PathBuf,
-    pub(crate) machine: Machine,
+    pub(crate) home: PathBuf,
+    pub(crate) machine: OwnMachine,
     pub(crate) quota: QuotaHost,
     pub(crate) store: Store,
 }
 
-/// Every source this engine can collect, in the order of the catalogue. The others are told as not collected yet.
-pub(crate) fn ported(host: &Arc<Host>) -> Vec<Arc<dyn Source>> {
-    LiveQuota::ALL
-        .map(|quota| Arc::new(UsageLimits::new(quota, Arc::clone(host))) as Arc<dyn Source>)
+/// Every source, in the order of the catalogue.
+pub(crate) fn all(host: &Arc<Host>) -> Vec<Arc<dyn Source>> {
+    let looked_at = LookedAt::default();
+    SourceId::ALL
+        .map(|id| source(id, Arc::clone(host), looked_at.clone()))
         .to_vec()
+}
+
+fn source(id: SourceId, host: Arc<Host>, looked_at: LookedAt) -> Arc<dyn Source> {
+    let look: fn(&Host) -> Detection = match id {
+        SourceId::ClaudeSessions => return Arc::new(ClaudeSessions::new(host)),
+        SourceId::CodexSessions => return Arc::new(CodexSessions::new(host)),
+        SourceId::OpencodeSessions => return Arc::new(OpencodeSessions::new(host)),
+        SourceId::ClaudeDesktopSessions => return Arc::new(DesktopSessions::new(host, looked_at)),
+        SourceId::CodexUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Codex, host)),
+        SourceId::ClaudeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Claude, host)),
+        SourceId::OpencodeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::OpenCode, host)),
+        SourceId::ExecutorsCapabilities => return Arc::new(ExecutorCapabilities::new(host)),
+        SourceId::RtkSavings => return Arc::new(RtkSource::new(host)),
+        SourceId::CheckoutsStatus => return Arc::new(Checkouts::new(host, looked_at)),
+        SourceId::CursorSessions => not_ported::cursor,
+        SourceId::GithubPullRequests => not_ported::pull_requests,
+        SourceId::JiraIssues => not_ported::jira_issues,
+    };
+    Arc::new(NotPorted::new(id, host, look))
+}
+
+impl Host {
+    /// Whether one of these files or directories is there, where this platform or another one keeps it.
+    fn has_any<const N: usize>(&self, paths: [fn(HarnessPaths) -> PathBuf; N]) -> bool {
+        let mut candidates = paths.iter().flat_map(|path| HarnessPaths::candidates(&self.home, path));
+        candidates.any(|path| path.exists())
+    }
+
+    fn has_used_claude(&self) -> bool {
+        self.has_any([|paths| paths.claude.projects, |paths| paths.claude.history])
+    }
+
+    fn has_used_codex(&self) -> bool {
+        self.has_any([|paths| paths.codex.sessions, |paths| paths.codex.session_index])
+    }
+
+    fn has_used_opencode(&self) -> bool {
+        self.has_any([|paths| paths.opencode.live, |paths| paths.opencode.stable])
+    }
+
+    async fn write<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, RunFailure> {
+        self.store.write(work).await.map_err(|error| match &error {
+            WriteError::Closed => RunFailure::Stopped,
+            WriteError::Store(_) => RunFailure::Failed(events::of_write(&error)),
+        })
+    }
+}
+
+/// Does work that waits for the disk, on a thread where it holds nobody up.
+async fn blocking<T: Send + 'static>(
+    source: SourceId,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, RunFailure> {
+    tokio::task::spawn_blocking(work).await.map_err(|error| {
+        if error.is_panic() {
+            report::source_panicked(source, "collector-panicked");
+            return RunFailure::Failed(events::panicked());
+        }
+        RunFailure::Stopped
+    })
 }
 
 pub(crate) trait Source: Send + Sync {
@@ -55,7 +147,8 @@ pub(crate) trait Source: Send + Sync {
 /// Sources of one lane run one after the other, and the lanes run beside each other.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Lane {
-    /// Asks a provider, and waits for it most of the time. A long scan does not keep it from being asked in time.
+    /// Asks a provider or an installed client, and waits for it most of the time. A long scan does not keep it from being
+    /// asked in time.
     Provider,
     /// Reads histories. One is enough for the disk, the processor and the memory.
     Heavy,
@@ -67,11 +160,19 @@ impl Lane {
 
 pub(crate) struct Run {
     pub(crate) cancellation: CancellationToken,
-    /// Whether it is the first run of an engine that reads the source at its cadence.
-    pub(crate) follows_a_stop: bool,
     pub(crate) progress: ProgressReport,
     /// Where the parts of the run belong that the log of events tells.
     pub(crate) within: Within,
+}
+
+impl Run {
+    /// Fails once the run is cancelled.
+    fn go_on(&self) -> Result<(), RunFailure> {
+        if self.cancellation.is_cancelled() {
+            return Err(RunFailure::Stopped);
+        }
+        Ok(())
+    }
 }
 
 /// Tells how far a run is.
@@ -98,10 +199,13 @@ pub(crate) struct RunReport {
     pub(crate) warnings: Vec<Warning>,
     /// The report may say something else now, so it is published. A quota reading never changes it.
     pub(crate) has_changed: bool,
-    /// Something is stored that was not, whether a report shows it or not.
+    /// Something was read that the store did not have, whether a report shows it or not. That the same was seen again is
+    /// nothing new.
     pub(crate) has_stored: bool,
     /// What was asked did not answer. It is asked less often while that lasts.
     pub(crate) has_to_back_off: bool,
+    /// The sources that have something to look at now which they did not know of.
+    pub(crate) wakes: Vec<SourceId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -123,11 +227,14 @@ pub(crate) struct Detection {
 
 impl Detection {
     pub(crate) fn of(is_detected: bool) -> Self {
-        let availability = if is_detected {
+        Self::with(if is_detected {
             Availability::Detected
         } else {
             Availability::NotDetected
-        };
+        })
+    }
+
+    fn with(availability: Availability) -> Self {
         Self {
             availability,
             reason: Self::reason_for(availability),

@@ -41,6 +41,10 @@ const buttonWithTextPattern = (label: string): RegExp =>
     `<button\\b(?:[^>"]|"[^"]*")*>(?:\\s|<!--[^>]*-->)*${label.replace(REGEXP_SPECIAL_CHARACTERS, '\\$&')}(?:\\s|<!--[^>]*-->)*</button>`,
     'u',
   );
+const MANUAL_TRANSFER_EXPORT_DISABLED_PATTERN = new RegExp(
+  `<button\\b(?:[^>"]|"[^"]*")*\\sdisabled(?:[^>"]|"[^"]*")*>(?:\\s|<!--[^>]*-->)*${MANUAL_TRANSFER_EXPORT_ACTION}`,
+  'u',
+);
 const SYNC_ENGINE_NOTICE_PATTERN =
   /<div[^>]*data-sync-engine-notice[^>]*>\s*<div[^>]*>\s*<p aria-live="polite"[^>]*role="status"[^>]*><\/p>\s*<p[^>]*role="alert"[^>]*><\/p>/u;
 const MANUAL_TRANSFER_NOTICE_PATTERN =
@@ -206,6 +210,18 @@ describe('Sync rendered SSR parity', () => {
     // an export, a preview or an import writes into them.
     const { body } = render(syncRoot, { props: { data: await loadFleetPageData() } });
     expect(body).toMatch(MANUAL_TRANSFER_NOTICE_PATTERN);
+  });
+
+  it('says why no export of Cursor can be imported where the server takes none in', async () => {
+    const reason = 'This server does not import Cursor exports yet.';
+    const { body } = render(syncRoot, {
+      props: { data: { ...(await loadFleetPageData()), cursorImportUnavailable: reason } },
+    });
+    expect(body).toContain(reason);
+    expect(body).toMatch(buttonWithTextPattern(MANUAL_TRANSFER_EXPORT_ACTION));
+    expect(body).not.toMatch(MANUAL_TRANSFER_EXPORT_DISABLED_PATTERN);
+    const current = render(syncRoot, { props: { data: await loadFleetPageData() } }).body;
+    expect(current).not.toContain(reason);
   });
 
   it('renders accessible byte progress and processing elapsed time', () => {

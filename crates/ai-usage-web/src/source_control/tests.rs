@@ -34,7 +34,7 @@ use crate::tests::{Server, answer_of};
 
 /// The documents of an engine, as the tests of its client have them.
 #[path = "../../../ai-usage-control/tests/support/mod.rs"]
-mod documents;
+pub(crate) mod documents;
 
 use documents::{INSTANCE, NEXT_INSTANCE, QUICK, frame, respond, status_event};
 
@@ -409,16 +409,12 @@ async fn a_request_that_is_no_command_never_reaches_the_engine() {
             "The request origin could not be verified.",
         ),
         (
-            server.request(Method::GET, COMMAND),
-            405,
-            "MethodNotAllowed",
-            "This operation requires POST.",
-        ),
-        (
-            server.request(Method::POST, EVENTS),
-            405,
-            "MethodNotAllowed",
-            "This operation requires GET.",
+            json(server.request(Method::POST, COMMAND))
+                .header("origin", "http://elsewhere.example")
+                .body(command),
+            403,
+            "CrossOriginRequest",
+            "Requests are only accepted from this application.",
         ),
     ] {
         let (answered, headers, body) = answer_of(request).await;
@@ -428,12 +424,20 @@ async fn a_request_that_is_no_command_never_reaches_the_engine() {
         assert_eq!(body["ok"], false);
         assert_eq!(
             headers.contains_key("cache-control"),
-            tag != "SourceControlCommandError"
+            !["CrossOriginRequest", "SourceControlCommandError"].contains(&tag)
         );
-        assert_eq!(headers.contains_key("allow"), status == 405);
     }
-    let foreign = json(server.request(Method::POST, COMMAND)).header("origin", "http://elsewhere.example");
-    assert_eq!(answer_of(foreign.body(command)).await.0, StatusCode::FORBIDDEN);
+    for (method, path, allowed) in [(Method::GET, COMMAND, "POST"), (Method::POST, EVENTS, "GET, HEAD")] {
+        let (status, headers, body) = answer_of(server.request(method.clone(), path)).await;
+        assert_eq!(
+            (status, &headers["allow"]),
+            (StatusCode::METHOD_NOT_ALLOWED, &allowed.parse().unwrap())
+        );
+        assert_eq!(body, json!(format!("{method} method not allowed")));
+    }
+    let refused = server.request(Method::HEAD, EVENTS).send().await.unwrap();
+    assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(refused.headers()["allow"], "GET");
     assert!(engine.commands().is_empty());
 }
 

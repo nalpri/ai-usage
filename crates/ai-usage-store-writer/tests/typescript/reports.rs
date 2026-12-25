@@ -11,7 +11,7 @@ use ai_usage_config::files::ConfigFiles;
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::served::{
-    Publication, PublicationOutcome, PublishError, ReportSettings, TrustedRevision, publish, retain,
+    Findings, Publication, PublicationOutcome, PublishError, ReportSettings, publish, retain,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -108,7 +108,7 @@ impl Machine {
     ) -> Result<Publication, PublishError<Infallible>> {
         let now = now.parse().unwrap();
         let mut writer = StoreWriter::open(&self.store(OURS), &Clock::from_environment().unwrap()).unwrap();
-        let published = publish(&mut writer, || Ok(settings()), now, &mut TrustedRevision::default())?;
+        let published = publish(&mut writer, || Ok(settings()), now, &mut Findings::default())?;
         retain(&mut writer, now).unwrap();
         Ok(published)
     }

@@ -11,6 +11,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ai_usage_config::files::ConfigFiles;
 use ai_usage_control::client::Client as Engine;
 use ai_usage_control::identity::TargetId;
 use ai_usage_domain::json_output::{canonical, sha256_hex};
@@ -32,11 +33,20 @@ use tokio_util::sync::CancellationToken;
 
 use crate::announcements::AnnouncementReader;
 use crate::announcements::tests::{page, reader};
-use crate::idle::IDLE;
+use crate::idle::{ClientConnection, IDLE, IdleListener};
 use crate::listener::application;
 use crate::pages::Pages;
 use crate::pages::tests::directory_of_pages;
-use crate::services::Services;
+use crate::services::{Places, Services};
+
+mod campaign;
+mod engine;
+mod file_import;
+mod file_transfer;
+mod report;
+mod revision;
+mod session;
+mod sync;
 
 const HISTORY: &str = "/api/v1/quota/history";
 const ANNOUNCEMENTS: &str = "/api/v1/quota/announcements";
@@ -54,7 +64,9 @@ impl Store {
         let store = Self(TempDir::new().unwrap());
         fs::set_permissions(store.0.path(), Permissions::from_mode(0o700)).unwrap();
         let connection = Connection::open(store.path()).unwrap();
-        connection.execute_batch("BEGIN").unwrap();
+        connection
+            .execute_batch("BEGIN; PRAGMA defer_foreign_keys = ON")
+            .unwrap();
         let fresh: Value = serde_json::from_str(include_str!(
             "../../ai-usage-store-writer/tests/golden/fresh-store.json"
         ))
@@ -69,13 +81,20 @@ impl Store {
             if row["store"] != name {
                 continue;
             }
-            let values: Vec<SqlValue> = row["row"].as_array().unwrap().iter().map(sql_value).collect();
             let columns: Vec<&str> = row["columns"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|column| column.as_str().unwrap())
                 .collect();
+            let values = row["row"].as_array().unwrap();
+            let values = columns.iter().zip(values).map(|(column, value)| {
+                // A cost that is unknown comes after every other, and JSON has no word for it.
+                if column.starts_with("sort_") && value.is_null() {
+                    return SqlValue::Real(f64::NEG_INFINITY);
+                }
+                sql_value(value)
+            });
             connection
                 .execute(
                     &format!(
@@ -90,7 +109,7 @@ impl Store {
         }
         connection.pragma_update(None, "user_version", 5).unwrap();
         connection
-            .execute_batch("INSERT INTO usage_store_metadata VALUES ('generation', 0); COMMIT")
+            .execute_batch("INSERT OR IGNORE INTO usage_store_metadata VALUES ('generation', 0); COMMIT")
             .unwrap();
         drop(connection);
         fs::set_permissions(store.path(), Permissions::from_mode(0o600)).unwrap();
@@ -102,8 +121,13 @@ impl Store {
     }
 
     fn change(self, statement: &str) -> Self {
-        Connection::open(self.path()).unwrap().execute_batch(statement).unwrap();
+        self.alter(statement);
         self
+    }
+
+    /// Does what a publication does while the server reads the store.
+    fn alter(&self, statement: &str) {
+        Connection::open(self.path()).unwrap().execute_batch(statement).unwrap();
     }
 }
 
@@ -114,7 +138,8 @@ fn sql_value(value: &Value) -> SqlValue {
             .as_i64()
             .map_or_else(|| SqlValue::Real(number.as_f64().unwrap()), SqlValue::Integer),
         Value::String(text) => SqlValue::Text(text.clone()),
-        Value::Bool(_) | Value::Array(_) | Value::Object(_) => panic!("no SQL value"),
+        Value::Object(bytes) => SqlValue::Blob(bytes["text"].as_str().unwrap().into()),
+        Value::Bool(_) | Value::Array(_) => panic!("no SQL value"),
     }
 }
 
@@ -124,12 +149,25 @@ fn no_engine() -> Engine {
     Engine::new(Path::new("/no-engine/rendezvous.json"), target).unwrap()
 }
 
+/// This store, and no inbox.
+fn places(database: PathBuf) -> Places {
+    Places {
+        database,
+        inbox: "/no-engine/inbox".into(),
+    }
+}
+
+/// The configuration of a home without one.
+fn no_configuration() -> ConfigFiles {
+    ConfigFiles::new(Path::new("/no-home"), Path::new("/no-installation"))
+}
+
 /// A server of its own on a port of its own. It ends with the runtime of the test.
 pub(crate) struct Server {
     client: Client,
     pub(crate) origin: String,
     /// Kept for as long as the server reads it.
-    _store: Option<Store>,
+    store: Option<Store>,
 }
 
 impl Server {
@@ -138,21 +176,54 @@ impl Server {
     }
 
     async fn start_with(database: PathBuf, announcements: AnnouncementReader, longest_read: Duration) -> Self {
+        // The golden answers are made in this zone, which is not the one of the machine that runs the tests.
+        Self::start_in("America/New_York", database, announcements, longest_read).await
+    }
+
+    async fn start_in(
+        zone: &str,
+        database: PathBuf,
+        announcements: AnnouncementReader,
+        longest_read: Duration,
+    ) -> Self {
         let clock = Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        // The golden answers are made in this zone, which is not the one of the machine that runs the tests.
-        let zone = TimeZone::get("America/New_York").unwrap();
+        let zone = TimeZone::get(zone).unwrap();
         let services = Services::new(
-            database,
+            places(database),
+            no_configuration(),
             no_engine(),
             CancellationToken::new(),
             clock,
             zone,
             announcements,
         )
+        .unwrap()
         .with_longest_read(longest_read);
         Self::serving(listener, application(Some(services), None, port), port)
+    }
+
+    /// A server that measures what the lists of Sessions take.
+    async fn measured(store: Store) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let services = Services::new(
+            places(store.path()),
+            no_configuration(),
+            no_engine(),
+            CancellationToken::new(),
+            Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
+            TimeZone::UTC,
+            reader("http://127.0.0.1:1/", || 0),
+        )
+        .unwrap()
+        .measured();
+        let started = Self::serving(listener, application(Some(services), None, port), port);
+        Self {
+            store: Some(store),
+            ..started
+        }
     }
 
     pub(crate) async fn of_demo() -> Self {
@@ -166,39 +237,103 @@ impl Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
-            directory.path().join("no-store.sqlite"),
+            places(directory.path().join("no-store.sqlite")),
+            no_configuration(),
             no_engine(),
             CancellationToken::new(),
             Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
             TimeZone::UTC,
             reader("http://127.0.0.1:1/", || 0),
-        );
+        )
+        .unwrap();
         let pages = Pages::open(directory.path()).unwrap();
         assert!(pages.is_some());
         Self::serving(listener, application(Some(services), pages, port), port)
     }
 
-    /// The commands and events of this engine, over a store that does not exist.
-    pub(crate) async fn of_engine(engine: Engine, stopping: CancellationToken) -> Self {
+    /// What this home configures, over a store that does not exist.
+    async fn of_configuration(configuration: ConfigFiles) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
-            "/no-store.sqlite".into(),
+            places("/no-store.sqlite".into()),
+            configuration,
+            no_engine(),
+            CancellationToken::new(),
+            Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
+            TimeZone::UTC,
+            reader("http://127.0.0.1:1/", || 0),
+        )
+        .unwrap();
+        Self::serving(listener, application(Some(services), None, port), port)
+    }
+
+    /// The commands and events of this engine, over a store that does not exist.
+    pub(crate) async fn of_engine(engine: Engine, stopping: CancellationToken) -> Self {
+        Self::of_engine_for(IDLE, engine, stopping).await
+    }
+
+    /// The same, which keeps a connection that is idle for this long.
+    async fn of_engine_for(idle: Duration, engine: Engine, stopping: CancellationToken) -> Self {
+        Self::beside(
+            idle,
+            places("/no-store.sqlite".into()),
+            engine,
+            stopping,
+            "http://127.0.0.1:1/",
+        )
+        .await
+    }
+
+    /// The same, which hands its files to the engine there.
+    async fn with_inbox(idle: Duration, inbox: PathBuf, engine: Engine, stopping: CancellationToken) -> Self {
+        let places = Places {
+            inbox,
+            ..places("/no-store.sqlite".into())
+        };
+        Self::beside(idle, places, engine, stopping, "http://127.0.0.1:1/").await
+    }
+
+    /// A server that keeps a connection that is idle for this long, and has its announcements from this page.
+    async fn of_feed_for(idle: Duration, feed: &str) -> Self {
+        Self::beside(
+            idle,
+            places("/no-store.sqlite".into()),
+            no_engine(),
+            CancellationToken::new(),
+            feed,
+        )
+        .await
+    }
+
+    async fn beside(idle: Duration, places: Places, engine: Engine, stopping: CancellationToken, feed: &str) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let services = Services::new(
+            places,
+            no_configuration(),
             engine,
             stopping,
             Clock::frozen(golden()["now"].as_str().unwrap().parse().unwrap()),
             TimeZone::UTC,
-            reader("http://127.0.0.1:1/", || 0),
-        );
-        Self::serving(listener, application(Some(services), None, port), port)
+            reader(feed, || 0),
+        )
+        .unwrap();
+        Self::serving_for(idle, listener, application(Some(services), None, port), port)
     }
 
     fn serving(listener: tokio::net::TcpListener, application: axum::Router, port: u16) -> Self {
+        Self::serving_for(IDLE, listener, application, port)
+    }
+
+    fn serving_for(limit: Duration, listener: tokio::net::TcpListener, application: axum::Router, port: u16) -> Self {
+        let listener = IdleListener { limit, listener };
+        let application = application.into_make_service_with_connect_info::<ClientConnection>();
         tokio::spawn(axum::serve(listener, application).into_future());
         Self {
             client: Client::builder().no_proxy().build().unwrap(),
             origin: format!("http://127.0.0.1:{port}"),
-            _store: None,
+            store: None,
         }
     }
 
@@ -206,7 +341,15 @@ impl Server {
     async fn of(store: Store) -> Self {
         let started = Self::start(store.path(), reader("http://127.0.0.1:1/", || 0)).await;
         Self {
-            _store: Some(store),
+            store: Some(store),
+            ..started
+        }
+    }
+
+    async fn of_zone(zone: &str, store: Store) -> Self {
+        let started = Self::start_in(zone, store.path(), reader("http://127.0.0.1:1/", || 0), IDLE).await;
+        Self {
+            store: Some(store),
             ..started
         }
     }
@@ -432,7 +575,7 @@ async fn no_operation_takes_a_list_for_its_request() {
     let document = serde_json::to_value(ai_usage_contract::openapi::document()).unwrap();
     for path in document["paths"].as_object().unwrap().keys() {
         for list in ["[]", "[{}]", &format!("[{RANGE}]")] {
-            let (status, _, body) = answer_of(server.post(path, list)).await;
+            let (status, _, body) = answer_of(server.post(path, list).header("origin", &server.origin)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {list}: {body}");
             assert_eq!(body["error"]["data"]["issues"][0]["path"], json!([]), "{path} {list}");
         }

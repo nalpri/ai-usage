@@ -6,9 +6,16 @@
 mod arguments;
 mod engine;
 mod error;
+mod machine;
+mod merge;
 mod output;
 mod program;
+mod projects;
 mod quota;
+mod report;
+mod snapshot;
+mod snapshot_file;
+mod stream;
 mod style;
 #[cfg(test)]
 mod tests;
@@ -30,7 +37,8 @@ use tokio_util::sync::CancellationToken;
 
 use error::CliError;
 use output::Output;
-use program::{FAILED, Program, report};
+use program::{FAILED, Program, failure_line, tell_failure};
+use style::Colours;
 
 const ENGINE: &str = "ai-usage-engine";
 
@@ -52,15 +60,17 @@ fn main() -> ExitCode {
     });
     code.unwrap_or_else(|error| {
         // Nothing was begun. There is nothing to do either when this cannot be written.
-        let _is_read = writeln!(io::stderr(), "Error: {}", CliError::Runtime(error));
+        let line = failure_line(&CliError::Runtime(error), colours_of_errors());
+        let _is_read = io::stderr().write_all(line.as_bytes());
         ExitCode::FAILURE
     })
 }
 
 async fn run() -> io::Result<ExitCode> {
     let mut signals = Signals::listen()?;
-    let (output, errors) = (Output::of(io::stdout())?, Output::of(io::stderr())?);
-    let cancelled = CancellationToken::new();
+    let (cancelled, hung_up) = (CancellationToken::new(), CancellationToken::new());
+    let output = Output::of(io::stdout(), hung_up.clone())?;
+    let errors = Output::of(io::stderr(), hung_up.clone())?;
     let arguments: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|argument| argument.to_string_lossy().into_owned())
@@ -69,34 +79,47 @@ async fn run() -> io::Result<ExitCode> {
         let program = match program(&cancelled) {
             Ok(program) => program,
             Err(error) => {
-                report(&error, &errors).await;
+                tell_failure(&error, &errors, colours_of_errors()).await;
                 return FAILED;
             }
         };
         let ended = program.run(&arguments, &output, &errors).await;
         if let Err(error) = &ended {
-            report(error, &errors).await;
+            tell_failure(error, &errors, colours_of_errors()).await;
         }
         program.log.finished().await;
         ended.unwrap_or(FAILED)
     };
     let mut ending = std::pin::pin!(ending);
     let mut heard = Vec::new();
+    // The code of the last signal, but nothing changes the one of a terminal that was closed.
+    let mut told = None;
     loop {
         tokio::select! {
             biased;
-            code = &mut ending => return Ok(ExitCode::from(heard.last().copied().unwrap_or(code))),
+            code = &mut ending => return Ok(ExitCode::from(told.unwrap_or(code))),
             code = signals.next() => {
+                if told != Some(HUNG_UP) {
+                    told = Some(code);
+                }
                 // Who asks twice in the same way does not wait for the end, whatever came in between. An engine that was
                 // started for the command goes with it.
                 if heard.contains(&code) {
-                    return Ok(ExitCode::from(code));
+                    return Ok(ExitCode::from(told.unwrap_or(code)));
                 }
                 heard.push(code);
                 cancelled.cancel();
+                if code == HUNG_UP {
+                    hung_up.cancel();
+                }
             }
         }
     }
+}
+
+fn colours_of_errors() -> Colours {
+    let [force_color, no_color] = ["FORCE_COLOR", "NO_COLOR"].map(std::env::var_os);
+    Colours::of_errors(io::stderr().is_terminal(), force_color.as_deref(), no_color.as_deref())
 }
 
 /// This process, as the environment describes it.
@@ -149,7 +172,9 @@ struct Signals {
 }
 
 impl Signals {
+    /// From here on a write past the largest file that this process may have fails like any other write.
     fn listen() -> io::Result<Self> {
+        drop(signal(SignalKind::from_raw(rustix::process::Signal::XFSZ.as_raw()))?);
         Ok(Self {
             hang_up: (!is_hang_up_ignored())
                 .then(|| signal(SignalKind::hangup()))

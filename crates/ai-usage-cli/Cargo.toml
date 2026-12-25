@@ -21,16 +21,18 @@ ai-usage-store.workspace = true
 ai-usage-work.workspace = true
 indexmap.workspace = true
 jiff.workspace = true
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "system"] }
 ryu-js.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 ai-usage-store-writer.workspace = true
+rusqlite.workspace = true
 tempfile.workspace = true
 
 [lints]

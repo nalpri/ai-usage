@@ -6,12 +6,22 @@
 //! this crate, directly or not.
 
 mod cache;
+pub mod checkouts;
+pub mod claude_sessions;
 mod codex_app_server;
 pub mod codex_sessions;
+pub mod desktop_sessions;
+pub mod executors;
+mod foreign_database;
 pub mod input;
 mod jsonl;
+pub mod local_git;
+pub mod opencode_sessions;
 mod pattern;
 pub mod quota;
+pub mod rtk_savings;
 mod session_label;
 mod session_vcs;
+mod small_files;
+pub mod ssh_config;
 pub mod warning;

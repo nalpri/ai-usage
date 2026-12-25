@@ -18,6 +18,10 @@ const STEPS_BETWEEN_LOOKS: i32 = 10_000;
 /// Reports sort tens of megabytes. With this cache and temporary tables in memory, no sort spills to the disk.
 const PAGE_CACHE_KIB: i64 = 65_536;
 
+/// What a connection that only reads keeps of the store. Several of them read at once, and the system keeps the file in
+/// memory too: with more, a server takes hundreds of megabytes and is not faster.
+const READ_CACHE_KIB: i64 = 8192;
+
 /// A read-only connection to a store, inside one transaction: every read of the snapshot sees the same state, whatever
 /// a writer commits meanwhile. Dropping it ends the transaction and closes the connection.
 ///
@@ -95,6 +99,7 @@ pub fn connect_read_only(path: &Path) -> Result<Connection, StoreFailure> {
     )?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
     use_memory_for_sorts(&connection)?;
+    connection.pragma_update(None, "cache_size", -READ_CACHE_KIB)?;
     connection.pragma_update(None, "foreign_keys", true)?;
     private_files::require_unchanged(path, identity)?;
     Ok(connection)

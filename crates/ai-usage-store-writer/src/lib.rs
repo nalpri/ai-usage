@@ -5,18 +5,24 @@
 //! store they read.
 
 mod backup;
+pub mod checkouts;
+pub mod desktop_sessions;
+pub mod executors;
 mod fleet_order;
+pub mod launches;
 mod lease;
-mod machine;
+pub mod merge;
 mod migration;
 mod private_store;
 mod projection;
 pub mod quota;
 pub mod rows;
 pub mod served;
+pub mod skills;
+pub mod work;
+pub mod work_runs;
 mod writer;
 
 pub use backup::{BackupKind, BackupManifest, StoreBackup, back_up};
 pub use lease::{LeaseError, LeaseInspection, LeaseRequest, LeaseState, WriterLease, inspect_lease};
-pub use machine::record_local_machine;
 pub use writer::StoreWriter;

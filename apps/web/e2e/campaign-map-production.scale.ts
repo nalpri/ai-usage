@@ -100,6 +100,15 @@ test('serves and pages bounded campaigns from the production SQLite revision', a
   trace.dispose();
 });
 
+test('the document tells a search without a match before a script runs', async ({ request }) => {
+  const response = await request.get('/campaigns?range=all&q=no-session-has-this');
+  expect(response.ok()).toBe(true);
+  const html = await response.text();
+  expect(html).toContain('No campaigns match this period and search.');
+  expect(html).toContain('End of results');
+  expect(html).not.toContain('Loading campaign');
+});
+
 test('opens the canonical child details from a production campaign without losing its revision', async ({
   page,
   request,

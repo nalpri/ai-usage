@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use ai_usage_domain::instant::Instant;
+use ai_usage_domain::skill_observation::Missed;
 
 use super::Reading;
 use super::files::ListedFiles;
@@ -20,6 +21,8 @@ pub(super) struct Lost {
     unknown: u64,
     unknown_types: Vec<String>,
     refused_counters: u64,
+    pub(super) skills_used: Missed,
+    pub(super) skills_offered: Missed,
 }
 
 impl Lost {
@@ -30,6 +33,8 @@ impl Lost {
             lost.oversized += session.oversized_records;
             lost.unknown += session.unknown_records;
             lost.refused_counters += session.refused_counters;
+            lost.skills_used.add(session.skills.invocations);
+            lost.skills_offered.add(session.skills.exposures);
             for name in &session.unknown_types {
                 if lost.unknown_types.len() < MAX_UNKNOWN_TYPES && !lost.unknown_types.contains(name) {
                     lost.unknown_types.push(name.clone());
@@ -149,9 +154,20 @@ impl Told<'_> {
                 last_observed_at: refused.last_at,
                 ..warning
             }),
+            rejected(
+                "skillObservationValidation",
+                lost.skills_used.rejected + lost.skills_offered.rejected,
+                &|| "what may tell of a Skill, and has no date or cannot be read".to_owned(),
+            ),
+            (lost.skills_used.is_cut || lost.skills_offered.is_cut).then(|| CollectionWarning {
+                operation: "skillObservationTruncated",
+                detail: "a file tells of more Skills than are read".to_owned(),
+                ..CollectionWarning::default()
+            }),
             self.cache_trouble.map(|trouble| CollectionWarning {
                 operation: match trouble {
-                    CacheTrouble::Unreadable => "collectionCache.unreadable",
+                    // The reference makes this one when it looks for what it holds, and the one of Claude Code when it saves it.
+                    CacheTrouble::Unmade | CacheTrouble::Unreadable => "collectionCache.unreadable",
                     CacheTrouble::Unwritable => "collectionCache.unwritable",
                 },
                 detail: "every file may be read again".to_owned(),

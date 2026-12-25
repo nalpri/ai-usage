@@ -206,14 +206,16 @@ pub struct ModelContribution {
     pub price: ApiPrice,
 }
 
+/// A sum that no counter holds is the largest number, which no row may have. So a damaged history ends in a row that is
+/// refused, and never in a small number.
 impl TokenCounts {
     pub const fn total(&self) -> u64 {
-        self.input + self.output + self.cache_read + self.cache_write
+        self.fresh().saturating_add(self.cache_read)
     }
 
     /// The tokens that were not read from the cache.
     pub const fn fresh(&self) -> u64 {
-        self.input + self.output + self.cache_write
+        self.input.saturating_add(self.output).saturating_add(self.cache_write)
     }
 }
 
@@ -249,10 +251,10 @@ impl ModelSegment {
     pub fn add(&mut self, other: &Self) {
         self.cost_approx += other.cost_approx;
         self.cost_known &= other.is_cost_known();
-        self.tok_cr += other.tok_cr;
-        self.tok_cw += other.tok_cw;
-        self.tok_in += other.tok_in;
-        self.tok_out += other.tok_out;
+        self.tok_cr = self.tok_cr.saturating_add(other.tok_cr);
+        self.tok_cw = self.tok_cw.saturating_add(other.tok_cw);
+        self.tok_in = self.tok_in.saturating_add(other.tok_in);
+        self.tok_out = self.tok_out.saturating_add(other.tok_out);
     }
 
     pub fn api_price(&self) -> Result<ApiPrice, InvalidPrice> {
@@ -309,7 +311,7 @@ impl UsageRow {
     pub fn line_delta(&self) -> Option<u64> {
         match (self.lines_added, self.lines_deleted) {
             (None, None) => None,
-            (added, deleted) => Some(added.unwrap_or(0) + deleted.unwrap_or(0)),
+            (added, deleted) => Some(added.unwrap_or(0).saturating_add(deleted.unwrap_or(0))),
         }
     }
 
@@ -323,12 +325,7 @@ impl UsageRow {
         if let Some(segments) = self.model_segments.as_ref().filter(|segments| !segments.is_empty()) {
             return segments.clone();
         }
-        let named = self.models.as_deref().unwrap_or_default();
-        let model = match named.split_first() {
-            Some((first, others)) if others.iter().any(|other| other != first) => UNSEGMENTED_MODELS,
-            Some((first, _)) => first,
-            None => &self.model,
-        };
+        let model = unsegmented_model(&self.model, self.models.as_deref().unwrap_or_default());
         vec![ModelSegment {
             cost_approx: self.cost_approx,
             cost_known: self.cost_known,
@@ -342,24 +339,7 @@ impl UsageRow {
 
     /// The work of each model of the report, in the order in which the row names them.
     pub fn contributions(&self) -> Result<Vec<ModelContribution>, InvalidPrice> {
-        let mut contributions: Vec<ModelContribution> = Vec::new();
-        for segment in self.segments() {
-            let key = group_key(&segment.model);
-            let price = segment.api_price()?;
-            if let Some(same) = contributions.iter_mut().find(|contribution| contribution.key == key) {
-                same.segment.add(&segment);
-                same.price = ApiPrice::combine([same.price, price])?;
-            } else {
-                let mut only = ModelSegment::empty(segment.model.clone());
-                only.add(&segment);
-                contributions.push(ModelContribution {
-                    key,
-                    segment: only,
-                    price,
-                });
-            }
-        }
-        Ok(contributions)
+        contributions_of(&self.segments())
     }
 
     pub fn api_price(&self) -> Result<ApiPrice, InvalidPrice> {
@@ -412,6 +392,37 @@ impl RowSource {
     }
 }
 
+/// What the work of a row is counted under when it does not tell its models apart.
+pub fn unsegmented_model<'a>(model: &'a str, named: &'a [String]) -> &'a str {
+    match named.split_first() {
+        Some((first, others)) if others.iter().any(|other| other != first) => UNSEGMENTED_MODELS,
+        Some((first, _)) => first,
+        None => model,
+    }
+}
+
+/// What the segments of one row add to the models of a report, in their order.
+pub fn contributions_of(segments: &[ModelSegment]) -> Result<Vec<ModelContribution>, InvalidPrice> {
+    let mut contributions: Vec<ModelContribution> = Vec::new();
+    for segment in segments {
+        let key = group_key(&segment.model);
+        let price = segment.api_price()?;
+        if let Some(same) = contributions.iter_mut().find(|contribution| contribution.key == key) {
+            same.segment.add(segment);
+            same.price = ApiPrice::combine([same.price, price])?;
+        } else {
+            let mut only = ModelSegment::empty(segment.model.clone());
+            only.add(segment);
+            contributions.push(ModelContribution {
+                key,
+                segment: only,
+                price,
+            });
+        }
+    }
+    Ok(contributions)
+}
+
 /// A counter, however it is written: `0`, `-0`, `0.0` and `0e0` are one number to JavaScript.
 fn count<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     let number = Number::deserialize(deserializer)?;
@@ -443,4 +454,30 @@ fn exact_count(number: &Number) -> Option<u64> {
 /// A member that is there. One that is not has the default of serde, the outer `None`.
 fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<T>>, D::Error> {
     Option::deserialize(deserializer).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Instant, ModelSegment, UsageRowInput};
+
+    #[test]
+    fn a_sum_past_all_counters_is_the_largest_number() {
+        let full = ModelSegment {
+            tok_cr: u64::MAX,
+            tok_cw: u64::MAX,
+            tok_in: u64::MAX,
+            tok_out: u64::MAX,
+            ..ModelSegment::empty("model".to_owned())
+        };
+        let mut sum = full.clone();
+        sum.add(&full);
+        assert_eq!(sum, full);
+        assert_eq!((sum.tokens().fresh(), sum.tokens().total()), (u64::MAX, u64::MAX));
+        let row = UsageRowInput {
+            lines_added: Some(u64::MAX),
+            lines_deleted: Some(1),
+            ..UsageRowInput::default()
+        };
+        assert_eq!(row.normalize(Instant::from_ms(0).unwrap()).line_delta(), Some(u64::MAX));
+    }
 }

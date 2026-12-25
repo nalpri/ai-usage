@@ -27,9 +27,13 @@ answer() {
 # Tells the test that it came this far.
 arrive() { echo > "$HOME/arrived"; }
 
+# Does nothing for as long as the test takes, whose home goes with it. A shell only runs its trap when the program that it
+# waits for has ended, and a signal that comes right before `sleep` starts does not end it. `wait` is over at once.
+stay() { while [ -d "$HOME" ]; do sleep 1 & wait $!; done; }
+
 # A descendant that ignores polite requests and holds the output of the client.
 leave_behind() {
-  (trap '' TERM; while :; do sleep 1; done) &
+  (trap '' TERM; stay) &
   echo $! >> "$HOME/processes"
 }
 

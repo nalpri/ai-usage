@@ -12,8 +12,12 @@ mod control;
 mod engine;
 mod events;
 mod executor;
+mod handed_files;
 mod maintenance;
+mod merges;
+mod own_machine;
 mod private_directory;
+mod private_file;
 mod publication;
 mod recovery;
 mod rendezvous_file;
@@ -166,7 +170,7 @@ fn until_stopped(
     } else {
         runtime.shutdown_timeout(LAST_THREADS);
     }
-    report::journal().finish_at_once();
+    report::journal().finish_at_once(std::io::stderr());
     Ok(code)
 }
 

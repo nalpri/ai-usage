@@ -5,16 +5,23 @@
 mod older_stores;
 mod rows_steps;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::fs::{self, Permissions};
+use std::ops::ControlFlow;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
 use ai_usage_domain::stored_row::RowMachine;
 use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
 use ai_usage_store::StoreErrorReason;
 use ai_usage_store_writer::StoreWriter;
-use ai_usage_store_writer::rows::import::{RowImport, import_batch};
+use ai_usage_store_writer::rows::import::{RowImport, import_batch, import_collection};
+use ai_usage_store_writer::rows::local::{list_local_rows, read_local_rows};
 use ai_usage_store_writer::rows::relabel::update_machine_label;
 use ai_usage_store_writer::rows::retire::{Retired, retire_sessions};
+use ai_usage_store_writer::rows::savings::{SavingsImport, store_savings};
 use jiff::Timestamp;
 use older_stores::{Contents, contents_of};
 use rows_steps::{Step, clock, collected};
@@ -121,11 +128,20 @@ struct Golden {
     tables: BTreeMap<String, Value>,
 }
 
-/// `typescript/rows.js` writes these sequences. To see which row differs, and not only that a table does, run
-/// `rows_typescript.rs`.
 #[test]
 fn sequences_leave_the_tables_that_the_typescript_store_left() {
-    for (sequence, line) in include_str!("golden/rows.jsonl").lines().enumerate() {
+    follow(include_str!("golden/rows.jsonl"));
+}
+
+#[test]
+fn files_of_other_machines_leave_the_tables_that_the_typescript_store_left() {
+    follow(include_str!("golden/merges.jsonl"));
+}
+
+/// `typescript/rows.js` and `typescript/merges.js` write these sequences. To see which row differs, and not only that a
+/// table does, run `rows_typescript.rs`.
+fn follow(sequences: &str) {
+    for (sequence, line) in sequences.lines().enumerate() {
         let mut store = Store::new();
         let steps: Vec<Golden> = serde_json::from_str(line).unwrap();
         for (place, golden) in steps.iter().enumerate() {
@@ -148,6 +164,45 @@ fn sequences_leave_the_tables_that_the_typescript_store_left() {
                 assert_eq!(&found, expected, "{table} after {at}");
             }
         }
+    }
+}
+
+/// As in the TypeScript store: whoever could open it since may have changed what the preview saw.
+#[test]
+fn a_file_is_not_taken_in_when_others_can_open_the_store() {
+    let made = |step: Value| Step::deserialize(step).unwrap();
+    let sequences = include_str!("golden/merges.jsonl").lines();
+    let steps = sequences.flat_map(|line| serde_json::from_str::<Vec<Value>>(line).unwrap());
+    let preview = steps
+        .filter(|golden| golden["step"]["kind"] == "preview" && golden["answer"]["inserted"].as_u64() > Some(0))
+        .map(|golden| golden["step"].clone())
+        .next()
+        .unwrap();
+    for (name, open_to_others, private) in [
+        ("usage-store.sqlite", 0o644, 0o600),
+        ("usage-store.sqlite-wal", 0o640, 0o600),
+        ("", 0o755, 0o700),
+    ] {
+        let mut store = Store::new();
+        let seen = made(preview.clone()).run(&mut store.writer);
+        let mut confirm = preview.clone();
+        confirm["kind"] = "confirm".into();
+        confirm["digest"] = seen["documentDigest"].clone();
+        confirm["token"] = seen["confirmationToken"].clone();
+        let path = store.path.parent().unwrap().join(name);
+        let mode = |mode| fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+        let before = store.contents().rows;
+        mode(open_to_others);
+        let refused = made(confirm.clone()).run(&mut store.writer);
+        assert_eq!(refused, json!({ "reason": "preview-stale" }), "{name}");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            open_to_others
+        );
+        mode(private);
+        assert_eq!(store.contents().rows, before);
+        let taken_in = made(confirm).run(&mut store.writer);
+        assert_eq!(taken_in["result"]["inserted"], seen["inserted"], "{name}");
     }
 }
 
@@ -359,24 +414,136 @@ fn a_name_of_a_machine_that_is_no_text_leaves_the_others_in_order() {
     assert_eq!(store.read::<String>(shown), ["Attic", "Desk"]);
 }
 
-/// The readers of the two counters only ask whether each is the one they know. `rows_typescript.rs` publishes both stores.
 #[test]
-fn a_pass_stores_the_same_rows_in_one_batch_or_in_many() {
+fn a_collection_is_the_same_in_one_batch_or_in_many() {
     let rows: Vec<UsageRow> = (0..9).map(|place| session(&place.to_string(), place)).collect();
     let (mut whole, mut parts) = (Store::new(), Store::new());
-    whole.import(&rows, MORNING);
-    for batch in rows.chunks(2) {
-        parts.import(batch, MORNING);
-    }
-    assert_eq!((whole.generation(), parts.generation()), (1, 5));
-    let machines = "SELECT value FROM usage_store_metadata WHERE key = 'machine_fleet_generation'";
-    assert_eq!(
-        (whole.read::<i64>(machines), parts.read::<i64>(machines)),
-        (vec![1], vec![5])
-    );
-    for table in ["usage_rows", "usage_machine_fleet_order"] {
+    let expected = whole.import(&rows, MORNING);
+    let batches = rows
+        .chunks(2)
+        .map(|batch| ControlFlow::<(), _>::Continue(batch.to_vec()));
+    let import = import_collection(&mut parts.writer, &desk(), batches, instant(MORNING)).unwrap();
+    assert_eq!(import, ControlFlow::Continue(expected));
+    for table in ["usage_rows", "usage_machine_fleet_order", "usage_store_metadata"] {
         assert_eq!(whole.rows(table), parts.rows(table));
     }
+}
+
+#[test]
+fn a_collection_that_is_given_up_leaves_the_store_as_it_was() {
+    let mut store = Store::new();
+    store.import(&[session("one", 1)], MORNING);
+    let tables = ["usage_rows", "usage_machine_fleet_order", "usage_store_metadata"];
+    let before = tables.map(|table| store.rows(table));
+    let batches = [
+        ControlFlow::Continue(vec![session("one", 2), session("two", 2)]),
+        ControlFlow::Break("told to stop"),
+        ControlFlow::Continue(vec![session("three", 2)]),
+    ];
+    let import = import_collection(&mut store.writer, &desk(), batches, instant(MORNING)).unwrap();
+    assert_eq!(import, ControlFlow::Break("told to stop"));
+    assert_eq!(tables.map(|table| store.rows(table)), before);
+}
+
+#[test]
+fn a_row_that_changed_since_it_was_listed_is_read_as_it_is_now() {
+    let mut store = Store::new();
+    store.import(
+        &["changed", "damaged", "received", "retired"].map(|id| session(id, 1)),
+        MORNING,
+    );
+    // It has the identifier of this machine, which did not observe it itself.
+    let received = "UPDATE usage_rows SET source_authority = 'portable-opaque' WHERE source_session_id = 'received'";
+    Connection::open(&store.path).unwrap().execute_batch(received).unwrap();
+    let listed = list_local_rows(&mut store.writer, "desk").unwrap();
+    let mut row_keys: Vec<String> = listed.iter().map(|version| version.row_key.clone()).collect();
+    assert_eq!(
+        row_keys,
+        ["changed", "damaged", "retired"].map(|id| format!("v1:desk:codex:{id}"))
+    );
+    assert_eq!(list_local_rows(&mut store.writer, "laptop").unwrap(), []);
+
+    store.import(&[session("changed", 2)], NEXT_HOUR);
+    let retired = ["retired".to_owned()];
+    retire_sessions(&mut store.writer, &desk(), "codex", &retired, instant(NEXT_HOUR)).unwrap();
+    let damage = "UPDATE usage_rows SET row_json = '{}' WHERE source_session_id = 'damaged'";
+    Connection::open(&store.path).unwrap().execute_batch(damage).unwrap();
+    row_keys.push("v1:desk:codex:received".to_owned());
+    let read = read_local_rows(&mut store.writer, "desk", &row_keys, |row| row.source_path().is_some()).unwrap();
+    let found: Vec<_> = read.iter().map(|(version, row)| (&*version.row_key, *row)).collect();
+    assert_eq!(
+        found,
+        [("v1:desk:codex:changed", Some(false)), ("v1:desk:codex:damaged", None)]
+    );
+    assert_ne!(read[0].0.content_hash, listed[0].content_hash);
+    assert_eq!(read[1].0, listed[1]);
+}
+
+/// The savings of a Session that was retired are kept, and no report shows them.
+#[test]
+fn savings_change_the_report_when_their_session_counts() {
+    let mut store = Store::new();
+    store.import(&[session("one", 1), session("two", 1)], MORNING);
+    retire_sessions(
+        &mut store.writer,
+        &desk(),
+        "codex",
+        &["two".to_owned()],
+        instant(MORNING),
+    )
+    .unwrap();
+    let mut save = |id: &str, saved| {
+        let savings = [(format!("v1:desk:codex:{id}"), savings(saved))];
+        let go_on = || ControlFlow::<Infallible>::Continue(());
+        let ControlFlow::Continue(done) =
+            store_savings(&mut store.writer, &savings, instant(NEXT_HOUR), go_on).unwrap();
+        (done, store.generation())
+    };
+    let done = |inserted, unchanged, updated, is_report_changed| SavingsImport {
+        inserted,
+        unchanged,
+        updated,
+        is_report_changed,
+    };
+    let (first, generation) = save("one", 5);
+    assert_eq!(first, done(1, 0, 0, true));
+    assert_eq!(save("one", 5), (done(0, 1, 0, false), generation));
+    assert_eq!(save("two", 5), (done(1, 0, 0, false), generation));
+    assert_eq!(save("one", 6), (done(0, 0, 1, true), generation + 1));
+}
+
+#[test]
+fn savings_are_stored_together_or_not_at_all() {
+    let mut store = Store::new();
+    store.import(&["one", "two", "three"].map(|id| session(id, 1)), MORNING);
+    let all = ["one", "two", "three"].map(|id| (format!("v1:desk:codex:{id}"), savings(5)));
+    let generation = store.generation();
+    let left = Cell::new(2);
+    let go_on = || {
+        left.set(left.get() - 1);
+        if left.get() == 0 {
+            return ControlFlow::Break("told to stop");
+        }
+        ControlFlow::Continue(())
+    };
+    let stored = store_savings(&mut store.writer, &all, instant(MORNING), go_on).unwrap();
+    assert_eq!(stored, ControlFlow::Break("told to stop"));
+    let refuse = "CREATE TRIGGER refused BEFORE INSERT ON usage_row_enrichments WHEN NEW.row_key LIKE '%:three'
+                  BEGIN SELECT RAISE(ABORT, 'refused'); END";
+    Connection::open(&store.path).unwrap().execute_batch(refuse).unwrap();
+    let go_on = || ControlFlow::<Infallible>::Continue(());
+    store_savings(&mut store.writer, &all, instant(MORNING), go_on).unwrap_err();
+    assert_eq!(store.rows("usage_row_enrichments").len(), 0);
+    assert_eq!(store.generation(), generation);
+
+    // One step for the report, however many Sessions have savings.
+    Connection::open(&store.path)
+        .unwrap()
+        .execute_batch("DROP TRIGGER refused")
+        .unwrap();
+    store_savings(&mut store.writer, &all, instant(MORNING), go_on).unwrap();
+    assert_eq!(store.rows("usage_row_enrichments").len(), 3);
+    assert_eq!(store.generation(), generation + 1);
 }
 
 #[test]

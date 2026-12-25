@@ -28,8 +28,16 @@ pub const LONGEST: Duration = Duration::from_secs(60);
 pub const NOTHING_LEFT: &str = "usage-engine recovery deletedRoots=0 deletedEntries=0 deletedBytes=0 \
      deletedInboxFiles=0 deletedInboxBytes=0 skippedSuspicious=0 skippedSuspiciousInboxEntries=0\n";
 
-const ACCOUNT: &str = r#"{"account":{"type":"chatgpt","email":"person@example.test","planType":"pro"}}"#;
+pub const ACCOUNT: &str = r#"{"account":{"type":"chatgpt","email":"person@example.test","planType":"pro"}}"#;
 const LIMITS: &str = r#"{"accountId":"account-one","rateLimits":{"limitId":"codex","planType":"pro","primary":{"resetsAt":1784120400,"usedPercent":20,"windowDurationMins":300}}}"#;
+
+/// What a client says of itself while its app server does something else: its version, and that nobody is signed in.
+const OF_ITSELF: &str = r#"case "$*" in
+--version) say '1.2.3'; exit ;;
+'login status') exit 1 ;;
+'auth status') say '{"loggedIn":false}'; exit 1 ;;
+esac
+"#;
 
 /// What a Codex client does that answers.
 pub fn answering() -> String {
@@ -49,16 +57,19 @@ pub fn own_words(said: &str) -> String {
 
 pub struct Machine {
     root: TempDir,
+    /// Where every program is told that the store is.
+    pub database: &'static str,
 }
 
 impl Machine {
-    /// A machine with an identity, where `client` stands for Codex and does what `behaviour` says.
+    /// A machine with an identity, where `client` stands for Codex, whose app server does what `behaviour` says.
     pub fn new(behaviour: &str) -> Self {
         let root = tempfile::Builder::new()
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .tempdir()
             .unwrap();
-        let machine = Self { root };
+        let database = "store/usage.sqlite";
+        let machine = Self { root, database };
         for directory in ["home/.config/ai-usage", "installation", "programs", "temporary"] {
             DirBuilder::new()
                 .mode(0o700)
@@ -68,16 +79,33 @@ impl Machine {
         }
         let identity = r#"{"id":"10000000-0000-4000-8000-000000000001","label":"Machine one"}"#;
         std::fs::write(machine.path("home/.config/ai-usage/machine.json"), identity).unwrap();
-        let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ai-usage-sources/tests/clients/client");
-        symlink(client.canonicalize().unwrap(), machine.path("programs/codex")).unwrap();
+        machine.install("codex");
         machine.behaves(behaviour);
         let tools = std::env::var("PATH").unwrap();
         std::fs::write(machine.path("home/tools"), format!("PATH='{tools}'\n")).unwrap();
         machine
     }
 
+    /// Lets the client stand for this program too.
+    pub fn install(&self, program: &str) {
+        let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ai-usage-sources/tests/clients/client");
+        symlink(client.canonicalize().unwrap(), self.path("programs").join(program)).unwrap();
+    }
+
     pub fn behaves(&self, behaviour: &str) {
-        std::fs::write(self.path("home/behaviour"), behaviour).unwrap();
+        self.behaves_always(&format!("{OF_ITSELF}{behaviour}"));
+    }
+
+    /// Whatever the client is asked.
+    pub fn behaves_always(&self, behaviour: &str) {
+        let noted = r#"printf '%s\n' "$(basename "$0") $*" >> "$HOME/calls""#;
+        std::fs::write(self.path("home/behaviour"), format!("{noted}\n{behaviour}")).unwrap();
+    }
+
+    /// How many conversations with the app server of Codex there were.
+    pub fn conversations(&self) -> usize {
+        let calls = self.noted("calls");
+        calls.iter().filter(|call| *call == "codex app-server --stdio").count()
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -87,7 +115,7 @@ impl Machine {
     /// Everything that says where a program keeps its files. No program gets any other variable.
     pub fn environment(&self) -> Vec<(&'static str, PathBuf)> {
         [
-            ("AI_USAGE_DATABASE_PATH", "store/usage.sqlite"),
+            ("AI_USAGE_DATABASE_PATH", self.database),
             ("AI_USAGE_ENGINE_STATE_DIR", "state"),
             ("AI_USAGE_HOME", "home"),
             ("AI_USAGE_LOG_DIR", "logs"),
@@ -149,7 +177,8 @@ impl Machine {
 
     /// Starts an engine, whatever program it is.
     pub fn start_program(&self, engine: Program) -> Engine {
-        let errors = std::fs::File::create(self.path("errors")).unwrap();
+        std::fs::write(self.path("errors"), "").unwrap();
+        let errors = std::fs::File::options().append(true).open(self.path("errors")).unwrap();
         self.start_program_with(engine, errors)
     }
 
@@ -265,8 +294,13 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The number of its process.
+    pub fn id(&self) -> u32 {
+        self.process.id()
+    }
+
     pub fn signal(&self, signal: Signal) {
-        let pid = Pid::from_raw(self.process.id().cast_signed()).unwrap();
+        let pid = Pid::from_raw(self.id().cast_signed()).unwrap();
         kill_process(pid, signal).unwrap();
     }
 
@@ -291,7 +325,7 @@ impl Engine {
         self.ended().await
     }
 
-    fn errors(&self) -> String {
+    pub fn errors(&self) -> String {
         let errors = own_words(&std::fs::read_to_string(&self.errors).unwrap());
         errors.strip_prefix(NOTHING_LEFT).unwrap_or(&errors).to_owned()
     }

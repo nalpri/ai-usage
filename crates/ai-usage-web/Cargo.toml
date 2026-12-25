@@ -14,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 ai-usage-config.workspace = true
 ai-usage-contract.workspace = true
-ai-usage-control.workspace = true
+ai-usage-control = { workspace = true, features = ["tls"] }
 ai-usage-domain.workspace = true
 ai-usage-platform.workspace = true
 ai-usage-reports.workspace = true
@@ -30,6 +30,9 @@ reqwest = { workspace = true, features = ["rustls"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# SQLite sorts tens of megabytes for a list, and the allocator of the C library keeps them in each thread that did. This one
+# takes the place of that one for SQLite too, and gives back what nobody has used for some seconds.
+tikv-jemallocator = { workspace = true, features = ["background_threads", "unprefixed_malloc_on_supported_platforms"] }
 tokio.workspace = true
 tokio-util.workspace = true
 tower.workspace = true

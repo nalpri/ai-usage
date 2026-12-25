@@ -7,6 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# For a program with TLS in it, which turns this on beside the TLS of `reqwest`. Cargo gives every program of a build the
+# features that one of them asks for, so the clients of all of them have TLS then, and TLS looks for the certificates of
+# the machine and fails where there are none. The engine speaks plain HTTP on the loopback: with this feature a client
+# trusts no certificate and looks for none. Nothing else changes.
+tls = ["reqwest/rustls"]
+
 [dependencies]
 ai-usage-config.workspace = true
 ai-usage-domain.workspace = true

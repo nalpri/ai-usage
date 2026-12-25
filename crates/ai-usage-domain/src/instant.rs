@@ -32,6 +32,11 @@ impl Instant {
         self.0
     }
 
+    /// The start of its second.
+    pub const fn whole_second(self) -> Self {
+        Self(self.0 - self.0.rem_euclid(1000))
+    }
+
     /// The difference as JavaScript gives it, negative when `earlier` is later.
     #[expect(
         clippy::cast_precision_loss,
@@ -39,6 +44,13 @@ impl Instant {
     )]
     pub fn ms_since(self, earlier: Self) -> f64 {
         (self.0 - earlier.0) as f64
+    }
+}
+
+impl From<jiff::Timestamp> for Instant {
+    fn from(timestamp: jiff::Timestamp) -> Self {
+        // A timestamp goes from the year -9999 to 9999, and a JavaScript date further both ways.
+        Self(timestamp.as_millisecond())
     }
 }
 
@@ -87,5 +99,12 @@ mod tests {
             assert_eq!(Instant::parse(text), None, "{text}");
         }
         assert_eq!(Instant::from_ms(i64::MAX), None);
+    }
+
+    #[test]
+    fn a_whole_second_is_never_later() {
+        for (ms, expected) in [(1000, 1000), (1999, 1000), (0, 0), (-1, -1000), (-1000, -1000)] {
+            assert_eq!(Instant::from_ms(ms).unwrap().whole_second().ms(), expected, "{ms}");
+        }
     }
 }

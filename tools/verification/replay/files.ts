@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { byCodeUnit, type JsonValue, sha256 } from '../digest';
 import { INNER } from '../sandbox/environment';
@@ -31,6 +31,12 @@ const RENDEZVOUS = '<home>/.config/ai-usage/engine/rendezvous.json';
 /** What keeps a second writer out. It names a process, and an engine that is killed leaves it to the next one. */
 const WRITER_LOCK = '<home>/.config/ai-usage/usage-store.sqlite.engine.lock';
 const TOLD_WITHOUT_CONTENT: ReadonlySet<string> = new Set([RENDEZVOUS, WRITER_LOCK]);
+/**
+ * The index of the log of a database of OpenCode or of RTK. SQLite draws a number at random for it and counts its readers
+ * there, so that its content says nothing. That it was made, or changed, is told, and how long it is. The database and its
+ * log are told in full.
+ */
+const INDEX_OF_A_HISTORY = /^<home>\/\.local\/share\/(?:opencode\/opencode(?:-[a-z]+)?|rtk\/history)\.db-shm$/;
 
 /** Mode bits that let the group or anybody else in. */
 const OTHERS = 0o77;
@@ -62,6 +68,9 @@ export const isPrivateFile = ({ mode, path: place }: Pick<FileRecord, 'mode' | '
   return place === CACHES || (PRIVATE_FILES.test(place) && place !== RENDEZVOUS);
 };
 
+/** Whether SQLite keeps a file for whoever has the database of another program open, a reader included. */
+export const isIndexOfLog = (place: string): boolean => INDEX_OF_A_HISTORY.test(place);
+
 const contentOf = (text: string): JsonValue =>
   text.length > MAX_CONTENT_LENGTH
     ? { length: text.length, sha256: sha256(text), start: text.slice(0, SHOWN_LENGTH) }
@@ -70,7 +79,7 @@ const contentOf = (text: string): JsonValue =>
 /** The application's own log of what it did. Written on every invocation, whatever was asked. */
 export const isLog = (file: FileRecord): boolean => file.path === '<logs>' || file.path.startsWith('<logs>/');
 
-const placeOf = (relativePath: string, places: Places): string =>
+export const placeOf = (relativePath: string, places: Places): string =>
   String(labelPlaces(path.posix.join(INNER.work, relativePath), places));
 
 /** The kind of an entry, its mode and, of a file too large to be read, its size. A link has none of its own. */
@@ -105,9 +114,13 @@ const describe = async (work: string, change: FileChange, placed: string, after:
     return { ...file, content: { unread: Number(unread) } };
   }
   // Only what the walk found to be a regular file is opened: a link could lead out of the sandbox.
-  return kind !== 'file' || TOLD_WITHOUT_CONTENT.has(placed) || isPrivateFile(file)
-    ? file
-    : { ...file, content: contentOf(await readFile(path.join(work, change.path), 'utf8')) };
+  if (kind !== 'file' || TOLD_WITHOUT_CONTENT.has(placed) || isPrivateFile(file)) {
+    return file;
+  }
+  const location = path.join(work, change.path);
+  return isIndexOfLog(placed)
+    ? { ...file, content: { length: (await stat(location)).size } }
+    : { ...file, content: contentOf(await readFile(location, 'utf8')) };
 };
 
 interface States {

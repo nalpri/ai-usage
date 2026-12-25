@@ -25,6 +25,8 @@ pub(super) struct Fake {
     pub(super) id: SourceId,
     lane: Lane,
     pub(super) is_there: AtomicBool,
+    /// Its input is there, and this engine does not collect it.
+    is_left_out: AtomicBool,
     started: AtomicUsize,
     behaviour: Behaviour,
 }
@@ -39,6 +41,7 @@ impl Fake {
             id,
             lane,
             is_there: AtomicBool::new(true),
+            is_left_out: AtomicBool::new(false),
             started: AtomicUsize::new(0),
             behaviour: Box::new(behaviour),
         })
@@ -59,6 +62,11 @@ impl Source for Fake {
     }
 
     fn detect(&self) -> Detection {
+        if self.is_left_out.load(Ordering::SeqCst) {
+            let availability = Availability::Unsupported;
+            let reason = Detection::reason_for(availability);
+            return Detection { availability, reason };
+        }
         Detection::of(self.is_there.load(Ordering::SeqCst))
     }
 
@@ -148,6 +156,7 @@ impl Default for Start {
 pub(super) struct Scheduled {
     pub(super) schedule: Schedule,
     pub(super) serving: JoinHandle<()>,
+    pub(super) closing: CancellationToken,
     pub(super) stopping: CancellationToken,
     pub(super) told: Arc<Mutex<Vec<Snapshot>>>,
     slept: Arc<Mutex<Duration>>,
@@ -175,19 +184,18 @@ impl Scheduled {
             reports,
         } = start;
         let clock = Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap());
-        let ported: Vec<SourceId> = sources.iter().map(|source| source.id).collect();
         let state = State::new(
             InstanceId::parse("engine-one").unwrap(),
-            &ported,
             &SourcePolicies::default(),
             publications,
             clock.now(),
         );
         let told = Arc::new(Mutex::new(Vec::new()));
         let slept = Arc::new(Mutex::new(Duration::from_secs(60)));
-        let stopping = CancellationToken::new();
+        let (closing, stopping) = (CancellationToken::new(), CancellationToken::new());
         let (schedule, serving) = Schedule::start(Setup {
             clock,
+            closing: closing.clone(),
             collecting,
             log,
             publish: Box::new(move |event| {
@@ -217,6 +225,7 @@ impl Scheduled {
         Self {
             schedule,
             serving,
+            closing,
             stopping,
             told,
             slept,
@@ -231,7 +240,7 @@ impl Scheduled {
         self.told.lock().unwrap().iter().map(|told| told.generation).collect()
     }
 
-    fn entry(&self, id: SourceId) -> SourceEntry {
+    pub(super) fn entry(&self, id: SourceId) -> SourceEntry {
         let told = self.told.lock().unwrap();
         entry_in(told.last().unwrap(), id).clone()
     }
@@ -300,6 +309,65 @@ async fn a_provider_that_keeps_failing_is_asked_less_often_until_it_answers() {
     is_failing.store(false, Ordering::SeqCst);
     note(4).await;
     assert_eq!(started, [2, 2, 3, 3, 4, 4, 5, 6, 7]);
+}
+
+/// It does not wait for its cadence then. One that runs is not queued for a second time.
+#[tokio::test(start_paused = true)]
+async fn a_source_that_another_one_found_something_for_runs_at_once() {
+    for collecting in [Collecting::AtItsCadence, Collecting::OnDemand] {
+        let permits = Arc::new(Semaphore::new(0));
+        let woken = held(SourceId::CheckoutsStatus, Lane::Provider, &permits);
+        let finder = Fake::new(SourceId::ClaudeDesktopSessions, Lane::Heavy, |_| {
+            let report = RunReport {
+                wakes: vec![SourceId::CheckoutsStatus],
+                ..RunReport::default()
+            };
+            Box::pin(async { Ok(report) })
+        });
+        let scheduled = Scheduled::collecting(collecting, vec![Arc::clone(&finder), Arc::clone(&woken)]).await;
+        if collecting == Collecting::OnDemand {
+            // Now it is known that it has an input.
+            permits.add_permits(1);
+            scheduled.run(woken.id).await;
+        }
+        let mut started = Vec::new();
+        for ends in [0, 1] {
+            permits.add_permits(ends);
+            pass(MOMENT).await;
+            scheduled.run(finder.id).await;
+            pass(MOMENT).await;
+            started.push(woken.started());
+        }
+        // An engine that ends does what it is asked for, and nothing else.
+        permits.add_permits(1);
+        scheduled.closing.cancel();
+        pass(MOMENT).await;
+        scheduled.run(finder.id).await;
+        pass(MOMENT).await;
+        started.push(woken.started());
+        let expected = if collecting == Collecting::AtItsCadence {
+            [1, 2, 2]
+        } else {
+            [1; 3]
+        };
+        assert_eq!(started, expected, "{collecting:?}");
+    }
+}
+
+/// Only a provider is spared: what is on this machine can be asked at its cadence.
+#[tokio::test(start_paused = true)]
+async fn a_failed_run_puts_off_the_next_one_of_a_quota_alone() {
+    for (id, runs) in [(SourceId::ClaudeUsageLimits, 3), (SourceId::ExecutorsCapabilities, 5)] {
+        let source = Fake::new(id, Lane::Provider, |_| {
+            Box::pin(async { Err(RunFailure::Failed(events::panicked())) })
+        });
+        let _scheduled = Scheduled::new(vec![Arc::clone(&source)]).await;
+        pass(MOMENT).await;
+        for _ in 0..4 {
+            pass(id.definition().cadence).await;
+        }
+        assert_eq!(source.started(), runs, "{id}");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -429,6 +497,89 @@ async fn a_schedule_that_stops_ends_its_runs_and_starts_none() {
     assert!(scheduled.schedule.ask(Demand::RunAllEnabled).await.is_err());
 }
 
+/// A command that ran when the engine was told to end still needs its sources and its report.
+#[tokio::test(start_paused = true)]
+async fn a_schedule_that_closes_only_does_what_it_is_asked_for() {
+    let permits = Arc::new(Semaphore::new(1));
+    let resting = held(SourceId::ClaudeUsageLimits, Lane::Provider, &permits);
+    let running = held(SourceId::ClaudeSessions, Lane::Heavy, &permits);
+    let scheduled = Scheduled::new(vec![Arc::clone(&resting), Arc::clone(&running)]).await;
+    pass(MOMENT).await;
+    assert!(scheduled.entry(resting.id).next_due_at.is_some());
+    scheduled.closing.cancel();
+    permits.add_permits(9);
+    pass(3 * CADENCE).await;
+    assert_eq!((resting.started(), running.started()), (1, 1));
+    let ended = scheduled.entry(running.id);
+    assert_eq!((ended.last_outcome, ended.next_due_at), (LastOutcome::Success, None));
+
+    assert_eq!(scheduled.run(resting.id).await, None);
+    assert!(scheduled.ask(Demand::Publish).await.is_empty());
+    assert_eq!(resting.started(), 2);
+}
+
+/// The report of a command is behind them in the queue, and the engine does not wait for ever.
+#[tokio::test(start_paused = true)]
+async fn what_the_engine_queued_by_itself_does_not_run_once_it_ends() {
+    for is_joined in [false, true] {
+        let permits = Arc::new(Semaphore::new(0));
+        let running = held(SourceId::ClaudeSessions, Lane::Heavy, &permits);
+        let queued = held(SourceId::CodexSessions, Lane::Heavy, &permits);
+        let scheduled = Scheduled::new(vec![Arc::clone(&running), Arc::clone(&queued)]).await;
+        pass(MOMENT).await;
+        assert_eq!((running.started(), queued.started()), (1, 0));
+        let ending = async {
+            pass(MOMENT).await;
+            scheduled.closing.cancel();
+            permits.add_permits(2);
+        };
+        if is_joined {
+            let enabling = scheduled.ask(Demand::SetEnabled(queued.id, true));
+            let (ended, ()) = tokio::join!(enabling, ending);
+            assert_eq!(ended.first().unwrap().uncollected, None);
+        } else {
+            // The command that asked for this run was stopped.
+            drop(scheduled.schedule.demand(Demand::Run(queued.id)).await);
+            let (published, ()) = tokio::join!(scheduled.ask(Demand::Publish), ending);
+            assert!(published.is_empty());
+        }
+        let entry = scheduled.entry(queued.id);
+        if is_joined {
+            assert_eq!((queued.started(), entry.last_outcome), (1, LastOutcome::Success));
+        } else {
+            assert_eq!((queued.started(), entry.last_outcome), (0, LastOutcome::NotRun));
+            assert_eq!((entry.lifecycle, entry.next_due_at), (Lifecycle::Scheduled, None));
+        }
+        let told = scheduled.told.lock().unwrap();
+        assert_eq!(told.last().unwrap().queue_depth, 0);
+    }
+}
+
+/// Whoever gave up, or was stopped by the end itself, leaves its runs in the queue.
+#[tokio::test(start_paused = true)]
+async fn what_a_command_queued_that_is_gone_does_not_run_once_the_engine_ends() {
+    let permits = Arc::new(Semaphore::new(2));
+    let running = held(SourceId::ClaudeSessions, Lane::Heavy, &permits);
+    let queued = held(SourceId::CodexSessions, Lane::Heavy, &permits);
+    let scheduled = Scheduled::new(vec![Arc::clone(&running), Arc::clone(&queued)]).await;
+    pass(MOMENT).await;
+    assert_eq!((running.started(), queued.started()), (1, 1));
+    let of_all = scheduled.schedule.demand(Demand::RunAllEnabled).await.unwrap();
+    pass(MOMENT).await;
+    assert_eq!((running.started(), queued.started()), (2, 1));
+    let ending = async {
+        pass(MOMENT).await;
+        drop(of_all);
+        scheduled.closing.cancel();
+        permits.add_permits(2);
+    };
+    let (published, ()) = tokio::join!(scheduled.ask(Demand::Publish), ending);
+    assert!(published.is_empty());
+    assert_eq!((running.started(), queued.started()), (2, 1));
+    assert_eq!(scheduled.entry(queued.id).last_outcome, LastOutcome::Success);
+    assert_eq!(scheduled.told.lock().unwrap().last().unwrap().queue_depth, 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_run_that_does_not_end_does_not_hold_the_stop_up() {
     let endless = Fake::new(SourceId::ClaudeUsageLimits, Lane::Provider, |_| {
@@ -510,32 +661,6 @@ async fn a_source_that_was_due_while_the_machine_slept_is_read_once_soon_after()
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_reading_that_was_due_for_a_cadence_was_missed_for_a_reason() {
-    let mut due = Due {
-        at: Instant::now(),
-        asleep: Duration::ZERO,
-    };
-    pass(CADENCE - MOMENT).await;
-    assert_eq!(due.miss(CADENCE, Duration::ZERO), None);
-    pass(MOMENT).await;
-    assert_eq!(due.miss(CADENCE, Duration::ZERO), Some((Miss::EngineHeldUp, 1)));
-    assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::LaneBusy, 1)));
-    due.advance(10 * CADENCE);
-    assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::MachineAsleep, 11)));
-
-    // A sleep that was over before the date has nothing to do with it, and a short one after it explains little.
-    let mut due = Due {
-        at: Instant::now() + CADENCE,
-        asleep: Duration::ZERO,
-    };
-    due.advance(CADENCE / 2);
-    pass(2 * CADENCE).await;
-    due.advance(SHORTEST_SLEEP);
-    assert_eq!(due.miss(CADENCE, Duration::ZERO), Some((Miss::EngineHeldUp, 1)));
-    assert_eq!(due.miss(CADENCE, CADENCE), Some((Miss::LaneBusy, 1)));
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_reading_during_which_the_machine_slept_is_not_made_again_at_once() {
     for slept in [100 * CADENCE, CADENCE - LOOK] {
         let permits = Arc::new(Semaphore::new(0));
@@ -580,6 +705,57 @@ async fn an_engine_for_one_command_reads_what_it_is_asked_for_and_nothing_else()
     assert_eq!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.len(), 1);
     assert!(scheduled.ask(Demand::SetEnabled(quota.id, true)).await.is_empty());
     assert_eq!(quota.started(), 2);
+
+    // Both are found and queued by one demand.
+    assert_eq!(scheduled.ask(Demand::DetectAll).await.len(), 2);
+    assert_eq!((quota.started(), sessions.started()), (3, 2));
+    // None was told together with the next one.
+    let last = scheduled.generations().last().copied().unwrap();
+    assert_eq!(scheduled.generations(), (0..=last).collect::<Vec<_>>());
+}
+
+#[tokio::test(start_paused = true)]
+async fn whoever_asks_for_a_source_that_is_not_left_out_changes_nothing() {
+    for (collecting, found) in [
+        (Collecting::OnDemand, Availability::Detected),
+        (Collecting::AtItsCadence, Availability::NotDetected),
+    ] {
+        let source = answering(|| Ok(RunReport::default()));
+        source.is_there.store(false, Ordering::SeqCst);
+        let scheduled = Scheduled::collecting(collecting, vec![Arc::clone(&source)]).await;
+        let before = scheduled.generations();
+        // An engine that collects at its cadence learns of it when it looks again.
+        source.is_there.store(true, Ordering::SeqCst);
+        let ended = scheduled.ask(Demand::Look(source.id)).await.pop().unwrap();
+        assert_eq!((ended.entry.availability, ended.uncollected), (found, None));
+        assert_eq!(scheduled.entry(source.id).availability, Availability::NotDetected);
+        assert_eq!((scheduled.generations(), source.started()), (before, 0));
+    }
+}
+
+/// Whoever is refused a report finds the reason in the status. It holds only as long as the input is there.
+#[tokio::test(start_paused = true)]
+async fn a_source_that_is_left_out_is_noted_until_its_input_is_gone() {
+    for collecting in [Collecting::OnDemand, Collecting::AtItsCadence] {
+        let source = answering(|| Ok(RunReport::default()));
+        source.is_there.store(false, Ordering::SeqCst);
+        source.is_left_out.store(true, Ordering::SeqCst);
+        let scheduled = Scheduled::collecting(collecting, vec![Arc::clone(&source)]).await;
+        let look = async || scheduled.ask(Demand::Look(source.id)).await.pop().unwrap().entry;
+        for _ in 0..2 {
+            assert!(is_left_out(&look().await), "{collecting:?}");
+            assert_eq!(scheduled.entry(source.id).availability, Availability::Unsupported);
+        }
+        source.is_left_out.store(false, Ordering::SeqCst);
+        assert_eq!(look().await.availability, Availability::NotDetected);
+        assert_eq!(scheduled.entry(source.id).availability, Availability::NotDetected);
+        assert_eq!(source.started(), 0);
+
+        // Nobody expects it once it is disabled.
+        source.is_left_out.store(true, Ordering::SeqCst);
+        scheduled.ask(Demand::SetEnabled(source.id, false)).await;
+        assert!(!is_left_out(&look().await), "{collecting:?}");
+    }
 }
 
 /// A command that ended is answered with the status, which has to know what the command did.

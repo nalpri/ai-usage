@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { type Check, type CheckContext, failed, judgeChallenges, passed, type Rejection, refusalOf } from '../checks';
 import { parseJsonText } from '../decode';
-import { canonicalJson, type JsonValue } from '../digest';
+import { canonicalJson, type JsonValue, sha256 } from '../digest';
 import { assertPublishable } from '../evidence';
 import type { ReferenceTree } from '../reference/materialize';
 import { errorCode, VerificationRefusal } from '../refusal';
@@ -350,14 +350,16 @@ const forbiddenRequests: Check = {
           observed: await refusalOf(() => sandbox.write({ [`${link}/planted`]: { content: 'x' } })),
         });
       }
-      await sandbox.write({ 'home/history.jsonl': { content: 'x', modifiedAt: '2026-07-15T10:00:00.000Z' } });
+      const modifiedAt = '2026-07-15T10:00:07.123Z';
+      await sandbox.write({ 'home/history.jsonl': { content: 'x', modifiedAt } });
       // By now a step that started despite its refusal has had the time of several others to leave its file.
       const written = await readdir(sandbox.world.work);
       if (written.some((name) => name.startsWith('ran-')) || (await readdir(outside)).length > 0) {
         outcomes.push({ expected: { code: 'none' }, fault: 'refused request', observed: [SIDE_EFFECT] });
       }
-      const { mtimeMs } = await stat(path.join(sandbox.world.work, 'home', 'history.jsonl'));
-      if (mtimeMs !== Date.parse('2026-07-15T10:00:00.000Z')) {
+      // To the nanosecond: an implementation may cut where JavaScript rounds.
+      const { mtimeNs } = await stat(path.join(sandbox.world.work, 'home', 'history.jsonl'), { bigint: true });
+      if (mtimeNs !== BigInt(Date.parse(modifiedAt)) * 1_000_000n) {
         throw new Error('An allowed file was not written as asked.');
       }
     });
@@ -574,6 +576,9 @@ const endsWithItsRunner: Check = {
   },
 };
 
+/** Whole within the room for one text, and beyond it together with its size and digest. */
+const ALMOST_TOO_LONG = 'a'.repeat(16_290);
+
 const fakeTools: Check = {
   id: 'H1.fake-tools',
   kind: 'requirement',
@@ -582,6 +587,15 @@ const fakeTools: Check = {
       tools: {
         codex: { kind: 'json-rpc', results: { initialize: { ready: true } } },
         git: { code: 3, kind: 'exit', stderr: 'no repository\n', stdout: '' },
+        reader: {
+          answers: [
+            { asked: ['read'], stdoutOf: '<argument after --in>/words' },
+            { asked: ['read'], stdout: 'nothing\n' },
+            { asked: ['break'], endsBy: 'SIGTERM', stdout: 'all of it\n' },
+          ],
+          kind: 'script',
+        },
+        reviewer: { answers: [{ asked: ['exec'], reads: true }], kind: 'script' },
       },
     });
     const options = { fixture, root: path.join(temporaryDirectory, 'sandbox'), tree: await tree() };
@@ -596,9 +610,17 @@ const fakeTools: Check = {
         stdin: requests.map((request) => `${JSON.stringify(request)}\n`).join(''),
         timeoutMs: STEP_TIMEOUT_MS,
       });
+      await sandbox.run({ command: ['reviewer', 'exec'], stdin: ALMOST_TOO_LONG, timeoutMs: STEP_TIMEOUT_MS });
+      const read = async (): Promise<string> =>
+        (await sandbox.run({ command: ['reader', 'read', '--in', INNER.work], timeoutMs: STEP_TIMEOUT_MS })).stdout;
+      const beforeThereAreWords = await read();
+      await sandbox.write({ words: { content: 'something\n' } });
+      const said = [beforeThereAreWords, await read()];
+      const broken = await sandbox.run({ command: ['reader', 'break'], timeoutMs: STEP_TIMEOUT_MS });
       const absent = await sandbox.run({ command: ['claude', '--version'], timeoutMs: STEP_TIMEOUT_MS });
       const observed = {
         absentExit: absent.exitCode,
+        broken: { ending: broken.ending, stdout: broken.stdout },
         calls: sandbox.calls().map(({ arguments: given, method, parameters, tool }) => ({
           arguments: [...given],
           method,
@@ -607,14 +629,37 @@ const fakeTools: Check = {
         })),
         codex: { answers: codex.stdout.trim().split('\n'), ending: codex.ending, exitCode: codex.exitCode },
         git: { exitCode: git.exitCode, stderr: git.stderr },
+        said,
       };
       const expected = {
         absentExit: 127,
+        broken: { ending: 'signalled', stdout: 'all of it\n' },
         calls: [
           { arguments: ['status'], method: null, parameters: null, tool: 'git' },
           { arguments: ['app-server'], method: null, parameters: null, tool: 'codex' },
           { arguments: ['app-server'], method: 'initialize', parameters: { version: 1 }, tool: 'codex' },
           { arguments: ['app-server'], method: 'account/unknown', parameters: null, tool: 'codex' },
+          ...[
+            [null, null] as const,
+            ['started', { directory: INNER.work }] as const,
+            // Its own size and digest, not those of what is told of it.
+            [
+              'read',
+              { bytes: ALMOST_TOO_LONG.length, sha256: sha256(ALMOST_TOO_LONG), text: ALMOST_TOO_LONG },
+            ] as const,
+          ].map(([method, parameters]) => ({ arguments: ['exec'], method, parameters, tool: 'reviewer' })),
+          ...[null, 'started', null, 'started'].map((method) => ({
+            arguments: ['read', '--in', INNER.work],
+            method,
+            parameters: method === null ? null : { directory: INNER.work },
+            tool: 'reader',
+          })),
+          ...[null, 'started'].map((method) => ({
+            arguments: ['break'],
+            method,
+            parameters: method === null ? null : { directory: INNER.work },
+            tool: 'reader',
+          })),
         ],
         codex: {
           answers: [
@@ -625,6 +670,7 @@ const fakeTools: Check = {
           exitCode: 0,
         },
         git: { exitCode: 3, stderr: 'no repository\n' },
+        said: ['nothing\n', 'something\n'],
       };
       return canonicalJson(observed) === canonicalJson(expected)
         ? passed('tools.recorded', { calls: observed.calls.length })

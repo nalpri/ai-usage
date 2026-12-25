@@ -3,10 +3,13 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use std::{fmt, thread};
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::aside::aside;
 use crate::event_log::Console;
@@ -15,7 +18,8 @@ use crate::event_log::Console;
 const WAITING: usize = 256;
 /// How long the end of the program waits for its last lines to be read.
 const LAST_LINES: Duration = Duration::from_secs(1);
-/// The same once somebody asked twice for the end: enough for whoever reads to get the line that says so.
+/// The same once somebody asked twice for the end, when standard error is full: a reader who is only late still gets the
+/// line that says so.
 const LAST_LINE: Duration = Duration::from_millis(200);
 /// How long a pipe that does not block is left alone when it is full.
 const LOOK_AGAIN: Duration = Duration::from_millis(10);
@@ -101,9 +105,9 @@ impl Journal {
         self.wait(LAST_LINES);
     }
 
-    /// The same for somebody who does not want to wait.
-    pub fn finish_at_once(&self) {
-        self.wait(LAST_LINE);
+    /// The same for somebody who does not want to wait. The lines go to `output`.
+    pub fn finish_at_once(&self, output: impl AsFd) {
+        self.wait(last_patience(output));
     }
 
     /// The same as [`Journal::finish`] for a program that listens to signals meanwhile.
@@ -119,6 +123,16 @@ impl Journal {
 
     fn lines(&self) -> MutexGuard<'_, VecDeque<Line>> {
         self.lines.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Only somebody who does not read makes the last wait a short one. Where a line has room it is written, but a busy host can
+/// take longer than [`LAST_LINE`] for that.
+fn last_patience(output: impl AsFd) -> Duration {
+    let mut output = [PollFd::new(&output, PollFlags::OUT)];
+    match poll(&mut output, Some(&Timespec::default())) {
+        Ok(0) => LAST_LINE,
+        _ => LAST_LINES,
     }
 }
 
@@ -177,6 +191,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_an_output_that_takes_no_more_is_given_up_early() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let file = std::fs::File::create(directory.path().join("errors")).unwrap();
+        assert_eq!(last_patience(file), LAST_LINES);
+        let (read, mut write) = io::pipe().unwrap();
+        assert_eq!(last_patience(&write), LAST_LINES);
+        rustix::io::ioctl_fionbio(&write, true).unwrap();
+        while write.write(&[b'.'; 4096]).is_ok() {}
+        assert_eq!(last_patience(&write), LAST_LINE);
+        drop(read);
+        // Then a line fails, and nobody waits for it.
+        assert_eq!(last_patience(&write), LAST_LINES);
+    }
+
     /// Takes so many bytes at each call, or fails.
     struct Broken {
         answers: std::vec::IntoIter<Result<usize, io::ErrorKind>>,
@@ -232,7 +261,7 @@ mod tests {
             assert_eq!(journal.copy(line(index).trim_end()), index < WAITING);
         }
         // The end of the process does not wait for ever either.
-        journal.finish_at_once();
+        journal.wait(LAST_LINE);
         assert_eq!(journal.lines().len(), WAITING);
         assert!(heard.try_recv().is_err());
 

@@ -7,7 +7,10 @@
 
 mod support;
 
-use ai_usage_config::catalogue::{SourceGroup, SourceId};
+use std::fs::File;
+use std::time::{Duration, Instant, SystemTime};
+
+use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::command::Command;
 use ai_usage_control::error::ErrorCode;
 use ai_usage_control::event::Payload;
@@ -18,18 +21,21 @@ use ai_usage_control::source_control::{Availability, LastOutcome, Lifecycle, Pol
 use ai_usage_store::StoreSnapshot;
 use rustix::process::Signal;
 use serde_json::{Value, json};
-use support::{LONGEST, Machine, answering};
+use support::{ACCOUNT, LONGEST, Machine, answering};
 use tokio_util::sync::CancellationToken;
 
 const CODEX: SourceId = SourceId::CodexUsageLimits;
 const FAILED: &str = "Usage engine failed to start or complete its command.\nusage-engine startupFailureKind=";
 /// A client that asks for nothing, ignores polite requests, and so does what it started.
-const STUBBORN: &str = "trap '' TERM; leave_behind; arrive; while :; do sleep 1; done";
+const STUBBORN: &str = "trap '' TERM; leave_behind; arrive; stay";
 
 #[tokio::test]
-async fn a_quota_is_read_and_stored_and_leads_to_no_report() {
+async fn a_quota_and_the_clients_are_read_and_stored_and_lead_to_no_report() {
     let machine = Machine::new(&answering());
     let engine = machine.serve().await;
+    let entry = machine.ran(SourceId::ExecutorsCapabilities).await;
+    assert_eq!(entry.last_outcome, LastOutcome::Success, "{entry:?}");
+    assert_eq!((entry.input_count, entry.output_count), (Some(2), Some(2)));
     let entry = machine.ran(CODEX).await;
     assert_eq!(entry.last_outcome, LastOutcome::Success, "{entry:?}");
     assert_eq!((entry.input_count, entry.output_count), (Some(1), Some(1)));
@@ -42,12 +48,10 @@ async fn a_quota_is_read_and_stored_and_leads_to_no_report() {
     assert_eq!((publication.requested_generation, publication.dirty_generation), (0, 0));
     assert_eq!(status.store_schema_version, Some(5));
     for entry in &status.source_control.sources {
-        let expected = if entry.id == CODEX {
+        let expected = if [CODEX, SourceId::ExecutorsCapabilities].contains(&entry.id) {
             Availability::Detected
-        } else if entry.id.definition().group == SourceGroup::ProviderUsage {
-            Availability::NotDetected
         } else {
-            Availability::Unsupported
+            Availability::NotDetected
         };
         assert_eq!(entry.availability, expected, "{}", entry.id);
     }
@@ -74,31 +78,30 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     let opened = changes.next().await;
     assert!(opened.is_ok_and(|event| matches!(event.payload, Payload::Status(_))));
 
-    let asked = machine.noted("processes").len();
-    let sessions = SourceId::ClaudeSessions;
+    let asked = machine.conversations();
+    let savings = SourceId::RtkSavings;
+    let report = Command::CollectFreshReport {
+        harness: None,
+        include_cursor: true,
+    };
     // How many sources the answer tells, with the report that is served.
+    let disabling = Command::SetSourceEnabled {
+        enabled: false,
+        source_id: SourceId::CursorSessions,
+    };
     for (command, expected) in [
         (Command::RunSource { source_id: CODEX }, Ok(None)),
-        // Not collected yet, and not written yet.
-        (
-            Command::RunSource { source_id: sessions },
-            Err(ErrorCode::CommandFailed),
-        ),
-        (
-            Command::SetMachineLabel {
-                label: "Another name".into(),
-            },
-            Err(ErrorCode::CommandFailed),
-        ),
+        // There is nothing to collect.
+        (Command::RunSource { source_id: savings }, Err(ErrorCode::CommandFailed)),
         (Command::Publish, Ok(Some(0))),
-        // Three harnesses and the savings, none of which this engine has yet.
-        (
-            Command::CollectFreshReport {
-                harness: None,
-                include_cursor: false,
-            },
-            Err(ErrorCode::CommandFailed),
-        ),
+        // Four harnesses and the savings.
+        (report.clone(), Ok(Some(5))),
+        // From here on there are Sessions that this engine does not collect yet.
+        (Command::DetectAll, Ok(None)),
+        (report.clone(), Err(ErrorCode::CommandFailed)),
+        // Nobody expects those of a source that is disabled.
+        (disabling, Ok(None)),
+        (report, Ok(Some(5))),
         (Command::CollectFreshQuota, Ok(Some(3))),
     ] {
         let client = &client;
@@ -115,6 +118,11 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             assert_eq!(output, Output::None);
             None
         };
+        if command == Command::DetectAll {
+            let histories = machine.path("home/.config/Cursor/User/globalStorage");
+            std::fs::create_dir_all(&histories).unwrap();
+            std::fs::write(histories.join("state.vscdb"), "").unwrap();
+        }
         let run = Execution::new(command.clone(), 5);
         let ended = client.complete(&run, &CancellationToken::new()).await;
         let ended = match ended {
@@ -136,14 +144,40 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         };
         assert_eq!(outcome, expected, "{command:?}");
     }
-    assert_eq!(machine.noted("processes").len(), asked + 2);
-    let failure = |command: &str, reason: &str| format!("usage-engine commandFailure={command} reason={reason}\n");
-    let said = [
-        failure("run-source", "source-not-collected"),
-        failure("set-machine-label", "configuration-not-writable"),
-        failure("collect-fresh-report", "not-ported"),
-    ];
-    assert_eq!(engine.stop().await, (Some(0), said.concat()));
+    assert_eq!(machine.conversations(), asked + 3);
+    let said = "usage-engine commandFailure=collect-fresh-report reason=not-ported\n";
+    assert_eq!(engine.stop().await, (Some(0), said.to_owned()));
+}
+
+/// The engine that serves noted that a history is there which it does not collect.
+#[tokio::test]
+async fn a_history_that_is_gone_refuses_no_report() {
+    let machine = Machine::new(&answering());
+    let history = machine.path("home/.config/Cursor/User/globalStorage/state.vscdb");
+    std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+    std::fs::write(&history, "").unwrap();
+    let engine = machine.serve().await;
+    let report = async || {
+        let command = Command::CollectFreshReport {
+            harness: None,
+            include_cursor: true,
+        };
+        let run = Execution::new(command, 5);
+        let ended = machine.client().complete(&run, &CancellationToken::new()).await;
+        ended.map(|_| ()).map_err(|error| error.code())
+    };
+    for _ in 0..2 {
+        assert_eq!(report().await, Err(ErrorCode::CommandFailed));
+    }
+    std::fs::remove_file(history).unwrap();
+    assert_eq!(report().await, Ok(()));
+    let sources = machine.status().await.source_control.sources;
+    let left_out = sources
+        .iter()
+        .find(|entry| entry.id == SourceId::CursorSessions)
+        .unwrap();
+    assert_eq!(left_out.availability, Availability::NotDetected);
+    assert_eq!(engine.stop().await.0, Some(0));
 }
 
 #[tokio::test]
@@ -179,13 +213,13 @@ async fn a_source_stays_disabled_until_somebody_enables_it() {
     assert_eq!((entry.policy, entry.next_due_at), (Policy::Disabled, None));
     assert_eq!(engine.stop().await, (Some(0), String::new()));
 
-    let asked = machine.noted("processes").len();
+    let asked = machine.conversations();
     let engine = machine.serve().await;
     assert_eq!(shown().await.policy, Policy::Disabled);
-    assert_eq!(machine.noted("processes").len(), asked);
+    assert_eq!(machine.conversations(), asked);
     // It runs at once, and whoever enabled it waits for that.
     assert_eq!(set(true).await, Ok(Output::None));
-    assert_eq!(machine.noted("processes").len(), asked + 1);
+    assert_eq!(machine.conversations(), asked + 1);
     assert_eq!(kept()["sourcePolicies"], json!({"rtk.savings": {"enabled": false}}));
 
     // What cannot be read is not written over, and the source stays as it is.
@@ -193,8 +227,7 @@ async fn a_source_stays_disabled_until_somebody_enables_it() {
     assert_eq!(set(false).await, Err(ErrorCode::CommandFailed));
     assert_eq!(shown().await.policy, Policy::Enabled);
     assert_eq!(std::fs::read(&config).unwrap(), b"{");
-    let said = "usage-engine commandFailure=set-source-enabled reason=configuration-refused\n";
-    assert_eq!(engine.stop().await, (Some(0), said.to_owned()));
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
 
 #[tokio::test]
@@ -217,11 +250,8 @@ async fn a_provider_that_gives_no_answer_is_a_warning() {
     assert_eq!((entry.last_outcome, entry.input_count), (LastOutcome::Success, Some(1)));
     let (code, said) = engine.stop().await;
     assert_eq!(code, Some(0));
-    assert!(
-        said.starts_with("usage-engine sourceFailure=codex.usage-limits reason="),
-        "{said}"
-    );
-    assert_eq!(said.lines().count(), 1);
+    // The status told it, and no run failed.
+    assert_eq!(said, "");
 }
 
 #[tokio::test]
@@ -231,6 +261,29 @@ async fn an_engine_that_stops_takes_its_clients_with_it() {
     machine.has("home/arrived").await;
     assert_eq!(engine.stop().await, (Some(0), String::new()));
     machine.has_no_client_left().await;
+}
+
+/// Whichever question the client does not answer, when it is asked for itself and not for a quota.
+#[tokio::test]
+async fn an_engine_that_stops_does_not_wait_for_what_a_client_says_of_itself() {
+    for question in ["--version", "login status"] {
+        let machine = Machine::new("");
+        machine.behaves_always(&format!(
+            "case \"$*\" in
+            '{question}') trap '' TERM; leave_behind; arrive; stay ;;
+            --version) say 1.2 ;;
+            esac"
+        ));
+        let engine = machine.serve().await;
+        machine.has("home/arrived").await;
+        let asked_at = Instant::now();
+        assert_eq!(engine.stop().await, (Some(0), String::new()), "{question}");
+        assert!(asked_at.elapsed() < Duration::from_secs(4), "{question}");
+        machine.has_no_client_left().await;
+        let store = rusqlite::Connection::open(machine.path("store/usage.sqlite")).unwrap();
+        let count = "SELECT count(*) FROM executor_observations";
+        assert_eq!(store.query_row(count, [], |row| row.get::<_, u32>(0)).unwrap(), 0);
+    }
 }
 
 #[tokio::test]
@@ -260,9 +313,39 @@ async fn an_engine_that_was_killed_is_replaced() {
     let machine = Machine::new(&answering());
     let killed = machine.serve().await;
     let before = machine.status().await;
+    let id = killed.id();
     killed.signal(Signal::KILL);
     killed.ended().await;
     assert!(machine.path("state/rendezvous.json").exists());
+    // It may have been writing an event, and then it leaves the lock of the log. That one counts for half a minute, during
+    // which another engine says that it writes none. This one comes later.
+    let lock = machine.path("logs/wide-events.lock");
+    std::fs::write(&lock, format!("{id}\n0\n")).unwrap();
+    let left = File::options().write(true).open(&lock).unwrap();
+    left.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    let next = machine.serve().await;
+    assert_ne!(machine.status().await.instance_id(), before.instance_id());
+    assert_eq!(next.stop().await, (Some(0), String::new()));
+    assert!(!lock.exists());
+}
+
+/// The store has to be its own alone when it takes the write-ahead log away at its end.
+#[tokio::test]
+async fn an_engine_whose_store_is_open_elsewhere_ends_with_an_error_and_is_replaced() {
+    let machine = Machine::new(&answering());
+    let engine = machine.serve().await;
+    let before = machine.status().await;
+    // It read once, and does nothing any more.
+    let store = rusqlite::Connection::open_with_flags(
+        machine.path("store/usage.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let count = "SELECT count(*) FROM usage_rows";
+    assert_eq!(store.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    let unfinished = format!("usage-engine cleanupFailure=runtime\n{FAILED}startup-failure\n");
+    assert_eq!(engine.stop().await, (Some(1), unfinished));
+    drop(store);
     let next = machine.serve().await;
     assert_ne!(machine.status().await.instance_id(), before.instance_id());
     assert_eq!(next.stop().await, (Some(0), String::new()));
@@ -329,6 +412,44 @@ async fn a_command_that_a_stop_ends_is_told_so() {
     let (told, stopped) = tokio::join!(tokio::time::timeout(LONGEST, told), engine.stop());
     assert_eq!(told, Ok(Err(ErrorCode::Aborted)));
     assert_eq!(stopped, (Some(0), String::new()));
+}
+
+/// The engine waits for a command that changed something, and that one for a source. Neither waits for ever.
+#[tokio::test]
+async fn a_source_that_does_not_end_keeps_no_engine() {
+    // Each answer comes in time, so the client is given up long after the engine is told to end, also on a slow machine.
+    let answers = format!(
+        "sleep 10; say '{{\"id\":1,\"result\":{{}}}}'; ask; ask; sleep 10; say '{{\"id\":2,\"result\":{ACCOUNT}}}'"
+    );
+    let machine = Machine::new(&format!("trap '' TERM; leave_behind; arrive; ask; {answers}; stay"));
+    let engine = machine.serve().await;
+    machine.has("home/arrived").await;
+    let enabling = Command::SetSourceEnabled {
+        enabled: true,
+        source_id: CODEX,
+    };
+    let client = machine.client();
+    let mut changes = client.changes();
+    assert!(matches!(changes.next().await.unwrap().payload, Payload::Status(_)));
+    let admitted = client.execute(&enabling, &CommandId::random()).await;
+    assert!(admitted.is_ok_and(|result| result.admission.is_ok()));
+    // It has changed the configuration, and waits for the source.
+    machine.has("home/.config/ai-usage/config.json").await;
+    let told = Instant::now();
+    engine.signal(Signal::TERM);
+    // Whoever asked for it is told so before the engine is gone.
+    let ended = async {
+        loop {
+            if let Payload::CommandCompleted(completion) = changes.next().await.unwrap().payload {
+                break completion.outcome.map_err(|error| error.code);
+            }
+        }
+    };
+    let ended = tokio::time::timeout(LONGEST, ended).await;
+    assert_eq!(ended, Ok(Err(ErrorCode::CommandFailed)));
+    assert_eq!(engine.ended().await, (Some(0), String::new()));
+    assert!(told.elapsed() < LONGEST / 2, "{:?}", told.elapsed());
+    machine.has_no_client_left().await;
 }
 
 #[tokio::test]

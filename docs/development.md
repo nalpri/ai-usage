@@ -110,6 +110,7 @@ Set by tooling; do not set by hand:
 | `AI_USAGE_PRODUCTION_SMOKE`, `AI_USAGE_CODEX_FIXTURE_LOG` | The production smoke and the runtime I/O measurement |
 | `AI_USAGE_PRODUCTION_E2E_*`, `AI_USAGE_*_E2E`, `AI_USAGE_*_RECORD`, `AI_USAGE_NATIVE_CODEX_*`, `AI_USAGE_CODEX_NATIVE_REFUSAL`, `AI_USAGE_PLAN073_SMOKE_DIR`, `AI_USAGE_WORK_CAPTURES_DIR`, `AI_USAGE_SESSION_BENCHMARK_OUTPUT` | The browser suites and their fixtures (`apps/web/playwright.*.config.ts`, `apps/web/e2e/`) |
 | `AI_USAGE_STATIC_E2E_CANDIDATE` | Whoever runs the browser suite of the static pages: the candidate it opens |
+| `AI_USAGE_STATIC_E2E_APPLICATION` | The same person: `TypeScript` opens the application in use in the place of the candidate |
 
 ## Implementation choices
 
@@ -224,13 +225,14 @@ bun run check:rust    # crate boundaries, rustfmt, Clippy with warnings denied
 bun run test:rust
 ```
 
-The tests below share the engine lease and one store with the TypeScript application, so
-they need its dependencies. `bun run test:rust` leaves them out and CI runs them:
+The tests below run the TypeScript application or share a store with it, so they need its
+dependencies. `bun run test:rust` leaves them out and CI runs them:
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 cargo test --package ai-usage-store-writer --test typescript -- --include-ignored
 cargo test --package ai-usage-store-writer --test rows_typescript -- --include-ignored
+cargo test --package ai-usage-web --test compare -- --ignored
 ```
 
 The second one does random operations on random stores in both languages, and
@@ -241,6 +243,35 @@ compares every table after each. A failure prints the `SEED` to set again, and
 ```sh
 bun crates/ai-usage-store-writer/tests/typescript/rows.js golden
 ```
+
+After a change to `packages/usage-store/src/peer-merge.ts`, or to what
+`/api/manual-merge/upload` answers:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/merges.js golden
+bun crates/ai-usage-web/tests/golden/merge-upload.js
+cargo test --package ai-usage-engine --test live -- --ignored
+```
+
+After a change to `work-thread-branches.ts` there, or to what it uses of the other
+`work-thread-*.ts`, write the cases of its rules again and compare random stores:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/branches.js golden
+cargo test --package ai-usage-store-writer --test branches -- --include-ignored
+```
+
+After a change to `session-launch-edge-store.ts` there:
+
+```sh
+bun crates/ai-usage-store-writer/tests/golden/make-launches.js
+cargo test --package ai-usage-store-writer --test launches -- --include-ignored
+```
+
+The one of `ai-usage-web` publishes synthetic stores, starts both web servers and asks
+each the same questions about reports and Sessions. `SEED` makes other stores and
+questions, `COUNT` more of them. The expected values that `test:rust` checks come from
+`crates/ai-usage-web/tests/golden/sessions.js` and `report.js` there.
 
 Tests may unwrap (`clippy.toml`). A function shared by the tests of a file in
 `tests/` is not a test to Clippy, so such a file allows `unwrap_used` itself.
@@ -281,6 +312,84 @@ bun crates/ai-usage-sources/tests/golden/make-codex-sessions.js
 cargo test -p ai-usage-sources --test codex_sessions -- --include-ignored
 ```
 
+The Skills that a Session was offered, and the ones that its commands read
+(`packages/local-machine/src/codex-skill-observation.ts`), are compared with it. A command that shows a rule about them
+belongs in `codex-fixed-skills.js`. The commands that read files, and what their flags take, are the table in
+`codex_sessions/skills/flags.rs`: a command with a flag that is not in it tells of no Skill.
+
+`opencode_sessions` does the same for homes with databases of OpenCode. A home of your own belongs in
+`opencode-fixed-homes.js`, and the engine keeps what it read of a database with its price here too:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-opencode-homes.js
+cargo test -p ai-usage-sources --test opencode_sessions -- --include-ignored
+```
+
+The transcripts of Claude Code have the same two commands. `SEED` and
+`TRANSCRIPTS` choose the generated ones. A transcript that shows a rule of its
+own belongs in `claude-fixed-transcripts.js`, which is always read:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-claude-transcripts.js
+cargo test -p ai-usage-sources --test claude_transcripts -- --include-ignored
+```
+
+`claude_sessions` does the same for whole homes, with `SEED` and `HOMES`. A home of your own belongs in
+`claude-fixed-homes.js`:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-claude-homes.js
+cargo test -p ai-usage-sources --test claude_sessions -- --include-ignored
+```
+
+The engine keeps what it read of each transcript, with its price. After a change of what is read, or of the prices in
+`ai-usage-domain`, raise `CACHE_VERSION` in `claude_sessions.rs`. A test fails until that is done for the prices.
+
+The registry of Claude Desktop is compared from its files to the rows of the store, over several looks at each.
+`SEED` and `REGISTRIES` choose the random ones. A case for a rule belongs in `desktop-registry-cases.js`:
+
+```sh
+bun crates/ai-usage-engine/tests/golden/make-desktop-registries.js golden
+cargo test -p ai-usage-engine --test desktop_registries -- --include-ignored
+```
+
+The Skills that the Sessions used are read with the transcripts, and `claude-fixed-skills.js` has the rules about them.
+What the store keeps of them (`packages/usage-store/src/skill-observation-store.ts`) is compared after each of many
+passes. `SEED` chooses other passes:
+
+```sh
+bun crates/ai-usage-store-writer/tests/golden/make-skills.js
+cargo test -p ai-usage-store-writer --lib skills -- --include-ignored
+```
+
+What the installed clients say of themselves (`packages/local-collectors/src/executor-observations.ts`) is
+asked of stand-ins, and stored by both applications (`packages/usage-store/src/executor-observation-store.ts`).
+`SEED` chooses other observations to store:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-executors.js
+bun crates/ai-usage-store-writer/tests/golden/make-executors.js
+cargo test -p ai-usage-sources -p ai-usage-store-writer --test executors -- --include-ignored
+```
+
+What Git answers about a checkout (`packages/local-collectors/src/checkout-status.ts`) is read, and the looks are stored
+(`packages/usage-store/src/work-fact-store.ts`). `SEED` chooses other answers and other looks:
+
+```sh
+bun crates/ai-usage-sources/tests/golden/make-checkout-answers.js
+bun crates/ai-usage-store-writer/tests/golden/make-checkout-looks.js
+cargo test -p ai-usage-sources --lib checkouts -- --include-ignored
+cargo test -p ai-usage-store-writer --test checkouts -- --include-ignored
+```
+
+And the sentences that the state of a source says of a warning, from
+`packages/usage-engine-runtime/src/source-warnings.ts`:
+
+```sh
+bun crates/ai-usage-engine/tests/golden/make-source-warnings.js
+cargo test -p ai-usage-engine --bin ai-usage-engine warnings
+```
+
 Build the candidate into a directory of its own, always in release mode:
 
 ```sh
@@ -302,22 +411,27 @@ interruption points and the seams of the
 `ai-usage-engine` has the modes of the TypeScript engine: `serve`, `once`, `check`
 and `backup`. A command of a part that is not ported fails, with
 `usage-engine commandFailure=<command> reason=not-ported` on standard error.
+So does the collection of a report on a machine with a history that the engine does
+not collect yet. Its source is `unsupported` then, and `not-detected` where there is
+nothing to collect.
 
-When the quota of a provider is old, the journal of the engine says why:
+Why any other command, publication or run of a source failed is in the
+[log of events](architecture.md#reading-the-logs), as with the TypeScript engine.
+
+These lines on standard error are only of this engine:
 
 | Line on standard error | What happened |
 | --- | --- |
-| `usage-engine sourceFailure=<source> reason=<word>` | The provider was asked. It gave no answer that can be used, or the store refused it. |
-| `usage-engine sourceMissed=<source> reason=engine-stopped cadences=<n>` | No engine ran when `n` readings were due, or the source was disabled then. |
-| `… reason=machine-asleep …` | The machine was suspended for most of the delay. |
-| `… reason=lane-busy …` | Another provider was still being asked. |
-| `… reason=engine-held-up …` | The engine came late for another reason. |
+| `usage-engine sourceFailure=<source> reason=<word>` | A defect of the engine ended a run of any source, or the look for its input: the word ends in `panicked`. |
+| `usage-engine commandFailure=<command> reason=panicked`, `usage-engine publicationFailure=panicked` | A defect of the engine ended a command, or a publication. |
+| `usage-engine publicationFailure=invalid-input detail=<text>` | The store has more Sessions than a report may. The text says how many. |
 
-Missed readings are not repeated. One reading follows soon after.
+When the quota of a provider is old, the state of its source on `/sources` says whether the provider gave an
+answer that can be used. Readings that were due while the machine slept, or while no engine ran, are not repeated.
+One reading follows soon after.
 
 `crates/parity.json` lists the scenarios of the harness the candidate claims to
-pass. CI will compare the candidate with the reference on each of them once the
-harness has its `candidate` operation; until then a claim fails the job. CI also
+pass. CI compares the candidate with the reference on each of them. CI also
 refuses a change that withdraws a claim, judged by the checker of the reviewed
 revision. A change limited to the Rust workspace runs only the Rust jobs.
 
@@ -363,6 +477,15 @@ checkout, with a script in the place of the Codex client:
 
 ```sh
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
+```
+
+The scenarios about the Overview, the Observatory, campaigns, the machines and what
+the server refuses hold for the application in use too. After `bun run build`, this
+opens them there. It tells whether an expectation is the application's or only that of its port:
+
+```sh
+AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
+  bun run --cwd apps/web test:e2e-static campaigns observatory overview refused sync
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

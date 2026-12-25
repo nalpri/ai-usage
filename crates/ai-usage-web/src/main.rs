@@ -22,8 +22,18 @@
 //! - A date in an answer of the public page is one of ISO 8601 or of RFC 2822. The other server also reads the older form
 //!   of HTTP, `Wednesday, 15-Jul-26 13:00:00 GMT`, and refuses the names of zones that RFC 2822 does not know, which count
 //!   as UTC here.
+//! - Half of a surrogate pair is read as U+FFFD. So a stored text with one in it is answered with that character, and a
+//!   question with one has the fingerprint, and takes the cursors, of the same question with that character.
+//! - The days of an Overview without its advanced part, and the days and hours of `report.activityRange`, are those of the
+//!   zone, whatever the year. Before 1970 and after 2037 the other server takes the clock changes of another year for them,
+//!   but not for the advanced part.
+//! - The clocks of a zone are not known after 9999-12-30T22:00Z. `report.focusedOverview` reads a later bound with the
+//!   offset of that moment. `report.activityRange` leaves a later Session out, and fails when every Session is asked for.
+//!   About a report that was made after the year 9999 it answers for a period that has an end, where the other server fails.
+//! - With `AI_USAGE_PERF` the size of what the pages carry of the answers is always zero, for they are files and carry none.
+//!   A demo measures nothing.
 //! - A connection is closed when nothing moves on it for 45 seconds, an unfinished head included. A client of this machine
-//!   that sends a byte now and then can keep one.
+//!   that sends a byte now and then can keep one. One that waits for the engine to change something stays open.
 //! - The pages are files, the same document for each, with a policy that names its inline scripts by their hash instead of
 //!   a nonce. They are found in `web` beside the directory of the program. Without it the server is the API only, and says
 //!   so on its error output.
@@ -40,40 +50,55 @@
 //!   here: the server does not start when it is asked for them.
 
 mod announcements;
+mod campaign;
+mod file_import;
+mod file_transfer;
 mod idle;
+mod inbox;
 mod json_body;
 mod listener;
 mod operation;
 mod output;
 mod pages;
+mod perf;
+mod question;
 mod quota;
+mod report;
 mod services;
+mod session;
 mod settings;
 mod source_control;
+mod store_readers;
+mod sync;
 #[cfg(test)]
 mod tests;
 mod trust;
+mod withheld;
 
 use std::io::Write as _;
 use std::process::{ExitCode, exit};
 use std::thread;
 use std::time::Duration;
 
+use ai_usage_config::files::ConfigFiles;
 use ai_usage_control::client::Client;
 use ai_usage_control::error::ControlError;
 use ai_usage_platform::clock::{Clock, ClockError};
-use jiff::tz::TimeZone;
+use ai_usage_platform::time_zone;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 
 use crate::announcements::AnnouncementReader;
-use crate::idle::{IDLE, IdleListener};
+use crate::idle::{ClientConnection, IDLE, IdleListener};
 use crate::output::{tell_listening, tell_no_pages};
 use crate::pages::{Pages, PagesError};
-use crate::services::Services;
+use crate::services::{Places, Services};
 use crate::settings::{Settings, SettingsError};
+
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// How long the requests under way may take to end once the server has to stop.
 const DRAIN: Duration = Duration::from_secs(2);
@@ -114,7 +139,11 @@ fn main() -> ExitCode {
 
 async fn run() -> Result<(), StartError> {
     let clock = Clock::from_environment()?;
-    let Settings { paths, port } = Settings::from_environment()?;
+    let Settings {
+        paths,
+        port,
+        is_measured,
+    } = Settings::from_environment()?;
     // The application reads the store of the user. It has no synthetic form for a demo yet.
     let pages = match paths {
         Some(_) => {
@@ -129,15 +158,21 @@ async fn run() -> Result<(), StartError> {
     };
     let stopping = CancellationToken::new();
     let services = match paths {
-        Some(paths) => Some(Services::new(
-            paths.database.clone(),
-            // The engine is on this machine, and one without certificates has one too.
-            Client::of_builder(reqwest::Client::builder().tls_certs_only([]), &paths)?,
-            stopping.clone(),
-            clock,
-            TimeZone::system(),
-            AnnouncementReader::of_public_page(clock),
-        )),
+        Some(paths) => {
+            let services = Services::new(
+                Places {
+                    database: paths.database.clone(),
+                    inbox: paths.inbox.clone(),
+                },
+                ConfigFiles::of(&paths),
+                Client::of(&paths)?,
+                stopping.clone(),
+                clock,
+                time_zone::of_host(),
+                AnnouncementReader::of_public_page(clock),
+            )?;
+            Some(if is_measured { services.measured() } else { services })
+        }
         None => None,
     };
 
@@ -148,8 +183,12 @@ async fn run() -> Result<(), StartError> {
     tell_listening(port)?;
 
     let listener = IdleListener { limit: IDLE, listener };
-    let server = axum::serve(listener, listener::application(services, pages, port))
-        .with_graceful_shutdown(stopping.clone().cancelled_owned());
+    let application = listener::application(services, pages, port);
+    let server = axum::serve(
+        listener,
+        application.into_make_service_with_connect_info::<ClientConnection>(),
+    )
+    .with_graceful_shutdown(stopping.clone().cancelled_owned());
     let mut server = std::pin::pin!(server.into_future());
     tokio::select! {
         ended = &mut server => return Ok(ended?),
@@ -162,7 +201,8 @@ async fn run() -> Result<(), StartError> {
     Ok(server.await?)
 }
 
-/// Ends the process with the requests that are left. They write nothing.
+/// Ends the process with the requests that are left. What the engine was told to do for one is not taken back, so it does
+/// it, and a file that it has not read stays in its inbox, as they do when the other server ends.
 #[expect(clippy::exit, reason = "whatever main waits for may not end")]
 fn end_after_drain() {
     thread::sleep(DRAIN);

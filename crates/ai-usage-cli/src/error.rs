@@ -5,11 +5,18 @@ use std::io;
 use ai_usage_config::paths::PathsError;
 use ai_usage_platform::clock::ClockError;
 use ai_usage_platform::event_log::settings::SettingError;
+use ai_usage_reports::portable::{ExportError, InvalidSnapshot};
+use ai_usage_reports::report::ReportError;
 use ai_usage_store::{StoreError, StoreFailure};
 
 use crate::arguments::ArgumentError;
 use crate::engine::EngineError;
+use crate::machine::MachineError;
 use crate::quota::refresh::RefreshError;
+use crate::report::arguments::NoSuchDay;
+use crate::report::collection::CollectionError;
+use crate::snapshot::ExportFileError;
+use crate::snapshot_file::SnapshotFileError;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
@@ -18,20 +25,37 @@ pub(crate) enum CliError {
     #[error(transparent)]
     Clock(#[from] ClockError),
     #[error(transparent)]
+    Collection(#[from] CollectionError),
+    #[error(transparent)]
+    Day(#[from] NoSuchDay),
+    #[error(transparent)]
     Engine(#[from] EngineError),
+    #[error(transparent)]
+    Export(#[from] ExportError),
+    #[error(transparent)]
+    ExportFile(#[from] ExportFileError),
+    /// A file that is wrong is named instead.
+    #[error("The Sessions of this machine cannot be read beside the ones of these files.")]
+    BesideFiles(#[from] InvalidSnapshot),
     /// The person stopped the program, and knows it.
     #[error("The command was interrupted.")]
     Interrupted,
     #[error(transparent)]
     LogSetting(#[from] SettingError),
     #[error(transparent)]
+    Machine(#[from] MachineError),
+    #[error(transparent)]
     Output(#[from] OutputError),
     #[error(transparent)]
     Paths(#[from] PathsError),
     #[error(transparent)]
     Refresh(#[from] RefreshError),
+    #[error(transparent)]
+    Report(#[from] ReportError),
     #[error("The program cannot start: {0}")]
     Runtime(#[source] io::Error),
+    #[error(transparent)]
+    SnapshotFile(#[from] SnapshotFileError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]

@@ -5,9 +5,12 @@
     reason = "the helpers of these tests fail with the test"
 )]
 
+mod support;
+
 use std::fs;
 use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpStream};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::LazyLock;
@@ -17,6 +20,7 @@ use std::time::{Duration, Instant};
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use rusqlite::Connection;
+use support::free_port;
 use tempfile::TempDir;
 
 /// The program and its pages, as a candidate has them.
@@ -82,6 +86,11 @@ impl Running {
         BufReader::new(running.0.stdout.take().unwrap())
             .read_line(&mut line)
             .unwrap();
+        if line.is_empty() {
+            let mut why = String::new();
+            running.0.stderr.take().unwrap().read_to_string(&mut why).unwrap();
+            panic!("the server ended before it listened: {why}");
+        }
         assert_eq!(line, format!("Listening on http://127.0.0.1:{port}/\n"));
         running
     }
@@ -105,12 +114,6 @@ impl Running {
             .unwrap();
         assert!(sent.success());
     }
-}
-
-/// A port that was free a moment ago.
-fn free_port() -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.local_addr().unwrap().port()
 }
 
 #[test]
@@ -243,6 +246,66 @@ fn it_answers_and_stops_when_nobody_reads_its_output() {
 }
 
 #[test]
+fn it_says_why_there_is_no_file_for_another_machine() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let head = "POST /api/manual-merge/download HTTP/1.1\r\nhost: localhost\r\nconnection: close";
+    let own = "content-type: application/json\r\nsec-fetch-site: same-origin\r\ncontent-length: 0";
+    write!(connection, "{head}\r\n{own}\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    connection.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 503 Service Unavailable\r\n"), "{answer}");
+
+    let mut told = String::new();
+    BufReader::new(running.0.stderr.take().unwrap())
+        .read_line(&mut told)
+        .unwrap();
+    let database = home.path().join(".config/ai-usage/usage-store.sqlite");
+    assert!(
+        told.starts_with("Operation /api/manual-merge/download failed: "),
+        "{told}"
+    );
+    assert!(told.contains(database.to_str().unwrap()), "{told}");
+}
+
+#[test]
+fn it_hands_a_file_to_the_inbox_of_the_engine_and_keeps_none() {
+    let home = TempDir::new().unwrap();
+    let inbox = home.path().join(".config/ai-usage/engine/inbox");
+    let port = free_port();
+    let _running = Running::start(&home, port);
+    let upload = || {
+        let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let head = "POST /api/manual-merge/upload HTTP/1.1\r\nhost: localhost\r\nconnection: close";
+        let own = "content-type: application/json\r\nsec-fetch-site: same-origin\r\nx-ai-usage-merge-action: preview";
+        write!(connection, "{head}\r\n{own}\r\ncontent-length: 2\r\n\r\n{{}}").unwrap();
+        connection
+    };
+    // An engine makes the directory when it starts.
+    let mut answer = String::new();
+    upload().read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 503 Service Unavailable\r\n"), "{answer}");
+    assert!(answer.contains("EngineInboxUnavailable"), "{answer}");
+
+    fs::create_dir_all(&inbox).unwrap();
+    fs::set_permissions(&inbox, fs::Permissions::from_mode(0o700)).unwrap();
+    let holds = |count: usize| {
+        let begun = Instant::now();
+        while fs::read_dir(&inbox).unwrap().count() != count {
+            assert!(begun.elapsed() < Duration::from_secs(20), "{count} files");
+            sleep(Duration::from_millis(5));
+        }
+    };
+    // No engine comes, so the page waits, until it leaves.
+    let page = upload();
+    holds(1);
+    drop(page);
+    holds(0);
+}
+
+#[test]
 fn it_reads_nothing_in_a_demo_and_has_no_answers_for_end_to_end_tests() {
     let home = TempDir::new().unwrap();
     let port = free_port();
@@ -267,6 +330,36 @@ fn it_reads_nothing_in_a_demo_and_has_no_answers_for_end_to_end_tests() {
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         "This server has no synthetic answers for end-to-end tests: unset VITE_AI_USAGE_E2E.\n"
+    );
+}
+
+#[test]
+fn it_measures_only_for_a_benchmark_that_asks_clearly() {
+    let home = TempDir::new().unwrap();
+    let measured = |flag: &str| {
+        let port = free_port();
+        let mut server = server(&home, &port.to_string());
+        server.env("AI_USAGE_PERF", flag);
+        let _running = Running::spawn(server, port);
+        let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let head = "GET /__ai-usage/perf/session-query HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
+        connection.write_all(head.as_bytes()).unwrap();
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer).unwrap();
+        answer
+    };
+    let answer = measured("true");
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    assert!(answer.contains(r#""identityChecks":0"#), "{answer}");
+    // Otherwise it is a page that does not exist.
+    let answer = measured("0");
+    assert!(answer.starts_with("HTTP/1.1 404 Not Found\r\n"), "{answer}");
+
+    let output = server(&home, "3000").env("AI_USAGE_PERF", "yes").output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "AI_USAGE_PERF must be unset, empty, 0, false, 1 or true.\n"
     );
 }
 

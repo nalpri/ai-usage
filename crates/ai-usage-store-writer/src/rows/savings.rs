@@ -1,10 +1,11 @@
 //! What the RTK tool saved in a Session. It stands beside the row, so the row is the same whether RTK was read or not.
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 
 use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_domain::usage_row::{MAX_EXACT_INTEGER, RtkSavings};
-use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
+use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, usage_row};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
@@ -20,29 +21,35 @@ pub struct SavingsImport {
     pub inserted: usize,
     pub unchanged: usize,
     pub updated: usize,
+    /// A report made now differs from the last one.
+    pub is_report_changed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Kept {
+pub(crate) enum Kept {
     Inserted,
     Unchanged,
     Updated,
 }
 
 /// The savings of one row, in the text and with the digest that are stored.
-pub(super) struct Savings {
+pub(crate) struct Savings {
     json: String,
     content_hash: String,
 }
 
-/// Stores the savings of the rows that are named. The last ones that are given for a row count.
-pub fn store_savings(
+/// Stores the savings of the rows that are named, all of them or nothing: a report never tells of a part of them. The last
+/// ones that are given for a row count.
+///
+/// `go_on` is asked before each row is written. When it breaks, nothing is stored, and the answer is why.
+pub fn store_savings<Reason>(
     writer: &mut StoreWriter,
     savings: &[(String, RtkSavings)],
     imported_at: Timestamp,
-) -> Result<SavingsImport, StoreError> {
+    go_on: impl Fn() -> ControlFlow<Reason>,
+) -> Result<ControlFlow<Reason, SavingsImport>, StoreError> {
     let now = format!("{imported_at:.3}");
-    writer.transaction(UPSERT, |transaction| {
+    writer.transaction_unless_given_up(UPSERT, |transaction| {
         // In the order in which the rows were first named.
         let mut places: HashMap<&str, usize> = HashMap::new();
         let mut rows: Vec<(&str, Savings)> = Vec::new();
@@ -58,8 +65,10 @@ pub fn store_savings(
             }
         }
         let mut import = SavingsImport::default();
-        let mut is_report_changed = false;
         for (row_key, counts) in rows {
+            if let ControlFlow::Break(reason) = go_on() {
+                return Ok(ControlFlow::Break(reason));
+            }
             let is_active: bool = transaction
                 .prepare_cached("SELECT EXISTS (SELECT 1 FROM usage_rows WHERE row_key = ? AND status = 'active')")?
                 .query_row([row_key], |row| row.get(0))?;
@@ -69,13 +78,20 @@ pub fn store_savings(
                 Kept::Unchanged => &mut import.unchanged,
                 Kept::Updated => &mut import.updated,
             } += 1;
-            is_report_changed |= is_active && kept != Kept::Unchanged;
+            import.is_report_changed |= is_active && kept != Kept::Unchanged;
         }
-        if is_report_changed {
+        if import.is_report_changed {
             advance_generation(transaction)?;
         }
-        Ok(import)
+        Ok(ControlFlow::Continue(import))
     })
+}
+
+impl From<usage_row::RtkSavings> for Savings {
+    /// Of counts that a report can show.
+    fn from(usage_row::RtkSavings { content_hash, json }: usage_row::RtkSavings) -> Self {
+        Self { json, content_hash }
+    }
 }
 
 impl Savings {
@@ -104,7 +120,7 @@ impl Savings {
 }
 
 /// Stores the savings of one row, inside the transaction of the caller.
-pub(super) fn keep(store: &Connection, row_key: &str, savings: &Savings, now: &str) -> Result<Kept, rusqlite::Error> {
+pub(crate) fn keep(store: &Connection, row_key: &str, savings: &Savings, now: &str) -> Result<Kept, rusqlite::Error> {
     let Savings { json, content_hash } = savings;
     let is_same: Option<bool> = store
         .prepare_cached(
@@ -146,7 +162,7 @@ pub(super) fn keep(store: &Connection, row_key: &str, savings: &Savings, now: &s
     }
 }
 
-fn refused() -> StoreFailure {
+pub(crate) fn refused() -> StoreFailure {
     StoreFailure::stated(
         StoreErrorReason::StorageFailure,
         "RTK savings contribution failed strict validation",

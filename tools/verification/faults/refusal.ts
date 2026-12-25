@@ -22,7 +22,69 @@ const reportingSuccess = (answer: JsonValue): JsonValue => ({
   exitCode: 0,
 });
 
+/** An engine that carries a command out as it should, and says something else of its end to whoever listens. */
+const tellingOtherwise = (
+  id: string,
+  tell: string,
+  { invariants = [], results = ['accepted'] }: { readonly invariants?: string[]; readonly results?: string[] } = {},
+): Mutation => ({
+  fault: {
+    file: 'packages/usage-engine-runtime/src/runtime-command-coordinator.ts',
+    from: '    dependencies.onCompletion(completion);',
+    kind: 'source',
+    to: tell,
+  },
+  id,
+  invariants,
+  parity: { 'parity.result': results },
+  scenario: engineCommandRefusal,
+});
+
+/** The page server waits for the end of a command as well, and answers with it. */
+const HEARD_BY_PAGES = { invariants: ['accepted-controls'], results: ['accepted', 'accepted-by-web'] };
+
 export const REFUSAL_MUTATIONS: readonly Mutation[] = [
+  // All that was seen before it, and all that comes after, is still compared. It is waited for, so it comes first here.
+  // Only the harness gives its commands such names: the page server would wait for the end of its own as long again.
+  tellingOtherwise(
+    'command-that-is-carried-out-never-ends',
+    `    if (!completion.commandId.startsWith('20000000-')) dependencies.onCompletion(completion);`,
+  ),
+  tellingOtherwise(
+    'command-that-is-carried-out-ends-as-failed',
+    `    const { command, commandId, completedAt } = completion;
+    const error = { code: 'command-failed' as const, message: 'It failed.' };
+    dependencies.onCompletion({ command, commandId, completedAt, error, state: 'failed' });`,
+    HEARD_BY_PAGES,
+  ),
+  tellingOtherwise(
+    'command-ends-twice',
+    `    dependencies.onCompletion(completion);
+    dependencies.onCompletion(completion);`,
+  ),
+  {
+    fault: {
+      file: 'apps/usage-engine/src/control-event-stream.ts',
+      from: '        cancel: () => subscriber.close(),',
+      kind: 'source',
+      // Once whoever waited for the end listens no more, however long that took, and before all ends are read again.
+      to: `        cancel: () => {
+          subscriber.close();
+          const told = eventBuffer.findLast(({ event }) => event === 'command-completed') as any;
+          if (told?.completion.state === 'succeeded' && told.completion.commandId.startsWith('20000000-')) {
+            const { output: _, ...ended } = told.completion;
+            const error = { code: 'command-failed', message: 'It failed.' };
+            const sequence = parseUsageEngineEventSequence(Number(eventBuffer.at(-1)?.sequence) + 1);
+            const eventId = usageEngineEventIdFor('engine', sequence);
+            publish({ ...told, completion: { ...ended, error, state: 'failed' }, eventId, sequence });
+          }
+        },`,
+    },
+    id: 'command-ends-again-later-as-failed',
+    invariants: [],
+    parity: { 'parity.result': ['accepted'] },
+    scenario: engineCommandRefusal,
+  },
   {
     fault: {
       file: CONTROL,

@@ -112,10 +112,40 @@
       "source": "packages/local-machine/src/claude-session-facts.ts",
       "statement": "A call written twice in a transcript counts once"
     },
+    "report.work-handed-to-another-tool-is-not-counted": {
+      "evidence": [
+        "collection.opencode-histories/work-that-claude-code-tells",
+        "collection.opencode-histories/session-handed-over-later",
+        "collection.opencode-histories/session-in-both-databases"
+      ],
+      "packet": "C1",
+      "source": "packages/local-machine/src/opencode-session-facts.ts",
+      "statement": "What OpenCode hands to Claude Code is not counted as its own work, and what two databases of OpenCode tell counts once"
+    },
+    "report.command-of-rtk-counts-in-one-session": {
+      "evidence": [
+        "collection.rtk-savings/minutes-around-a-session",
+        "collection.rtk-savings/directories-above-and-below",
+        "collection.rtk-savings/shortest-session",
+        "collection.rtk-savings/sessions-of-the-same-length",
+        "collection.rtk-savings/sessions-that-overlap",
+        "collection.rtk-savings/dates-as-they-are-written",
+        "collection.rtk-savings/directories-as-they-are-spelled",
+        "collection.rtk-savings/many-commands-that-are-alike",
+        "collection.rtk-savings/shorter-session-that-comes-later",
+        "collection.rtk-savings/session-that-is-retired",
+        "collection.rtk-savings/counts-that-are-none"
+      ],
+      "packet": "C1",
+      "source": "packages/local-collectors/src/rtk-enrichment.ts",
+      "statement": "In one collection, what RTK saved with a command counts in the shortest Session of its place and time, and in no other one"
+    },
     "report.unchanged-capture-renews-only-its-term": {
       "evidence": [
         "collection.claude-histories/unchanged-histories-write-nothing",
-        "collection.codex-histories/unchanged-histories-write-nothing"
+        "collection.codex-histories/unchanged-histories-write-nothing",
+        "collection.opencode-histories/unchanged-histories-write-nothing",
+        "collection.rtk-savings/unchanged-histories-write-nothing"
       ],
       "packet": "P",
       "source": "packages/usage-store/src/served-report-store.ts",
@@ -213,6 +243,16 @@
       "source": "packages/usage-merge/src/index.ts",
       "statement": "Importing a snapshot twice, or in another order, gives the same report"
     },
+    "merge.takes-only-what-was-previewed": {
+      "evidence": [
+        "web.file-transfer/transfer",
+        "web.file-transfer/refusals",
+        "web.file-transfer/stored"
+      ],
+      "packet": "C2",
+      "source": "packages/usage-store/src/peer-merge.ts",
+      "statement": "A file of another machine is taken in with the proof of its preview alone, which holds for that file and for the store as it was"
+    },
     "merge.shares-nothing-private": {
       "evidence": [],
       "packet": "C2",
@@ -259,6 +299,16 @@
       "source": "apps/usage-engine/src/control-server.ts",
       "statement": "A refused command leaves the store, the files and the machine as they were"
     },
+    "engine.finishes-its-command": {
+      "evidence": [
+        "engine.told-to-end/taken",
+        "engine.told-to-end/carried-out",
+        "engine.told-to-end/after-the-next-start"
+      ],
+      "packet": "C1",
+      "source": "packages/usage-engine-runtime/src/runtime-lifecycle.ts",
+      "statement": "An engine that is told to end renames the machine it is renaming, publishes the report with that name, and starts no command that waits"
+    },
     "work.privileged-actions-are-idempotent": {
       "evidence": [],
       "packet": "C3",
@@ -266,22 +316,77 @@
       "statement": "A repeated start, stop or release acts once"
     },
     "delegation.never-recurses": {
-      "evidence": [],
+      "evidence": [
+        "mcp.conversation/worker",
+        "delegation.jobs/one-read-only-review",
+        "delegation.rules/worker-never-delegates"
+      ],
       "packet": "C3",
       "source": "docs/delegation.md",
-      "statement": "A delegated worker cannot delegate, and a crash leaves no job running or lost"
+      "statement": "A delegated worker cannot delegate"
     },
     "delegation.acceptance-is-the-operator's": {
-      "evidence": [],
+      "evidence": [
+        "delegation.jobs/three-separate-facts",
+        "mcp.delegated-review/not-for-an-assistant"
+      ],
       "packet": "C3",
       "source": "docs/delegation.md",
       "statement": "Execution, verification by the caller and acceptance stay three facts"
     },
+    "mcp.speaks-the-protocol": {
+      "evidence": [
+        "mcp.conversation/greeting",
+        "mcp.conversation/nothing-but-messages",
+        "mcp.conversation/misunderstood",
+        "mcp.conversation/client-gone",
+        "mcp.conversation/one-answer-to-each-question"
+      ],
+      "packet": "C3",
+      "source": "apps/mcp/src/main.ts",
+      "statement": "A client and the tool server agree on a version, every question gets one answer, nothing else is on standard output, and the server ends with its client"
+    },
     "mcp.runs-without-an-engine": {
-      "evidence": [],
+      "evidence": [
+        "mcp.conversation/work-context",
+        "mcp.conversation/without-an-engine",
+        "mcp.conversation/tools",
+        "mcp.conversation/unusable-input"
+      ],
       "packet": "C3",
       "source": "docs/mcp.md",
-      "statement": "The tools are listed, bounded and answer as unavailable when there is no engine"
+      "statement": "The tools are listed, bound what they are asked, and answer as unavailable when there is no engine"
+    },
+    "skills.offered-read-and-mentioned-stay-apart": {
+      "evidence": [
+        "collection.skills/list-of-codex",
+        "collection.skills/list-in-one-block-of-several",
+        "collection.skills/read-by-a-command",
+        "collection.skills/commands-of-a-shell",
+        "collection.skills/commands-of-a-script",
+        "collection.skills/calls-that-are-written-otherwise",
+        "collection.skills/mentioned-is-not-read"
+      ],
+      "packet": "C1",
+      "source": "packages/local-machine/src/codex-skill-observation.ts",
+      "statement": "That Codex offered a Skill and that a command read it are told apart, and one that a text or a command only mentions is neither"
+    },
+    "skills.old-lists-are-forgotten": {
+      "evidence": [
+        "collection.skills/old-lists-are-forgotten",
+        "collection.skills/used-long-ago"
+      ],
+      "packet": "C1",
+      "source": "packages/usage-store/src/skill-observation-store.ts",
+      "statement": "What was offered is kept for 400 days, and what was read or used for good, also when its history is gone"
+    },
+    "skills.arguments-are-not-kept": {
+      "evidence": [
+        "collection.skills/what-was-asked-of-a-skill-is-not-repeated"
+      ],
+      "packet": "C1",
+      "source": "docs/skills-management.md",
+      "statement": "What a Skill was asked, and what else a command did that read one, is in no output, log, cache or store"
     },
     "skills.preview-changes-nothing": {
       "evidence": [],
@@ -336,39 +441,170 @@
       "packet": "R",
       "source": "docs/architecture.md",
       "statement": "Twenty-four hours leave no orphan, no growing queue and no lost sample"
+    },
+    "delegation.survives-a-crash": {
+      "evidence": [
+        "delegation.interruptions/lost-with-its-engine",
+        "delegation.interruptions/free-once-its-reviewer-is-gone"
+      ],
+      "packet": "C3",
+      "source": "docs/delegation.md",
+      "statement": "After a crash of the engine a job whose reviewer is gone is told as lost, and its place is free for the next one"
+    },
+    "delegation.outlives-its-engine": {
+      "evidence": ["delegation.interruptions/kept-while-its-reviewer-runs"],
+      "packet": "C3",
+      "source": "docs/delegation.md",
+      "statement": "While the reviewer of a lost job runs, a review of the same revision and one of another checkout with the same account are both refused"
+    },
+    "delegation.starts-what-was-qualified": {
+      "evidence": [
+        "delegation.jobs/simulation-starts-nothing",
+        "delegation.jobs/qualified-for-one-request",
+        "delegation.rules/nothing-starts-on-old-rules"
+      ],
+      "packet": "C3",
+      "source": "packages/report-core/src/delegation-qualification.ts",
+      "statement": "A start is refused on a qualification that is unknown, was a simulation, was made for another request or under other rules, or has expired"
+    },
+    "delegation.starts-the-qualified-revision": {
+      "evidence": [],
+      "packet": "C3",
+      "pendingBecause": "The fake git answers one question the same way throughout a scenario, so no revision can move in between",
+      "source": "packages/report-core/src/delegation-qualification.ts",
+      "statement": "A start is refused when the revision moved after it was qualified"
+    },
+    "delegation.cancel-looks-again": {
+      "evidence": [],
+      "packet": "C3",
+      "pendingBecause": "It takes a crash of its own: in the scenario of the crashes the next start is what frees the place",
+      "source": "packages/usage-engine-runtime/src/delegation.ts",
+      "statement": "Cancelling a lost job looks for its reviewer again, and frees the place when it is gone"
+    },
+    "delegation.attempts-are-limited": {
+      "evidence": [],
+      "packet": "C3",
+      "pendingBecause": "It takes several failed reviews, each a retry of the one before, and no scenario has more than one in a chain",
+      "source": "packages/usage-store/src/delegation-store.ts",
+      "statement": "A review that failed is not tried again more often than its owner allows"
+    },
+    "delegation.checks-again-at-the-start": {
+      "evidence": [],
+      "packet": "C3",
+      "pendingBecause": "A fake tool answers one question the same way throughout a scenario, so none can sign out in between",
+      "source": "packages/usage-engine-runtime/src/delegation.ts",
+      "statement": "An account that signed out after it was qualified starts nothing"
+    },
+    "mcp.answers-are-bounded": {
+      "evidence": [],
+      "packet": "C3",
+      "source": "docs/mcp.md",
+      "statement": "An answer over 192 KiB becomes a fixed error that holds none of it"
     }
   },
   "counts": {
-    "cases": { "covered": 101, "pending": 0 },
-    "cli.command": { "covered": 33, "pending": 12 },
-    "collection.source": { "covered": 11, "pending": 54 },
-    "engine.command": { "covered": 11, "pending": 64 },
-    "engine.endpoint": { "covered": 3, "pending": 9 },
-    "engine.mode": { "covered": 6, "pending": 6 },
-    "mcp.tool": { "covered": 0, "pending": 21 },
-    "store.migration-marker": { "covered": 0, "pending": 4 },
-    "store.object": { "covered": 139, "pending": 22 },
-    "store.query": { "covered": 0, "pending": 16 },
-    "store.version-gate": { "covered": 0, "pending": 4 },
-    "web.handler": { "covered": 0, "pending": 4 },
-    "web.http": { "covered": 4, "pending": 29 },
-    "web.intercepted": { "covered": 0, "pending": 2 },
-    "web.page": { "covered": 0, "pending": 28 },
-    "web.path-reading": { "covered": 0, "pending": 9 },
-    "web.redirect": { "covered": 0, "pending": 3 },
-    "web.rpc": { "covered": 36, "pending": 114 },
-    "web.server-load": { "covered": 0, "pending": 18 },
-    "web.shell": { "covered": 0, "pending": 4 },
-    "web.universal-load": { "covered": 0, "pending": 16 },
-    "behaviours": { "covered": 17, "pending": 30 }
+    "cases": {
+      "covered": 279,
+      "pending": 0
+    },
+    "cli.command": {
+      "covered": 42,
+      "pending": 3
+    },
+    "collection.source": {
+      "covered": 32,
+      "pending": 33
+    },
+    "engine.command": {
+      "covered": 13,
+      "pending": 62
+    },
+    "engine.endpoint": {
+      "covered": 3,
+      "pending": 9
+    },
+    "engine.mode": {
+      "covered": 6,
+      "pending": 6
+    },
+    "mcp.tool": {
+      "covered": 21,
+      "pending": 0
+    },
+    "store.migration-marker": {
+      "covered": 0,
+      "pending": 4
+    },
+    "store.object": {
+      "covered": 148,
+      "pending": 13
+    },
+    "store.query": {
+      "covered": 0,
+      "pending": 16
+    },
+    "store.version-gate": {
+      "covered": 0,
+      "pending": 4
+    },
+    "web.handler": {
+      "covered": 0,
+      "pending": 4
+    },
+    "web.http": {
+      "covered": 10,
+      "pending": 23
+    },
+    "web.intercepted": {
+      "covered": 0,
+      "pending": 2
+    },
+    "web.page": {
+      "covered": 0,
+      "pending": 28
+    },
+    "web.path-reading": {
+      "covered": 0,
+      "pending": 9
+    },
+    "web.redirect": {
+      "covered": 0,
+      "pending": 3
+    },
+    "web.rpc": {
+      "covered": 58,
+      "pending": 92
+    },
+    "web.server-load": {
+      "covered": 0,
+      "pending": 18
+    },
+    "web.shell": {
+      "covered": 0,
+      "pending": 4
+    },
+    "web.universal-load": {
+      "covered": 0,
+      "pending": 16
+    },
+    "behaviours": {
+      "covered": 31,
+      "pending": 32
+    }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
   "surfaces": {
     "cli.command": {
       "CursorImport": {
         "evidence": {
-          "answer": [],
-          "effects": [],
+          "answer": [
+            "config.effective-values/import",
+            "config.effective-values/after-the-import"
+          ],
+          "effects": [
+            "config.effective-values/public-files",
+            "config.effective-values/import"
+          ],
           "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
         },
         "packet": "C1"
@@ -387,8 +623,15 @@
       },
       "DelegationList": {
         "evidence": {
-          "answer": [],
-          "effects": ["cli.stored-lookups/questions-change-nothing"],
+          "answer": [
+            "delegation.interruptions/lost-with-its-engine",
+            "delegation.interruptions/ended-with-its-engine",
+            "delegation.interruptions/kept-while-its-reviewer-runs"
+          ],
+          "effects": [
+            "cli.stored-lookups/questions-change-nothing",
+            "delegation.interruptions/questions-change-nothing"
+          ],
           "refusal": [
             "store.missing/commands",
             "store.missing/effects",
@@ -400,24 +643,49 @@
       },
       "DelegationQualify": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+          "answer": [
+            "delegation.rules/who-may-review",
+            "delegation.jobs/simulation-starts-nothing"
+          ],
+          "effects": ["delegation.jobs/simulation-starts-nothing"],
+          "refusal": [
+            "cli.refused-lines/reasons",
+            "cli.refused-lines/effects",
+            "delegation.rules/refused-requests",
+            "delegation.rules/worker-never-delegates"
+          ]
         },
         "packet": "C3"
       },
       "DelegationStart": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+          "answer": [
+            "delegation.jobs/one-key-one-job",
+            "delegation.interruptions/reserved-while-running"
+          ],
+          "effects": ["delegation.jobs/one-read-only-review"],
+          "refusal": [
+            "cli.refused-lines/reasons",
+            "cli.refused-lines/effects",
+            "delegation.jobs/one-key-one-job",
+            "delegation.interruptions/reserved-while-running",
+            "delegation.rules/nothing-starts-on-old-rules",
+            "delegation.rules/worker-never-delegates",
+            "delegation.jobs/simulation-starts-nothing",
+            "delegation.jobs/qualified-for-one-request",
+            "delegation.interruptions/kept-while-its-reviewer-runs"
+          ]
         },
         "packet": "C3"
       },
       "DelegationStatus": {
         "evidence": {
-          "answer": [],
-          "effects": [],
+          "answer": [
+            "delegation.jobs/result",
+            "delegation.jobs/three-separate-facts",
+            "delegation.interruptions/ended-with-its-engine"
+          ],
+          "effects": ["delegation.interruptions/questions-change-nothing"],
           "refusal": [
             "cli.refused-lines/reasons",
             "cli.refused-lines/effects",
@@ -448,7 +716,11 @@
       "MachineSetLabel": {
         "evidence": {
           "answer": ["cli.stored-lookups/machine"],
-          "effects": ["cli.stored-lookups/public-files"],
+          "effects": [
+            "cli.stored-lookups/public-files",
+            "config.effective-values/public-files",
+            "config.effective-values/after-changes-at-once"
+          ],
           "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
         },
         "packet": "C2"
@@ -518,14 +790,20 @@
             "cli.reports/colour",
             "cli.reports/csv",
             "cli.reports/payload",
-            "cli.reports/fresh"
+            "cli.reports/fresh",
+            "config.effective-values/both-files",
+            "config.invalid-values/stored-report-stays",
+            "config.invalid-values/repaired"
           ],
           "effects": ["cli.reports/stored-read-effects"],
           "refusal": [
             "store.missing/commands",
             "store.missing/effects",
             "cli.refused-lines/reasons",
-            "cli.refused-lines/effects"
+            "cli.refused-lines/effects",
+            "config.invalid-values/refused",
+            "config.invalid-values/effects",
+            "config.invalid-values/nothing-is-repeated"
           ]
         },
         "packet": "P"
@@ -553,21 +831,69 @@
     "collection.source": {
       "checkouts.status": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": ["collection.checkouts-without-git/nothing-is-looked-at"],
+          "degraded": [
+            "collection.checkouts/source-states",
+            "collection.checkouts/two-looks-at-one-moment",
+            "collection.checkouts/what-cannot-be-told",
+            "collection.checkouts/too-many-directories",
+            "collection.checkouts/what-a-run-says"
+          ],
+          "disabled": ["collection.checkouts/source-states"],
+          "healthy": [
+            "collection.checkouts/source-states",
+            "collection.checkouts/what-git-says",
+            "collection.checkouts/which-checkouts-git-is-asked-about",
+            "collection.checkouts/how-git-is-asked",
+            "collection.checkouts/when-counts-changed",
+            "collection.checkouts/each-count-on-its-own",
+            "collection.checkouts/how-many-looks-are-kept",
+            "collection.checkouts/what-a-run-says",
+            "collection.checkouts/no-look-makes-another-report"
+          ],
+          "resumed": ["collection.checkouts/how-many-looks-are-kept"]
         },
         "packet": "C3"
       },
       "claude.desktop-sessions": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": ["collection.desktop-registry/source-states"],
+          "degraded": [
+            "collection.desktop-registry/source-states",
+            "collection.desktop-registry/what-was-left-out-is-said",
+            "collection.desktop-registry/how-much-was-read",
+            "collection.desktop-registry/member-of-an-unknown-shape",
+            "collection.desktop-registry/known-session-of-an-unknown-shape",
+            "collection.desktop-registry/number-that-counts-nothing",
+            "collection.desktop-registry/long-texts-are-cut",
+            "collection.desktop-registry/what-a-session-says",
+            "collection.desktop-registry/who-started-a-session",
+            "collection.desktop-registry/session-that-went-on",
+            "collection.desktop-registry/turn-that-is-no-longer-told",
+            "collection.desktop-registry/title-from-an-unknown-shape",
+            "collection.desktop-registry/session-in-two-places",
+            "collection.desktop-registry/shapes-that-are-read",
+            "collection.desktop-registry/unchanged-registry-says-nothing-new"
+          ],
+          "disabled": [
+            "collection.desktop-registry/source-states",
+            "collection.desktop-registry/sessions-that-are-known"
+          ],
+          "healthy": [
+            "collection.desktop-registry/source-states",
+            "collection.desktop-registry/what-became-of-each-turn",
+            "collection.desktop-registry/title-in-the-report",
+            "collection.desktop-registry/title-of-claude-code-stays",
+            "collection.desktop-registry/which-turn-a-message-answers",
+            "collection.desktop-registry/file-that-was-written-again",
+            "collection.desktop-registry/turn-makes-no-other-report",
+            "collection.desktop-registry/what-a-suggestion-starts-with-is-not-repeated",
+            "collection.desktop-registry/sessions-that-are-known"
+          ],
+          "resumed": [
+            "collection.desktop-registry/sessions-that-are-known",
+            "collection.desktop-registry/what-became-of-each-turn"
+          ]
         },
         "packet": "C1"
       },
@@ -581,6 +907,7 @@
             "collection.claude-histories/growing-transcript"
           ],
           "disabled": [
+            "config.effective-values/after-changes-at-once",
             "collection.claude-histories/source-states",
             "collection.claude-histories/retired-session"
           ],
@@ -617,6 +944,7 @@
             "collection.codex-histories/report"
           ],
           "disabled": [
+            "config.effective-values/both-files",
             "collection.codex-histories/source-states",
             "collection.codex-histories/served-sessions"
           ],
@@ -650,7 +978,10 @@
           "absent": [],
           "degraded": [],
           "disabled": [],
-          "healthy": [],
+          "healthy": [
+            "config.effective-values/both-files",
+            "config.effective-values/after-the-import"
+          ],
           "resumed": []
         },
         "packet": "C1"
@@ -687,11 +1018,28 @@
       },
       "opencode.sessions": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": ["collection.opencode-histories/source-states"],
+          "degraded": [
+            "collection.opencode-histories/what-was-left-out-is-said",
+            "collection.opencode-histories/log-of-a-running-opencode",
+            "collection.opencode-histories/locked-database-is-read-later",
+            "collection.opencode-histories/session-no-longer-there",
+            "collection.opencode-histories/session-that-is-damaged-later"
+          ],
+          "disabled": [
+            "collection.opencode-histories/source-states",
+            "collection.opencode-histories/served-sessions"
+          ],
+          "healthy": [
+            "collection.opencode-histories/source-states",
+            "collection.opencode-histories/first-layout",
+            "collection.opencode-histories/later-layout",
+            "collection.opencode-histories/migrated-database",
+            "collection.opencode-histories/who-and-where",
+            "collection.opencode-histories/log-of-a-killed-opencode",
+            "collection.opencode-histories/engine-that-serves"
+          ],
+          "resumed": ["collection.opencode-histories/new-while-disabled"]
         },
         "packet": "C1"
       },
@@ -707,18 +1055,39 @@
       },
       "rtk.savings": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": ["collection.rtk-savings/source-states"],
+          "degraded": [
+            "collection.rtk-savings/what-was-left-out-is-said",
+            "collection.rtk-savings/savings-that-stay",
+            "collection.rtk-savings/served-savings"
+          ],
+          "disabled": [
+            "collection.rtk-savings/source-states",
+            "collection.rtk-savings/served-savings"
+          ],
+          "healthy": [
+            "collection.rtk-savings/source-states",
+            "collection.rtk-savings/commands-of-a-session",
+            "collection.rtk-savings/savings-that-change-in-part",
+            "collection.rtk-savings/savings-as-they-are-printed",
+            "collection.rtk-savings/log-of-a-running-rtk",
+            "collection.rtk-savings/session-that-goes-on",
+            "collection.rtk-savings/database-at-another-place",
+            "collection.rtk-savings/session-that-codex-alone-tells",
+            "collection.rtk-savings/engine-that-serves"
+          ],
+          "resumed": ["collection.rtk-savings/new-while-disabled"]
         },
         "packet": "C1"
       }
     },
     "engine.command": {
       "cancel-delegation": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "collect-fresh-quota": {
@@ -746,19 +1115,35 @@
         "packet": "P"
       },
       "confirm-merge": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "detect-all": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C1"
       },
       "import-cursor": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C1"
       },
       "preview-merge": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "publish": {
@@ -770,43 +1155,86 @@
         "packet": "P"
       },
       "qualify-delegation": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "qualify-review-routing": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "record-delegation-evaluation": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "release-review-reservation": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "replace-project-aliases": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [
+            "config.effective-values/public-files",
+            "config.effective-values/after-changes-at-once"
+          ],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "replace-project-groups": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "replace-project-groups-by-reference": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "run-all-enabled": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C1"
       },
       "run-source": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C1"
       },
       "set-campaign-label-override": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": ["config.effective-values/public-files"],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "set-machine-label": {
@@ -828,43 +1256,79 @@
       "set-source-enabled": {
         "evidence": {
           "answer": ["collection.claude-histories/parity/disable"],
-          "effects": ["collection.claude-histories/public-files"],
+          "effects": [
+            "config.effective-values/public-files",
+            "config.effective-values/after-changes-at-once",
+            "collection.claude-histories/public-files"
+          ],
           "refusal": []
         },
         "packet": "C1"
       },
       "start-delegation": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "start-review-attempt": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "stop-review-attempt": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "update-delegation-config": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "work-thread": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       }
     },
     "engine.endpoint": {
       "DELETE /v1/commands/{}": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "Q"
       },
       "GET /v1/events": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "Q"
       },
       "GET /v1/status": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "Q"
       },
       "POST /v1/commands": {
@@ -881,11 +1345,19 @@
     },
     "engine.mode": {
       "backup": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "B3"
       },
       "check": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "B3"
       },
       "once": {
@@ -911,322 +1383,501 @@
     },
     "mcp.tool": {
       "delegation.cancel": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["mcp.delegated-review/from-start-to-end"],
+          "effects": ["mcp.delegated-review/from-start-to-end"],
+          "refusal": [
+            "mcp.conversation/without-an-engine",
+            "mcp.conversation/refused-by-the-engine"
+          ]
+        },
         "packet": "C3"
       },
       "delegation.evaluate": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["delegation.jobs/three-separate-facts"],
+          "effects": ["delegation.jobs/three-separate-facts"],
+          "refusal": [
+            "mcp.conversation/without-an-engine",
+            "mcp.conversation/refused-by-the-engine",
+            "mcp.delegated-review/not-for-an-assistant"
+          ]
+        },
         "packet": "C3"
       },
       "delegation.list": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["mcp.delegated-review/not-for-an-assistant"],
+          "effects": ["mcp.conversation/questions-change-nothing"],
+          "refusal": ["mcp.conversation/without-a-store"]
+        },
         "packet": "C3"
       },
       "delegation.qualify": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["mcp.delegated-review/from-start-to-end"],
+          "effects": ["mcp.delegated-review/parity/delegated"],
+          "refusal": [
+            "mcp.conversation/without-an-engine",
+            "mcp.conversation/refused-by-the-engine",
+            "mcp.conversation/worker"
+          ]
+        },
         "packet": "C3"
       },
       "delegation.start": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["mcp.delegated-review/from-start-to-end"],
+          "effects": ["mcp.delegated-review/from-start-to-end"],
+          "refusal": [
+            "mcp.conversation/without-an-engine",
+            "mcp.conversation/refused-by-the-engine",
+            "mcp.conversation/worker"
+          ]
+        },
         "packet": "C3"
       },
       "delegation.status": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["mcp.delegated-review/from-start-to-end"],
+          "effects": ["mcp.conversation/questions-change-nothing"],
+          "refusal": [
+            "mcp.conversation/without-an-engine",
+            "mcp.conversation/refused-by-the-engine"
+          ]
+        },
         "packet": "C3"
       },
       "work.context": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["mcp.conversation/work-context"],
+          "effects": ["mcp.conversation/questions-change-nothing"],
+          "refusal": [
+            "mcp.conversation/unusable-input",
+            "mcp.conversation/without-a-store"
+          ]
+        },
         "packet": "C3"
       }
     },
     "store.migration-marker": {
       "migration.machine-fleet-metadata-v1": {
-        "evidence": { "applied-once": [] },
+        "evidence": {
+          "applied-once": []
+        },
         "packet": "B3"
       },
       "migration.machine-fleet-order-v1": {
-        "evidence": { "applied-once": [] },
+        "evidence": {
+          "applied-once": []
+        },
         "packet": "B3"
       },
       "migration.merge-row-v3-vcs": {
-        "evidence": { "applied-once": [] },
+        "evidence": {
+          "applied-once": []
+        },
         "packet": "B3"
       },
       "migration.rtk-contributions-v1": {
-        "evidence": { "applied-once": [] },
+        "evidence": {
+          "applied-once": []
+        },
         "packet": "B3"
       }
     },
     "store.object": {
       "index idx_checkout_status_observations_identity": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_claude_desktop_sessions_activity": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_claude_desktop_sessions_cli": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_claude_desktop_sessions_identity": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_collected_dataset_items_query": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_delegation_evaluations_job": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_delegation_jobs_machine_state": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_delegation_jobs_pool": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_delegation_jobs_reserved_target": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_delegation_jobs_retry_of": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_delegation_jobs_target": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_delegation_qualifications_machine": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_executor_observations_latest": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_jira_issue_observations_identity": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_anchor_exact": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_anchor_normalized": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_heads_machine": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_heads_order": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_heads_provider": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_heads_provider_machine": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_latest": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_observed_range": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_range_account": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_range_all": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_range_machine": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_range_machine_account": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_range_provider": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_range_provider_account": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_range_provider_machine": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_range_provider_machine_account": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_source_event": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_provider_quota_source_events_observation": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_pull_request_observations_identity": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_review_attempts_reserved_identity": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_review_attempts_target": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_served_report_revisions_retention": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_served_report_rows_active_time": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_served_report_rows_campaign": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_served_report_rows_facets": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_served_report_rows_local_time_cell": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_served_report_rows_provider_scope": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_served_session_model_segments_model": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_session_launch_edges_child": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_skill_observations_identity": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_skill_observations_machine": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_skill_observations_range": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_skill_observations_skill": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_skill_observations_tier": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_usage_row_enrichments_source": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_usage_rows_active_date": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_usage_rows_fleet": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_usage_rows_model": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_usage_rows_origin_status": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_usage_rows_project": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_work_session_branches_key": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_work_thread_active_link": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_work_thread_combinations_active": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_work_thread_events": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_work_thread_link_history": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_work_threads_activity": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "index idx_work_threads_scope": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "table checkout_status_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.checkouts/parity/first"]
         },
         "packet": "B3"
       },
       "table claude_desktop_collection_state": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.desktop-registry/parity/first"]
         },
         "packet": "B3"
       },
       "table claude_desktop_sessions": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.desktop-registry/parity/first"]
         },
         "packet": "B3"
       },
       "table claude_desktop_turn_declarations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.desktop-registry/parity/first"]
         },
         "packet": "B3"
       },
@@ -1254,21 +1905,21 @@
       "table delegation_evaluations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["delegation.jobs/parity/reviewed"]
         },
         "packet": "B3"
       },
       "table delegation_jobs": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["delegation.jobs/parity/reviewed"]
         },
         "packet": "B3"
       },
       "table delegation_qualifications": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["delegation.jobs/parity/reviewed"]
         },
         "packet": "B3"
       },
@@ -1422,14 +2073,28 @@
       "table skill_observation_collection_state": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["report.pinned-revision/parity/first-collection"]
+          "rows": [
+            "report.pinned-revision/parity/first-collection",
+            "collection.skills/what-was-left-out-is-said"
+          ]
         },
         "packet": "B3"
       },
       "table skill_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["collection.claude-histories/skill-is-used-once"]
+          "rows": [
+            "collection.claude-histories/skill-is-used-once",
+            "collection.skills/list-of-codex",
+            "collection.skills/read-by-a-command",
+            "collection.skills/archive-that-becomes-whole",
+            "collection.skills/growing-rollout",
+            "collection.skills/copied-history",
+            "collection.skills/taken-up-in-another-rollout",
+            "collection.skills/used-by-claude-code",
+            "collection.skills/result-that-comes-later",
+            "collection.skills/as-many-as-one-rollout-may-tell"
+          ]
         },
         "packet": "B3"
       },
@@ -1450,7 +2115,12 @@
       "table usage_row_enrichments": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": [
+            "collection.rtk-savings/commands-of-a-session",
+            "collection.rtk-savings/savings-that-change-in-part",
+            "collection.rtk-savings/savings-are-read-back",
+            "collection.rtk-savings/savings-that-stay"
+          ]
         },
         "packet": "B3"
       },
@@ -1485,7 +2155,7 @@
       "table work_fact_run_state": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.checkouts/parity/first"]
         },
         "packet": "B3"
       },
@@ -1546,91 +2216,143 @@
         "packet": "B3"
       },
       "trigger usage_rows_invalidate_fleet_metadata_after_insert": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       },
       "trigger usage_rows_invalidate_fleet_metadata_after_update": {
-        "evidence": { "definition": ["quota.window-coverage/parity/publish"] },
+        "evidence": {
+          "definition": ["quota.window-coverage/parity/publish"]
+        },
         "packet": "B3"
       }
     },
     "store.query": {
       "breakdown": {
-        "evidence": { "answer": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "campaign-children": {
-        "evidence": { "answer": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "neighbors": {
-        "evidence": { "answer": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "overview": {
-        "evidence": { "answer": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "session-detail-anchor": {
-        "evidence": { "answer": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "session-lookup": {
-        "evidence": { "answer": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "sessions": {
-        "evidence": { "answer": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "refusal": []
+        },
         "packet": "P"
       },
       "support": {
-        "evidence": { "answer": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "refusal": []
+        },
         "packet": "P"
       }
     },
     "store.version-gate": {
       "user_version 3": {
-        "evidence": { "outcome": [] },
+        "evidence": {
+          "outcome": []
+        },
         "packet": "B3"
       },
       "user_version 4": {
-        "evidence": { "outcome": [] },
+        "evidence": {
+          "outcome": []
+        },
         "packet": "B3"
       },
       "user_version 5": {
-        "evidence": { "outcome": [] },
+        "evidence": {
+          "outcome": []
+        },
         "packet": "B3"
       },
       "user_version 6": {
-        "evidence": { "outcome": [] },
+        "evidence": {
+          "outcome": []
+        },
         "packet": "B3"
       }
     },
     "web.handler": {
       "handleApplicationRequest": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "handleResponseCompression": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "handleResponseSecurityHeaders": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "handleTrustedLocalRequest": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       }
     },
     "web.http": {
       "DELETE /rpc/[...rest]": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "B4"
       },
       "GET /api/source-control": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C5"
       },
       "GET /rpc/[...rest]": {
@@ -1642,27 +2364,54 @@
         "packet": "B4"
       },
       "HEAD /rpc/[...rest]": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "B4"
       },
       "OPTIONS /rpc/[...rest]": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "B4"
       },
       "PATCH /rpc/[...rest]": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "B4"
       },
       "POST /api/manual-merge/download": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["web.file-transfer/exported"],
+          "effects": ["web.file-transfer/stored"],
+          "refusal": ["web.file-transfer/refusals"]
+        },
         "packet": "C5"
       },
       "POST /api/manual-merge/upload": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["web.file-transfer/transfer"],
+          "effects": [
+            "web.file-transfer/stored",
+            "web.file-transfer/nothing-left"
+          ],
+          "refusal": ["web.file-transfer/refusals"]
+        },
         "packet": "C5"
       },
       "POST /api/source-control/command": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C5"
       },
       "POST /rpc/[...rest]": {
@@ -1674,127 +2423,201 @@
         "packet": "B4"
       },
       "PUT /rpc/[...rest]": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "B4"
       }
     },
     "web.intercepted": {
       "/__ai-usage/perf/session-query": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "/rpc": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       }
     },
     "web.page": {
       "/": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/campaigns": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/campaigns/[campaignKey]": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/delegation": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/observatory": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/quotas": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/sessions/[rowId]": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/skills": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/skills/global/[skillName]": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/skills/projects/[projectKey]/[skillName]": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/sources": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/sync": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/work": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       },
       "/work/sessions": {
-        "evidence": { "direct": [], "navigation": [] },
+        "evidence": {
+          "direct": [],
+          "navigation": []
+        },
         "packet": "C5"
       }
     },
     "web.path-reading": {
       "hooks.server.ts handleApplicationRequest: event.url.pathname": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "lib/features/sources/endpoint.server.ts handleSourceControlEndpoint: { loadHandler, pathname, request, runtimeMode, }: SourceControlEndpointOptions": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "lib/server/perf/session-query-perf-route.server.ts handleSessionQueryPerfSnapshot: { pathname } = new URL(request.url)": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "lib/server/rpc/handler.server.ts createWebRpcHttpHandler: new URL(request.url).pathname": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "lib/server/rpc/request-policy-handler.ts enforceRpcRequestPolicy: new URL(request.url).pathname": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "routes/skills/+layout.server.ts load: url.pathname": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "server/local-request-trust.server.ts parseTrustedHost: parsedHost.pathname": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "server/session-vcs.server.ts providerPullRequests: new URL(repository.webUrl).pathname": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "server/session-vcs.server.ts providerPullRequests: url.pathname": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       }
     },
     "web.redirect": {
       "/skills/global": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "/skills/matrix": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "/skills/projects/[projectKey]": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       }
     },
@@ -1819,35 +2642,79 @@
         "packet": "C2"
       },
       "delegation.cancel": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["delegation.interruptions/cancelled"],
+          "effects": ["delegation.interruptions/cancelled"],
+          "refusal": [
+            "delegation.interruptions/cancelled",
+            "delegation.interruptions/kept-while-its-reviewer-runs"
+          ]
+        },
         "packet": "C3"
       },
       "delegation.jobs": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [
+            "delegation.interruptions/ended-with-its-engine",
+            "delegation.jobs/simulation-starts-nothing"
+          ],
+          "effects": ["delegation.interruptions/questions-change-nothing"],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "delegation.recordAcceptance": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["delegation.jobs/three-separate-facts"],
+          "effects": ["delegation.jobs/three-separate-facts"],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "delegation.saveSettings": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["delegation.rules/saved-over-what-was-read"],
+          "effects": [
+            "delegation.rules/public-files",
+            "delegation.rules/who-may-review"
+          ],
+          "refusal": ["delegation.rules/saved-over-what-was-read"]
+        },
         "packet": "C3"
       },
       "delegation.settings": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [
+            "delegation.rules/saved-over-what-was-read",
+            "delegation.jobs/parity/simulated"
+          ],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "delegation.simulate": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["delegation.jobs/simulation-starts-nothing"],
+          "effects": ["delegation.jobs/simulation-starts-nothing"],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "projectGroup.save": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C2"
       },
       "quota.announcements": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "Q"
       },
       "quota.history": {
@@ -1898,7 +2765,11 @@
         "packet": "C2"
       },
       "report.revisionBootstrap": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "P"
       },
       "report.revisionManifest": {
@@ -1913,7 +2784,11 @@
         "packet": "P"
       },
       "runtime.reportPerfEnabled": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "I"
       },
       "session.campaignChildren": {
@@ -1960,7 +2835,8 @@
             "report.pinned-revision/page-identity",
             "report.sessions-at-scale-small/pages",
             "report.sessions-at-scale-small/next-pages",
-            "report.sessions-at-scale-small/whole-lists"
+            "report.sessions-at-scale-small/whole-lists",
+            "web.file-transfer/listed"
           ],
           "effects": [
             "report.pinned-revision/read-effects",
@@ -1983,63 +2859,123 @@
         "packet": "C1"
       },
       "skills.createTargetDirectory": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.knownProjectPaths": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.managedMarkdown": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.observations": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.previewReconcileAll": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.projectInventories": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.projectMarkdown": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.reconcileAll": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.reconcileOne": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.refreshSnapshot": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.saveConfig": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.saveManagedMarkdown": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.snapshot": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "skills.toggleProjection": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C4"
       },
       "sync.fleet": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": ["web.file-transfer/machines"],
+          "effects": ["web.file-transfer/stored"],
+          "refusal": ["web.file-transfer/refusals"]
+        },
         "packet": "C2"
       },
       "sync.setMachineLabel": {
@@ -2054,133 +2990,260 @@
         "packet": "C2"
       },
       "work.attention": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "workAttempts.list": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "workAttempts.release": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "workAttempts.start": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "workAttempts.stop": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "workRouting.context": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "workRouting.qualify": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "workThreads.command": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [],
+          "effects": [],
+          "refusal": []
+        },
         "packet": "C3"
       },
       "workThreads.detail": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [
+            "web.work/seen",
+            "web.work/rules-readings",
+            "web.work/rules-checkouts",
+            "web.work/rules-requests",
+            "web.work/rules-figures",
+            "web.work/rules-sessions",
+            "web.work/rules-facts"
+          ],
+          "effects": ["web.work/reads-change-nothing"],
+          "refusal": ["web.work/refusals"]
+        },
         "packet": "C3"
       },
       "workThreads.list": {
-        "evidence": { "answer": [], "effects": [], "refusal": [] },
+        "evidence": {
+          "answer": [
+            "web.work/order",
+            "web.work/tabs",
+            "web.work/pages",
+            "web.work/found",
+            "web.work/readings",
+            "web.work/markers",
+            "web.work/requests",
+            "web.work/figures",
+            "web.work/together",
+            "web.work/seven-days",
+            "web.work/sources",
+            "web.work/rules-order",
+            "web.work/rules-found",
+            "web.work/rules-together",
+            "web.work/rules-sources",
+            "web.work/more-order",
+            "web.work/more-readings",
+            "web.work/more-requests",
+            "web.work/more-together"
+          ],
+          "effects": ["web.work/reads-change-nothing"],
+          "refusal": ["web.work/refusals"]
+        },
         "packet": "C3"
       }
     },
     "web.server-load": {
       "layout (report)": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "layout /": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "layout skills": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "page campaigns": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "page delegation": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "page observatory": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "page sync": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "page work": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "page work/sessions": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       }
     },
     "web.shell": {
       "(report)/+layout.svelte": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "+error.svelte": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "+layout.svelte": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       },
       "skills/+layout.svelte": {
-        "evidence": { "behaviour": [] },
+        "evidence": {
+          "behaviour": []
+        },
         "packet": "C5"
       }
     },
     "web.universal-load": {
       "/campaigns": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "/delegation": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "/sync": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "/work": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "/work/sessions": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "layout (report)": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "layout /": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       },
       "layout skills": {
-        "evidence": { "data": [], "failure": [] },
+        "evidence": {
+          "data": [],
+          "failure": []
+        },
         "packet": "C5"
       }
     },
