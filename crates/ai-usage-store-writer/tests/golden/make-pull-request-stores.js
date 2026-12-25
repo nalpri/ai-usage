@@ -33,7 +33,7 @@ const [
   load('packages/report-core/src/session-vcs.ts'),
 ]);
 
-const [seed = '1', amount = '6'] = process.argv.slice(2);
+const [seed = '1', amount = '8'] = process.argv.slice(2);
 let state = seed;
 const random = () => {
   state = createHash('sha256').update(state).digest('hex');
@@ -370,6 +370,13 @@ const SPOILERS = [
   'DELETE FROM served_report_current',
   "UPDATE claude_desktop_sessions SET declared_pull_requests_json = '[{}]' WHERE id = 1",
 ];
+/** One look can tell of 80 things that happened, and no row has more. */
+const HAPPENED = JSON.stringify({ actor: null, at: '2026-07-14T10:00:00.000Z', kind: 'closed' });
+const MANY = [80, 81].map(
+  (count) =>
+    `UPDATE pull_request_observations SET history = '{"complete":true,"items":[' ||
+       substr(replace(printf('%.${String(count)}c', 'x'), 'x', ',' || '${HAPPENED}'), 2) || ']}'`,
+);
 
 const answerTo = async (effect, told) => {
   const exit = await runPromiseExit(effect);
@@ -442,7 +449,7 @@ try {
         insert(database, table, row);
       }
     }
-    const spoiler = random() < 0.4 ? pick(SPOILERS) : null;
+    const spoiler = MANY[index - 6] ?? (random() < 0.4 ? pick(SPOILERS) : null);
     if (spoiler !== null) {
       database.exec(spoiler);
     }

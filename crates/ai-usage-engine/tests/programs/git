@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stands for Git. It says of a directory what the file `status` in it holds, and knows no last commit.
+
+while [ "$1" != -C ]; do shift; done
+[ "$3" = status ] || exit 1
+[ -e "$2/status" ] || exit 128
+while read -r line; do echo "$line"; done < "$2/status"
