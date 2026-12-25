@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { byCodeUnit, type JsonValue, sha256 } from '../digest';
@@ -80,6 +81,12 @@ export const contentOf = (text: string): JsonValue =>
     ? { length: text.length, sha256: sha256(text), start: text.slice(0, SHOWN_LENGTH) }
     : readWire(text);
 
+/** Two files of bytes that are no text may read as the same one, so the digest of these is told as well. */
+const contentOfBytes = (bytes: Buffer): JsonValue => {
+  const text = contentOf(bytes.toString('utf8'));
+  return isUtf8(bytes) ? text : { sha256: sha256(bytes), text };
+};
+
 /** The application's own log of what it did. Written on every invocation, whatever was asked. */
 export const isLog = (file: FileRecord): boolean => file.path === '<logs>' || file.path.startsWith('<logs>/');
 
@@ -128,7 +135,7 @@ const describe = async (work: string, change: FileChange, placed: string, after:
   const location = path.join(work, change.path);
   return isIndexOfLog(placed)
     ? { ...file, content: { length: (await stat(location)).size } }
-    : { ...file, content: contentOf(await readFile(location, 'utf8')) };
+    : { ...file, content: contentOfBytes(await readFile(location)) };
 };
 
 interface States {

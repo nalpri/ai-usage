@@ -457,6 +457,7 @@ export const NORMALIZATIONS: readonly Normalization[] = [
       near: {
         'another directory': answered('20'),
         'no directory there is': answered('11'),
+        'two texts of the same names': { target: { dev: '65024', ino: '10' } },
         'the same directory under two numbers': { target: { canonicalPath: '/work/home/a', dev: 65_024, ino: 10 } },
       },
       normalize: (answer: JsonValue) => {

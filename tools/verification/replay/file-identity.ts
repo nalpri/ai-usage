@@ -25,9 +25,16 @@ const isObject = (value: JsonValue): value is { readonly [key: string]: JsonValu
 /** How the numbers of a file stand in a row, or in an answer. */
 type Spelling = 'number' | 'string';
 
-/** The numbers of the file that `value` points to. One past 2^53 is not read as a number, and no host gave one yet. */
-const numbersIn = (value: { readonly [key: string]: JsonValue }, spelling: Spelling): string | undefined =>
-  typeof value.dev === spelling && typeof value.ino === spelling ? `${value.dev}:${value.ino}` : undefined;
+/**
+ * The numbers of the file that `value` points to. One past 2^53 is not read as a number, and no host gave one yet. An
+ * answer has the path beside them, which tells them from two texts that a person gave these names.
+ */
+const numbersIn = (value: { readonly [key: string]: JsonValue }, spelling: Spelling): string | undefined => {
+  const isPointer = spelling === 'number' || typeof value.canonicalPath === 'string';
+  return isPointer && typeof value.dev === spelling && typeof value.ino === spelling
+    ? `${value.dev}:${value.ino}`
+    : undefined;
+};
 
 /**
  * `value` with the file that a `dev` and an `ino` side by side point to, instead of the two numbers. The host gives
