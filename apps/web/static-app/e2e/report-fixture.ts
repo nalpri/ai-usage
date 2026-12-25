@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { calculateAnalytics } from '@ai-usage/report-core/analytics';
+import { createUsageMergeBundle } from '@ai-usage/report-core/merge-bundle';
 import { serializeUsageRow } from '@ai-usage/report-core/report-data';
 import type { UsageRow, UsageRowSource, UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import { importLocalRows, publishServedReportRevision, updateUsageMachineLabel } from '@ai-usage/usage-store/testing';
@@ -212,6 +213,21 @@ export const storeSessions = async (
 ): Promise<void> => {
   await createStore(dbPath, now);
   await runPromise(importLocalRows({ dbPath, importedAt: now, machine: LOCAL_MACHINE, rows: [...sessions] }));
+};
+
+/** The file that another machine gives of two Sessions. */
+export const fileOfAnotherMachine = (now: Date): Buffer => {
+  const about = {
+    harness: 'Claude Code',
+    machine: OTHER_MACHINE,
+    model: 'claude-opus-4-6',
+    project: 'beacon',
+  } as const;
+  const rows = [
+    sessionOf(now, { ...about, begun: 3 * HOUR, id: 'notes', name: 'Write the release notes', tokens: 30_000 }),
+    sessionOf(now, { ...about, begun: 2 * HOUR, id: 'tag', name: 'Tag the release', tokens: 10_000 }),
+  ];
+  return Buffer.from(JSON.stringify(createUsageMergeBundle({ generatedAt: now, machine: OTHER_MACHINE, rows })));
 };
 
 interface Publication {

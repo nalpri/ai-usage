@@ -72,7 +72,7 @@ fn trimmed(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 /// All the values of a header, as one: a second one makes the first one another value.
-fn joined(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn joined(headers: &HeaderMap, name: &str) -> Option<String> {
     let values: Vec<_> = headers
         .get_all(name)
         .iter()

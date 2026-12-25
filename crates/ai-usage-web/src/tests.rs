@@ -37,9 +37,11 @@ use crate::idle::{ClientConnection, IDLE, IdleListener};
 use crate::listener::application;
 use crate::pages::Pages;
 use crate::pages::tests::directory_of_pages;
-use crate::services::Services;
+use crate::services::{Places, Services};
 
 mod campaign;
+mod engine;
+mod file_import;
 mod file_transfer;
 mod report;
 mod revision;
@@ -147,6 +149,14 @@ fn no_engine() -> Engine {
     Engine::new(Path::new("/no-engine/rendezvous.json"), target).unwrap()
 }
 
+/// This store, and no inbox.
+fn places(database: PathBuf) -> Places {
+    Places {
+        database,
+        inbox: "/no-engine/inbox".into(),
+    }
+}
+
 /// The configuration of a home without one.
 fn no_configuration() -> ConfigFiles {
     ConfigFiles::new(Path::new("/no-home"), Path::new("/no-installation"))
@@ -181,7 +191,7 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         let zone = TimeZone::get(zone).unwrap();
         let services = Services::new(
-            database,
+            places(database),
             no_configuration(),
             no_engine(),
             CancellationToken::new(),
@@ -199,7 +209,7 @@ impl Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
-            store.path(),
+            places(store.path()),
             no_configuration(),
             no_engine(),
             CancellationToken::new(),
@@ -227,7 +237,7 @@ impl Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
-            directory.path().join("no-store.sqlite"),
+            places(directory.path().join("no-store.sqlite")),
             no_configuration(),
             no_engine(),
             CancellationToken::new(),
@@ -246,7 +256,7 @@ impl Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
-            "/no-store.sqlite".into(),
+            places("/no-store.sqlite".into()),
             configuration,
             no_engine(),
             CancellationToken::new(),
@@ -265,19 +275,42 @@ impl Server {
 
     /// The same, which keeps a connection that is idle for this long.
     async fn of_engine_for(idle: Duration, engine: Engine, stopping: CancellationToken) -> Self {
-        Self::beside(idle, engine, stopping, "http://127.0.0.1:1/").await
+        Self::beside(
+            idle,
+            places("/no-store.sqlite".into()),
+            engine,
+            stopping,
+            "http://127.0.0.1:1/",
+        )
+        .await
+    }
+
+    /// The same, which hands its files to the engine there.
+    async fn with_inbox(idle: Duration, inbox: PathBuf, engine: Engine, stopping: CancellationToken) -> Self {
+        let places = Places {
+            inbox,
+            ..places("/no-store.sqlite".into())
+        };
+        Self::beside(idle, places, engine, stopping, "http://127.0.0.1:1/").await
     }
 
     /// A server that keeps a connection that is idle for this long, and has its announcements from this page.
     async fn of_feed_for(idle: Duration, feed: &str) -> Self {
-        Self::beside(idle, no_engine(), CancellationToken::new(), feed).await
+        Self::beside(
+            idle,
+            places("/no-store.sqlite".into()),
+            no_engine(),
+            CancellationToken::new(),
+            feed,
+        )
+        .await
     }
 
-    async fn beside(idle: Duration, engine: Engine, stopping: CancellationToken, feed: &str) -> Self {
+    async fn beside(idle: Duration, places: Places, engine: Engine, stopping: CancellationToken, feed: &str) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let services = Services::new(
-            "/no-store.sqlite".into(),
+            places,
             no_configuration(),
             engine,
             stopping,

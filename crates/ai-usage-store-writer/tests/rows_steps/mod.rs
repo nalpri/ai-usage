@@ -6,6 +6,9 @@
 )]
 #![allow(dead_code, unreachable_pub, reason = "each test program uses a part of it")]
 
+use std::convert::Infallible;
+use std::ops::ControlFlow;
+
 use ai_usage_domain::stored_row::RowMachine;
 use ai_usage_domain::usage_row::{RtkSavings, UsageRow};
 use ai_usage_platform::clock::Clock;
@@ -266,7 +269,13 @@ impl Step {
                     .iter()
                     .map(|row| (row.row_key.clone(), (&row.saved).into()))
                     .collect();
-                let done = store_savings(writer, &savings, instant(at))?;
+                let ControlFlow::Continue(done) =
+                    store_savings(
+                        writer,
+                        &savings,
+                        instant(at),
+                        || ControlFlow::<Infallible>::Continue(()),
+                    )?;
                 Ok(json!({
                     "inserted": done.inserted,
                     "unchanged": done.unchanged,
