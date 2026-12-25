@@ -3060,6 +3060,7 @@
           "answer": ["web.skill-changes/targets"],
           "effects": ["web.skill-changes/public-files"],
           "refusal": [
+            "web.skill-changes/all-sorts",
             "web.skill-changes/targets",
             "web.skill-changes/unreadable-settings"
           ]
@@ -3077,11 +3078,13 @@
       "skills.managedMarkdown": {
         "evidence": {
           "answer": [
+            "web.skill-changes/all-sorts",
             "web.skill-changes/concurrent-edit-is-refused",
             "web.skill-changes/left-behind"
           ],
           "effects": ["web.skill-changes/public-files"],
           "refusal": [
+            "web.skill-changes/all-sorts",
             "web.skill-changes/concurrent-edit-is-refused",
             "web.skill-changes/left-behind",
             "web.skill-changes/another-library"
@@ -3127,6 +3130,7 @@
       "skills.reconcileAll": {
         "evidence": {
           "answer": [
+            "web.skill-changes/all-sorts",
             "web.skill-changes/preview-changes-nothing",
             "web.skill-changes/another-library"
           ],
@@ -3140,7 +3144,10 @@
       },
       "skills.reconcileOne": {
         "evidence": {
-          "answer": ["web.skill-changes/switches"],
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/switches"
+          ],
           "effects": ["web.skill-changes/public-files"],
           "refusal": ["web.skill-changes/unreadable-settings"]
         },
@@ -3171,9 +3178,13 @@
       },
       "skills.saveManagedMarkdown": {
         "evidence": {
-          "answer": ["web.skill-changes/concurrent-edit-is-refused"],
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/concurrent-edit-is-refused"
+          ],
           "effects": ["web.skill-changes/public-files"],
           "refusal": [
+            "web.skill-changes/all-sorts",
             "web.skill-changes/concurrent-edit-is-refused",
             "web.skill-changes/left-behind"
           ]
@@ -3190,9 +3201,15 @@
       },
       "skills.toggleProjection": {
         "evidence": {
-          "answer": ["web.skill-changes/switches"],
+          "answer": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/switches"
+          ],
           "effects": ["web.skill-changes/public-files"],
-          "refusal": ["web.skill-changes/left-behind"]
+          "refusal": [
+            "web.skill-changes/all-sorts",
+            "web.skill-changes/left-behind"
+          ]
         },
         "packet": "C4"
       },
