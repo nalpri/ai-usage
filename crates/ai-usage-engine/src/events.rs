@@ -4,7 +4,7 @@
 
 use ai_usage_control::command::CommandName;
 use ai_usage_control::identity::Instant;
-use ai_usage_control::source_control::{LastOutcome, ReasonCode, Warning};
+use ai_usage_control::source_control::{LastOutcome, WARNINGS_OF_A_SOURCE, Warning};
 use ai_usage_platform::event_log::{Cause, Execution, Note, Outcome};
 use ai_usage_sources::input::HistoryError;
 use ai_usage_store::{StoreError, StoreErrorReason};
@@ -223,9 +223,9 @@ pub(crate) fn end_run(mut event: Execution, result: &RunResult, data_generation:
             note_counts(&mut event, report.input_count, report.output_count, &report.warnings);
             (Outcome::Degraded, None)
         }
-        Err(RunFailure::InputGone) => {
+        Err(RunFailure::Unavailable(code, _)) => {
             note_end(false, LastOutcome::Skipped);
-            event.note("unavailableCode", ReasonCode::RunUnavailable.as_str());
+            event.note("unavailableCode", code.as_str());
             note_counts(&mut event, 0, 0, &[]);
             (Outcome::Degraded, None)
         }
@@ -233,6 +233,11 @@ pub(crate) fn end_run(mut event: Execution, result: &RunResult, data_generation:
             note_end(false, LastOutcome::Failed);
             event.note("failureKind", "source-run-error");
             (Outcome::Failure, Some(*cause))
+        }
+        Err(RunFailure::Misconfigured) => {
+            note_end(false, LastOutcome::Failed);
+            event.note("failureKind", "config-invalid");
+            (Outcome::Failure, Some(configuration_refused()))
         }
         Err(RunFailure::TimedOut) => {
             note_end(false, LastOutcome::TimedOut);
@@ -252,8 +257,9 @@ pub(crate) fn end_run(mut event: Execution, result: &RunResult, data_generation:
 pub(crate) fn end_enrichment(mut event: Execution, result: &RunResult) {
     let (outcome, cause, failure) = match result {
         Ok(report) if report.warnings.is_empty() => (Outcome::Success, None, None),
-        Ok(_) | Err(RunFailure::InputGone) => (Outcome::Degraded, None, None),
+        Ok(_) | Err(RunFailure::Unavailable(..)) => (Outcome::Degraded, None, None),
         Err(RunFailure::Failed(cause)) => (Outcome::Failure, Some(*cause), Some("source-run-error")),
+        Err(RunFailure::Misconfigured) => (Outcome::Failure, Some(configuration_refused()), Some("config-invalid")),
         Err(RunFailure::TimedOut) => (Outcome::TimedOut, None, Some("source-timeout")),
         Err(RunFailure::Stopped) => (Outcome::Interrupted, None, None),
     };
@@ -268,7 +274,10 @@ fn note_counts(event: &mut Execution, inputs: u64, outputs: u64, warnings: &[War
     event.note("outputCount", outputs);
     event.note("warningsCount", u64::try_from(warnings.len()).unwrap_or(u64::MAX));
     if !warnings.is_empty() {
-        let codes = warnings.iter().map(|warning| warning.code.as_str());
+        let codes = warnings
+            .iter()
+            .take(WARNINGS_OF_A_SOURCE)
+            .map(|warning| warning.code.as_str());
         event.note("warningCodes", Note::texts(codes));
     }
 }

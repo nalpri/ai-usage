@@ -97,7 +97,7 @@ mod tests {
         assert!(!source.detect().is_detected());
         // The histories went away since the source was detected.
         let (run, _progress) = run_of(SOURCE);
-        assert_eq!(Arc::clone(&source).run(run).await, Err(RunFailure::InputGone));
+        assert_eq!(Arc::clone(&source).run(run).await, Err(RunFailure::INPUT_GONE));
         // Codex was used here, though no history is left.
         fs::create_dir(machine.path(".codex")).unwrap();
         fs::write(machine.path(".codex/session_index.jsonl"), "").unwrap();

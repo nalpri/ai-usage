@@ -119,7 +119,7 @@ impl RtkSource {
         tell(ProgressPhase::Reading, None);
         let source = Arc::clone(&self);
         if !blocking(SOURCE, move || source.is_there()).await? {
-            return Err(RunFailure::InputGone);
+            return Err(RunFailure::INPUT_GONE);
         }
         let Rows { row_keys, windows } = self.rows(&run).await?;
         let total = count(row_keys.len());
@@ -301,7 +301,7 @@ mod tests {
         let source = Arc::new(RtkSource::new(Arc::clone(&machine.host)));
         assert!(!source.detect().is_detected());
         let (run, _progress) = run_of(SOURCE);
-        assert_eq!(source.run(run).await, Err(RunFailure::InputGone));
+        assert_eq!(source.run(run).await, Err(RunFailure::INPUT_GONE));
     }
 
     #[tokio::test]

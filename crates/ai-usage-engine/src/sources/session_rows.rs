@@ -107,7 +107,7 @@ where
 {
     let now = Instant::from(host.clock.now());
     let read = move |cancellation: &CancellationToken| read(now, cancellation);
-    let collected = read_beside(source, &run, read).await?.ok_or(RunFailure::InputGone)?;
+    let collected = read_beside(source, &run, read).await?.ok_or(RunFailure::INPUT_GONE)?;
     collected.store(source, host, &run, unpublished).await
 }
 

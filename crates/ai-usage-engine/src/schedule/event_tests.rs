@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use ai_usage_control::source_control::Warning;
+use ai_usage_control::source_control::{WARNINGS_OF_A_SOURCE, Warning};
 use ai_usage_platform::event_log::{Cause, Origin};
 use serde_json::{Value, json};
 
@@ -53,7 +53,7 @@ async fn a_run_of_rtk_is_told_twice() {
         Some(Ok(warned)),
         Some(Err(RunFailure::Failed(refused))),
         None,
-        Some(Err(RunFailure::InputGone)),
+        Some(Err(RunFailure::INPUT_GONE)),
     ]));
     let rtk = Fake::new(SourceId::RtkSavings, Lane::Heavy, move |_| {
         let result = results.lock().unwrap().pop_front().unwrap();
@@ -144,10 +144,14 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
         has_stored: true,
         input_count: 3,
         output_count: 2,
-        warnings: vec![Warning {
-            code: "provider-warning".to_owned(),
-            message: Some("What the provider said".to_owned()),
-        }],
+        // One more than a status tells.
+        warnings: std::iter::repeat_n("provider-warning", WARNINGS_OF_A_SOURCE)
+            .chain(["another-warning"])
+            .map(|code| Warning {
+                code: code.to_owned(),
+                message: Some("What the provider said".to_owned()),
+            })
+            .collect(),
         ..RunReport::default()
     };
     let refused = Cause::new("UsageStoreError").with_code("busy").with_operation("write");
@@ -156,8 +160,9 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
         Some(Ok(RunReport::default())),
         Some(Ok(warned)),
         Some(Err(RunFailure::Failed(refused))),
+        Some(Err(RunFailure::Misconfigured)),
         None,
-        Some(Err(RunFailure::InputGone)),
+        Some(Err(RunFailure::INPUT_GONE)),
     ]));
     let source = Fake::new(SourceId::ClaudeUsageLimits, Lane::Provider, move |_| {
         let result = results.lock().unwrap().pop_front().unwrap();
@@ -175,7 +180,7 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
     let scheduled = Scheduled::start(start, vec![Arc::clone(&source)]).await;
     pass(MOMENT).await;
     pass(CADENCE).await;
-    for _ in 0..3 {
+    for _ in 0..4 {
         scheduled.ask(Demand::Run(source.id)).await;
     }
     scheduled.stopping.cancel();
@@ -202,13 +207,18 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
         json!(["degraded", "success", null, {
             "queueDelayMs": null, "sourceId": "claude.usage-limits", "trigger": "cadence",
             "changed": true, "domainOutcome": "warning", "servedProjectionChanged": true,
-            "inputCount": 3, "outputCount": 2, "warningsCount": 1, "warningCodes": ["provider-warning"],
+            "inputCount": 3, "outputCount": 2, "warningsCount": 9, "warningCodes": ["provider-warning"],
             "publicationDataGeneration": 1,
         }]),
         json!(["failure", "failure", {"tag": "UsageStoreError", "code": "busy", "operation": "write"}, {
             "queueDelayMs": null, "sourceId": "claude.usage-limits", "trigger": "manual",
             "changed": false, "domainOutcome": "failed", "servedProjectionChanged": false,
             "failureKind": "source-run-error",
+        }]),
+        json!(["failure", "failure", {"tag": "LocalHistoryError", "operation": "readAiUsageConfig"}, {
+            "queueDelayMs": null, "sourceId": "claude.usage-limits", "trigger": "manual",
+            "changed": false, "domainOutcome": "failed", "servedProjectionChanged": false,
+            "failureKind": "config-invalid",
         }]),
         json!(["timed-out", "interrupted", null, {
             "queueDelayMs": null, "sourceId": "claude.usage-limits", "trigger": "manual",

@@ -2,9 +2,8 @@
 //!
 //! No report shows it, so it asks for no publication, and the log does not count it as a change.
 
-use std::collections::HashSet;
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::source_control::{Availability, Progress, ProgressPhase, Reason, ReasonCode, Warning};
@@ -17,6 +16,7 @@ use ai_usage_store_writer::work_runs::{WorkFactRun, record_run};
 use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
+use super::desktop_targets::{self, LookedAt};
 use super::session_rows::count;
 use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source};
 use crate::events;
@@ -28,25 +28,6 @@ const MOST: usize = 100;
 pub(super) struct Checkouts {
     host: Arc<Host>,
     looked_at: LookedAt,
-}
-
-/// The directories of Claude Desktop that the last run knew which did what it was to do. Nobody knows them until there
-/// was one, so an engine that starts looks at all of them.
-#[derive(Clone, Default)]
-pub(super) struct LookedAt(Arc<Mutex<Option<HashSet<String>>>>);
-
-impl LookedAt {
-    fn note(&self, directories: Vec<String>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(directories.into_iter().collect());
-    }
-
-    /// Whether one of these is new to the source.
-    pub(super) fn lacks_any(&self, directories: &[String]) -> bool {
-        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        known
-            .as_ref()
-            .is_none_or(|known| directories.iter().any(|directory| !known.contains(directory)))
-    }
 }
 
 impl Checkouts {
@@ -67,7 +48,7 @@ impl Checkouts {
         let source = Arc::clone(&self);
         let looking = tokio::task::spawn_blocking(move || source.detect().is_detected());
         if !looking.await.unwrap_or(false) {
-            return Err(RunFailure::InputGone);
+            return Err(RunFailure::INPUT_GONE);
         }
         let host = &self.host;
         let machine_id = host.machine.of_rows().id;
@@ -82,13 +63,7 @@ impl Checkouts {
         };
         let mut warnings = Vec::new();
         if desktop.is_none() {
-            warnings.push(Warning {
-                code: "desktop-sessions-unread".to_owned(),
-                message: Some(
-                    "Claude Desktop sessions could not be read; only served and injected inputs were observed this run."
-                        .to_owned(),
-                ),
-            });
+            warnings.push(desktop_targets::unread());
         }
         let mut directories = unique_checkouts(desktop.iter().flatten().chain(&reported));
         if directories.len() > MOST {
@@ -118,7 +93,7 @@ impl Checkouts {
         host.write(import).await?.ok_or(RunFailure::Stopped)?;
         run.go_on()?;
         if let Some(desktop) = desktop {
-            self.looked_at.note(desktop);
+            self.looked_at.note(SOURCE, desktop.into_iter().collect());
         }
         warnings.extend(left_out.map(|message| Warning {
             code: "checkouts-truncated".to_owned(),
@@ -177,7 +152,9 @@ fn summary(machine_id: String, ran_at: Instant, left_out: Option<&str>, looks: &
         ran_at,
         observed,
         failed: count(looks.len()) - observed - missing - others,
+        is_disabled: false,
         message: (!sentences.is_empty()).then(|| sentences.join(" ")),
+        outcome_code: None,
     }
 }
 
@@ -276,13 +253,13 @@ while read -r line; do echo "$line"; done < "$2/status"
             }
         }
 
-        /// Which sources the registry of Claude Desktop wakes when it is read.
-        async fn woken(&self) -> Vec<SourceId> {
+        /// Whether the registry of Claude Desktop wakes the source when it is read.
+        async fn is_woken(&self) -> bool {
             let (run, _progress) = run_of(SourceId::ClaudeDesktopSessions);
             let source = DesktopSessions::new(Arc::clone(&self.host), self.looked_at.clone());
             let report = Arc::new(source).run(run).await.unwrap();
             assert_eq!(report.warnings, []);
-            report.wakes
+            report.wakes.contains(&SOURCE)
         }
 
         fn source(&self) -> Arc<Checkouts> {
@@ -333,7 +310,7 @@ while read -r line; do echo "$line"; done < "$2/status"
         work.checkout("plain", None);
         work.checkout("odd", Some("On branch main\n"));
         work.is_worked_in(&["gone", "odd", "plain", "clean"]);
-        work.woken().await;
+        work.is_woken().await;
         let (run, mut progress) = run_of(SOURCE);
         let report = work.source().run(run).await.unwrap();
         let expected = RunReport {
@@ -376,7 +353,7 @@ while read -r line; do echo "$line"; done < "$2/status"
     async fn the_sessions_of_the_last_two_weeks_say_where_they_work() {
         let work = Work::new().await;
         work.is_worked_in(&["lately", "before", "elsewhere", "opened"]);
-        work.woken().await;
+        work.is_woken().await;
         let ago = |minutes: i64| {
             let at = work.host.clock.now().as_millisecond() - minutes * 60_000;
             Instant::from_ms(at).unwrap().to_string()
@@ -413,7 +390,7 @@ while read -r line; do echo "$line"; done < "$2/status"
             .chain(gone.iter().map(String::as_str))
             .collect();
         work.is_worked_in(&worked_in);
-        work.woken().await;
+        work.is_woken().await;
         let report = work.run().await.unwrap();
         assert_eq!((report.input_count, report.output_count), (102, 100));
         let left_out = "Observed the first 100 of 102 candidate checkouts.";
@@ -435,15 +412,15 @@ while read -r line; do echo "$line"; done < "$2/status"
         let work = Work::new().await;
         work.is_worked_in(&["one"]);
         // Nobody looked at any before the first run.
-        assert_eq!(work.woken().await, [SOURCE]);
+        assert!(work.is_woken().await);
         // The registry is as it was.
-        assert_eq!(work.woken().await, []);
+        assert!(!work.is_woken().await);
         work.run().await.unwrap();
         work.is_worked_in(&["other", "one"]);
-        assert_eq!(work.woken().await, [SOURCE]);
+        assert!(work.is_woken().await);
         work.run().await.unwrap();
         work.is_worked_in(&["one", "other"]);
-        assert_eq!(work.woken().await, []);
+        assert!(!work.is_woken().await);
     }
 
     /// It may have looked at none of them.
@@ -451,14 +428,14 @@ while read -r line; do echo "$line"; done < "$2/status"
     async fn a_run_that_fails_leaves_the_directories_unknown() {
         let work = Work::new().await;
         work.is_worked_in(&["one"]);
-        work.woken().await;
+        work.is_woken().await;
         work.store()
             .execute_batch("ALTER TABLE work_fact_run_state RENAME TO away")
             .unwrap();
         assert!(matches!(work.run().await, Err(RunFailure::Failed(_))));
         // Something was done there since.
         work.is_worked_in(&["one", "one"]);
-        assert_eq!(work.woken().await, [SOURCE]);
+        assert!(work.is_woken().await);
     }
 
     #[tokio::test]
@@ -478,7 +455,7 @@ while read -r line; do echo "$line"; done < "$2/status"
         let work = Work::new().await;
         work.checkout("clean", Some(CLEAN));
         work.is_worked_in(&["clean"]);
-        work.woken().await;
+        work.is_woken().await;
         let (run, mut progress) = run_of(SOURCE);
         let cancellation = run.cancellation.clone();
         let mut running = work.source().run(run);
@@ -512,7 +489,7 @@ while read -r line; do echo "$line"; done < "$2/status"
         assert_eq!(found.availability, Availability::NotDetected);
         let message = "git was not found on PATH, so checkouts cannot be observed.";
         assert_eq!(found.reason.message.as_deref(), Some(message));
-        assert_eq!(work.run().await, Err(RunFailure::InputGone));
+        assert_eq!(work.run().await, Err(RunFailure::INPUT_GONE));
         assert_eq!(work.said(), None);
     }
 }

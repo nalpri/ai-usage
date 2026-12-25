@@ -7,11 +7,13 @@ mod checkouts;
 mod claude_sessions;
 mod codex_sessions;
 mod desktop_sessions;
+mod desktop_targets;
 mod executor_capabilities;
 #[cfg(test)]
 mod fixture;
 mod not_ported;
 mod opencode_sessions;
+mod pull_requests;
 mod rtk_savings;
 mod session_rows;
 mod usage_limits;
@@ -36,13 +38,15 @@ use tokio_util::sync::CancellationToken;
 use crate::own_machine::OwnMachine;
 use crate::store::{Store, WriteError};
 use crate::{events, report};
-use checkouts::{Checkouts, LookedAt};
+use checkouts::Checkouts;
 use claude_sessions::ClaudeSessions;
 use codex_sessions::CodexSessions;
 use desktop_sessions::DesktopSessions;
+use desktop_targets::LookedAt;
 use executor_capabilities::ExecutorCapabilities;
 use not_ported::NotPorted;
 use opencode_sessions::OpencodeSessions;
+use pull_requests::PullRequests;
 use rtk_savings::RtkSource;
 use usage_limits::UsageLimits;
 
@@ -78,7 +82,7 @@ fn source(id: SourceId, host: Arc<Host>, looked_at: LookedAt) -> Arc<dyn Source>
         SourceId::RtkSavings => return Arc::new(RtkSource::new(host)),
         SourceId::CheckoutsStatus => return Arc::new(Checkouts::new(host, looked_at)),
         SourceId::CursorSessions => not_ported::cursor,
-        SourceId::GithubPullRequests => not_ported::pull_requests,
+        SourceId::GithubPullRequests => return Arc::new(PullRequests::new(host, looked_at)),
         SourceId::JiraIssues => not_ported::jira_issues,
     };
     Arc::new(NotPorted::new(id, host, look))
@@ -209,13 +213,23 @@ pub(crate) struct RunReport {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RunFailure {
-    /// The input was there when the source was detected, and is not any more.
-    InputGone,
+    /// There is nothing to collect, and why.
+    Unavailable(ReasonCode, &'static str),
+    /// The configuration cannot be read.
+    Misconfigured,
     /// Why, for the log of events. The journal knows it already.
     Failed(Cause),
     TimedOut,
     /// The run was cancelled.
     Stopped,
+}
+
+impl RunFailure {
+    /// The input was there when the source was detected, and is not any more.
+    pub(crate) const INPUT_GONE: Self = Self::Unavailable(
+        ReasonCode::RunUnavailable,
+        "The supported local input is no longer available.",
+    );
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

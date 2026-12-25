@@ -112,6 +112,18 @@ pub fn desktop_links(writer: &mut StoreWriter, machine_id: &str, now: Timestamp)
     })
 }
 
+/// What Claude Desktop and the report say, each one once. The report tells of the same one what was recorded.
+pub fn declared_in_both(desktop: Vec<Declared>, reported: Vec<Declared>) -> Vec<Declared> {
+    let mut declared = desktop;
+    for reported in reported {
+        match declared.iter_mut().find(|known| known.is_same(&reported)) {
+            Some(known) => *known = reported,
+            None => declared.push(reported),
+        }
+    }
+    declared
+}
+
 /// Without those that the last look found merged with everything that happened to them: nothing changes there any more.
 pub fn without_merged(
     writer: &mut StoreWriter,

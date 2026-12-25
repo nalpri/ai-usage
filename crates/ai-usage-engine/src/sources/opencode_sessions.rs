@@ -151,7 +151,7 @@ mod tests {
     async fn a_machine_without_a_database_has_nothing_to_collect() {
         let used = Used::new().await;
         assert!(!used.source.detect().is_detected());
-        assert_eq!(used.run().await, Err(RunFailure::InputGone));
+        assert_eq!(used.run().await, Err(RunFailure::INPUT_GONE));
         answer(&used.create(), "one", "openai");
         assert!(used.source.detect().is_detected());
         assert_eq!(used.run().await.unwrap().output_count, 1);
@@ -223,7 +223,7 @@ mod tests {
 
         let away = used.machine.path("elsewhere.db");
         fs::rename(used.database(), &away).unwrap();
-        assert_eq!(used.run().await, Err(RunFailure::InputGone));
+        assert_eq!(used.run().await, Err(RunFailure::INPUT_GONE));
         fs::write(used.database(), "no database").unwrap();
         assert_eq!(codes(used.run().await), ["openDatabase"]);
         assert_eq!(used.stored(), stored);

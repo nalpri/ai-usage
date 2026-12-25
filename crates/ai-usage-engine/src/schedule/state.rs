@@ -8,12 +8,12 @@ use std::time::Duration;
 
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_config::sections::source_policies::SourcePolicies;
-use ai_usage_control::bounds::PORTABLE_ROWS;
+use ai_usage_control::bounds::{MESSAGE, PORTABLE_ROWS};
 use ai_usage_control::identity::{InstanceId, Instant};
 use ai_usage_control::output::Publication;
 use ai_usage_control::source_control::{
     Availability, LONGEST_QUEUE_DELAY, LastOutcome, Lifecycle, Policy, Progress, Reason, ReasonCode, Snapshot,
-    SourceEntry, Warning,
+    SourceEntry, WARNINGS_OF_A_SOURCE, Warning,
 };
 use jiff::Timestamp;
 
@@ -291,7 +291,7 @@ impl State {
             Ok(report) => {
                 source.input_count = Some(told_count(report.input_count));
                 source.output_count = Some(told_count(report.output_count));
-                source.warnings.clone_from(&report.warnings);
+                source.warnings = report.warnings.iter().take(WARNINGS_OF_A_SOURCE).map(shown).collect();
                 source.last_success_at = Some(now.into());
                 let outcome = if report.warnings.is_empty() {
                     LastOutcome::Success
@@ -300,13 +300,13 @@ impl State {
                 };
                 (outcome, after_run)
             }
-            Err(RunFailure::InputGone) => {
+            Err(RunFailure::Unavailable(code, message)) => {
                 source.availability = Availability::NotDetected;
                 source.input_count = Some(0);
                 source.output_count = Some(0);
-                let message = "The supported local input is no longer available.";
-                (LastOutcome::Skipped, told(ReasonCode::RunUnavailable, message))
+                (LastOutcome::Skipped, told(*code, message))
             }
+            Err(RunFailure::Misconfigured) => (LastOutcome::Failed, Detection::reason_for(Availability::Misconfigured)),
             Err(RunFailure::Failed(_)) => {
                 let message = "The source run failed; previously stored data was preserved.";
                 (LastOutcome::Failed, told(ReasonCode::RunFailed, message))
@@ -426,6 +426,15 @@ impl State {
 /// The largest count that a status can tell stands for every larger one. No client reads a status with another.
 fn told_count(count: u64) -> u64 {
     count.min(PORTABLE_ROWS)
+}
+
+/// A status with a longer message is one that no client reads.
+fn shown(warning: &Warning) -> Warning {
+    let mut shown = warning.clone();
+    if let Some(message) = &mut shown.message {
+        message.truncate(message.floor_char_boundary(MESSAGE));
+    }
+    shown
 }
 
 fn position(id: SourceId) -> usize {
@@ -636,8 +645,18 @@ mod tests {
             ),
             (
                 "input gone",
-                finished(&Err(RunFailure::InputGone)),
+                finished(&Err(RunFailure::INPUT_GONE)),
                 (Dormant, ReasonCode::RunUnavailable, Skipped, 0, false),
+            ),
+            (
+                "switched off",
+                finished(&Err(RunFailure::Unavailable(ReasonCode::PolicyDisabled, "Not wanted."))),
+                (Dormant, ReasonCode::PolicyDisabled, Skipped, 0, false),
+            ),
+            (
+                "misconfigured",
+                finished(&Err(RunFailure::Misconfigured)),
+                (Scheduled, ReasonCode::Misconfigured, Failed, 0, true),
             ),
             (
                 "failed",
@@ -657,6 +676,24 @@ mod tests {
         ] {
             assert_eq!(told_of(&state), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn a_source_tells_the_start_of_what_it_was_warned_of() {
+        let warning = |code: usize, message: &str| Warning {
+            code: format!("warning-{code}"),
+            message: Some(message.to_owned()),
+        };
+        let long = "é".repeat(200);
+        let warned = RunReport {
+            warnings: (0..=WARNINGS_OF_A_SOURCE).map(|code| warning(code, &long)).collect(),
+            ..RunReport::default()
+        };
+        let state = finished(&Ok(warned));
+        state.snapshot().to_json().unwrap();
+        let shown = "é".repeat(120);
+        let expected: Vec<Warning> = (0..WARNINGS_OF_A_SOURCE).map(|code| warning(code, &shown)).collect();
+        assert_eq!(state.entry(SOURCE).warnings, expected);
     }
 
     #[test]

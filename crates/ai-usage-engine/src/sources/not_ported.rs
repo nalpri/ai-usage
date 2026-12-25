@@ -43,7 +43,7 @@ impl Source for NotPorted {
 
     /// Nobody asks for it, since the source is never detected.
     fn run(self: Arc<Self>, _run: Run) -> BoxFuture<'static, RunResult> {
-        Box::pin(async { Err(RunFailure::InputGone) })
+        Box::pin(async { Err(RunFailure::INPUT_GONE) })
     }
 }
 
@@ -123,11 +123,6 @@ fn is_name_of_export(name: &[u8]) -> bool {
     }
 }
 
-pub(super) fn pull_requests(host: &Host) -> Detection {
-    let missing = "The GitHub CLI (gh) was not found on PATH, so pull requests cannot be observed.";
-    program(host, "gh", missing)
-}
-
 pub(super) fn jira_issues(host: &Host) -> Detection {
     let missing = "The Atlassian CLI (acli) was not found on PATH, so Jira issues cannot be observed.";
     program(host, "acli", missing)
@@ -175,7 +170,6 @@ mod tests {
             ),
             (SourceId::CursorSessions, "exports/usage.csv"),
             (SourceId::CursorSessions, "one.csv"),
-            (SourceId::GithubPullRequests, "programs/gh"),
             (SourceId::JiraIssues, "programs/acli"),
         ] {
             let machine = Fixture::new().await;
@@ -278,6 +272,6 @@ mod tests {
         let machine = Fixture::new().await;
         let source = NotPorted::new(SourceId::JiraIssues, Arc::clone(&machine.host), jira_issues);
         let (run, _progress) = run_of(SourceId::JiraIssues);
-        assert_eq!(Arc::new(source).run(run).await, Err(RunFailure::InputGone));
+        assert_eq!(Arc::new(source).run(run).await, Err(RunFailure::INPUT_GONE));
     }
 }

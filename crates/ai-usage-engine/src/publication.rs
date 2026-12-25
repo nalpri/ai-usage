@@ -5,7 +5,7 @@
 //!
 //! A report that says something new also says which Session worked on which branch, and the tasks of Work follow it.
 
-mod branches;
+pub(crate) mod branches;
 pub(crate) mod demand;
 
 use std::cell::RefCell;

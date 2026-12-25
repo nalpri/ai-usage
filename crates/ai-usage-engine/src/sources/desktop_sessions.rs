@@ -8,16 +8,15 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_sources::desktop_sessions::{self, DesktopPlaces};
 use ai_usage_sources::warning::CollectionWarning;
 use ai_usage_store_writer::StoreWriter;
-use ai_usage_store_writer::checkouts::desktop_checkouts;
 use ai_usage_store_writer::desktop_sessions::{begin_sweep, import_sweep};
 use futures_util::future::BoxFuture;
 
-use super::checkouts::{self, LookedAt};
+use super::desktop_targets::{LookedAt, WOKEN, named};
 use super::session_rows::{Changes, Unpublished, count, read_beside};
 use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source, warnings};
 
 const SOURCE: SourceId = SourceId::ClaudeDesktopSessions;
-/// It is not known whether a Session names a directory that nobody looked at.
+/// It is not known whether a Session names something that nobody looked at.
 pub(super) const WAKE_READ_FAILED: &str = "claudeDesktopSessions.wakeReadFailed";
 
 pub(super) struct DesktopSessions {
@@ -54,7 +53,7 @@ impl DesktopSessions {
                 })
             }
         };
-        let sweep = read_beside(SOURCE, &run, read).await?.ok_or(RunFailure::InputGone)?;
+        let sweep = read_beside(SOURCE, &run, read).await?.ok_or(RunFailure::INPUT_GONE)?;
         let session_count = count(sweep.sessions.len());
         for (phase, completed) in [
             (ProgressPhase::Normalizing, session_count),
@@ -79,9 +78,7 @@ impl DesktopSessions {
                 has_other_facts: imported.has_other_titles,
                 has_other_machine: false,
             });
-            let named = imported
-                .has_other_sessions
-                .then(|| desktop_checkouts(writer, &machine_id, now));
+            let named = imported.has_other_sessions.then(|| named(writer, &machine_id, now));
             Ok(Some(named))
         };
         let named = self.host.write(import).await?.ok_or(RunFailure::Stopped)?;
@@ -89,16 +86,16 @@ impl DesktopSessions {
         run.go_on()?;
         let has_other_titles = self.unpublished.take().has_other_facts;
         let mut told = Vec::new();
-        let has_other_checkouts = match named {
-            None => false,
-            Some(Ok(named)) => self.looked_at.lacks_any(&named),
-            // The source reads them itself.
+        let wakes = match named {
+            None => Vec::new(),
+            Some(Ok(named)) => self.looked_at.wakes(&named),
+            // The sources read them themselves.
             Some(Err(_)) => {
                 told.push(CollectionWarning {
                     operation: WAKE_READ_FAILED,
                     ..CollectionWarning::default()
                 });
-                true
+                WOKEN.to_vec()
             }
         };
         told.extend(sweep.warnings);
@@ -108,7 +105,7 @@ impl DesktopSessions {
             warnings: warnings::told(SOURCE.definition().label, told, now),
             has_changed: has_other_titles,
             has_stored: has_other_titles,
-            wakes: has_other_checkouts.then_some(checkouts::SOURCE).into_iter().collect(),
+            wakes,
             ..RunReport::default()
         })
     }
@@ -240,7 +237,7 @@ mod tests {
         assert_eq!(registry.coverage(), (1, true));
         let path = registry.machine.path(REGISTRY);
         fs::remove_dir_all(&path).unwrap();
-        assert_eq!(registry.run().await, Err(RunFailure::InputGone));
+        assert_eq!(registry.run().await, Err(RunFailure::INPUT_GONE));
         assert_eq!(registry.coverage(), (0, false));
 
         fs::write(path, "no directory").unwrap();

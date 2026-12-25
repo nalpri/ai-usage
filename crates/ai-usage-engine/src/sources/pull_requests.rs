@@ -1,0 +1,857 @@
+//! What GitHub says of the pull requests that somebody works on or is asked to review, for the Work view: those that
+//! tasks, Claude Desktop and the Sessions of the report name, and those that the logins of `gh` find.
+//!
+//! No report shows it, so it asks for no publication, and the log does not count it as a change. The tasks of Work follow
+//! what is found.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::sections::github::{GithubAccount, GithubSettings};
+use ai_usage_control::source_control::{Availability, Progress, ProgressPhase, Reason, ReasonCode, Warning};
+use ai_usage_domain::pull_request::{GITHUB, MAX_LINKS, PullRequestLink, PullRequestLook, Role, Unseen};
+use ai_usage_platform::clock::Clock;
+use ai_usage_sources::pull_requests::{GH, SearchFailure, SearchOutcome, look_at, search};
+use ai_usage_store::StoreError;
+use ai_usage_store_writer::StoreWriter;
+use ai_usage_store_writer::pull_requests::{
+    Declared, declared_in_both, desktop_links, import_looks, reported_links, task_links, without_merged,
+};
+use ai_usage_store_writer::work::{Declarations, Waiting, attach_sessions, end_waits, follow, waiting_for_reviews};
+use ai_usage_store_writer::work_runs::{WorkFactRun, record_run};
+use futures_util::future::BoxFuture;
+use jiff::Timestamp;
+
+use super::desktop_targets::{self, LookedAt, pull_requests_in};
+use super::session_rows::count;
+use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source, blocking};
+use crate::publication::branches::LocalBranches;
+
+pub(super) const SOURCE: SourceId = SourceId::GithubPullRequests;
+const SWITCHED_OFF: &str = "github.enabled is false in the local config.";
+
+pub(super) struct PullRequests {
+    host: Arc<Host>,
+    looked_at: LookedAt,
+}
+
+/// A pull request to look at.
+struct Candidate {
+    link: PullRequestLink,
+    /// `None` until a search finds it.
+    role: Option<Role>,
+    /// Who looks at it. `None` for the login that `gh` uses by itself.
+    login: Option<String>,
+}
+
+/// Something for each login of `gh`, or for the one that it uses by itself, in the order of their first one.
+type ByLogin<'a, T> = Vec<(Option<&'a str>, Vec<T>)>;
+
+fn add_to<'a, T>(logins: &mut ByLogin<'a, T>, login: Option<&'a str>, one: T) {
+    match logins.iter_mut().find(|(known, _)| *known == login) {
+        Some((_, all)) => all.push(one),
+        None => logins.push((login, vec![one])),
+    }
+}
+
+/// Those that are known, each one once, whatever the spelling: those that tasks follow, those of Claude Desktop, those of
+/// the report, and then the ones that were found.
+struct Candidates<'a> {
+    accounts: &'a [GithubAccount],
+    all: Vec<Candidate>,
+    places: HashMap<String, usize>,
+}
+
+impl<'a> Candidates<'a> {
+    fn new(accounts: &'a [GithubAccount], links: impl IntoIterator<Item = PullRequestLink>) -> Self {
+        let mut candidates = Self {
+            accounts,
+            all: Vec::new(),
+            places: HashMap::new(),
+        };
+        for link in links {
+            let login = candidates.login_of(&link);
+            candidates.add(link, None, login);
+        }
+        candidates
+    }
+
+    /// The first login that the configuration names for its owner.
+    fn login_of(&self, link: &PullRequestLink) -> Option<String> {
+        let owner = link.repository.split('/').next().filter(|_| link.host == GITHUB)?;
+        let account = self
+            .accounts
+            .iter()
+            .find(|account| account.owner.eq_ignore_ascii_case(owner))?;
+        Some(account.gh_user.clone())
+    }
+
+    /// One that is known stays with its login. Its author comes before whoever is asked for a review.
+    fn add(&mut self, link: PullRequestLink, role: Option<Role>, login: Option<String>) {
+        if let Some(known) = self.places.get(&link.identity()).and_then(|at| self.all.get_mut(*at)) {
+            if role.is_some() && known.role != Some(Role::Author) {
+                known.role = role;
+            }
+            return;
+        }
+        self.places.insert(link.identity(), self.all.len());
+        self.all.push(Candidate { link, role, login });
+    }
+
+    /// Those that one run looks at.
+    fn looked_at(&self) -> impl Iterator<Item = &Candidate> {
+        self.all.iter().take(MAX_LINKS)
+    }
+
+    /// The same by the login that looks at them.
+    fn by_login(&self) -> ByLogin<'_, (PullRequestLink, Option<Role>)> {
+        let mut logins = ByLogin::new();
+        for Candidate { link, role, login } in self.looked_at() {
+            add_to(&mut logins, login.as_deref(), (link.clone(), *role));
+        }
+        logins
+    }
+}
+
+/// The logins that search, with the owners whose pull requests each one searches. An owner that several have belongs to
+/// the first one. Without any, the login that `gh` uses by itself searches everywhere.
+fn searching(accounts: &[GithubAccount]) -> ByLogin<'_, String> {
+    let mut logins = ByLogin::new();
+    for (at, account) in accounts.iter().enumerate() {
+        let is_same = |other: &GithubAccount| other.owner.eq_ignore_ascii_case(&account.owner);
+        if accounts.iter().take(at).any(is_same) {
+            continue;
+        }
+        add_to(&mut logins, Some(&account.gh_user), account.owner.clone());
+    }
+    if logins.is_empty() {
+        logins.push((None, Vec::new()));
+    }
+    logins
+}
+
+/// What the store knows before a run.
+struct Known {
+    /// Those that tasks follow, then those of Claude Desktop and those of the report.
+    links: Vec<PullRequestLink>,
+    /// Whether there are more, which this run does not look at.
+    has_more: bool,
+    declared: Vec<Declared>,
+    are_all_declared: bool,
+    /// What Claude Desktop names. `None` when that could not be read.
+    named: Option<HashSet<String>>,
+    warnings: Vec<Warning>,
+}
+
+impl Known {
+    /// The tasks and the report still name some when Claude Desktop does not.
+    fn read(writer: &mut StoreWriter, machine_id: &str, now: Timestamp) -> Result<Self, StoreError> {
+        let mut warnings = Vec::new();
+        let reported = reported_links(writer, machine_id, now)?;
+        let desktop = desktop_links(writer, machine_id, now).ok();
+        let named = desktop.as_ref().map(pull_requests_in);
+        if desktop.is_none() {
+            warnings.push(desktop_targets::unread());
+        }
+        let desktop = desktop.unwrap_or_default();
+        let open = without_merged(writer, machine_id, desktop.links.clone()).unwrap_or_else(|_| {
+            let message =
+                "Stored pull request observations could not be read; merged pull requests are re-observed this run.";
+            warnings.push(warning("merged-links-unread", message));
+            desktop.links
+        });
+        let tasks = task_links(writer, machine_id, MAX_LINKS)?;
+        Ok(Self {
+            links: tasks.links.into_iter().chain(open).chain(reported.links).collect(),
+            has_more: tasks.is_truncated || reported.is_truncated,
+            declared: declared_in_both(desktop.declared, reported.declared),
+            are_all_declared: !(desktop.is_truncated || reported.is_truncated),
+            named,
+            warnings,
+        })
+    }
+}
+
+fn warning(code: &str, message: impl Into<String>) -> Warning {
+    Warning {
+        code: code.to_owned(),
+        message: Some(message.into()),
+    }
+}
+
+/// What a run found, for the store.
+struct Found {
+    machine_id: String,
+    clock: Clock,
+    settings: GithubSettings,
+    branches: LocalBranches,
+    looks: Vec<PullRequestLook>,
+    waiting: Vec<Waiting>,
+    has_more_waits: bool,
+    declared: Vec<Declared>,
+    are_all_declared: bool,
+    /// Said when there are more than were looked at.
+    left_out: Option<String>,
+    failures: Vec<SearchFailure>,
+}
+
+impl Found {
+    /// Stores the looks, and then what follows from them, each for itself: what fails leaves what came before it. Gives
+    /// what there is to warn of.
+    fn store(self, writer: &mut StoreWriter) -> Result<Vec<Warning>, StoreError> {
+        let (machine_id, looks) = (&*self.machine_id, &*self.looks);
+        import_looks(writer, looks)?;
+        let unproven = end_waits(writer, machine_id, &self.waiting, looks, self.clock.now())?;
+        let declarations = Declarations {
+            declared: &self.declared,
+            is_truncated: !self.are_all_declared,
+        };
+        let uncertain = follow(writer, machine_id, looks, declarations, self.clock.now())?;
+        let has_more_sessions = attach_sessions(writer, machine_id, &self.declared, self.clock.now())?;
+        let mut warnings = self.of_branches(writer);
+        let of_tasks = [
+            self.has_more_waits.then(|| {
+                let message = "Some identified waits exceeded the bounded transition read and remain waiting.";
+                warning("work-thread-waits-truncated", message)
+            }),
+            (unproven > 0).then(|| {
+                let message = format!(
+                    "Stored observations cannot prove a new review decision for {unproven} identified waits; they remain waiting."
+                );
+                warning("pull-request-wait-unproven", message)
+            }),
+            (has_more_sessions || !self.are_all_declared).then(|| {
+                let message = "Some declared session links could not be read or exceeded the read or attachment limits.";
+                warning("declared-sessions-truncated", message)
+            }),
+            (uncertain > 0).then(|| {
+                let message = "Session evidence does not establish a unique task identity; pull requests remain independently discovered.";
+                warning("work-thread-identity-uncertain", message)
+            }),
+        ];
+        let of_tasks: Vec<Warning> = of_tasks.into_iter().flatten().collect();
+        let left_out = self
+            .left_out
+            .iter()
+            .map(|message| warning("pull-requests-truncated", message));
+        let of_searches = self.failures.iter().map(|failure| {
+            let code = format!("pull-request-discovery-{}", failure.outcome.as_str());
+            warning(&code, &*failure.message)
+        });
+        let of_searches: Vec<Warning> = left_out.chain(of_searches).collect();
+        let sentences = of_searches.iter().chain(&of_tasks);
+        let sentences: Vec<&str> = sentences.filter_map(|warning| warning.message.as_deref()).collect();
+        record_run(writer, SOURCE.as_str(), &self.summary(sentences.join(" ")))?;
+        warnings.extend(of_tasks);
+        // There may be one for each login, and only so many are shown.
+        warnings.extend(of_searches);
+        Ok(warnings)
+    }
+
+    /// The branches of what was found may belong to other tasks now.
+    fn of_branches(&self, writer: &mut StoreWriter) -> Vec<Warning> {
+        let settings = Some(self.settings.clone());
+        let done = match self.branches.reconcile(writer, settings, self.clock.now()) {
+            Ok(done) => done,
+            Err(error) => {
+                let message = format!("Branch reconciliation failed: {error}");
+                return vec![warning("work-branches-failed", message)];
+            }
+        };
+        let left_out = done.desktop_titles_skipped;
+        let warnings = [
+            done.is_truncated.then(|| {
+                let message = "Some branches exceeded the bounded branch reconciliation.";
+                warning("work-branches-truncated", message)
+            }),
+            (left_out > 0).then(|| {
+                let message =
+                    format!("Branch reconciliation left out {left_out} Claude Desktop rows the title read refused.");
+                warning("work-branches-desktop-titles-skipped", message)
+            }),
+        ];
+        warnings.into_iter().flatten().collect()
+    }
+
+    /// How the run did. That nobody is asked about another host is no failure.
+    fn summary(&self, message: String) -> WorkFactRun {
+        let having = |is_so: fn(&PullRequestLook) -> bool| count(self.looks.iter().filter(|look| is_so(look)).count());
+        let has_no_login = |failure: &SearchFailure| failure.outcome == SearchOutcome::Unauthenticated;
+        WorkFactRun {
+            machine_id: self.machine_id.clone(),
+            ran_at: self.clock.now().into(),
+            observed: having(|look| look.found.is_ok()),
+            failed: having(|look| matches!(&look.found, Err(unseen) if *unseen != Unseen::Disabled))
+                + count(self.failures.len()),
+            is_disabled: false,
+            message: (!message.is_empty()).then_some(message),
+            outcome_code: self.failures.iter().any(has_no_login).then_some("unauthenticated"),
+        }
+    }
+}
+
+impl PullRequests {
+    pub(super) fn new(host: Arc<Host>, looked_at: LookedAt) -> Self {
+        Self { host, looked_at }
+    }
+
+    /// How the configuration has the pull requests read, if there is a `gh` to read them with.
+    fn settings(&self) -> Result<GithubSettings, RunFailure> {
+        if self.host.quota.environment.find(GH).is_none() {
+            return Err(RunFailure::INPUT_GONE);
+        }
+        let config = self.host.files.read_effective();
+        let config = config.map_err(|_| RunFailure::Misconfigured)?;
+        Ok(config.github.unwrap_or_default())
+    }
+
+    async fn collect(self: Arc<Self>, run: Run) -> RunResult {
+        let tell = |phase, total: Option<u64>| {
+            run.progress.tell(Progress {
+                completed: total.map(|_| 0),
+                message: None,
+                phase,
+                total,
+            });
+        };
+        tell(ProgressPhase::Discovering, None);
+        let source = Arc::clone(&self);
+        let settings = blocking(SOURCE, move || source.settings()).await??;
+        let host = &self.host;
+        let machine_id = host.machine.of_rows().id;
+        if settings.enabled == Some(false) {
+            return Err(self.is_switched_off(machine_id).await?);
+        }
+        let known = {
+            let (machine_id, clock) = (machine_id.clone(), host.clock);
+            let read = move |writer: &mut StoreWriter| Known::read(writer, &machine_id, clock.now());
+            host.write(read).await?
+        };
+        let environment = &host.quota.environment;
+        let accounts = settings.accounts.as_deref().unwrap_or_default();
+        let mut candidates = Candidates::new(accounts, known.links);
+        let (mut has_more, mut failures) = (known.has_more, Vec::new());
+        for (login, owners) in searching(accounts) {
+            let found = search(login, &owners, environment, &run.cancellation).await;
+            let found = found.ok_or(RunFailure::Stopped)?;
+            for (link, role) in found.links {
+                candidates.add(link, Some(role), login.map(str::to_owned));
+            }
+            has_more |= found.is_truncated;
+            failures.extend(found.failure);
+        }
+        let links: Vec<PullRequestLink> = candidates.looked_at().map(|candidate| candidate.link.clone()).collect();
+        let (looked_at, all) = (links.len(), candidates.all.len());
+        let left_out = (all > looked_at || has_more).then(|| {
+            format!("Observed {looked_at} of {all} candidate pull requests; additional search results may be omitted.")
+        });
+        let (waiting, has_more_waits) = {
+            let machine_id = machine_id.clone();
+            let read = move |writer: &mut StoreWriter| waiting_for_reviews(writer, &machine_id, &links);
+            host.write(read).await?
+        };
+        tell(ProgressPhase::Reading, Some(count(looked_at)));
+        let mut looks = Vec::with_capacity(looked_at);
+        for (login, links) in candidates.by_login() {
+            let of_login = look_at(&links, login, environment, &machine_id, &host.clock, &run.cancellation);
+            looks.extend(of_login.await.ok_or(RunFailure::Stopped)?);
+        }
+        tell(ProgressPhase::Importing, Some(count(looks.len())));
+        let found = Found {
+            machine_id,
+            clock: host.clock,
+            branches: LocalBranches {
+                home: host.home.clone(),
+                machine: host.machine.clone(),
+            },
+            looks,
+            waiting,
+            has_more_waits,
+            declared: known.declared,
+            are_all_declared: known.are_all_declared,
+            left_out,
+            failures,
+            settings,
+        };
+        let output_count = count(found.looks.len());
+        let cancellation = run.cancellation.clone();
+        let import = move |writer: &mut StoreWriter| {
+            // Asked where nothing comes between the answer and the import.
+            if cancellation.is_cancelled() {
+                return Ok(None);
+            }
+            found.store(writer).map(Some)
+        };
+        let mut warnings = known.warnings;
+        warnings.extend(host.write(import).await?.ok_or(RunFailure::Stopped)?);
+        run.go_on()?;
+        if let Some(named) = known.named {
+            self.looked_at.note(SOURCE, named);
+        }
+        Ok(RunReport {
+            input_count: count(looked_at),
+            output_count,
+            warnings,
+            ..RunReport::default()
+        })
+    }
+
+    /// Notes for the page of Work that nobody looks any more.
+    async fn is_switched_off(&self, machine_id: String) -> Result<RunFailure, RunFailure> {
+        let ran = WorkFactRun {
+            machine_id,
+            ran_at: self.host.clock.now().into(),
+            observed: 0,
+            failed: 0,
+            is_disabled: true,
+            message: Some(SWITCHED_OFF.to_owned()),
+            outcome_code: None,
+        };
+        let record = move |writer: &mut StoreWriter| record_run(writer, SOURCE.as_str(), &ran);
+        self.host.write(record).await?;
+        Ok(RunFailure::Unavailable(ReasonCode::PolicyDisabled, SWITCHED_OFF))
+    }
+}
+
+impl Source for PullRequests {
+    fn id(&self) -> SourceId {
+        SOURCE
+    }
+
+    /// It waits for GitHub most of the time.
+    fn lane(&self) -> Lane {
+        Lane::Heavy
+    }
+
+    fn detect(&self) -> Detection {
+        match self.settings() {
+            Ok(_) => Detection::of(true),
+            Err(RunFailure::Misconfigured) => Detection::with(Availability::Misconfigured),
+            Err(_) => Detection {
+                availability: Availability::NotDetected,
+                reason: Reason {
+                    code: ReasonCode::InputMissing,
+                    message: Some(
+                        "The GitHub CLI (gh) was not found on PATH, so pull requests cannot be observed.".to_owned(),
+                    ),
+                },
+            },
+        }
+    }
+
+    fn run(self: Arc<Self>, run: Run) -> BoxFuture<'static, RunResult> {
+        Box::pin(self.collect(run))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use futures_util::poll;
+    use rusqlite::Connection;
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::sources::desktop_sessions::DesktopSessions;
+    use crate::sources::fixture::{Fixture, run_of};
+
+    /// It gives each login a token named after it, and answers a search and a view with the file of that token. A question
+    /// about details has no answer. It says who asked for what.
+    const PROGRAM: &str = r#"#!/bin/sh
+root=${0%/*}
+case "$1" in
+  auth) if [ "$3" = --user ]; then name=$4; else name=active; fi; echo "token-of-$name"; exit ;;
+  search) name=$GH_TOKEN$3 ;;
+  pr) name=$3 ;;
+  *) exit 1 ;;
+esac
+echo "$GH_TOKEN $1 $name" >> "$root/asked"
+[ -e "$root/$name" ] || { [ "$1" = search ] && echo '[]'; exit; }
+while read -r line; do echo "$line"; done < "$root/$name"
+"#;
+    const AUTHOR: &str = "--author=@me";
+    const REVIEWER: &str = "user-review-requested:@me";
+
+    struct Work {
+        machine: Fixture,
+        host: Arc<Host>,
+        looked_at: LookedAt,
+    }
+
+    /// Rows of the store as texts.
+    type Rows = Vec<Vec<String>>;
+
+    fn rows(rows: &[&[&str]]) -> Rows {
+        let row = |row: &&[&str]| row.iter().map(|text| (*text).to_owned()).collect();
+        rows.iter().map(row).collect()
+    }
+
+    impl Work {
+        async fn new() -> Self {
+            let machine = Fixture::new().await;
+            let program = machine.path("programs/gh");
+            fs::create_dir(machine.path("programs")).unwrap();
+            fs::write(&program, PROGRAM).unwrap();
+            fs::set_permissions(program, Permissions::from_mode(0o755)).unwrap();
+            let host = machine.with_programs("programs");
+            let looked_at = LookedAt::default();
+            Self {
+                machine,
+                host,
+                looked_at,
+            }
+        }
+
+        fn configure(&self, github: &Value) {
+            let path = self.host.files.home_config();
+            fs::write(&path, json!({ "github": github }).to_string()).unwrap();
+            fs::set_permissions(path, Permissions::from_mode(0o600)).unwrap();
+        }
+
+        /// GitHub has these of one repository, open.
+        fn has(&self, repository: &str, numbers: impl IntoIterator<Item = u64>) {
+            for number in numbers {
+                let view = json!({
+                    "baseRefName": "main", "headRefName": format!("feat/{number}"), "isDraft": false, "state": "OPEN",
+                    "title": format!("Number {number}"), "updatedAt": "2026-07-15T08:30:00Z",
+                    "url": format!("https://github.com/{repository}/pull/{number}"),
+                });
+                fs::write(self.machine.path(format!("programs/{number}")), format!("{view}\n")).unwrap();
+            }
+        }
+
+        /// A login finds these of one repository.
+        fn finds(&self, login: &str, search: &str, repository: &str, numbers: impl IntoIterator<Item = u64>) {
+            let found = numbers.into_iter().map(|number| {
+                json!({
+                    "isDraft": false, "number": number, "repository": { "nameWithOwner": repository }, "title": "One",
+                    "updatedAt": "2026-07-15T08:30:00Z", "url": format!("https://github.com/{repository}/pull/{number}"),
+                })
+            });
+            let found = Value::from_iter(found);
+            let path = self.machine.path(format!("programs/token-of-{login}{search}"));
+            fs::write(path, format!("{found}\n")).unwrap();
+        }
+
+        /// Claude Desktop lists these of one repository for a Session, and says of each one whether it is the Session's.
+        fn lists(&self, session: &str, repository: &str, numbers: &[(u64, bool)]) {
+            let registry = self.machine.path(".config/Claude/claude-code-sessions/account/home");
+            fs::create_dir_all(&registry).unwrap();
+            let name = session.get(..3).unwrap();
+            let listed = numbers.iter().map(|(number, is_own)| {
+                let url = format!("https://github.com/{repository}/pull/{number}");
+                json!({
+                    "host": "github.com", "own": is_own, "prNumber": number, "repo": repository, "state": "OPEN",
+                    "url": url,
+                })
+            });
+            let written = json!({
+                "cliSessionId": session, "createdAt": 0, "cwd": "/work", "isArchived": false,
+                "lastActivityAt": self.host.clock.now().as_millisecond() - 60_000,
+                "prs": Value::from_iter(listed), "sessionId": format!("local_{name}"), "title": "",
+            });
+            fs::write(registry.join(format!("local_{name}.json")), written.to_string()).unwrap();
+        }
+
+        /// Whether the registry of Claude Desktop wakes the source when it is read.
+        async fn is_woken(&self) -> bool {
+            let (run, _progress) = run_of(SourceId::ClaudeDesktopSessions);
+            let source = DesktopSessions::new(Arc::clone(&self.host), self.looked_at.clone());
+            let report = Arc::new(source).run(run).await.unwrap();
+            assert_eq!(report.warnings, []);
+            report.wakes.contains(&SOURCE)
+        }
+
+        fn source(&self) -> Arc<PullRequests> {
+            Arc::new(PullRequests::new(Arc::clone(&self.host), self.looked_at.clone()))
+        }
+
+        async fn run(&self) -> RunResult {
+            let (run, _progress) = run_of(SOURCE);
+            self.source().run(run).await
+        }
+
+        fn store(&self) -> Connection {
+            Connection::open(self.machine.path("store/usage.sqlite")).unwrap()
+        }
+
+        fn rows(&self, query: &str) -> Rows {
+            let store = self.store();
+            let mut statement = store.prepare(query).unwrap();
+            let columns = statement.column_count();
+            let row = |row: &rusqlite::Row<'_>| (0..columns).map(|column| row.get(column)).collect();
+            statement.query_map([], row).unwrap().map(Result::unwrap).collect()
+        }
+
+        /// What was seen of each one, in the order of the looks.
+        fn looks(&self) -> Rows {
+            self.rows(
+                "SELECT CAST(number AS TEXT), ifnull(account_label, 'active'), ifnull(discovery_role, 'none'), outcome
+                 FROM pull_request_observations ORDER BY id",
+            )
+        }
+
+        /// What the last run said of itself.
+        fn said(&self) -> Rows {
+            self.rows(
+                "SELECT concat(observed, ' ', failed, ' ', disabled), ifnull(message, ''), ifnull(outcome_code, '')
+                 FROM work_fact_run_state WHERE source_id = 'github.pull-requests'",
+            )
+        }
+    }
+
+    fn warned(report: &RunReport) -> Vec<(&str, &str)> {
+        let warned = report.warnings.iter();
+        let warned = warned.map(|warning| (&*warning.code, warning.message.as_deref().unwrap_or_default()));
+        warned.collect()
+    }
+
+    #[tokio::test]
+    async fn each_pull_request_is_looked_at_once_with_the_login_of_its_owner() {
+        let work = Work::new().await;
+        work.configure(&json!({ "accounts": [
+            { "ghUser": "gardener", "host": "github.com", "owner": "Example" },
+            { "ghUser": "farmer", "host": "github.com", "owner": "other" },
+            { "ghUser": "farmer", "host": "github.com", "owner": "example" },
+        ] }));
+        work.lists("one", "example/garden", &[(1, true), (2, false)]);
+        assert!(work.is_woken().await);
+        work.has("example/garden", 1..=4);
+        work.has("other/field", [5]);
+        work.finds("gardener", AUTHOR, "example/garden", [3, 2]);
+        // Its author comes before whoever is asked for a review.
+        work.finds("gardener", REVIEWER, "Example/Garden", [1, 2, 4]);
+        work.finds("farmer", REVIEWER, "other/field", [5]);
+        let (run, mut progress) = run_of(SOURCE);
+        let report = work.source().run(run).await.unwrap();
+        let expected = RunReport {
+            input_count: 5,
+            output_count: 5,
+            ..RunReport::default()
+        };
+        assert_eq!(report, expected);
+        let expected: [&[&str]; 5] = [
+            &["1", "gardener", "review-requested", "observed"],
+            &["2", "gardener", "author", "observed"],
+            &["3", "gardener", "author", "observed"],
+            &["4", "gardener", "review-requested", "observed"],
+            &["5", "farmer", "review-requested", "observed"],
+        ];
+        assert_eq!(work.looks(), rows(&expected));
+        assert_eq!(work.said(), rows(&[&["5 0 0", "", ""]]));
+        let asked = fs::read_to_string(work.machine.path("programs/asked")).unwrap();
+        let looked: Vec<&str> = asked.lines().filter(|line| line.contains(" pr ")).collect();
+        let expected = [
+            "token-of-gardener pr 1",
+            "token-of-gardener pr 2",
+            "token-of-gardener pr 3",
+            "token-of-gardener pr 4",
+            "token-of-farmer pr 5",
+        ];
+        assert_eq!(looked, expected);
+        // The Session of the first one belongs to its task.
+        let linked = "SELECT session.link_key, pull_request.link_key FROM work_thread_links session
+             JOIN work_thread_links pull_request ON pull_request.thread_id = session.thread_id
+             WHERE session.kind = 'session' AND pull_request.kind = 'pull-request'";
+        let session = format!("session:{}/claude/one", work.host.machine.of_rows().id);
+        assert_eq!(work.rows(linked), rows(&[&[&session, "github.com/example/garden#1"]]));
+        let mut told = Vec::new();
+        while let Ok((_, progress)) = progress.try_recv() {
+            told.push((progress.phase, progress.completed, progress.total));
+        }
+        let expected = [
+            (ProgressPhase::Discovering, None, None),
+            (ProgressPhase::Reading, Some(0), Some(5)),
+            (ProgressPhase::Importing, Some(0), Some(5)),
+        ];
+        assert_eq!(told, expected);
+    }
+
+    #[tokio::test]
+    async fn the_active_login_is_asked_when_the_configuration_names_none() {
+        let work = Work::new().await;
+        work.has("example/garden", [1]);
+        work.finds("active", AUTHOR, "example/garden", [1]);
+        work.run().await.unwrap();
+        assert_eq!(work.looks(), rows(&[&["1", "active", "author", "observed"]]));
+    }
+
+    #[tokio::test]
+    async fn those_that_a_run_leaves_out_are_told() {
+        let work = Work::new().await;
+        work.lists("one", "example/garden", &[(50, false)]);
+        work.is_woken().await;
+        work.has("example/garden", 1..=50);
+        work.finds("active", AUTHOR, "example/garden", 1..=40);
+        let report = work.run().await.unwrap();
+        assert_eq!((report.input_count, report.output_count), (40, 40));
+        let message = "Observed 40 of 41 candidate pull requests; additional search results may be omitted.";
+        assert_eq!(warned(&report), [("pull-requests-truncated", message)]);
+        let looks = work.looks();
+        let ends = [looks.first(), looks.last()].map(|look| look.unwrap()[0].as_str());
+        assert_eq!(ends, ["50", "39"]);
+        assert_eq!(work.said(), rows(&[&["40 0 0", message, ""]]));
+    }
+
+    #[tokio::test]
+    async fn a_login_that_finds_nothing_out_is_told_with_what_the_others_found() {
+        let work = Work::new().await;
+        work.configure(&json!({ "accounts": [
+            { "ghUser": "gardener", "host": "github.com", "owner": "example" },
+            { "ghUser": "farmer", "host": "github.com", "owner": "other" },
+        ] }));
+        work.has("other/field", [5]);
+        work.finds("farmer", AUTHOR, "other/field", [5]);
+        fs::write(work.machine.path("programs/token-of-gardener--author=@me"), "none\n").unwrap();
+        let report = work.run().await.unwrap();
+        let message = "gh returned an unexpected pull request search shape";
+        assert_eq!(warned(&report), [("pull-request-discovery-invalid", message)]);
+        assert_eq!(work.looks(), rows(&[&["5", "farmer", "author", "observed"]]));
+        assert_eq!(work.said(), rows(&[&["1 1 0", message, ""]]));
+        let nobody = "#!/bin/sh\nexit 1\n";
+        fs::write(work.machine.path("programs/gh"), nobody).unwrap();
+        let report = work.run().await.unwrap();
+        let message = "gh has no stored account token";
+        assert_eq!(
+            warned(&report),
+            [("pull-request-discovery-unauthenticated", message); 2]
+        );
+        let both = format!("{message} {message}");
+        // The one that is known by now could not be looked at.
+        assert_eq!(work.said(), rows(&[&["0 3 0", &both, "unauthenticated"]]));
+    }
+
+    #[tokio::test]
+    async fn what_a_task_cannot_be_told_of_is_warned_of_before_the_searches() {
+        let work = Work::new().await;
+        // Nobody can name this Session.
+        work.lists("one two", "example/garden", &[(1, true)]);
+        work.is_woken().await;
+        work.has("example/garden", [1]);
+        work.finds("active", AUTHOR, "example/garden", [1]);
+        fs::write(
+            work.machine.path("programs/token-of-active--review-requested=@me"),
+            "none\n",
+        )
+        .unwrap();
+        let report = work.run().await.unwrap();
+        let undeclared = "Some declared session links could not be read or exceeded the read or attachment limits.";
+        let unfound = "gh returned an unexpected pull request search shape";
+        let expected = [
+            ("declared-sessions-truncated", undeclared),
+            ("pull-request-discovery-invalid", unfound),
+        ];
+        assert_eq!(warned(&report), expected);
+        let message = format!("{unfound} {undeclared}");
+        assert_eq!(work.said(), rows(&[&["1 1 0", &message, ""]]));
+    }
+
+    #[tokio::test]
+    async fn nobody_is_asked_when_the_configuration_says_so() {
+        let work = Work::new().await;
+        work.configure(&json!({ "enabled": false }));
+        assert!(work.source().detect().is_detected());
+        assert_eq!(
+            work.run().await,
+            Err(RunFailure::Unavailable(ReasonCode::PolicyDisabled, SWITCHED_OFF))
+        );
+        assert_eq!(work.said(), rows(&[&["0 0 1", SWITCHED_OFF, ""]]));
+        assert!(!work.machine.path("programs/asked").exists());
+    }
+
+    #[tokio::test]
+    async fn a_configuration_that_cannot_be_read_is_told() {
+        let work = Work::new().await;
+        work.configure(&json!({ "enabled": "yes" }));
+        assert_eq!(work.source().detect().availability, Availability::Misconfigured);
+        assert_eq!(work.run().await, Err(RunFailure::Misconfigured));
+        assert_eq!(work.said(), Rows::new());
+    }
+
+    #[tokio::test]
+    async fn a_machine_without_gh_is_told_so() {
+        let work = Work::new().await;
+        assert!(work.source().detect().is_detected());
+        // Without it nobody asks what the configuration says.
+        work.configure(&json!({ "enabled": "yes" }));
+        fs::remove_file(work.machine.path("programs/gh")).unwrap();
+        let found = work.source().detect();
+        assert_eq!(found.availability, Availability::NotDetected);
+        let message = "The GitHub CLI (gh) was not found on PATH, so pull requests cannot be observed.";
+        assert_eq!(found.reason.message.as_deref(), Some(message));
+        assert_eq!(work.run().await, Err(RunFailure::INPUT_GONE));
+        assert_eq!(work.said(), Rows::new());
+    }
+
+    #[tokio::test]
+    async fn what_claude_desktop_names_anew_wakes_the_source() {
+        let work = Work::new().await;
+        work.lists("one", "example/garden", &[(1, false)]);
+        // Nobody looked at any before the first run.
+        assert!(work.is_woken().await);
+        work.run().await.unwrap();
+        work.lists("two", "example/garden", &[(1, false)]);
+        assert!(!work.is_woken().await);
+        // That it is the own one of a Session is something new.
+        work.lists("two", "example/garden", &[(1, true)]);
+        assert!(work.is_woken().await);
+        work.run().await.unwrap();
+        work.lists("one", "example/garden", &[(2, false)]);
+        assert!(work.is_woken().await);
+        // A run that fails may have looked at none.
+        work.store()
+            .execute_batch("ALTER TABLE work_fact_run_state RENAME TO away")
+            .unwrap();
+        assert!(matches!(work.run().await, Err(RunFailure::Failed(_))));
+        work.lists("two", "example/garden", &[(2, false)]);
+        assert!(work.is_woken().await);
+    }
+
+    #[tokio::test]
+    async fn what_cannot_be_read_of_claude_desktop_does_not_hold_the_others_up() {
+        let work = Work::new().await;
+        work.has("example/garden", [1]);
+        work.finds("active", AUTHOR, "example/garden", [1]);
+        work.store()
+            .execute_batch("ALTER TABLE claude_desktop_sessions RENAME TO away")
+            .unwrap();
+        let report = work.run().await.unwrap();
+        let codes: Vec<&str> = report.warnings.iter().map(|warning| &*warning.code).collect();
+        // The branches look at its titles too.
+        assert_eq!(codes[0], "desktop-sessions-unread");
+        assert_eq!(work.looks(), rows(&[&["1", "active", "author", "observed"]]));
+        // It says nothing of what another source reads.
+        assert_eq!(work.said(), rows(&[&["1 0 0", "", ""]]));
+    }
+
+    #[tokio::test]
+    async fn a_run_that_is_stopped_while_the_import_waits_stores_no_look() {
+        let work = Work::new().await;
+        work.has("example/garden", [1]);
+        work.finds("active", AUTHOR, "example/garden", [1]);
+        let (run, mut progress) = run_of(SOURCE);
+        let cancellation = run.cancellation.clone();
+        let mut running = work.source().run(run);
+        let mut phase = ProgressPhase::Discovering;
+        let mut turn = None;
+        while phase != ProgressPhase::Importing {
+            assert!(poll!(&mut running).is_pending());
+            while let Ok((_, progress)) = progress.try_recv() {
+                phase = progress.phase;
+            }
+            if phase == ProgressPhase::Reading && turn.is_none() {
+                let mut asked = work.machine.turn().await;
+                asked.begin().await;
+                turn = Some(asked);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        cancellation.cancel();
+        turn.unwrap().end().await;
+        assert_eq!(running.await, Err(RunFailure::Stopped));
+        assert_eq!((work.looks(), work.said()), (Rows::new(), Rows::new()));
+    }
+}

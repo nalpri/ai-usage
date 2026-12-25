@@ -374,8 +374,9 @@ async fn a_failed_run_puts_off_the_next_one_of_a_quota_alone() {
 async fn a_run_that_fails_is_told_to_whoever_asked() {
     for (result, uncollected) in [
         (Err(RunFailure::Failed(events::panicked())), Some(Uncollected::Failed)),
+        (Err(RunFailure::Misconfigured), Some(Uncollected::Failed)),
         (Err(RunFailure::TimedOut), Some(Uncollected::TimedOut)),
-        (Err(RunFailure::InputGone), None),
+        (Err(RunFailure::INPUT_GONE), None),
         (Ok(RunReport::default()), None),
     ] {
         let source = answering(move || result.clone());
