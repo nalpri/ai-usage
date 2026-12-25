@@ -84,6 +84,16 @@ describe('a description', () => {
       Other: { items: { $ref: '#/components/schemas/One' }, type: 'array' },
     };
     expect(refusalOf({ schemas })).toBe('/components/schemas/Other: One contains itself.');
+    const again = { $ref: '#/components/schemas/One' };
+    const nullable = { oneOf: [again, { type: 'null' }] };
+    for (const One of [again, objectOf({ one: again }), objectOf({ one: nullable }), { items: again, type: 'array' }]) {
+      expect(refusalOf({ schemas: { One } })).toBe('/components/schemas/One: One contains itself.');
+    }
+  });
+
+  test('is read for an object with a list of others like it', () => {
+    const One = objectOf({ children: { items: { $ref: '#/components/schemas/One' }, type: 'array' } });
+    expect(refusalOf({ schemas: { One } })).toBe('accepted');
   });
 
   test('is refused for a union whose tags do not match its variants', () => {

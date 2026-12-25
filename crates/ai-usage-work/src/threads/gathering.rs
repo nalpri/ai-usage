@@ -10,18 +10,18 @@ use ai_usage_domain::work_thread::{LinkKind, MAX_EVENTS, MAX_LINKS, ThreadEvent,
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::work::facts::{self, Latest};
 use ai_usage_store::work::sessions::{self, Evidence, Scope};
-use ai_usage_store::work::threads::{self, PageRow};
+use ai_usage_store::work::threads;
 use ai_usage_store::work::{MAX_PAGE, facts::Facts as Looks};
 use ai_usage_store::{StoreError, StoreFailure, StoreSnapshot};
 
-use super::history::{after, marks, steps_of};
+use super::history::{StepOf, after, dates, last_activity, marks, steps_of};
 use super::markers::{Uses, checkouts_of, jira_issues_of, pull_requests_of};
 use super::requests::{self, Asked};
 use super::tree::{Tree, began_at};
 use super::volume::Volume;
 use super::{Fact, Reference, Task};
 
-/// The tasks of a page, before anything is said of them.
+/// The tasks that are read together, before anything is said of them.
 pub(super) struct Gathered {
     pub(super) tasks: Vec<Gathering>,
     pub(super) facts: Facts,
@@ -31,12 +31,15 @@ pub(super) struct Gathered {
 /// One task, with the links and the history of those that are combined into it.
 pub(super) struct Gathering {
     thread: WorkThread,
-    last_activity_at: Instant,
+    /// `None` when it is still to be read from the dates of the task.
+    last_activity_at: Option<Instant>,
     combined: Vec<Reference>,
+    /// The task that this one is combined into.
+    pub(super) combined_into: Option<Reference>,
     /// Those that hold, and those that were detached.
-    links: Vec<ThreadLink>,
-    events: Vec<ThreadEvent>,
-    evidence: Evidence,
+    pub(super) links: Vec<ThreadLink>,
+    pub(super) events: Vec<ThreadEvent>,
+    pub(super) evidence: Evidence,
 }
 
 /// What the sources say, each thing by its machine and its name.
@@ -74,6 +77,9 @@ impl<T: Clone + Observation> Known<T> {
 /// A task that is put together, with what the sources of the page are judged by.
 pub(super) struct Found {
     pub(super) task: Task,
+    /// Which of its Sessions started which.
+    pub(super) tree: Tree,
+    pub(super) steps: Vec<StepOf>,
     /// The sources of which something is left out.
     pub(super) truncated: HashSet<TaskSource>,
     pub(super) served_at: Option<Instant>,
@@ -89,11 +95,56 @@ pub(super) fn issue_of_default_site(key: &str) -> Option<&str> {
         .map(|key| key.issue)
 }
 
+/// The links and the history of some tasks, by their identities.
+#[derive(Default)]
+struct Histories {
+    links: HashMap<String, Vec<ThreadLink>>,
+    events: HashMap<String, Vec<ThreadEvent>>,
+    skipped: u64,
+}
+
+impl Histories {
+    fn read(snapshot: &StoreSnapshot, ids: &[&str]) -> Result<Self, StoreError> {
+        let mut histories = Self::default();
+        for batch in ids.chunks(MAX_PAGE) {
+            for link in threads::links(snapshot, batch)? {
+                histories.links.entry(link.thread_id.clone()).or_default().push(link);
+            }
+            let read = threads::events(snapshot, batch)?;
+            histories.skipped += read.skipped;
+            for event in read.events {
+                histories.events.entry(event.thread_id.clone()).or_default().push(event);
+            }
+        }
+        Ok(histories)
+    }
+
+    fn links_of(&self, id: &str) -> impl Iterator<Item = ThreadLink> {
+        self.links.get(id).into_iter().flatten().cloned()
+    }
+
+    fn events_of(&self, id: &str) -> impl Iterator<Item = ThreadEvent> {
+        self.events.get(id).into_iter().flatten().cloned()
+    }
+}
+
 impl Gathered {
-    pub(super) fn read(snapshot: &StoreSnapshot, page: Vec<PageRow>) -> Result<Self, StoreError> {
-        let ids: Vec<&str> = page.iter().map(|row| row.thread.id.as_str()).collect();
+    /// Reads these tasks, each with its last activity where that is known already.
+    pub(super) fn read(
+        snapshot: &StoreSnapshot,
+        threads: Vec<(WorkThread, Option<Instant>)>,
+    ) -> Result<Self, StoreError> {
+        let ids: Vec<&str> = threads.iter().map(|(thread, _)| thread.id.as_str()).collect();
         let mut members: HashMap<String, Vec<Reference>> = HashMap::new();
+        let mut kept: HashMap<String, Reference> = HashMap::new();
         for combination in threads::combinations(snapshot, &ids)? {
+            kept.insert(
+                combination.member_id.clone(),
+                Reference {
+                    id: combination.kept_id.clone(),
+                    title: combination.kept_title,
+                },
+            );
             let of_kept = members.entry(combination.kept_id).or_default();
             if !of_kept.iter().any(|member| member.id == combination.member_id) {
                 of_kept.push(Reference {
@@ -102,57 +153,48 @@ impl Gathered {
                 });
             }
         }
-        let member_ids = members.values().flatten().map(|member| member.id.as_str());
-        let all: Vec<&str> = ids.iter().copied().chain(member_ids).collect();
-        let mut links: HashMap<String, Vec<ThreadLink>> = HashMap::new();
-        let mut events: HashMap<String, Vec<ThreadEvent>> = HashMap::new();
-        let mut skipped_events = 0;
-        for batch in all.chunks(MAX_PAGE) {
-            for link in threads::links(snapshot, batch)? {
-                links.entry(link.thread_id.clone()).or_default().push(link);
-            }
-            let read = threads::events(snapshot, batch)?;
-            skipped_events += read.skipped;
-            for event in read.events {
-                events.entry(event.thread_id.clone()).or_default().push(event);
-            }
-        }
+        // A task that is read by itself although it is combined into another one is among the members too. What cannot be
+        // read of its history then counts twice, as it does in the TypeScript application.
+        let member_ids: Vec<&str> = members.values().flatten().map(|member| member.id.as_str()).collect();
+        let own = Histories::read(snapshot, &ids)?;
+        let of_members = Histories::read(snapshot, &member_ids)?;
+        let skipped_events = own.skipped + of_members.skipped;
 
-        let tasks: Vec<_> = page
-            .into_iter()
-            .map(|row| {
-                let combined = members.remove(&row.thread.id).unwrap_or_default();
-                let of_all = || {
-                    [&row.thread.id]
-                        .into_iter()
-                        .chain(combined.iter().map(|member| &member.id))
-                };
-                let links = joined_links(&row.thread.id, of_all().filter_map(|id| links.remove(id)).flatten());
-                let events = joined_events(of_all().filter_map(|id| events.remove(id)).flatten().collect());
-                (row, combined, links, events)
+        let histories: Vec<(Vec<ThreadLink>, Vec<ThreadEvent>)> = threads
+            .iter()
+            .map(|(thread, _)| {
+                let combined = || members.get(&thread.id).into_iter().flatten();
+                let links = combined().flat_map(|member| of_members.links_of(&member.id));
+                let events = combined().flat_map(|member| of_members.events_of(&member.id));
+                (
+                    joined_links(&thread.id, own.links_of(&thread.id).chain(links)),
+                    joined_events(own.events_of(&thread.id).chain(events).collect()),
+                )
             })
             .collect();
-        let active: Vec<Vec<ThreadLink>> = tasks
+        let active: Vec<Vec<ThreadLink>> = histories
             .iter()
-            .map(|(_, _, links, _)| links.iter().filter(|link| link.is_active()).cloned().collect())
+            .map(|(links, _)| links.iter().filter(|link| link.is_active()).cloned().collect())
             .collect();
-        let scopes: Vec<Scope<'_>> = tasks
+        let scopes: Vec<Scope<'_>> = threads
             .iter()
             .zip(&active)
-            .map(|((row, ..), links)| Scope {
-                thread_id: &row.thread.id,
-                machine_id: &row.thread.machine_id,
+            .map(|((thread, _), links)| Scope {
+                thread_id: &thread.id,
+                machine_id: &thread.machine_id,
                 links,
             })
             .collect();
         let evidence = sessions::evidence(snapshot, &scopes)?;
-        let tasks: Vec<Gathering> = tasks
+        let tasks: Vec<Gathering> = threads
             .into_iter()
+            .zip(histories)
             .zip(evidence)
-            .map(|((row, combined, links, events), evidence)| Gathering {
-                thread: row.thread,
-                last_activity_at: row.last_activity_at,
-                combined,
+            .map(|(((thread, last_activity_at), (links, events)), evidence)| Gathering {
+                combined: members.remove(&thread.id).unwrap_or_default(),
+                combined_into: kept.remove(&thread.id),
+                thread,
+                last_activity_at,
                 links,
                 events,
                 evidence,
@@ -289,6 +331,8 @@ impl Gathering {
             .iter()
             .filter(|session| linked.contains(session.key().as_str()))
             .filter_map(began_at);
+        let steps = steps_of(&pull_requests, order);
+        let dates = dates(&pull_requests, &jira_issues, &checkouts, evidence, &requests);
         let opened = pull_requests.iter().filter_map(|fact| fact.observed()?.created_at);
         let first_activity_at = starts.chain(opened).fold(thread.created_at, Instant::min);
         let desktops = evidence.sessions.iter().filter_map(|session| session.desktop.as_ref());
@@ -300,19 +344,12 @@ impl Gathering {
             task: Task {
                 combined: self.combined.clone(),
                 links: self.active().cloned().collect(),
-                marks: marks(
-                    &steps_of(&pull_requests, order),
-                    &tree,
-                    evidence,
-                    &self.events,
-                    now,
-                    order,
-                ),
-                after_done: thread
-                    .done_at
-                    .and_then(|done_at| after(done_at, &pull_requests, &jira_issues, &checkouts, evidence, &requests)),
+                marks: marks(&steps, &tree, evidence, &self.events, now, order),
+                after_done: thread.done_at.and_then(|done_at| after(done_at, &dates)),
                 first_activity_at,
-                last_activity_at: self.last_activity_at,
+                last_activity_at: self
+                    .last_activity_at
+                    .unwrap_or_else(|| last_activity(thread, &self.links, &self.events, &dates)),
                 session_count: session_count as u64,
                 delegated_count: (counted.len() - session_count) as u64,
                 volume: Volume::of(evidence, &counted, tree.is_cut)?,
@@ -323,6 +360,8 @@ impl Gathering {
                 requests,
                 are_requests_whole,
             },
+            tree,
+            steps,
         })
     }
 }
