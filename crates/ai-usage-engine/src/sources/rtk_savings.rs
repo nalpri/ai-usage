@@ -401,6 +401,9 @@ mod tests {
             let (run, mut progress) = run_of(SOURCE);
             let cancellation = run.cancellation.clone();
             let store = &worked.machine.host.store;
+            // The savings are not read before this ends, so the run is at none of its next steps when it says the first one.
+            let rtk = Connection::open(worked.machine.path(".local/share/rtk/history.db")).unwrap();
+            rtk.execute_batch("BEGIN EXCLUSIVE").unwrap();
             let stopping = async {
                 let mut reach = async |phase| while progress.recv().await.unwrap().1.phase != phase {};
                 reach(ProgressPhase::Normalizing).await;
@@ -412,6 +415,7 @@ mod tests {
                 });
                 let mut before = Box::pin(before);
                 assert!(futures_util::poll!(&mut before).is_pending());
+                rtk.execute_batch("ROLLBACK").unwrap();
                 reach(ProgressPhase::Importing).await;
                 if !is_stored {
                     cancellation.cancel();
