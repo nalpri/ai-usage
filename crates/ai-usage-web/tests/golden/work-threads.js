@@ -97,6 +97,55 @@ const UNREADABLE_EVENT = insert('work_thread_events', {
 /** The last look at Claude Desktop did not read all of it. */
 const PARTIAL_LOOK = 'UPDATE claude_desktop_collection_state SET files_seen = files_seen + 1, rejected = 1;';
 
+/** The identity of a Session of the third store. */
+const session = (number) => `50000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
+const inSource = (member) => `json_extract(source_row_json, '$.source.${member}')`;
+const changeSource = (number, member, value) =>
+  `UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.source.${member}', ${value})
+   WHERE ${inSource('sourceSessionId')} = '${session(number)}';`;
+const issuesToTakeIn = (count) => `DELETE FROM work_jira_intake;
+  WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < ${count})
+  INSERT INTO work_jira_intake SELECT (SELECT machine_id FROM work_threads LIMIT 1), 'jira:default/MANY-' || n,
+    '2026-07-12T09:00:00.000Z', 1, '2026-07-12T09:00:00.000Z', NULL FROM numbers;`;
+const lookAtEachPullRequest = (at, outcome, state, head) => `
+  INSERT INTO pull_request_observations (machine_id, host, repository, number, observed_at, outcome, state, head_ref)
+  SELECT DISTINCT machine_id, host, repository, number, '${at}', '${outcome}', ${state}, ${head}
+  FROM pull_request_observations;`;
+/** What the third store does not have by itself. Each of these changes makes one part of the reading decide. */
+const OTHERWISE = {
+  'a change of a ticket that only a branch names is the last activity': `UPDATE jira_issue_observations
+    SET updated_at = '2026-07-14T23:00:00.000Z' WHERE updated_at IS NOT NULL;`,
+  'a hundred issues to take in': issuesToTakeIn(100),
+  'a hundred and one issues to take in': issuesToTakeIn(101),
+  'an earlier look found another branch': lookAtEachPullRequest(
+    '2026-07-01T09:00:00.000Z',
+    'observed',
+    "'OPEN'",
+    "'work/SHOP-999'",
+  ),
+  'one Session is served twice': changeSource(2207, 'sourceSessionId', `'${session(2206)}'`),
+  'the last look at a pull request failed': lookAtEachPullRequest('2026-07-15T09:50:00.000Z', 'timeout', 'NULL', 'NULL'),
+  'the last thing in each file is a message of the operator': `UPDATE codex_work_observations SET observation_json =
+    json_set(observation_json, '$.latestUserMessageAt', json_extract(observation_json, '$.lastEventAt'));`,
+  'the last look at Codex did not read all of it': `UPDATE codex_work_collection_coverage SET complete = 0
+    WHERE source_session_id = '';`,
+  'the last look at Claude Desktop saw every Session': `UPDATE claude_desktop_sessions
+    SET observed_at = '2026-07-15T09:00:00.000Z';`,
+  'the pull requests were closed at different times': `UPDATE pull_request_observations
+    SET state = 'CLOSED', merged_at = NULL, closed_at = '2026-07-13T0' || (number % 10) || ':00:00.000Z'
+    WHERE state IS NOT NULL;`,
+  'two Sessions of Codex worked for one of Claude Code': changeSource(
+    2203,
+    'delegatedSessions',
+    `json('${JSON.stringify([2206, 2207, 2206].map((number) => ({ harness: 'codex', sourceSessionId: session(number) })))}')`,
+  ),
+  'what is below a Session is not read': `UPDATE served_report_rows SET campaign_root = 0, campaign_key =
+    (SELECT campaign_key FROM served_report_rows WHERE ${inSource('sourceSessionId')} = '${session(2010)}')
+    WHERE ${inSource('sourceSessionId')} = '${session(2206)}';`,
+  'the identity of a Session is too long': `${changeSource(2010, 'sourceSessionId', `'${session(2010)}${'0'.repeat(300)}'`)}
+    UPDATE work_thread_links SET link_key = link_key || '${'0'.repeat(300)}' WHERE link_key LIKE '%${session(2010)}';`,
+};
+
 /** What is asked of each store at which minute, once these statements changed what no writer would. */
 const ASKED = [
   { minute: 0, questions: [...TASKS, ...REFUSED], store: 'work-tasks' },
@@ -121,6 +170,25 @@ const ASKED = [
   { damage: `${NO_REPORT} ${NO_TASK}`, minute: 5, questions: [list()], store: 'work-few' },
   { damage: UNREADABLE_EVENT, minute: 6, questions: [list({ limit: 100 }), list({ tab: 'done' })], store: 'work-more' },
   { damage: `${NO_REPORT} ${PARTIAL_LOOK}`, minute: 7, questions: [list({ limit: 100 })], store: 'work-more' },
+  {
+    damage: `${NO_REPORT} UPDATE claude_desktop_sessions SET observed_at = '2026-07-15T08:00:00.000Z'
+      WHERE cli_session_id = '${session(2040)}';`,
+    minute: 7,
+    questions: [list({ limit: 100 })],
+    store: 'work-more',
+  },
+  ...['work-rules', 'work-more'].map((store) => ({
+    damage: "UPDATE work_threads SET intent = 'analysis';",
+    minute: 7,
+    questions: [list({ limit: 100 })],
+    store,
+  })),
+  ...Object.values(OTHERWISE).map((damage) => ({
+    damage,
+    minute: 7,
+    questions: [list({ limit: 100 })],
+    store: 'work-more',
+  })),
 ];
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
