@@ -154,6 +154,7 @@ mod tests {
     use serde_json::json;
 
     use ai_usage_config::error::Operation;
+    use ai_usage_platform::event_log::Cause;
 
     use super::*;
     use crate::sources::fixture::{Fixture, run_of};
@@ -343,7 +344,9 @@ mod tests {
                 fs::write(&file, text).unwrap();
                 assert_eq!(
                     used.run().await,
-                    Err(RunFailure::Misconfigured(operation)),
+                    Err(RunFailure::Misconfigured(
+                        Cause::new("LocalHistoryError").with_operation(operation.as_str())
+                    )),
                     "{}",
                     text.escape_ascii()
                 );

@@ -518,8 +518,7 @@ fn told(code: ReasonCode, message: &str) -> Reason {
 #[cfg(test)]
 mod tests {
     use ai_usage_control::document::Document as _;
-
-    use ai_usage_config::error::Operation;
+    use ai_usage_platform::event_log::Cause;
 
     use super::*;
     use crate::events;
@@ -660,7 +659,7 @@ mod tests {
             ),
             (
                 "misconfigured",
-                finished(&Err(RunFailure::Misconfigured(Operation::ReadHome))),
+                finished(&Err(RunFailure::Misconfigured(Cause::new("LocalHistoryError")))),
                 (Scheduled, ReasonCode::Misconfigured, Failed, 0, true),
             ),
             (

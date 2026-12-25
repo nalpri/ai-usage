@@ -4,10 +4,10 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use ai_usage_config::error::Operation;
 use ai_usage_config::sections::source_policies::SourcePolicies;
 use ai_usage_control::identity::InstanceId;
 use ai_usage_control::source_control::{Availability, Lifecycle, ProgressPhase, PublicationState};
+use ai_usage_platform::event_log::Cause;
 use futures_util::future::BoxFuture;
 use tokio::sync::Semaphore;
 
@@ -376,7 +376,7 @@ async fn a_run_that_fails_is_told_to_whoever_asked() {
     for (result, uncollected) in [
         (Err(RunFailure::Failed(events::panicked())), Some(Uncollected::Failed)),
         (
-            Err(RunFailure::Misconfigured(Operation::ReadHome)),
+            Err(RunFailure::Misconfigured(Cause::new("LocalHistoryError"))),
             Some(Uncollected::Failed),
         ),
         (Err(RunFailure::TimedOut), Some(Uncollected::TimedOut)),

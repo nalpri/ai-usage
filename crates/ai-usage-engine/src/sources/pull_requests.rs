@@ -320,7 +320,7 @@ impl PullRequests {
         let host = &self.host;
         let machine_id = host.machine.of_rows().id;
         if settings.enabled == Some(false) {
-            return Err(self.is_switched_off(machine_id).await?);
+            return Err(self.is_switched_off(machine_id, &run).await?);
         }
         let known = {
             let (machine_id, clock) = (machine_id.clone(), host.clock);
@@ -374,16 +374,9 @@ impl PullRequests {
             settings,
         };
         let output_count = count(found.looks.len());
-        let cancellation = run.cancellation.clone();
-        let import = move |writer: &mut StoreWriter| {
-            // Asked where nothing comes between the answer and the import.
-            if cancellation.is_cancelled() {
-                return Ok(None);
-            }
-            found.store(writer).map(Some)
-        };
         let mut warnings = known.warnings;
-        warnings.extend(host.write(import).await?.ok_or(RunFailure::Stopped)?);
+        let import = move |writer: &mut StoreWriter| found.store(writer);
+        warnings.extend(host.write_unless_stopped(&run, import).await?);
         run.go_on()?;
         if let Some(named) = known.named {
             self.looked_at.note(SOURCE, named);
@@ -397,7 +390,7 @@ impl PullRequests {
     }
 
     /// Notes for the page of Work that nobody looks any more.
-    async fn is_switched_off(&self, machine_id: String) -> Result<RunFailure, RunFailure> {
+    async fn is_switched_off(&self, machine_id: String, run: &Run) -> Result<RunFailure, RunFailure> {
         let ran = WorkFactRun {
             machine_id,
             ran_at: self.host.clock.now().into(),
@@ -408,7 +401,7 @@ impl PullRequests {
             outcome_code: None,
         };
         let record = move |writer: &mut StoreWriter| record_run(writer, SOURCE.as_str(), &ran);
-        self.host.write(record).await?;
+        self.host.write_unless_stopped(run, record).await?;
         Ok(RunFailure::Unavailable(ReasonCode::PolicyDisabled, SWITCHED_OFF))
     }
 }
@@ -449,12 +442,10 @@ mod tests {
     use std::fs::{self, Permissions};
     use std::os::unix::fs::PermissionsExt as _;
 
-    use ai_usage_platform::event_log::EventLog;
+    use ai_usage_platform::event_log::{Cause, EventLog};
     use futures_util::poll;
     use rusqlite::Connection;
     use serde_json::{Value, json};
-
-    use ai_usage_config::error::Operation;
 
     use super::*;
     use crate::publication::Publisher;
@@ -753,19 +744,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn those_of_the_report_come_last_and_go_to_the_tasks_of_their_sessions() {
+    async fn those_of_the_report_come_after_those_of_claude_desktop_and_go_to_the_tasks_of_their_sessions() {
         let work = Work::new().await;
-        work.has("example/garden", [5, 6]);
-        work.finds("active", AUTHOR, "example/garden", [5]);
-        work.reports(&[("two", &[5])]).await;
+        work.has("example/garden", 4..=7);
+        work.finds("active", AUTHOR, "example/garden", [4, 5]);
+        // Nobody else knows of the first one.
+        work.reports(&[("two", &[7, 5])]).await;
         work.lists("one", "example/garden", &[(6, false)]);
         work.is_woken().await;
         let report = work.run().await.unwrap();
         assert_eq!(report.warnings, []);
-        assert_eq!(
-            work.asked_about(),
-            ["active example/garden/6", "active example/garden/5"]
-        );
+        let expected = [6, 7, 5, 4].map(|number| format!("active example/garden/{number}"));
+        assert_eq!(work.asked_about(), expected);
         let linked = "SELECT session.link_key, pull_request.link_key FROM work_thread_links session
              JOIN work_thread_links pull_request ON pull_request.thread_id = session.thread_id
              WHERE session.kind = 'session' AND pull_request.kind = 'pull-request'";
@@ -820,26 +810,31 @@ mod tests {
     #[tokio::test]
     async fn a_task_goes_on_when_its_review_came() {
         let mut work = Work::new().await;
-        work.has("example/garden", [1, 2]);
-        work.finds("active", AUTHOR, "example/garden", [1, 2]);
+        work.has("example/garden", 1..=3);
+        work.says(3, &json!({ "reviewDecision": "REVIEW_REQUIRED" }));
+        work.finds("active", AUTHOR, "example/garden", 1..=3);
         work.run().await.unwrap();
-        work.waits(1, "2026-07-15T10:01:00.000Z");
-        work.waits(2, "2026-07-15T10:01:00.000Z");
+        for number in 1..=2 {
+            work.waits(number, "2026-07-15T10:01:00.000Z");
+        }
+        // The look at this one says that nobody had reviewed it.
+        work.waits(3, "2026-07-15T09:59:00.000Z");
         work.says(
             1,
             &json!({ "state": "MERGED", "mergedAt": "2026-07-15T10:02:00Z", "closedAt": "2026-07-15T10:02:00Z" }),
         );
-        work.says(
-            2,
-            &json!({ "reviewDecision": "APPROVED", "updatedAt": "2026-07-15T10:02:00Z" }),
-        );
+        for number in 2..=3 {
+            let approved = json!({ "reviewDecision": "APPROVED", "updatedAt": "2026-07-15T10:02:00Z" });
+            work.says(number, &approved);
+        }
         work.goes_on_at("2026-07-15T10:05:00Z");
         let report = work.run().await.unwrap();
         let state = "SELECT link_key, follow_state FROM work_threads JOIN work_thread_links USING (thread_id)
              WHERE kind = 'pull-request' ORDER BY link_key";
-        let expected: [&[&str]; 2] = [
+        let expected: [&[&str]; 3] = [
             &["github.com/example/garden#1", "following"],
             &["github.com/example/garden#2", "waiting"],
+            &["github.com/example/garden#3", "following"],
         ];
         assert_eq!(work.rows(state), rows(&expected));
         let unproven =
@@ -1193,14 +1188,14 @@ mod tests {
         assert_eq!(work.said(), rows(&[&["0 0 0", "", ""]]));
     }
 
-    /// Of a host with a port, as a GitHub of somebody's own may have. No task can be linked to such a pull request, so nobody
-    /// links the Session that made it, and this is told. It keeps nobody from the others.
+    /// One is of a host with a port, as a GitHub of somebody's own may have, and is told as not supported. Another one is of
+    /// a repository without an owner, and there is no look at it. No task can be linked to either, so nobody links the
+    /// Sessions that made them, and this is told. They keep nobody from the others.
     #[tokio::test]
     async fn one_that_no_task_can_have_is_no_failure() {
         let work = Work::new().await;
         work.lists("one", "example/garden", &[(1, true)]);
         work.lists("two", "example/garden", &[(2, true)]);
-        // This one has no owner.
         work.lists("three", "garden", &[(3, true)]);
         work.is_woken().await;
         let change = "UPDATE claude_desktop_sessions SET declared_pull_requests_json =
@@ -1237,11 +1232,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_run_that_is_stopped_says_nothing_of_the_source_that_is_switched_off() {
+        let work = Work::new().await;
+        work.configure(&json!({ "enabled": false }));
+        let (run, _progress) = run_of(SOURCE);
+        run.cancellation.cancel();
+        assert_eq!(work.source().run(run).await, Err(RunFailure::Stopped));
+        assert_eq!(work.said(), Rows::new());
+    }
+
+    #[tokio::test]
     async fn a_configuration_that_cannot_be_read_is_told() {
         let work = Work::new().await;
         work.configure(&json!({ "enabled": "yes" }));
         assert_eq!(work.source().detect().availability, Availability::Misconfigured);
-        assert_eq!(work.run().await, Err(RunFailure::Misconfigured(Operation::ReadHome)));
+        let refused = Cause::new("LocalHistoryError").with_operation("readAiUsageConfig");
+        assert_eq!(work.run().await, Err(RunFailure::Misconfigured(refused)));
+        // The system says why it does not open the file.
+        fs::set_permissions(work.host.files.home_config(), Permissions::from_mode(0o000)).unwrap();
+        let refused = refused.with_operation("readText").with_code("EACCES");
+        assert_eq!(work.run().await, Err(RunFailure::Misconfigured(refused)));
         assert_eq!(work.said(), Rows::new());
     }
 

@@ -2,7 +2,7 @@
 //! run of a source, each publication, each look at the branches of Work and each command. The names and the words are
 //! those of the TypeScript engine, so that whoever reads the log needs not know which engine wrote it.
 
-use ai_usage_config::error::Operation;
+use ai_usage_config::error::ConfigError;
 use ai_usage_control::command::CommandName;
 use ai_usage_control::identity::Instant;
 use ai_usage_control::source_control::{LastOutcome, WARNINGS_OF_A_SOURCE, Warning};
@@ -79,8 +79,12 @@ fn of_store(error: &StoreError) -> Cause {
 }
 
 /// The configuration that a report or a source needs cannot be used.
-pub(crate) const fn configuration_refused(operation: Operation) -> Cause {
-    Cause::new("LocalHistoryError").with_operation(operation.as_str())
+pub(crate) fn of_configuration(error: &ConfigError) -> Cause {
+    let cause = Cause::new("LocalHistoryError").with_operation(error.operation().as_str());
+    if error.is_forbidden() {
+        return cause.with_code("EACCES");
+    }
+    cause
 }
 
 /// The copies of exports that the application keeps are not as it made them.
@@ -240,10 +244,10 @@ pub(crate) fn end_run(mut event: Execution, result: &RunResult, data_generation:
             event.note("failureKind", "source-run-error");
             (Outcome::Failure, Some(*cause))
         }
-        Err(RunFailure::Misconfigured(operation)) => {
+        Err(RunFailure::Misconfigured(cause)) => {
             note_end(false, LastOutcome::Failed);
             event.note("failureKind", "config-invalid");
-            (Outcome::Failure, Some(configuration_refused(*operation)))
+            (Outcome::Failure, Some(*cause))
         }
         Err(RunFailure::TimedOut) => {
             note_end(false, LastOutcome::TimedOut);
@@ -265,11 +269,7 @@ pub(crate) fn end_enrichment(mut event: Execution, result: &RunResult) {
         Ok(report) if report.warnings.is_empty() => (Outcome::Success, None, None),
         Ok(_) | Err(RunFailure::Unavailable(..)) => (Outcome::Degraded, None, None),
         Err(RunFailure::Failed(cause)) => (Outcome::Failure, Some(*cause), Some("source-run-error")),
-        Err(RunFailure::Misconfigured(operation)) => (
-            Outcome::Failure,
-            Some(configuration_refused(*operation)),
-            Some("config-invalid"),
-        ),
+        Err(RunFailure::Misconfigured(cause)) => (Outcome::Failure, Some(*cause), Some("config-invalid")),
         Err(RunFailure::TimedOut) => (Outcome::TimedOut, None, Some("source-timeout")),
         Err(RunFailure::Stopped) => (Outcome::Interrupted, None, None),
     };

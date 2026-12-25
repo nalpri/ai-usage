@@ -144,7 +144,7 @@ impl Publisher {
             let mut findings = findings.lock().unwrap_or_else(PoisonError::into_inner);
             let published = match served::publish(writer, read_settings, now, &mut findings) {
                 Ok(published) => published,
-                Err(PublishError::Settings(error)) => return Ok(Err(error.operation())),
+                Err(PublishError::Settings(error)) => return Ok(Err(events::of_configuration(&error))),
                 Err(PublishError::Store(error)) => return Err(error),
             };
             let event = log.begin(events::RETENTION).with(events::PHASE, "publication");
@@ -162,9 +162,9 @@ impl Publisher {
             failure: self.note_failure(&error),
             cause: events::of_write(&error),
         })?;
-        let published = published.map_err(|operation| Unpublished {
+        let published = published.map_err(|cause| Unpublished {
             failure: PublicationFailure::Failed,
-            cause: events::configuration_refused(operation),
+            cause,
         })?;
         self.has_told_size.store(false, Ordering::Relaxed);
         Ok(published)
