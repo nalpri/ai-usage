@@ -25,6 +25,14 @@ const open = async (page: Page, address = '/work'): Promise<void> => {
   await expect(page.locator('[data-work-hydrated="true"]')).toBeVisible();
 };
 
+/** The page asks for its next tasks once the end of the list is in view, and what is pressed at that moment is lost. */
+const reached = async (page: Page, title: string): Promise<Locator> => {
+  const link = titleOf(page, title);
+  await link.scrollIntoViewIfNeeded();
+  await expect(tasks(page)).toHaveCount(BACKLOG + 2);
+  return link;
+};
+
 test('Work opens at its address with what is followed, and its other tab with what is done', async ({ page }) => {
   await open(page);
   await expect(page.getByRole('heading', { level: 1, name: 'Work' })).toBeVisible();
@@ -53,6 +61,9 @@ test('a search and a project choose the tasks, and stay in the address', async (
   await expect.poll(() => parameter(page, 'q')).toBe('rebuild THE parser');
 
   await search(page).fill('');
+  // What is chosen before the page is there is lost too.
+  await expect.poll(() => parameter(page, 'q')).toBeNull();
+  await expect(task(page, 'Announce the release')).toBeVisible();
   await page.getByRole('combobox', { exact: true, name: 'Project' }).selectOption('beacon');
   await expect(tasks(page)).toHaveCount(1);
   await expect(task(page, 'Announce the release')).toBeVisible();
@@ -77,7 +88,7 @@ test('the list goes on when it is scrolled, and each task is there once', async 
 
 test('a task opens beside the list by the keyboard, and Escape gives the focus back', async ({ page }) => {
   await open(page);
-  await titleOf(page, PAYMENTS).focus();
+  await (await reached(page, PAYMENTS)).focus();
   await page.keyboard.press('Enter');
   await expect(pane(page).getByRole('heading', { exact: true, level: 2, name: PAYMENTS })).toBeVisible();
   expect(parameter(page, 'detail')).toBe('side');
@@ -99,7 +110,7 @@ test('a task opens beside the list by the keyboard, and Escape gives the focus b
 
 test('the whole page of a task has its Sessions and its history, and back returns to the list', async ({ page }) => {
   await open(page);
-  await titleOf(page, PAYMENTS).click();
+  await (await reached(page, PAYMENTS)).click();
   await pane(page).getByRole('link', { exact: true, name: 'Open full page' }).click();
   await expect(page.getByRole('heading', { exact: true, level: 1, name: PAYMENTS })).toBeVisible();
   await expect(pane(page)).toHaveCount(0);
@@ -198,7 +209,7 @@ if (!IS_CURRENT_APPLICATION) {
 
   test('what changes a task says that nothing was recorded', async ({ page }) => {
     await open(page);
-    await titleOf(page, PAYMENTS).click();
+    await (await reached(page, PAYMENTS)).click();
     await pane(page).getByRole('button', { exact: true, name: 'End follow-up' }).first().click();
     await pane(page).getByRole('button', { exact: true, name: 'End anyway' }).click();
     await expect(page.getByRole('alert').filter({ hasText: 'could not be recorded' }).first()).toBeVisible();
