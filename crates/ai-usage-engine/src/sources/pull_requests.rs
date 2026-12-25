@@ -652,6 +652,312 @@ mod tests {
         }
     }
 
+    impl Work {
+        /// The same machine at another time.
+        fn goes_on_at(&mut self, now: &str) {
+            self.machine.host = Arc::clone(&self.host);
+            self.host = self.machine.at(now);
+        }
+
+        /// The report in use has these Sessions of Claude Code, which recorded these pull requests of `example/garden`.
+        async fn reports(&self, sessions: &[(&str, &[u64])]) {
+            let Host {
+                clock,
+                files,
+                home,
+                machine,
+                store,
+                ..
+            } = &*self.host;
+            let publisher = Publisher::new(
+                *clock,
+                files.clone(),
+                home.clone(),
+                EventLog::none(),
+                machine.clone(),
+                store.clone(),
+            );
+            let (own, own_clock) = (machine.clone(), *clock);
+            store.write(move |writer| own.record(writer, &own_clock)).await.unwrap();
+            assert!(matches!(
+                publisher.publish_first().await,
+                FirstPublication::Published(_)
+            ));
+            let store = self.store();
+            let mut columns = store
+                .prepare(
+                    "SELECT name, type FROM pragma_table_info('served_report_rows') WHERE \"notnull\" AND dflt_value IS NULL",
+                )
+                .unwrap();
+            let columns: Vec<(String, String)> = columns
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            for (ordinal, (session, numbers)) in sessions.iter().enumerate() {
+                let recorded = numbers.iter().map(|number| {
+                    let url = format!("https://github.com/example/garden/pull/{number}");
+                    json!({ "number": null, "observedAt": null, "provenance": "session-pr-link", "repository": null, "url": url })
+                });
+                let row = json!({ "source": {
+                    "harnessKey": "claude", "sourceSessionId": session,
+                    "vcs": { "branches": [], "headCommit": null, "partial": false,
+                             "pullRequests": Value::from_iter(recorded), "repository": null },
+                } });
+                let machine_id = self.host.machine.of_rows().id;
+                let values = columns.iter().map(|(name, kind)| match name.as_str() {
+                    "revision" => "(SELECT revision FROM served_report_current)".to_owned(),
+                    "ordinal" => ordinal.to_string(),
+                    "row_id" => format!("'{ordinal}'"),
+                    "source_row_json" => format!("'{row}'"),
+                    "source_authority" => "'local-observed'".to_owned(),
+                    "machine_id" => format!("'{machine_id}'"),
+                    "sort_date" => (self.host.clock.now().as_millisecond() - 60_000).to_string(),
+                    _ if kind == "TEXT" => "''".to_owned(),
+                    _ => "0".to_owned(),
+                });
+                let values: Vec<String> = values.collect();
+                let names: Vec<&str> = columns.iter().map(|(name, _)| name.as_str()).collect();
+                store
+                    .execute_batch(&format!(
+                        "PRAGMA foreign_keys = OFF;
+                         INSERT INTO served_report_rows ({}) VALUES ({});
+                         UPDATE served_report_revisions SET row_count = row_count + 1
+                         WHERE revision = (SELECT revision FROM served_report_current)",
+                        names.join(", "),
+                        values.join(", ")
+                    ))
+                    .unwrap();
+            }
+        }
+
+        /// The task of a pull request of `example/garden` waits for its review since then.
+        fn waits(&self, number: u64, since: &str) {
+            let wait = json!({
+                "kind": "pull-request-review", "linkKey": format!("github.com/example/garden#{number}"), "since": since,
+            });
+            let change =
+                "UPDATE work_threads SET follow_state = 'waiting', waiting_for = 'A review', waiting_on_json = ?1
+                 WHERE thread_id = (SELECT thread_id FROM work_thread_links WHERE link_key = ?2)";
+            let key = format!("github.com/example/garden#{number}");
+            assert_eq!(self.store().execute(change, [&wait.to_string(), &key]), Ok(1));
+        }
+
+        /// GitHub says this of a pull request of `example/garden` too.
+        fn says(&self, number: u64, more: &Value) {
+            let path = self.machine.path("programs/example/garden").join(number.to_string());
+            let mut view: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            view.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            fs::write(path, format!("{view}\n")).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn those_of_the_report_come_last_and_go_to_the_tasks_of_their_sessions() {
+        let work = Work::new().await;
+        work.has("example/garden", [5, 6]);
+        work.finds("active", AUTHOR, "example/garden", [5]);
+        work.reports(&[("two", &[5])]).await;
+        work.lists("one", "example/garden", &[(6, false)]);
+        work.is_woken().await;
+        let report = work.run().await.unwrap();
+        assert_eq!(report.warnings, []);
+        assert_eq!(
+            work.asked_about(),
+            ["active example/garden/6", "active example/garden/5"]
+        );
+        let linked = "SELECT session.link_key, pull_request.link_key FROM work_thread_links session
+             JOIN work_thread_links pull_request ON pull_request.thread_id = session.thread_id
+             WHERE session.kind = 'session' AND pull_request.kind = 'pull-request'";
+        let session = format!("session:{}/claude/two", work.host.machine.of_rows().id);
+        assert_eq!(work.rows(linked), rows(&[&[&session, "github.com/example/garden#5"]]));
+    }
+
+    #[tokio::test]
+    async fn a_session_of_the_report_without_a_name_is_told() {
+        let work = Work::new().await;
+        work.has("example/garden", [5]);
+        work.reports(&[("two words", &[5])]).await;
+        let report = work.run().await.unwrap();
+        let codes: Vec<&str> = report.warnings.iter().map(|warning| &*warning.code).collect();
+        assert_eq!(codes, ["declared-sessions-truncated", "pull-requests-truncated"]);
+    }
+
+    #[tokio::test]
+    async fn what_was_seen_merged_is_not_looked_at_again() {
+        let work = Work::new().await;
+        work.has("example/garden", [1]);
+        work.lists("one", "example/garden", &[(1, false)]);
+        work.is_woken().await;
+        work.run().await.unwrap();
+        let change = "UPDATE pull_request_observations SET state = 'MERGED', merged_at = '2026-07-15T08:00:00.000Z',
+             history = '{\"complete\":true,\"items\":[]}'";
+        assert_eq!(work.store().execute(change, []), Ok(1));
+        let report = work.run().await.unwrap();
+        assert_eq!((report.input_count, work.asked_about().len()), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn more_tasks_than_one_run_looks_at_are_told() {
+        let work = Work::new().await;
+        for numbers in [1..=40, 41..=41] {
+            work.has("example/garden", numbers.clone());
+            work.finds("active", AUTHOR, "example/garden", numbers);
+            work.store()
+                .execute_batch("UPDATE work_threads SET follow_state = 'done', done_at = '2026-07-15'")
+                .unwrap();
+            work.run().await.unwrap();
+        }
+        work.store()
+            .execute_batch("UPDATE work_threads SET follow_state = 'following', done_at = NULL")
+            .unwrap();
+        work.finds("active", AUTHOR, "example/garden", []);
+        let report = work.run().await.unwrap();
+        let message = "Observed 40 of 40 candidate pull requests; additional search results may be omitted.";
+        assert_eq!(warned(&report), [("pull-requests-truncated", message)]);
+    }
+
+    #[tokio::test]
+    async fn a_task_goes_on_when_its_review_came() {
+        let mut work = Work::new().await;
+        work.has("example/garden", [1, 2]);
+        work.finds("active", AUTHOR, "example/garden", [1, 2]);
+        work.run().await.unwrap();
+        work.waits(1, "2026-07-15T10:01:00.000Z");
+        work.waits(2, "2026-07-15T10:01:00.000Z");
+        work.says(
+            1,
+            &json!({ "state": "MERGED", "mergedAt": "2026-07-15T10:02:00Z", "closedAt": "2026-07-15T10:02:00Z" }),
+        );
+        work.says(
+            2,
+            &json!({ "reviewDecision": "APPROVED", "updatedAt": "2026-07-15T10:02:00Z" }),
+        );
+        work.goes_on_at("2026-07-15T10:05:00Z");
+        let report = work.run().await.unwrap();
+        let state = "SELECT link_key, follow_state FROM work_threads JOIN work_thread_links USING (thread_id)
+             WHERE kind = 'pull-request' ORDER BY link_key";
+        let expected: [&[&str]; 2] = [
+            &["github.com/example/garden#1", "following"],
+            &["github.com/example/garden#2", "waiting"],
+        ];
+        assert_eq!(work.rows(state), rows(&expected));
+        let unproven =
+            "Stored observations cannot prove a new review decision for 1 identified waits; they remain waiting.";
+        assert_eq!(warned(&report), [("pull-request-wait-unproven", unproven)]);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_nobody_can_name_makes_the_others_uncertain() {
+        let work = Work::new().await;
+        work.has("example/garden", [2, 5, 9]);
+        work.finds("active", AUTHOR, "example/garden", [2]);
+        work.run().await.unwrap();
+        // The task has the Session and no pull request.
+        let session = format!("session:{}/claude/two", work.host.machine.of_rows().id);
+        let change = "UPDATE work_thread_links SET kind = 'session', link_key = ?1 WHERE kind = 'pull-request'";
+        assert_eq!(work.store().execute(change, [&session]), Ok(1));
+        work.finds("active", AUTHOR, "example/garden", []);
+        work.reports(&[("two", &[5])]).await;
+        work.lists("one two", "example/garden", &[(9, true)]);
+        work.is_woken().await;
+        let report = work.run().await.unwrap();
+        let codes: Vec<&str> = report.warnings.iter().map(|warning| &*warning.code).collect();
+        assert_eq!(codes, ["declared-sessions-truncated", "work-thread-identity-uncertain"]);
+        assert_eq!(
+            work.rows("SELECT link_key FROM work_thread_links WHERE kind = 'pull-request'"),
+            Rows::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_for_which_its_task_has_no_place_is_told() {
+        let work = Work::new().await;
+        work.has("example/garden", [5]);
+        work.finds("active", AUTHOR, "example/garden", [5]);
+        work.run().await.unwrap();
+        let fill = "INSERT INTO work_thread_links (link_id, thread_id, kind, link_key, provenance, created_at)
+             WITH RECURSIVE more(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM more WHERE n < 63)
+             SELECT printf('00000000-0000-4000-8000-%012d', n), thread_id, 'session', 'session:desk/claude/' || n, 'user',
+               '2026-07-15T09:00:00.000Z' FROM work_threads, more";
+        work.store().execute_batch(fill).unwrap();
+        work.lists("one", "example/garden", &[(5, true)]);
+        work.is_woken().await;
+        let report = work.run().await.unwrap();
+        let codes: Vec<&str> = report.warnings.iter().map(|warning| &*warning.code).collect();
+        assert_eq!(codes, ["declared-sessions-truncated"]);
+    }
+
+    #[tokio::test]
+    async fn the_configured_branches_get_no_task_and_a_full_task_is_told() {
+        let mut work = Work::new().await;
+        work.has("example/garden", [5]);
+        work.finds("active", AUTHOR, "example/garden", [5]);
+        work.reports(&[]).await;
+        work.run().await.unwrap();
+        // GitHub did not say before whether it comes from a fork.
+        work.says(5, &json!({ "isCrossRepository": false }));
+        work.configure(&json!({ "sharedBranches": ["feat/5"] }));
+        work.goes_on_at("2026-07-15T10:05:00Z");
+        let branches = "SELECT link_key FROM work_thread_links WHERE kind = 'branch'";
+        assert_eq!(work.run().await.unwrap().warnings, []);
+        assert_eq!(work.rows(branches), Rows::new());
+        work.configure(&json!({}));
+        let fill = "INSERT INTO work_thread_links (link_id, thread_id, kind, link_key, provenance, created_at)
+             WITH RECURSIVE more(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM more WHERE n < 63)
+             SELECT printf('00000000-0000-4000-8000-%012d', n), thread_id, 'session', 'session:desk/claude/' || n, 'user',
+               '2026-07-15T09:00:00.000Z' FROM work_threads, more";
+        work.store().execute_batch(fill).unwrap();
+        let report = work.run().await.unwrap();
+        let message = "Some branches exceeded the bounded branch reconciliation.";
+        assert_eq!(warned(&report), [("work-branches-truncated", message)]);
+        work.store()
+            .execute_batch("DELETE FROM work_thread_links WHERE kind = 'session'")
+            .unwrap();
+        work.run().await.unwrap();
+        assert_eq!(
+            work.rows(branches),
+            rows(&[&["branch:github.com/example/garden@feat/5"]])
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_pull_requests_of_open_tasks_are_looked_at() {
+        let work = Work::new().await;
+        work.has("example/garden", [1, 2]);
+        work.finds("active", AUTHOR, "example/garden", [1, 2]);
+        work.run().await.unwrap();
+        work.finds("active", AUTHOR, "example/garden", []);
+        let of = |number| {
+            format!("(SELECT thread_id FROM work_thread_links WHERE link_key = 'github.com/example/garden#{number}')")
+        };
+        let end = "UPDATE work_threads SET follow_state = 'done', done_at = '2026-07-15' WHERE thread_id =";
+        work.store().execute_batch(&format!("{end} {}", of(1))).unwrap();
+        assert_eq!(work.run().await.unwrap().input_count, 1);
+        // The state of a combination is that of the task that is kept.
+        let combine = format!(
+            "INSERT INTO work_thread_combinations
+               (member_thread_id, kept_thread_id, ticket_key, combine_command_id, combined_at)
+             VALUES ({}, {}, 'jira:default/KEY-1', '00000000-0000-4000-8000-000000000001', '2026-07-15T10:00:00.000Z')",
+            of(2),
+            of(1)
+        );
+        work.store().execute_batch(&combine).unwrap();
+        assert_eq!(work.run().await.unwrap().input_count, 0);
+        work.store()
+            .execute_batch("DELETE FROM work_thread_combinations")
+            .unwrap();
+        // One that is merged is looked at while a task waits for what came since.
+        let merge = "UPDATE pull_request_observations SET state = 'MERGED', merged_at = '2026-07-15T09:30:00.000Z',
+             history = '{\"complete\":true,\"items\":[]}'";
+        work.store().execute_batch(merge).unwrap();
+        assert_eq!(work.run().await.unwrap().input_count, 0);
+        work.waits(2, "2026-07-15T09:40:00.000Z");
+        assert_eq!(work.run().await.unwrap().input_count, 0);
+        work.waits(2, "2026-07-15T09:20:00.000Z");
+        assert_eq!(work.run().await.unwrap().input_count, 1);
+    }
+
     #[tokio::test]
     async fn those_of_tasks_come_before_those_of_claude_desktop() {
         let work = Work::new().await;
@@ -894,13 +1200,15 @@ mod tests {
         let work = Work::new().await;
         work.lists("one", "example/garden", &[(1, true)]);
         work.lists("two", "example/garden", &[(2, true)]);
+        // This one has no owner.
+        work.lists("three", "garden", &[(3, true)]);
         work.is_woken().await;
         let change = "UPDATE claude_desktop_sessions SET declared_pull_requests_json =
              replace(declared_pull_requests_json, 'github.com', 'git.example:8443') WHERE cli_session_id = 'one'";
         assert_eq!(work.store().execute(change, []), Ok(1));
         work.has("example/garden", [2]);
         let report = work.run().await.unwrap();
-        assert_eq!(report.input_count, 2);
+        assert_eq!(report.input_count, 3);
         let [(code, message)] = warned(&report)[..] else {
             unreachable!("{report:?}");
         };
