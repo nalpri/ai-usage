@@ -1,6 +1,6 @@
 import { byCodeUnit, canonicalJson, type JsonValue, sha256 } from '../digest';
 import { type Observation, type ProcedureCall, recordOf, valueAt } from '../replay/action';
-import { isPrivateFile } from '../replay/files';
+import { contentOf, isPrivateFile } from '../replay/files';
 import type { Scenario } from '../replay/replay';
 import { listIn, type Row } from './projections';
 import { sharedCases } from './shared-cases';
@@ -49,6 +49,9 @@ const ask = (procedure: string, input: ProcedureCall['input'] = {}): ProcedureCa
   procedure: `skills.${procedure}`,
 });
 const read = (skillName: string): ProcedureCall => ask('managedMarkdown', { skillName });
+/** As many bytes as a text may have. */
+const LONGEST = 'a'.repeat(262_144);
+
 export const save = (content: string, before: string, skillName = 'write-notes'): ProcedureCall =>
   ask('saveManagedMarkdown', { baseSha256: sha256(before), content, skillName });
 const toggle = (skillName: string, enabled: boolean): ProcedureCall => ask('toggleProjection', { enabled, skillName });
@@ -133,9 +136,9 @@ const ACTIONS = {
       content: '\uFEFFSynthetic.\n',
       skillName: 'marked',
     }),
-    'one that is too long': save(NOTES, 'a'.repeat(262_145), 'too-long'),
+    'one that is too long': save(NOTES, `${LONGEST}a`, 'too-long'),
     'one that is too long to be read': read('too-long'),
-    'as long as it may be': save('a'.repeat(262_144), NOTES, 'no-such'),
+    'as long as it may be': save(LONGEST, markdown('new', 'be linked'), 'new'),
   },
   'turned to switches nobody can read': {
     ...Object.fromEntries(
@@ -309,6 +312,7 @@ const CHANGED_FILES = [
     skillOriginByName: { 'all-fields': 'own' },
   }),
   written('changed all sorts', textOf(ALL_SORTS, 'marked'), '\uFEFFSynthetic.\n'),
+  written('changed all sorts', textOf(ALL_SORTS, 'new'), contentOf(LONGEST)),
   ...['all-fields', 'marked'].map(repairedThrough),
   ...removed('changed all sorts', `${ALL_SORTS}/tools/misnamed`),
   { ...repairedThrough('new'), change: 'added' },
@@ -849,7 +853,7 @@ export const webSkillChanges: Scenario = {
           'marked and saved': '\uFEFFSynthetic.\n',
           'one that is too long': [200, 'too-large'],
           'one that is too long to be read': [503, 'Unavailable'],
-          'as long as it may be': [200, 'not-found'],
+          'as long as it may be': LONGEST,
         },
         unread: {
           ...Object.fromEntries(UNREAD.map((library) => [library, ['InvalidSourceState']])),
