@@ -132,6 +132,7 @@
 {"told":[{"code":"claude.lineage-partial","message":"Codex sessions rejected 2 local records as incomplete or malformed."}],"warnings":[{"operation":"claude.lineage-partial","rejectedRecords":2}]},
 {"told":[{"code":"claude.lineage-unresolved","message":"Codex sessions rejected 2 local records as incomplete or malformed."}],"warnings":[{"operation":"claude.lineage-unresolved","rejectedRecords":2}]},
 {"told":[{"code":"claudeDesktopSessions.truncated","message":"Codex sessions read only part of the session registry; some session files may not have been read this pass."}],"warnings":[{"operation":"claudeDesktopSessions.truncated"}]},
+{"told":[{"code":"claudeDesktopSessions.wakeReadFailed","message":"Claude Desktop sessions could not be read back after the import; every work fact producer was asked to read them itself."}],"warnings":[{"operation":"claudeDesktopSessions.wakeReadFailed"}]},
 {"told":[{"code":"claude.settings","message":"Codex sessions history may be deleted by Claude Code's transcript retention; check cleanupPeriodDays in its settings."}],"warnings":[{"operation":"claude.settings"}]},
 {"told":[{"code":"codex.threadMetadata","message":"Codex sessions could not read its thread metadata; parent, model, origin and title are missing this pass."}],"warnings":[{"operation":"codex.threadMetadata"}]},
 {"told":[{"code":"collectionCache.unreadable","message":"Codex sessions could not read its collection cache, so this pass read all its history again; usage is unaffected."}],"warnings":[{"operation":"collectionCache.unreadable"}]},

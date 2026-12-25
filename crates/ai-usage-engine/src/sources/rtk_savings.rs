@@ -170,7 +170,7 @@ impl RtkSource {
             warnings,
             has_changed,
             has_stored: has_changed,
-            has_to_back_off: false,
+            ..RunReport::default()
         })
     }
 }

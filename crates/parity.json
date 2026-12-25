@@ -1,1 +1,9 @@
-{ "version": 1, "scenarios": ["web.file-transfer"] }
+{
+  "version": 1,
+  "scenarios": [
+    "collection.checkouts",
+    "collection.checkouts-without-git",
+    "collection.desktop-registry",
+    "web.file-transfer"
+  ]
+}

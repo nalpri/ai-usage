@@ -31,6 +31,7 @@ const COUNTED = [
 const AFFECTING = ['claude.lineage-conflict', 'claude.lineage-partial', 'claude.lineage-unresolved'];
 const UNCOUNTED = [
   'claudeDesktopSessions.truncated',
+  'claudeDesktopSessions.wakeReadFailed',
   'claude.settings',
   'codex.threadMetadata',
   'collectionCache.unreadable',
