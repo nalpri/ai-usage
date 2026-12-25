@@ -44,8 +44,14 @@ pub(crate) fn routes() -> Router<Application> {
 }
 
 async fn tell(State(application): State<Application>, request: Request) -> Response {
-    if ![Method::GET, Method::HEAD].contains(request.method()) {
-        return withheld(&Withheld::Method(request.method().clone(), "GET, HEAD"));
+    if request.method() != Method::GET {
+        // The other server names HEAD to every method but HEAD itself, which it refuses as well.
+        let allowed = if request.method() == Method::HEAD {
+            "GET"
+        } else {
+            "GET, HEAD"
+        };
+        return withheld(&Withheld::Method(request.method().clone(), allowed));
     }
     if is_url_too_long(&application, request.uri()) {
         return withheld(&Withheld::Url);

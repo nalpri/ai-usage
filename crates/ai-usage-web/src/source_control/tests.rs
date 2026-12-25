@@ -435,9 +435,9 @@ async fn a_request_that_is_no_command_never_reaches_the_engine() {
         );
         assert_eq!(body, json!(format!("{method} method not allowed")));
     }
-    let looked = server.request(Method::HEAD, EVENTS).send().await.unwrap();
-    assert_eq!(looked.status(), StatusCode::OK);
-    assert_eq!(looked.headers()["content-type"], "text/event-stream; charset=utf-8");
+    let refused = server.request(Method::HEAD, EVENTS).send().await.unwrap();
+    assert_eq!(refused.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(refused.headers()["allow"], "GET");
     assert!(engine.commands().is_empty());
 }
 
