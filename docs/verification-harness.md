@@ -825,7 +825,7 @@ packet that takes more than about 18 minutes in CI is cut:
 | Packet | What its scenarios are about |
 | --- | --- |
 | H9 | The histories of the coding tools, and what is collected from them |
-| H10 | The work around Sessions: Claude Desktop and checkouts. Those about pull requests, issues and tasks belong here too, once there are any |
+| H10 | The work around Sessions: Claude Desktop, checkouts and pull requests. Those about issues and tasks belong here too, once there are any |
 | H11 | What is added to Sessions, shown of them, refused, or carried to another machine |
 
 Packets rest on each other, and a part does not wait for the others. Within a
