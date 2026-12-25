@@ -12,6 +12,7 @@ import { FILE_TRANSFER_MUTATIONS } from './file-transfer';
 import { MCP_MUTATIONS } from './mcp';
 import type { Mutation } from './mutation';
 import { OPENCODE_MUTATIONS } from './opencode';
+import { PULL_REQUEST_MUTATIONS } from './pull-requests';
 import { QUOTA_MUTATIONS } from './quota';
 import { REFUSAL_MUTATIONS } from './refusal';
 import { REFUSED_STORE_MUTATIONS } from './refused-stores';
@@ -39,6 +40,7 @@ export const MUTATIONS: readonly Mutation[] = [
   ...CURSOR_EXPORT_MUTATIONS,
   ...CURSOR_MUTATIONS,
   ...CHECKOUT_MUTATIONS,
+  ...PULL_REQUEST_MUTATIONS,
   ...RTK_MUTATIONS,
   ...SKILL_MUTATIONS,
   ...CODEX_QUOTA_MUTATIONS,
