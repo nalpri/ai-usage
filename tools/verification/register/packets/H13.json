@@ -2,12 +2,14 @@
   "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
   "attemptBudget": 3,
   "behaviours": [
-    "Which task a pull request belongs to, when it makes one, and when a decision ends the wait of a task",
+    "Which task a pull request belongs to, and when it makes one",
+    "When a review or a merge ends the wait of a task, and when nobody can tell",
     "What the page of tasks says of each: where it stands, what is next, since when it waits, and what its sources could not tell"
   ],
   "checks": [
     "H13.web-work",
     "H13.work-pull-requests",
+    "H13.work-pull-request-waits",
     "H13.detects-work-mutations",
     "H13.detects-work-pull-request-mutations"
   ],

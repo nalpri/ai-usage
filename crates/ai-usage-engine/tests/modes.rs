@@ -20,7 +20,8 @@ const FAILED: &str = "Usage engine failed to start or complete its command.\nusa
 /// A client that asks for nothing and does not end.
 const WAITING: &str = "leave_behind; arrive; stay";
 /// What a harness leaves whose Sessions this engine does not collect yet.
-const CURSOR: &str = "home/.config/Cursor/User/globalStorage/state.vscdb";
+/// Of Cursor, which the engine leaves out where there is one.
+const EXPORT: &str = "installation/.ai-usage/cursor-exports/0123456789ab-usage.csv";
 /// What Claude Code keeps of the first request of a Session.
 const REQUEST_OF_ONE: &str = r#"{"display":"Begin","project":"/work","sessionId":"one","timestamp":1777629600000}"#;
 
@@ -105,7 +106,7 @@ async fn a_report_is_refused_when_a_history_would_be_left_out() {
     let ids = sessions.into_iter().chain([json!("rtk.savings")]).collect::<Vec<_>>();
     assert_eq!(found, ids.iter().map(|id| (id, &absent)).collect::<Vec<_>>());
 
-    for (input, text) in [("home/.claude/history.jsonl", REQUEST_OF_ONE), (CURSOR, "")] {
+    for (input, text) in [("home/.claude/history.jsonl", REQUEST_OF_ONE), (EXPORT, "")] {
         let input = machine.path(input);
         std::fs::create_dir_all(input.parent().unwrap()).unwrap();
         std::fs::write(input, text).unwrap();
@@ -160,7 +161,7 @@ async fn a_history_that_comes_while_others_are_read_is_missed_as_well() {
         assert!(Instant::now() < deadline, "nothing was stored: {}", engine.errors());
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let left_out = machine.path(CURSOR);
+    let left_out = machine.path(EXPORT);
     std::fs::create_dir_all(left_out.parent().unwrap()).unwrap();
     std::fs::write(left_out, "").unwrap();
     cache.execute_batch("ROLLBACK").unwrap();

@@ -362,6 +362,13 @@ bun crates/ai-usage-store-writer/tests/golden/make-skills.js
 cargo test -p ai-usage-store-writer --lib skills -- --include-ignored
 ```
 
+So is what it keeps of the questions that the Sessions of Codex asked (`packages/usage-store/src/codex-work-store.ts`):
+
+```sh
+bun crates/ai-usage-store-writer/tests/golden/make-codex-work.js
+cargo test -p ai-usage-store-writer --test codex_work -- --include-ignored
+```
+
 What the installed clients say of themselves (`packages/local-collectors/src/executor-observations.ts`) is
 asked of stand-ins, and stored by both applications (`packages/usage-store/src/executor-observation-store.ts`).
 `SEED` chooses other observations to store:
@@ -491,13 +498,13 @@ checkout, with a script in the place of the Codex client:
 AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory bun run --cwd apps/web test:e2e-static
 ```
 
-The scenarios about the Overview, the Observatory, campaigns, the machines and what
-the server refuses hold for the application in use too. After `bun run build`, this
+The scenarios about the Overview, the Observatory, campaigns, tasks, the machines and
+what the server refuses hold for the application in use too. After `bun run build`, this
 opens them there. It tells whether an expectation is the application's or only that of its port:
 
 ```sh
 AI_USAGE_STATIC_E2E_APPLICATION=TypeScript AI_USAGE_STATIC_E2E_CANDIDATE=/absolute/directory \
-  bun run --cwd apps/web test:e2e-static campaigns observatory overview refused sync
+  bun run --cwd apps/web test:e2e-static campaigns observatory overview refused sync e2e/work
 ```
 
 After the build, verify that server-only capabilities stay out of the emitted

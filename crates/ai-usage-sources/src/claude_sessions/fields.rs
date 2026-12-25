@@ -13,20 +13,20 @@ pub(crate) fn is_object(value: &Value) -> bool {
 }
 
 /// The object that a text holds.
-pub(super) fn object_in(text: &str) -> Option<Value> {
+pub(crate) fn object_in(text: &str) -> Option<Value> {
     json_input::from_str(text).ok().filter(is_object)
 }
 
-pub(super) fn object<'a>(record: &'a Value, name: &str) -> Option<&'a Value> {
+pub(crate) fn object<'a>(record: &'a Value, name: &str) -> Option<&'a Value> {
     record.get(name).filter(|value| is_object(value))
 }
 
-pub(super) fn text<'a>(record: &'a Value, name: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(record: &'a Value, name: &str) -> Option<&'a str> {
     record.get(name)?.as_str()
 }
 
 /// A text with at least one character.
-pub(super) fn some_text<'a>(record: &'a Value, name: &str) -> Option<&'a str> {
+pub(crate) fn some_text<'a>(record: &'a Value, name: &str) -> Option<&'a str> {
     text(record, name).filter(|text| !text.is_empty())
 }
 
@@ -72,7 +72,7 @@ pub(crate) fn count(value: &Value) -> Option<u64> {
 }
 
 /// A counter that may be left out, which is none at all. `None` when it is there and is no counter.
-pub(super) fn count_or_zero(record: &Value, name: &str) -> Option<u64> {
+pub(crate) fn count_or_zero(record: &Value, name: &str) -> Option<u64> {
     record.get(name).filter(|value| !value.is_null()).map_or(Some(0), count)
 }
 

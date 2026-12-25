@@ -1,4 +1,3 @@
-import type { JsonValue } from '../digest';
 import type { Scenario } from '../replay/replay';
 import { asking, collecting } from './collections';
 import { checkpointIn, eachAsked, eachSaid, foundIn, intakeIn, ran, SOURCE } from './jira-looks';
@@ -7,12 +6,12 @@ import { pass } from './pull-request-looks';
 import { sharedCases } from './shared-cases';
 import { machineFiles } from './synthetic';
 import { changesOf, configured, mine, readingJira, upTo } from './synthetic-jira';
-import { toldFrom, WITHOUT_A_HOME, waitsIn } from './work-happened';
-import { prepared, tasksOf } from './work-stores';
+import { followedIn, WITHOUT_A_HOME, waitsIn } from './work-followed';
+import { prepared } from './work-stores';
 import { LATER_TICKETS, TICKETS } from './work-tickets';
 
 const caseId = (name: string): string => `work.jira-issues/${name}`;
-const RECORDED: ReadonlySet<JsonValue | undefined> = new Set(tasksOf('work-tickets'));
+const { toldFrom } = followedIn('work-tickets');
 
 const shop = (...numbers: readonly number[]): string[] => numbers.map((number) => `SHOP-${number}`);
 /** Those of the tasks. */
@@ -83,7 +82,7 @@ export const workJiraIssues: Scenario = {
         'Waits, and was seen before that alone': [WAITS, WAITS],
       },
       id: caseId('which-waits-end'),
-      project: (observation) => waitsIn(observation, 'histories', ['first', 'later']),
+      project: waitsIn,
     },
     {
       expected: {
@@ -111,8 +110,8 @@ export const workJiraIssues: Scenario = {
       },
       id: caseId('what-is-told-of-the-tasks'),
       project: (observation) => ({
-        first: toldFrom(observation, 'first', RECORDED, false),
-        later: toldFrom(observation, 'later', RECORDED, false),
+        first: toldFrom(observation, 'first', false),
+        later: toldFrom(observation, 'later', false),
         made: ['work_threads', 'work_thread_links'].map(
           (table) => rowsOf(observation, 'later', table).length - rowsOf(observation, 'histories', table).length,
         ),

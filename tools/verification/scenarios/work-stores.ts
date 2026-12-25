@@ -6,6 +6,7 @@ import { recordedFile, rowsOf, storeAfter } from './recorded-store';
 import { BEFORE_REQUESTS } from './work-found';
 import { LINEAGE } from './work-lineage';
 import { MORE } from './work-more';
+import { BEFORE_REVIEWS } from './work-reviews';
 import { RULES } from './work-rules';
 import { writesOf } from './work-situations';
 import { FEW_TASKS, OLD_REPORT, TASKS } from './work-tasks';
@@ -21,6 +22,7 @@ export const RECORDED_WORK = {
   'work-many-tickets': MANY_TICKETS,
   'work-more': [...writesOf(MORE), ...SOURCES.map((source) => sourceRun(source))],
   'work-old': OLD_REPORT,
+  'work-reviews': BEFORE_REVIEWS,
   'work-rules': [...writesOf([...RULES, ...LINEAGE]), ...SOURCES.map((source) => sourceRun(source))],
   'work-tasks': TASKS,
   'work-tickets': BEFORE_TICKETS,

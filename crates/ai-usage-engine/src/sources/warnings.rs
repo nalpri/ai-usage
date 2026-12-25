@@ -108,6 +108,9 @@ fn sentence(label: &str, warning: &CollectionWarning) -> Option<String> {
                 "{label} could not save its collection cache, so a later pass may read the same history again; usage is unaffected."
             )
         }
+        "cursor.workspaceStorage" => {
+            format!("{label} read only part of the workspace storage; some sessions carry no project.")
+        }
         "deferredUsageOwnership" => {
             format!(
                 "{label} held back {} child session(s) until their parent history can be read.",

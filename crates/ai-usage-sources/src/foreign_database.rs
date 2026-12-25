@@ -4,12 +4,14 @@
 //! they close it, after which there is no log. A reader takes both as they are at one moment. It never makes that copy, also
 //! when it is the last one to close the database, since SQLite makes none through a file that was opened to be read.
 
+use std::borrow::Cow;
 use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use ai_usage_domain::instant::Instant;
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -179,6 +181,14 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut path = path.as_os_str().to_owned();
     path.push(suffix);
     path.into()
+}
+
+/// A text that a program wrote to a column, which has the type of what was written whatever the table says.
+pub(crate) fn text(value: ValueRef<'_>) -> Option<Cow<'_, str>> {
+    match value {
+        ValueRef::Text(text) => Some(String::from_utf8_lossy(text)),
+        ValueRef::Null | ValueRef::Integer(_) | ValueRef::Real(_) | ValueRef::Blob(_) => None,
+    }
 }
 
 #[cfg(test)]
