@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
 use ai_usage_config::sections::project_aliases::ProjectAlias;
 use ai_usage_config::sections::project_groups::{ProjectGroup, ProjectSelector};
+use ai_usage_domain::work_command::WorkThreadCommand;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -15,7 +16,7 @@ use crate::identity::{ConfirmationToken, DocumentDigest, HandoffId, ProjectSourc
 use crate::javascript::{trimmed, units};
 use crate::reading::{Field, Members, Read, each, flag, hold, list, object, read, shaped, text, within_size, word};
 use crate::vocabulary::vocabulary;
-use crate::work_thread::WorkThreadCommand;
+use crate::work_thread;
 
 const CAMPAIGN_KEY: usize = 64 * 1024;
 const CAMPAIGN_LABEL_UNITS: usize = 256;
@@ -435,7 +436,7 @@ fn command(name: CommandName, field: &Field<'_>) -> Read<Command> {
             "reviewTargets",
         ])?)?,
         CommandName::WorkThread => Command::WorkThread {
-            input: with(&["input"])?.required("input", WorkThreadCommand::read)?,
+            input: with(&["input"])?.required("input", work_thread::command)?,
         },
         CommandName::ReplaceProjectGroupsByReference | CommandName::SetCampaignLabelOverride => {
             return field.refused("Expected another command");
