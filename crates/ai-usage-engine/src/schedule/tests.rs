@@ -156,7 +156,7 @@ impl Default for Start {
 pub(super) struct Scheduled {
     pub(super) schedule: Schedule,
     pub(super) serving: JoinHandle<()>,
-    closing: CancellationToken,
+    pub(super) closing: CancellationToken,
     pub(super) stopping: CancellationToken,
     pub(super) told: Arc<Mutex<Vec<Snapshot>>>,
     slept: Arc<Mutex<Duration>>,
@@ -240,7 +240,7 @@ impl Scheduled {
         self.told.lock().unwrap().iter().map(|told| told.generation).collect()
     }
 
-    fn entry(&self, id: SourceId) -> SourceEntry {
+    pub(super) fn entry(&self, id: SourceId) -> SourceEntry {
         let told = self.told.lock().unwrap();
         entry_in(told.last().unwrap(), id).clone()
     }
@@ -309,6 +309,49 @@ async fn a_provider_that_keeps_failing_is_asked_less_often_until_it_answers() {
     is_failing.store(false, Ordering::SeqCst);
     note(4).await;
     assert_eq!(started, [2, 2, 3, 3, 4, 4, 5, 6, 7]);
+}
+
+/// It does not wait for its cadence then. One that runs is not queued for a second time.
+#[tokio::test(start_paused = true)]
+async fn a_source_that_another_one_found_something_for_runs_at_once() {
+    for collecting in [Collecting::AtItsCadence, Collecting::OnDemand] {
+        let permits = Arc::new(Semaphore::new(0));
+        let woken = held(SourceId::CheckoutsStatus, Lane::Provider, &permits);
+        let finder = Fake::new(SourceId::ClaudeDesktopSessions, Lane::Heavy, |_| {
+            let report = RunReport {
+                wakes: vec![SourceId::CheckoutsStatus],
+                ..RunReport::default()
+            };
+            Box::pin(async { Ok(report) })
+        });
+        let scheduled = Scheduled::collecting(collecting, vec![Arc::clone(&finder), Arc::clone(&woken)]).await;
+        if collecting == Collecting::OnDemand {
+            // Now it is known that it has an input.
+            permits.add_permits(1);
+            scheduled.run(woken.id).await;
+        }
+        let mut started = Vec::new();
+        for ends in [0, 1] {
+            permits.add_permits(ends);
+            pass(MOMENT).await;
+            scheduled.run(finder.id).await;
+            pass(MOMENT).await;
+            started.push(woken.started());
+        }
+        // An engine that ends does what it is asked for, and nothing else.
+        permits.add_permits(1);
+        scheduled.closing.cancel();
+        pass(MOMENT).await;
+        scheduled.run(finder.id).await;
+        pass(MOMENT).await;
+        started.push(woken.started());
+        let expected = if collecting == Collecting::AtItsCadence {
+            [1, 2, 2]
+        } else {
+            [1; 3]
+        };
+        assert_eq!(started, expected, "{collecting:?}");
+    }
 }
 
 /// Only a provider is spared: what is on this machine can be asked at its cadence.

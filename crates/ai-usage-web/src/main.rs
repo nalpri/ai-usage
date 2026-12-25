@@ -51,8 +51,10 @@
 
 mod announcements;
 mod campaign;
+mod file_import;
 mod file_transfer;
 mod idle;
+mod inbox;
 mod json_body;
 mod listener;
 mod operation;
@@ -92,7 +94,7 @@ use crate::announcements::AnnouncementReader;
 use crate::idle::{ClientConnection, IDLE, IdleListener};
 use crate::output::{tell_listening, tell_no_pages};
 use crate::pages::{Pages, PagesError};
-use crate::services::Services;
+use crate::services::{Places, Services};
 use crate::settings::{Settings, SettingsError};
 
 #[global_allocator]
@@ -158,7 +160,10 @@ async fn run() -> Result<(), StartError> {
     let services = match paths {
         Some(paths) => {
             let services = Services::new(
-                paths.database.clone(),
+                Places {
+                    database: paths.database.clone(),
+                    inbox: paths.inbox.clone(),
+                },
                 ConfigFiles::of(&paths),
                 Client::of(&paths)?,
                 stopping.clone(),
@@ -196,8 +201,8 @@ async fn run() -> Result<(), StartError> {
     Ok(server.await?)
 }
 
-/// Ends the process with the requests that are left. None of them writes by itself. What the engine was told to do for one
-/// is not taken back, so it does it, as it does when the other server ends.
+/// Ends the process with the requests that are left. What the engine was told to do for one is not taken back, so it does
+/// it, and a file that it has not read stays in its inbox, as they do when the other server ends.
 #[expect(clippy::exit, reason = "whatever main waits for may not end")]
 fn end_after_drain() {
     thread::sleep(DRAIN);

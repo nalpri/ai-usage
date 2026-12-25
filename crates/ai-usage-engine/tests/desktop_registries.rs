@@ -210,7 +210,7 @@ impl Store {
         let Ok(sweep) = collect(&DesktopPlaces::below(home), DESK, now, &CancellationToken::new()) else {
             return (None, false);
         };
-        let has_other_titles = import_sweep(&mut self.writer, DESK, (&sweep.sessions, &sweep.coverage), now).unwrap();
+        let imported = import_sweep(&mut self.writer, DESK, (&sweep.sessions, &sweep.coverage), now).unwrap();
         let warnings = sweep.warnings.into_iter();
         let found = Found {
             refused: 0,
@@ -219,7 +219,7 @@ impl Store {
                 .map(|warning| (warning.operation.to_owned(), warning.rejected_records))
                 .collect(),
         };
-        (Some(found), has_other_titles)
+        (Some(found), imported.has_other_titles)
     }
 }
 

@@ -24,8 +24,8 @@ use ai_usage_store_writer::rows::retire::retire_sessions;
 use ai_usage_store_writer::skills::record_skills;
 use tokio_util::sync::CancellationToken;
 
-use super::{Host, Run, RunFailure, RunReport, RunResult, warnings};
-use crate::{events, report};
+use super::{Host, Run, RunFailure, RunReport, RunResult, blocking, warnings};
+use crate::events;
 
 /// Sessions that a collector gives a row to and wants to retire at once.
 pub(super) const EMITTED_AND_RETIRED: &str = "rowRetirement.emittedAndRetired";
@@ -41,7 +41,7 @@ pub(super) struct Unpublished(Arc<Mutex<Changes>>);
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Changes {
-    /// A Session is new, says something else or counts no more, or something else is known of its Skills.
+    /// A Session is new, says something else or counts no more, or something else is known of its Skills or savings.
     pub(super) has_other_facts: bool,
     /// The report shows the machine, or when it was last seen, in another way.
     pub(super) has_other_machine: bool,
@@ -88,14 +88,7 @@ pub(super) async fn read_beside<Found: Send + 'static>(
         total: None,
     });
     let cancellation = run.cancellation.clone();
-    let reading = tokio::task::spawn_blocking(move || read(&cancellation));
-    let read = reading.await.map_err(|error| {
-        if error.is_panic() {
-            report::source_panicked(source, "collector-panicked");
-            return RunFailure::Failed(events::panicked());
-        }
-        RunFailure::Stopped
-    })?;
+    let read = blocking(source, move || read(&cancellation)).await?;
     run.go_on()?;
     read.map_err(|error| RunFailure::Failed(events::of_history(&error)))
 }
@@ -219,7 +212,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             warnings,
             has_changed: has_other_facts || has_other_machine,
             has_stored: has_other_facts,
-            has_to_back_off: false,
+            ..RunReport::default()
         })
     }
 }

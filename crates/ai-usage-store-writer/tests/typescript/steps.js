@@ -14,7 +14,9 @@ export const load = (file) => import(path.join(root, file));
 const { importLocalRows, initializeUsageStore, retireLocalRows, updateUsageMachineLabel } = await load(
   'packages/usage-store/src/testing.ts',
 );
-const { upsertRtkSavingsContributions } = await load('packages/usage-store/src/enrichment.ts');
+const { queryEnrichableUsageRowChanges, upsertRtkSavingsContributions } = await load(
+  'packages/usage-store/src/enrichment.ts',
+);
 const { normalizeUsageRow } = await load('packages/report-core/src/usage-row.ts');
 export const { usageContentHash } = await load('packages/report-core/src/merge-bundle.ts');
 export const { runPromise } = await load('node_modules/effect/dist/Effect.js');
@@ -328,6 +330,23 @@ const run = async function* (dbPath, steps, known, clock, choices) {
   }
 };
 
+/** The rows that a machine observed itself, with what RTK is told of each, or `null` for one that breaks a rule. */
+const localRowsOf = async (dbPath) => {
+  const { entries } = await runPromise(
+    queryEnrichableUsageRowChanges({
+      dbPath,
+      knownContentHashes: new Map(),
+      originMachineIds: [MACHINES[0].id],
+      sourceAuthorities: ['local-observed'],
+    }),
+  );
+  return entries.map(({ contentHash, row, rowKey }) => [
+    rowKey,
+    typeof contentHash === 'string' ? contentHash : '',
+    row ? [row.date, row.endDate, row.source.sourcePath ?? null] : null,
+  ]);
+};
+
 export const say = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const emptyStore = async (directory) => {
   mkdirSync(directory, { mode: 0o700, recursive: true });
@@ -402,7 +421,7 @@ export const compare = async ([directory, seed, sequences], choices) => {
     say({ copy, sequence, store });
     await input.read();
     for await (const done of run(store, plan.steps, known, clock, plan.choices)) {
-      say(done);
+      say({ ...done, local: await localRowsOf(store) });
       await input.read();
     }
   }

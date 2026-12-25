@@ -52,7 +52,7 @@ fn gitdir_of(link: &str) -> Option<&str> {
 }
 
 /// The absolute path that `path` is in `directory`, without `.` and `..`, whatever is on the disk.
-fn resolve(directory: &str, path: &str) -> String {
+pub fn resolve(directory: &str, path: &str) -> String {
     let from = if path.starts_with('/') { "" } else { directory };
     let mut parts: Vec<&str> = Vec::new();
     for part in from.split('/').chain(path.split('/')) {
