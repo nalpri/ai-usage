@@ -21,6 +21,7 @@ import { SESSION_MUTATIONS } from './report-sessions';
 import { REVIEW_OUTCOME_MUTATIONS } from './review-outcomes';
 import { REVIEW_MUTATIONS } from './reviews';
 import { RTK_MUTATIONS } from './rtk';
+import { SKILL_CHANGE_MUTATIONS } from './skill-changes';
 import { SKILL_MUTATIONS } from './skills';
 import { STORE_MUTATIONS } from './store';
 import { WORK_MUTATIONS } from './work';
@@ -47,6 +48,7 @@ export const MUTATIONS: readonly Mutation[] = [
   ...PULL_REQUEST_MUTATIONS,
   ...RTK_MUTATIONS,
   ...SKILL_MUTATIONS,
+  ...SKILL_CHANGE_MUTATIONS,
   ...CODEX_QUOTA_MUTATIONS,
   ...SESSION_MUTATIONS,
   ...REFUSED_STORE_MUTATIONS,

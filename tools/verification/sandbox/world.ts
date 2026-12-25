@@ -120,7 +120,11 @@ export interface FileChange {
 }
 
 /** What a file held that nobody read. It is never said to have stayed the same. */
-const isUnread = (entry: string | undefined): boolean => entry?.split(' ')[2] === UNREAD;
+const isUnread = (entry: string | undefined): boolean => {
+  const [kind, , content] = entry?.split(' ') ?? [];
+  // The third word of a link belongs to where it leads.
+  return kind === 'file' && content === UNREAD;
+};
 
 export const manifestChanges = (before: Manifest, after: Manifest): FileChange[] => {
   const paths = [...new Set([...before.keys(), ...after.keys()])].sort();

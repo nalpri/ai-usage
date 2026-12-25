@@ -1,0 +1,20 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "What the page of the Skills changes on the disk, that a preview changes nothing but an edit that was cut off, and that the edit of another program is never written over"
+  ],
+  "checks": ["H16.web-skill-changes", "H16.detects-skill-change-mutations"],
+  "data": [],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H16",
+  "owner": "skills",
+  "prerequisites": ["H4"],
+  "stopCondition": "What the reference changes on the disk cannot be told from what another program does there.",
+  "title": "Hold what is done to the Skills on a page to observable facts",
+  "version": 1
+}
