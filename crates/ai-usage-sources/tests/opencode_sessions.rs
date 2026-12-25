@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use ai_usage_domain::instant::Instant;
 use ai_usage_sources::opencode_sessions::{OpencodePlaces, collect};
 use databases::{Collected, Harness, assert_others_agree, differences};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 const OPENCODE: Harness = Harness {
@@ -18,7 +18,7 @@ const OPENCODE: Harness = Harness {
     beside,
 };
 
-fn collected(home: &Path, now: Instant) -> Collected {
+fn collected(home: &Path, now: Instant, _: &Value) -> Collected {
     let mut found = collect(&OpencodePlaces::below(home), now, &CancellationToken::new()).unwrap();
     let warnings = found.warnings.iter().map(|warning| {
         let types = warning.detail.strip_prefix("of types that are not known: ");
@@ -29,6 +29,7 @@ fn collected(home: &Path, now: Instant) -> Collected {
         retired: std::mem::take(&mut found.retired_session_ids),
         warnings: warnings.collect(),
         rows: found.flatten().collect(),
+        told: Value::Null,
     }
 }
 

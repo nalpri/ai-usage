@@ -53,6 +53,15 @@ pub(super) struct Work {
 }
 
 impl Conversation {
+    /// `None` when Cursor did not write it down.
+    pub(super) fn start(&self) -> Option<Instant> {
+        self.record.as_ref()?.start
+    }
+
+    pub(super) fn tokens(&self) -> TokenCounts {
+        self.work.unwrap_or_default().tokens
+    }
+
     pub(super) fn row(self, now: Instant) -> UsageRow {
         let Self {
             id,
