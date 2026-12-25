@@ -7,7 +7,7 @@ use crate::text::{is_longer, trimmed};
 
 /// In UTF-16 units, like the ones below.
 const MAX_ID: usize = 512;
-const MAX_PATH: usize = 4096;
+pub const MAX_PATH: usize = 4096;
 const MAX_NAME: usize = 256;
 /// The largest whole number that JavaScript tells from its neighbours.
 const MAX_COUNT: u64 = 9_007_199_254_740_991;

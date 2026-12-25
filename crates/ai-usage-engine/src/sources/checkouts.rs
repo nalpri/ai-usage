@@ -72,11 +72,11 @@ impl Checkouts {
         let host = &self.host;
         let machine_id = host.machine.of_rows().id;
         let (reported, desktop) = {
-            let (machine_id, now) = (machine_id.clone(), host.clock.now());
+            let (machine_id, clock) = (machine_id.clone(), host.clock);
             let read = move |writer: &mut StoreWriter| {
                 let reported = reported_checkouts(writer, &machine_id)?;
                 // The report still names some without Claude Desktop.
-                Ok((reported, desktop_checkouts(writer, &machine_id, now).ok()))
+                Ok((reported, desktop_checkouts(writer, &machine_id, clock.now()).ok()))
             };
             host.write(read).await?
         };
@@ -105,14 +105,14 @@ impl Checkouts {
         let looked = count(looks.len());
         tell(ProgressPhase::Importing, Some(looked));
         let left_out = (known > MOST).then(|| format!("Observed the first {looked} of {known} candidate checkouts."));
-        let ran = summary(machine_id, host.clock.now().into(), left_out.as_deref(), &looks);
-        let cancellation = run.cancellation.clone();
+        let (cancellation, clock, left_out_too) = (run.cancellation.clone(), host.clock, left_out.clone());
         let import = move |writer: &mut StoreWriter| {
             // Asked where nothing comes between the answer and the import.
             if cancellation.is_cancelled() {
                 return Ok(None);
             }
             import_looks(writer, &looks)?;
+            let ran = summary(machine_id, clock.now().into(), left_out_too.as_deref(), &looks);
             record_run(writer, SOURCE.as_str(), &ran).map(Some)
         };
         host.write(import).await?.ok_or(RunFailure::Stopped)?;

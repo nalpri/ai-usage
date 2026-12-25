@@ -206,6 +206,17 @@ async fn git_is_not_asked_about_what_is_no_directory() {
     assert!(!machine.text("asked").contains("closed"));
 }
 
+/// The store takes no path of more than 4,096 UTF-16 units.
+#[tokio::test]
+async fn a_directory_whose_name_is_too_long_is_passed_over() {
+    let machine = Machine::new();
+    let of_units = |units: usize| format!("/{}", "é".repeat(units - 1));
+    let there = machine.checkout("there", &[("status", &status(""))]);
+    let looks = machine.look_at(&[of_units(4097), of_units(4096), there.clone()]).await;
+    let paths: Vec<_> = looks.into_iter().map(|look| look.path).collect();
+    assert_eq!(paths, [of_units(4096), there]);
+}
+
 #[tokio::test]
 async fn a_look_is_given_up_when_one_of_the_two_answers_never_comes() {
     let machine = Machine::new();

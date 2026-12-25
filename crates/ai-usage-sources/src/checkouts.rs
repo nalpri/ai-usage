@@ -1,17 +1,20 @@
 //! What Git says of directories. The counterpart of `checkout-status.ts` in `packages/local-collectors`.
 //!
-//! Git is asked two questions, `status` and `log -1`, and no other. Neither writes anything, starts a program of the
-//! repository or asks a remote. No file of a checkout is read here.
+//! Git is asked two questions, `status` and `log -1`, and no other. It is told to take no lock that it can do without, to
+//! start no monitor of the files and no maintenance, and to ask neither a remote nor a person. What remains is what it does
+//! for everybody who asks this: it starts the programs that the configuration of the repository names as filters of the
+//! changed files or, where its log shows signatures, to check them, and it may date the shared part of a split index anew.
+//! No file of a checkout is read here.
 
 use std::io;
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use ai_usage_domain::checkout::{Checkout, CheckoutLook, Untold};
+use ai_usage_domain::checkout::{Checkout, CheckoutLook, MAX_PATH, Untold};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::quota::instant::instant_ms_in;
-use ai_usage_domain::text::trimmed;
+use ai_usage_domain::text::{is_longer, trimmed};
 use ai_usage_platform::clock::Clock;
 use ai_usage_platform::process::bounded::{Completed, ProcessLimits, run};
 use ai_usage_platform::process::environment::Environment;
@@ -52,7 +55,8 @@ const NO_REPOSITORY: i32 = 128;
 static OBJECT_ID: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})\z"));
 static DISTANCE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\+([0-9]+) -([0-9]+)\z"));
 
-/// Looks at these directories, one after the other. The paths are absolute.
+/// Looks at these directories, one after the other. The paths are absolute. One that is too long to be stored is passed
+/// over.
 ///
 /// Whatever is wrong with one of them is what the look at it found. `None` when it was stopped.
 pub async fn look_at(
@@ -72,7 +76,7 @@ pub async fn look_at(
         cancellation,
     };
     let mut looks = Vec::with_capacity(paths.len());
-    for path in paths {
+    for path in paths.iter().filter(|path| !is_longer(path, MAX_PATH)) {
         let looked_at = clock.now().into();
         looks.push(CheckoutLook {
             machine_id: machine_id.to_owned(),
