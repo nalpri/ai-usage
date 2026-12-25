@@ -882,14 +882,14 @@ const main = async () => {
       ['page', query({ filters: filters({ fields: { campaign: known.alone } }), pageSize: 1 })],
       ['lookup', { revision: REVISION, rowId: known.aloneRow }],
     ].entries()) {
-      const statementOf = (length) =>
+      const statementOf = (size) =>
         changedRow(
-          `json_set(row_json, '$.source.sourcePath', replace(hex(zeroblob(${length})), '00', 'a'))`,
+          `json_set(row_json, '$.source.sourcePath', replace(hex(zeroblob(${size})), '00', 'a'))`,
           `(SELECT ordinal FROM served_report_rows WHERE row_id = '${known.aloneRow}')`,
         );
-      const storeOf = async (length) => {
-        const to = path.join(directory, `large-${index}-${length}`, 'usage-store.sqlite');
-        await damaged({ from: paths.varied, row: 3, statement: statementOf(length), to });
+      const storeOf = async (size) => {
+        const to = path.join(directory, `large-${index}-${size}`, 'usage-store.sqlite');
+        await damaged({ from: paths.varied, row: 3, statement: statementOf(size), to });
         return to;
       };
       resetSessionQueryTotalsCacheForTests();

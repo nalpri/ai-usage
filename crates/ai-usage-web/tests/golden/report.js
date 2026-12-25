@@ -229,13 +229,13 @@ try {
     exchanges.push({ store, change: name, ...(await answered(to, 'revisionBootstrap', '{}')) });
   }
   // The data of this one fits in an answer, and what stands around it does not.
-  const filled = (length) =>
+  const filled = (size) =>
     support(
-      `json_set(support_json, '$.warnings', json(${list(100, `json_object('message', ${long(5180)} || n)`)}), '$.filters.project', ${long(length)})`,
+      `json_set(support_json, '$.warnings', json(${list(100, `json_object('message', ${long(5180)} || n)`)}), '$.filters.project', ${long(size)})`,
     );
-  const askedOf = async (length) => {
-    const to = path.join(directory, `filled-${length}`, 'usage-store.sqlite');
-    await damaged({ from: paths.empty, row: 0, statement: filled(length), to });
+  const askedOf = async (size) => {
+    const to = path.join(directory, `filled-${size}`, 'usage-store.sqlite');
+    await damaged({ from: paths.empty, row: 0, statement: filled(size), to });
     process.env.AI_USAGE_DATABASE_PATH = to;
     return to;
   };
