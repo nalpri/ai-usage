@@ -460,6 +460,19 @@ const texts = [
   };
 });
 
+/** Names of branches and repositories that were cut inside a character. No address is made of one. */
+const half = '😀'.slice(0, 1);
+const cuts = [
+  vcs([['branches'], [branch(half, { webUrl: null })]], [['partial'], true]),
+  vcs([['branches'], [branch(half, { webUrl: 'https://github.com/fixture/project/tree/%EF%BF%BD' })]]),
+  vcs([['repository'], null], [['branches'], [branch(half, { webUrl: null })]], [['headCommit'], null]),
+  repository('git.fixture.test', `fixture/${half}`, null, [branch(half, { webUrl: null })]),
+  repository('github.com', `fixture/${half}`, 'https://github.com/fixture/%EF%BF%BD'),
+  repository('github.com', `fixture/${half}`, null),
+]
+  .map((change) => changed(ROW, change))
+  .map((row) => ({ text: JSON.stringify(sealed(row)), isValid: isValid(row) }));
+
 const places = placesOf(ROW);
 const verdicts = Object.fromEntries(
   places.map((place) => [
@@ -470,5 +483,5 @@ const verdicts = Object.fromEntries(
 const changes = CHANGES.map((change) => ({ change, isValid: isValid(changed(ROW, change)) }));
 await Bun.write(
   path.join(import.meta.dir, 'usage-rows.json'),
-  `${JSON.stringify({ row: ROW, removed: REMOVED, values: VALUES, verdicts, changes, texts }, null, 1)}\n`,
+  `${JSON.stringify({ row: ROW, removed: REMOVED, values: VALUES, verdicts, changes, texts, cuts }, null, 1)}\n`,
 );

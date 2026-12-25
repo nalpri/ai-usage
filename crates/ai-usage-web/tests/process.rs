@@ -243,6 +243,31 @@ fn it_answers_and_stops_when_nobody_reads_its_output() {
 }
 
 #[test]
+fn it_says_why_there_is_no_file_for_another_machine() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let head = "POST /api/manual-merge/download HTTP/1.1\r\nhost: localhost\r\nconnection: close";
+    let own = "content-type: application/json\r\nsec-fetch-site: same-origin\r\ncontent-length: 0";
+    write!(connection, "{head}\r\n{own}\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    connection.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 503 Service Unavailable\r\n"), "{answer}");
+
+    let mut told = String::new();
+    BufReader::new(running.0.stderr.take().unwrap())
+        .read_line(&mut told)
+        .unwrap();
+    let database = home.path().join(".config/ai-usage/usage-store.sqlite");
+    assert!(
+        told.starts_with("Operation /api/manual-merge/download failed: "),
+        "{told}"
+    );
+    assert!(told.contains(database.to_str().unwrap()), "{told}");
+}
+
+#[test]
 fn it_reads_nothing_in_a_demo_and_has_no_answers_for_end_to_end_tests() {
     let home = TempDir::new().unwrap();
     let port = free_port();

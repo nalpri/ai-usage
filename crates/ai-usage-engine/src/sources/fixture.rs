@@ -1,6 +1,7 @@
 //! A machine with a store of its own, for the tests of the sources.
 
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
@@ -47,6 +48,21 @@ impl Fixture {
         }
     }
 
+    /// Asks for a turn at the store behind those who asked before.
+    pub(super) async fn turn(&self) -> Turn<'_> {
+        let (begin, has_begun) = tokio::sync::oneshot::channel();
+        let (end, has_ended) = std::sync::mpsc::channel();
+        let holding = self.host.store.write(move |_| {
+            begin.send(()).unwrap();
+            has_ended.recv().unwrap();
+            Ok(())
+        });
+        let mut over = Box::pin(async { holding.await.unwrap() });
+        // It has its place once it was asked for.
+        assert!(futures_util::poll!(over.as_mut()).is_pending());
+        Turn { over, has_begun, end }
+    }
+
     /// The same machine at another time.
     pub(super) fn at(&self, now: &str) -> Arc<Host> {
         self.with(Clock::frozen(now.parse().unwrap()))
@@ -89,11 +105,32 @@ impl Fixture {
     }
 }
 
+/// A turn at the store that lasts until it is told to end.
+pub(super) struct Turn<'a> {
+    over: Pin<Box<dyn Future<Output = ()> + 'a>>,
+    has_begun: tokio::sync::oneshot::Receiver<()>,
+    end: std::sync::mpsc::Sender<()>,
+}
+
+impl Turn<'_> {
+    /// Whoever had the turn before was answered by then, and asks for the next one when it is polled again.
+    pub(super) async fn begin(&mut self) {
+        (&mut self.has_begun).await.unwrap();
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    pub(super) async fn end(self) {
+        self.end.send(()).unwrap();
+        self.over.await;
+    }
+}
+
 pub(super) fn run_of(source: SourceId) -> (Run, mpsc::Receiver<(SourceId, Progress)>) {
     let (told, progress) = mpsc::channel(16);
     let run = Run {
         cancellation: CancellationToken::new(),
-        follows_a_stop: false,
         progress: ProgressReport { source, told },
         within: Within::default(),
     };

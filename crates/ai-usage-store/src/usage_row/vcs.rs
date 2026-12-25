@@ -174,6 +174,22 @@ fn is_consistent(context: &Map<String, Value>, order: &TextOrder) -> bool {
     are_branch_urls_right && are_branches_ordered && is_commit_url_right
 }
 
+/// Whether half of a character is left in what an address of a valid context is made of. JavaScript makes no address of
+/// that, and refuses the row, also when its branch says that it has none.
+pub(super) fn has_cut_address(context: &Value, is_cut: impl Fn(&str) -> bool) -> bool {
+    let context = members_of(context);
+    let has_address = |repository: &&Value| repository.get("webUrl").is_some_and(Value::is_string);
+    let Some(repository) = context.get("repository").filter(has_address) else {
+        return false;
+    };
+    let branches = context.get("branches").and_then(Value::as_array);
+    is_cut(text_in(members_of(repository), "ownerPath"))
+        || branches
+            .into_iter()
+            .flatten()
+            .any(|branch| is_cut(text_in(members_of(branch), "name")))
+}
+
 /// Only these two hosts have pages whose address is known.
 fn repository_url(host: &str, owner_path: &str) -> Option<String> {
     let host = host.to_lowercase();
