@@ -268,10 +268,10 @@ impl ModelSegment {
     pub fn add(&mut self, other: &Self) {
         self.cost_approx += other.cost_approx;
         self.cost_known &= other.is_cost_known();
-        self.tok_cr = self.tok_cr.saturating_add(other.tok_cr);
-        self.tok_cw = self.tok_cw.saturating_add(other.tok_cw);
-        self.tok_in = self.tok_in.saturating_add(other.tok_in);
-        self.tok_out = self.tok_out.saturating_add(other.tok_out);
+        self.tok_cr = added(&[self.tok_cr, other.tok_cr]);
+        self.tok_cw = added(&[self.tok_cw, other.tok_cw]);
+        self.tok_in = added(&[self.tok_in, other.tok_in]);
+        self.tok_out = added(&[self.tok_out, other.tok_out]);
     }
 
     pub fn api_price(&self) -> Result<ApiPrice, InvalidPrice> {
@@ -494,6 +494,20 @@ mod tests {
         assert_eq!(sums([largest, 2, 1, 0]), (9_007_199_254_740_992, 9_007_199_254_740_992));
         assert_eq!(sums([largest, 0, 2, 2]), (9_007_199_254_740_994, 9_007_199_254_740_992));
         assert_eq!(sums([largest, 0, 3, 0]), (9_007_199_254_740_994, largest));
+        // The same for the work of several models, each counter for itself.
+        let mut all = ModelSegment::empty(String::new());
+        for tok_in in [largest, 2, 1] {
+            all.add(&ModelSegment {
+                tok_in,
+                tok_out: tok_in,
+                ..ModelSegment::empty(String::new())
+            });
+        }
+        let rounded = 9_007_199_254_740_992;
+        assert_eq!(
+            (all.tok_in, all.tok_out, all.tokens().total()),
+            (rounded, rounded, 2 * rounded)
+        );
     }
 
     #[test]
