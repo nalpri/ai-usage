@@ -43,6 +43,8 @@ struct Store {
 #[derive(Deserialize)]
 struct Report {
     asked: u64,
+    /// What the TypeScript application told its log of events.
+    events: u64,
     /// How many questions had each status, by operation.
     answers: BTreeMap<String, u64>,
     different: u64,
@@ -180,7 +182,9 @@ impl Run {
         let output = self
             .script("compare.js", questions)
             .arg(index)
-            .args([&store.name, &reference.origin, &candidate.origin])
+            .arg(&store.name)
+            .arg(self.root.path().join("homes").join(rust).join("logs"))
+            .args([&reference.origin, &candidate.origin])
             .stdout(Stdio::piped())
             .output()
             .unwrap();
@@ -326,7 +330,8 @@ fn it_answers_as_the_typescript_application_does() {
             *known.entry(name).or_default() += seen;
         }
     }
-    println!("{answers:#?}\n{known:#?}");
+    let events: u64 = reports.iter().map(|report| report.events).sum();
+    println!("{answers:#?}\n{known:#?}\n{events} events");
     let different: u64 = reports.iter().map(|report| report.different).sum();
     let told: Vec<&str> = reports
         .iter()
