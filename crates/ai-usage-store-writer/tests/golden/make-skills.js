@@ -88,6 +88,12 @@ const corrected = () => {
     return { observations: [known], invocations: [0, false], exposures: [0, false] };
   });
 };
+/** One use that a Session tells in two ways, so each pass writes it twice. */
+const ambiguous = () => {
+  const known = { ...observation(NOW), session_id: 'ambiguous', tier: 'declared', at: new Date(NOW).toISOString() };
+  const later = { ...known, at: new Date(NOW + 1).toISOString() };
+  return [1, 2].map(() => ({ observations: [known, later], invocations: [0, false], exposures: [0, false] }));
+};
 /** What was missed changes, one number at a time, and nothing the last time. */
 const incomplete = () =>
   [
@@ -156,7 +162,7 @@ try {
       evidence: random() < 0.15 ? null : evidence,
     };
   });
-  const alone = [...corrected(), ...incomplete()].map((evidence) => ({
+  const alone = [...corrected(), ...incomplete(), ...ambiguous()].map((evidence) => ({
     machine_id: 'machine-three',
     harness_key: 'claude',
     most: 100_000,

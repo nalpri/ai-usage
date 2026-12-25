@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, reason = "a test that stops says where")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -119,6 +119,79 @@ fn a_file_is_read_again_only_when_it_changed() {
     assert_eq!(models(home.collect()), ["gpt-5.1"]);
 }
 
+/// Of one Session, with a list and a call that name a Skill, and the same of another one without a date.
+fn rollout_with_skill(skill: &str, lost: &str) -> String {
+    let list = |skill: &str| {
+        let text = format!("### Available skills\n- {skill}: Does it. (file: /opt/skills/{skill}/SKILL.md)");
+        json!({ "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": text }] })
+    };
+    let read = |skill: &str| {
+        let arguments = json!({ "cmd": format!("cat /opt/skills/{skill}/SKILL.md") }).to_string();
+        json!({ "type": "function_call", "name": "exec_command", "call_id": skill, "arguments": arguments })
+    };
+    let dated = [list(skill), read(skill)].map(|payload| {
+        json!({ "timestamp": "2026-05-01T10:00:00.000Z", "type": "response_item", "payload": payload }).to_string()
+    });
+    let undated =
+        [list(lost), read(lost)].map(|payload| json!({ "type": "response_item", "payload": payload }).to_string());
+    history("a", "gpt-5.5") + &dated.join("\n") + "\n" + &undated.join("\n") + "\n"
+}
+
+#[test]
+fn what_the_cache_knows_tells_the_same_of_the_skills() {
+    let home = Home::new();
+    for (name, skill, lost) in [("first", "alpha", "gamma"), ("second", "beta", "delta")] {
+        let path = home.path(name);
+        fs::write(&path, rollout_with_skill(skill, lost)).unwrap();
+        set_modified(&path, 1_780_000_000);
+    }
+    let first = home.collect();
+    let told: BTreeSet<(&str, &str)> = first
+        .skill_evidence
+        .observations
+        .iter()
+        .map(|told| (told.tier.as_str(), told.skill.as_str()))
+        .collect();
+    let expected = ["exposed", "inferred"].map(|tier| [(tier, "alpha"), (tier, "beta")]);
+    assert_eq!(told, expected.into_iter().flatten().collect());
+    assert_eq!(first.skill_evidence.observations.len(), 4);
+    for missed in [first.skill_evidence.exposures, first.skill_evidence.invocations] {
+        assert_eq!((missed.rejected, missed.is_cut), (2, false));
+    }
+
+    let entries = home.entries();
+    let second = home.collect();
+    assert_eq!(home.entries(), entries);
+    assert_eq!(second.skill_evidence, first.skill_evidence);
+    assert_eq!(second.warnings, first.warnings);
+}
+
+/// More than one file may tell, of one kind only.
+#[test]
+fn a_list_and_the_commands_each_say_that_there_were_more() {
+    const TOO_MANY: usize = 4097;
+    let entries = (0..TOO_MANY).map(|index| format!("- s{index}: Does it. (file: /opt/skills/s{index}/SKILL.md)"));
+    let listed = format!("### Available skills\n{}", entries.collect::<Vec<_>>().join("\n"));
+    let list = json!({ "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": listed }] });
+    let read = (0..TOO_MANY).map(|index| {
+        let arguments = json!({ "cmd": format!("cat /opt/skills/s{index}/SKILL.md") }).to_string();
+        json!({ "type": "function_call", "name": "exec_command", "call_id": index.to_string(), "arguments": arguments })
+    });
+    for (payloads, cut) in [(vec![list], (true, false)), (read.collect(), (false, true))] {
+        let home = Home::new();
+        let lines = payloads.iter().map(|payload| {
+            json!({ "timestamp": "2026-05-01T10:00:00.000Z", "type": "response_item", "payload": payload }).to_string()
+                + "\n"
+        });
+        fs::write(home.path("a"), history("a", "gpt-5.5") + &lines.collect::<String>()).unwrap();
+        let collection = home.collect();
+        let evidence = &collection.skill_evidence;
+        assert_eq!((evidence.exposures.is_cut, evidence.invocations.is_cut), cut);
+        assert_eq!(evidence.observations.len(), TOO_MANY - 1);
+        assert_eq!(operations(&collection), ["skillObservationTruncated"]);
+    }
+}
+
 #[test]
 fn a_file_that_grows_is_read_whole() {
     let home = Home::new();
@@ -158,6 +231,30 @@ fn a_session_keeps_its_row_when_codex_compresses_and_archives_its_file() {
     fs::rename(&archive, &archived).unwrap();
     assert_eq!(home.collect().flatten().collect::<Vec<_>>(), expected);
     assert_eq!(home.cached(), BTreeSet::from([archived]));
+}
+
+/// The cache names Skills, so it says nothing of a file that is gone or that nobody can read.
+#[test]
+fn the_cache_keeps_nothing_of_the_last_file() {
+    let home = Home::new();
+    let path = home.write("a", "gpt-5.5");
+    home.collect();
+    assert_eq!(home.cached(), BTreeSet::from([path.clone()]));
+    fs::set_permissions(&path, Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(operations(&home.collect()), ["unreadableHistoryFile"]);
+    assert_eq!(home.cached(), BTreeSet::new());
+
+    fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+    home.collect();
+    assert_eq!(home.cached(), BTreeSet::from([path.clone()]));
+    fs::remove_file(&path).unwrap();
+    assert_eq!(operations(&home.collect()), Vec::<&str>::new());
+    assert_eq!(home.cached(), BTreeSet::new());
+
+    // Where nothing was read, there is nothing to forget.
+    fs::remove_file(&home.places.cache).unwrap();
+    home.collect();
+    assert!(!home.places.cache.exists());
 }
 
 #[test]
