@@ -123,10 +123,6 @@ fn is_name_of_export(name: &[u8]) -> bool {
     }
 }
 
-pub(super) fn claude_desktop(host: &Host) -> Detection {
-    found(host.has_any([|paths| paths.claude.desktop_sessions]))
-}
-
 pub(super) fn checkouts(host: &Host) -> Detection {
     let missing = "git was not found on PATH, so checkouts cannot be observed.";
     program(host, "git", missing)
@@ -184,10 +180,6 @@ mod tests {
             ),
             (SourceId::CursorSessions, "exports/usage.csv"),
             (SourceId::CursorSessions, "one.csv"),
-            (
-                SourceId::ClaudeDesktopSessions,
-                ".config/Claude/claude-code-sessions/one.json",
-            ),
             (SourceId::CheckoutsStatus, "programs/git"),
             (SourceId::GithubPullRequests, "programs/gh"),
             (SourceId::JiraIssues, "programs/acli"),

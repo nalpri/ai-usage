@@ -9,6 +9,7 @@ mod cache;
 pub mod claude_sessions;
 mod codex_app_server;
 pub mod codex_sessions;
+pub mod desktop_sessions;
 pub mod executors;
 mod foreign_database;
 pub mod input;

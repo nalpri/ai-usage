@@ -11,10 +11,11 @@ use std::collections::HashSet;
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input::ExactJson;
-use ai_usage_domain::json_output::{canonical, sha256_hex, stringify};
+use ai_usage_domain::json_output::{canonical, pretty_within, sha256_hex, stringify};
 use ai_usage_domain::usage_row::MAX_MODEL_SEGMENTS;
 use serde_json::{Map, Value, json};
 
+use crate::local_machine::LocalMachine;
 use crate::quota_observation::instant_ms;
 use crate::text_order::TextOrder;
 
@@ -93,7 +94,9 @@ impl UsageRow {
             return None;
         }
         let row = Self { json };
-        (row.text("sourceFingerprint") == row.fingerprint(fingerprint)
+        let has_cut_address = |context: &Value| vcs::has_cut_address(context, |text| row.json.is_cut(text));
+        (!row.source().get("vcs").is_some_and(has_cut_address)
+            && row.text("sourceFingerprint") == row.fingerprint(fingerprint)
             && row.text("rowKey") == row.expected_key()
             && row.text("contentHash") == row.expected_content_hash())
         .then_some(row)
@@ -161,6 +164,43 @@ impl UsageRow {
         })
     }
 
+    /// The row as this machine gives it to another one: with the name that this machine has now and what RTK saved, and
+    /// without what only this machine knows, such as the names it gives its projects. Its members have the order of the
+    /// TypeScript application.
+    pub(crate) fn given_by(&self, machine: &LocalMachine, savings: Option<Map<String, Value>>) -> Self {
+        let mut source = taken(self.source(), &GIVEN_OF_SOURCE);
+        for (name, value) in [("machineId", &machine.id), ("machineLabel", &machine.label)] {
+            source.insert(name.to_owned(), self.json.adopted(value.as_str().into()));
+        }
+        let mut members = taken(self.members(), &GIVEN);
+        members.insert("source".to_owned(), Value::Object(source));
+        members.extend(savings.unwrap_or_default());
+        members.extend(taken(self.members(), &GIVEN_TOTALS));
+        // Older versions added signs to it.
+        members.insert("sessionLabel".to_owned(), self.text("name").into());
+        let mut given = Self {
+            json: self.json.with_value(Value::Object(members)),
+        };
+        given.set("sourceFingerprint", given.fingerprint(Fingerprint::Current));
+        given.set("rowKey", given.expected_key());
+        // The digest covers the status, which stands after it.
+        given.set("contentHash", String::new());
+        given.set("status", self.text("status").to_owned());
+        given.set("contentHash", given.expected_content_hash());
+        given
+    }
+
+    /// Its text, `depth` levels deep in a file that people can read.
+    pub(crate) fn to_pretty_json(&self, depth: usize) -> String {
+        self.json.spelled(&pretty_within(self.members(), depth)).into_owned()
+    }
+
+    fn set(&mut self, name: &str, text: String) {
+        if let Value::Object(members) = self.json.value_mut() {
+            members.insert(name.to_owned(), text.into());
+        }
+    }
+
     fn members(&self) -> &Map<String, Value> {
         members_of(self.json.value())
     }
@@ -226,6 +266,66 @@ impl UsageRow {
         content.shift_remove("contentHash");
         self.digest(&Value::Object(content))
     }
+}
+
+/// What a row says to another machine, but for its source and what follows from the rest.
+const GIVEN: [&str; 30] = [
+    "date",
+    "endDate",
+    "harness",
+    "provider",
+    "name",
+    "origin",
+    "originProvenance",
+    "model",
+    "modelSegments",
+    "models",
+    "project",
+    "tokIn",
+    "tokOut",
+    "tokCr",
+    "tokCw",
+    "costActual",
+    "costQuota",
+    "costApprox",
+    "costKnown",
+    "calls",
+    "durationMs",
+    "turns",
+    "tools",
+    "linesAdded",
+    "linesDeleted",
+    "subagent",
+    "partial",
+    "usageUnavailable",
+    "ambiguous",
+    "titleSource",
+];
+const GIVEN_OF_SOURCE: [&str; 9] = [
+    "harnessKey",
+    "launchMode",
+    "sourceSessionId",
+    "delegatedSessions",
+    "parentSourceSessionId",
+    "rootSourceSessionId",
+    "sourcePath",
+    "artifactPath",
+    "vcs",
+];
+const GIVEN_TOTALS: [&str; 5] = ["activeDate", "sessionLabel", "tokenTotal", "freshTokens", "lineDelta"];
+
+/// These members, in this order, where they are there.
+fn taken(members: &Map<String, Value>, names: &[&str]) -> Map<String, Value> {
+    let member = |name: &&str| Some(((*name).to_owned(), members.get(*name)?.clone()));
+    names.iter().filter_map(member).collect()
+}
+
+/// Whether these are the counts of the RTK tool and nothing else, with something saved.
+pub(crate) fn is_whole_savings(savings: &Map<String, Value>) -> bool {
+    const COUNTS: [&str; 4] = ["rtkCommandCount", "rtkInputTokens", "rtkOutputTokens", "rtkSavedTokens"];
+    savings.len() == COUNTS.len()
+        && COUNTS.iter().all(|name| savings.get(*name).is_some_and(is_count))
+        && number(savings.get("rtkSavedTokens")) > 0.0
 }
 
 static NO_MEMBERS: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);

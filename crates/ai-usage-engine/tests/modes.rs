@@ -79,8 +79,8 @@ async fn one_command_runs_and_leaves_nothing_but_what_it_stored() {
     let outcome = document(&failed);
     assert_eq!(outcome["completion"]["state"], "failed");
     assert_eq!(outcome["completion"]["error"]["code"], "command-failed");
-    let expected = "usage-engine commandFailure=run-source reason=source-not-collected\n";
-    assert!(errors(&failed).contains(expected), "{failed:?}");
+    // Its event says why.
+    assert_eq!(errors(&failed), support::NOTHING_LEFT);
 
     let engine = machine.serve().await;
     let contended = machine.run(&["once", &run_codex()]).await;

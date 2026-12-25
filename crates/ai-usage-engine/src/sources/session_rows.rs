@@ -25,7 +25,7 @@ use ai_usage_store_writer::skills::record_skills;
 use tokio_util::sync::CancellationToken;
 
 use super::{Host, Run, RunFailure, RunReport, RunResult, blocking, warnings};
-use crate::{events, report};
+use crate::events;
 
 /// Sessions that a collector gives a row to and wants to retire at once.
 pub(super) const EMITTED_AND_RETIRED: &str = "rowRetirement.emittedAndRetired";
@@ -75,6 +75,24 @@ pub(super) struct Collected<Batches> {
     pub(super) warnings: Vec<CollectionWarning>,
 }
 
+/// Reads what is on the disk with `read`, on a thread that may wait.
+pub(super) async fn read_beside<Found: Send + 'static>(
+    source: SourceId,
+    run: &Run,
+    read: impl FnOnce(&CancellationToken) -> Result<Found, HistoryError> + Send + 'static,
+) -> Result<Found, RunFailure> {
+    run.progress.tell(Progress {
+        completed: None,
+        message: None,
+        phase: ProgressPhase::Reading,
+        total: None,
+    });
+    let cancellation = run.cancellation.clone();
+    let read = blocking(source, move || read(&cancellation)).await?;
+    run.go_on()?;
+    read.map_err(|error| RunFailure::Failed(events::of_history(&error)))
+}
+
 /// Reads the histories of a harness with `read`, on a thread that may wait, and stores what it gives. It gives nothing when
 /// there is no history any more, and then every row stays.
 pub(super) async fn collect<Batches>(
@@ -87,21 +105,9 @@ pub(super) async fn collect<Batches>(
 where
     Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static,
 {
-    run.progress.tell(Progress {
-        completed: None,
-        message: None,
-        phase: ProgressPhase::Reading,
-        total: None,
-    });
     let now = Instant::from(host.clock.now());
-    let cancellation = run.cancellation.clone();
-    let read = blocking(source, move || read(now, &cancellation)).await?;
-    run.go_on()?;
-    let collected = read.map_err(|error| {
-        report::source_failed(source, error.reason());
-        RunFailure::Failed(events::of_history(&error))
-    })?;
-    let collected = collected.ok_or(RunFailure::InputGone)?;
+    let read = move |cancellation: &CancellationToken| read(now, cancellation);
+    let collected = read_beside(source, &run, read).await?.ok_or(RunFailure::InputGone)?;
     collected.store(source, host, &run, unpublished).await
 }
 
@@ -133,7 +139,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         tell(ProgressPhase::Importing, 0, None);
         let (sharing, noting, cancellation) = (Arc::clone(host), unpublished.clone(), run.cancellation.clone());
         let import = move |writer: &mut StoreWriter| self.import(writer, (&sharing, &noting), &cancellation);
-        let imported = match host.write(source, import).await? {
+        let imported = match host.write(import).await? {
             ControlFlow::Continue(imported) => imported,
             ControlFlow::Break(stopped) => return Err(stopped),
         };
@@ -156,7 +162,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
             });
             Ok(Some(retired))
         };
-        let retired = host.write(source, retire).await?.ok_or(RunFailure::Stopped)?;
+        let retired = host.write(retire).await?.ok_or(RunFailure::Stopped)?;
         if retired.retired > 0 {
             let sessions = if retired.retired == 1 { "session" } else { "sessions" };
             let message = format!(
@@ -180,9 +186,9 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
                 });
                 Ok(Some(()))
             };
-            host.write(source, record).await?.ok_or(RunFailure::Stopped)?;
+            host.write(record).await?.ok_or(RunFailure::Stopped)?;
         }
-        let launches_refused = store_launches(source, host, run, harness_key, launches).await?;
+        let launches_refused = store_launches(host, run, harness_key, launches).await?;
         let refused = |operation, sessions: u64| {
             (sessions > 0).then(|| CollectionWarning {
                 operation,
@@ -257,7 +263,6 @@ impl<Batches: Iterator<Item = Vec<UsageRow>>> Collected<Batches> {
 /// Stores the launches, and gives the number of Sessions whose launches were refused. A run that is stopped in between left
 /// a part of them, and the next one stores them all again.
 async fn store_launches(
-    source: SourceId,
     host: &Arc<Host>,
     run: &Run,
     harness_key: &'static str,
@@ -276,7 +281,7 @@ async fn store_launches(
         let record = move |writer: &mut StoreWriter| {
             record_launches(writer, &sharing.machine.of_rows().id, harness_key, &batch, observed_at)
         };
-        refused += count(host.write(source, record).await?);
+        refused += count(host.write(record).await?);
     }
 }
 
@@ -286,8 +291,6 @@ pub(super) fn count(length: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::pin::Pin;
-
     use ai_usage_domain::launch_evidence::LaunchKind;
     use serde_json::json;
 
@@ -368,21 +371,6 @@ mod tests {
             self.connect().query_row(count, [], |row| row.get(0)).unwrap()
         }
 
-        /// Asks for a turn at the store behind those who asked before.
-        async fn turn(&self) -> Turn<'_> {
-            let (begin, has_begun) = tokio::sync::oneshot::channel();
-            let (end, has_ended) = std::sync::mpsc::channel();
-            let holding = self.machine.host.store.write(move |_| {
-                begin.send(()).unwrap();
-                has_ended.recv().unwrap();
-                Ok(())
-            });
-            let mut over = Box::pin(async { holding.await.unwrap() });
-            // It has its place once it was asked for.
-            assert!(futures_util::poll!(over.as_mut()).is_pending());
-            Turn { over, has_begun, end }
-        }
-
         /// The Sessions that count.
         fn active(&self) -> Vec<String> {
             let store = self.connect();
@@ -390,28 +378,6 @@ mod tests {
             let mut statement = store.prepare(query).unwrap();
             let rows = statement.query_map([], |row| row.get(0)).unwrap();
             rows.collect::<Result<_, _>>().unwrap()
-        }
-    }
-
-    /// A turn at the store that lasts until it is told to end.
-    struct Turn<'a> {
-        over: Pin<Box<dyn Future<Output = ()> + 'a>>,
-        has_begun: tokio::sync::oneshot::Receiver<()>,
-        end: std::sync::mpsc::Sender<()>,
-    }
-
-    impl Turn<'_> {
-        /// Whoever had the turn before was answered by then, and asks for the next one when it is polled again.
-        async fn begin(&mut self) {
-            (&mut self.has_begun).await.unwrap();
-            for _ in 0..3 {
-                tokio::task::yield_now().await;
-            }
-        }
-
-        async fn end(self) {
-            self.end.send(()).unwrap();
-            self.over.await;
         }
     }
 
@@ -656,12 +622,12 @@ mod tests {
             });
             let stopping = async {
                 at_the_end.await.unwrap();
-                let mut turn = collector.turn().await;
+                let mut turn = collector.machine.turn().await;
                 go_on.send(()).unwrap();
                 turn.begin().await;
                 for _ in 1..turns {
                     // Behind the write that waits now.
-                    let next = collector.turn().await;
+                    let next = collector.machine.turn().await;
                     turn.end().await;
                     turn = next;
                     turn.begin().await;

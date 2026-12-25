@@ -13,7 +13,7 @@ use crate::sources::RunReport;
 
 const CADENCE: Duration = Duration::from_secs(300);
 
-fn events_in(directory: &std::path::Path) -> Vec<Value> {
+pub(crate) fn events_in(directory: &std::path::Path) -> Vec<Value> {
     let files = std::fs::read_dir(directory).unwrap().map(|entry| entry.unwrap().path());
     let mut files: Vec<_> = files.collect();
     files.sort();

@@ -5,6 +5,7 @@
 
 mod claude_sessions;
 mod codex_sessions;
+mod desktop_sessions;
 mod executor_capabilities;
 #[cfg(test)]
 mod fixture;
@@ -31,12 +32,12 @@ use futures_util::future::BoxFuture;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::events;
 use crate::own_machine::OwnMachine;
-use crate::report;
 use crate::store::{Store, WriteError};
+use crate::{events, report};
 use claude_sessions::ClaudeSessions;
 use codex_sessions::CodexSessions;
+use desktop_sessions::DesktopSessions;
 use executor_capabilities::ExecutorCapabilities;
 use not_ported::NotPorted;
 use opencode_sessions::OpencodeSessions;
@@ -64,13 +65,13 @@ fn source(id: SourceId, host: Arc<Host>) -> Arc<dyn Source> {
         SourceId::ClaudeSessions => return Arc::new(ClaudeSessions::new(host)),
         SourceId::CodexSessions => return Arc::new(CodexSessions::new(host)),
         SourceId::OpencodeSessions => return Arc::new(OpencodeSessions::new(host)),
+        SourceId::ClaudeDesktopSessions => return Arc::new(DesktopSessions::new(host)),
         SourceId::CodexUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Codex, host)),
         SourceId::ClaudeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Claude, host)),
         SourceId::OpencodeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::OpenCode, host)),
         SourceId::ExecutorsCapabilities => return Arc::new(ExecutorCapabilities::new(host)),
         SourceId::RtkSavings => return Arc::new(RtkSource::new(host)),
         SourceId::CursorSessions => not_ported::cursor,
-        SourceId::ClaudeDesktopSessions => not_ported::claude_desktop,
         SourceId::CheckoutsStatus => not_ported::checkouts,
         SourceId::GithubPullRequests => not_ported::pull_requests,
         SourceId::JiraIssues => not_ported::jira_issues,
@@ -99,15 +100,11 @@ impl Host {
 
     async fn write<T: Send + 'static>(
         &self,
-        source: SourceId,
         work: impl FnOnce(&mut StoreWriter) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, RunFailure> {
         self.store.write(work).await.map_err(|error| match &error {
             WriteError::Closed => RunFailure::Stopped,
-            WriteError::Store(_) => {
-                report::source_failed(source, error.reason());
-                RunFailure::Failed(events::of_write(&error))
-            }
+            WriteError::Store(_) => RunFailure::Failed(events::of_write(&error)),
         })
     }
 }
@@ -119,7 +116,7 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T, RunFailure> {
     tokio::task::spawn_blocking(work).await.map_err(|error| {
         if error.is_panic() {
-            report::source_failed(source, "collector-panicked");
+            report::source_panicked(source, "collector-panicked");
             return RunFailure::Failed(events::panicked());
         }
         RunFailure::Stopped
@@ -157,8 +154,6 @@ impl Lane {
 
 pub(crate) struct Run {
     pub(crate) cancellation: CancellationToken,
-    /// Whether it is the first run of an engine that reads the source at its cadence.
-    pub(crate) follows_a_stop: bool,
     pub(crate) progress: ProgressReport,
     /// Where the parts of the run belong that the log of events tells.
     pub(crate) within: Within,

@@ -65,7 +65,7 @@ impl RtkSource {
         let machine = self.host.machine.of_rows().id;
         let id = machine.clone();
         let list = move |writer: &mut StoreWriter| list_local_rows(writer, &id);
-        let listed = self.host.write(SOURCE, list).await?;
+        let listed = self.host.write(list).await?;
         let mut known = std::mem::take(&mut *self.known.lock().unwrap_or_else(PoisonError::into_inner));
         let is_known = |row_key: &str, content_hash: &str| {
             let known = known.get(row_key).map(|row| &row.content_hash);
@@ -81,7 +81,7 @@ impl RtkSource {
             run.go_on()?;
             let (id, batch) = (machine.clone(), batch.to_vec());
             let read = move |writer: &mut StoreWriter| read_local_rows(writer, &id, &batch, window_of);
-            for (version, window) in self.host.write(SOURCE, read).await? {
+            for (version, window) in self.host.write(read).await? {
                 let content_hash = version.content_hash;
                 changed_rows.insert(version.row_key, KnownRow { content_hash, window });
             }
@@ -153,7 +153,7 @@ impl RtkSource {
             }
             Ok(stored)
         };
-        if let ControlFlow::Break(stopped) = self.host.write(SOURCE, store).await? {
+        if let ControlFlow::Break(stopped) = self.host.write(store).await? {
             return Err(stopped);
         }
         let label = SOURCE.definition().label;

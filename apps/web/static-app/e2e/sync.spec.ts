@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, type Page } from '@playwright/test';
 import { ENGINES } from './machine';
 import { quietMachineTest as test } from './machine-test';
@@ -9,6 +10,8 @@ import { IS_CURRENT_APPLICATION } from './web-program';
 const SOON_ENOUGH = { timeout: 45_000 };
 const ASKS_FOR_MACHINES = /\/sync[/.]fleet\b/;
 const FOUR_SESSIONS = /Stored sessions\s*4\b/;
+const FILE_OF_MACHINE_ONE = /^ai-usage-machine-one-\d{4}-\d\d-\d\dT[\d-]+Z\.json$/;
+const SAID_OF_FOUR = /^Exported ai-usage-machine-one-.+\.json: 4 rows, /;
 
 test.setTimeout(120_000);
 
@@ -80,4 +83,29 @@ test('without an engine the machines can be read, and none gets another name', a
 
   await machine.startEngine('Rust');
   await expect(rename(page)).toBeVisible(SOON_ENOUGH);
+});
+
+test('the history of this machine is saved as a file, with the keyboard and without an engine', async ({
+  machine,
+  page,
+}) => {
+  await machine.collect((now) => staticSessions(now).slice(0, 4));
+  await page.goto('/sync');
+  await answersReader(page);
+  const button = page.getByRole('button', { exact: true, name: 'Export current machine' });
+  await expect(button).toBeEnabled();
+  const saved = page.waitForEvent('download');
+  await button.focus();
+  await page.keyboard.press('Enter');
+  const file = await saved;
+  expect(file.suggestedFilename()).toMatch(FILE_OF_MACHINE_ONE);
+  const { machine: from, rows, version } = JSON.parse(await readFile(await file.path(), 'utf8'));
+  expect({ from: from.label, sessions: rows.length, version }).toEqual({
+    from: 'Machine one',
+    sessions: 4,
+    version: 3,
+  });
+  await expect(page.getByText(SAID_OF_FOUR)).toBeVisible();
+  // No engine runs here, so neither application takes in a file.
+  await expect(page.getByRole('button', { name: 'Drop a merge file here or choose a file' })).toBeDisabled();
 });
