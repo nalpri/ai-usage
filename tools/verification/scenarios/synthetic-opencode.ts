@@ -1,6 +1,5 @@
-import { Database } from 'bun:sqlite';
 import type { JsonValue } from '../digest';
-import type { Fixture } from '../sandbox/fixture';
+import { insert } from './synthetic-database';
 
 /** The two databases of OpenCode: the one of its daily releases, and the one of its stable releases. */
 export const LIVE = '.local/share/opencode/opencode.db';
@@ -26,12 +25,6 @@ CREATE TABLE session_part (
   message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT,
   time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (message_id, ordinal)
 );`;
-
-const literal = (value: number | string | null): string =>
-  typeof value === 'string' ? `'${value.replaceAll("'", "''")}'` : String(value);
-
-const insert = (table: string, row: Readonly<Record<string, number | string | null>>): string =>
-  `INSERT INTO ${table} (${Object.keys(row).join(', ')}) VALUES (${Object.values(row).map(literal).join(', ')});`;
 
 /** What is left out here is not said in the database either. An answer that failed counts no tokens at all. */
 export interface OpenCodeCall {
@@ -178,16 +171,3 @@ export const LATER_LAYOUT: OpenCodeLayout = {
 
 /** What the migration leaves where a summary was made before. No model was asked for it. */
 export const summaryMark = (session: string, at: string): string => laterMessage(session, at, 'compaction', '{}');
-
-/** A database that nobody has open, and that never had a log. */
-export const databaseOf = (statements: string): Uint8Array => {
-  const database = new Database(':memory:');
-  database.exec(statements);
-  const bytes = database.serialize();
-  database.close();
-  return bytes;
-};
-
-export const databaseFile = (file: string, bytes: Uint8Array, modifiedAt: string): Fixture['files'] => ({
-  [file]: { content: Buffer.from(bytes).toString('base64'), encoding: 'base64', modifiedAt },
-});

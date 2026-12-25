@@ -18,7 +18,7 @@ export const PROMPT = 'Never stored';
 type Members = Readonly<Record<string, JsonValue>>;
 
 /** What every record of a Session says. */
-const session = (name: string, members: Members = {}): Members => ({
+export const session = (name: string, members: Members = {}): Members => ({
   cliSessionId: `cli-${name}`,
   createdAt: at(0),
   cwd: '/work/repository',
@@ -51,7 +51,7 @@ const written = (members: Members | string, modifiedAt: string, place: string): 
     modifiedAt,
   },
 });
-const file = (members: Members, minute: number, directory = 'account/organization'): Fixture['files'] =>
+export const file = (members: Members, minute: number, directory = 'account/organization'): Fixture['files'] =>
   written(members, day(minute), `${directory}/${members.sessionId}.json`);
 
 /** When the notes on the work of another Session were written, in the order of the file. One more than are kept. */

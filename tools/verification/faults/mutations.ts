@@ -1,3 +1,4 @@
+import { CHECKOUT_MUTATIONS } from './checkouts';
 import { CLI_MUTATIONS } from './cli';
 import { CODEX_MUTATIONS } from './codex';
 import { COLLECTION_MUTATIONS } from './collection';
@@ -13,6 +14,7 @@ import { REFUSAL_MUTATIONS } from './refusal';
 import { REFUSED_STORE_MUTATIONS } from './refused-stores';
 import { REPORT_MUTATIONS } from './report';
 import { SESSION_MUTATIONS } from './report-sessions';
+import { RTK_MUTATIONS } from './rtk';
 import { SKILL_MUTATIONS } from './skills';
 import { STORE_MUTATIONS } from './store';
 
@@ -30,6 +32,8 @@ export const MUTATIONS: readonly Mutation[] = [
   ...CODEX_MUTATIONS,
   ...OPENCODE_MUTATIONS,
   ...DESKTOP_MUTATIONS,
+  ...CHECKOUT_MUTATIONS,
+  ...RTK_MUTATIONS,
   ...SKILL_MUTATIONS,
   ...SESSION_MUTATIONS,
   ...REFUSED_STORE_MUTATIONS,
