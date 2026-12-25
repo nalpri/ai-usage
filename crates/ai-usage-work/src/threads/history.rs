@@ -7,7 +7,9 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::text::{cut, trimmed};
 use ai_usage_domain::work_fact::{JiraIssueObservation, MilestoneKind, PullRequestObservation, PullRequestState};
 use ai_usage_domain::work_reading::PullRequestStep;
-use ai_usage_domain::work_thread::{EventKind, FollowState, ThreadEvent};
+use ai_usage_domain::work_thread::{
+    EventKind, FollowState, LinkProvenance, TaskOrigin, ThreadEvent, ThreadLink, WorkThread,
+};
 use ai_usage_store::text_order::TextOrder;
 use ai_usage_store::work::sessions::{Evidence, LinkedSession};
 
@@ -25,18 +27,20 @@ const MERGE_CLOSES_WITHIN_MS: u64 = 60_000;
 
 /// Something that happened to a pull request.
 #[derive(Clone, Debug)]
-pub(super) struct StepOf {
-    pub(super) at: Instant,
-    pub(super) step: PullRequestStep,
-    pub(super) key: String,
-    pub(super) number: u64,
+pub struct StepOf {
+    pub at: Instant,
+    pub step: PullRequestStep,
+    /// The key of the link to it.
+    pub key: String,
+    pub number: u64,
+    pub title: Option<String>,
     /// Who did it, when GitHub says so.
-    pub(super) actor: Option<String>,
+    pub actor: Option<String>,
 }
 
 impl StepOf {
     /// `PR #12`
-    pub(super) fn name(&self) -> String {
+    pub fn name(&self) -> String {
         format!("PR #{}", self.number)
     }
 
@@ -76,6 +80,7 @@ pub(super) fn steps_of(pull_requests: &[Fact<PullRequestObservation>], order: &T
                     step,
                     key: fact.key.clone(),
                     number: observed.number,
+                    title: observed.title.as_deref().and_then(said),
                     actor: actor.cloned(),
                 });
             }
@@ -177,9 +182,13 @@ fn compare(left: &Mark, right: &Mark, order: &TextOrder) -> Ordering {
         .then_with(|| order.compare(&of_left.unwrap_or_default(), &of_right.unwrap_or_default()))
 }
 
+/// The start of a title. `None` when it says nothing.
+fn said(title: &str) -> Option<String> {
+    Some(cut(trimmed(title), MAX_TEXT).into_owned()).filter(|title| !title.is_empty())
+}
+
 /// The title of a Session, as Claude Desktop gives it, or else its own.
-fn title_of(session: &LinkedSession) -> Option<String> {
-    let said = |title: &str| Some(cut(trimmed(title), MAX_TEXT).into_owned()).filter(|title| !title.is_empty());
+pub(super) fn title_of(session: &LinkedSession) -> Option<String> {
     let desktop = session.desktop.as_ref();
     desktop
         .and_then(|desktop| said(&desktop.title))
@@ -192,15 +201,14 @@ pub(super) fn active_at(session: &LinkedSession) -> Option<Instant> {
     desktop.or(session.ended_at).or(session.started_at)
 }
 
-/// What happened after the operator ended a task.
-pub(super) fn after(
-    done_at: Instant,
+/// When something happened that a source dates: to what the task is linked to, and in its Sessions.
+pub(super) fn dates(
     pull_requests: &[Fact<PullRequestObservation>],
     jira_issues: &[Fact<JiraIssueObservation>],
     checkouts: &[Checkout],
     evidence: &Evidence,
     requests: &[Request],
-) -> Option<AfterDone> {
+) -> Vec<Instant> {
     // Two links can lead to one thing, which then counts once.
     let mut of_things: HashMap<String, Option<Instant>> = HashMap::new();
     for observed in pull_requests.iter().filter_map(Fact::observed) {
@@ -218,14 +226,43 @@ pub(super) fn after(
         let at = observed.last_commit_at.max(observed.counts_changed_at);
         of_things.insert(format!("checkout:{}:{}", observed.machine_id, observed.path), at);
     }
-    let later: Vec<Instant> = of_things
+    of_things
         .into_values()
         .flatten()
         .chain(evidence.sessions.iter().filter_map(active_at))
         .chain(requests.iter().map(|request| request.asked_at))
         .chain(requests.iter().filter_map(|request| request.answered_at))
-        .filter(|at| *at > done_at)
-        .collect();
+        .collect()
+}
+
+/// The last thing that happened to a task, by these dates and by its own history. That a source made the task, or a link of
+/// it, is nothing that happened.
+///
+/// A page has it from the store, which reads it in another way: of a commit in a directory, for one, only the page knows
+/// nothing. The two can differ, as they do in the TypeScript application.
+pub(super) fn last_activity(
+    thread: &WorkThread,
+    links: &[ThreadLink],
+    events: &[ThreadEvent],
+    dates: &[Instant],
+) -> Instant {
+    let of_operator = |event: &&ThreadEvent| match event.kind {
+        EventKind::FollowState | EventKind::Note | EventKind::Renamed | EventKind::WaitSatisfied => true,
+        EventKind::Created => matches!(thread.origin, TaskOrigin::User | TaskOrigin::Session),
+        EventKind::LinkAdded | EventKind::LinkDetached => links.iter().any(|link| {
+            link.provenance == LinkProvenance::User && Some(link.key.as_str()) == event.link_key.as_deref()
+        }),
+        EventKind::Combined | EventKind::Separated => false,
+    };
+    let of_events = events.iter().filter(of_operator).map(|event| event.at);
+    let without_dates = dates.is_empty().then_some(thread.created_at);
+    let all = dates.iter().copied().chain(of_events).chain(without_dates);
+    all.max().unwrap_or(thread.created_at)
+}
+
+/// What happened after the operator ended a task.
+pub(super) fn after(done_at: Instant, dates: &[Instant]) -> Option<AfterDone> {
+    let later: Vec<Instant> = dates.iter().copied().filter(|at| *at > done_at).collect();
     Some(AfterDone {
         count: later.len() as u64,
         last_at: later.into_iter().max()?,

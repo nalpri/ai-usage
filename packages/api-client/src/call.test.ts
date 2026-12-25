@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 // What the TypeScript application answered to the questions of the tests of the Rust server.
 import golden from '../../../crates/ai-usage-web/tests/golden/quota-history.json';
+import tasks from '../../../crates/ai-usage-web/tests/golden/work-threads.json';
 import { announcements, type HistoryRefusal, history } from '../generated/quota';
+import { detail, list } from '../generated/workThreads';
 import type { CallFailure } from './call';
 
 const servers: Bun.Server<undefined>[] = [];
@@ -54,6 +56,27 @@ describe('a call', () => {
       }
     }
     expect(refused).toBeGreaterThan(20);
+  });
+
+  test('understands each list of tasks and each task of the application', async () => {
+    const threadId = '70000000-0000-4000-8000-000000000001';
+    const page = { cursor: null, limit: 50, project: null, search: null, tab: 'open' } as const;
+    const understood = async (
+      answers: readonly { readonly answer?: unknown; readonly status: number }[],
+      ask: (origin: string) => ReturnType<typeof detail | typeof list>,
+    ): Promise<number> => {
+      let count = 0;
+      for (const { answer, status } of answers.filter((answered) => answered.answer !== undefined)) {
+        const called = await ask(serverOf(() => Response.json(answer, { status })));
+        expect<unknown>(called.ok ? called.value : { error: called.error }).toEqual(answer);
+        expect(called.ok).toBe(status === 200);
+        count += called.ok ? 1 : 0;
+      }
+      return count;
+    };
+    expect(await understood(tasks.exchanges, (origin) => list(page, { origin }))).toBeGreaterThan(10);
+    const seen = tasks.seen.flatMap(({ answers }): readonly { answer?: unknown; status: number }[] => answers);
+    expect(await understood(seen, (origin) => detail({ threadId }, { origin }))).toBeGreaterThan(10);
   });
 
   test('gives none of an answer that the description does not allow', async () => {

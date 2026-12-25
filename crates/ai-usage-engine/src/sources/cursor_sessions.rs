@@ -70,6 +70,7 @@ impl CursorSessions {
             retired_session_ids: Vec::new(),
             launches: Vec::new(),
             skills: None,
+            work: None,
             warnings: std::mem::take(&mut collection.warnings),
             batches: collection,
         }))

@@ -6,6 +6,7 @@
 
 mod backup;
 pub mod checkouts;
+pub mod codex_work;
 pub mod desktop_sessions;
 pub mod executors;
 mod fleet_order;

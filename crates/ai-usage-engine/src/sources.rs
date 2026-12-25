@@ -6,6 +6,7 @@
 mod checkouts;
 mod claude_sessions;
 mod codex_sessions;
+mod codex_work;
 mod cursor_sessions;
 mod desktop_sessions;
 mod desktop_targets;

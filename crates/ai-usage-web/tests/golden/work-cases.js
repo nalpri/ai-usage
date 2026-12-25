@@ -194,6 +194,24 @@ const LOOKED_AT = '2026-07-08T10:08:00.000Z';
 const FOUND = [
   // One pull request by two spellings of its number: its steps are there once.
   task(1001, { pulls: [pull('02113'), pull(2113)] }),
+  task(1007, {
+    done_at: '2026-07-05T09:00:00.000Z',
+    follow_state: 'done',
+    pulls: [pull('02113'), pull(2113), pull(3011), pull(3012)],
+  }),
+  // It was merged, and nobody knows when. And three things happened to another one at once.
+  pullRequest(3011, { closed_at: '2026-07-13T09:00:00.000Z', state: 'MERGED' }),
+  pullRequest(3012, {
+    history: JSON.stringify({
+      complete: true,
+      items: ['ready-for-review', 'changes-requested', 'approved'].map((kind) => ({
+        actor: 'somebody',
+        at: '2026-07-12T09:00:00.000Z',
+        kind,
+      })),
+    }),
+    updated_at: '2026-07-12T09:00:00.000Z',
+  }),
   task(1002, { pulls: [pull('02100')] }),
   // Its merge closed it a minute later at most.
   task(1003, { pulls: [pull(3010)] }),
@@ -387,6 +405,80 @@ export const ENDED = task(1001, {
 });
 
 export const CASES = [SUGGESTED, FOUND, LOOKED_AT_AGAIN, STARTED].join('\n');
+
+const BRANCH = 'branch:github.com/example/shop@many';
+const OF_BRANCH = 60;
+/** The numbers from 0 on. SQL counts, or what is recorded of a store would be as large as the store. */
+const numbers = (count) =>
+  `WITH RECURSIVE numbers(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM numbers WHERE n < ${count - 1})`;
+const minutesAfter = (start, minutes) =>
+  `strftime('%Y-%m-%dT%H:%M:%fZ', '${start}', '+' || (${minutes}) || ' minutes')`;
+/** Sessions that began a minute after each other. */
+const servedInTurn = (first, count) => `
+  ${served(first, { at: '2026-07-14T01:00:00.000Z' })}
+  CREATE TEMP TABLE copied AS ${numbers(count - 1)}
+    SELECT served_report_rows.* FROM numbers, served_report_rows WHERE ordinal = ${first};
+  UPDATE copied SET campaign_key = 'case-' || (${first} + rowid), ordinal = ${first} + rowid,
+    row_id = 'case-' || (${first} + rowid), source_row_json = replace(
+      json_set(source_row_json, '$.date', ${minutesAfter('2026-07-14T01:00:00.000Z', 'rowid')}), '${first}', ${first} + rowid);
+  INSERT INTO served_report_rows SELECT * FROM copied;
+  DROP TABLE copied;`;
+/** A Session, 20 that it started, and what these started, four of them each. */
+const startedBy = (first, count) => `
+  ${servedInTurn(first, count)}
+  UPDATE served_report_rows SET source_row_json = json_set(source_row_json, '$.source.parentSourceSessionId',
+    printf('50000000-0000-4000-8000-%012d', iif(ordinal <= ${first + 20}, ${first}, ${first + 1} + (ordinal - ${first + 21}) / 4)))
+  WHERE ordinal > ${first} AND ordinal < ${first + count};`;
+const entries = (number, count) => {
+  const [at, eventId] = [
+    minutesAfter('2026-07-13T09:00:00.000Z', `n + ${(number % 2) / 2}`),
+    `printf('90000000-0000-4000-8000-%012d', ${number * 1000} + n)`,
+  ];
+  return `INSERT INTO work_thread_events (event_id, thread_id, at, event_json) ${numbers(count)}
+    SELECT ${eventId}, '${taskId(number)}', ${at}, json_object('acknowledgedRemainders', json('[]'), 'at', ${at},
+      'eventId', ${eventId}, 'fromState', NULL, 'kind', 'note', 'linkKey', NULL, 'reason', 'Note ' || n,
+      'threadId', '${taskId(number)}', 'toState', NULL) FROM numbers;`;
+};
+/** What only a task by itself shows, as far as it goes. */
+export const LARGE = [
+  // As many Sessions at the top as are shown, and one more: 60 of a branch and the others by a link of their own.
+  servedInTurn(3200, OF_BRANCH + 41),
+  `INSERT INTO work_session_branches (harness, link_key, machine_id, repository_label, revision, role, session_id,
+      started_at, title) ${numbers(OF_BRANCH)}
+    SELECT 'codex', '${BRANCH}', '${MACHINE}', 'example/shop', '30000000-0000-4000-8000-000000000001', 'interactive',
+      printf('50000000-0000-4000-8000-%012d', 3200 + n), ${minutesAfter('2026-07-14T01:00:00.000Z', 'n')},
+      'Session ' || (3200 + n) FROM numbers;`,
+  ...[40, 41].flatMap((count, index) => [
+    task(1030 + index, { sessions: numbersFrom(3200 + OF_BRANCH, count).map(ofCodex) }),
+    link(1030 + index, 'branch', BRANCH),
+  ]),
+  // As many Sessions in one tree as an answer may have, and one more. A task has what its links started, and no more.
+  ...[100, 101].flatMap((count, index) => [
+    task(1036 + index, { sessions: numbersFrom(3400 + index * 200, 21).map(ofCodex) }),
+    startedBy(3400 + index * 200, count),
+  ]),
+  // More entries than are shown, of two tasks in turn.
+  task(1032, { issues: [ticket(1032)] }),
+  task(1033),
+  combine(1033, 1032, ticket(1032)),
+  ...[1032, 1033].map((number) => entries(number, 260)),
+].join('\n');
+
+const takenAway = (number, count) =>
+  numbersFrom(0, count).map((index) =>
+    link(number, 'jira-issue', ticket(4000 + index), {
+      detachedAt: new Date(Date.UTC(2026, 6, 13, 9, index)).toISOString(),
+    }),
+  );
+/** As many links that were taken away as are shown, and one more. */
+const LEFT_OUT = [task(1034), ...takenAway(1034, 64), task(1035), ...takenAway(1035, 65)].join('\n');
+/** What a source says of itself, when links to it are left out. */
+export const SOURCES = {
+  'a source that is off': `${LEFT_OUT} UPDATE work_fact_run_state SET disabled = 1, message = 'Synthetic reason';`,
+  'a source with an empty message': `${LEFT_OUT} UPDATE work_fact_run_state SET message = ''
+    WHERE source_id = 'jira.issues';`,
+  'a source without a message': LEFT_OUT,
+};
 
 const members = (count) =>
   [

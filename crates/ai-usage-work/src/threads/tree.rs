@@ -15,6 +15,8 @@ const MAX_ROOTS: usize = 100;
 pub(super) struct Tree {
     /// The one that began last first.
     pub(super) roots: Vec<Node>,
+    /// The place of the Session that started each one, when the evidence has it too.
+    parents: Vec<Option<usize>>,
     /// The keys of the Sessions that another harness says it started.
     pub(super) delegated: HashSet<String>,
     /// Whether a Session is left out, or stands where the records do not put it.
@@ -111,9 +113,17 @@ impl Tree {
         roots.truncate(MAX_ROOTS);
         Self {
             roots,
+            parents: lineage.parents,
             delegated: delegated_by.into_keys().collect(),
             is_cut,
         }
+    }
+}
+
+impl Tree {
+    /// The place of the Session that started the one at this place.
+    pub(super) fn parent(&self, at: usize) -> Option<usize> {
+        self.parents.get(at).copied().flatten()
     }
 }
 
