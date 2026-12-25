@@ -1,0 +1,26 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "Which Session counts a line of an export of Cursor, whichever export or conversation holds it, what is stored of a line that two exports tell differently, and what becomes of a file that is no export",
+    "What a conversation of Cursor becomes, which has neither an end nor always counts, and that nobody is told what was said in it, but for the question that names it"
+  ],
+  "checks": [
+    "H12.collection-cursor-exports",
+    "H12.collection-cursor-histories",
+    "H12.detects-cursor-export-mutations",
+    "H12.detects-cursor-mutations"
+  ],
+  "data": [],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H12",
+  "owner": "cursor",
+  "prerequisites": ["H4"],
+  "stopCondition": "What the reference stores of a conversation of Cursor cannot be told from what it stores by chance.",
+  "title": "Hold what is collected from Cursor and from its exports to observable facts",
+  "version": 1
+}

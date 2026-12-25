@@ -2,18 +2,15 @@
   "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
   "attemptBudget": 3,
   "behaviours": [
-    "What a collection keeps of the histories of a coding tool: each call once, whoever copied it, and nothing it could not read without saying so",
-    "What a conversation of Cursor becomes, which has neither an end nor always counts, and that nobody is told what was said in it, but for the question that names it"
+    "What a collection keeps of the histories of a coding tool: each call once, whoever copied it, and nothing it could not read without saying so"
   ],
   "checks": [
     "H9.collection-claude-histories",
     "H9.collection-codex-histories",
     "H9.collection-opencode-histories",
-    "H9.collection-cursor-histories",
     "H9.detects-collection-mutations",
     "H9.detects-codex-mutations",
-    "H9.detects-opencode-mutations",
-    "H9.detects-cursor-mutations"
+    "H9.detects-opencode-mutations"
   ],
   "data": [],
   "forbiddenEffects": [
