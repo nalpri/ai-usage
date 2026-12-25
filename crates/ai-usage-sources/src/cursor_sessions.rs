@@ -124,7 +124,8 @@ pub fn collect(
             }),
         }
     }
-    known.finish(|path| database != Some(path));
+    // A database that cannot be read says nothing of the one before it, which may be the one to read again.
+    known.finish(|path| reading.is_some() && database != Some(path));
     // Whatever failed, it may have failed for that.
     go_on(cancellation).map_err(|fault| fault.at(&places.cache))?;
     let Some(reading) = reading else {
@@ -333,6 +334,32 @@ mod tests {
         let found = home.collected();
         assert_eq!((found.row_count(), found.warnings.as_slice()), (2, [].as_slice()));
         assert_eq!(home.projects(), ["one", ""]);
+    }
+
+    /// A database that somebody copied from another platform may be broken, and be gone again.
+    #[test]
+    fn a_database_that_cannot_be_read_does_not_push_out_the_other_one() {
+        let home = Home::with_sessions(2);
+        let [first, second, ..] = home.places.conversations.as_slice() else {
+            unreachable!("Cursor is looked for on each platform");
+        };
+        fs::create_dir_all(second.parent().unwrap()).unwrap();
+        fs::rename(first, second).unwrap();
+        assert_eq!(home.collected().row_count(), 2);
+        fs::write(first, "no database").unwrap();
+        assert_eq!(home.operations(), ["openDatabase"]);
+        fs::remove_file(first).unwrap();
+        let writer = Connection::open(second).unwrap();
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let found = home.collected();
+        assert_eq!((found.row_count(), found.warnings.as_slice()), (2, [].as_slice()));
+        // One that was read takes its place.
+        writer.execute_batch("ROLLBACK").unwrap();
+        home.write("CREATE TABLE cursorDiskKV (key, value);");
+        assert_eq!(home.collected().row_count(), 0);
+        fs::remove_file(first).unwrap();
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(home.operations(), ["openDatabase"]);
     }
 
     /// Nobody knows when it was held, and this model costs twice as much at some hours.
