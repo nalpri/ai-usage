@@ -107,36 +107,73 @@ fn check_identities(answer: &mut Value) {
     }
 }
 
-/// The Skills of a library are read in the order of the disk, which is another one in every tree. What is said of them is
-/// put in the order of their names. What is said of one Skill stays in its order, and all else stays where it is.
+/// The directory in which something was found, and the name in it. `None` for what is said of the whole directory, of the
+/// state of a library or of a target.
+type Place = Option<(String, String)>;
+
+/// The Skills of a directory are read in the order of the disk, which is another one in every tree. What is said of them is
+/// put in the order of their names. What is said of one Skill stays in its order, and so do the directories and all else.
 fn in_order(answer: &mut Value) {
     answer.sort_all_objects();
     if let Value::Array(answers) = answer {
         answers.iter_mut().for_each(in_order);
     }
     for whole in ["/diagnostics", "/snapshot/diagnostics"] {
-        if let Some(Value::Array(diagnostics)) = answer.pointer_mut(whole) {
-            for run in diagnostics.chunk_by_mut(|left, right| is_of_the_library(left) == is_of_the_library(right)) {
-                if is_of_the_library(&run[0]) {
-                    run.sort_by_key(skill_of);
-                }
-            }
+        let Some(Value::Array(diagnostics)) = answer.pointer(whole) else {
+            continue;
+        };
+        let places: Vec<Place> = match answer.get("projectPath") {
+            Some(project) => in_project(project.as_str().unwrap(), &answer["observations"], diagnostics),
+            None => diagnostics.iter().map(in_library).collect(),
+        };
+        let mut placed: Vec<_> = places.into_iter().zip(diagnostics.iter().cloned()).collect();
+        let directory = |(place, _): &(Place, Value)| place.as_ref().map(|(directory, _)| directory.clone());
+        for run in placed.chunk_by_mut(|left, right| directory(left) == directory(right)) {
+            run.sort_by(|(left, _), (right, _)| left.cmp(right));
         }
+        let ordered = placed.into_iter().map(|(_, found)| found).collect();
+        *answer.pointer_mut(whole).unwrap() = Value::Array(ordered);
     }
 }
 
-fn is_of_the_library(found: &Value) -> bool {
+fn in_library(found: &Value) -> Place {
     let is_of_the_state = matches!(
         found["code"].as_str(),
         Some("InvalidSkillOriginMetadata" | "InvalidSourceState")
     );
-    !is_of_the_state && found.get("targetId").is_none()
+    if is_of_the_state || found.get("targetId").is_some() {
+        return None;
+    }
+    // A directory whose name is none is told by its path.
+    let name = found.get("skillName").or_else(|| found.get("path"))?.as_str()?;
+    Some(("skills".to_owned(), name.to_owned()))
 }
 
-/// The name, or the path of a directory whose name is none.
-fn skill_of(found: &Value) -> String {
-    let name = found.get("skillName").or_else(|| found.get("path"));
-    name.and_then(Value::as_str).unwrap_or_default().to_owned()
+/// Some of it has the name of a Skill and no path. The directories are read one after the other, so what the Skills of the
+/// first one have of it comes before the rest.
+fn in_project(project: &str, skills: &Value, diagnostics: &[Value]) -> Vec<Place> {
+    let is_without_path = |found: &&Value| found.get("path").is_none();
+    let in_first = skills
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|skill| skill["runtimeDirId"] == "claude-project")
+        .flat_map(|skill| skill["diagnostics"].as_array().unwrap())
+        .filter(is_without_path)
+        .count();
+    let mut without_path = 0;
+    let place = |found: &Value| {
+        let Some(path) = found.get("path") else {
+            let directory = if without_path < in_first { ".claude" } else { ".agents" };
+            without_path += 1;
+            return Some((directory.to_owned(), found["skillName"].as_str()?.to_owned()));
+        };
+        let path = path.as_str()?.strip_prefix(project).unwrap();
+        let mut names = path.trim_start_matches('/').split('/');
+        let (directory, name) = (names.next()?, names.nth(1)?);
+        Some((directory.to_owned(), name.to_owned()))
+    };
+    diagnostics.iter().map(place).collect()
 }
 
 /// The first lines that are not the same.
