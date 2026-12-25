@@ -11,6 +11,17 @@ impl Word for ai_usage_config::catalogue::SourceId {
     }
 }
 
+macro_rules! words_of_work_threads {
+    ($($name:ident),+) => {
+        $(impl Word for ai_usage_domain::work_thread::$name {
+            fn from_text(text: &str) -> Option<Self> {
+                Self::parse(text)
+            }
+        })+
+    };
+}
+words_of_work_threads!(FollowState, Intent, LinkKind, WaitKind);
+
 /// An enum whose variants are written as the given words.
 macro_rules! vocabulary {
     ($(#[$meta:meta])* pub enum $name:ident { $($(#[$variant_meta:meta])* $variant:ident = $text:literal),+ $(,)? }) => {

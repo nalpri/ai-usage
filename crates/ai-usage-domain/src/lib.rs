@@ -28,5 +28,8 @@ pub mod text;
 pub mod text_order;
 pub mod time_zone;
 pub mod usage_row;
+pub mod vocabulary;
+pub mod work_fact;
 pub mod work_link;
 pub mod work_observation;
+pub mod work_thread;
