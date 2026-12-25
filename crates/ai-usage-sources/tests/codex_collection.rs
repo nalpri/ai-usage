@@ -166,6 +166,32 @@ fn what_the_cache_knows_tells_the_same_of_the_skills() {
     assert_eq!(second.warnings, first.warnings);
 }
 
+/// More than one file may tell, of one kind only.
+#[test]
+fn a_list_and_the_commands_each_say_that_there_were_more() {
+    const TOO_MANY: usize = 4097;
+    let entries = (0..TOO_MANY).map(|index| format!("- s{index}: Does it. (file: /opt/skills/s{index}/SKILL.md)"));
+    let listed = format!("### Available skills\n{}", entries.collect::<Vec<_>>().join("\n"));
+    let list = json!({ "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": listed }] });
+    let read = (0..TOO_MANY).map(|index| {
+        let arguments = json!({ "cmd": format!("cat /opt/skills/s{index}/SKILL.md") }).to_string();
+        json!({ "type": "function_call", "name": "exec_command", "call_id": index.to_string(), "arguments": arguments })
+    });
+    for (payloads, cut) in [(vec![list], (true, false)), (read.collect(), (false, true))] {
+        let home = Home::new();
+        let lines = payloads.iter().map(|payload| {
+            json!({ "timestamp": "2026-05-01T10:00:00.000Z", "type": "response_item", "payload": payload }).to_string()
+                + "\n"
+        });
+        fs::write(home.path("a"), history("a", "gpt-5.5") + &lines.collect::<String>()).unwrap();
+        let collection = home.collect();
+        let evidence = &collection.skill_evidence;
+        assert_eq!((evidence.exposures.is_cut, evidence.invocations.is_cut), cut);
+        assert_eq!(evidence.observations.len(), TOO_MANY - 1);
+        assert_eq!(operations(&collection), ["skillObservationTruncated"]);
+    }
+}
+
 #[test]
 fn a_file_that_grows_is_read_whole() {
     let home = Home::new();

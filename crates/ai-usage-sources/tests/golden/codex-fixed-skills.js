@@ -182,6 +182,7 @@ const LISTS = {
 - a: One. (file: /1)\n- a: Two. (file: /2)\n- ${'n'.repeat(513)}: Too long.\n- ${'n'.repeat(512)}: Long.`,
   carriage: `${HEADING}\r\n- a: One. (file: /x)\r\n- b: Two. (file: /x)\n- c: Th\u2028ree. (file: /x)`,
   headings: `${HEADING}\n#more\n####### x\n- a: One. (file: /x)\n###### x\n- b: Two. (file: /x)`,
+  tabbed: `${HEADING}\n- a: One. (file: /x)\n##\tMore\n- b: Two. (file: /x)`,
   ambiguous: `${HEADING}\n- one:alpha: (file: ${ALPHA})\n- two:alpha: (file: ${ALPHA})\n- tools:beta: (file: ${BETA})`,
 };
 const EMPTY = `${HEADING}\n\n### How to use\n- omega: After the list.`;
@@ -228,7 +229,8 @@ const SHAPES = [
   run('k'.repeat(4085), RUN),
   run('k'.repeat(4086), RUN),
   run('long-path', `cat /${'p'.repeat(4087)}/skills/a/SKILL.md /${'p'.repeat(4088)}/skills/a2/SKILL.md`),
-  run('long-name', `cat /opt/skills/${'n'.repeat(512)}/SKILL.md /opt/skills/${'n'.repeat(513)}/SKILL.md`),
+  // A name that is too long is told once, however often the command reads it.
+  run('long-name', `cat ${[512, 513, 513].map((length) => `/opt/skills/${'n'.repeat(length)}/SKILL.md`).join(' ')}`),
 ];
 
 const DATE = /"timestamp":"[^"]*"/;
