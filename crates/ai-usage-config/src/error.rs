@@ -4,6 +4,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use rustix::io::Errno;
+
 /// A configuration file that cannot be read, used or replaced. Its text is the one the TypeScript application writes, and
 /// says also which member is wrong.
 #[derive(Debug, thiserror::Error)]
@@ -27,16 +29,22 @@ pub enum Operation {
     WriteMachine,
 }
 
-impl std::fmt::Display for Operation {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
+impl Operation {
+    pub const fn as_str(self) -> &'static str {
+        match self {
             Self::ReadHome => "readAiUsageConfig",
             Self::ReadInstallation => "importAiUsageConfig",
             Self::ReadMachine => "readMachineConfig",
             Self::ReadText => "readText",
             Self::UpdateHome => "updateAiUsageConfig",
             Self::WriteMachine => "writeMachineConfig",
-        })
+        }
+    }
+}
+
+impl std::fmt::Display for Operation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
     }
 }
 
@@ -96,11 +104,18 @@ fn place(field: &str) -> String {
 
 impl ConfigError {
     pub(crate) fn new(operation: Operation, path: &Path, fault: ConfigFault) -> Self {
+        // The system refused to open a private file, or to read it.
+        let is_unreadable =
+            matches!(operation, Operation::ReadHome | Operation::ReadMachine) && matches!(fault, ConfigFault::Io(_));
         let is_of_the_text = matches!(
             fault,
             ConfigFault::Changed { .. } | ConfigFault::TooLarge { .. } | ConfigFault::NotText
         );
-        let operation = if is_of_the_text { Operation::ReadText } else { operation };
+        let operation = if is_unreadable || is_of_the_text {
+            Operation::ReadText
+        } else {
+            operation
+        };
         Self {
             operation,
             path: path.to_path_buf(),
@@ -113,7 +128,16 @@ impl ConfigError {
         &self.path
     }
 
+    pub fn operation(&self) -> Operation {
+        self.operation
+    }
+
     pub fn fault(&self) -> &ConfigFault {
         &self.fault
+    }
+
+    /// The system does not let this user read or write the file.
+    pub fn is_forbidden(&self) -> bool {
+        matches!(&self.fault, ConfigFault::Io(error) if Errno::from_io_error(error) == Some(Errno::ACCESS))
     }
 }
