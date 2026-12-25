@@ -91,7 +91,6 @@
       {/if}
       {#key manualTransferEpoch}
         <ManualTransfer
-          cursorImportUnavailable={data.cursorImportUnavailable ?? null}
           mutationAvailable={mutation.available}
           onCompleted={async () => await invalidateSyncFleet(queryClient, data.compatibleGeneration)}
         />

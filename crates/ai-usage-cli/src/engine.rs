@@ -9,14 +9,13 @@ use std::path::PathBuf;
 
 use ai_usage_config::paths::RuntimePaths;
 use ai_usage_control::client::Client;
-use ai_usage_control::command::{Command, fresh_report_sources};
+use ai_usage_control::command::Command;
 use ai_usage_control::document::Document as _;
-use ai_usage_control::error::{ControlError, ErrorCode, Operation, Refusal};
+use ai_usage_control::error::{ControlError, ErrorCode, Refusal};
 use ai_usage_control::execution::{CompletionError, Execution};
 use ai_usage_control::identity::TargetId;
 use ai_usage_control::output::Output;
 use ai_usage_control::rendezvous::{Rendezvous, RendezvousError};
-use ai_usage_control::source_control::{Availability, Policy};
 use ai_usage_control::status::{Readiness, Status};
 use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
 use tokio_util::sync::CancellationToken;
@@ -34,9 +33,6 @@ pub(crate) enum EngineError {
     /// What an engine started for the command said against it.
     #[error("{0}")]
     Refused(String),
-    /// The report needs a source that this engine does not have yet. It read none of the others.
-    #[error("The usage engine does not have every source of this report yet.")]
-    SourceNotPorted,
     #[error("Usage engine is unavailable.")]
     Unavailable,
     #[error("Usage engine is not ready.")]
@@ -81,28 +77,14 @@ impl Engine<'_> {
     /// alone and ends with it. An engine that runs and cannot be used is never replaced: it may be writing the store.
     pub(crate) async fn run(&self, command: Command, cancelled: &CancellationToken) -> Result<Output, EngineError> {
         if let Some(client) = self.running().await?
-            && let Some(status) = ready_status(&client, cancelled).await?
+            && is_ready(&client, cancelled).await?
         {
             // A command that the protocol cannot carry is told as in an engine started for it.
             command.to_json().map_err(|_| EngineError::Unavailable)?;
-            let lacks_source = lacks_source(&status, &command);
             // Another engine that takes its place now gets no request: it was not asked whether it is ready.
             let execution = Execution::new(command, STORE_SCHEMA_VERSION);
-            return match client
-                .complete(&execution, cancelled)
-                .await
-                .map_err(CompletionError::into_inner)
-            {
-                Ok(completed) => Ok(completed.output),
-                Err(error)
-                    if lacks_source
-                        && error.operation() == Operation::Command
-                        && error.code() == ErrorCode::CommandFailed =>
-                {
-                    Err(EngineError::SourceNotPorted)
-                }
-                Err(error) => Err(error.into()),
-            };
+            let completed = client.complete(&execution, cancelled).await;
+            return Ok(completed.map_err(CompletionError::into_inner)?.output);
         }
         // The file of an engine that is gone leads nowhere.
         foreground::run(self, command, cancelled).await
@@ -129,36 +111,18 @@ impl Engine<'_> {
     }
 }
 
-/// What an engine that is there says of itself, when it is ready for a command to a store of this version.
-async fn ready_status(client: &Client, cancelled: &CancellationToken) -> Result<Option<Status>, EngineError> {
+/// Whether an engine is there. It is an error if that one is not ready for a command to a store of this version.
+async fn is_ready(client: &Client, cancelled: &CancellationToken) -> Result<bool, EngineError> {
     let status = tokio::select! {
         biased;
         () = cancelled.cancelled() => return Err(EngineError::RequestCancelled),
         status = client.status() => status,
     };
     match status {
-        Ok(status) => require_ready(&status).map(|()| Some(status)),
-        Err(error) if matches!(error.code(), ErrorCode::EngineUnavailable | ErrorCode::TransportFailed) => Ok(None),
+        Ok(status) => require_ready(&status).map(|()| true),
+        Err(error) if matches!(error.code(), ErrorCode::EngineUnavailable | ErrorCode::TransportFailed) => Ok(false),
         Err(error) => Err(error.into()),
     }
-}
-
-/// Whether a report was asked for that needs a source which this engine does not have. Such an engine looks for that before
-/// anything else, and answers that the command failed. An answer with another code is about something else.
-fn lacks_source(status: &Status, command: &Command) -> bool {
-    let Command::CollectFreshReport {
-        harness,
-        include_cursor,
-    } = command
-    else {
-        return false;
-    };
-    fresh_report_sources(*harness, *include_cursor).into_iter().any(|id| {
-        let mut sources = status.source_control.sources.iter();
-        sources.any(|source| {
-            source.id == id && source.policy == Policy::Enabled && source.availability == Availability::Unsupported
-        })
-    })
 }
 
 fn require_ready(status: &Status) -> Result<(), EngineError> {

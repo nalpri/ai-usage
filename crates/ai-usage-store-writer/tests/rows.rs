@@ -134,6 +134,11 @@ fn sequences_leave_the_tables_that_the_typescript_store_left() {
 }
 
 #[test]
+fn collections_that_tell_their_turns_leave_the_tables_that_the_typescript_store_left() {
+    follow(include_str!("golden/passes.jsonl"));
+}
+
+#[test]
 fn files_of_other_machines_leave_the_tables_that_the_typescript_store_left() {
     follow(include_str!("golden/merges.jsonl"));
 }
