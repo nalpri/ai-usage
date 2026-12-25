@@ -268,10 +268,15 @@ impl ModelSegment {
     pub fn add(&mut self, other: &Self) {
         self.cost_approx += other.cost_approx;
         self.cost_known &= other.is_cost_known();
-        self.tok_cr = added(&[self.tok_cr, other.tok_cr]);
-        self.tok_cw = added(&[self.tok_cw, other.tok_cw]);
-        self.tok_in = added(&[self.tok_in, other.tok_in]);
-        self.tok_out = added(&[self.tok_out, other.tok_out]);
+        self.count(&other.tokens());
+    }
+
+    /// Counts more tokens, and says nothing of their price.
+    pub const fn count(&mut self, tokens: &TokenCounts) {
+        self.tok_cr = added(&[self.tok_cr, tokens.cache_read]);
+        self.tok_cw = added(&[self.tok_cw, tokens.cache_write]);
+        self.tok_in = added(&[self.tok_in, tokens.input]);
+        self.tok_out = added(&[self.tok_out, tokens.output]);
     }
 
     pub fn api_price(&self) -> Result<ApiPrice, InvalidPrice> {
@@ -498,6 +503,8 @@ mod tests {
         let mut all = ModelSegment::empty(String::new());
         for tok_in in [largest, 2, 1] {
             all.add(&ModelSegment {
+                tok_cr: tok_in,
+                tok_cw: tok_in,
                 tok_in,
                 tok_out: tok_in,
                 ..ModelSegment::empty(String::new())
@@ -505,8 +512,8 @@ mod tests {
         }
         let rounded = 9_007_199_254_740_992;
         assert_eq!(
-            (all.tok_in, all.tok_out, all.tokens().total()),
-            (rounded, rounded, 2 * rounded)
+            [all.tok_in, all.tok_out, all.tok_cr, all.tok_cw, all.tokens().total()],
+            [rounded, rounded, rounded, rounded, 4 * rounded]
         );
     }
 
