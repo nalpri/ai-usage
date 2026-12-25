@@ -238,7 +238,8 @@ impl Step {
                     Ok(bundle) => bundle,
                     Err(error) => return Ok(unread(error)),
                 };
-                let counts = merge::confirm(writer, &bundle, &machine.id, token, instant(at))?;
+                let database = writer.path().to_owned();
+                let counts = merge::confirm(writer, &database, &bundle, &machine.id, token, instant(at))?;
                 Ok(json!({
                     "generatedAt": bundle.generated_at,
                     "machine": { "id": bundle.machine.id, "label": bundle.machine.label },

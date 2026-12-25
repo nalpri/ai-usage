@@ -1,5 +1,6 @@
 //! The commands that take in the file of another machine: what it would change, and the change.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ai_usage_control::command::Command;
@@ -22,6 +23,8 @@ use crate::store::{Store, WriteError};
 #[derive(Clone)]
 pub(crate) struct Merges {
     pub(crate) clock: Clock,
+    /// Where the engine was told to keep its store, with every link on the way.
+    pub(crate) database: PathBuf,
     pub(crate) files: Arc<HandedFiles>,
     pub(crate) machine: OwnMachine,
     pub(crate) store: Store,
@@ -80,10 +83,10 @@ impl Merges {
         }
         let taken = Arc::new(parse(document, turn).await?);
         let (confirmed, clock, machine) = (Arc::clone(&taken), self.clock, self.machine.current().id);
-        let token = token.as_str().to_owned();
+        let (token, database) = (token.as_str().to_owned(), self.database.clone());
         let counts = self
             .store
-            .write(move |writer| merge::confirm(writer, &confirmed.bundle, &machine, &token, clock.now()));
+            .write(move |writer| merge::confirm(writer, &database, &confirmed.bundle, &machine, &token, clock.now()));
         let counts = counts.await.map_err(refused)?;
         say(event, digest, &taken.bundle, counts);
         Ok(())

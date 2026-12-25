@@ -7,10 +7,12 @@
 mod classify;
 mod proof;
 
+use std::path::Path;
+
 use ai_usage_domain::stored_row::{RowMachine, RowStatus};
 use ai_usage_store::peer_bundle::{PeerBundle, PeerSavings};
 use ai_usage_store::text_order::TextOrder;
-use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
+use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot, private_files};
 use jiff::Timestamp;
 use rusqlite::Connection;
 
@@ -53,19 +55,23 @@ pub fn preview(
 
 /// Stores the rows of the file in one transaction, when the store is the one that the preview saw. All of them are stored,
 /// or nothing is.
+///
+/// `database` is the path by which the person knows the store. When it leads to other files by now, or others may open
+/// them, nobody knows any more what the preview saw.
 pub fn confirm(
     writer: &mut StoreWriter,
+    database: &Path,
     bundle: &PeerBundle,
     local_machine: &str,
     confirmation_token: &str,
     now: Timestamp,
 ) -> Result<MergeCounts, StoreError> {
-    let files = writer.files();
+    let held = writer.held();
     writer.transaction(CONFIRM, |store| {
         let savings = savings_of(bundle, local_machine)?;
-        if !files.are_unchanged() {
-            return Err(stale());
-        }
+        private_files::absolute(database)
+            .and_then(|database| private_files::require_unchanged(&database, held))
+            .map_err(|_| stale())?;
         let generation = proof::generation_of_this_version(store)?;
         if proof::token(store, bundle, generation, &TextOrder::new()?)? != confirmation_token {
             return Err(stale());

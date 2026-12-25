@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use ai_usage_config::paths::RuntimePaths;
 use ai_usage_domain::json_input;
 use ai_usage_platform::process::owner::{MAX_SAFE_INTEGER, Owner, is_start};
+use ai_usage_store::private_files::sidecars_of;
 use jiff::{SignedDuration, Timestamp};
 use rustix::fs::OFlags;
 use serde_json::Value;
@@ -79,12 +80,7 @@ impl fmt::Display for Removed {
     }
 }
 
-/// `in_use` is what [`places_in_use`] gives.
-pub(crate) fn remove_leftovers(
-    paths: &RuntimePaths,
-    in_use: &[PathBuf],
-    now: Timestamp,
-) -> Result<Removed, RecoveryError> {
+pub(crate) fn remove_leftovers(paths: &RuntimePaths, in_use: &InUse, now: Timestamp) -> Result<Removed, RecoveryError> {
     let mut removed = Removed::default();
     let is_old = |metadata: &Metadata| {
         let changed_ms = metadata.mtime() * 1000 + metadata.mtime_nsec() / 1_000_000;
@@ -97,32 +93,54 @@ pub(crate) fn remove_leftovers(
     Ok(removed)
 }
 
-/// Where this engine keeps something, or was told to look for it. The temporary root is above every tree, and its home
-/// may be: only what holds one of them, or is one, has to stay. `logs` is the directory of the logs, when the operator
-/// named one.
-pub(crate) fn places_in_use(paths: &RuntimePaths, logs: Option<&Path>) -> Vec<PathBuf> {
-    let RuntimePaths {
-        database,
-        home,
-        inbox,
-        installation,
-        rendezvous,
-        state,
-        temporary_root,
-        working_directory,
-    } = paths;
-    let places = [
-        database,
-        home,
-        inbox,
-        installation,
-        rendezvous,
-        state,
-        temporary_root,
-        working_directory,
-    ];
-    let places = places.into_iter().map(PathBuf::as_path).chain(logs);
-    places.map(without_links).collect()
+/// What this engine keeps, or was told to look for. It stays, whatever name it has.
+pub(crate) struct InUse {
+    /// The temporary root is above every tree, and its home may be: only what holds one of them, or is one, has to stay.
+    places: Vec<PathBuf>,
+    /// The files that SQLite has open. A link that was moved since then hides their place, and so does another spelling where
+    /// upper and lower case are the same.
+    store: Vec<Identity>,
+}
+
+impl InUse {
+    /// `logs` is the directory of the logs, when the operator named one. `opened` is the database where it was opened.
+    pub(crate) fn of(paths: &RuntimePaths, logs: Option<&Path>, opened: &Path) -> Self {
+        let RuntimePaths {
+            database,
+            home,
+            inbox,
+            installation,
+            rendezvous,
+            state,
+            temporary_root,
+            working_directory,
+        } = paths;
+        let places = [
+            database,
+            home,
+            inbox,
+            installation,
+            rendezvous,
+            state,
+            temporary_root,
+            working_directory,
+        ];
+        let places = places.into_iter().map(PathBuf::as_path).chain(logs);
+        let [log, shared_memory] = sidecars_of(opened);
+        let files = [opened, &log, &shared_memory].map(std::fs::symlink_metadata);
+        Self {
+            places: places.map(without_links).collect(),
+            store: files.iter().flatten().map(identity).collect(),
+        }
+    }
+
+    pub(crate) fn has(&self, path: &Path, found: &Metadata) -> bool {
+        self.places.iter().any(|place| place == path) || self.is_of_store(found)
+    }
+
+    pub(crate) fn is_of_store(&self, found: &Metadata) -> bool {
+        self.store.contains(&identity(found))
+    }
 }
 
 /// The path, without a link on the part of it that is there.
@@ -153,7 +171,7 @@ fn trusted_root(root: &Path) -> Result<PathBuf, RecoveryError> {
 
 fn remove_earlier_trees(
     root: &Path,
-    in_use: &[PathBuf],
+    in_use: &InUse,
     is_old: impl Fn(&Metadata) -> bool,
     removed: &mut Removed,
 ) -> io::Result<()> {
@@ -178,7 +196,7 @@ fn remove_earlier_trees(
         let Some(judged) = std::fs::symlink_metadata(&path).ok().filter(&is_old) else {
             continue;
         };
-        let is_free = !in_use.iter().any(|place| place.starts_with(&path));
+        let is_free = !in_use.places.iter().any(|place| place.starts_with(&path));
         match is_free.then(|| remove_tree(root, &path, identity(&judged))).flatten() {
             Some(tree) => {
                 removed.roots += 1;
@@ -284,7 +302,7 @@ fn read_owner(path: &Path) -> Option<Owner> {
 /// Files a client handed over to an engine that never took them.
 fn remove_forgotten_handoffs(
     inbox: &Path,
-    in_use: &[PathBuf],
+    in_use: &InUse,
     is_old: impl Fn(&Metadata) -> bool,
     removed: &mut Removed,
 ) -> io::Result<()> {
@@ -303,7 +321,7 @@ fn remove_forgotten_handoffs(
             continue;
         };
         // Somebody may have told the engine to keep its store under such a name.
-        if !in_use.contains(&path) && private_file::remove(&path, identity(&judged)) {
+        if !in_use.has(&path, &judged) && private_file::remove(&path, identity(&judged)) {
             removed.inbox_files += 1;
             removed.inbox_bytes += judged.len();
         } else {
@@ -323,7 +341,7 @@ fn is_handoff(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs::{DirBuilder, Permissions};
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _, symlink};
 
@@ -354,7 +372,7 @@ mod tests {
         path
     }
 
-    fn paths(root: &Path) -> RuntimePaths {
+    pub(crate) fn paths(root: &Path) -> RuntimePaths {
         let variable = |name: &str| {
             let place = match name {
                 "AI_USAGE_TEMP_ROOT" => "temporary",
@@ -374,7 +392,7 @@ mod tests {
 
     fn remove(root: &Path, now: Timestamp) -> Result<Removed, RecoveryError> {
         let paths = paths(root);
-        remove_leftovers(&paths, &places_in_use(&paths, None), now)
+        remove_leftovers(&paths, &InUse::of(&paths, None, &paths.database), now)
     }
 
     fn place() -> (tempfile::TempDir, PathBuf) {
@@ -431,7 +449,7 @@ mod tests {
         let stays = |change: &dyn Fn(&mut RuntimePaths), logs: Option<&Path>| {
             let mut paths = paths(&root);
             change(&mut paths);
-            let removed = remove_leftovers(&paths, &places_in_use(&paths, logs), tomorrow()).unwrap();
+            let removed = remove_leftovers(&paths, &InUse::of(&paths, logs, &paths.database), tomorrow()).unwrap();
             assert_eq!((removed.roots, removed.suspicious), (0, 1));
             assert!(tree.join("db/usage.sqlite").exists());
         };
@@ -522,10 +540,17 @@ mod tests {
         directory(&inbox);
         file(&inbox.join("store.upload"), "a store");
         symlink(&inbox, root.join("linked")).unwrap();
-        for database in [inbox.join("store.upload"), root.join("linked/store.upload")] {
+        directory(&root.join("elsewhere"));
+        let store = inbox.join("store.upload");
+        for (named, opened) in [
+            (store.clone(), &store),
+            (root.join("linked/store.upload"), &root.join("later.sqlite")),
+            // The link was moved after the store was opened.
+            (root.join("elsewhere/store.upload"), &store),
+        ] {
             let mut paths = paths(&root);
-            paths.database = database;
-            let removed = remove_leftovers(&paths, &places_in_use(&paths, None), tomorrow()).unwrap();
+            paths.database = named;
+            let removed = remove_leftovers(&paths, &InUse::of(&paths, None, opened), tomorrow()).unwrap();
             assert_eq!((removed.inbox_files, removed.suspicious_in_inbox), (0, 1));
         }
         assert_eq!(remove(&root, tomorrow()).unwrap().inbox_files, 1);
