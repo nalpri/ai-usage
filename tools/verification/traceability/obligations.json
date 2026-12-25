@@ -406,6 +406,13 @@
       "source": "docs/skills-management.md",
       "statement": "A file changed since it was read is not overwritten"
     },
+    "skills.changes-between-two-steps-are-refused": {
+      "evidence": [],
+      "packet": "C4",
+      "pendingBecause": "No play from outside comes between two steps of one request. The tests of the implementation do",
+      "source": "packages/skills/src/skill-markdown-io.ts",
+      "statement": "What another program changes between two steps of one request, a link, its directory or a text, is not overwritten"
+    },
     "web.navigation-is-restored": {
       "evidence": [],
       "packet": "C5",
@@ -646,7 +653,7 @@
     },
     "behaviours": {
       "covered": 38,
-      "pending": 30
+      "pending": 31
     }
   },
   "referenceCommit": "422c15c5c201c2aa6e19e08578ab3046aaf4649e",
