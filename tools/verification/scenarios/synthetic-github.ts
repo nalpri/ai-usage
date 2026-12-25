@@ -7,13 +7,19 @@ import { file, session } from './synthetic-desktop';
 /** Nobody has these names. Each owner is asked about as another login, or as the one that `gh` uses by itself. */
 export const POND = 'synthetic-gardens/pond';
 export const BARLEY = 'Synthetic-Fields/barley';
-export const APPLES = 'synthetic-orchard/apples';
+export const APPLES = 'synthetic-orchard/old_apples.js';
+/** It has pull requests of the same numbers as the pond. */
+export const REED = 'synthetic-greenhouse/reed';
 /** What `gh` gives of each login. Nobody else may be told, and no program may find it among its arguments. */
 export const TOKENS = {
   active: 'synthetic-token-of-the-active-login',
   Farmer: 'synthetic-token-of-farmer',
   gardener: 'synthetic-token-of-gardener',
 } as const;
+
+/** So much is read of an answer, and not a byte more. */
+const READ = 1024 * 1024;
+const TOO_LONG = ' '.repeat(READ + 1);
 
 type Files = Fixture['files'];
 type Members = Readonly<Record<string, JsonValue>>;
@@ -35,9 +41,12 @@ const said = (name: string, content: JsonValue | string): Files => ({
   [`<work>/gh/${name}`]: { content: typeof content === 'string' ? content : `${JSON.stringify(content)}\n` },
 });
 
+/** What is said of one of the reed is kept apart, since its number alone does not tell which one it is. */
+const placeOf = (repository: string): string => (repository === REED ? 'reed/' : '');
+
 /** What GitHub shows of one pull request, in the words of `gh pr view`. It is open, and nothing was said of it. */
 const shown = (repository: string, number: number, more: Members = {}): Files =>
-  said(`${number}.json`, {
+  said(`${placeOf(repository)}${number}.json`, {
     baseRefName: 'main',
     closedAt: null,
     createdAt: '2026-07-10T08:00:00Z',
@@ -56,6 +65,25 @@ const shown = (repository: string, number: number, more: Members = {}): Files =>
     ...more,
   });
 
+/** The same with a title whose bytes are no text, and with as many blanks as make it so many bytes. */
+const spoilt = (files: Files): Files =>
+  Object.fromEntries(
+    Object.entries(files).map(([place, { content }]) => [
+      place,
+      {
+        content: Buffer.from(content.replace('About', '\u00ff'), 'latin1').toString('base64'),
+        encoding: 'base64' as const,
+      },
+    ]),
+  );
+const padded = (files: Files, bytes: number): Files =>
+  Object.fromEntries(
+    Object.entries(files).map(([place, { content }]) => [
+      place,
+      { content: content + ' '.repeat(bytes - Buffer.byteLength(content)) },
+    ]),
+  );
+
 interface Listed {
   readonly nodes: readonly JsonValue[];
   /** As many as are listed, unless GitHub has more. */
@@ -63,24 +91,27 @@ interface Listed {
 }
 const connection = ({ nodes, totalCount = nodes.length }: Listed = { nodes: [] }): Members => ({ nodes, totalCount });
 
+interface Detail {
+  readonly events?: Listed;
+  readonly reviews?: Listed;
+  readonly threads?: Listed;
+}
 /** What GitHub knows of its reviews, its threads and of what became of it, as `gh api graphql` prints it. */
-const known = (
-  number: number,
-  { events, reviews, threads }: { readonly events?: Listed; readonly reviews?: Listed; readonly threads?: Listed } = {},
-): Files =>
-  said(`number=${number}.json`, {
-    data: {
-      repository: {
-        pullRequest: {
-          reviewThreads: connection(threads),
-          reviews: connection(reviews),
-          timelineItems: connection(events),
-        },
+const detail = ({ events, reviews, threads }: Detail): Members => ({
+  data: {
+    repository: {
+      pullRequest: {
+        reviewThreads: connection(threads),
+        reviews: connection(reviews),
+        timelineItems: connection(events),
       },
     },
-  });
+  },
+});
+const known = (number: number, what: Detail = {}, repository = POND): Files =>
+  said(`${placeOf(repository)}number=${number}.json`, detail(what));
 
-const review = (state: string, login: string | null, submittedAt: string): Members => ({
+const review = (state: string, login: string | null, submittedAt: string | null): Members => ({
   author: login === null ? null : { login },
   state,
   submittedAt,
@@ -114,8 +145,8 @@ const context = (state: string): Members => ({
 });
 
 const address = (number: number, repository = POND): string => `https://github.com/${repository}/pull/${number}`;
-const listed = (repository: string, number: number): Members => ({
-  isDraft: false,
+const listed = (repository: string, number: number, isDraft = false): Members => ({
+  isDraft,
   number,
   repository: { name: repository.split('/')[1] ?? '', nameWithOwner: repository },
   title: `About ${number}`,
@@ -126,12 +157,11 @@ const listed = (repository: string, number: number): Members => ({
 export const found = (
   owner: string,
   search: 'asked' | 'mine' | 'team',
-  repository: string,
-  numbers: readonly number[],
+  ...those: ReadonlyArray<readonly [repository: string, ...numbers: readonly number[]]>
 ): Files =>
   said(
     `${owner}/${search}.json`,
-    numbers.map((number) => listed(repository, number)),
+    those.flatMap(([repository, ...numbers]) => numbers.map((number) => listed(repository, number))),
   );
 
 /** What the engine adds to the environment of `gh`, what it hands on, and what it keeps for itself. */
@@ -151,15 +181,14 @@ const refused = (number: number, body: JsonValue | string, code = 1): ScriptedAn
   });
 const about = (status: string): Members => ({ documentation_url: 'https://example.com', message: 'Refused', status });
 
-/** One byte more than is read of an answer. */
-const TOO_LONG = ' '.repeat(1024 * 1024 + 1);
-
 /** It tells what the files say, each login for itself. There is a file for each way in which it fails. */
 export const readingGithub: ToolBehaviour = {
   answers: [
     told({ asked: ['auth', 'token', '--user', 'gardener'], code: 1, stdoutOf: '/work/gh/signed-out' }),
     told({ asked: ['auth', 'token', '--user', 'gardener'], stdout: `${TOKENS.gardener}\n` }),
     told({ asked: ['auth', 'token', '--user', 'Farmer'], stdout: `${TOKENS.Farmer}\n` }),
+    told({ asked: ['auth', 'token', '--user'], code: 1, stderr: 'no oauth token found\n' }),
+    told({ asked: ['auth', 'token', '--hostname'], code: 1, stdoutOf: '/work/gh/nobody' }),
     told({ asked: ['auth', 'token', '--hostname'], stdout: `${TOKENS.active}\n` }),
     told({ asked: ['search', 'prs'], code: 1, stdoutOf: '/work/gh/<argument after --owner>/failed.json' }),
     told({ asked: ['--author=@me'], stdoutOf: '/work/gh/<argument after --owner>/mine.json' }),
@@ -173,12 +202,23 @@ export const readingGithub: ToolBehaviour = {
     told({ asked: ['view', '32'], code: 4, stdoutOf: '/work/gh/rejected' }),
     told({ asked: ['pr', 'view'], code: 1, stdoutOf: '/work/gh/rejected' }),
     told({ asked: ['api'], code: 1, stdoutOf: '/work/gh/rejected.json' }),
-    told({ asked: ['view', '17'], code: 1, stdout: 'No default remote repository\n' }),
+    told({ asked: ['view', '17'], code: 2, stdout: 'No default remote repository\n' }),
+    // Something ends it before it is done.
+    told({ asked: ['view', '10'], endsBy: 'SIGTERM', stdout: '{' }),
+    told({ asked: ['view', '12'], code: 2 }),
     told({ asked: ['view', '19'], stdout: TOO_LONG }),
+    told({ asked: ['view', '1', '--repo', REED], stdoutOf: '/work/gh/reed/1.json' }),
+    told({ asked: ['name=reed', '-F', 'number=1'], stdoutOf: '/work/gh/reed/number=1.json' }),
     told({ asked: ['pr', 'view'], stdoutOf: '/work/gh/<argument after view>.json' }),
     told({ asked: ['pr', 'view'], code: 1, stderr: 'GraphQL: Could not resolve to a PullRequest\n' }),
     told({ asked: ['api', 'graphql'], stdoutOf: '/work/gh/<argument after -F>.json' }),
-    told({ asked: ['api', 'graphql'], code: 1, stdout: JSON.stringify({ data: null, errors: [{ message: 'Late' }] }) }),
+    // It gives a part of it beside the error.
+    told({
+      asked: ['api', 'graphql'],
+      code: 1,
+      stdout: JSON.stringify({ ...detail({ threads: { nodes: threadsOf(0, 1) } }), errors: [{ message: 'Late' }] }),
+    }),
+    refused(7, about('429')),
     refused(12, about('403')),
     refused(13, about('502')),
     refused(14, { message: 'Refused' }),
@@ -201,7 +241,7 @@ const linking = (number: number, at: string, addresses: readonly string[]): File
 };
 
 /** Numbers of pull requests that nobody can look at, each for another reason. */
-export const FAILING = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+export const FAILING = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
 
 export const CLAUDE_SESSIONS: Files = {
   ...linking(1, '2026-07-14T09:01:07.123Z', [
@@ -226,7 +266,14 @@ const linked = (prNumber: number, own: boolean, host = 'github.com'): Members =>
   state: 'OPEN',
 });
 export const DESKTOP_SESSIONS: Files = {
-  ...file(session('merging', { prs: [linked(21, true), linked(22, false), linked(31, false, 'git.example.com')] }), 10),
+  // Somebody put it away, and still waits for what it made.
+  ...file(
+    session('merging', {
+      isArchived: true,
+      prs: [linked(21, true), linked(22, false), linked(24, true), linked(31, false, 'git.example.com')],
+    }),
+    10,
+  ),
   ...file(session('closing', { lastActivityAt: TWO_WEEKS, prs: [linked(24, true)] }), 1),
   ...file(session('older', { lastActivityAt: TWO_WEEKS - 1, prs: [linked(25, true)] }), 1),
 };
@@ -234,13 +281,23 @@ export const DESKTOP_SESSIONS: Files = {
 /** A title is cut after so many units of JavaScript, of which the last letter has two. The first one has two bytes. */
 const LONG_TITLE = `é${'t'.repeat(254)}\u{1f331} and more`;
 
+/** As many reviews and other events as are asked for, and not one more: 80 things that happened, one a second. */
+const secondOf = (index: number): string => `2026-07-11T08:00:${10 + index}Z`;
+const MANY_REVIEWS = Array.from({ length: 50 }, (_, index) =>
+  review('CHANGES_REQUESTED', index === 0 ? null : 'first-reviewer', secondOf(index)),
+);
+const MANY_EVENTS = Array.from({ length: 30 }, (_, index) =>
+  event(index % 2 === 0 ? 'ClosedEvent' : 'ReopenedEvent', 'gardener', secondOf(index)),
+);
+
 export const FIRST: Files = {
   ...configuration(configured()),
-  ...found('synthetic-gardens', 'mine', POND, [1, 2, 6]),
-  ...found('synthetic-gardens', 'asked', POND, [3]),
+  // The best one comes first, whatever its number.
+  ...found('synthetic-gardens', 'mine', [POND, 2], [REED, 1], [POND, 1, 6]),
+  ...found('synthetic-gardens', 'asked', [POND, 3]),
   // Whoever is asked by name is in the search for the team too.
-  ...found('synthetic-gardens', 'team', POND, [3, 4]),
-  ...found('synthetic-fields', 'mine', BARLEY, [41]),
+  ...found('synthetic-gardens', 'team', [POND, 3, 4]),
+  ...found('synthetic-fields', 'mine', [BARLEY, 41]),
   ...shown(POND, 1, {
     headRefName: 'feat/total',
     reviewDecision: 'APPROVED',
@@ -265,7 +322,11 @@ export const FIRST: Files = {
     mergeable: 'UNKNOWN',
     statusCheckRollup: [run('COMPLETED', 'SUCCESS'), run('IN_PROGRESS', '')],
   }),
-  ...known(2, { events: { nodes: [event('ConvertToDraftEvent', null, '2026-07-11T08:00:00Z')] } }),
+  ...known(2, {
+    events: { nodes: [event('ConvertToDraftEvent', null, '2026-07-11T08:00:00Z')] },
+    // GitHub says that there is one more than it gives.
+    threads: { nodes: threadsOf(1, 1), totalCount: 3 },
+  }),
   // More than GitHub gives at once.
   ...shown(POND, 3, {
     mergeStateStatus: 'BLOCKED',
@@ -273,34 +334,54 @@ export const FIRST: Files = {
     statusCheckRollup: [run('IN_PROGRESS', ''), context('FAILURE')],
   }),
   ...known(3, {
-    events: {
-      nodes: Array.from({ length: 30 }, (_, index) =>
-        event(index % 2 === 0 ? 'ClosedEvent' : 'ReopenedEvent', 'gardener', `2026-07-11T08:00:${10 + index}Z`),
-      ),
-      totalCount: 31,
-    },
+    events: { nodes: MANY_EVENTS, totalCount: 31 },
     threads: { nodes: threadsOf(100, 0), totalCount: 101 },
   }),
-  // GitHub does not say what became of it.
-  ...shown(POND, 4, { mergeStateStatus: 'DIRTY', mergeable: 'CONFLICTING', reviewDecision: 'REVIEW_REQUIRED' }),
-  // As many threads as GitHub gives at once, more reviews than that, and no commit that anything could check.
-  ...shown(POND, 6, { statusCheckRollup: null }),
+  // GitHub does not say what became of it. After fifty checks that went well there is one that did not.
+  ...shown(POND, 4, {
+    mergeStateStatus: 'DIRTY',
+    mergeable: 'CONFLICTING',
+    reviewDecision: 'REVIEW_REQUIRED',
+    statusCheckRollup: [...Array.from({ length: 50 }, () => run('COMPLETED', 'SUCCESS')), run('COMPLETED', 'FAILURE')],
+  }),
+  // From a fork, and no draft. It has as many threads as GitHub gives at once, more reviews than that, no commit that
+  // anything could check, and a title as long as one may be.
+  ...shown(POND, 6, {
+    isCrossRepository: true,
+    mergeStateStatus: 'BEHIND',
+    statusCheckRollup: null,
+    title: 't'.repeat(256),
+  }),
   ...known(6, {
-    reviews: {
-      nodes: Array.from({ length: 50 }, (_, index) =>
-        review('CHANGES_REQUESTED', index === 0 ? null : 'first-reviewer', `2026-07-11T08:00:${10 + index}Z`),
-      ),
-      totalCount: 51,
-    },
+    reviews: { nodes: MANY_REVIEWS, totalCount: 51 },
     threads: { nodes: threadsOf(0, 100) },
   }),
-  ...shown(BARLEY, 41, { statusCheckRollup: [run('COMPLETED', 'ACTION_REQUIRED'), context('SUCCESS')] }),
-  ...known(41),
+  // The same number as one of the pond, in a repository of the second owner of that login.
+  ...shown(REED, 1),
+  ...known(1, { events: { nodes: MANY_EVENTS }, reviews: { nodes: MANY_REVIEWS } }, REED),
+  // Words that say neither that it failed nor that it goes on, and others that nobody knows yet.
+  ...shown(BARLEY, 41, {
+    closedAt: '',
+    updatedAt: '2026-07-14T20:30:00.250+02:00',
+    mergeStateStatus: 'SOON',
+    reviewDecision: 'LATER',
+    statusCheckRollup: [
+      ...['ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE', ''].map((how) => run('COMPLETED', how)),
+      run('REQUESTED', ''),
+      context('SUCCESS'),
+    ],
+  }),
+  // A review without a date spoils what became of it, and leaves its threads.
+  ...known(41, {
+    reviews: { nodes: [review('APPROVED', 'first-reviewer', null)] },
+    threads: { nodes: threadsOf(0, 1) },
+  }),
   ...shown(POND, 21, {
     closedAt: '2026-07-14T18:00:00Z',
     mergeStateStatus: 'UNKNOWN',
     mergeable: 'UNKNOWN',
     mergedAt: '2026-07-14T18:00:00Z',
+    reviewDecision: 'APPROVED',
     state: 'MERGED',
     statusCheckRollup: [run('COMPLETED', 'CANCELLED')],
   }),
@@ -318,21 +399,32 @@ export const FIRST: Files = {
     statusCheckRollup: [context('ERROR'), context('SUCCESS')],
   }),
   ...known(24, { events: { nodes: [event('ClosedEvent', 'gardener', '2026-07-14T18:00:00Z')] } }),
-  ...shown(POND, 31, { statusCheckRollup: [run('COMPLETED', 'ACTION_REQUIRED'), context('PENDING')] }),
+  ...shown(POND, 31, {
+    mergeStateStatus: 'UNSTABLE',
+    statusCheckRollup: [run('COMPLETED', 'ACTION_REQUIRED'), context('PENDING')],
+  }),
   // Two things at one moment, which GitHub gives in two lists.
   ...known(31, {
     events: { nodes: [event('ReadyForReviewEvent', 'gardener', '2026-07-12T08:00:00Z')] },
     reviews: {
       nodes: [
         review('CHANGES_REQUESTED', 'second-reviewer', '2026-07-12T08:00:00Z'),
+        review('APPROVED', 'third-reviewer', '2026-07-12T08:00:00Z'),
         review('APPROVED', 'first-reviewer', '2026-07-12T08:00:00Z'),
       ],
     },
   }),
+  // A word that nobody knows, and a title that is no text.
+  ...shown(POND, 8, { mergeable: 'LATER' }),
+  ...spoilt(shown(POND, 9)),
   // It moved to another repository, and GitHub follows it there.
   ...shown('synthetic-gardens/lake', 18),
   ...shown(POND, 20, { state: 'QUEUED' }),
-  ...shown(POND, 28, { closedAt: 'yesterday', createdAt: 'last week', statusCheckRollup: [run('QUEUED', '')] }),
+  // As long as an answer may be.
+  ...padded(
+    shown(POND, 28, { closedAt: 'yesterday', createdAt: 'last week', statusCheckRollup: [run('QUEUED', '')] }),
+    READ,
+  ),
 };
 
 /**
@@ -341,10 +433,17 @@ export const FIRST: Files = {
  * comes before the others is left to chance.
  */
 export const LATER: Files = {
-  ...found('synthetic-gardens', 'mine', POND, [5]),
-  ...found('synthetic-fields', 'mine', BARLEY, [42]),
-  ...found('synthetic-gardens', 'team', POND, []),
-  ...found('synthetic-gardens', 'asked', POND, []),
+  // One of the merged ones has lost its reviews. All that happened to the other one is known, as before.
+  ...known(1, { events: { nodes: [event('ReadyForReviewEvent', 'gardener', '2026-07-11T08:00:00Z')] } }),
+  ...shown(REED, 1, {
+    closedAt: '2026-07-15T10:18:00Z',
+    mergedAt: '2026-07-15T10:18:00Z',
+    state: 'MERGED',
+  }),
+  ...found('synthetic-gardens', 'mine', [POND, 5]),
+  ...found('synthetic-fields', 'mine', [BARLEY, 42]),
+  ...found('synthetic-gardens', 'team'),
+  ...found('synthetic-gardens', 'asked'),
   ...shown(POND, 1, {
     closedAt: '2026-07-15T10:18:00Z',
     mergedAt: '2026-07-15T10:18:00Z',
@@ -355,21 +454,49 @@ export const LATER: Files = {
     mergedAt: '2026-07-15T10:18:00Z',
     state: 'MERGED',
   }),
+  // It may be opened again.
+  ...shown(POND, 3, { closedAt: '2026-07-15T10:18:00Z', state: 'CLOSED' }),
   ...known(22),
   ...shown(POND, 5, { statusCheckRollup: [run('WAITING', ''), run('COMPLETED', 'SUCCESS')] }),
   ...known(5),
-  ...shown(BARLEY, 42, { statusCheckRollup: [context('EXPECTED')] }),
+  ...shown(BARLEY, 42, { mergeStateStatus: 'HAS_HOOKS', statusCheckRollup: [context('EXPECTED')] }),
   ...known(42),
   ...shown(APPLES, 32),
   ...known(32),
 };
 export const NO_LONGER_SHOWN = ['<work>/gh/2.json'];
 
+/** Nobody named a login. The one in use has pull requests of its own, and is asked for a review of a draft. */
+export const WITHOUT_LOGINS: Files = {
+  ...configuration({}),
+  ...said('mine.json', [listed(APPLES, 34)]),
+  ...said('asked.json', [listed(APPLES, 35, true)]),
+  ...shown(APPLES, 34, { isCrossRepository: null, mergeStateStatus: null, mergeable: null, reviewDecision: null }),
+  ...known(34),
+  ...shown(APPLES, 35, { isDraft: true, mergeStateStatus: 'DRAFT' }),
+  ...known(35),
+  // The one that was closed is open again.
+  ...shown(POND, 3),
+};
+/** More logins without a token than there is room for in what is said of a run, and none is in use. */
+export const MANY_LOGINS: Files = {
+  ...configuration({
+    github: {
+      accounts: Array.from({ length: 20 }, (_, index) => ({
+        ghUser: `nobody-${index}`,
+        host: 'github.com',
+        owner: `synthetic-owner-${index}`,
+      })),
+    },
+  }),
+  ...said('nobody', ''),
+};
 export const SIGNED_OUT: Files = said('signed-out', '');
 export const REJECTED: Files = {
   // It tells people why, and nothing else.
   ...said('synthetic-gardens/failed.json', ''),
-  ...said('synthetic-fields/mine.json', [listed(BARLEY, 43), { ...listed(BARLEY, 44), url: address(44) }]),
+  ...said('synthetic-fields/mine.json', [listed(BARLEY, 43)]),
+  ...said('synthetic-fields/asked.json', [listed(BARLEY, 45), { ...listed(BARLEY, 44), url: address(44) }]),
   ...said('rejected', ''),
   ...said('rejected.json', about('401')),
 };
@@ -380,7 +507,8 @@ const upTo = (first: number, count: number): readonly number[] =>
 
 /** With those that are followed more than are looked at in one run. Those of Desktop come before those of the report. */
 export const MANY_SESSIONS: Files = {
-  ...linking(1, '2026-07-14T09:01:07.123Z', [address(32, APPLES)]),
+  // The one behind the other has the same login.
+  ...linking(1, '2026-07-14T09:01:07.123Z', [address(32, APPLES), address(34, APPLES)]),
   ...linking(
     2,
     '2026-07-14T09:00:07.123Z',
@@ -395,13 +523,16 @@ export const MANY_SESSIONS: Files = {
 };
 /** Nobody can be reached, though a search gives as many as it can. There is no place for these. */
 export const OFFLINE: Files = {
-  ...found('synthetic-gardens', 'mine', POND, upTo(100, 50)),
-  ...found('synthetic-gardens', 'asked', POND, [3]),
-  ...found('synthetic-fields', 'mine', BARLEY, []),
+  ...found('synthetic-gardens', 'mine', [POND, ...upTo(100, 50)]),
+  ...found('synthetic-gardens', 'asked', [POND, 3]),
+  ...found('synthetic-fields', 'mine'),
+  ...found('synthetic-fields', 'asked'),
   ...said('offline', ''),
 };
 export const NO_LONGER_REJECTED = ['<work>/gh/synthetic-gardens/failed.json'];
 export const NO_LONGER_OFFLINE = ['<work>/gh/offline'];
+/** From then on every login is taken again. */
+export const ANSWERING_AGAIN = [...NO_LONGER_OFFLINE, '<work>/gh/rejected', '<work>/gh/rejected.json'];
 
 /** Pull requests of an owner that has this login. Somebody worked on two of the first owner. */
 const slowly = (ghUser: string, repository: string): Members => ({
@@ -416,19 +547,21 @@ export const SLOW: Files = {
     address(33, APPLES),
     `https://git.example.com/${POND}/pull/23`,
   ]),
-  ...found('synthetic-gardens', 'mine', POND, [1, 2]),
+  ...found('synthetic-gardens', 'mine', [POND, 1, 2]),
+  ...shown(POND, 1),
 };
 /** Those of the first owner are asked about as the login in use from now on, and the second owner is another one. */
 export const SLOW_AS_OTHERS: Files = {
   ...configuration({ github: { accounts: [slowly('Farmer', BARLEY)] } }),
-  ...found('Synthetic-Fields', 'mine', BARLEY, [41, 42]),
-  ...found('Synthetic-Fields', 'asked', BARLEY, []),
-  ...found('Synthetic-Fields', 'team', BARLEY, []),
+  ...found('Synthetic-Fields', 'mine', [BARLEY, 41, 42]),
+  ...found('Synthetic-Fields', 'asked'),
+  ...found('Synthetic-Fields', 'team'),
   ...shown(BARLEY, 41),
 };
 /**
- * It never gives the token of one login, and answers another one neither its second search nor what its first pull request
- * looks like. Later it says neither why it does not show a pull request nor what became of another one.
+ * It never gives the token of one login. It leaves the second search of another one without an answer, and says too late
+ * what the first pull request of that one looks like. Later it says neither why it does not show a pull request nor what
+ * became of another one.
  */
 export const slowGithub: ToolBehaviour = {
   answers: [
@@ -440,8 +573,10 @@ export const slowGithub: ToolBehaviour = {
     told({ asked: ['user-review-requested:@me'], stdoutOf: '/work/gh/<argument after --owner>/asked.json' }),
     told({ asked: ['--review-requested=@me'], stdoutOf: '/work/gh/<argument after --owner>/team.json' }),
     told({ asked: ['search', 'prs'], stays: true, stdout: '[' }),
+    told({ afterMs: 11_500, asked: ['view', '1'], stdoutOf: '/work/gh/1.json' }),
     told({ asked: ['view', '32'], code: 1 }),
-    told({ asked: ['view', '41'], stdoutOf: '/work/gh/41.json' }),
+    // It takes its time, and is waited for.
+    told({ afterMs: 5000, asked: ['view', '41'], stdoutOf: '/work/gh/41.json' }),
     told({ asked: ['view', '42'], code: 1, stdout: 'No default remote repository\n' }),
     told({ asked: ['pr', 'view'], stays: true, stdout: '{' }),
     told({ asked: ['api'], stays: true, stdout: '{' }),

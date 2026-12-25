@@ -3,7 +3,7 @@ import { type Conversation, type Observation, recordOf, valueAt } from '../repla
 import type { Case } from '../replay/replay';
 import { ALL_SOURCES, reasonIn, sourceStateIn } from './collections';
 import { pick, type Row, rowsOf } from './projections';
-import { TOKENS } from './synthetic-github';
+import { REED, TOKENS } from './synthetic-github';
 
 export const SOURCE = 'github.pull-requests';
 const TABLE = 'pull_request_observations';
@@ -16,8 +16,16 @@ export const LEFT_TO_CHANCE = [`${TABLE}.id`];
 /** Five minutes after the action before it. */
 export const pass = (number: number): string => new Date(Date.UTC(2026, 6, 15, 10, number * 5)).toISOString();
 
-/** The same number means another pull request on another host. */
-const nameOf = ({ host, number }: Row): string => (host === 'github.com' ? `${number}` : `${number} of ${host}`);
+const OF_REED = /(?:^|\/)reed$/;
+/** The one of the other repository that has the number of the first one. */
+export const REEDS = `1 of ${REED}`;
+/** The same number means another pull request on another host, and in the repository that has the numbers of another one. */
+const nameOf = ({ host, number, repository }: Row): string => {
+  if (host !== 'github.com') {
+    return `${number} of ${host}`;
+  }
+  return OF_REED.test(`${repository}`) ? `${number} of ${REED}` : `${number}`;
+};
 
 /** What an action found of each pull request, by its number. */
 export const foundIn = (observation: Observation, action: string): Readonly<Record<string, Row>> => {
@@ -48,14 +56,26 @@ export const surroundingsOf = ({ requests }: Conversation): Row =>
   (requests.find(({ method }) => method === 'started')?.parameters ?? {}) as Row;
 
 export const wordsOf = ({ arguments: given }: Conversation): string => given.join(' ');
-/** What `gh` can be asked, each with the word of its arguments that says which pull request is meant. */
-export const QUESTIONS = {
-  refused: /^api repos\/\S+\/pulls\/(\d+)$/,
-  searched: /^search prs (\S+)/,
-  secrets: /^auth token (?:--user (\S+))?/,
-  seen: /^pr view (\d+)/,
-  told: /^api graphql .*number=(\d+)$/,
+/** What `gh` can be asked, each with the words of its arguments that say what is meant. */
+const QUESTIONS = {
+  refused: /^api repos\/(?<repository>\S+)\/pulls\/(?<number>\d+)$/,
+  searched: /^search prs (?<search>\S+)/,
+  secrets: /^auth token (?:--user (?<login>\S+))?/,
+  seen: /^pr view (?<number>\d+) --repo (?<repository>\S+)/,
+  told: /^api graphql .*name=(?<repository>\S+) -F number=(?<number>\d+)$/,
 };
+/** What is asked about when it is this question: a search, a login or a pull request. */
+const aboutOf = (asked: RegExp, words: string): string | undefined => {
+  const groups = asked.exec(words)?.groups;
+  if (groups === undefined) {
+    return;
+  }
+  const { login = 'of the login in use', number, repository = '', search = login } = groups;
+  return number === undefined ? search : nameOf({ host: 'github.com', number, repository });
+};
+/** The pull request that a call is about, or nothing for a call about none. */
+export const pullRequestOf = (call: Conversation): string | undefined =>
+  [QUESTIONS.refused, QUESTIONS.seen, QUESTIONS.told].flatMap((asked) => aboutOf(asked, wordsOf(call)) ?? [])[0];
 /** What one login asks. Whether it asks one thing after another is nobody's promise. */
 const askedAs = (login: string, calls: readonly Conversation[]): Row => {
   const words = calls.filter((call) => loginOf(call) === login).map(wordsOf);
@@ -64,9 +84,8 @@ const askedAs = (login: string, calls: readonly Conversation[]): Row => {
       .map(([question, asked]) => [
         question,
         words
-          .flatMap((given) => asked.exec(given)?.slice(1, 2) ?? [])
-          .map((about = 'of the login in use') => about)
-          .sort((left, right) => Number(left) - Number(right) || left.localeCompare(right))
+          .flatMap((given) => aboutOf(asked, given) ?? [])
+          .sort((left, right) => Number.parseInt(left, 10) - Number.parseInt(right, 10) || left.localeCompare(right))
           .join(' '),
       ])
       .filter(([, about]) => about !== ''),

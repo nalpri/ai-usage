@@ -6,7 +6,7 @@
  * which of several tasks of one instant is asked about first is drawn at random by the reference.
  */
 import type { JsonValue } from '../digest';
-import { type Action, type Conversation, type Observation, recordOf } from '../replay/action';
+import { type Action, type Observation, recordOf } from '../replay/action';
 import type { Scenario } from '../replay/replay';
 import { allowing, asking, collecting, reportBetween } from './collections';
 import { pick, type Row } from './projections';
@@ -26,7 +26,8 @@ import {
   OTHER_HOST,
   outcomesIn,
   pass,
-  QUESTIONS,
+  pullRequestOf,
+  REEDS,
   SOURCE,
   saidOf,
   surroundingsOf,
@@ -45,23 +46,26 @@ import {
   FAILING,
   FIRST,
   LATER,
+  MANY_LOGINS,
   NO_LONGER_SHOWN,
   POND,
+  REED,
   readingGithub,
   SLOW,
   SLOW_AS_OTHERS,
   slowGithub,
   TOKENS,
+  WITHOUT_LOGINS,
 } from './synthetic-github';
 
 const DESKTOP = 'claude.desktop-sessions';
 const POLICY = '<home>/.config/ai-usage/config.json';
 
 /** The actions after tasks began to follow pull requests. */
-const FOLLOWING = ['later', 'disable', 'disabled', 'enable', 'switched off'];
+const FOLLOWING = ['later', 'disable', 'disabled', 'enable', 'switched off', 'without logins', 'many logins'];
 
-/** Pull requests about which all is asked that can be, and `0` for what is asked about none. */
-const ONE_OF_EACH = [0, 32, 41];
+/** Pull requests about which all is asked that can be. */
+const ONE_OF_EACH = ['32', '41'];
 
 const VIEWED = [
   'state,isDraft,reviewDecision,createdAt,closedAt,mergedAt,mergeable,mergeStateStatus,updatedAt,title,url',
@@ -95,6 +99,9 @@ const SURROUNDINGS = {
   directory: '/work',
 };
 
+const FOLLOWED = { seen: '2 3 4 5 6 21 24 31 32 34 35 41 42', told: '3 4 5 6 21 24 31 32 34 35 41 42' };
+const upTo = (count: number): readonly number[] => Array.from({ length: count }, (_, index) => index);
+const NO_TOKEN = 'gh has no stored account token';
 const caseId = (name: string): string => `collection.pull-requests/${name}`;
 
 const WHAT_GITHUB_SAYS = [
@@ -182,13 +189,15 @@ export const collectionPullRequests: Scenario = {
           title: `é${'t'.repeat(254)}\ufffd`,
           unresolved_review_threads: 2,
         }),
+        // It has the number of the one before, and nothing else of it.
+        [REEDS]: shown(1, { unresolved_review_threads: 0, url: `https://github.com/${REED}/pull/1` }),
         2: shown(2, {
           checks_rollup: 'pending',
           cross_repository: 1,
           draft: 1,
           merge_state_status: 'DRAFT',
           mergeable: 'UNKNOWN',
-          unresolved_review_threads: 0,
+          outcome_message: 'Review threads unavailable: incomplete review thread connection',
         }),
         // One check failed, whatever the others will say.
         3: shown(3, {
@@ -198,13 +207,25 @@ export const collectionPullRequests: Scenario = {
           review_decision: 'CHANGES_REQUESTED',
         }),
         4: shown(4, {
+          checks_rollup: 'failure',
           merge_state_status: 'DIRTY',
           mergeable: 'CONFLICTING',
           outcome_message: `${NO_THREADS}; ${NO_HISTORY}`,
           review_decision: 'REVIEW_REQUIRED',
         }),
-        6: shown(6, { unresolved_review_threads: 100 }),
-        21: shown(21, { ...MERGED, checks_rollup: 'failure', merge_state_status: 'UNKNOWN', mergeable: 'UNKNOWN' }),
+        6: shown(6, {
+          cross_repository: 1,
+          merge_state_status: 'BEHIND',
+          title: 't'.repeat(256),
+          unresolved_review_threads: 100,
+        }),
+        21: shown(21, {
+          ...MERGED,
+          checks_rollup: 'failure',
+          merge_state_status: 'UNKNOWN',
+          mergeable: 'UNKNOWN',
+          review_decision: 'APPROVED',
+        }),
         22: shown(22, { ...MERGED, checks_rollup: 'failure', outcome_message: NO_HISTORY }),
         24: shown(24, { checks_rollup: 'failure', closed_at: '2026-07-14T18:00:00.000Z', state: 'CLOSED' }),
         28: shown(28, {
@@ -212,8 +233,15 @@ export const collectionPullRequests: Scenario = {
           created_at: null,
           outcome_message: `${NO_THREADS}; ${NO_HISTORY}; Invalid lifecycle dates: createdAt, closedAt`,
         }),
-        31: shown(31, { checks_rollup: 'pending', unresolved_review_threads: 0 }),
-        41: shown(41, { unresolved_review_threads: 0, url: `https://github.com/${BARLEY}/pull/41` }),
+        31: shown(31, { checks_rollup: 'pending', merge_state_status: 'UNSTABLE', unresolved_review_threads: 0 }),
+        41: shown(41, {
+          updated_at: '2026-07-14T18:30:00.250Z',
+          merge_state_status: 'SOON',
+          outcome_message: 'Status history unavailable: invalid review connection',
+          review_decision: 'LATER',
+          unresolved_review_threads: 1,
+          url: `https://github.com/${BARLEY}/pull/41`,
+        }),
       },
       id: caseId('what-github-says'),
       project: (observation) =>
@@ -223,53 +251,78 @@ export const collectionPullRequests: Scenario = {
     },
     {
       expected: {
-        1: {
-          complete: true,
-          items: [
-            '2026-07-11T08:00:00 ready-for-review by gardener',
-            '2026-07-12T08:00:00 changes-requested by first-reviewer',
-            '2026-07-13T08:00:00 approved by second-reviewer',
-          ],
+        // What is no longer said of it is forgotten, and one that is closed may be opened again.
+        later: {
+          1: { complete: true, items: ['2026-07-11T08:00:00 ready-for-review by gardener'] },
+          3: ['OPEN', 'CLOSED', 'CLOSED', 'OPEN'],
         },
-        // Whoever did it has no login any more.
-        2: { complete: true, items: ['2026-07-11T08:00:00 converted-to-draft by null'] },
-        3: {
-          complete: false,
-          items: Array.from(
-            { length: 30 },
-            (_, index) => `2026-07-11T08:00:${10 + index} ${index % 2 === 0 ? 'closed' : 'reopened'} by gardener`,
-          ),
-        },
-        4: null,
-        6: {
-          complete: false,
-          items: Array.from(
-            { length: 50 },
-            (_, index) =>
+        first: {
+          1: {
+            complete: true,
+            items: [
+              '2026-07-11T08:00:00 ready-for-review by gardener',
+              '2026-07-12T08:00:00 changes-requested by first-reviewer',
+              '2026-07-13T08:00:00 approved by second-reviewer',
+            ],
+          },
+          // As many as are kept, those of one moment by their kind.
+          [REEDS]: {
+            complete: true,
+            items: Array.from({ length: 50 }, (_, index) => [
               `2026-07-11T08:00:${10 + index} changes-requested by ${index === 0 ? null : 'first-reviewer'}`,
-          ),
+              ...(index < 30
+                ? [`2026-07-11T08:00:${10 + index} ${index % 2 === 0 ? 'closed' : 'reopened'} by gardener`]
+                : []),
+            ]).flat(),
+          },
+          // Whoever did it has no login any more.
+          2: { complete: true, items: ['2026-07-11T08:00:00 converted-to-draft by null'] },
+          3: {
+            complete: false,
+            items: Array.from(
+              { length: 30 },
+              (_, index) => `2026-07-11T08:00:${10 + index} ${index % 2 === 0 ? 'closed' : 'reopened'} by gardener`,
+            ),
+          },
+          4: null,
+          6: {
+            complete: false,
+            items: Array.from(
+              { length: 50 },
+              (_, index) =>
+                `2026-07-11T08:00:${10 + index} changes-requested by ${index === 0 ? null : 'first-reviewer'}`,
+            ),
+          },
+          21: { complete: true, items: [] },
+          22: null,
+          24: { complete: true, items: ['2026-07-14T18:00:00 closed by gardener'] },
+          28: null,
+          31: {
+            complete: true,
+            items: [
+              '2026-07-12T08:00:00 approved by third-reviewer',
+              '2026-07-12T08:00:00 approved by first-reviewer',
+              '2026-07-12T08:00:00 changes-requested by second-reviewer',
+              '2026-07-12T08:00:00 ready-for-review by gardener',
+            ],
+          },
+          // One review has no date.
+          41: null,
         },
-        21: { complete: true, items: [] },
-        22: null,
-        24: { complete: true, items: ['2026-07-14T18:00:00 closed by gardener'] },
-        28: null,
-        31: {
-          complete: true,
-          items: [
-            '2026-07-12T08:00:00 approved by first-reviewer',
-            '2026-07-12T08:00:00 changes-requested by second-reviewer',
-            '2026-07-12T08:00:00 ready-for-review by gardener',
-          ],
-        },
-        41: { complete: true, items: [] },
       },
       id: caseId('what-became-of-them'),
-      project: (observation) =>
-        Object.fromEntries(observedIn(observation, 'first').map(([number, row]) => [number, historyOf(row)])),
+      project: (observation) => ({
+        first: Object.fromEntries(observedIn(observation, 'first').map(([number, row]) => [number, historyOf(row)])),
+        later: {
+          1: historyOf(foundIn(observation, 'later')['1'] ?? {}),
+          3: keptOf(observation, 'without logins', 3).map(({ state }) => state ?? null),
+        },
+      }),
     },
     {
       expected: {
         1: 'gardener author github.com/synthetic-gardens/pond',
+        [REEDS]: `gardener author github.com/${REED}`,
         2: 'gardener author github.com/synthetic-gardens/pond',
         // Asked by name, although the search for the team finds it too.
         3: 'gardener review-requested github.com/synthetic-gardens/pond',
@@ -297,14 +350,22 @@ export const collectionPullRequests: Scenario = {
     },
     {
       expected: {
+        'nobody signed in': [
+          'disabled: host not supported in this version',
+          'unauthenticated: not attempted: gh has no stored token for the active account on github.com',
+        ],
         outcomes: {
+          7: 'network: GitHub returned HTTP 429',
+          8: 'invalid: gh returned an unexpected pull request shape',
+          9: 'invalid: gh output could not be read',
+          10: 'invalid: gh output could not be read',
           11: NOT_FOUND,
           12: 'network: GitHub returned HTTP 403 (forbidden or rate limited)',
           13: 'network: GitHub returned HTTP 502',
           14: 'network: GitHub returned an error without an HTTP status',
           15: 'invalid: gh follow-up REST read returned an unreadable body',
           16: 'invalid: gh pr view failed although the REST read of the same pull request succeeded',
-          17: 'invalid: gh exited 1 with unexpected output',
+          17: 'invalid: gh exited 2 with unexpected output',
           18: 'invalid: gh returned an unexpected pull request shape',
           19: 'invalid: gh output exceeded the size ceiling',
           20: 'invalid: gh returned an unexpected pull request shape',
@@ -315,6 +376,7 @@ export const collectionPullRequests: Scenario = {
       },
       id: caseId('what-cannot-be-told'),
       project: (observation) => ({
+        'nobody signed in': eachOnce(Object.values(outcomesIn(observation, 'many logins') as Row)),
         outcomes: outcomesIn(observation, 'first'),
         told: eachOnce(
           Object.values(foundIn(observation, 'first'))
@@ -330,10 +392,10 @@ export const collectionPullRequests: Scenario = {
           active: { refused: '32', seen: '32' },
           Farmer: { searched: ALL_SEARCHES, seen: '41', told: '41' },
           gardener: {
-            refused: '11 12 13 14 15 16',
+            refused: '7 11 12 13 14 15 16',
             searched: ALL_SEARCHES,
-            seen: '1 2 3 4 6 11 12 13 14 15 16 17 18 19 20 21 22 24 28 31',
-            told: '1 2 3 4 6 21 22 24 28 31',
+            seen: `1 ${REEDS} 2 3 4 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 24 28 31`,
+            told: `1 ${REEDS} 2 3 4 6 21 22 24 28 31`,
           },
           null: EVERY_LOGIN,
         },
@@ -344,16 +406,36 @@ export const collectionPullRequests: Scenario = {
           gardener: {
             refused: '2',
             searched: ALL_SEARCHES,
-            seen: '1 2 3 4 5 6 21 22 31',
-            told: '1 3 4 5 6 21 22 31',
+            seen: `1 ${REEDS} 2 3 4 5 6 21 22 24 31`,
+            told: `1 ${REEDS} 3 4 5 6 21 22 24 31`,
           },
           null: EVERY_LOGIN,
         },
         enable: {
           active: { seen: '32', told: '32' },
           Farmer: { searched: ALL_SEARCHES, seen: '41 42', told: '41 42' },
-          gardener: { refused: '2', searched: ALL_SEARCHES, seen: '2 3 4 5 6 21 31', told: '3 4 5 6 21 31' },
+          gardener: {
+            refused: '2',
+            searched: ALL_SEARCHES,
+            seen: '2 3 4 5 6 21 24 31',
+            told: '3 4 5 6 21 24 31',
+          },
           null: EVERY_LOGIN,
+        },
+        // Nobody named a login, so that all are asked about as the one in use.
+        'without logins': {
+          active: { refused: '2', searched: ALL_SEARCHES, ...FOLLOWED },
+          null: { secrets: 'of the login in use of the login in use' },
+        },
+        'many logins': {
+          null: {
+            secrets: [
+              ...upTo(20)
+                .map((index) => `nobody-${index}`)
+                .sort(),
+              'of the login in use',
+            ].join(' '),
+          },
         },
       },
       id: caseId('which-are-asked-about'),
@@ -362,7 +444,8 @@ export const collectionPullRequests: Scenario = {
     {
       expected: [
         // Those of Desktop, those of the report from its newest Session, and then what each login finds.
-        ...[21, 22, 24, 31, ...FAILING, 28, 1, 2, 6, 3, 4],
+        ...[21, 22, 24, 31, ...FAILING.slice(3), 28, 7, 8, 9],
+        ...[2, REEDS, 1, 6, 3, 4],
         // The one that nobody is asked about, and those of the login in use and of the other one.
         ...[31, 32, 41],
       ],
@@ -370,13 +453,13 @@ export const collectionPullRequests: Scenario = {
       project: (observation) =>
         Object.values(foundIn(observation, 'first'))
           .sort((left, right) => Number(left.id) - Number(right.id))
-          .map(({ number }) => number ?? null),
+          .map(({ number, repository }) => (repository === REED ? REEDS : (number ?? null))),
     },
     {
       expected: {
         questions: [
           `api graphql -f query=${QUERY} -f owner=Synthetic-Fields -f name=barley -F number=41`,
-          'api repos/synthetic-orchard/apples/pulls/32',
+          'api repos/synthetic-orchard/old_apples.js/pulls/32',
           'auth token --hostname github.com',
           'auth token --user Farmer --hostname github.com',
           'auth token --user gardener --hostname github.com',
@@ -402,10 +485,9 @@ export const collectionPullRequests: Scenario = {
       id: caseId('how-gh-is-asked'),
       project: (observation) => {
         const { calls } = recordOf(observation, 'first');
-        const numberOf = (call: Conversation) =>
-          Object.values(QUESTIONS).flatMap((asked) => asked.exec(wordsOf(call))?.slice(1, 2) ?? [])[0];
+        const isShown = (about = ONE_OF_EACH[0]): boolean => ONE_OF_EACH.includes(`${about}`);
         return {
-          questions: eachOnce(calls.filter((call) => ONE_OF_EACH.includes(Number(numberOf(call)) || 0)).map(wordsOf)),
+          questions: eachOnce(calls.filter((call) => isShown(pullRequestOf(call))).map(wordsOf)),
           surroundings: eachOnce(calls.map((call) => ({ ...surroundingsOf(call), GH_TOKEN: loginOf(call) }))),
         };
       },
@@ -430,10 +512,10 @@ export const collectionPullRequests: Scenario = {
     {
       expected: {
         nothing: told('10:00', 0, {}),
-        first: told('10:15', 23, { failed: 11, observed: 11 }),
-        later: told('10:20', 13, { failed: 1, observed: 11 }),
+        first: told('10:15', 28, { failed: 15, observed: 12 }),
+        later: told('10:20', 15, { failed: 1, observed: 13 }),
         disable: {
-          ...told('10:20', 0, { failed: 1, observed: 11 }),
+          ...told('10:20', 0, { failed: 1, observed: 13 }),
           availability: 'not-detected',
           message: 'Collection is disabled.',
           outcome: 'not-run',
@@ -441,19 +523,33 @@ export const collectionPullRequests: Scenario = {
           sessions: '<absent>',
         },
         disabled: {
-          ...told('10:20', 0, { failed: 1, observed: 11 }),
+          ...told('10:20', 0, { failed: 1, observed: 13 }),
           message: 'Collection is disabled.',
           outcome: 'not-run',
           reason: 'policy-disabled',
           sessions: '<absent>',
         },
-        enable: told('10:35', 11, { failed: 1, observed: 9 }),
+        enable: told('10:35', 12, { failed: 1, observed: 10 }),
         'switched off': {
           ...told('10:40', 0, { disabled: 1, message: SWITCHED_OFF }),
           availability: 'not-detected',
           message: SWITCHED_OFF,
           outcome: 'skipped',
           reason: 'policy-disabled',
+        },
+        'without logins': told('10:45', 14, { failed: 1, observed: 12 }),
+        // There is room for so many letters, and for eight warnings.
+        'many logins': {
+          ...told('10:50', 14, {
+            failed: 33,
+            message: upTo(20)
+              .map(() => NO_TOKEN)
+              .join(' ')
+              .slice(0, 512),
+            outcome_code: 'unauthenticated',
+          }),
+          outcome: 'warning',
+          warnings: upTo(8).map(() => ({ code: 'pull-request-discovery-unauthenticated', message: NO_TOKEN })),
         },
       },
       id: caseId('what-a-run-says'),
@@ -498,6 +594,10 @@ export const collectionPullRequests: Scenario = {
     await next('enable', (sequence) => allowing(sequence, SOURCE, true));
     await write(configuration(configured({ enabled: false })));
     await run('switched off');
+    await write(WITHOUT_LOGINS);
+    await run('without logins');
+    await write(MANY_LOGINS);
+    await run('many logins');
   },
   undecided: Object.fromEntries(FOLLOWING.map((action) => [action, LEFT_TO_CHANCE])),
 };
