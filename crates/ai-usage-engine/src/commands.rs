@@ -100,6 +100,8 @@ pub(crate) enum CommandFailure {
     NotPorted,
     /// The file that the command names cannot be read.
     FileNotRead,
+    /// The file is no export of Cursor, or the engine cannot keep a copy of it.
+    ExportNotKept,
     /// The file of another machine is not taken in. The client learns which of the known reasons it is.
     MergeRefused(ErrorCode),
     /// What came out is nothing that a client could read.
@@ -137,6 +139,7 @@ impl CommandFailure {
             Self::MergeRefused(code) => code.message(),
             Self::NotPorted
             | Self::FileNotRead
+            | Self::ExportNotKept
             | Self::NotAnswered
             | Self::ConfigurationRefused(_)
             | Self::NoPublication
@@ -334,6 +337,7 @@ impl Commands {
                     CommandFailure::NotPorted => report::command_failed(turn.command.name(), "not-ported"),
                     CommandFailure::Panicked => report::command_failed(turn.command.name(), "panicked"),
                     CommandFailure::FileNotRead
+                    | CommandFailure::ExportNotKept
                     | CommandFailure::MergeRefused(_)
                     | CommandFailure::NotAnswered
                     | CommandFailure::ConfigurationRefused(_)

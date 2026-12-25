@@ -375,6 +375,37 @@ pub fn answering(outcome: &Value) -> String {
     )
 }
 
+/// What an engine writes after this command.
+pub fn done(command: &str, output: &Value) -> Value {
+    json!({
+        "completion": {
+            "command": command,
+            "commandId": "<command>",
+            "completedAt": GENERATED_AT,
+            "output": output,
+            "state": "succeeded",
+        },
+        "instanceId": INSTANCE,
+        "kind": "command-completed",
+        "protocolVersion": 5,
+        "status": status(),
+    })
+}
+
+/// Keeps what the engine was asked beside its answer.
+pub fn engine_that(machine: &Machine, outcome: &Value) {
+    let record = "printf '%s' \"$1\" > \"$AI_USAGE_TEMP_ROOT/seen\"\n";
+    machine.engine(&format!("{record}{}", answering(outcome)));
+}
+
+/// The command that the engine got, if one was started. The next one is told apart from it.
+pub fn asked(machine: &Machine) -> Option<Value> {
+    let place = machine.at("temporary/seen");
+    let request: Value = serde_json::from_str(&std::fs::read_to_string(&place).ok()?).unwrap();
+    std::fs::remove_file(place).unwrap();
+    Some(request["command"].clone())
+}
+
 /// The entry of a source that was read.
 pub fn source(id: SourceId) -> Value {
     let definition = id.definition();

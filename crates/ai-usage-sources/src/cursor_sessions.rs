@@ -10,31 +10,42 @@
 //!
 //! No Session is ever retired: a conversation that is gone may have been deleted, and what it used was used.
 //!
-//! The exports of its usage that a person can import are not read yet.
+//! An export of its usage, which a person asks Cursor for, has a line for each request to a model, with its tokens and its
+//! price, and does not say which conversation it was of. Where there is one, its requests are given to the conversations by
+//! their dates, and it has the last word on the usage of those.
 
 mod conversation;
+mod earlier;
+mod exports;
 mod folders;
 mod reading;
+mod reconcile;
 
 use std::path::{Path, PathBuf};
 
 use ai_usage_config::harness_paths::HarnessPaths;
 use ai_usage_domain::instant::Instant;
-use ai_usage_domain::usage_row::UsageRow;
+use ai_usage_domain::source_turn::{HeldRow, MAX_TURNS_OF_A_ROW, ReproducedRow, TurnRules};
 use jiff::tz::TimeZone;
 use tokio_util::sync::CancellationToken;
 
 use self::conversation::Conversation;
+use self::earlier::earlier_rows;
+use self::exports::{ExportFile, Exports, merged};
 use self::folders::Folders;
 use self::reading::Reading;
+use self::reconcile::{Session, Windows, reconcile};
 use crate::foreign_database::{self, Unread};
-use crate::input::{HistoryError, go_on};
+use crate::input::{HistoryError, HistoryFault, go_on};
 use crate::known_databases::KnownDatabases;
 use crate::warning::CollectionWarning;
 
 /// Of what [`Reading`] holds and of how it is read. Another number makes the next collection read the database. No price is
 /// kept.
 const CACHE_VERSION: u32 = 1;
+/// Of the way in which the requests of the exports get their keys. The store compares no keys of two versions.
+const KEY_VERSION: u32 = 1;
+const MINUTE_MS: u64 = 60_000;
 /// Little enough for one transaction of the store.
 const ROWS_IN_A_BATCH: usize = 500;
 
@@ -67,6 +78,46 @@ impl CursorPlaces {
     }
 }
 
+/// The files that a person exported, and how their requests become Sessions.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CursorExports {
+    /// In the order in which they are read. The first file that tells of a request is the one that counts.
+    pub files: Vec<PathBuf>,
+    /// Its files are read after them, as the system lists them.
+    pub directory: Option<PathBuf>,
+    /// Whose requests count, in the export of a team.
+    pub user: Option<String>,
+    pub rules: ReconcileRules,
+}
+
+impl CursorExports {
+    /// Whether no export was asked for.
+    pub const fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.directory.is_none()
+    }
+}
+
+/// Which conversation a request belongs to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReconcileRules {
+    /// Two requests of no conversation that are further apart than this belong to two Sessions.
+    pub gap_ms: u64,
+    /// How long after its beginning a conversation still takes a request.
+    pub longest_session_ms: u64,
+    /// How long before the beginning that Cursor wrote down it takes one already.
+    pub lead_ms: u64,
+}
+
+impl Default for ReconcileRules {
+    fn default() -> Self {
+        Self {
+            gap_ms: 5 * MINUTE_MS,
+            longest_session_ms: 60 * MINUTE_MS,
+            lead_ms: 3 * MINUTE_MS,
+        }
+    }
+}
+
 fn first_of(paths: &[PathBuf]) -> Option<&Path> {
     paths.iter().map(PathBuf::as_path).find(|path| path.exists())
 }
@@ -75,7 +126,11 @@ fn first_of(paths: &[PathBuf]) -> Option<&Path> {
 pub struct CursorCollection {
     /// The worst ones first, since a source shows only some of them.
     pub warnings: Vec<CollectionWarning>,
-    conversations: std::vec::IntoIter<Conversation>,
+    /// `None` when no export was used. Then nothing is known of the turns of any row.
+    pub turns: Option<TurnRules>,
+    /// Rows that a collection before this one gave, and whose requests are in others now.
+    pub reproduced: Vec<ReproducedRow>,
+    sessions: std::vec::IntoIter<Session>,
     folders: Vec<String>,
     read_at: Instant,
 }
@@ -83,27 +138,133 @@ pub struct CursorCollection {
 impl CursorCollection {
     /// How many rows are still to come.
     pub fn row_count(&self) -> usize {
-        self.conversations.len()
+        self.sessions.len()
     }
 }
 
 impl Iterator for CursorCollection {
-    type Item = Vec<UsageRow>;
+    type Item = Vec<HeldRow>;
 
-    fn next(&mut self) -> Option<Vec<UsageRow>> {
-        let conversations = self.conversations.by_ref().take(ROWS_IN_A_BATCH);
-        let rows: Vec<UsageRow> = conversations
-            .map(|conversation| conversation.row(&self.folders, self.read_at))
+    fn next(&mut self) -> Option<Vec<HeldRow>> {
+        let sessions = self.sessions.by_ref().take(ROWS_IN_A_BATCH);
+        let rows: Vec<HeldRow> = sessions
+            .map(|session| session.held_row(&self.folders, self.read_at))
             .collect();
         (!rows.is_empty()).then_some(rows)
     }
 }
 
-/// Collects every Session of Cursor. It works for as long as it takes, so it belongs on a thread that may wait.
+impl CursorCollection {
+    /// Of which nothing is known but what the database says.
+    fn of(conversations: Vec<Conversation>, read_at: Instant) -> Self {
+        let sessions: Vec<Session> = conversations.into_iter().map(Session::Conversation).collect();
+        Self {
+            warnings: Vec::new(),
+            turns: None,
+            reproduced: Vec::new(),
+            sessions: sessions.into_iter(),
+            folders: Vec::new(),
+            read_at,
+        }
+    }
+
+    /// Gives them the requests of these exports, and makes Sessions of the others.
+    fn with_requests(
+        conversations: Vec<Conversation>,
+        files: &[ExportFile],
+        rules: ReconcileRules,
+        read_at: Instant,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, HistoryFault> {
+        let windows = Windows::of(&conversations, rules);
+        let requests = merged(files.iter().map(|file| file.turns.as_slice()));
+        let sessions = reconcile(conversations, requests, &windows, rules, cancellation)?;
+        let mut warnings = Vec::new();
+        let of_nobody = sessions.iter().filter_map(Session::of_nobody);
+        let reproduced = earlier_rows(files, of_nobody, &windows, rules, read_at, cancellation);
+        let reproduced = reproduced.unwrap_or_else(|skipped| {
+            warnings.push(skipped);
+            Vec::new()
+        });
+        let without_turns = sessions.iter().filter(|session| session.has_too_many_turns()).count();
+        warnings.extend((without_turns > 0).then(|| CollectionWarning {
+            operation: "cursorCsv.sourceTurnsSkipped",
+            rejected_records: u64::try_from(without_turns).ok(),
+            detail: format!("Sessions of more than {MAX_TURNS_OF_A_ROW} requests"),
+            ..CollectionWarning::default()
+        }));
+        Ok(Self {
+            warnings,
+            turns: Some(TurnRules {
+                key_version: KEY_VERSION,
+                lead_ms: rules.lead_ms,
+            }),
+            reproduced,
+            sessions: sessions.into_iter(),
+            folders: Vec::new(),
+            read_at,
+        })
+    }
+}
+
+/// What the exports of a collection tell.
+#[derive(Default)]
+struct Requests {
+    /// `None` when nothing is to be done with them: no export was asked for, or it has to wait.
+    files: Option<Vec<ExportFile>>,
+    refused_lines: u64,
+    warnings: Vec<CollectionWarning>,
+}
+
+fn requests_of(
+    exports: &CursorExports,
+    zone: &TimeZone,
+    is_database_read: bool,
+    cancellation: &CancellationToken,
+) -> Requests {
+    if exports.is_empty() {
+        return Requests::default();
+    }
+    let Exports {
+        files,
+        missing,
+        refused_lines,
+    } = match Exports::read(exports, zone, cancellation) {
+        Ok(found) => found,
+        Err(unusable) => {
+            return Requests {
+                warnings: vec![unusable],
+                ..Requests::default()
+            };
+        }
+    };
+    let missing = missing.iter().map(|path| CollectionWarning {
+        operation: "cursorCsv.input",
+        detail: format!("the exports of Cursor: {} does not exist", path.display()),
+        ..CollectionWarning::default()
+    });
+    let mut warnings: Vec<CollectionWarning> = missing.collect();
+    // Each request would become a Session of nobody, beside the one in the store that has it.
+    warnings.extend((!is_database_read).then(|| CollectionWarning {
+        operation: "cursorCsv.deferred",
+        detail: "the exports of Cursor wait for its database".to_owned(),
+        ..CollectionWarning::default()
+    }));
+    Requests {
+        files: is_database_read.then_some(files),
+        refused_lines,
+        warnings,
+    }
+}
+
+/// Collects every Session of Cursor. A date of an export that names no zone is one of `zone`. It works for as long as it
+/// takes, so it belongs on a thread that may wait.
 ///
-/// It fails when it is cancelled, and never otherwise: a database that cannot be read is a warning.
+/// It fails when it is cancelled, and never otherwise: a database or an export that cannot be read is a warning.
 pub fn collect(
     places: &CursorPlaces,
+    exports: &CursorExports,
+    zone: &TimeZone,
     now: Instant,
     cancellation: &CancellationToken,
 ) -> Result<CursorCollection, HistoryError> {
@@ -111,45 +272,48 @@ pub fn collect(
     // Nothing that is kept depends on the zone of a date, as Cursor writes none.
     let mut known = KnownDatabases::open(&places.cache, CACHE_VERSION, &TimeZone::UTC, database.is_some());
     let mut warnings = Vec::new();
-    let mut reading = None;
+    let mut reading = Some(Reading::of_nothing(now));
     if let Some(database) = database {
         // What failed there may not fail the next time, and nothing of the database tells.
         let is_whole = |reading: &Reading| reading.unread_folders.is_empty();
-        match known.reading_of(database, now, is_whole, |path| read(path, places, now, cancellation)) {
-            Ok(found) => reading = Some(found),
-            Err(unread) => warnings.push(CollectionWarning {
-                operation: unread.operation(),
-                detail: format!("the database {}: {unread}", database.display()),
-                ..CollectionWarning::default()
-            }),
-        }
+        reading = match known.reading_of(database, now, is_whole, |path| read(path, places, now, cancellation)) {
+            Ok(found) => Some(found),
+            Err(unread) => {
+                warnings.push(CollectionWarning {
+                    operation: unread.operation(),
+                    detail: format!("the database {}: {unread}", database.display()),
+                    ..CollectionWarning::default()
+                });
+                None
+            }
+        };
     }
+    let is_database_read = reading.is_some();
     // A database that cannot be read says nothing of the one before it, which may be the one to read again.
-    known.finish(|path| reading.is_some() && database != Some(path));
-    // Whatever failed, it may have failed for that.
-    go_on(cancellation).map_err(|fault| fault.at(&places.cache))?;
-    let Some(reading) = reading else {
-        return Ok(CursorCollection {
-            warnings,
-            conversations: Vec::new().into_iter(),
-            folders: Vec::new(),
-            read_at: now,
-        });
-    };
+    known.finish(|path| is_database_read && database != Some(path));
     let Reading {
         at: read_at,
         conversations,
         folders,
-        refused_records,
+        mut refused_records,
         folders_beyond,
         unread_folders,
-    } = reading;
+    } = reading.unwrap_or_else(|| Reading::of_nothing(now));
     warnings.extend(folders_beyond.map(|detail| CollectionWarning {
         operation: "cursor.workspaceStorage",
         detail,
         ..CollectionWarning::default()
     }));
     warnings.extend(unread_folders);
+    let requests = requests_of(exports, zone, is_database_read, cancellation);
+    refused_records += requests.refused_lines;
+    warnings.extend(requests.warnings);
+    let collection = match requests.files {
+        None => CursorCollection::of(conversations, read_at),
+        Some(files) => CursorCollection::with_requests(conversations, &files, exports.rules, read_at, cancellation)
+            .map_err(|fault| fault.at(&places.cache))?,
+    };
+    warnings.extend(collection.warnings);
     warnings.extend((refused_records > 0).then(|| CollectionWarning {
         operation: "metricValidation",
         rejected_records: Some(refused_records),
@@ -157,12 +321,13 @@ pub fn collect(
         ..CollectionWarning::default()
     }));
     // It costs nothing but time.
-    warnings.extend(known.warning());
+    warnings.extend(known.warning().filter(|_| is_database_read));
+    // Whatever failed, it may have failed for that.
+    go_on(cancellation).map_err(|fault| fault.at(&places.cache))?;
     Ok(CursorCollection {
         warnings,
-        conversations: conversations.into_iter(),
         folders,
-        read_at,
+        ..collection
     })
 }
 
@@ -191,7 +356,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::input::HistoryFault;
 
     /// The databases of the tests are written now, and what was read of them is to be kept.
     fn long_after() -> Instant {
@@ -253,14 +417,41 @@ mod tests {
         }
 
         fn collect(&self, cancellation: &CancellationToken) -> Result<CursorCollection, HistoryError> {
-            collect(&self.places, long_after(), cancellation)
+            let exports = CursorExports::default();
+            collect(&self.places, &exports, &TimeZone::UTC, long_after(), cancellation)
         }
 
         /// The price of its only Session, collected so many hours after the moment of the other tests.
         fn price_after(&self, hours: i64) -> f64 {
             let now = Instant::from_ms(long_after().ms() + hours * 3_600_000).unwrap();
-            let mut rows = collect(&self.places, now, &CancellationToken::new()).unwrap().flatten();
-            rows.next().unwrap().cost_approx
+            let exports = CursorExports::default();
+            let found = collect(&self.places, &exports, &TimeZone::UTC, now, &CancellationToken::new());
+            found.unwrap().flatten().next().unwrap().row.cost_approx
+        }
+
+        /// With an export of so many requests of one token, a millisecond after each other.
+        fn collected_with_export(&self, requests: usize, note: &str) -> CursorCollection {
+            let path = self.database().with_file_name("a.csv");
+            let columns = "Date,User,Kind,Model,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost,Note";
+            let mut text = format!("{columns}\n");
+            for index in 0..requests {
+                let (minute, second, millisecond) = (index / 60_000, index / 1000 % 60, index % 1000);
+                let date = format!("2026-07-14T08:{minute:02}:{second:02}.{millisecond:03}Z");
+                text.push_str(&format!("{date},u,Included,gpt-5,0,1,0,0,0,{note}\n"));
+            }
+            fs::write(&path, text).unwrap();
+            let exports = CursorExports {
+                files: vec![path],
+                ..CursorExports::default()
+            };
+            collect(
+                &self.places,
+                &exports,
+                &TimeZone::UTC,
+                long_after(),
+                &CancellationToken::new(),
+            )
+            .unwrap()
         }
 
         fn collected(&self) -> CursorCollection {
@@ -273,7 +464,7 @@ mod tests {
         }
 
         fn projects(&self) -> Vec<String> {
-            self.collected().flatten().map(|row| row.project).collect()
+            self.collected().flatten().map(|held| held.row.project).collect()
         }
     }
 
@@ -285,6 +476,32 @@ mod tests {
         assert_eq!(found.row_count(), 1);
         assert_eq!(found.next().unwrap().len(), 1);
         assert!(found.next().is_none());
+    }
+
+    /// The application takes in 64 MiB, and a line of it may have 32.
+    #[test]
+    fn a_large_export_of_long_lines_is_read_whole() {
+        const LINES: usize = 33;
+        let home = Home::with_sessions(1);
+        let found = home.collected_with_export(LINES, &"a".repeat(1 << 20));
+        assert!(found.warnings.is_empty());
+        let tokens = found.flatten().map(|held| held.row.tok_in);
+        // One of them is of the conversation.
+        assert_eq!(tokens.sum::<u64>(), 1 + LINES as u64);
+    }
+
+    #[test]
+    fn as_many_requests_as_the_store_remembers_of_a_row_are_told() {
+        for (count, told, warnings) in [
+            (MAX_TURNS_OF_A_ROW, MAX_TURNS_OF_A_ROW, 0),
+            (MAX_TURNS_OF_A_ROW + 1, 0, 1),
+        ] {
+            let found = Home::with_sessions(1).collected_with_export(count, "");
+            assert_eq!(found.warnings.len(), warnings);
+            // The one of the conversation comes first.
+            let HeldRow { row, turns } = found.flatten().last().unwrap();
+            assert_eq!((row.calls, turns.len()), (count as u64, told));
+        }
     }
 
     #[test]
@@ -397,7 +614,7 @@ mod tests {
         );
         let found = home.collected();
         assert_eq!(found.folders, ["/work/b", "/work/c"]);
-        let projects: Vec<_> = found.flatten().map(|row| row.project).collect();
+        let projects: Vec<_> = found.flatten().map(|held| held.row.project).collect();
         assert_eq!(projects, ["b", "c", "c"]);
     }
 
@@ -446,7 +663,7 @@ mod tests {
         };
         home.write(&record("last", 8_640_000_000_000_000));
         home.write(&record("later", 8_640_000_000_000_001));
-        let dates: Vec<_> = home.collected().flatten().map(|row| row.date).collect();
+        let dates: Vec<_> = home.collected().flatten().map(|held| held.row.date).collect();
         assert_eq!(dates, [None, Instant::from_ms(8_640_000_000_000_000), None]);
     }
 
@@ -467,7 +684,15 @@ mod tests {
     fn a_home_without_cursor_stays_as_it_is() {
         let directory = TempDir::new().unwrap();
         let places = CursorPlaces::below(directory.path());
-        let found = collect(&places, long_after(), &CancellationToken::new()).unwrap();
+        let exports = CursorExports::default();
+        let found = collect(
+            &places,
+            &exports,
+            &TimeZone::UTC,
+            long_after(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
         assert_eq!((found.row_count(), found.warnings), (0, Vec::new()));
         assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
     }

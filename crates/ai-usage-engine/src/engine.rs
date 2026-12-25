@@ -34,6 +34,7 @@ use crate::configuration::{Configuration, ConfigurationWriter};
 use crate::control::{Control, ControlServer};
 use crate::executor::Executor;
 use crate::handed_files::HandedFiles;
+use crate::kept_exports::KeptExports;
 use crate::merges::Merges;
 use crate::own_machine::OwnMachine;
 use crate::publication::Publisher;
@@ -369,6 +370,11 @@ impl Runtime {
         });
         let recovered = unless_stuck(stopping, recovered).await.ok_or(StartupFailure::Unnamed)?;
         recovered.map_err(|error| of_store(Phase::Recovery, &error))?;
+        // They may have come with the rights that a backup or another machine gave them.
+        let kept = KeptExports::of(&paths.installation);
+        let exports = kept.clone();
+        let repairing = blocking(stopping, move || kept.make_private());
+        finished(repairing.await, Phase::Recovery)?;
         let (places, opened) = (paths.clone(), store.clone());
         let logs = environment.get(LOG_DIRECTORY).map(PathBuf::from);
         let removing = blocking(stopping, move || {
@@ -441,6 +447,7 @@ impl Runtime {
         let executor = Arc::new(Executor {
             board: Arc::clone(&board),
             configuration: ConfigurationWriter::new(*clock, ConfigFiles::of(paths)),
+            exports,
             merges: Merges {
                 clock: *clock,
                 database: paths.database.clone(),

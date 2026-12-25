@@ -47,8 +47,8 @@ impl PublicationFailure {
     pub(crate) const fn told(self) -> Option<&'static str> {
         match self {
             Self::TooLarge => Some(
-                "The stored Sessions are more than a usage report can have, which is 50,000 Sessions and 128 MiB. \
-                 No new report is published until there are fewer.",
+                "The stored Sessions are more than a usage report can have, which is 50,000 Sessions, 128 MiB \
+                 and a count of 9,007,199,254,740,991. No new report is published until there are fewer.",
             ),
             Self::Failed => None,
         }

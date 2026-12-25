@@ -110,7 +110,7 @@ for (const [address, message] of NOT_ANSWERED) {
 }
 
 for (const way of ['by its address', 'by a link'] as const) {
-  test(`Sync, reached ${way}, says that this server takes in no exports of Cursor yet`, async ({ page }) => {
+  test(`Sync, reached ${way}, takes in no file while no engine runs`, async ({ page }) => {
     const seen = troubles(page);
     if (way === 'by a link') {
       await page.goto('/quotas');
@@ -119,7 +119,6 @@ for (const way of ['by its address', 'by a link'] as const) {
       await page.goto('/sync');
     }
     await expect(page.getByRole('region', { name: 'Machine fleet' })).toContainText('Current machine');
-    await expect(page.getByText('This server does not import Cursor exports yet.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Export current machine' })).toBeEnabled();
     for (const name of [IMPORT_OF_A_FILE, 'Import a Cursor usage CSV']) {
       await expect(page.getByRole('button', { name })).toBeDisabled();
