@@ -3039,17 +3039,28 @@
       },
       "workThreads.detail": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["web.work/seen"],
+          "effects": ["web.work/reads-change-nothing"],
+          "refusal": ["web.work/refusals"]
         },
         "packet": "C3"
       },
       "workThreads.list": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": [
+            "web.work/order",
+            "web.work/tabs",
+            "web.work/pages",
+            "web.work/found",
+            "web.work/readings",
+            "web.work/markers",
+            "web.work/requests",
+            "web.work/figures",
+            "web.work/together",
+            "web.work/sources"
+          ],
+          "effects": ["web.work/reads-change-nothing"],
+          "refusal": ["web.work/refusals"]
         },
         "packet": "C3"
       }

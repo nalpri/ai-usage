@@ -7,7 +7,8 @@
     "Which Skills a Session was offered, read or used, told apart, and for how long that is kept",
     "What pages, searches, filters, cursors, campaigns and activity tell of a few hundred Sessions, and what they refuse",
     "What is said of a store of another version, of another shape or in pieces, which is left as it is",
-    "What a machine gives as a file, what another one takes from it with the proof of a preview, and what it refuses"
+    "What a machine gives as a file, what another one takes from it with the proof of a preview, and what it refuses",
+    "What the page of tasks says of each: where it stands, what is next, since when it waits, and what its sources could not tell"
   ],
   "checks": [
     "H9.collection-claude-histories",
@@ -19,6 +20,7 @@
     "H9.report-sessions-at-scale-small",
     "H9.store-refused-versions",
     "H9.web-file-transfer",
+    "H9.web-work",
     "H9.detects-collection-mutations",
     "H9.detects-codex-mutations",
     "H9.detects-opencode-mutations",
@@ -27,7 +29,8 @@
     "H9.detects-skill-mutations",
     "H9.detects-session-mutations",
     "H9.detects-refused-store-mutations",
-    "H9.detects-file-transfer-mutations"
+    "H9.detects-file-transfer-mutations",
+    "H9.detects-work-mutations"
   ],
   "data": [],
   "forbiddenEffects": [

@@ -7,6 +7,7 @@ import { REFUSED_STORE_MUTATIONS } from '../faults/refused-stores';
 import { SESSION_MUTATIONS } from '../faults/report-sessions';
 import { RTK_MUTATIONS } from '../faults/rtk';
 import { SKILL_MUTATIONS } from '../faults/skills';
+import { WORK_MUTATIONS } from '../faults/work';
 import { collectionClaudeHistories } from '../scenarios/collection-claude-histories';
 import { collectionCodexHistories } from '../scenarios/collection-codex-histories';
 import { collectionDesktopRegistry } from '../scenarios/collection-desktop-registry';
@@ -16,6 +17,7 @@ import { collectionSkills } from '../scenarios/collection-skills';
 import { reportSessionsAtScaleSmall } from '../scenarios/report-sessions-at-scale-small';
 import { storeRefusedVersions } from '../scenarios/store-refused-versions';
 import { webFileTransfer } from '../scenarios/web-file-transfer';
+import { webWork } from '../scenarios/web-work';
 import { detectsMutations } from './comparisons';
 import { definePacket } from './define';
 import { scenarioCheck } from './scenario-check';
@@ -30,6 +32,7 @@ const SCENARIOS_OF_HISTORIES = [
   reportSessionsAtScaleSmall,
   storeRefusedVersions,
   webFileTransfer,
+  webWork,
 ];
 
 export const h9 = definePacket(import.meta.path, [
@@ -43,4 +46,5 @@ export const h9 = definePacket(import.meta.path, [
   detectsMutations('H9.detects-session-mutations', SESSION_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-refused-store-mutations', REFUSED_STORE_MUTATIONS, { isLeftOutOfFastRun: true }),
   detectsMutations('H9.detects-file-transfer-mutations', FILE_TRANSFER_MUTATIONS, { isLeftOutOfFastRun: true }),
+  detectsMutations('H9.detects-work-mutations', WORK_MUTATIONS, { isLeftOutOfFastRun: true }),
 ]);
