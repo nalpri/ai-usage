@@ -159,7 +159,7 @@ the server. That includes those of commands that others sent, such as a command
 line beside the engine, and one that is told again later with another result.
 What the engine tells after that is not looked at. The reference tells a new
 listener the ends among its last 128 events, and the longest action with commands
-has 53. An end that never comes is waited for once in a replay and is then a
+has 88. An end that never comes is waited for once in a replay and is then a
 difference like any other. What an engine owes to a command that it is still at
 has a scenario of its own,
 `engine.told-to-end`. There the harness holds the lock of a file which the first
@@ -191,6 +191,7 @@ implementation has at the same place, because digests of its path are stored.
 | `report.pinned-revision` | A page answers from the revision it names after a newer one is served. A repeated call counts once. Tokens without a price stay counted |
 | `engine.command-refusal` | A refused command changes nothing, whichever way it is refused. The same command, allowed, is seen |
 | `engine.told-to-end` | An engine that is told to end finishes the command it is at, whose effect is stored, and starts none that waits. The next engine finds the one and not the other |
+| `engine.work-commands` | What an engine does when somebody works on a task: one is written, linked, named, noted, awaited, ended and followed again, a ticket is put aside, and the tasks of one ticket are combined and separated. It goes to the limits: the longest texts and requests, the most links, and the refusal that counts where two apply. What cannot be done is refused, changes no task, and is kept with its answer. The refusal says why, but where that takes more words than an answer has room for: then a command failed. For the next engine a command that was carried out is nothing to do, and one that was refused is refused again in the same words |
 | `store.interrupted-write` | An application killed while it imports quotas or publishes a report leaves nothing half written. Doing it again makes up for all of it, once |
 | `store.missing` | Readers that find no store answer that nothing is known, or say why. They make none and ask no provider, and the commands ask no engine either |
 | `cli.refused-lines` | Command lines that cannot be carried out, one for each rule that refuses one and those of retired commands included, each say why on standard error and exit with 1. No store is made |
