@@ -9,6 +9,8 @@ use ai_usage_domain::desktop_session::{
 };
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input;
+use ai_usage_domain::pull_request::PullRequestLink;
+use ai_usage_domain::usage_row::exact_count;
 use ai_usage_platform::time_zone;
 use ai_usage_store::StoreFailure;
 use jiff::tz::TimeZone;
@@ -20,7 +22,7 @@ use super::rule::{
     MAYBE_DETAIL, MAYBE_ID, MAYBE_INSTANT, MAYBE_PATH, MAYBE_REPORT, MAYBE_SHORT, Rule, keeps, value_of,
 };
 
-/// The Sessions of which the directories are read.
+/// The Sessions that are read.
 const MOST_NAMED: u32 = 500;
 
 const COLUMNS: &[(&str, Rule)] = &[
@@ -69,11 +71,12 @@ const ORIGIN: &[(&str, Rule)] = &[
 ];
 
 const PRIOR_SESSIONS: &str = "prior_cli_session_ids_json";
+const PULL_REQUESTS: &str = "declared_pull_requests_json";
 
 /// The columns whose text is JSON.
 const LISTS: &[(&str, Rule)] = &[
     (
-        "declared_pull_requests_json",
+        PULL_REQUESTS,
         Rule::List(
             &Rule::Members(&[
                 ("baseRef", MAYBE_SHORT),
@@ -126,6 +129,14 @@ pub(crate) struct StoredSession {
     pub(crate) session_ids: Vec<String>,
     /// Where it works, as Desktop writes it: in the directory made for the work, or else in the one it was opened in.
     pub(crate) checkout: String,
+    pub(crate) pull_requests: Vec<ListedPullRequest>,
+}
+
+/// A pull request that a Session of Claude Desktop lists. It also lists those that it saw in a checkout it shares.
+pub(crate) struct ListedPullRequest {
+    pub(crate) link: PullRequestLink,
+    /// Whether it says that the pull request is its own.
+    pub(crate) is_own: bool,
 }
 
 impl StoredSession {
@@ -140,15 +151,18 @@ impl StoredSession {
             return Ok(None);
         }
         let mut prior = Vec::new();
+        let mut pull_requests = Vec::new();
         for (column, rule) in LISTS {
             let list = value_of(row.get_ref(*column)?);
             let list = list.as_str().and_then(|text| json_input::from_str::<Value>(text).ok());
             let Some(list) = list.filter(|list| rule.accepts(list, zone)) else {
                 return Ok(None);
             };
-            if *column == PRIOR_SESSIONS {
-                let ids = list.as_array().into_iter().flatten();
-                prior.extend(ids.filter_map(Value::as_str).map(str::to_owned));
+            let items = list.as_array().into_iter().flatten();
+            match *column {
+                PRIOR_SESSIONS => prior.extend(items.filter_map(Value::as_str).map(str::to_owned)),
+                PULL_REQUESTS => pull_requests.extend(items.filter_map(listed)),
+                _ => {}
             }
         }
         let text = |column: &str| {
@@ -160,25 +174,47 @@ impl StoredSession {
             title: text("title")?,
             checkout: text(if has("worktree_path")? { "worktree_path" } else { "cwd" })?,
             session_ids: [text("cli_session_id")?].into_iter().chain(prior).collect(),
+            pull_requests,
         }))
     }
 }
 
-/// Where the Sessions of a machine work that did something since then. The one of the latest comes first.
-pub(crate) fn checkouts_since(
+fn listed(pull_request: &Value) -> Option<ListedPullRequest> {
+    let text = |name: &str| pull_request.get(name).and_then(Value::as_str);
+    let number = pull_request
+        .get("number")
+        .and_then(Value::as_number)
+        .and_then(exact_count)?;
+    Some(ListedPullRequest {
+        link: PullRequestLink::new(text("host")?, text("repository")?, number)?,
+        is_own: pull_request.get("own").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+/// The Sessions of a machine that did something since then, the latest one first, and whether these are all of them:
+/// there may be more, and one that breaks a rule is left out.
+pub(crate) fn sessions_since(
     store: &Connection,
     machine_id: &str,
     since: Instant,
-) -> Result<Vec<String>, StoreFailure> {
+) -> Result<(Vec<StoredSession>, bool), StoreFailure> {
     let zone = time_zone::of_host();
     let mut statement = store.prepare(
         "SELECT * FROM claude_desktop_sessions WHERE machine_id = ? AND last_activity_at >= ?
          ORDER BY last_activity_at DESC, id DESC LIMIT ?",
     )?;
-    let mut rows = statement.query(params![machine_id, since.to_string(), MOST_NAMED])?;
-    let mut checkouts = Vec::new();
+    let mut rows = statement.query(params![machine_id, since.to_string(), MOST_NAMED + 1])?;
+    let (mut sessions, mut are_all) = (Vec::new(), true);
+    let mut count = 0;
     while let Some(row) = rows.next()? {
-        checkouts.extend(StoredSession::read(row, &zone)?.map(|session| session.checkout));
+        count += 1;
+        if count > MOST_NAMED {
+            return Ok((sessions, false));
+        }
+        match StoredSession::read(row, &zone)? {
+            Some(session) => sessions.push(session),
+            None => are_all = false,
+        }
     }
-    Ok(checkouts)
+    Ok((sessions, are_all))
 }

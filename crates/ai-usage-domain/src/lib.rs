@@ -21,6 +21,7 @@ pub mod pricing;
 pub mod project;
 pub mod provenance;
 pub mod provider;
+pub mod pull_request;
 pub mod quota;
 pub mod served_row;
 pub mod skill_observation;

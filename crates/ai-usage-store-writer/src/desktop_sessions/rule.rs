@@ -2,8 +2,10 @@
 //! of one that breaks any of them.
 
 use ai_usage_domain::desktop_session::{MAX_DETAIL, MAX_ID, MAX_LIST, MAX_PATH, MAX_REPORT, MAX_SHORT, RESOLUTIONS};
+use ai_usage_domain::instant::Instant;
 use ai_usage_domain::quota::instant::instant_ms_in;
 use ai_usage_domain::text::trimmed;
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rusqlite::Row;
 use rusqlite::types::ValueRef;
@@ -25,6 +27,8 @@ pub(crate) enum Rule {
     Count,
     Positive,
     Instant,
+    /// An instant as `Date.toISOString` writes it, with or without its milliseconds.
+    Utc,
     /// Nothing is fine too.
     Maybe(&'static Rule),
     List(&'static Rule, usize),
@@ -40,6 +44,7 @@ pub(crate) const MAYBE_ID: Rule = Rule::Maybe(&Rule::Text(MAX_ID));
 pub(crate) const MAYBE_PATH: Rule = Rule::Maybe(&Rule::Text(MAX_PATH));
 pub(crate) const MAYBE_REPORT: Rule = Rule::Maybe(&Rule::Text(MAX_REPORT));
 pub(crate) const MAYBE_INSTANT: Rule = Rule::Maybe(&Rule::Instant);
+pub(crate) const MAYBE_UTC: Rule = Rule::Maybe(&Rule::Utc);
 
 impl Rule {
     pub(crate) fn accepts(&self, value: &Value, zone: &TimeZone) -> bool {
@@ -63,6 +68,7 @@ impl Rule {
                 Some(text) => instant_ms_in(text, zone).is_some(),
                 None => value.as_f64().is_some_and(|ms| ms.abs() <= MAX_INSTANT),
             },
+            Self::Utc => value.as_str().is_some_and(is_utc),
             Self::Maybe(rule) => value.is_null() || rule.accepts(value, zone),
             Self::List(rule, most) => value
                 .as_array()
@@ -83,6 +89,11 @@ impl Rule {
             }),
         }
     }
+}
+
+fn is_utc(text: &str) -> bool {
+    let written = text.parse().ok().map(|at: Timestamp| Instant::from(at).to_string());
+    written.is_some_and(|written| written == text || written.strip_suffix(".000Z") == text.strip_suffix('Z'))
 }
 
 /// Whether each of these columns has a value that its rule accepts.
