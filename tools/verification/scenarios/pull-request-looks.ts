@@ -3,7 +3,7 @@ import { type Conversation, type Observation, recordOf, valueAt } from '../repla
 import type { Case } from '../replay/replay';
 import { ALL_SOURCES, reasonIn, sourceStateIn } from './collections';
 import { pick, type Row, rowsOf } from './projections';
-import { REED, TOKENS } from './synthetic-github';
+import { INDOOR, REED, TOKENS } from './synthetic-github';
 
 export const SOURCE = 'github.pull-requests';
 const TABLE = 'pull_request_observations';
@@ -16,15 +16,15 @@ export const LEFT_TO_CHANCE = [`${TABLE}.id`];
 /** Five minutes after the action before it. */
 export const pass = (number: number): string => new Date(Date.UTC(2026, 6, 15, 10, number * 5)).toISOString();
 
-const OF_REED = /(?:^|\/)reed$/;
-/** The one of the other repository that has the number of the first one. */
+/** Those of the other repositories that have the number of the first one. */
 export const REEDS = `1 of ${REED}`;
-/** The same number means another pull request on another host, and in the repository that has the numbers of another one. */
+export const INDOORS = `1 of ${INDOOR}`;
+/** The same number means another pull request on another host, and in the repositories that have the number of another one. */
 const nameOf = ({ host, number, repository }: Row): string => {
   if (host !== 'github.com') {
     return `${number} of ${host}`;
   }
-  return OF_REED.test(`${repository}`) ? `${number} of ${REED}` : `${number}`;
+  return repository === REED || repository === INDOOR ? `${number} of ${repository}` : `${number}`;
 };
 
 /** What an action found of each pull request, by its number. */
@@ -58,11 +58,11 @@ export const surroundingsOf = ({ requests }: Conversation): Row =>
 export const wordsOf = ({ arguments: given }: Conversation): string => given.join(' ');
 /** What `gh` can be asked, each with the words of its arguments that say what is meant. */
 const QUESTIONS = {
-  refused: /^api repos\/(?<repository>\S+)\/pulls\/(?<number>\d+)$/,
+  refused: /^api repos\/(?<repository>\S+)\/pulls\/(?<number>\d+)(?= |$)/,
   searched: /^search prs (?<search>\S+)/,
   secrets: /^auth token (?:--user (?<login>\S+))?/,
   seen: /^pr view (?<number>\d+) --repo (?<repository>\S+)/,
-  told: /^api graphql .*name=(?<repository>\S+) -F number=(?<number>\d+)$/,
+  told: /^api graphql .*owner=(?<owner>\S+) -f name=(?<repository>\S+) -F number=(?<number>\d+)(?= |$)/,
 };
 /** What is asked about when it is this question: a search, a login or a pull request. */
 const aboutOf = (asked: RegExp, words: string): string | undefined => {
@@ -70,8 +70,9 @@ const aboutOf = (asked: RegExp, words: string): string | undefined => {
   if (groups === undefined) {
     return;
   }
-  const { login = 'of the login in use', number, repository = '', search = login } = groups;
-  return number === undefined ? search : nameOf({ host: 'github.com', number, repository });
+  const { login = 'of the login in use', number, owner, repository = '', search = login } = groups;
+  const whole = owner === undefined ? repository : `${owner}/${repository}`;
+  return number === undefined ? search : nameOf({ host: 'github.com', number, repository: whole });
 };
 /** The pull request that a call is about, or nothing for a call about none. */
 export const pullRequestOf = (call: Conversation): string | undefined =>

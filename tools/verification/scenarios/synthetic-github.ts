@@ -8,8 +8,9 @@ import { file, session } from './synthetic-desktop';
 export const POND = 'synthetic-gardens/pond';
 export const BARLEY = 'Synthetic-Fields/barley';
 export const APPLES = 'synthetic-orchard/old_apples.js';
-/** It has pull requests of the same numbers as the pond. */
+/** These have a pull request of the same number as one of the pond: another name of another owner, and its own name there. */
 export const REED = 'synthetic-greenhouse/reed';
+export const INDOOR = 'synthetic-greenhouse/pond';
 /** What `gh` gives of each login. Nobody else may be told, and no program may find it among its arguments. */
 export const TOKENS = {
   active: 'synthetic-token-of-the-active-login',
@@ -19,7 +20,6 @@ export const TOKENS = {
 
 /** So much is read of an answer, and not a byte more. */
 const READ = 1024 * 1024;
-const TOO_LONG = ' '.repeat(READ + 1);
 
 type Files = Fixture['files'];
 type Members = Readonly<Record<string, JsonValue>>;
@@ -41,8 +41,9 @@ const said = (name: string, content: JsonValue | string): Files => ({
   [`<work>/gh/${name}`]: { content: typeof content === 'string' ? content : `${JSON.stringify(content)}\n` },
 });
 
-/** What is said of one of the reed is kept apart, since its number alone does not tell which one it is. */
-const placeOf = (repository: string): string => (repository === REED ? 'reed/' : '');
+/** What is said of those is kept apart, since their number alone does not tell which one is meant. */
+const PLACES: Readonly<Record<string, string>> = { [INDOOR]: 'indoor/', [REED]: 'reed/' };
+const placeOf = (repository: string): string => PLACES[repository] ?? '';
 
 /** What GitHub shows of one pull request, in the words of `gh pr view`. It is open, and nothing was said of it. */
 export const shown = (repository: string, number: number, more: Members = {}): Files =>
@@ -65,7 +66,7 @@ export const shown = (repository: string, number: number, more: Members = {}): F
     ...more,
   });
 
-/** The same with a title whose bytes are no text, and with as many blanks as make it so many bytes. */
+/** The same with a title whose bytes are no text, with an error beside it, and with blanks that make it so many bytes. */
 const spoilt = (files: Files): Files =>
   Object.fromEntries(
     Object.entries(files).map(([place, { content }]) => [
@@ -74,6 +75,13 @@ const spoilt = (files: Files): Files =>
         content: Buffer.from(content.replace('About', '\u00ff'), 'latin1').toString('base64'),
         encoding: 'base64' as const,
       },
+    ]),
+  );
+const beside = (files: Files, error: string): Files =>
+  Object.fromEntries(
+    Object.entries(files).map(([place, { content }]) => [
+      place,
+      { content: JSON.stringify({ ...(JSON.parse(content) as Members), errors: [{ message: error }] }) },
     ]),
   );
 const padded = (files: Files, bytes: number): Files =>
@@ -206,9 +214,15 @@ export const readingGithub: ToolBehaviour = {
     // Something ends it before it is done.
     told({ asked: ['view', '10'], endsBy: 'SIGTERM', stdout: '{' }),
     told({ asked: ['view', '12'], code: 2 }),
-    told({ asked: ['view', '19'], stdout: TOO_LONG }),
     told({ asked: ['view', '1', '--repo', REED], stdoutOf: '/work/gh/reed/1.json' }),
-    told({ asked: ['name=reed', '-F', 'number=1'], stdoutOf: '/work/gh/reed/number=1.json' }),
+    told({ asked: ['view', '1', '--repo', INDOOR], stdoutOf: '/work/gh/indoor/1.json' }),
+    ...[REED, INDOOR].map((repository) => {
+      const [owner, name] = repository.split('/');
+      return told({
+        asked: [`owner=${owner}`, '-f', `name=${name}`, '-F', 'number=1'],
+        stdoutOf: `/work/gh/${placeOf(repository)}number=1.json`,
+      });
+    }),
     told({ asked: ['pr', 'view'], stdoutOf: '/work/gh/<argument after view>.json' }),
     told({ asked: ['pr', 'view'], code: 1, stderr: 'GraphQL: Could not resolve to a PullRequest\n' }),
     told({ asked: ['api', 'graphql'], stdoutOf: '/work/gh/<argument after -F>.json' }),
@@ -296,7 +310,7 @@ const MANY_EVENTS = Array.from({ length: 30 }, (_, index) =>
 export const FIRST: Files = {
   ...configuration(configured()),
   // The best one comes first, whatever its number.
-  ...found('synthetic-gardens', 'mine', [POND, 2], [REED, 1], [POND, 1, 6]),
+  ...found('synthetic-gardens', 'mine', [POND, 2], [REED, 1], [INDOOR, 1], [POND, 1, 6]),
   ...found('synthetic-gardens', 'asked', [POND, 3]),
   // Whoever is asked by name is in the search for the team too.
   ...found('synthetic-gardens', 'team', [POND, 3, 4]),
@@ -359,9 +373,11 @@ export const FIRST: Files = {
     reviews: { nodes: MANY_REVIEWS, totalCount: 51 },
     threads: { nodes: threadsOf(0, 100) },
   }),
-  // The same number as one of the pond, in a repository of the second owner of that login.
+  // The same number as one of the pond, in two repositories of the second owner of that login.
   ...shown(REED, 1),
   ...known(1, { events: { nodes: MANY_EVENTS }, reviews: { nodes: MANY_REVIEWS } }, REED),
+  ...shown(INDOOR, 1),
+  ...known(1, { threads: { nodes: threadsOf(0, 3) } }, INDOOR),
   // Words that say neither that it failed nor that it goes on, and others that nobody knows yet.
   ...shown(BARLEY, 41, {
     closedAt: '',
@@ -423,11 +439,14 @@ export const FIRST: Files = {
   // It moved to another repository, and GitHub follows it there.
   ...shown('synthetic-gardens/lake', 18),
   ...shown(POND, 20, { state: 'QUEUED' }),
-  // As long as an answer may be.
+  // As long as an answer may be. What became of it is told beside an error, by a `gh` that ends as if all was well.
   ...padded(
     shown(POND, 28, { closedAt: 'yesterday', createdAt: 'last week', statusCheckRollup: [run('QUEUED', '')] }),
     READ,
   ),
+  ...beside(known(28, { threads: { nodes: threadsOf(0, 1) } }), 'Late'),
+  // Longer by one byte, and not by one letter.
+  ...padded(shown(POND, 19, { title: 'Über 19' }), READ + 1),
 };
 
 /**
@@ -438,11 +457,16 @@ export const FIRST: Files = {
 export const LATER: Files = {
   // Nothing is said any more of what became of one of the merged ones, and all of it of the other one.
   ...known(1),
-  ...shown(REED, 1, {
-    closedAt: '2026-07-15T10:18:00Z',
-    mergedAt: '2026-07-15T10:18:00Z',
-    state: 'MERGED',
-  }),
+  ...Object.assign(
+    {},
+    ...[REED, INDOOR].map((repository) =>
+      shown(repository, 1, {
+        closedAt: '2026-07-15T10:18:00Z',
+        mergedAt: '2026-07-15T10:18:00Z',
+        state: 'MERGED',
+      }),
+    ),
+  ),
   ...found('synthetic-gardens', 'mine', [POND, 5]),
   ...found('synthetic-fields', 'mine', [BARLEY, 42]),
   ...found('synthetic-gardens', 'team'),
@@ -576,10 +600,11 @@ export const slowGithub: ToolBehaviour = {
     told({ asked: ['user-review-requested:@me'], stdoutOf: '/work/gh/<argument after --owner>/asked.json' }),
     told({ asked: ['--review-requested=@me'], stdoutOf: '/work/gh/<argument after --owner>/team.json' }),
     told({ asked: ['search', 'prs'], stays: true, stdout: '[' }),
-    told({ afterMs: 11_500, asked: ['view', '1'], stdoutOf: '/work/gh/1.json' }),
+    // Far from the ten seconds on both sides, as a busy machine starts a program late and looks late at the clock.
+    told({ afterMs: 15_000, asked: ['view', '1'], stdoutOf: '/work/gh/1.json' }),
     told({ asked: ['view', '32'], code: 1 }),
     // It takes its time, and is waited for.
-    told({ afterMs: 5000, asked: ['view', '41'], stdoutOf: '/work/gh/41.json' }),
+    told({ afterMs: 3500, asked: ['view', '41'], stdoutOf: '/work/gh/41.json' }),
     told({ asked: ['view', '42'], code: 1, stdout: 'No default remote repository\n' }),
     told({ asked: ['pr', 'view'], stays: true, stdout: '{' }),
     told({ asked: ['api'], stays: true, stdout: '{' }),

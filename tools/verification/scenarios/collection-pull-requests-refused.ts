@@ -8,6 +8,7 @@ import {
   EVERY_LOGIN,
   each,
   eachSaid,
+  INDOORS,
   keptOf,
   LEFT_TO_CHANCE,
   NOT_FOUND,
@@ -113,7 +114,11 @@ export const collectionPullRequestsRefused: Scenario = {
       expected: {
         first: {
           Farmer: { searched: ALL_SEARCHES, seen: '41', told: '41' },
-          gardener: { searched: ALL_SEARCHES, seen: `1 ${REEDS} 2 3 4 6`, told: `1 ${REEDS} 2 3 4 6` },
+          gardener: {
+            searched: ALL_SEARCHES,
+            seen: `1 ${INDOORS} ${REEDS} 2 3 4 6`,
+            told: `1 ${INDOORS} ${REEDS} 2 3 4 6`,
+          },
           null: NOBODY_ELSE,
         },
         later: {
@@ -121,8 +126,8 @@ export const collectionPullRequestsRefused: Scenario = {
           gardener: {
             refused: '2',
             searched: ALL_SEARCHES,
-            seen: `1 ${REEDS} 2 3 4 5 6`,
-            told: `1 ${REEDS} 3 4 5 6`,
+            seen: `1 ${INDOORS} ${REEDS} 2 3 4 5 6`,
+            told: `1 ${INDOORS} ${REEDS} 3 4 5 6`,
           },
           null: NOBODY_ELSE,
         },
@@ -199,8 +204,8 @@ export const collectionPullRequestsRefused: Scenario = {
     },
     {
       expected: {
-        first: told('10:00', 7, { observed: 7 }),
-        later: told('10:05', 9, { failed: 1, observed: 8 }),
+        first: told('10:00', 8, { observed: 8 }),
+        later: told('10:05', 10, { failed: 1, observed: 9 }),
         // A search that fails counts among those that could not be looked at.
         'signed out': told(
           '10:20',

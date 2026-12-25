@@ -18,6 +18,7 @@ import {
   eachOnce,
   eachSaid,
   foundIn,
+  INDOORS,
   keptOf,
   LEFT_TO_CHANCE,
   loginOf,
@@ -45,6 +46,7 @@ import {
   DESKTOP_SESSIONS,
   FAILING,
   FIRST,
+  INDOOR,
   LATER,
   MANY_LOGINS,
   NO_LONGER_SHOWN,
@@ -99,6 +101,9 @@ const SURROUNDINGS = {
   XDG_CONFIG_HOME: '<home>/.config',
   directory: '/work',
 };
+
+/** Those that have the number of another one. */
+const ONES: Row = { [INDOOR]: INDOORS, [REED]: REEDS };
 
 const FOLLOWED = { seen: '2 3 4 5 6 21 24 31 32 34 35 41 42', told: '3 4 5 6 21 24 31 32 34 35 41 42' };
 const upTo = (count: number): readonly number[] => Array.from({ length: count }, (_, index) => index);
@@ -190,8 +195,9 @@ export const collectionPullRequests: Scenario = {
           title: `é${'t'.repeat(254)}\ufffd`,
           unresolved_review_threads: 2,
         }),
-        // It has the number of the one before, and nothing else of it.
+        // These have the number of the one before, and at most the name of its repository.
         [REEDS]: shown(1, { unresolved_review_threads: 0, url: `https://github.com/${REED}/pull/1` }),
+        [INDOORS]: shown(1, { unresolved_review_threads: 3, url: `https://github.com/${INDOOR}/pull/1` }),
         2: shown(2, {
           checks_rollup: 'pending',
           cross_repository: 1,
@@ -232,7 +238,11 @@ export const collectionPullRequests: Scenario = {
         28: shown(28, {
           checks_rollup: 'pending',
           created_at: null,
-          outcome_message: `${NO_THREADS}; ${NO_HISTORY}; Invalid lifecycle dates: createdAt, closedAt`,
+          outcome_message: [
+            'Review threads unavailable: GraphQL response contains errors',
+            'Status history unavailable: GraphQL response contains errors',
+            'Invalid lifecycle dates: createdAt, closedAt',
+          ].join('; '),
         }),
         31: shown(31, { checks_rollup: 'pending', merge_state_status: 'UNSTABLE', unresolved_review_threads: 0 }),
         41: shown(41, {
@@ -276,6 +286,7 @@ export const collectionPullRequests: Scenario = {
                 : []),
             ]).flat(),
           },
+          [INDOORS]: { complete: true, items: [] },
           // Whoever did it has no login any more.
           2: { complete: true, items: ['2026-07-11T08:00:00 converted-to-draft by null'] },
           3: {
@@ -324,6 +335,7 @@ export const collectionPullRequests: Scenario = {
       expected: {
         1: 'gardener author github.com/synthetic-gardens/pond',
         [REEDS]: `gardener author github.com/${REED}`,
+        [INDOORS]: `gardener author github.com/${INDOOR}`,
         2: 'gardener author github.com/synthetic-gardens/pond',
         // Asked by name, although the search for the team finds it too.
         3: 'gardener review-requested github.com/synthetic-gardens/pond',
@@ -395,8 +407,8 @@ export const collectionPullRequests: Scenario = {
           gardener: {
             refused: '7 11 12 13 14 15 16',
             searched: ALL_SEARCHES,
-            seen: `1 ${REEDS} 2 3 4 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 24 28 31`,
-            told: `1 ${REEDS} 2 3 4 6 21 22 24 28 31`,
+            seen: `1 ${INDOORS} ${REEDS} 2 3 4 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 24 28 31`,
+            told: `1 ${INDOORS} ${REEDS} 2 3 4 6 21 22 24 28 31`,
           },
           null: EVERY_LOGIN,
         },
@@ -407,8 +419,8 @@ export const collectionPullRequests: Scenario = {
           gardener: {
             refused: '2',
             searched: ALL_SEARCHES,
-            seen: `1 ${REEDS} 2 3 4 5 6 21 22 24 31`,
-            told: `1 ${REEDS} 3 4 5 6 21 22 24 31`,
+            seen: `1 ${INDOORS} ${REEDS} 2 3 4 5 6 21 22 24 31`,
+            told: `1 ${INDOORS} ${REEDS} 3 4 5 6 21 22 24 31`,
           },
           null: EVERY_LOGIN,
         },
@@ -446,7 +458,7 @@ export const collectionPullRequests: Scenario = {
       expected: [
         // Those of Desktop, those of the report from its newest Session, and then what each login finds.
         ...[21, 22, 24, 31, ...FAILING.slice(3), 28, 7, 8, 9],
-        ...[2, REEDS, 1, 6, 3, 4],
+        ...[2, REEDS, INDOORS, 1, 6, 3, 4],
         // The one that nobody is asked about, and those of the login in use and of the other one.
         ...[31, 32, 41],
       ],
@@ -454,7 +466,7 @@ export const collectionPullRequests: Scenario = {
       project: (observation) =>
         Object.values(foundIn(observation, 'first'))
           .sort((left, right) => Number(left.id) - Number(right.id))
-          .map(({ number, repository }) => (repository === REED ? REEDS : (number ?? null))),
+          .map((row) => ONES[`${row.repository}`] ?? row.number ?? null),
     },
     {
       expected: {
@@ -513,10 +525,10 @@ export const collectionPullRequests: Scenario = {
     {
       expected: {
         nothing: told('10:00', 0, {}),
-        first: told('10:15', 28, { failed: 15, observed: 12 }),
-        later: told('10:20', 15, { failed: 1, observed: 13 }),
+        first: told('10:15', 29, { failed: 15, observed: 13 }),
+        later: told('10:20', 16, { failed: 1, observed: 14 }),
         disable: {
-          ...told('10:20', 0, { failed: 1, observed: 13 }),
+          ...told('10:20', 0, { failed: 1, observed: 14 }),
           availability: 'not-detected',
           message: 'Collection is disabled.',
           outcome: 'not-run',
@@ -524,7 +536,7 @@ export const collectionPullRequests: Scenario = {
           sessions: '<absent>',
         },
         disabled: {
-          ...told('10:20', 0, { failed: 1, observed: 13 }),
+          ...told('10:20', 0, { failed: 1, observed: 14 }),
           message: 'Collection is disabled.',
           outcome: 'not-run',
           reason: 'policy-disabled',
