@@ -12,11 +12,12 @@ export const STATE_TABLES = `CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT
 CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);`;
 
 type Json = Readonly<Record<string, JsonValue>>;
-const isBytes = (value: Json | Uint8Array): value is Uint8Array => value instanceof Uint8Array;
-/** A text is kept as it is, damaged or not, and so are bytes. */
+/** A text is kept as it is, damaged or not, and bytes stay bytes. */
 const keep = (table: string, key: string, value: Json | string | Uint8Array): string =>
-  insert(table, { key, value: typeof value === 'string' || isBytes(value) ? value : JSON.stringify(value) });
-/** Cursor's columns take a text as bytes too. */
+  value instanceof Uint8Array
+    ? `INSERT INTO ${table} (key, value) VALUES ('${key}', X'${Buffer.from(value).toString('hex')}');`
+    : insert(table, { key, value: typeof value === 'string' ? value : JSON.stringify(value) });
+/** Cursor's columns take bytes as well as a text. */
 export const asBytes = (value: Json): Uint8Array => new TextEncoder().encode(JSON.stringify(value));
 
 /** What Cursor knows of a conversation as a whole. */
@@ -28,14 +29,23 @@ export const message = (id: string, name: string, content: Json | string | Uint8
   keep('cursorDiskKV', `bubbleId:${id}:${name}`, content);
 export const question = (id: string, name: string, text: string): string => message(id, name, { type: 1, text });
 
+/** What Cursor keeps for itself, whoever is signed in among it. */
+export const setting = (key: string, value: string): string => keep('ItemTable', key, value);
+
 export interface CursorUse {
   readonly cached?: JsonValue;
   readonly input: JsonValue;
   readonly kept?: JsonValue;
   readonly output?: JsonValue;
+  readonly text?: string;
 }
-export const answer = (id: string, name: string, { cached = 0, input, kept = 0, output = 0 }: CursorUse): string =>
+export const answer = (
+  id: string,
+  name: string,
+  { cached = 0, input, kept = 0, output = 0, text = 'So be it' }: CursorUse,
+): string =>
   message(id, name, {
+    text,
     type: 2,
     tokenCount: { cacheReadTokens: cached, cacheWriteTokens: kept, inputTokens: input, outputTokens: output },
   });
@@ -48,9 +58,15 @@ const described = (workspace: string, description: Json | string, modifiedAt: st
 });
 
 /** Which conversations belong to a folder that was opened. */
-export const conversationsOf = (workspace: string, ids: readonly string[], modifiedAt: string): Fixture['files'] => {
+export const conversationsOf = (
+  workspace: string,
+  ids: readonly string[],
+  modifiedAt: string,
+  { areBytes = false } = {},
+): Fixture['files'] => {
   const composers = { allComposers: ids.map((composerId) => ({ composerId, type: 'head' })) };
-  const statements = `${STATE_TABLES} ${keep('ItemTable', 'composer.composerData', composers)}`;
+  const kept = keep('ItemTable', 'composer.composerData', areBytes ? asBytes(composers) : composers);
+  const statements = `${STATE_TABLES} ${kept}`;
   return databaseFile(`${WORKSPACES}/${workspace}/state.vscdb`, databaseOf(statements), modifiedAt);
 };
 

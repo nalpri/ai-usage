@@ -3,6 +3,7 @@
   "attemptBudget": 3,
   "behaviours": [
     "What a collection keeps of the histories of a coding tool: each call once, whoever copied it, and nothing it could not read without saying so",
+    "What a conversation of Cursor becomes, which has neither an end nor always counts, and that nobody is told what was said in it",
     "In which Session a command counts with what RTK saved in it, and that what was counted stays",
     "Which Skills a Session was offered, read or used, told apart, and for how long that is kept",
     "What pages, searches, filters, cursors, campaigns and activity tell of a few hundred Sessions, and what they refuse",
@@ -14,6 +15,7 @@
     "H9.collection-codex-histories",
     "H9.collection-opencode-histories",
     "H9.collection-desktop-registry",
+    "H9.collection-cursor-histories",
     "H9.collection-rtk-savings",
     "H9.collection-skills",
     "H9.report-sessions-at-scale-small",
@@ -23,6 +25,7 @@
     "H9.detects-codex-mutations",
     "H9.detects-opencode-mutations",
     "H9.detects-desktop-mutations",
+    "H9.detects-cursor-mutations",
     "H9.detects-rtk-mutations",
     "H9.detects-skill-mutations",
     "H9.detects-session-mutations",
