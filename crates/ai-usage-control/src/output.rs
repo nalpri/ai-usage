@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_domain::json_output;
+use ai_usage_domain::work_command::WorkThreadResult;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -16,7 +17,7 @@ use crate::reading::{Field, Members, Read, count, each, flag, hold, object, read
 use crate::routing::RoutingQualification;
 use crate::source_control::{SourceEntry, as_count};
 use crate::vocabulary::{Word, vocabulary};
-use crate::work_thread::WorkThreadResult;
+use crate::work_thread;
 
 const PREVIEW_WARNINGS: usize = 20;
 const PREVIEW_WARNING_UNITS: usize = 512;
@@ -395,7 +396,7 @@ impl Output {
             CommandName::WorkThread => {
                 let members = answer(field, "work-thread", &["result"])?;
                 Ok(Self::WorkThread {
-                    result: members.required("result", WorkThreadResult::read)?,
+                    result: members.required("result", work_thread::result)?,
                 })
             }
             CommandName::ConfirmMerge

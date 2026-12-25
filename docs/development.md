@@ -261,6 +261,14 @@ bun crates/ai-usage-store-writer/tests/typescript/branches.js golden
 cargo test --package ai-usage-store-writer --test branches -- --include-ignored
 ```
 
+The same goes for what the operator does to a task, after a change to
+`work-thread-commands.ts` or `work-thread-combination.ts`:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/commands.js golden
+cargo test --package ai-usage-store-writer --test commands -- --include-ignored
+```
+
 The same after a change to `work-thread-seeding.ts`, `work-thread-waits.ts`, `work-thread-combination.ts` or
 `work-thread-rows.ts`, or to `work-thread-seeds.ts` of `report-core`, which give pull requests to tasks:
 
