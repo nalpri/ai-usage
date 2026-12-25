@@ -6,6 +6,7 @@
 mod checkouts;
 mod claude_sessions;
 mod codex_sessions;
+mod codex_work;
 mod desktop_sessions;
 mod executor_capabilities;
 #[cfg(test)]
