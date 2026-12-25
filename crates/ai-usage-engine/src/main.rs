@@ -74,12 +74,10 @@ fn failed(failure: StartupFailure) -> ExitCode {
 fn run() -> Result<ExitCode, StartupFailure> {
     // What is wrong with the arguments is not told: they can hold paths and more.
     let mode = Mode::parse(std::env::args_os().skip(1)).map_err(|_| StartupFailure::Unnamed)?;
-    let program = std::env::current_exe().ok();
-    let telling = Telling::read(|name| std::env::var_os(name), program.as_deref());
-    let telling = telling.map_err(StartupFailure::Setting)?;
     match mode {
-        Mode::Serve { port } => serve(port, telling),
-        Mode::Once(request) => once(*request, telling),
+        Mode::Serve { port } => serve(port, Telling::of_this_process()?),
+        Mode::Once(request) => once(*request, Telling::of_this_process()?),
+        // These two write no event, so nothing about the log can be in their way.
         Mode::Check => check(),
         Mode::BackUp { directory } => back_up(&directory),
     }
@@ -93,6 +91,11 @@ struct Telling {
 }
 
 impl Telling {
+    fn of_this_process() -> Result<Self, StartupFailure> {
+        let program = std::env::current_exe().ok();
+        Self::read(|name| std::env::var_os(name), program.as_deref()).map_err(StartupFailure::Setting)
+    }
+
     /// Or the reason why the environment cannot be used, in one closed word that names the variable and not its value.
     fn read(variable: impl Fn(&str) -> Option<OsString>, program: Option<&Path>) -> Result<Self, &'static str> {
         let is_known_flag = |value: OsString| ["", "0", "false", "1", "true"].iter().any(|known| value == **known);

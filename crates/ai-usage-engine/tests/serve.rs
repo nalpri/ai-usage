@@ -465,6 +465,12 @@ async fn a_setting_that_no_engine_takes_is_refused_before_anything_is_made() {
         format!("{FAILED}startup-failure startupReason=log-level-invalid\n")
     );
     assert!(!machine.path("store").exists());
+
+    // Whoever looks at the store writes no event.
+    let mut look = machine.program(env!("CARGO_BIN_EXE_ai-usage-engine"));
+    let ended = look.arg("check").env("LOG_LEVEL", "loud").output();
+    let said = String::from_utf8_lossy(&ended.unwrap_or_else(|error| panic!("{error}")).stderr).into_owned();
+    assert!(!said.contains("log-level-invalid"), "{said}");
 }
 
 #[tokio::test]
