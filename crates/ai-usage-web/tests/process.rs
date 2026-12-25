@@ -12,7 +12,7 @@ use std::io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::LazyLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -157,8 +157,11 @@ fn it_answers_on_the_loopback_until_it_is_told_to_stop() {
         "{error}"
     );
 
+    let told = Instant::now();
     running.terminate();
     assert_eq!(running.0.wait().unwrap().code(), Some(0));
+    // It waits for requests, and there are none.
+    assert!(told.elapsed() < Duration::from_secs(2), "{:?}", told.elapsed());
     let written: Vec<_> = home
         .path()
         .read_dir()
@@ -305,6 +308,37 @@ fn it_stops_in_the_middle_of_a_read_that_does_not_end() {
     );
 }
 
+/// Another program holds the store at the moment when the server is told to stop.
+#[test]
+fn it_answers_what_was_asked_before_it_was_told_to_stop() {
+    let home = TempDir::new().unwrap();
+    let database = home.path().join(".config/ai-usage/usage-store.sqlite");
+    StoreWriter::open(&database, &Clock::from_environment().unwrap())
+        .unwrap()
+        .quiesce()
+        .unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let holder = Connection::open(&database).unwrap();
+    let hold = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE held (one)";
+    holder.execute_batch(hold).unwrap();
+    let mut asked = asking(port, "/api/v1/quota/history", RANGE);
+    sleep(Duration::from_millis(200));
+    running.terminate();
+    sleep(Duration::from_millis(300));
+    holder.execute_batch("ROLLBACK").unwrap();
+    drop(holder);
+    let mut answer = String::new();
+    asked.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    assert_eq!(running.end().code(), Some(0));
+    let events = events(&home);
+    assert!(
+        matches!(&*events, [event] if event["outcome"] == "success"),
+        "{events:?}"
+    );
+}
+
 /// The request that makes a stop slow is the one that somebody looks for in the log.
 #[test]
 fn it_tells_of_a_request_that_it_gave_up() {
@@ -312,13 +346,19 @@ fn it_tells_of_a_request_that_it_gave_up() {
     let port = free_port();
     let mut running = Running::start(&home, port);
     let _asked = ask_for_an_engine(port);
+    let told = Instant::now();
     running.terminate();
     assert_eq!(running.end().code(), Some(0));
+    // Whoever starts the servers kills one that takes longer.
+    assert!(told.elapsed() < Duration::from_secs(5), "{:?}", told.elapsed());
     let events = events(&home);
     assert!(
         matches!(&*events, [event] if gave_up(event, "/sync/setMachineLabel")),
         "{events:?}"
     );
+    // It did not go well, so it is copied beside the output.
+    let said = said_by(&mut running);
+    assert!(said.contains(r#""outcome":"interrupted""#), "{said}");
 }
 
 /// Nobody finds what is missing in the log, unless the server says at its end that something is.
@@ -519,37 +559,63 @@ fn it_answers_and_stops_when_nobody_reads_its_output() {
     assert!(told.len() > 48 * 1024, "nothing held the output: {} bytes", told.len());
 }
 
-/// A pipe holds a part of the events, and the server the rest of them, until it ends.
-#[test]
-fn it_counts_the_events_that_nobody_read_until_the_end() {
-    const ASKED: usize = 250;
-    let home = TempDir::new().unwrap();
+/// A server that was asked so often, and copies each of these events to an output that nobody has read yet.
+fn asked_unread(home: &TempDir, times: usize) -> (Running, BufReader<ChildStdout>) {
     let port = free_port();
-    let mut server = server(&home, &port.to_string());
+    let mut server = server(home, &port.to_string());
     server.env("LOG_LEVEL", "debug").env("LOG_FORMAT", "json");
     let mut running = Running(server.spawn().unwrap());
     let mut output = BufReader::with_capacity(1, running.0.stdout.take().unwrap());
     output.read_line(&mut String::new()).unwrap();
     let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     connection.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let head = "POST /api/v1/campaign/labelOverrides HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json";
-    for _ in 0..ASKED {
-        write!(connection, "{head}\r\ncontent-length: 2\r\n\r\n{{}}").unwrap();
+    // Whole, for a request in pieces waits 40 ms for the server to take the first.
+    let request = concat!(
+        "POST /api/v1/campaign/labelOverrides HTTP/1.1\r\nhost: localhost\r\n",
+        "content-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+    );
+    for _ in 0..times {
+        connection.write_all(request.as_bytes()).unwrap();
         let mut answer = [0; 512];
         let length = connection.read(&mut answer).unwrap();
         assert!(answer[..length].starts_with(b"HTTP/1.1 200 OK\r\n"));
     }
+    (running, output)
+}
 
-    running.terminate();
-    assert_eq!(running.end().code(), Some(0));
-    let (mut told, mut said) = (String::new(), String::new());
+fn whole_events(mut output: BufReader<ChildStdout>) -> usize {
+    let mut told = String::new();
     output.read_to_string(&mut told).unwrap();
-    running.0.stderr.take().unwrap().read_to_string(&mut said).unwrap();
     let is_whole = |line: &&str| serde_json::from_str::<Value>(line).is_ok();
-    let whole = told.lines().filter(is_whole).count();
-    assert!((1..ASKED).contains(&whole), "{whole} events were read");
-    let lost = format!("console(dropped={},failed=0)", ASKED - whole);
-    assert_eq!(said.lines().filter(|line| line.ends_with(&lost)).count(), 1, "{said}");
+    told.lines().filter(is_whole).count()
+}
+
+/// A pipe holds a part of the events, and the server a part of the others, until it ends. For the rest it has no room.
+#[test]
+fn it_counts_the_events_that_nobody_read_until_the_end() {
+    for asked in [250, 2000] {
+        let home = TempDir::new().unwrap();
+        let (mut running, output) = asked_unread(&home, asked);
+        running.terminate();
+        assert_eq!(running.end().code(), Some(0));
+        let whole = whole_events(output);
+        assert!((1..asked).contains(&whole), "{whole} events were read");
+        let said = said_by(&mut running);
+        let lost = format!("console(dropped={},failed=0)", asked - whole);
+        assert_eq!(said.lines().filter(|line| line.ends_with(&lost)).count(), 1, "{said}");
+    }
+}
+
+#[test]
+fn it_waits_for_somebody_who_reads_its_last_events_late() {
+    let home = TempDir::new().unwrap();
+    let (mut running, output) = asked_unread(&home, 250);
+    running.terminate();
+    sleep(Duration::from_millis(300));
+    assert_eq!(whole_events(output), 250);
+    assert_eq!(running.end().code(), Some(0));
+    let said = said_by(&mut running);
+    assert!(!said.contains("delivery summary"), "{said}");
 }
 
 #[test]
@@ -575,7 +641,7 @@ fn it_hands_a_file_to_the_inbox_of_the_engine_and_keeps_none() {
     let home = TempDir::new().unwrap();
     let inbox = home.path().join(".config/ai-usage/engine/inbox");
     let port = free_port();
-    let _running = Running::start(&home, port);
+    let mut running = Running::start(&home, port);
     let upload = || {
         let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         let head = "POST /api/manual-merge/upload HTTP/1.1\r\nhost: localhost\r\nconnection: close";
@@ -603,6 +669,12 @@ fn it_hands_a_file_to_the_inbox_of_the_engine_and_keeps_none() {
     holds(1);
     drop(page);
     holds(0);
+
+    running.terminate();
+    assert!(running.end().success());
+    // The answers had the reasons.
+    let said = said_by(&mut running);
+    assert!(!said.contains("Operation"), "{said}");
 }
 
 #[test]

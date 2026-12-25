@@ -201,6 +201,24 @@ fn only_a_document_needs_a_reader() {
     assert_eq!(outcomes, vec![json!("success"); 6]);
 }
 
+/// Nothing is wrong with the sources, so there is no warning to write, and that must not hide what was not written.
+#[test]
+fn a_document_of_a_refresh_needs_a_reader_too() {
+    let machine = Machine::new();
+    machine.fill();
+    machine.engine(&answering(&collected()));
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let child = machine
+        .command("quota --json")
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(finish(child), Answer::failed("EPIPE: broken pipe, write"));
+    assert_eq!(machine.events()[0]["outcome"], "success");
+}
+
 /// A pipe that takes nothing more until somebody reads the bytes that are in it.
 fn full_pipe() -> (PipeReader, PipeWriter, usize) {
     let (reader, mut writer) = std::io::pipe().unwrap();

@@ -989,6 +989,8 @@ mod tests {
         begin_and_end(&log);
         log.finish();
         begin_and_end(&log);
+        // It has said what was lost.
+        log.finish();
         assert_eq!(
             told.try_iter().collect::<Vec<_>>(),
             [
