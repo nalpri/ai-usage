@@ -19,8 +19,8 @@ if (process.env.TZ !== ZONE) {
   process.exit(Bun.spawnSync([process.execPath, ...process.argv.slice(1)], { env, stdio }).exitCode);
 }
 
-const source = path.resolve(import.meta.dir, '../../../../packages/report-core/src');
-const load = (file) => import(path.join(source, file));
+const root = path.resolve(import.meta.dir, '../../../..');
+const load = (file) => import(path.join(root, 'packages/report-core/src', file));
 const [
   { delegationRequestDigest, parseDelegationRequest, parseDelegationSelection },
   { parseDelegationConfig },
