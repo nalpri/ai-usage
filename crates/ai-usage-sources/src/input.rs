@@ -190,7 +190,8 @@ fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
-fn regular(path: &Path) -> Result<Metadata, HistoryFault> {
+/// What is known of a regular file. It fails for a link, whatever it leads to.
+pub(crate) fn regular(path: &Path) -> Result<Metadata, HistoryFault> {
     let metadata = path.symlink_metadata()?;
     if metadata.is_file() {
         Ok(metadata)

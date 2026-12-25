@@ -9,6 +9,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod codex_rollout;
 pub mod history;
 pub mod instant;
 pub mod observation;
