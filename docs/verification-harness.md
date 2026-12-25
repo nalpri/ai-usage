@@ -845,6 +845,7 @@ packet that takes more than about 18 minutes in CI is cut:
 | H11 | What is added to Sessions, shown of them, refused, or carried to another machine |
 | H12 | The histories of Cursor: its conversations, and the usage exports that somebody imports |
 | H13 | The tasks that somebody follows, and the page that shows them |
+| H16 | The Skills, as the page of them shows and changes them |
 
 Packets rest on each other, and a part does not wait for the others. Within a
 part the order holds, and nothing runs that rests on a packet of the same part
