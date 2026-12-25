@@ -24,11 +24,12 @@ mod warnings;
 use std::io::{self, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use ai_usage_config::paths::RuntimePaths;
 use ai_usage_control::identity::InstanceId;
 use ai_usage_platform::clock::Clock;
-use ai_usage_platform::event_log::{Console, EventLog, Origin, Outcome, settings};
+use ai_usage_platform::event_log::{Console, EventLog, Losses, Origin, Outcome, settings};
 use ai_usage_platform::process::session;
 use ai_usage_platform::time_zone;
 use tokio::runtime::Builder;
@@ -158,8 +159,8 @@ impl Console for Nobody {
 
     fn say(&self, _: &str) {}
 
-    fn failed(&self) -> u64 {
-        0
+    fn lost(&self, _: Instant) -> Losses {
+        Losses::default()
     }
 }
 

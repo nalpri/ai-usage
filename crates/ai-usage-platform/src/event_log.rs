@@ -32,6 +32,8 @@ use text::Text;
 const WAITING: usize = 128;
 /// How long the end of a program waits for its last events to be written.
 const LAST_EVENTS: Duration = Duration::from_secs(2);
+/// The same for the copies of them, in the same time.
+const LAST_COPIES: Duration = Duration::from_secs(1);
 /// The same loss is not told again before.
 const TOLD_AGAIN: Duration = Duration::from_secs(30);
 /// The most texts of a list.
@@ -525,10 +527,10 @@ impl fmt::Display for LossReason {
 
 /// How many events were lost since the start.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct Losses {
+pub struct Losses {
     /// They were not tried.
-    dropped: u64,
-    failed: u64,
+    pub dropped: u64,
+    pub failed: u64,
 }
 
 /// Where a program says something while it works, such as its standard error. Nothing here waits.
@@ -539,8 +541,9 @@ pub trait Console: Send + Sync {
     /// Takes a line about the log.
     fn say(&self, line: &str);
 
-    /// How many events it took and could not write.
-    fn failed(&self) -> u64;
+    /// Waits for the events that it took to be written, but not beyond `until`. It gives up those that are left, and answers
+    /// with how many it lost of all that it took.
+    fn lost(&self, until: Instant) -> Losses;
 }
 
 struct Journal {
@@ -656,11 +659,10 @@ impl EventLog {
 
 impl Log {
     fn finish(&self) {
+        let last_copies = Instant::now() + LAST_COPIES;
         let losses = self.files.as_ref().map(|writing| writing.finish(LAST_EVENTS));
-        let unsaid = Losses {
-            dropped: self.journal.dropped.load(Ordering::Relaxed),
-            failed: self.journal.console.failed(),
-        };
+        let mut unsaid = self.journal.console.lost(last_copies);
+        unsaid.dropped += self.journal.dropped.load(Ordering::Relaxed);
         if [losses.unwrap_or_default(), unsaid] == [Losses::default(); 2] {
             return;
         }
@@ -785,8 +787,8 @@ mod tests {
             self(line);
         }
 
-        fn failed(&self) -> u64 {
-            0
+        fn lost(&self, _: Instant) -> Losses {
+            Losses::default()
         }
     }
 

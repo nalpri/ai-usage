@@ -5,8 +5,9 @@ use std::io::{self, Write as _};
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 use std::thread;
+use std::time::Instant;
 
-use ai_usage_platform::event_log::{Console, Outcome};
+use ai_usage_platform::event_log::{Console, Losses, Outcome};
 use ai_usage_platform::journal::Journal;
 
 static OUTPUT: LazyLock<Arc<Journal>> = LazyLock::new(|| Journal::writing_to(io::stdout()));
@@ -52,7 +53,11 @@ impl Console for Outputs {
         ERRORS.line(line);
     }
 
-    fn failed(&self) -> u64 {
-        OUTPUT.failed().saturating_add(ERRORS.failed())
+    fn lost(&self, until: Instant) -> Losses {
+        let [output, errors] = [&OUTPUT, &ERRORS].map(|journal| journal.lost(until));
+        Losses {
+            dropped: output.dropped + errors.dropped,
+            failed: output.failed + errors.failed,
+        }
     }
 }

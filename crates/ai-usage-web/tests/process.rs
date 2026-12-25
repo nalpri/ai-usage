@@ -269,8 +269,41 @@ fn it_answers_and_stops_when_nobody_reads_its_output() {
     assert!(told.len() > 48 * 1024, "nothing held the output: {} bytes", told.len());
 }
 
+/// A pipe holds a part of the events, and the server the rest of them, until it ends.
 #[test]
-fn it_says_why_there_is_no_file_for_another_machine() {
+fn it_counts_the_events_that_nobody_read_until_the_end() {
+    const ASKED: usize = 250;
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let mut server = server(&home, &port.to_string());
+    server.env("LOG_LEVEL", "debug").env("LOG_FORMAT", "json");
+    let mut running = Running(server.spawn().unwrap());
+    let mut output = BufReader::with_capacity(1, running.0.stdout.take().unwrap());
+    output.read_line(&mut String::new()).unwrap();
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    connection.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let head = "POST /api/v1/campaign/labelOverrides HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json";
+    for _ in 0..ASKED {
+        write!(connection, "{head}\r\ncontent-length: 2\r\n\r\n{{}}").unwrap();
+        let mut answer = [0; 512];
+        let length = connection.read(&mut answer).unwrap();
+        assert!(answer[..length].starts_with(b"HTTP/1.1 200 OK\r\n"));
+    }
+
+    running.terminate();
+    assert_eq!(running.end().code(), Some(0));
+    let (mut told, mut said) = (String::new(), String::new());
+    output.read_to_string(&mut told).unwrap();
+    running.0.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+    let is_whole = |line: &&str| serde_json::from_str::<serde_json::Value>(line).is_ok();
+    let whole = told.lines().filter(is_whole).count();
+    assert!((1..ASKED).contains(&whole), "{whole} events were read");
+    let lost = format!("console(dropped={},failed=0)", ASKED - whole);
+    assert_eq!(said.lines().filter(|line| line.ends_with(&lost)).count(), 1, "{said}");
+}
+
+#[test]
+fn it_says_only_to_the_page_why_there_is_no_file_for_another_machine() {
     let home = TempDir::new().unwrap();
     let port = free_port();
     let mut running = Running::start(&home, port);
@@ -282,16 +315,11 @@ fn it_says_why_there_is_no_file_for_another_machine() {
     connection.read_to_string(&mut answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 503 Service Unavailable\r\n"), "{answer}");
 
+    running.terminate();
+    assert!(running.end().success());
     let mut told = String::new();
-    BufReader::new(running.0.stderr.take().unwrap())
-        .read_line(&mut told)
-        .unwrap();
-    let database = home.path().join(".config/ai-usage/usage-store.sqlite");
-    assert!(
-        told.starts_with("Operation /api/manual-merge/download failed: "),
-        "{told}"
-    );
-    assert!(told.contains(database.to_str().unwrap()), "{told}");
+    running.0.stderr.take().unwrap().read_to_string(&mut told).unwrap();
+    assert_eq!(told, "");
 }
 
 #[test]

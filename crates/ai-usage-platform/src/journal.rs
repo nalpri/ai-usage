@@ -6,13 +6,13 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fmt, thread};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::aside::aside;
-use crate::event_log::{Console, Outcome};
+use crate::event_log::{Console, Losses, Outcome};
 
 /// The lines that may wait for whoever reads them.
 const WAITING: usize = 256;
@@ -146,8 +146,22 @@ impl Console for Arc<Journal> {
         self.line(line);
     }
 
-    fn failed(&self) -> u64 {
-        self.failed.load(Ordering::Relaxed)
+    fn lost(&self, until: Instant) -> Losses {
+        let patience = until.saturating_duration_since(Instant::now());
+        let is_waiting = |lines: &mut VecDeque<Line>| lines.iter().any(|line| line.is_event);
+        let waited = self.has_changed.wait_timeout_while(self.lines(), patience, is_waiting);
+        let (mut lines, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        // The first one is being written, and stays for that.
+        let left = lines.iter().filter(|line| line.is_event).count();
+        let mut place = 0;
+        lines.retain(|line| {
+            place += 1;
+            place == 1 || !line.is_event
+        });
+        Losses {
+            dropped: u64::try_from(left).unwrap_or(u64::MAX),
+            failed: self.failed.load(Ordering::Relaxed),
+        }
     }
 }
 
@@ -269,6 +283,24 @@ mod tests {
         drop(release);
         journal.finish();
         assert!(heard.try_iter().eq((0..WAITING).map(line)));
+    }
+
+    #[test]
+    fn events_that_nobody_read_until_the_end_are_lost() {
+        let (release, held) = mpsc::channel();
+        let (said, heard) = mpsc::channel();
+        let journal = Journal::writing_to(Unread { held, said });
+        for event in ["first", "second", "third"] {
+            assert!(journal.copy(event, Outcome::Success));
+        }
+        journal.line("a notice");
+        assert_eq!(journal.lost(Instant::now()), Losses { dropped: 3, failed: 0 });
+
+        // Only the one that was being written can still arrive, and what is no event.
+        drop(release);
+        journal.finish();
+        assert!(heard.try_iter().eq(["first\n", "a notice\n"].map(str::to_owned)));
+        assert_eq!(journal.lost(Instant::now()), Losses::default());
     }
 
     #[test]
