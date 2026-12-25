@@ -320,6 +320,11 @@ bun crates/ai-usage-sources/tests/golden/make-codex-sessions.js
 cargo test -p ai-usage-sources --test codex_sessions -- --include-ignored
 ```
 
+The Skills that a Session was offered, and the ones that its commands read
+(`packages/local-machine/src/codex-skill-observation.ts`), are compared with it. A command that shows a rule about them
+belongs in `codex-fixed-skills.js`. The commands that read files, and what their flags take, are the table in
+`codex_sessions/skills/flags.rs`: a command with a flag that is not in it tells of no Skill.
+
 `opencode_sessions` does the same for homes with databases of OpenCode. A home of your own belongs in
 `opencode-fixed-homes.js`, and the engine keeps what it read of a database with its price here too:
 

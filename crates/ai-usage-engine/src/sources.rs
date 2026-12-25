@@ -14,6 +14,7 @@ mod fixture;
 mod not_ported;
 mod opencode_sessions;
 mod pull_requests;
+mod recorded_skills;
 mod rtk_savings;
 mod session_rows;
 mod usage_limits;
