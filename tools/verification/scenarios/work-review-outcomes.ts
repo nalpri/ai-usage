@@ -1,5 +1,6 @@
 import type { JsonValue } from '../digest';
 import { type Observation, valueAt } from '../replay/action';
+import { BEGUN } from '../replay/begun-reviews';
 import type { Scenario } from '../replay/replay';
 import type { Fixture } from '../sandbox/fixture';
 import { besideEngine, leftToChance, page, pageAnswer } from './delegations';
@@ -521,7 +522,7 @@ export const workReviewOutcomes: Scenario = {
           ['running', null],
           ['lost', 'process-absent'],
         ],
-        started: { reused: false, state: 'begun' },
+        started: { reused: false, state: BEGUN },
       },
       id: 'work.review-outcomes/asked-again',
       project: (observation) => ({

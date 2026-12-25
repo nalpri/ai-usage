@@ -128,7 +128,7 @@ export const REVIEW_MUTATIONS: readonly Mutation[] = [
       "    state = declared === observed ? 'confirmed' : 'contradicted';",
       "    state = 'confirmed';",
     ),
-    id: 'whoever-is-signed-in-may-review',
+    id: 'whoever-is-signed-in-is-the-declared-one',
     invariants: ['refused', 'who-may-review'],
     parity: {
       'parity.calls': ['signed in elsewhere'],
@@ -273,7 +273,7 @@ export const REVIEW_MUTATIONS: readonly Mutation[] = [
   },
   {
     fault: inSource(ENGINE, 'engine restarted while ', 'engine restarted, it was '),
-    id: 'nobody-is-told-how-far-a-lost-one-was',
+    id: 'reason-of-a-lost-one-has-other-words',
     invariants: ['kept-while-its-reviewer-runs', 'lost-with-its-engine'],
     parity: {
       'parity.result': ['afterwards', 'crashed again', 'outlived', 'recovered', 'released'],
@@ -283,7 +283,7 @@ export const REVIEW_MUTATIONS: readonly Mutation[] = [
   },
   {
     fault: toldOtherwise('outlived', ['only one', 'answers', 0, 'value', 'attempts', 0, 'state'], () => 'refused'),
-    id: 'place-that-is-taken-falls-off-the-list',
+    id: 'place-that-is-taken-is-told-as-refused',
     invariants: ['kept-while-its-reviewer-runs'],
     parity: { 'parity.result': ['outlived'] },
     scenario: workReviewInterruptions,

@@ -1,5 +1,6 @@
 import type { JsonValue } from '../digest';
 import { type Conversation, NO_EFFECTS, type Observation, recordOf, valueAt } from '../replay/action';
+import { BEGUN } from '../replay/begun-reviews';
 import type { Scenario } from '../replay/replay';
 import { besideEngine, leftToChance, page, pageAnswer, qualify } from './delegations';
 import { engineCommand } from './engine-requests';
@@ -205,7 +206,7 @@ export const workReviewAttempts: Scenario = {
       expected: {
         otherModel: { reused: true, state: 'running' },
         same: { reused: true, state: 'running' },
-        started: { reused: false, state: 'begun' },
+        started: { reused: false, state: BEGUN },
         stopped: ['requested', 'already-ended'],
       },
       id: 'work.review-attempts/acts-once',

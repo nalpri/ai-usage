@@ -353,8 +353,8 @@ name:
 | `telemetry` | Lines of telemetry on standard error, and on the standard output of a server. Where the log says that one write took longer than its deadline of one second, which tells how busy the machine was: that line, and those after it as far as this one write explains their numbers: one failure, and the records dropped until the log writes again | Every other line: a log that lost records without naming a slow write, or more of them than it explains, a write that failed, and records lost on the console |
 | `transfer-headers` | `date`, what frames one transfer (`content-length`, `content-encoding`, `transfer-encoding`, `connection`, `keep-alive`) and a marker of the web framework | Every other response header |
 | `process-numbers` | Another process number for a tool the application started, under `pid`, in a list under `pids` and after `pid` in a text | Which start of which tool it was, by its first argument and the identifiers it was given, and by its turn among starts that are alike. Two that are alike and start at once have to do so in the same order. A number that no tool had stays as it is |
-| `begun-reviews` | Whether a review that somebody just asked for is `starting` or `running`, in the answer to them and in the line of the log. The reviewer may speak before the application wrote down that it was started | Any other state, one that was there before, and how far a review is when somebody looks at it later |
-| `measured-durations` | Another time that a review took, up to 40 seconds, where its reviewer did not say one: the application measured it | That it is a whole number of milliseconds above 0, and that a review has one time in all answers and in the store. The reviewers of the scenarios say a longer time, which stays as it is |
+| `begun-reviews` | Whether a review that somebody just asked for, or handed over, is `starting` or `running`, in the answer to them and in the line of the log. The reviewer may speak before the application wrote down that it was started | Any other state, a line of the log that says another one than the answer, a review that was there before, and how far one is when somebody looks at it later |
+| `measured-durations` | Another time that a review took, up to ten minutes, where its reviewer did not say one: the application measured it | That it is a whole number of milliseconds above 0, and that a review has one time in all answers and in the store. The reviewers of the scenarios say a longer time, which stays as it is |
 | `selection-digests` | Another digest of the choice a job was started on, where the choice names another random identifier | That it is the digest of the choice stored beside it. Any other text, and none, stay as they are |
 | `preview-proofs` | Another digest in the token that a preview of a file proves itself with. It is taken of the store as it is written, statements and JSON included | That it is a token of the kind that a server takes. What it is good for, and what not, is seen when it is given back to the letter |
 | `procedure-question` | A procedure asked at the address of a candidate, with the input alone | The input to the letter, a key sent twice and an integer no JavaScript number holds included, the headers and the size in bytes, so that a limit is met by the same one |
@@ -837,7 +837,7 @@ attention.
 | The toolchain only: `package.json`, `bun.lock`, `bunfig.toml` or the workflow | The guard, then the fast run |
 | Anything else | Nothing yet. The first port packet connects its own run |
 
-Either run is cut in eight parts, which run side by side with `verify --part`. The
+Either run is cut in parts, which run side by side with `verify --part`. The
 matrix of the job `verification-parts` says which packets are in which part. Every
 packet has to be in exactly one, and `tools/pr-checks-verification-parts.test.ts`
 fails when a new one is forgotten. `packets/registry.test.ts` fails when a scenario

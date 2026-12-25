@@ -5,6 +5,7 @@ import {
   besideEngine,
   jobIsRunning,
   leftToChance,
+  NEW_JOB,
   page,
   pageAnswer,
   qualify,
@@ -167,7 +168,7 @@ export const workReviewRules: Scenario = {
     },
     {
       // One account does one review at a time, whoever asked for the other one.
-      expected: { job: { reason: null, reused: false, state: 'starting' }, review: 'pool-busy' },
+      expected: { job: NEW_JOB, review: 'pool-busy' },
       id: 'work.review-rules/beside-one-handed-over',
       project: (observation) => ({
         job: startIn(observation, 'handed over', 'job'),

@@ -16,7 +16,7 @@ const SCOPE = 'packages/local-collectors/src/claude-review-scope.ts';
 export const REVIEW_OUTCOME_MUTATIONS: readonly Mutation[] = [
   {
     fault: inSource(LAUNCHER, '    if (state.isError) {', '    if (state.isError && state.text === null) {'),
-    id: 'error-of-the-reviewer-is-a-review',
+    id: 'error-that-the-reviewer-names-is-not-told',
     invariants: ['how-they-ended'],
     parity: { 'parity.result': ['reviewed'], 'parity.stored': ['asked again', 'older program', 'reviewed'] },
     scenario: workReviewOutcomes,
@@ -245,7 +245,7 @@ export const REVIEW_OUTCOME_MUTATIONS: readonly Mutation[] = [
       '  if (window.blocked || (used !== null && used >= 100)) {\n    result.excluded',
       '  if (used === -1) {\n    result.excluded',
     ),
-    id: 'quota-that-is-used-up-is-enough',
+    id: 'used-up-is-only-below-the-reserve',
     invariants: ['refused', 'who-may-not'],
     parity: {
       'parity.calls': ['used up'],

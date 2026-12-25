@@ -1,5 +1,6 @@
 import type { JsonValue } from '../digest';
 import { NO_EFFECTS, type Observation, recordOf, valueAt } from '../replay/action';
+import { BEGUN } from '../replay/begun-reviews';
 import type { Scenario } from '../replay/replay';
 import { besideEngine, leftToChance, page, pageAnswer } from './delegations';
 import { engineCommand } from './engine-requests';
@@ -133,7 +134,7 @@ export const workReviewInterruptions: Scenario = {
             'engine restarted while running; no process carries its launch marker, so the reservation is released',
           released: 'process-absent',
         },
-        next: { reused: false, state: 'begun' },
+        next: { reused: false, state: BEGUN },
       },
       id: 'work.review-interruptions/lost-with-its-engine',
       project: (observation) => ({
