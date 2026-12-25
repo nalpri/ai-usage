@@ -2,12 +2,15 @@
 //!
 //! Lengths are counted in UTF-16 units.
 
+use ai_usage_domain::vocabulary::Vocabulary as _;
 use ai_usage_domain::work_fact as fact;
 use ai_usage_domain::work_reading as reading;
 use ai_usage_domain::work_thread as thread;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use utoipa::ToSchema;
+use utoipa::openapi::schema::{ObjectBuilder, Type};
+use utoipa::openapi::{RefOr, Schema};
+use utoipa::{PartialSchema, ToSchema};
 
 use crate::choice::{Is, choice};
 use crate::number::{Count, described_whole};
@@ -31,11 +34,9 @@ type LinkKind = Word<thread::LinkKind>;
 type Mergeable = Word<fact::Mergeable>;
 type MilestoneKind = Word<fact::MilestoneKind>;
 type TaskOrigin = Word<thread::TaskOrigin>;
-type Verdict = Word<reading::Verdict>;
 type LinkProvenance = Word<thread::LinkProvenance>;
 type PullRequestRole = Word<fact::PullRequestRole>;
 type PullRequestState = Word<fact::PullRequestState>;
-type RemainderKind = Word<reading::RemainderKind>;
 type RemainderSource = Word<reading::RemainderSource>;
 type RemoteOutcome = Word<fact::RemoteOutcome>;
 type RequestEvidence = Word<reading::RequestEvidence>;
@@ -650,12 +651,25 @@ pub struct TaskSituation {
 }
 
 /// The kind of the remainder that comes first, or something else that decides.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum SituationReason {
-    Left(RemainderKind),
-    Other(Verdict),
+    Left(Word<reading::RemainderKind>),
+    Other(Word<reading::Verdict>),
 }
+
+impl PartialSchema for SituationReason {
+    fn schema() -> RefOr<Schema> {
+        let kinds = reading::RemainderKind::ALL.iter().map(|kind| kind.text());
+        let verdicts = reading::Verdict::ALL.iter().map(|verdict| verdict.text());
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .enum_values(Some(kinds.chain(verdicts)))
+            .into()
+    }
+}
+
+impl ToSchema for SituationReason {}
 
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -664,54 +678,47 @@ pub struct WaitSince {
     pub basis: WaitBasis,
 }
 
-choice!(
-    /// Something that is left to do, or that is not known.
-    Remainder by "kind" {
-        "native-request" => Request(RequestRemainder),
-        "local-files" => Files(FilesRemainder),
-        "unpushed-commits" | "unresolved-review-threads" => Counted(CountedRemainder),
-        "merge-conflict" | "behind-base" => Base(BaseRemainder),
-        "source-unavailable" => Unavailable(UnavailableRemainder),
-        "open-pr" | "awaiting-review" | "changes-requested" | "draft-pr" | "failing-checks" | "pending-checks"
-            | "ready-to-merge" | "review-requested" | "team-review-requested" | "jira-open" | "jira-after-merge"
-            | "source-stale" | "source-unknown" => Plain(PlainRemainder),
-    }
-);
+/// Declares what can be left of a task: a type for each kind, with the members that not all of them have.
+macro_rules! remainders {
+    ($(
+        $(#[$documentation:meta])*
+        $value:literal => $variant:ident($name:ident of $kind:ident) { $($(#[$attribute:meta])* $member:ident: $type:ty),* $(,)? }
+    )+) => {
+        choice!(
+            /// Something that is left to do, or that is not known.
+            Remainder by "kind" { $($value => $variant($name)),+ }
+        );
 
-/// Declares a remainder: its kinds, and its members but for those that each one has.
-macro_rules! remainder {
-    ($(#[$documentation:meta])* $name:ident of $kinds:ident {
-        $($kind:ident),+ $(,)?
-    } with { $($(#[$attribute:meta])* $member:ident: $type:ty),* $(,)? }) => {
-        $(#[$documentation])*
-        #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        pub struct $name {
-            /// What it is about.
-            pub key: String,
-            pub kind: $kinds,
-            /// When the source said so. Null when it said nothing.
-            #[schema(required)]
-            pub observed_at: Option<Instant>,
-            pub source: RemainderSource,
-            $($(#[$attribute])* pub $member: $type,)*
-        }
+        $(
+            $(#[$documentation])*
+            #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            pub struct $name {
+                /// What it is about.
+                pub key: String,
+                #[schema(inline)]
+                pub kind: $kind,
+                /// When the source said so. Null when it said nothing.
+                #[schema(required)]
+                pub observed_at: Option<Instant>,
+                pub source: RemainderSource,
+                $($(#[$attribute])* pub $member: $type,)*
+            }
 
-        #[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
-        #[serde(rename_all = "kebab-case")]
-        pub enum $kinds {
-            $($kind),+
-        }
+            #[derive(Clone, Copy, Debug, PartialEq, Serialize, ToSchema)]
+            #[serde(rename_all = "kebab-case")]
+            pub enum $kind {
+                $variant,
+            }
+        )+
     };
 }
 
-remainder!(
+remainders! {
     /// A Session asks something.
-    RequestRemainder of RequestRemainderKind { NativeRequest } with { request: Box<NativeRequest> }
-);
-remainder!(
+    "native-request" => NativeRequest(NativeRequestLeft of NativeRequestKind) { request: Box<NativeRequest> }
     /// Files that are not committed. A null is a number that nobody knows.
-    FilesRemainder of FilesRemainderKind { LocalFiles } with {
+    "local-files" => LocalFiles(LocalFilesLeft of LocalFilesKind) {
         #[schema(required)]
         modified: Option<Count>,
         #[schema(required)]
@@ -719,34 +726,35 @@ remainder!(
         #[schema(required)]
         untracked: Option<Count>,
     }
-);
-remainder!(CountedRemainder of CountedRemainderKind { UnpushedCommits, UnresolvedReviewThreads } with { count: Count });
-remainder!(
-    /// The pull request does not fit its base any more.
-    BaseRemainder of BaseRemainderKind { MergeConflict, BehindBase } with {
+    "unpushed-commits" => UnpushedCommits(UnpushedCommitsLeft of UnpushedCommitsKind) { count: Count }
+    "unresolved-review-threads" => UnresolvedReviewThreads(UnresolvedReviewThreadsLeft of UnresolvedReviewThreadsKind) { count: Count }
+    "merge-conflict" => MergeConflict(MergeConflictLeft of MergeConflictKind) {
         #[schema(required)]
         base_ref: Option<String>,
     }
-);
-remainder!(
+    "behind-base" => BehindBase(BehindBaseLeft of BehindBaseKind) {
+        #[schema(required)]
+        base_ref: Option<String>,
+    }
+    "failing-checks" => FailingChecks(FailingChecksLeft of FailingChecksKind) {}
+    "pending-checks" => PendingChecks(PendingChecksLeft of PendingChecksKind) {}
+    "changes-requested" => ChangesRequested(ChangesRequestedLeft of ChangesRequestedKind) {}
+    "review-requested" => ReviewRequested(ReviewRequestedLeft of ReviewRequestedKind) {}
+    /// From a team of the operator, who may leave it to others.
+    "team-review-requested" => TeamReviewRequested(TeamReviewRequestedLeft of TeamReviewRequestedKind) {}
+    "awaiting-review" => AwaitingReview(AwaitingReviewLeft of AwaitingReviewKind) {}
+    "draft-pr" => DraftPr(DraftPrLeft of DraftPrKind) {}
+    "ready-to-merge" => ReadyToMerge(ReadyToMergeLeft of ReadyToMergeKind) {}
+    /// It is open, and nothing more is known of what comes next.
+    "open-pr" => OpenPr(OpenPrLeft of OpenPrKind) {}
+    "jira-open" => JiraOpen(JiraOpenLeft of JiraOpenKind) {}
+    /// The work is merged, and the issue is with somebody else.
+    "jira-after-merge" => JiraAfterMerge(JiraAfterMergeLeft of JiraAfterMergeKind) {}
     /// The last look at the source failed, and how.
-    UnavailableRemainder of UnavailableRemainderKind { SourceUnavailable } with { outcome: String }
-);
-remainder!(PlainRemainder of PlainRemainderKind {
-    OpenPr,
-    AwaitingReview,
-    ChangesRequested,
-    DraftPr,
-    FailingChecks,
-    PendingChecks,
-    ReadyToMerge,
-    ReviewRequested,
-    TeamReviewRequested,
-    JiraOpen,
-    JiraAfterMerge,
-    SourceStale,
-    SourceUnknown,
-} with {});
+    "source-unavailable" => SourceUnavailable(SourceUnavailableLeft of SourceUnavailableKind) { outcome: String }
+    "source-stale" => SourceStale(SourceStaleLeft of SourceStaleKind) {}
+    "source-unknown" => SourceUnknown(SourceUnknownLeft of SourceUnknownKind) {}
+}
 
 /// The usage of the Sessions of a task, and what is missing of it. A Session can be of several tasks, so that of two tasks
 /// does not add up.
