@@ -16,6 +16,7 @@ import { activityConversations } from './activity.js';
 import { breakdownConversations } from './breakdown.js';
 import { differences } from './differences.js';
 import { overviewConversations } from './overview.js';
+import { quotaConversations } from './quota.js';
 import { randomOf } from './random.js';
 import { reportConversations } from './report.js';
 import { sessionConversations } from './session.js';
@@ -29,8 +30,10 @@ const CONVERSATIONS = [
   activityConversations,
   breakdownConversations,
   syncConversations,
+  quotaConversations,
 ];
 
+const LONGEST_MS = 60_000;
 const HALF_OF_A_PAIR = '"\\ud800"';
 const OMITTED_MACHINES = {
   'report.focusedSupport': '$.data.machineFreshness.omittedMachines',
@@ -58,6 +61,13 @@ const KNOWN = [
       Math.abs(reference - candidate) <= 2,
     name: 'omittedMachines close to 2^53: JavaScript rounds the sum',
   },
+  {
+    isSeen: ({ operation }, { path, reference, candidate }) =>
+      operation === 'quota.history' &&
+      path === '$.generatedAt' &&
+      Math.abs(Date.parse(reference) - Date.parse(candidate)) < LONGEST_MS,
+    name: 'the moment of a history of quotas: each server has its own',
+  },
 ];
 
 /** The log has no other name of a revision, as whoever asks can make one up. The TypeScript application writes all of them. */
@@ -66,7 +76,6 @@ const PUBLISHED = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const AT_ONCE = 6;
 /** Enough to see what is wrong. */
 const TOLD = 6;
-const LONGEST_MS = 60_000;
 
 const [indexFile, name, logs, ...origins] = process.argv.slice(2);
 const store = (await Bun.file(indexFile).json()).find((candidate) => candidate.name === name);
