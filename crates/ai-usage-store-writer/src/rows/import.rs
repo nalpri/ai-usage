@@ -5,14 +5,15 @@ use std::ops::ControlFlow;
 use ai_usage_domain::quota::instant::instant_ms;
 use ai_usage_domain::stored_row::{RowMachine, RowStatus, StoredRow};
 use ai_usage_domain::usage_row::UsageRow;
+use ai_usage_store::usage_row::RowColumns;
 use ai_usage_store::{StoreError, StoreErrorReason, StoreFailure};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::savings::{self, Kept, Savings};
+use super::write::{Authority, Written, insert, mark_seen, update};
 use super::{
-    NAME_MACHINE, advance_fleet_generation, advance_generation, coverage, invalid_input, keep_fleet_order, name_of,
-    text_of,
+    advance_fleet_generation, advance_generation, coverage, invalid_input, keep_fleet_order, name_of, text_of,
 };
 use crate::StoreWriter;
 
@@ -20,7 +21,7 @@ const IMPORT: &str = "importMergeRows";
 
 /// A row that did not change is marked as seen once in each hour of the clock. The rows of a machine that fell quiet at
 /// different minutes are then marked together, and not each at its own minute.
-const HEARTBEAT_MS: i64 = 60 * 60 * 1000;
+pub(crate) const HEARTBEAT_MS: i64 = 60 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RowImport {
@@ -143,9 +144,15 @@ impl<'a> Import<'a> {
         } = self;
         let known = find(store, row, machine)?;
         let is_unmeasured = row.row().usage_unavailable == Some(true);
+        let written = |row| Written {
+            row,
+            machine,
+            authority: Authority::LocalObserved,
+            now,
+        };
         match known {
             None => {
-                insert(store, row, machine, now)?;
+                insert(store, &written(&columns_of(row)?))?;
                 done.inserted += 1;
                 done.is_fleet_changed = true;
                 *is_report_changed = true;
@@ -164,9 +171,9 @@ impl<'a> Import<'a> {
                     || !(known.is_current && known.is_named && known.is_same_day && known.is_same_machine)
                     || !(is_same || seen_at == Some(now));
                 if !(is_same && known.is_named) {
-                    update(store, row, machine, now)?;
+                    update(store, &written(&columns_of(row)?))?;
                 } else if is_fleet_changed {
-                    touch(store, row, machine, now)?;
+                    mark_seen(store, row.row_key(), machine, now)?;
                 }
                 if is_same {
                     done.unchanged += 1;
@@ -224,69 +231,21 @@ fn find(store: &Connection, row: &StoredRow, machine: &RowMachine) -> Result<Opt
         .optional()
 }
 
-fn insert(store: &Connection, row: &StoredRow, machine: &RowMachine, now: &str) -> Result<(), StoreFailure> {
-    write(
-        store,
-        "INSERT INTO usage_rows (
-           row_key, origin_machine_id, harness_key, source_session_id, source_fingerprint, source_authority,
-           content_hash, row_json, status, active_date, project, model, token_total,
-           first_seen_at, last_seen_at, updated_at, superseded_by
-         ) VALUES (?1, ?2, ?3, ?4, ?5, 'local-observed', ?6, ?7, 'active', ?8, ?9, ?10, ?11, ?12, ?12, ?12, NULL)",
-        (row, machine, now),
-    )
-}
-
-fn update(store: &Connection, row: &StoredRow, machine: &RowMachine, now: &str) -> Result<(), StoreFailure> {
-    write(
-        store,
-        "UPDATE usage_rows
-         SET origin_machine_id = ?2, harness_key = ?3, source_session_id = ?4, source_fingerprint = ?5,
-           source_authority = 'local-observed', content_hash = ?6, row_json = ?7, status = 'active', active_date = ?8,
-           project = ?9, model = ?10, token_total = ?11, last_seen_at = ?12, updated_at = ?12, superseded_by = NULL
-         WHERE row_key = ?1",
-        (row, machine, now),
-    )
-}
-
-/// Runs a statement that takes every column of a row.
-fn write(
-    store: &Connection,
-    statement: &str,
-    (stored, machine, now): (&StoredRow, &RowMachine, &str),
-) -> Result<(), StoreFailure> {
+fn columns_of(stored: &StoredRow) -> Result<RowColumns, StoreFailure> {
     let row = stored.row();
-    let json = stored.to_json().map_err(|error| unwritable(&error))?;
-    let token_total = i64::try_from(row.token_total()).map_err(|error| unwritable(&error))?;
-    store.prepare_cached(statement)?.execute(params![
-        stored.row_key(),
-        machine.id,
-        row.source.harness_key,
-        row.source.source_session_id,
-        stored.source_fingerprint(),
-        stored.content_hash(),
-        json,
-        active_date(stored),
-        row.project,
-        row.model,
-        token_total,
-        now,
-    ])?;
-    Ok(name_machine(store, stored, machine)?)
-}
-
-/// Marks a row that did not change as seen. `updated_at` stays.
-fn touch(store: &Connection, row: &StoredRow, machine: &RowMachine, now: &str) -> Result<(), rusqlite::Error> {
-    store
-        .prepare_cached("UPDATE usage_rows SET last_seen_at = ? WHERE row_key = ?")?
-        .execute([now, row.row_key()])?;
-    name_machine(store, row, machine)
-}
-
-fn name_machine(store: &Connection, row: &StoredRow, machine: &RowMachine) -> Result<(), rusqlite::Error> {
-    store
-        .prepare_cached(NAME_MACHINE)?
-        .execute([name_of(machine), row.row_key()])
-        .map(drop)
+    Ok(RowColumns {
+        row_key: stored.row_key().to_owned(),
+        harness_key: row.source.harness_key.clone(),
+        source_session_id: row.source.source_session_id.clone(),
+        source_fingerprint: stored.source_fingerprint().to_owned(),
+        content_hash: stored.content_hash().to_owned(),
+        json: stored.to_json().map_err(|error| unwritable(&error))?,
+        status: RowStatus::Active,
+        active_date: active_date(stored),
+        project: row.project.clone(),
+        model: row.model.clone(),
+        token_total: i64::try_from(row.token_total()).map_err(|error| unwritable(&error))?,
+    })
 }
 
 fn active_date(row: &StoredRow) -> Option<String> {
