@@ -59,7 +59,7 @@ async fn tasks_are_listed_as_the_typescript_application_lists_them() {
             // Two of them leave rows that point at none.
             let damage = exchange["damage"].as_str().unwrap();
             let store = Store::new(&golden, exchange["store"].as_str().unwrap())
-                .change(&format!("PRAGMA foreign_keys = OFF; {damage}"));
+                .change(&format!("PRAGMA foreign_keys = OFF; BEGIN; {damage}; COMMIT"));
             server = Some((
                 about.clone(),
                 Server::at(exchange["now"].as_str().unwrap(), store).await,

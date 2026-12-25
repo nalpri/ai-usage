@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { inOrpc, withoutOrpc } from './orpc.js';
+import { BOUNDS, CASES } from './work-cases.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
@@ -191,6 +192,13 @@ const ASKED = [
   ...Object.values(OTHERWISE).map((damage) => ({
     damage,
     minute: 7,
+    questions: [list({ limit: 100 })],
+    store: 'work-more',
+  })),
+  { damage: CASES, minute: 8, questions: [list({ limit: 100 })], store: 'work-more' },
+  ...Object.values(BOUNDS).map((damage) => ({
+    damage,
+    minute: 9,
     questions: [list({ limit: 100 })],
     store: 'work-more',
   })),
