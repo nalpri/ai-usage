@@ -475,7 +475,11 @@ const randomDecision = async () => {
     random() < 0.05 ? null : { ...randomDelegation(), purpose: random() < 0.95 ? 'delegation' : 'simulation' };
   const changed = {
     checkout: often(CHECKOUT, { ...CHECKOUT, admittedBy: null }),
-    executors: often(undefined, []),
+    executors: often(
+      undefined,
+      [],
+      cited?.executors.map((one) => ({ ...one, accountFingerprint: FINGERPRINTS[1] })),
+    ),
     policyRevision: often(undefined, 'd'.repeat(16)),
     purpose: 'delegation',
     qualificationId: OTHER_UUID,
