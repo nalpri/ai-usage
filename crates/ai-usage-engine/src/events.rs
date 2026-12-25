@@ -97,7 +97,7 @@ pub(crate) const fn name_refused() -> Cause {
     Cause::new("LocalHistoryError").with_operation("writeMachineConfig")
 }
 
-/// What a client answered cannot be stored.
+/// What a client answered, or a history says, cannot be stored.
 pub(crate) const fn observation_refused() -> Cause {
     Cause::new(ERROR)
 }

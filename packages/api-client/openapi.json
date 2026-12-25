@@ -1382,6 +1382,58 @@
         }
       }
     },
+    "/api/v1/workThreads/detail": {
+      "post": {
+        "summary": "One task with its Sessions and its history, or null when there is no such task.",
+        "operationId": "workThreads.detail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskDetailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FoundTask"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "$ref": "#/components/responses/Refused500"
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
     "/api/v1/workThreads/list": {
       "post": {
         "summary": "A page of the tasks, each with what it is linked to and what is left of it.",
@@ -2840,6 +2892,20 @@
         },
         "additionalProperties": false
       },
+      "EventKind": {
+        "type": "string",
+        "enum": [
+          "created",
+          "follow-state",
+          "link-added",
+          "link-detached",
+          "note",
+          "renamed",
+          "wait-satisfied",
+          "combined",
+          "separated"
+        ]
+      },
       "ExactValues": {
         "oneOf": [
           {
@@ -3132,6 +3198,17 @@
           }
         },
         "additionalProperties": false
+      },
+      "FoundTask": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/TaskDetail",
+            "description": "Null when there is no task with this identity."
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "IncompatibleStoreRefusal": {
         "type": "object",
@@ -4009,6 +4086,23 @@
         "type": "string",
         "description": "A text that is not blank. The spaces around it do not count, and at most 240 bytes of UTF-8 are left without them.",
         "pattern": "\\S"
+      },
+      "NoResume": {
+        "type": "object",
+        "required": ["kind", "reason"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["none"]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why, as a sentence.",
+            "maxLength": 512,
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
       },
       "NotFoundRefusal": {
         "type": "object",
@@ -4955,6 +5049,42 @@
       "PullRequestChecks": {
         "type": "string",
         "enum": ["success", "failure", "pending", "unknown"]
+      },
+      "PullRequestEvent": {
+        "type": "object",
+        "description": "Something that happened to a pull request, by the date that GitHub gives.",
+        "required": ["actor", "at", "key", "kind", "label", "title"],
+        "properties": {
+          "actor": {
+            "type": ["string", "null"],
+            "description": "Who did it, when GitHub says so.",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "at": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "key": {
+            "type": "string",
+            "description": "The key of the link to it.",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PullRequestStep"
+          },
+          "label": {
+            "type": "string",
+            "description": "`PR #12`",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "title": {
+            "type": ["string", "null"],
+            "maxLength": 1000
+          }
+        },
+        "additionalProperties": false
       },
       "PullRequestHistory": {
         "type": "object",
@@ -6581,6 +6711,28 @@
         },
         "additionalProperties": false
       },
+      "ResumeCommand": {
+        "type": "object",
+        "required": ["command", "cwd", "kind"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "cwd": {
+            "type": ["string", "null"],
+            "description": "The directory in which the harness finds the Session. Null when no source names it.",
+            "maxLength": 4096,
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["cli-resume"]
+          }
+        },
+        "additionalProperties": false
+      },
       "Resumed": {
         "type": "boolean",
         "enum": [true]
@@ -7203,6 +7355,23 @@
         },
         "additionalProperties": false
       },
+      "SessionResume": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ResumeCommand"
+          },
+          {
+            "$ref": "#/components/schemas/NoResume"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "cli-resume": "#/components/schemas/ResumeCommand",
+            "none": "#/components/schemas/NoResume"
+          }
+        }
+      },
       "SessionRow": {
         "type": "object",
         "description": "A Session, or a whole campaign in the place of the Session it began with. Costs are in US dollars.\n\nA campaign has a `campaignKey`. Its counters, costs and lines are the sums of its Sessions that pass the filter and of\nits automated reviews. What names it is of its first Session.\n\nA date in a year before 0 or after 9999 has a sign and six digits for it, which `date-time` does not know.",
@@ -7707,6 +7876,22 @@
         },
         "additionalProperties": false
       },
+      "SessionStarter": {
+        "type": "object",
+        "required": ["harness", "title"],
+        "properties": {
+          "harness": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "title": {
+            "type": ["string", "null"],
+            "maxLength": 1000
+          }
+        },
+        "additionalProperties": false
+      },
       "ShapeHarness": {
         "type": "object",
         "required": [
@@ -7930,6 +8115,10 @@
         },
         "additionalProperties": false
       },
+      "StartedBy": {
+        "type": "string",
+        "enum": ["human", "delegated", "automated-review"]
+      },
       "StatusCategory": {
         "type": "string",
         "enum": ["todo", "in-progress", "done", "unknown"]
@@ -8126,6 +8315,166 @@
           },
           "open": {
             "$ref": "#/components/schemas/Count"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskDetail": {
+        "type": "object",
+        "required": [
+          "combinedInto",
+          "detachedLinks",
+          "episodes",
+          "events",
+          "factEvents",
+          "generatedAt",
+          "row",
+          "skippedEvents",
+          "sources"
+        ],
+        "properties": {
+          "combinedInto": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TaskReference",
+                "description": "The task that this one is combined into. It still reads as if it were alone."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detachedLinks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskLink"
+            },
+            "description": "What it was linked to, the last one that was detached first.",
+            "maxItems": 64
+          },
+          "episodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskSession"
+            },
+            "description": "The linked Sessions, the one that began last first.",
+            "maxItems": 100
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskEvent"
+            },
+            "description": "The entries of its history, the oldest one first.",
+            "maxItems": 500
+          },
+          "factEvents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PullRequestEvent"
+            },
+            "description": "What happened to its pull requests, the oldest one first.",
+            "maxItems": 192
+          },
+          "generatedAt": {
+            "$ref": "#/components/schemas/Instant",
+            "description": "The moment for which the task is read."
+          },
+          "row": {
+            "$ref": "#/components/schemas/Task"
+          },
+          "skippedEvents": {
+            "$ref": "#/components/schemas/Count",
+            "description": "The entries of its history that cannot be read."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkSource"
+            },
+            "maxItems": 4
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskDetailRequest": {
+        "type": "object",
+        "required": ["threadId"],
+        "properties": {
+          "threadId": {
+            "type": "string",
+            "description": "A UUID in lower case.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskEvent": {
+        "type": "object",
+        "description": "One entry of the history of a task.",
+        "required": [
+          "acknowledgedRemainders",
+          "at",
+          "eventId",
+          "fromState",
+          "kind",
+          "linkKey",
+          "reason",
+          "threadId",
+          "toState"
+        ],
+        "properties": {
+          "acknowledgedRemainders": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 512,
+              "minLength": 1
+            },
+            "maxItems": 16
+          },
+          "at": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "eventId": {
+            "type": "string"
+          },
+          "fromState": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FollowState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EventKind"
+          },
+          "linkKey": {
+            "type": ["string", "null"],
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "reason": {
+            "type": ["string", "null"],
+            "maxLength": 2000,
+            "minLength": 1
+          },
+          "threadId": {
+            "type": "string",
+            "description": "The task that it happened to. That is another one when it happened to a task that is combined into this one."
+          },
+          "toState": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FollowState"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -8395,6 +8744,161 @@
             "type": "string",
             "maxLength": 200,
             "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "TaskSession": {
+        "type": "object",
+        "description": "What one Session did for a task. It and all below it are at most a hundred.",
+        "required": [
+          "activeMs",
+          "children",
+          "endedAt",
+          "firstPrompt",
+          "harness",
+          "lastInstruction",
+          "launchedBy",
+          "linkKey",
+          "machineId",
+          "nativeRequests",
+          "origin",
+          "projectLabel",
+          "question",
+          "result",
+          "resume",
+          "running",
+          "sourceSessionId",
+          "spanMs",
+          "startedAt",
+          "title"
+        ],
+        "properties": {
+          "activeMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount",
+                "description": "How long the model worked, in milliseconds."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskSession"
+            },
+            "description": "The Sessions that it started.",
+            "maxItems": 20
+          },
+          "endedAt": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Instant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "firstPrompt": {
+            "type": ["string", "null"],
+            "maxLength": 1000
+          },
+          "harness": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "lastInstruction": {
+            "type": ["string", "null"],
+            "description": "No source tells it today, so this is null.",
+            "maxLength": 1000
+          },
+          "launchedBy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionStarter",
+                "description": "The Session that started it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "linkKey": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "machineId": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "nativeRequests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NativeRequest"
+            },
+            "maxItems": 64
+          },
+          "origin": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StartedBy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "projectLabel": {
+            "type": ["string", "null"],
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "question": {
+            "type": ["string", "null"],
+            "description": "What it still waits for, in one text.",
+            "maxLength": 1000
+          },
+          "result": {
+            "type": ["string", "null"],
+            "description": "The start of what it reported last.",
+            "maxLength": 1000
+          },
+          "resume": {
+            "$ref": "#/components/schemas/SessionResume"
+          },
+          "running": {
+            "type": ["boolean", "null"],
+            "description": "Whether it is at work. No source tells it today, so this is null."
+          },
+          "sourceSessionId": {
+            "type": "string",
+            "maxLength": 640,
+            "minLength": 1
+          },
+          "spanMs": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Count",
+                "description": "The milliseconds between its start and its end."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "startedAt": {
+            "$ref": "#/components/schemas/Instant"
+          },
+          "title": {
+            "type": ["string", "null"],
+            "maxLength": 1000
           }
         },
         "additionalProperties": false

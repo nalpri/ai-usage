@@ -2,7 +2,7 @@
 //!
 //! The rows are one transaction, and the Sessions to retire another one after it. So the report that an engine publishes
 //! when it starts never has a part of the rows, however the one before ended. The Skills that the Sessions used are a third
-//! one. The launches come last, and no report shows them.
+//! one. What they asked and whom they launched come last, and no report shows it.
 
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
@@ -23,6 +23,7 @@ use ai_usage_store_writer::rows::retire::retire_sessions;
 use ai_usage_store_writer::skills::record_skills;
 use tokio_util::sync::CancellationToken;
 
+use super::codex_work::CodexWork;
 use super::recorded_skills::RecordedSkills;
 use super::{Host, Run, RunFailure, RunReport, RunResult, blocking, warnings};
 
@@ -77,6 +78,8 @@ pub(super) struct Collected<Batches> {
     pub(super) launches: Vec<LaunchEvidence>,
     /// `None` for a harness of which nobody looks whether it says so. Then no reader takes it for one that used none.
     pub(super) skills: Option<SkillEvidence>,
+    /// `None` for a harness that does not record what a Session asks.
+    pub(super) work: Option<CodexWork>,
     /// The worst ones first.
     pub(super) warnings: Vec<CollectionWarning>,
 }
@@ -138,6 +141,7 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
         let mut warnings = std::mem::take(&mut self.warnings);
         let launches = std::mem::take(&mut self.launches);
         let skills = self.skills.take();
+        let work = self.work.take();
         let tell = |phase, completed, message| {
             run.progress.tell(Progress {
                 completed: Some(completed),
@@ -201,6 +205,9 @@ impl<Batches: Iterator<Item = Vec<UsageRow>> + Send + 'static> Collected<Batches
                 Ok(Some(()))
             };
             host.write(record).await?.ok_or(RunFailure::Stopped)?;
+        }
+        if let Some(work) = work {
+            work.store(host, run).await?;
         }
         let launches_refused = store_launches(host, run, harness_key, launches).await?;
         let refused = |operation, sessions: u64| {
@@ -364,6 +371,7 @@ mod tests {
                 retired_session_ids: retired.iter().copied().map(str::to_owned).collect(),
                 launches,
                 skills: self.skills.clone(),
+                work: None,
                 warnings: vec![unreadable, deleting],
             };
             collected.store(SOURCE, &self.machine.host, run, &self.memory).await
