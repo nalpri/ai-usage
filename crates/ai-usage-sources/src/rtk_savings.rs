@@ -101,13 +101,12 @@ fn time_of(text: &str, zone: &TimeZone) -> Option<i64> {
     instant_ms_in(text, zone).or_else(|| {
         let (day, rest) = text.split_once(' ')?;
         let (time, offset) = rest.split_at(rest.find(['+', '-', 'U', 'Z'])?);
-        let time = time.trim_end_matches(' ');
         let offset = match offset {
-            "UTC" => Cow::Borrowed("Z"),
+            "UTC" if time.ends_with(' ') => Cow::Borrowed("Z"),
             _ if offset.len() == "+00".len() => format!("{offset}:00").into(),
             _ => offset.into(),
         };
-        instant_ms_in(&format!("{day} {time}{offset}"), zone)
+        instant_ms_in(&format!("{day} {}{offset}", time.trim_end_matches(' ')), zone)
     })
 }
 
@@ -153,4 +152,36 @@ fn sum(left: &RtkSavings, right: &RtkSavings) -> Option<RtkSavings> {
         output_tokens: add(left.output_tokens, right.output_tokens)?,
         saved_tokens: add(left.saved_tokens, right.saved_tokens)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::tz::{TimeZone, offset};
+
+    use super::time_of;
+
+    #[test]
+    fn a_date_without_a_zone_is_one_of_this_machine() {
+        let zone = TimeZone::fixed(offset(2));
+        let eight = time_of("2026-07-15T08:00:00Z", &zone);
+        assert!(eight.is_some());
+        for date in [
+            "2026-07-15 10:00:00",
+            "2026-07-15T10:00:00.000123",
+            "2026-07-15 08:00:00 UTC",
+            "2026-07-15 03:00:00.000123456 -05",
+        ] {
+            assert_eq!(time_of(date, &zone), eight, "{date}");
+        }
+        for date in [
+            "",
+            "yesterday",
+            "2026-07-15 10:00:00 +2",
+            "2026-07-15 10:00:00 +24:00",
+            "2026-07-15 10:00:00UTC",
+            "2026-13-15 10:00:00 UTC",
+        ] {
+            assert_eq!(time_of(date, &zone), None, "{date}");
+        }
+    }
 }
