@@ -606,7 +606,8 @@ impl Scheduler {
 
     fn start_run(&mut self, &QueuedRun { job, trigger }: &QueuedRun, lane: Lane) {
         let now = self.clock.now();
-        // What RTK saved in Sessions that changed belongs to the last publication too, unless it was only due.
+        // What RTK saved in Sessions that changed belongs to the last publication too, unless it was only due. Whatever
+        // another source found something for before the end began is begun as well, as long as somebody is waited for.
         let is_for_publication = match trigger {
             Trigger::Dependency => true,
             Trigger::Manual => job.source == SourceId::RtkSavings && self.state.holds_publication(),
@@ -807,12 +808,26 @@ impl Scheduler {
         // A run of RTK may let changes through without making one.
         let has_changed = result.as_ref().is_ok_and(|report| report.has_changed);
         events::end_run(event, &result, has_changed.then_some(changes));
+        if let Ok(report) = &result {
+            self.wake(&report.wakes);
+        }
         // One that failed and is about to be tried again has this too.
         if request.is_some() && self.publication_due.is_none() {
             self.queue_publication(PATIENCE);
         }
         self.schedule_next(source, &result, now);
         self.release(source, Some(Ran { request }));
+    }
+
+    /// Queues the sources for which another one found something. One that runs already read what was there before, and is
+    /// asked again when there is something else.
+    fn wake(&mut self, sources: &[SourceId]) {
+        if self.collecting == Collecting::OnDemand || self.closing.is_cancelled() {
+            return;
+        }
+        for source in sources {
+            self.admit(*source, Trigger::Dependency);
+        }
     }
 
     fn schedule_next(&mut self, source: SourceId, result: &RunResult, now: Timestamp) {

@@ -626,3 +626,52 @@ async fn an_engine_that_ends_asks_rtk_though_whoever_wanted_it_is_gone() {
     assert!(is_published.is_ok(), "nobody made it");
     assert_eq!((rtk.started(), reports.count()), (asked + 1, published + 1));
 }
+
+/// RTK goes first, and the report has it. The look at the checkouts that the same run woke holds nothing back. An engine
+/// that ends begins both, for they were queued before.
+#[tokio::test(start_paused = true)]
+async fn rtk_is_asked_before_the_checkouts_that_the_same_run_woke() {
+    use SourceId::{CheckoutsStatus, ClaudeSessions, RtkSavings};
+    let seconds = Duration::from_secs;
+    for is_ending in [false, true] {
+        let reports = reports([]);
+        let order = Arc::new(std::sync::Mutex::new(Vec::<SourceId>::new()));
+        let begun = Arc::clone(&order);
+        let finder = Fake::new(ClaudeSessions, Lane::Heavy, move |_| {
+            begun.lock().unwrap().push(ClaudeSessions);
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(RunReport {
+                    has_changed: true,
+                    has_stored: true,
+                    wakes: vec![CheckoutsStatus],
+                    ..RunReport::default()
+                })
+            })
+        });
+        let sources = vec![
+            noted(CheckoutsStatus, 5, false, &order),
+            noted(RtkSavings, 3, false, &order),
+            finder,
+        ];
+        let scheduled = publishing(&reports, sources).await;
+        pass(seconds(30)).await;
+        let published = reports.count();
+        order.lock().unwrap().clear();
+        let ending = async {
+            // RTK is being asked.
+            pass(seconds(3)).await;
+            if is_ending {
+                scheduled.closing.cancel();
+            }
+        };
+        let (ended, ()) = tokio::join!(scheduled.ask(Demand::Run(ClaudeSessions)), ending);
+        assert_eq!(ended.len(), 1);
+        assert_eq!(
+            *order.lock().unwrap(),
+            [ClaudeSessions, RtkSavings, CheckoutsStatus],
+            "the engine ends: {is_ending}"
+        );
+        assert_eq!(reports.count(), published + 1, "the engine ends: {is_ending}");
+    }
+}

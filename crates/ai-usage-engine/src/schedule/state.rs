@@ -748,6 +748,7 @@ mod tests {
                 message: Some("No answer.".to_owned()),
             }],
             has_to_back_off: true,
+            wakes: Vec::new(),
             has_changed: false,
             has_stored: false,
         };

@@ -42,7 +42,7 @@ const ERROR: &str = "Error";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Trigger {
     Cadence,
-    /// Another source changed what this one adds to.
+    /// Another source changed what this one adds to, or found something for it.
     Dependency,
     Detection,
     /// Somebody asked for it.
@@ -94,6 +94,11 @@ pub(crate) const fn name_refused() -> Cause {
 
 /// What a client answered cannot be stored.
 pub(crate) const fn observation_refused() -> Cause {
+    Cause::new(ERROR)
+}
+
+/// It cannot be found out whether a directory is there.
+pub(crate) const fn directory_refused() -> Cause {
     Cause::new(ERROR)
 }
 

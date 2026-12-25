@@ -66,7 +66,7 @@ impl ExecutorCapabilities {
             warnings,
             has_changed: false,
             has_stored: false,
-            has_to_back_off: false,
+            ..RunReport::default()
         })
     }
 }

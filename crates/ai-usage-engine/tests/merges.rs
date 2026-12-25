@@ -20,12 +20,14 @@ use handed::{confirm, hand, inbox, preview};
 use rusqlite::Connection;
 use rustix::process::Signal;
 use serde_json::{Value, json};
-use support::{Engine, Machine, answering};
+use support::{Engine, Machine};
 
 const STORE: &str = "store/usage.sqlite";
 /// In every text of a file that could say anything.
 const MARK: &str = "whisper";
 const KILLS: u32 = 24;
+/// What Codex does. It gives no quota: one that is stored after a preview makes that preview stale, whenever it comes.
+const CLIENT: &str = "exit 3";
 
 /// The file of the other machine after `pass` readings of its Sessions.
 fn file(sessions: usize, pass: u32) -> String {
@@ -98,7 +100,7 @@ fn served(machine: &Machine) -> u64 {
 
 #[tokio::test]
 async fn a_file_of_another_machine_is_previewed_and_taken_in_once() {
-    let machine = Machine::new(&answering());
+    let machine = Machine::new(CLIENT);
     let engine = machine.serve().await;
     let first = preview(&machine, hand(&machine, "one", file(3, 1))).await.unwrap();
     assert_eq!(pass_of(&machine.path(STORE), 3), 0);
@@ -155,7 +157,7 @@ async fn a_file_of_another_machine_is_previewed_and_taken_in_once() {
 /// The engine goes on with the store that it opened. Whoever confirms means the one that the path leads to.
 #[tokio::test]
 async fn a_file_is_not_taken_in_while_the_path_of_the_store_leads_elsewhere() {
-    let mut machine = Machine::new(&answering());
+    let mut machine = Machine::new(CLIENT);
     machine.database = "linked/store/usage.sqlite";
     let (link, away) = (machine.path("linked"), machine.path("away"));
     symlink(machine.path(""), &link).unwrap();
@@ -178,7 +180,7 @@ async fn a_file_is_not_taken_in_while_the_path_of_the_store_leads_elsewhere() {
 /// The file is what the other machine has. That a report of all of it cannot be made is told, and takes nothing back.
 #[tokio::test]
 async fn more_sessions_than_a_report_can_have_are_taken_in_and_told() {
-    let machine = Machine::new(&answering());
+    let machine = Machine::new(CLIENT);
     let history = machine.path("home/.claude/history.jsonl");
     std::fs::create_dir_all(history.parent().unwrap()).unwrap();
     let own = json!({ "display": "Begin", "project": "/work", "sessionId": "own", "timestamp": 1_777_629_600_000_u64 });
@@ -258,7 +260,7 @@ async fn take_in(machine: &Machine, engine: Engine, text: &str, killed_after: Op
 #[tokio::test]
 async fn a_kill_leaves_a_whole_file_or_nothing_of_it() {
     const SESSIONS: u32 = 200;
-    let machine = Machine::new("exit 3");
+    let machine = Machine::new(CLIENT);
     let text = |pass| file(SESSIONS as usize, pass);
     let mut took = Duration::ZERO;
     for pass in [1, 2] {
