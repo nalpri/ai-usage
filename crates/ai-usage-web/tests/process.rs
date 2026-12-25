@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use rusqlite::Connection;
+use serde_json::Value;
 use support::free_port;
 use tempfile::TempDir;
 
@@ -195,6 +196,69 @@ fn it_says_that_it_has_no_pages_and_answers_the_api() {
     }
 }
 
+/// Every event in the log of the server.
+fn events(home: &TempDir) -> Vec<Value> {
+    let files = fs::read_dir(home.path().join("logs")).unwrap();
+    let texts = files.map(|file| fs::read_to_string(file.unwrap().path()).unwrap());
+    let lines = texts.flat_map(|text| text.lines().map(str::to_owned).collect::<Vec<_>>());
+    lines.map(|line| serde_json::from_str(&line).unwrap()).collect()
+}
+
+const LABELS: &str = "/api/v1/campaign/labelOverrides";
+const RANGE: &str = r#"{"from":"2026-07-15T09:00:00.000Z","to":"2026-07-15T11:00:00.000Z"}"#;
+
+/// Asks the server as one of its pages does.
+fn asking(port: u16, path: &str, question: &str) -> TcpStream {
+    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    connection.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let head = format!("POST {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close");
+    let own = "content-type: application/json\r\nsec-fetch-site: same-origin";
+    write!(
+        connection,
+        "{head}\r\n{own}\r\ncontent-length: {}\r\n\r\n{question}",
+        question.len()
+    )
+    .unwrap();
+    connection
+}
+
+fn ask(port: u16, path: &str, question: &str) -> String {
+    let mut answer = String::new();
+    asking(port, path, question).read_to_string(&mut answer).unwrap();
+    answer
+}
+
+/// Asks for what only the engine does. None comes, so the server waits.
+fn ask_for_an_engine(port: u16) -> TcpStream {
+    let mut connection = asking(port, "/api/v1/sync/setMachineLabel", r#"{"label":"Study desk"}"#);
+    connection.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    let waited = connection.read(&mut [0; 512]).unwrap_err();
+    assert_eq!(waited.kind(), ErrorKind::WouldBlock);
+    connection
+}
+
+/// Waits until a server listens whose output nobody here reads.
+fn listens(port: u16) {
+    let begun = Instant::now();
+    while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err() {
+        assert!(begun.elapsed() < Duration::from_secs(20), "it does not listen");
+        sleep(Duration::from_millis(20));
+    }
+}
+
+fn said_by(running: &mut Running) -> String {
+    let mut said = String::new();
+    running.0.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+    said
+}
+
+/// What the log says of a request that was given up.
+fn gave_up(event: &Value, procedure: &str) -> bool {
+    event["boundary"] == "web.rpc"
+        && event["outcome"] == "interrupted"
+        && event["annotations"]["procedure"] == procedure
+}
+
 #[test]
 fn it_stops_in_the_middle_of_a_read_that_does_not_end() {
     let home = TempDir::new().unwrap();
@@ -234,6 +298,135 @@ fn it_stops_in_the_middle_of_a_read_that_does_not_end() {
 
     running.terminate();
     assert_eq!(running.end().code(), Some(0));
+    let events = events(&home);
+    assert!(
+        matches!(&*events, [event] if gave_up(event, "/quota/history")),
+        "{events:?}"
+    );
+}
+
+/// The request that makes a stop slow is the one that somebody looks for in the log.
+#[test]
+fn it_tells_of_a_request_that_it_gave_up() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let _asked = ask_for_an_engine(port);
+    running.terminate();
+    assert_eq!(running.end().code(), Some(0));
+    let events = events(&home);
+    assert!(
+        matches!(&*events, [event] if gave_up(event, "/sync/setMachineLabel")),
+        "{events:?}"
+    );
+}
+
+/// Nobody finds what is missing in the log, unless the server says at its end that something is.
+#[test]
+fn it_says_how_many_events_were_not_written_also_when_it_gives_up_a_request() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    fs::write(home.path().join("logs"), "no directory").unwrap();
+    let _asked = ask_for_an_engine(port);
+    running.terminate();
+    assert_eq!(running.end().code(), Some(0));
+    let said = said_by(&mut running);
+    let summary = said.lines().last().unwrap_or_default();
+    assert!(
+        summary.starts_with("[wide-event] delivery summary file(dropped=0,failed=1,"),
+        "{said}"
+    );
+}
+
+/// Another program may write to the same file at the moment when the server ends.
+#[test]
+fn it_waits_for_its_last_event_to_be_written() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let mut running = Running::start(&home, port);
+    let logs = home.path().join("logs");
+    fs::create_dir(&logs).unwrap();
+    fs::set_permissions(&logs, fs::Permissions::from_mode(0o700)).unwrap();
+    let lock = logs.join("wide-events.lock");
+    fs::write(&lock, format!("{}\n", std::process::id())).unwrap();
+    ask(port, LABELS, "{}");
+    running.terminate();
+    sleep(Duration::from_millis(300));
+    fs::remove_file(&lock).unwrap();
+    assert!(running.end().success());
+    let events = events(&home);
+    assert!(
+        matches!(&*events, [event] if event["annotations"]["procedure"] == "/campaign/labelOverrides"),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn it_counts_the_events_that_its_output_does_not_take() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let mut server = server(&home, &port.to_string());
+    let full = fs::File::options().write(true).open("/dev/full").unwrap();
+    server.env("LOG_LEVEL", "debug").stdout(full);
+    let mut running = Running(server.spawn().unwrap());
+    listens(port);
+    ask(port, LABELS, "{}");
+    running.terminate();
+    assert!(running.end().success());
+    let said = said_by(&mut running);
+    assert!(said.ends_with("console(dropped=0,failed=1)\n"), "{said}");
+}
+
+#[test]
+fn it_copies_what_went_well_to_its_output_and_the_rest_beside_it() {
+    let home = TempDir::new().unwrap();
+    let port = free_port();
+    let mut server = server(&home, &port.to_string());
+    // A pipe would only be read up to its first line.
+    let output = home.path().join("output");
+    server
+        .env("NODE_ENV", "production")
+        .stdout(fs::File::create(&output).unwrap());
+    let mut running = Running(server.spawn().unwrap());
+    listens(port);
+    ask(port, LABELS, "{}");
+    ask(port, LABELS, "[]");
+    running.terminate();
+    assert!(running.end().success());
+    let copies = |text: &str| -> Vec<Value> {
+        let lines = text.lines().filter_map(|line| serde_json::from_str(line).ok());
+        lines.collect()
+    };
+    let output = copies(&fs::read_to_string(&output).unwrap());
+    let errors = copies(&said_by(&mut running));
+    assert!(
+        matches!(&*output, [event] if event["outcome"] == "success"),
+        "{output:?}"
+    );
+    assert!(
+        matches!(&*errors, [event] if event["outcome"] == "degraded"),
+        "{errors:?}"
+    );
+    for event in events(&home) {
+        let origin = &event["resource"];
+        assert_eq!([&origin["surface"], &origin["runtimeMode"]], ["web", "production"]);
+    }
+}
+
+#[test]
+fn it_does_not_start_with_a_wrong_setting_of_its_log() {
+    let home = TempDir::new().unwrap();
+    for (name, value, why) in [
+        ("LOG_LEVEL", "loud", "one of debug, info, warn, error"),
+        ("LOG_FORMAT", "xml", "one of json, pretty"),
+        ("AI_USAGE_LOG_DIR", "logs", "an absolute path"),
+    ] {
+        let mut server = server(&home, &free_port().to_string());
+        let mut running = Running(server.env(name, value).spawn().unwrap());
+        assert_eq!(running.end().code(), Some(1), "{name}");
+        assert_eq!(said_by(&mut running), format!("{name} must be unset or {why}.\n"));
+    }
 }
 
 #[test]
@@ -295,7 +488,7 @@ fn it_counts_the_events_that_nobody_read_until_the_end() {
     let (mut told, mut said) = (String::new(), String::new());
     output.read_to_string(&mut told).unwrap();
     running.0.stderr.take().unwrap().read_to_string(&mut said).unwrap();
-    let is_whole = |line: &&str| serde_json::from_str::<serde_json::Value>(line).is_ok();
+    let is_whole = |line: &&str| serde_json::from_str::<Value>(line).is_ok();
     let whole = told.lines().filter(is_whole).count();
     assert!((1..ASKED).contains(&whole), "{whole} events were read");
     let lost = format!("console(dropped={},failed=0)", ASKED - whole);
@@ -307,19 +500,17 @@ fn it_says_only_to_the_page_why_there_is_no_file_for_another_machine() {
     let home = TempDir::new().unwrap();
     let port = free_port();
     let mut running = Running::start(&home, port);
-    let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-    let head = "POST /api/manual-merge/download HTTP/1.1\r\nhost: localhost\r\nconnection: close";
-    let own = "content-type: application/json\r\nsec-fetch-site: same-origin\r\ncontent-length: 0";
-    write!(connection, "{head}\r\n{own}\r\n\r\n").unwrap();
-    let mut answer = String::new();
-    connection.read_to_string(&mut answer).unwrap();
+    // An operation that has no store either tells it only to the log.
+    let answer = ask(port, "/api/v1/quota/history", RANGE);
+    assert!(answer.starts_with("HTTP/1.1 500 Internal Server Error\r\n"), "{answer}");
+    let answer = ask(port, "/api/manual-merge/download", "");
     assert!(answer.starts_with("HTTP/1.1 503 Service Unavailable\r\n"), "{answer}");
 
     running.terminate();
     assert!(running.end().success());
-    let mut told = String::new();
-    running.0.stderr.take().unwrap().read_to_string(&mut told).unwrap();
-    assert_eq!(told, "");
+    let said = said_by(&mut running);
+    let own_words: Vec<&str> = said.lines().filter(|line| !line.starts_with('{')).collect();
+    assert!(own_words.is_empty() && said.contains("/quota/history"), "{said}");
 }
 
 #[test]

@@ -77,7 +77,7 @@ mod trust;
 mod withheld;
 
 use std::io::Write as _;
-use std::process::{ExitCode, exit};
+use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
@@ -105,6 +105,8 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// How long the requests under way may take to end once the server has to stop.
 const DRAIN: Duration = Duration::from_secs(2);
+/// How long the ones that did not may take to be given up, and to tell the log so.
+const GIVING_UP: Duration = Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
 enum StartError {
@@ -126,12 +128,20 @@ fn main() -> ExitCode {
     let ended = Runtime::new().map_err(StartError::from).and_then(|runtime| {
         let ended = runtime.block_on(run());
         // The search for a host may still run on a thread of its own, and a read of the store is only told to stop.
-        // Nothing here waits for them: they write nothing, and they end with the process.
-        runtime.shutdown_background();
+        // Nothing here waits for their end: they write nothing, and they end with the process.
+        if matches!(ended, Ok(Stopped { has_requests: true, .. })) {
+            runtime.shutdown_timeout(GIVING_UP);
+        } else {
+            runtime.shutdown_background();
+        }
         ended
     });
     match ended {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(Stopped { log, .. }) => {
+            log.finish();
+            output::finish();
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             // Whoever started the server may not listen any more, here and below.
             let _is_written = writeln!(std::io::stderr(), "{error}");
@@ -140,7 +150,16 @@ fn main() -> ExitCode {
     }
 }
 
-async fn run() -> Result<(), StartError> {
+/// A server that was told to end, and takes no more requests.
+struct Stopped {
+    /// Some are still under way after [`DRAIN`]. They end with the threads that answer them. What the engine was told to do
+    /// for one is not taken back, so it does it, and a file that it has not read stays in its inbox, as they do when the
+    /// other server ends.
+    has_requests: bool,
+    log: EventLog,
+}
+
+async fn run() -> Result<Stopped, StartError> {
     let clock = Clock::from_environment()?;
     let Settings {
         paths,
@@ -200,25 +219,27 @@ async fn run() -> Result<(), StartError> {
     .with_graceful_shutdown(stopping.clone().cancelled_owned());
     let mut server = std::pin::pin!(server.into_future());
     tokio::select! {
-        ended = &mut server => return Ok(ended?),
+        ended = &mut server => {
+            ended?;
+            return Ok(Stopped { has_requests: false, log });
+        }
         _ = interrupted.recv() => {}
         _ = terminated.recv() => {}
     }
     stopping.cancel();
-    // It depends on nothing that a request may hold: the threads that answer them, or the output.
-    let of_the_rest = log.clone();
-    thread::Builder::new().spawn(move || end_after_drain(&of_the_rest))?;
-    let ended = server.await;
-    log.finished().await;
-    output::finished().await;
-    Ok(ended?)
-}
-
-/// Ends the process with the requests that are left. What the engine was told to do for one is not taken back, so it does
-/// it, and a file that it has not read stays in its inbox, as they do when the other server ends.
-#[expect(clippy::exit, reason = "whatever main waits for may not end")]
-fn end_after_drain(log: &EventLog) {
-    thread::sleep(DRAIN);
-    log.finish();
-    exit(0);
+    // The clock of the runtime depends on the threads that answer the requests, and one of those may hold them all.
+    let is_over = CancellationToken::new();
+    let over = is_over.clone();
+    thread::Builder::new().spawn(move || {
+        thread::sleep(DRAIN);
+        over.cancel();
+    })?;
+    let has_requests = tokio::select! {
+        ended = &mut server => {
+            ended?;
+            false
+        }
+        () = is_over.cancelled() => true,
+    };
+    Ok(Stopped { has_requests, log })
 }

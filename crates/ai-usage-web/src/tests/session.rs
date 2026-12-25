@@ -222,3 +222,22 @@ async fn an_answer_ends_at_the_limit_of_its_operation() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("QueryFailed"), "{body}");
 }
+
+/// Another program holds the store for a while, so that a time that is missing shows.
+#[tokio::test]
+async fn the_log_says_how_long_the_store_was_read() {
+    let server = Server::of(Store::new(&golden(), "varied")).await;
+    let holder = Connection::open(server.store.as_ref().unwrap().path()).unwrap();
+    let hold = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE held (one)";
+    holder.execute_batch(hold).unwrap();
+    let asked = tokio::spawn(answer_of(server.post(PAGE, first_page("revision-current").to_string())));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    holder.execute_batch("ROLLBACK").unwrap();
+    drop(holder);
+    let (_, _, body) = asked.await.unwrap();
+    assert_eq!(body["ok"], true, "{body}");
+    let events = server.told.take();
+    let step = &events[0]["services"][0];
+    let [read, whole] = [&step["annotations"]["sqliteReadMs"], &step["durationMs"]].map(|ms| ms.as_f64().unwrap());
+    assert!((200.0..=whole).contains(&read), "{step}");
+}

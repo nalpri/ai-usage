@@ -35,9 +35,9 @@ pub(crate) fn tell_failure(operation: &str, cause: &str) {
     ERRORS.line(format_args!("Operation {operation} failed: {cause}"));
 }
 
-/// Waits a moment for what was said to be written, before the process ends.
-pub(crate) async fn finished() {
-    tokio::join!(ERRORS.finished(), OUTPUT.finished());
+/// Waits a moment for what was said to be written, before the process ends. The log of events has waited for its copies.
+pub(crate) fn finish() {
+    ERRORS.finish();
 }
 
 /// Where the log of events is copied: what went well on the output, and the rest beside it.
