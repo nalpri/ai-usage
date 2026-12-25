@@ -26,13 +26,38 @@ const MAX_BLOCKERS: usize = 12;
 /// The UTF-16 units of a title inside a sentence.
 const MAX_TITLE_IN_SENTENCE: usize = 60;
 
-/// The branch of each pull request, as the last look that succeeded found it. They are found once, and a cross join looks
-/// each link up in them.
-const LATEST_HEADS: &str = "latest AS MATERIALIZED (
-  SELECT lower(host) || '/' || lower(repository) || '#' || number AS link_key, head_ref,
-    ROW_NUMBER() OVER (PARTITION BY lower(host), lower(repository), number ORDER BY observed_at DESC, id DESC) AS rank
-  FROM pull_request_observations WHERE machine_id = ?1 AND outcome = 'observed'
-)";
+/// The tasks of a change, each with the branch of a pull request that it is linked to, as the last look that succeeded
+/// found it. The branches are found once, and a cross join looks each link up in them.
+const PROPOSED: &str = "WITH latest AS MATERIALIZED (
+    SELECT lower(host) || '/' || lower(repository) || '#' || number AS link_key, head_ref,
+      ROW_NUMBER() OVER (PARTITION BY lower(host), lower(repository), number ORDER BY observed_at DESC, id DESC) AS rank
+    FROM pull_request_observations WHERE machine_id = ?1 AND outcome = 'observed'
+  )
+  SELECT t.thread_id, latest.head_ref FROM work_threads t
+  JOIN work_thread_links l ON l.thread_id = t.thread_id AND l.kind = 'pull-request' AND l.detached_at IS NULL
+  CROSS JOIN latest ON latest.link_key = lower(l.link_key) AND latest.rank = 1
+  WHERE t.machine_id = ?1 AND (t.intent IS NULL OR t.intent != 'review')";
+
+/// The tasks of a change by the issues that the branches of their pull requests name. To find them, every look at a pull
+/// request is read: who asks for several issues finds them once.
+#[derive(Debug, Default)]
+struct Proposed(HashMap<String, Vec<String>>);
+
+impl Proposed {
+    fn of(store: &Connection, machine_id: &str) -> Result<Self, StoreFailure> {
+        let mut of_issue: HashMap<String, Vec<String>> = HashMap::new();
+        let mut statement = store.prepare(PROPOSED)?;
+        let mut rows = statement.query([machine_id])?;
+        while let Some(row) = rows.next()? {
+            let head: Option<String> = row.get("head_ref")?;
+            for issue in jira_issues_in(&head.unwrap_or_default()) {
+                let tasks = of_issue.entry(issue.to_owned()).or_default();
+                tasks.push(row.get("thread_id")?);
+            }
+        }
+        Ok(Self(of_issue))
+    }
+}
 
 /// The tasks that follow an issue of Jira.
 #[derive(Clone, Debug, Default)]
@@ -48,6 +73,10 @@ impl Followers {
     /// with its key. A review counts by its link only: what others work on is its context. A combination answers with the
     /// task it is kept in, and a link that was detached from one of its tasks holds for all of them.
     pub fn of_issue(store: &Connection, machine_id: &str, key: &str) -> Result<Self, StoreFailure> {
+        Self::among(&Proposed::of(store, machine_id)?, store, machine_id, key)
+    }
+
+    fn among(proposed: &Proposed, store: &Connection, machine_id: &str, key: &str) -> Result<Self, StoreFailure> {
         let Some(JiraIssueKey { issue, .. }) = JiraIssueKey::parse(key) else {
             return Ok(Self::default());
         };
@@ -61,27 +90,9 @@ impl Followers {
             params![machine_id, key],
             thread_of,
         )?;
-        let proposed = each(
-            store,
-            &format!(
-                "WITH {LATEST_HEADS}
-                 SELECT t.*, latest.head_ref AS routed_head_ref FROM work_threads t
-                 JOIN work_thread_links l
-                   ON l.thread_id = t.thread_id AND l.kind = 'pull-request' AND l.detached_at IS NULL
-                 CROSS JOIN latest ON latest.link_key = lower(l.link_key) AND latest.rank = 1
-                 WHERE t.machine_id = ?1 AND (t.intent IS NULL OR t.intent != 'review')
-                   AND latest.head_ref LIKE '%' || ?2 || '%'"
-            ),
-            params![machine_id, issue],
-            |columns, zone| {
-                let head = columns.get("routed_head_ref").and_then(serde_json::Value::as_str);
-                if head.is_some_and(|head| jira_issues_in(head).contains(&issue)) {
-                    return thread_of(columns, zone).map(Some);
-                }
-                Ok(None)
-            },
-        )?;
-        found.extend(proposed.into_iter().flatten());
+        for id in proposed.0.get(issue).into_iter().flatten() {
+            found.extend(thread(store, id, &zone)?);
+        }
 
         let mut refusals = store.prepare_cached(
             "SELECT DISTINCT thread_id FROM work_thread_links
@@ -141,8 +152,16 @@ pub fn intake(snapshot: &StoreSnapshot, machine_id: &str, most: usize) -> Result
         let is_cut = assigned.len() > MAX_ASSIGNED;
         assigned.truncate(MAX_ASSIGNED);
         let mut waiting = Vec::new();
+        let proposed = if assigned.is_empty() {
+            Proposed::default()
+        } else {
+            Proposed::of(store, machine_id)?
+        };
         for issue in assigned {
-            if Followers::of_issue(store, machine_id, &issue.key)?.open.is_empty() {
+            if Followers::among(&proposed, store, machine_id, &issue.key)?
+                .open
+                .is_empty()
+            {
                 waiting.push(issue);
             }
         }
@@ -331,14 +350,7 @@ fn by_ticket(store: &Connection, machine_id: &str) -> Result<Vec<(String, Vec<St
            WHERE t.machine_id = ?1 AND l.kind = 'jira-issue' AND l.detached_at IS NULL
          ORDER BY 1, 2 LIMIT ?2",
     )?;
-    let proposed = pairs(&format!(
-        "WITH {LATEST_HEADS}
-         SELECT t.thread_id, latest.head_ref FROM work_threads t
-         JOIN work_thread_links l ON l.thread_id = t.thread_id AND l.kind = 'pull-request' AND l.detached_at IS NULL
-         CROSS JOIN latest ON latest.link_key = lower(l.link_key) AND latest.rank = 1
-         WHERE t.machine_id = ?1 AND (t.intent IS NULL OR t.intent != 'review')
-         ORDER BY t.thread_id, l.link_key LIMIT ?2"
-    ))?;
+    let proposed = pairs(&format!("{PROPOSED} ORDER BY t.thread_id, l.link_key LIMIT ?2"))?;
     let refused: HashSet<(String, String)> = store
         .prepare(
             "SELECT l.thread_id, l.link_key FROM work_thread_links l JOIN work_threads t USING (thread_id)

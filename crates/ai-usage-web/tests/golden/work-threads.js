@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { inOrpc, withoutOrpc } from './orpc.js';
-import { BOUNDS, CASES, LARGE, SOURCES } from './work-cases.js';
+import { BOUNDS, CASES, ENDED, LARGE, SOURCES } from './work-cases.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 const load = (file) => import(path.join(root, file));
@@ -32,7 +32,7 @@ const [
 
 const ORIGIN = 'http://127.0.0.1:3000';
 /** A longer list is written as its digest, and so is a longer task: there are many of them. */
-const MAXIMUM_WRITTEN_BYTES = { detail: 4000, list: 7000 };
+const MAXIMUM_WRITTEN_BYTES = { detail: 4000, list: 7200 };
 /** What no list reads: the commands that were sent, and the quotas. */
 const NOT_READ = ['provider_quota_', 'work_thread_commands'];
 /** Texts of JSON that are written as what they hold. */
@@ -266,6 +266,7 @@ const ASKED = [
     questions: [list({ limit: 100 }), list({ limit: 100, tab: 'done' })],
     store: 'work-more',
   },
+  { damage: ENDED, minute: 8, questions: [list({ search: 'Case 1001', tab: 'done' })], store: 'work-tasks' },
   ...Object.values(BOUNDS).map((damage) => ({
     damage,
     minute: 9,

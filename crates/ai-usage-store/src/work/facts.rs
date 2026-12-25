@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_domain::instant::Instant;
+use ai_usage_domain::text::is_longer;
 use ai_usage_domain::work_fact::{
     CheckoutObservation, History, JiraComment, JiraIssueObservation, MAX_COMMENT, MAX_COMMENTS, MAX_DETAIL, MAX_ID,
     MAX_MILESTONES, MAX_PATH, MAX_PERSON, MAX_SHORT, Milestone, Observation, PullRequestObservation, jira_page,
@@ -72,6 +73,8 @@ struct Things {
     /// What names a thing inside the store.
     identity: &'static str,
     most: usize,
+    /// The UTF-16 units of a name. A link may be longer, and then nothing is looked for.
+    longest: usize,
 }
 
 const PULL_REQUESTS: Things = Things {
@@ -79,6 +82,7 @@ const PULL_REQUESTS: Things = Things {
     table: "pull_request_observations",
     identity: "machine_id, LOWER(host), LOWER(repository), number",
     most: MAX_THINGS,
+    longest: MAX_ID,
 };
 
 const CHECKOUTS: Things = Things {
@@ -86,6 +90,7 @@ const CHECKOUTS: Things = Things {
     table: "checkout_status_observations",
     identity: "machine_id, checkout_path",
     most: MAX_CHECKOUTS,
+    longest: MAX_PATH,
 };
 
 const JIRA_ISSUES: Things = Things {
@@ -93,6 +98,7 @@ const JIRA_ISSUES: Things = Things {
     table: "jira_issue_observations",
     identity: "machine_id, issue_key",
     most: MAX_THINGS,
+    longest: usize::MAX,
 };
 
 impl Things {
@@ -108,7 +114,12 @@ impl Things {
             return Ok(Facts::default());
         }
         snapshot.read(self.operation, |store| {
-            if wanted.len() > self.most {
+            let mut names = wanted
+                .iter()
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(Value::as_str);
+            if wanted.len() > self.most || names.any(|name| is_longer(name, self.longest)) {
                 let message = format!("{} is out of bounds", self.operation);
                 return Err(StoreFailure::stated(StoreErrorReason::InvalidInput, message));
             }
