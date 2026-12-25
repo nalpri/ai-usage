@@ -37,6 +37,7 @@ const UNCOUNTED = [
   'collectionCache.unreadable',
   'collectionCache.unwritable',
   'skillObservationTruncated',
+  'cursor.workspaceStorage',
   'unlistedHistoryDirectory',
 ];
 const metrics = (rejectedRecords, affectedSessions, lastObservedAt) => ({

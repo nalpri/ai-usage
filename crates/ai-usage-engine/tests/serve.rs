@@ -119,9 +119,9 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
             None
         };
         if command == Command::DetectAll {
-            let histories = machine.path("home/.config/Cursor/User/globalStorage");
-            std::fs::create_dir_all(&histories).unwrap();
-            std::fs::write(histories.join("state.vscdb"), "").unwrap();
+            let exports = machine.path("installation/.ai-usage/cursor-exports");
+            std::fs::create_dir_all(&exports).unwrap();
+            std::fs::write(exports.join("0123456789ab-usage.csv"), "").unwrap();
         }
         let run = Execution::new(command.clone(), 5);
         let ended = client.complete(&run, &CancellationToken::new()).await;
@@ -149,13 +149,13 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
     assert_eq!(engine.stop().await, (Some(0), said.to_owned()));
 }
 
-/// The engine that serves noted that a history is there which it does not collect.
+/// The engine that serves noted that an export of Cursor is there, which it does not collect.
 #[tokio::test]
-async fn a_history_that_is_gone_refuses_no_report() {
+async fn an_export_that_is_gone_refuses_no_report() {
     let machine = Machine::new(&answering());
-    let history = machine.path("home/.config/Cursor/User/globalStorage/state.vscdb");
-    std::fs::create_dir_all(history.parent().unwrap()).unwrap();
-    std::fs::write(&history, "").unwrap();
+    let export = machine.path("installation/.ai-usage/cursor-exports/0123456789ab-usage.csv");
+    std::fs::create_dir_all(export.parent().unwrap()).unwrap();
+    std::fs::write(&export, "").unwrap();
     let engine = machine.serve().await;
     let report = async || {
         let command = Command::CollectFreshReport {
@@ -169,7 +169,7 @@ async fn a_history_that_is_gone_refuses_no_report() {
     for _ in 0..2 {
         assert_eq!(report().await, Err(ErrorCode::CommandFailed));
     }
-    std::fs::remove_file(history).unwrap();
+    std::fs::remove_file(export).unwrap();
     assert_eq!(report().await, Ok(()));
     let sources = machine.status().await.source_control.sources;
     let left_out = sources

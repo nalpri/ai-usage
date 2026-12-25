@@ -306,6 +306,7 @@ impl State {
                 source.output_count = Some(0);
                 (LastOutcome::Skipped, told(*code, message))
             }
+            // It sends the person to the settings, and not to a run that failed.
             Err(RunFailure::Misconfigured) => (LastOutcome::Failed, Detection::reason_for(Availability::Misconfigured)),
             Err(RunFailure::Failed(_)) => {
                 let message = "The source run failed; previously stored data was preserved.";

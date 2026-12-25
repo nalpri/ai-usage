@@ -25,6 +25,12 @@ pub fn is_blank(character: char) -> bool {
     character == '\u{feff}' || (character != '\u{85}' && character.is_whitespace())
 }
 
+/// The last name of a path, as `path.basename` gives it, or the path when it has none.
+pub fn last_name(path: &str) -> &str {
+    let name = path.trim_end_matches('/').rsplit('/').next();
+    name.filter(|name| !name.is_empty()).unwrap_or(path)
+}
+
 /// The first `units` UTF-16 units, as `String.slice` takes them. The half of a character that this may leave at the end is
 /// U+FFFD, as in a text that [`json_input`](crate::json_input) read.
 pub fn cut(text: &str, units: usize) -> Cow<'_, str> {
