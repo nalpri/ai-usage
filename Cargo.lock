@@ -225,8 +225,10 @@ version = "0.1.0"
 dependencies = [
  "ai-usage-domain",
  "ai-usage-platform",
+ "base64",
  "hex",
- "regex",
+ "indexmap",
+ "jiff",
  "rustix",
  "serde",
  "serde_json",
