@@ -358,6 +358,7 @@ fn it_gives_the_file_that_the_typescript_application_gives() {
         .script("files.js", home)
         .arg(run.root.path().join("files"))
         .arg(env!("CARGO_BIN_EXE_ai-usage-web"))
+        .arg(free_port().to_string())
         .stdout(Stdio::piped())
         .output()
         .unwrap();
