@@ -60,7 +60,7 @@ fn add_to<'a, T>(logins: &mut ByLogin<'a, T>, login: Option<&'a str>, one: T) {
 struct Candidates<'a> {
     accounts: &'a [GithubAccount],
     all: Vec<Candidate>,
-    places: HashMap<String, usize>,
+    places: HashMap<(String, String, u64), usize>,
 }
 
 impl<'a> Candidates<'a> {
@@ -753,6 +753,22 @@ mod tests {
         let ends = [looks.first(), looks.last()].map(|look| look.unwrap()[0].as_str());
         assert_eq!(ends, ["example/garden#50", "example/garden#39"]);
         assert_eq!(work.said(), rows(&[&["40 0 0", message, ""]]));
+    }
+
+    #[tokio::test]
+    async fn those_of_claude_desktop_that_a_run_leaves_out_are_told_as_well() {
+        let work = Work::new().await;
+        // Only so many of one Session are kept.
+        for (session, numbers) in [("one", 1..=16), ("two", 17..=32), ("three", 33..=41)] {
+            let numbers: Vec<_> = numbers.map(|number| (number, false)).collect();
+            work.lists(session, "example/garden", &numbers);
+        }
+        work.is_woken().await;
+        let report = work.run().await.unwrap();
+        assert_eq!((report.input_count, report.output_count), (40, 40));
+        let message = "Observed 40 of 41 candidate pull requests; additional search results may be omitted.";
+        assert_eq!(warned(&report), [("pull-requests-truncated", message)]);
+        assert_eq!(work.looks().len(), 40);
     }
 
     #[tokio::test]

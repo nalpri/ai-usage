@@ -74,6 +74,11 @@ impl Fact {
     }
 }
 
+/// As the links of tasks spell it: GitHub tells no capitals apart.
+fn key_of(link: &PullRequestLink) -> String {
+    link.key().to_ascii_lowercase()
+}
+
 /// The tasks that wait for a review of one of these, and whether there are more than are judged.
 pub fn waiting_for_reviews(
     writer: &mut StoreWriter,
@@ -83,7 +88,7 @@ pub fn waiting_for_reviews(
     if links.is_empty() {
         return Ok((Vec::new(), false));
     }
-    let keys: Vec<String> = links.iter().map(PullRequestLink::identity).collect();
+    let keys: Vec<String> = links.iter().map(key_of).collect();
     let keys = serde_json::Value::from(keys).to_string();
     writer.transaction(READ_WAITS, |store| {
         let mut statement = store.prepare(
@@ -195,7 +200,7 @@ pub fn end_waits(
             let mut facts = waiting.facts.clone();
             for look in looks {
                 if let Ok(found) = &look.found
-                    && look.link.identity() == waiting.pull_request
+                    && key_of(&look.link) == waiting.pull_request
                     && look.looked_at <= now
                 {
                     let fact = Fact::of(look.looked_at, found);
@@ -325,7 +330,7 @@ pub fn follow(
     let now = Instant::from(now);
     let found = looks
         .iter()
-        .filter_map(|look| Some((look.link.identity(), look, look.found.as_ref().ok()?)));
+        .filter_map(|look| Some((key_of(&look.link), look, look.found.as_ref().ok()?)));
     let mut found: Vec<_> = found.collect();
     found.sort_by(|(left, ..), (right, ..)| left.cmp(right));
     writer.transaction(FOLLOW, |store| {
@@ -386,8 +391,8 @@ fn join(
 }
 
 /// The tasks whose Sessions say that one of these pull requests is their own, with its key, in the order of the Sessions:
-/// the one task that it can be of, or `None` where nobody can tell. That needs a single task, a Session that Claude Code recorded the pull request for,
-/// and a task that never had another one.
+/// the one task that it can be of, or `None` where nobody can tell. That needs a single task, a Session that Claude Code
+/// recorded the pull request for, and a task that never had another one.
 fn tasks_by_session(
     store: &Connection,
     machine_id: &str,
