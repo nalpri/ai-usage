@@ -507,7 +507,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 321,
+      "covered": 322,
       "pending": 0
     },
     "cli.command": {
@@ -996,6 +996,7 @@
             "collection.cursor-exports/export-that-waits-for-the-database",
             "collection.cursor-exports/conversation-that-comes-later",
             "collection.cursor-exports/conversations-that-are-gone",
+            "collection.cursor-exports/cells-as-no-page-writes-them",
             "collection.cursor-exports/export-that-is-cut",
             "collection.cursor-exports/export-that-is-taken-away",
             "collection.cursor-exports/export-that-is-replaced",
