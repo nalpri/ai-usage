@@ -190,7 +190,6 @@ impl Source for Checkouts {
 mod tests {
     use std::fs;
 
-    use futures_util::poll;
     use rusqlite::Connection;
     use serde_json::json;
 
@@ -447,22 +446,9 @@ mod tests {
         let (run, mut progress) = run_of(SOURCE);
         let cancellation = run.cancellation.clone();
         let mut running = work.source().run(run);
-        let mut phase = ProgressPhase::Discovering;
-        let mut turn = None;
-        while phase != ProgressPhase::Importing {
-            assert!(poll!(&mut running).is_pending());
-            while let Ok((_, progress)) = progress.try_recv() {
-                phase = progress.phase;
-            }
-            if phase == ProgressPhase::Reading && turn.is_none() {
-                let mut asked = work.machine.turn().await;
-                asked.begin().await;
-                turn = Some(asked);
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        let turn = work.machine.until_it_imports(&mut running, &mut progress).await;
         cancellation.cancel();
-        turn.unwrap().end().await;
+        turn.end().await;
         assert_eq!(running.await, Err(RunFailure::Stopped));
         assert_eq!((work.found(), work.said()), (Vec::new(), None));
     }

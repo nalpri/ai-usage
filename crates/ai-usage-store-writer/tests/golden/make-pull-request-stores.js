@@ -161,17 +161,21 @@ const tasks = () => {
     };
   });
   const linked = threads.flatMap(({ thread_id }) =>
-    [...new Set(times(below(4), () => pick([keyOf(link()).toLowerCase(), keyOf(link()).toLowerCase(), keyOf(link()), 'github.com/garden-/x#1'])))].map(
-      (link_key) => ({
-        created_at: date(),
-        detached_at: random() < 0.15 ? date() : null,
-        kind: 'pull-request',
-        link_id: id(),
-        link_key,
-        provenance: 'user',
-        thread_id,
-      }),
-    ),
+    [
+      ...new Set(
+        times(below(4), () =>
+          pick([keyOf(link()).toLowerCase(), keyOf(link()).toLowerCase(), keyOf(link()), 'github.com/garden-/x#1']),
+        ),
+      ),
+    ].map((link_key) => ({
+      created_at: date(),
+      detached_at: random() < 0.15 ? date() : null,
+      kind: 'pull-request',
+      link_id: id(),
+      link_key,
+      provenance: 'user',
+      thread_id,
+    })),
   );
   const combined = threads.slice(1).filter(() => random() < 0.25);
   return {
@@ -331,7 +335,9 @@ const desktop = () => ({
       url: null,
       ...link(),
       // Claude Desktop may list what names no pull request, and the same one again.
-      ...(random() < 0.2 ? { repository: pick(['garden', 'garden-/x', '-example/garden', 'example/garden/plot']) } : {}),
+      ...(random() < 0.2
+        ? { repository: pick(['garden', 'garden-/x', '-example/garden', 'example/garden/plot']) }
+        : {}),
     }));
     const again = random() < 0.3 ? declared.slice(0, 1) : [];
     return {

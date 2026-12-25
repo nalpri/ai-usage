@@ -32,11 +32,12 @@ const RENDEZVOUS = '<home>/.config/ai-usage/engine/rendezvous.json';
 const WRITER_LOCK = '<home>/.config/ai-usage/usage-store.sqlite.engine.lock';
 const TOLD_WITHOUT_CONTENT: ReadonlySet<string> = new Set([RENDEZVOUS, WRITER_LOCK]);
 /**
- * The index of the log of a database of OpenCode or of RTK. SQLite draws a number at random for it and counts its readers
- * there, so that its content says nothing. That it was made, or changed, is told, and how long it is. The database and its
+ * The index of the log of a database of OpenCode, of RTK or of Cursor. SQLite draws a number at random for it and counts
+ * its readers there, so that its content says nothing. That it was made, or changed, is told, and how long it is. The database and its
  * log are told in full.
  */
-const INDEX_OF_A_HISTORY = /^<home>\/\.local\/share\/(?:opencode\/opencode(?:-[a-z]+)?|rtk\/history)\.db-shm$/;
+const INDEX_OF_A_HISTORY =
+  /^<home>\/\.(?:local\/share\/(?:opencode\/opencode(?:-[a-z]+)?\.db|rtk\/history\.db)|config\/Cursor\/User\/globalStorage\/state\.vscdb)-shm$/;
 
 /** Mode bits that let the group or anybody else in. */
 const OTHERS = 0o77;
@@ -71,7 +72,8 @@ export const isPrivateFile = ({ mode, path: place }: Pick<FileRecord, 'mode' | '
 /** Whether SQLite keeps a file for whoever has the database of another program open, a reader included. */
 export const isIndexOfLog = (place: string): boolean => INDEX_OF_A_HISTORY.test(place);
 
-const contentOf = (text: string): JsonValue =>
+/** A file as it is told. */
+export const contentOf = (text: string): JsonValue =>
   text.length > MAX_CONTENT_LENGTH
     ? { length: text.length, sha256: sha256(text), start: text.slice(0, SHOWN_LENGTH) }
     : readWire(text);
