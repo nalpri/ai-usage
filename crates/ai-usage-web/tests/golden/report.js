@@ -10,6 +10,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { telling } from './orpc.js';
 import { CLOCK, damaged, makeSessions, publish } from './sessions.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
@@ -150,6 +151,9 @@ const CHANGES_OF_SESSIONS = {
   'times that are texts': ofTimes("active_time || ' or so'", 'active_time IS NOT NULL'),
   'a time without an end': ofTimes('9e999', 'ordinal = 3'),
 };
+const SUPPORT = 'focusedSupport';
+const SUPPORT_QUESTION = '{"revision":"revision-current"}';
+const MAXIMUM_SUPPORT_BYTES = 512 * 1024;
 const REQUESTS = ['{}', 'null', '[]', '"text"', '{"a":1,"b":null}'];
 /** An answer this large is told by its digest. */
 const MAXIMUM_WRITTEN_BYTES = 6000;
@@ -170,12 +174,20 @@ globalThis.Date = new Proxy(RealDate, {
 // The causes of the refusals go to the output of a server.
 console.error = () => undefined;
 
-const answered = async (dbPath, operation, question) => {
+const requestOf = (operation, question) => {
+  const asked = `{"json":${question}}`;
+  const headers = { host: new URL(ORIGIN).host };
+  return operation === SUPPORT
+    ? new Request(`${ORIGIN}/rpc/report/${operation}`, {
+        body: asked,
+        headers: { ...headers, 'content-type': 'application/json' },
+        method: 'POST',
+      })
+    : new Request(`${ORIGIN}/rpc/report/${operation}?data=${encodeURIComponent(asked)}`, { headers });
+};
+const answered = telling(async (dbPath, operation, question) => {
   process.env.AI_USAGE_DATABASE_PATH = dbPath;
-  const data = encodeURIComponent(`{"json":${question}}`);
-  const response = await handleWebRpcRequest(
-    new Request(`${ORIGIN}/rpc/report/${operation}?data=${data}`, { headers: { host: new URL(ORIGIN).host } }),
-  );
+  const response = await handleWebRpcRequest(requestOf(operation, question));
   const { json: value } = await response.json();
   const answer = response.ok
     ? value
@@ -190,7 +202,7 @@ const answered = async (dbPath, operation, question) => {
       ? { bytes, digest: createHash('sha256').update(canonical).digest('hex'), truncation: answer.bootstrap.truncation }
       : { answer }),
   };
-};
+});
 
 const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-'));
 process.env.HOME = directory;
@@ -216,6 +228,28 @@ try {
     await damaged({ from: paths[store], row: 0, statement, to });
     exchanges.push({ store, change: name, ...(await answered(to, 'revisionBootstrap', '{}')) });
   }
+  // The data of this one fits in an answer, and what stands around it does not.
+  const filled = (size) =>
+    support(
+      `json_set(support_json, '$.warnings', json(${list(100, `json_object('message', ${long(5180)} || n)`)}), '$.filters.project', ${long(size)})`,
+    );
+  const askedOf = async (size) => {
+    const to = path.join(directory, `filled-${size}`, 'usage-store.sqlite');
+    await damaged({ from: paths.empty, row: 0, statement: filled(size), to });
+    process.env.AI_USAGE_DATABASE_PATH = to;
+    return to;
+  };
+  await askedOf(1);
+  const response = await handleWebRpcRequest(requestOf(SUPPORT, SUPPORT_QUESTION));
+  const { json: read } = await response.json();
+  const length = MAXIMUM_SUPPORT_BYTES - Buffer.byteLength(JSON.stringify(read.data)) + 1;
+  const tooLarge = 'a support that is too large with what stands around it';
+  changed.push({ name: tooLarge, statement: filled(length) });
+  exchanges.push({
+    store: 'empty',
+    change: tooLarge,
+    ...(await answered(await askedOf(length), SUPPORT, SUPPORT_QUESTION)),
+  });
   const changes = lines(changed.map(({ name, statement }) => ({ name, statement })));
   await Bun.write(
     path.join(import.meta.dir, 'report.json'),

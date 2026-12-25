@@ -30,7 +30,7 @@ fn log_in(place: &std::path::Path) -> EventLog {
         None,
         Origin::new("engine", "engine-one", None),
         Clock::frozen("2026-07-15T10:00:00Z".parse().unwrap()),
-        crate::report::StandardError,
+        Arc::clone(crate::report::journal()),
     )
 }
 

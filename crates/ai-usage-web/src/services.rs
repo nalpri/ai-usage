@@ -9,6 +9,7 @@ use ai_usage_config::files::ConfigFiles;
 use ai_usage_contract::refusal::Refusal;
 use ai_usage_control::client::Client;
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::EventLog;
 use ai_usage_reports::sessions::{SessionLists, SessionPerf};
 use ai_usage_store::{StoreError, StoreSnapshot};
 use jiff::tz::TimeZone;
@@ -47,6 +48,8 @@ pub(crate) struct Services {
     pub(crate) zone: TimeZone,
     database: Arc<PathBuf>,
     store_readers: StoreReaders,
+    /// What the server does is told here.
+    log: EventLog,
 }
 
 impl Services {
@@ -72,7 +75,17 @@ impl Services {
             zone,
             database: Arc::new(database),
             store_readers: StoreReaders::start()?,
+            log: EventLog::none(),
         })
+    }
+
+    /// Tells this log what the server does.
+    pub(crate) fn telling(self, log: EventLog) -> Self {
+        Self { log, ..self }
+    }
+
+    pub(crate) const fn log(&self) -> &EventLog {
+        &self.log
     }
 
     /// Measures what the lists of Sessions take.

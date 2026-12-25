@@ -51,6 +51,7 @@
 
 mod announcements;
 mod campaign;
+mod events;
 mod file_import;
 mod file_transfer;
 mod idle;
@@ -77,14 +78,16 @@ mod withheld;
 mod work_threads;
 
 use std::io::Write as _;
-use std::process::{ExitCode, exit};
+use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_control::client::Client;
 use ai_usage_control::error::ControlError;
+use ai_usage_control::identity::InstanceId;
 use ai_usage_platform::clock::{Clock, ClockError};
+use ai_usage_platform::event_log::{EventLog, Origin};
 use ai_usage_platform::time_zone;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
@@ -93,7 +96,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::announcements::AnnouncementReader;
 use crate::idle::{ClientConnection, IDLE, IdleListener};
-use crate::output::{tell_listening, tell_no_pages};
+use crate::output::{Outputs, tell_listening, tell_no_pages};
 use crate::pages::{Pages, PagesError};
 use crate::services::{Places, Services};
 use crate::settings::{Settings, SettingsError};
@@ -103,6 +106,8 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 /// How long the requests under way may take to end once the server has to stop.
 const DRAIN: Duration = Duration::from_secs(2);
+/// How long the ones that did not may take to be given up, and to tell the log so.
+const GIVING_UP: Duration = Duration::from_secs(1);
 
 #[derive(Debug, thiserror::Error)]
 enum StartError {
@@ -124,12 +129,20 @@ fn main() -> ExitCode {
     let ended = Runtime::new().map_err(StartError::from).and_then(|runtime| {
         let ended = runtime.block_on(run());
         // The search for a host may still run on a thread of its own, and a read of the store is only told to stop.
-        // Nothing here waits for them: they write nothing, and they end with the process.
-        runtime.shutdown_background();
+        // Nothing here waits for their end: they write nothing, and they end with the process.
+        if matches!(ended, Ok(Stopped { has_requests: true, .. })) {
+            runtime.shutdown_timeout(GIVING_UP);
+        } else {
+            runtime.shutdown_background();
+        }
         ended
     });
     match ended {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(Stopped { log, .. }) => {
+            log.finish();
+            output::finish();
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             // Whoever started the server may not listen any more, here and below.
             let _is_written = writeln!(std::io::stderr(), "{error}");
@@ -138,13 +151,27 @@ fn main() -> ExitCode {
     }
 }
 
-async fn run() -> Result<(), StartError> {
+/// A server that was told to end, and takes no more requests.
+struct Stopped {
+    /// Some are still under way after [`DRAIN`]. They end with the threads that answer them. What the engine was told to do
+    /// for one is not taken back, so it does it, and a file that it has not read stays in its inbox, as they do when the
+    /// other server ends.
+    has_requests: bool,
+    log: EventLog,
+}
+
+async fn run() -> Result<Stopped, StartError> {
     let clock = Clock::from_environment()?;
     let Settings {
         paths,
         port,
         is_measured,
+        copying,
+        log_directory,
     } = Settings::from_environment()?;
+    let mode = std::env::var("NODE_ENV").ok();
+    let origin = Origin::new("web", InstanceId::random().as_str(), mode.as_deref());
+    let log = EventLog::start(log_directory, Some(copying), origin, clock, Outputs);
     // The application reads the store of the user. It has no synthetic form for a demo yet.
     let pages = match paths {
         Some(_) => {
@@ -172,6 +199,7 @@ async fn run() -> Result<(), StartError> {
                 time_zone::of_host(),
                 AnnouncementReader::of_public_page(clock),
             )?;
+            let services = services.telling(log.clone());
             Some(if is_measured { services.measured() } else { services })
         }
         None => None,
@@ -192,20 +220,27 @@ async fn run() -> Result<(), StartError> {
     .with_graceful_shutdown(stopping.clone().cancelled_owned());
     let mut server = std::pin::pin!(server.into_future());
     tokio::select! {
-        ended = &mut server => return Ok(ended?),
+        ended = &mut server => {
+            ended?;
+            return Ok(Stopped { has_requests: false, log });
+        }
         _ = interrupted.recv() => {}
         _ = terminated.recv() => {}
     }
     stopping.cancel();
-    // It depends on nothing that a request may hold: the threads that answer them, or the output.
-    thread::Builder::new().spawn(end_after_drain)?;
-    Ok(server.await?)
-}
-
-/// Ends the process with the requests that are left. What the engine was told to do for one is not taken back, so it does
-/// it, and a file that it has not read stays in its inbox, as they do when the other server ends.
-#[expect(clippy::exit, reason = "whatever main waits for may not end")]
-fn end_after_drain() {
-    thread::sleep(DRAIN);
-    exit(0);
+    // The clock of the runtime depends on the threads that answer the requests, and one of those may hold them all.
+    let is_over = CancellationToken::new();
+    let over = is_over.clone();
+    thread::Builder::new().spawn(move || {
+        thread::sleep(DRAIN);
+        over.cancel();
+    })?;
+    let has_requests = tokio::select! {
+        ended = &mut server => {
+            ended?;
+            false
+        }
+        () = is_over.cancelled() => true,
+    };
+    Ok(Stopped { has_requests, log })
 }
