@@ -413,3 +413,64 @@ impl Followers {
 fn new_id() -> String {
     Uuid::new_v4().to_string()
 }
+
+/// The keys of the pull requests that the tasks in progress of this machine are linked to, each once in lower case, the
+/// latest link first and at most this many, and whether there are more. A task that is combined into another one counts as that one.
+///
+/// One that the last look found merged is left out, once everything that happened to it is known: nothing changes there any
+/// more. It stays while a task still waits for its review from before the merge.
+pub(crate) fn open_pull_request_keys(
+    store: &Connection,
+    machine_id: &str,
+    most: usize,
+) -> Result<(Vec<String>, bool), StoreFailure> {
+    let mut statement = store.prepare(
+        "WITH latest AS MATERIALIZED (
+           SELECT lower(host) || '/' || lower(repository) || '#' || number AS link_key, outcome, state, merged_at,
+             history, ROW_NUMBER() OVER (
+               PARTITION BY lower(host), lower(repository), number ORDER BY observed_at DESC, id DESC) AS rank
+           FROM pull_request_observations WHERE machine_id = ?1
+         )
+         SELECT * FROM (
+           SELECT link.*, ROW_NUMBER() OVER (
+             PARTITION BY lower(link_key) ORDER BY link.created_at DESC, link.link_id) AS rank
+           FROM work_thread_links link
+           LEFT JOIN work_thread_combinations combination
+             ON combination.member_thread_id = link.thread_id AND combination.separated_at IS NULL
+           JOIN work_threads thread ON thread.thread_id = COALESCE(combination.kept_thread_id, link.thread_id)
+           WHERE thread.machine_id = ?1 AND thread.follow_state != 'done'
+             AND link.kind = 'pull-request' AND link.detached_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM latest WHERE latest.link_key = lower(link.link_key)
+                 AND latest.rank = 1 AND latest.outcome = 'observed' AND latest.state = 'MERGED'
+                 AND latest.history IS NOT NULL
+                 AND NOT coalesce(thread.follow_state = 'waiting'
+                   AND json_extract(thread.waiting_on_json, '$.kind') = 'pull-request-review'
+                   AND lower(json_extract(thread.waiting_on_json, '$.linkKey')) = lower(link.link_key)
+                   AND latest.merged_at > json_extract(thread.waiting_on_json, '$.since'), 0)
+             )
+         ) WHERE rank = 1 ORDER BY created_at DESC, link_id LIMIT ?2",
+    )?;
+    let mut rows = statement.query(params![machine_id, most + 1])?;
+    let mut keys = Vec::new();
+    while let Some(row) = rows.next()? {
+        if keys.len() == most {
+            return Ok((keys, true));
+        }
+        let columns = Columns {
+            row,
+            zone: time_zone::of_host(),
+        };
+        let key = columns.text("link_key", work_link::MAX_KEY)?.to_ascii_lowercase();
+        let is_judged = work_link::is_pull_request_key(&key)
+            && is_id(&columns.text("link_id", 36)?)
+            && is_id(&columns.text("thread_id", 36)?)
+            && columns.is_instant("created_at")?;
+        // The schema checks why there is a link.
+        if !is_judged {
+            return Err(refused("link"));
+        }
+        keys.push(key);
+    }
+    Ok((keys, false))
+}

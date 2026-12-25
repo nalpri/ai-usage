@@ -1,5 +1,7 @@
-//! How Git is asked about directories, with a program in its place that says how it was asked.
+//! How Git is asked about directories, with a program in its place that says how it was asked: `clients/git`.
 #![allow(clippy::unwrap_used, reason = "the helpers of these tests fail with the test")]
+
+mod clients;
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
@@ -14,28 +16,13 @@ use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
 const HEAD: &str = "0123456789012345678901234567890123456789";
-/// It answers with the files of the directory that it is asked about, whose name starts with the word of the question.
-const GIT: &str = r#"#!/bin/sh
-root=${0%/*}
-{ for argument in "$@"; do echo "$argument"; done; } >> "$root/asked"
-env | sort > "$root/variables"
-pwd > "$root/place"
-while [ "$1" != -C ]; do shift; done
-cd "$2" || exit 9
-[ -e "$3.stays" ] && { echo $$ > "$root/stays"; exec sleep 60; }
-[ -e "$3" ] && cat "$3"
-[ -e "$3.code" ] && exit "$(cat "$3.code")"
-exit 0
-"#;
 
 struct Machine(TempDir);
 
 impl Machine {
     fn new() -> Self {
         let directory = TempDir::new().unwrap();
-        let program = directory.path().join("git");
-        fs::write(&program, GIT).unwrap();
-        fs::set_permissions(program, Permissions::from_mode(0o755)).unwrap();
+        clients::stand_in("git", directory.path());
         Self(directory)
     }
 
@@ -53,10 +40,10 @@ impl Machine {
         directory.to_str().unwrap().to_owned()
     }
 
+    /// It finds no program of the machine that runs the tests.
     fn environment(&self) -> Environment {
-        let programs = std::env::var("PATH").unwrap();
         [
-            ("PATH", format!("{}:{programs}", self.0.path().display())),
+            ("PATH", self.0.path().display().to_string()),
             ("HOME", "/nowhere".to_owned()),
             ("LC_ALL", "fr_FR.UTF-8".to_owned()),
             ("XDG_CONFIG_HOME", "/nowhere/config".to_owned()),
@@ -241,9 +228,7 @@ async fn a_look_that_is_stopped_leaves_no_git_behind() {
     let (stop, environment, paths) = (CancellationToken::new(), machine.environment(), [first, second]);
     let looking = look_at(&paths, &environment, "machine-one", &clock, &stop);
     let stopping = async {
-        while fs::read_to_string(machine.path("stays")).unwrap_or_default().is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        clients::silence(machine.0.path()).await;
         stop.cancel();
     };
     let (looks, ()) = tokio::join!(looking, stopping);
