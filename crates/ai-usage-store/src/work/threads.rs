@@ -209,7 +209,8 @@ fn project() -> String {
              SELECT spelled.repository FROM pull_requests spelled
              WHERE spelled.machine_id = chosen.machine_id AND spelled.link_key = chosen.link_key
                AND spelled.host = chosen.host
-             ORDER BY spelled.repository = lower(spelled.repository), spelled.observed_at DESC LIMIT 1
+             ORDER BY spelled.repository = lower(spelled.repository), spelled.observed_at DESC, spelled.repository
+             LIMIT 1
            ) FROM (
              SELECT p.machine_id, p.host, p.link_key FROM work_thread_links l CROSS JOIN pull_requests p
                ON p.machine_id = t.machine_id AND p.outcome = 'observed' AND p.link_key = lower(l.link_key)
