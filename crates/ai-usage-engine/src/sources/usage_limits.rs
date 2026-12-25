@@ -1,25 +1,27 @@
 //! The limits of a subscription, asked of the client that the person installed.
 //!
 //! What was read is stored at once and shows in the Quotas panel. It asks for no publication: no report depends on it.
-//! The rollouts of Codex also hold readings of the past, which this engine does not import yet.
+//! The rollouts of Codex also hold readings of the past. They are read after the client was asked, whatever it answered.
 
-use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::SourceId;
 use ai_usage_control::source_control::{Progress, ProgressPhase, Warning};
-use ai_usage_domain::quota::reading::Reading;
+use ai_usage_domain::quota::reading::{Provider, Reading};
 use ai_usage_platform::event_log::{Note, Outcome, Step};
 use ai_usage_platform::time_zone;
 use ai_usage_sources::quota::{LiveQuota, QuotaErrorReason};
 use ai_usage_store::StoreError;
 use ai_usage_store::quota_read::{QuotaFilter, latest_observations_in};
 use ai_usage_store_writer::StoreWriter;
-use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, QuotaSourceKey, import_answer, record_attempt};
+use ai_usage_store_writer::quota::{
+    QuotaBatch, QuotaItem, QuotaSourceKey, import_answer, read_cursors, record_attempt,
+};
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use serde_json::Value;
 
+use super::codex_limits::Backfill;
 use super::{Detection, Host, Lane, Run, RunFailure, RunReport, RunResult, Source};
 use crate::events;
 
@@ -78,40 +80,57 @@ impl UsageLimits {
             // It was interrupted.
             Err(RunFailure::InputGone | RunFailure::TimedOut | RunFailure::Stopped) => drop(step),
         }
-        let Refreshed {
-            latest,
-            failure,
-            has_stored,
-        } = refreshed?;
-        let provider = self.quota.provider();
-        let warning = |reason: QuotaErrorReason| Warning {
+        let refreshed = refreshed?;
+        let warning = |message| Warning {
             code: "provider-warning".to_owned(),
-            message: Some(reason.warning(&provider)),
+            message: Some(message),
         };
         Ok(RunReport {
-            input_count: latest,
-            output_count: latest,
-            warnings: failure.map(warning).into_iter().collect(),
+            input_count: refreshed.latest,
+            output_count: refreshed.latest,
+            warnings: refreshed.warnings(&self.quota.provider()).map(warning).collect(),
             has_changed: false,
-            has_stored,
-            has_to_back_off: failure.is_some(),
+            has_stored: refreshed.has_stored || refreshed.backfill.has_stored,
+            has_to_back_off: refreshed.failure.is_some(),
             ..RunReport::default()
         })
     }
 
-    /// Asks the provider, unless the clock says that it cannot be told when.
+    /// Asks the provider, unless the clock says that it cannot be told when. Then reads what a history holds.
     async fn refresh(&self, run: &Run, step: &mut Step) -> Result<Refreshed, RunFailure> {
-        let host = &self.host;
-        let now = match self.when_to_ask().await? {
-            ControlFlow::Continue(now) => now,
-            ControlFlow::Break(latest) => {
-                return Ok(Refreshed {
-                    latest,
-                    failure: None,
-                    has_stored: false,
-                });
-            }
+        let Beginning {
+            now,
+            is_due,
+            has_forgotten,
+        } = self.begin().await?;
+        let (failure, has_stored) = if is_due {
+            let answer = self.ask(now, run, step).await?;
+            self.store_answer(answer, now).await?
+        } else {
+            (None, false)
         };
+        let backfill = match self.quota {
+            LiveQuota::Codex => Backfill::go_on(&self.host, run, now).await?,
+            LiveQuota::Claude | LiveQuota::OpenCode => Backfill::default(),
+        };
+        let key = self.key();
+        let latest = move |writer: &mut StoreWriter| latest_observations(writer, &key);
+        Ok(Refreshed {
+            latest: self.host.write(latest).await?,
+            failure,
+            has_stored,
+            has_forgotten: has_forgotten || backfill.has_forgotten,
+            backfill,
+        })
+    }
+
+    async fn ask(
+        &self,
+        now: Timestamp,
+        run: &Run,
+        step: &mut Step,
+    ) -> Result<Result<Value, QuotaErrorReason>, RunFailure> {
+        let host = &self.host;
         let machine = host.machine.current();
         let reading = Reading {
             account_scope: None,
@@ -137,22 +156,22 @@ impl UsageLimits {
         if answer == Err(QuotaErrorReason::Aborted) {
             return Err(RunFailure::Stopped);
         }
-        self.store_answer(answer, now).await
+        Ok(answer)
     }
 
-    /// The time of the reading that is made now. A clock that was set back would date it before the last one. The
-    /// provider is not asked until the clock is past that one again, and what is stored is shown meanwhile: how many
-    /// observations.
-    async fn when_to_ask(&self) -> Result<ControlFlow<u64, Timestamp>, RunFailure> {
+    async fn begin(&self) -> Result<Beginning, RunFailure> {
         let (key, clock) = (self.key(), self.host.clock);
         let look = move |writer: &mut StoreWriter| {
             // The store may have been busy for long with the rows of a collection, and a limit may have been reset since.
             let now = clock.now();
+            // Nothing is read from this one. It is only looked whether somebody left there what nobody can read.
+            let place = read_cursors(writer, &key, &[LIVE_READING.to_owned()], now)?;
             let last = last_answered(writer, &key)?;
-            if last.is_some_and(|last| last > now) {
-                return latest_observations(writer, &key).map(ControlFlow::Break);
-            }
-            Ok(ControlFlow::Continue(now))
+            Ok(Beginning {
+                now,
+                is_due: last.is_none_or(|last| last <= now),
+                has_forgotten: place.has_forgotten,
+            })
         };
         self.host.write(look).await
     }
@@ -166,8 +185,9 @@ impl UsageLimits {
         }
     }
 
-    /// Stores what the provider said and that it was asked, and says what there is to show now. All of it goes to the
-    /// store at once, or an engine that stops meanwhile could leave a reading that the next one does not know the date of.
+    /// Stores what the provider said and that it was asked. Tells why there is no reading of now, and whether there was
+    /// something to store. All of it goes to the store at once, or an engine that stops meanwhile could leave a reading that
+    /// the next one does not know the date of.
     ///
     /// An observation that the store refuses is a failure of the provider, as far as its operator can tell: the last good
     /// one stays.
@@ -175,7 +195,7 @@ impl UsageLimits {
         &self,
         answer: Result<Value, QuotaErrorReason>,
         now: Timestamp,
-    ) -> Result<Refreshed, RunFailure> {
+    ) -> Result<(Option<QuotaErrorReason>, bool), RunFailure> {
         let key = self.key();
         let mut failure = answer.as_ref().err().copied();
         let store = move |writer: &mut StoreWriter| {
@@ -190,18 +210,24 @@ impl UsageLimits {
             if failure.is_some() || is_refused {
                 record_attempt(writer, &key, LIVE_READING, false, now)?;
             }
-            Ok((has_stored, is_refused, latest_observations(writer, &key)?))
+            Ok((has_stored, is_refused))
         };
-        let (has_stored, is_refused, latest) = self.host.write(store).await?;
+        let (has_stored, is_refused) = self.host.write(store).await?;
         if is_refused {
             failure = Some(QuotaErrorReason::MalformedResult);
         }
-        Ok(Refreshed {
-            latest,
-            failure,
-            has_stored,
-        })
+        Ok((failure, has_stored))
     }
+}
+
+/// What is known before the provider is asked.
+struct Beginning {
+    /// The time of the reading that is made now.
+    now: Timestamp,
+    /// A clock that was set back would date it before the last one. The provider is not asked until the clock is past that
+    /// one again, and what is stored is shown meanwhile.
+    is_due: bool,
+    has_forgotten: bool,
 }
 
 /// What there is to show after the provider was asked.
@@ -211,16 +237,33 @@ struct Refreshed {
     /// Why the provider gave none.
     failure: Option<QuotaErrorReason>,
     has_stored: bool,
+    /// Whether it was noted somewhere how far something was read, and could not be told any more.
+    has_forgotten: bool,
+    backfill: Backfill,
 }
 
 impl Refreshed {
     /// Whoever is not signed in, or has no such client, asked for nothing that failed.
     fn outcome(&self) -> Outcome {
-        match self.failure {
-            None | Some(QuotaErrorReason::AuthRequired | QuotaErrorReason::Unsupported) => Outcome::Success,
-            Some(_) if self.latest > 0 => Outcome::Degraded,
-            Some(_) => Outcome::Failure,
+        let has_answered = matches!(
+            self.failure,
+            None | Some(QuotaErrorReason::AuthRequired | QuotaErrorReason::Unsupported)
+        );
+        if has_answered && !self.backfill.has_failed {
+            Outcome::Success
+        } else if self.latest > 0 {
+            Outcome::Degraded
+        } else {
+            Outcome::Failure
         }
+    }
+
+    fn warnings(&self, provider: &Provider) -> impl Iterator<Item = String> {
+        let failure = self.failure.map(|reason| reason.warning(provider));
+        let forgotten = self
+            .has_forgotten
+            .then(|| format!("{} quota cursor could not be read and was reset.", provider.label));
+        failure.into_iter().chain(self.backfill.warnings()).chain(forgotten)
     }
 }
 
@@ -366,9 +409,8 @@ mod tests {
         let source = UsageLimits::new(LiveQuota::Codex, machine.at("2026-07-15T12:00:00Z"));
         let now = source.host.clock.now();
         let answer = Ok(serde_json::json!({ "no": "observation" }));
-        let refreshed = source.store_answer(answer, now).await.unwrap();
-        assert_eq!(refreshed.failure, Some(QuotaErrorReason::MalformedResult));
-        assert_eq!((refreshed.latest, refreshed.has_stored), (0, false));
+        let stored = source.store_answer(answer, now).await.unwrap();
+        assert_eq!(stored, (Some(QuotaErrorReason::MalformedResult), false));
         let key = source.key();
         assert_eq!(attempts(&machine, key).await, (Some(now), None));
     }
