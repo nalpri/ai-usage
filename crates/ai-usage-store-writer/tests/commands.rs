@@ -19,10 +19,13 @@ use ai_usage_domain::instant::Instant;
 use ai_usage_domain::vocabulary::Vocabulary;
 use ai_usage_domain::work_command::{FollowStateChange, Link, Participant, WorkThreadCommand, WorkThreadResult};
 use ai_usage_domain::work_thread::{LinkKind, Wait};
+use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::work::carry_out;
+use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tempfile::TempDir;
 use work_cases::{agree, agree_at_random, failure_of};
 
 const MACHINE: &str = "desk";
@@ -186,6 +189,76 @@ fn each_command_does_what_it_does_in_the_typescript_store() {
     for refusal in refusals {
         assert!(met.contains_key(refusal), "no {refusal} in {met:?}");
     }
+}
+
+/// The sentence of a refusal cuts a name after 60 units. TypeScript tells the half of a letter that this can leave, and
+/// writes it as an escape into the JSON that it stores.
+#[test]
+fn half_of_a_letter_is_told_and_stored_as_the_sign_for_an_unknown_one() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().canonicalize().unwrap().join("usage-store.sqlite");
+    let mut writer = StoreWriter::open(&path, &Clock::from_environment().unwrap()).unwrap();
+    let mut minute = 0;
+    let mut does = |command: &WorkThreadCommand| {
+        minute += 1;
+        let now = Instant::parse(&format!("2026-07-15T10:{minute:02}:00.000Z")).unwrap();
+        carry_out(&mut writer, MACHINE, command, now).unwrap()
+    };
+    let ticket = "jira:default/KEY-12";
+    let id_of = |number: u8| format!("40000000-0000-4000-8000-0000000000{number:02}");
+    let mut tasks = Vec::new();
+    for number in 1..=2 {
+        let made = does(&WorkThreadCommand::Create {
+            command_id: id_of(number),
+            intent: None,
+            links: vec![Link {
+                key: ticket.to_owned(),
+                kind: LinkKind::JiraIssue,
+            }],
+            objective: None,
+            project_label: None,
+            title: format!("a{}", "\u{1f33f}".repeat(40)),
+        });
+        let WorkThreadResult::Done {
+            thread_id: Some(task), ..
+        } = made
+        else {
+            panic!("{made:?}");
+        };
+        tasks.push(task);
+    }
+    let kept = tasks[0].clone();
+    does(&WorkThreadCommand::SetNote {
+        command_id: id_of(3),
+        note: Some("Mind the slugs".to_owned()),
+        thread_id: kept.clone(),
+    });
+    let refused = does(&WorkThreadCommand::Combine {
+        command_id: id_of(4),
+        participants: tasks
+            .into_iter()
+            .map(|thread_id| Participant {
+                expected_revision: 1,
+                thread_id,
+            })
+            .collect(),
+        thread_id: kept,
+        ticket_key: ticket.to_owned(),
+    });
+    let WorkThreadResult::Refused { message, .. } = refused else {
+        panic!("{refused:?}");
+    };
+    let name = format!("a{}\u{fffd}", "\u{1f33f}".repeat(29));
+    assert_eq!(message, format!("“{name}” has a note; move or clear it first."));
+    let stored: String = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT result_json ->> '$.message' FROM work_thread_commands WHERE command_id = ?",
+            [id_of(4)],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, message);
 }
 
 #[test]
