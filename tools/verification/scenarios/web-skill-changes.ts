@@ -26,8 +26,8 @@ import {
 
 const instant = (minute: number): string => new Date(Date.UTC(2026, 6, 15, 10, minute)).toISOString();
 
-const NOTES_CHANGED = `${NOTES}Shorter — 短い.\n`;
-const NOTES_OF_ANOTHER_PROGRAM = `${NOTES}Changed in an editor.\n`;
+export const NOTES_CHANGED = `${NOTES}Shorter — 短い.\n`;
+export const NOTES_OF_ANOTHER_PROGRAM = `${NOTES}Changed in an editor.\n`;
 const NOTES_AFTER_ALL = `${NOTES_OF_ANOTHER_PROGRAM}Changed on the page.\n`;
 /** One byte more than a Skill may have, and one letter less. */
 const TOO_LONG = `${'é'.repeat(131_072)}.`;
@@ -37,7 +37,7 @@ const ask = (procedure: string, input: ProcedureCall['input'] = {}): ProcedureCa
   procedure: `skills.${procedure}`,
 });
 const read = (skillName: string): ProcedureCall => ask('managedMarkdown', { skillName });
-const save = (content: string, before: string, skillName = 'write-notes'): ProcedureCall =>
+export const save = (content: string, before: string, skillName = 'write-notes'): ProcedureCall =>
   ask('saveManagedMarkdown', { baseSha256: sha256(before), content, skillName });
 const toggle = (skillName: string, enabled: boolean): ProcedureCall => ask('toggleProjection', { enabled, skillName });
 const reconcile = (skillName: string): ProcedureCall => ask('reconcileOne', { skillName });
@@ -129,7 +129,10 @@ const ACTIONS = {
   },
 } satisfies Readonly<Record<string, Calls>>;
 
-type Action = keyof typeof ACTIONS;
+export type Action = keyof typeof ACTIONS;
+
+/** Which of the calls of an action has this name. */
+export const placeOf = (action: Action, name: string): number => Object.keys(ACTIONS[action]).indexOf(name);
 
 const at = (path: string): string => `<home>/${path}`;
 const linkTo = (action: Action, change: 'added' | 'modified', target: string, library: string) => (skill: string) => ({
