@@ -25,7 +25,8 @@ use crate::StoreWriter;
 use crate::projection::Report;
 use digest::{CaptureDigest, Digested};
 use readable::require_readable;
-use revision::{Generations, PROJECTION_SCHEMA_VERSION, Record};
+pub(crate) use revision::PROJECTION_SCHEMA_VERSION;
+use revision::{Generations, Record};
 
 pub use retention::{RetainedRevisions, retain};
 

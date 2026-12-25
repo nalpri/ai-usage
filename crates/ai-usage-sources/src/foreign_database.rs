@@ -1,8 +1,8 @@
-//! One look at a database that OpenCode may be writing to.
+//! One look at a database that belongs to another program, which may be writing to it.
 //!
-//! OpenCode writes to a log beside its database. It copies the log into the database from time to time, and when it closes,
-//! after which there is no log. A reader takes both as they are at one moment. It never makes that copy, also when it is
-//! the last one to close the database, since SQLite makes none through a file that was opened to be read.
+//! OpenCode and RTK write to a log beside their database. They copy the log into the database from time to time, and when
+//! they close it, after which there is no log. A reader takes both as they are at one moment. It never makes that copy, also
+//! when it is the last one to close the database, since SQLite makes none through a file that was opened to be read.
 
 use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::input::{HistoryFault, OpenFile, Stamp, database_path};
 
-/// OpenCode never holds its database for long.
+/// A program never holds its database for long.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long ago something was written that is not being written any more. A writer may be held up between its log and the
 /// index of it.
@@ -32,7 +32,7 @@ const HEADER_BYTES: usize = 20;
 
 /// Why nothing was read of a database.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum Unread {
+pub(crate) enum Unread {
     #[error("the collection was cancelled")]
     Cancelled,
     #[error("it changed each time that it was read")]
@@ -45,37 +45,37 @@ pub(super) enum Unread {
     Closed(#[source] rusqlite::Error),
     #[error("it cannot be read: {0}")]
     Broken(#[from] rusqlite::Error),
-    #[error("its tables are none that are known: {0}")]
-    UnknownLayout(String),
+    #[error("its tables are none that are known: {tables}")]
+    UnknownLayout { operation: &'static str, tables: String },
 }
 
 impl Unread {
     /// The step that failed, as the TypeScript application calls it.
-    pub(super) const fn operation(&self) -> &'static str {
+    pub(crate) const fn operation(&self) -> &'static str {
         match self {
             Self::Cancelled | Self::Broken(_) => "sqlite.all",
             Self::Changed | Self::Emptied => "sqlite.identityChanged",
             Self::Unfit(_) => "sqlite.identity",
             Self::Closed(_) => "openDatabase",
-            Self::UnknownLayout(_) => "opencode.schema",
+            Self::UnknownLayout { operation, .. } => operation,
         }
     }
 }
 
 /// The files that a database is made of. As long as they are the same, so is what they hold.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Files {
-    pub(super) database: Stamp,
+pub(crate) struct Files {
+    pub(crate) database: Stamp,
     /// An empty log holds nothing, and counts as none.
-    pub(super) log: Option<Stamp>,
+    pub(crate) log: Option<Stamp>,
 }
 
 impl Files {
     /// Neither may be a link, which would lead to the database of somebody else.
-    pub(super) fn of(path: &Path) -> Result<Self, Unread> {
+    pub(crate) fn of(path: &Path) -> Result<Self, Unread> {
         let database = Stamp::of(path).ok_or(HistoryFault::NotAFile)?;
         let log = beside(path, "-wal")?.filter(|log| log.size > 0);
-        // SQLite takes such a log for a remnant and deletes it, and it may be all that is left of the Sessions. A database of
+        // SQLite takes such a log for a remnant and deletes it, and it may be all that is left of the history. A database of
         // one byte is empty to it: SQLite writes that byte itself where a file may not be empty.
         if database.size <= 1 && log.is_some() {
             return Err(Unread::Emptied);
@@ -85,7 +85,7 @@ impl Files {
 
     /// Whether nobody wrote to them lately. A reader does not see what is written to the log until the index beside it says
     /// so, and by then the log is as it was: a reading of that moment is an old one, and nothing tells.
-    pub(super) fn are_settled(&self, now: Instant) -> bool {
+    pub(crate) fn are_settled(&self, now: Instant) -> bool {
         let written = self
             .log
             .map_or(self.database.modified, |log| log.modified.max(self.database.modified));
@@ -96,8 +96,8 @@ impl Files {
 /// Gives `look` a view of the database that does not change, and that a cancellation ends in the middle of a statement.
 ///
 /// The database and its log are never written to. SQLite needs a log and an index of it beside a database that is written
-/// through a log, and makes them when OpenCode took them away. So it is told that such a database does not change. Should
-/// OpenCode start meanwhile and write to it all the same, nothing of what was read counts, and it is read again: then
+/// through a log, and makes them when the program took them away. So it is told that such a database does not change. Should
+/// the program start meanwhile and write to it all the same, nothing of what was read counts, and it is read again: then
 /// the log is there.
 ///
 /// In every other case SQLite does what it does for any reader: it makes the index of a log that has none, or makes it
@@ -106,7 +106,7 @@ impl Files {
 ///
 /// Who else reads one meanwhile waits. The locks of a file belong to the whole process, and end when any part of it closes
 /// the file, as is done here to look at the header. The program could write into the middle of the other reading then.
-pub(super) fn read<Reading>(
+pub(crate) fn read<Reading>(
     path: &Path,
     cancellation: &CancellationToken,
     look: impl Fn(&Connection) -> Result<Reading, Unread>,
@@ -201,7 +201,7 @@ mod tests {
     impl Written {
         fn new() -> Self {
             let directory = TempDir::new().unwrap();
-            let path = directory.path().join("opencode.db");
+            let path = directory.path().join("history.db");
             let written = Self { directory, path };
             let writer = written.writer();
             writer
@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn a_log_that_outlived_its_database_is_left_alone() {
         for ending in ["-wal", "-journal"] {
-            for left in ["", "what is left of the Sessions"] {
+            for left in ["", "what is left of the history"] {
                 for database in ["", "\0"] {
                     let written = Written::new();
                     fs::write(&written.path, database).unwrap();
@@ -515,7 +515,7 @@ mod tests {
         fs::write(written.directory.path().join("other"), "").unwrap();
         let read = read(&link, &CancellationToken::new(), |connection| Ok(last(connection)));
         assert!(matches!(read, Err(Unread::Unfit(_))));
-        let log = written.directory.path().join("opencode.db-wal");
+        let log = written.directory.path().join("history.db-wal");
         std::os::unix::fs::symlink(written.directory.path().join("other"), log).unwrap();
         assert!(matches!(written.read(last), Err(Unread::Unfit(_))));
     }
