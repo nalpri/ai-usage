@@ -1,0 +1,23 @@
+#!/bin/sh
+# Stands for `gh`. It keeps the arguments and the variables of each call beside the link that it was started by, and answers
+# with the file that is named after the call there.
+
+root=${0%/*}
+# What it needs itself is on the path of the tests, which `tools` names. The program under test does not see that one.
+. "$root/tools"
+for last in "$@"; do :; done
+case "$1 $2" in
+  "auth token") name=token ;;
+  "pr view") name=view-$3 ;;
+  "api graphql") name=detail-${last#number=} ;;
+  "search prs") name=search-$3 ;;
+  *) name=rest-${2##*/} ;;
+esac
+{ printf '%s' "$name"; for argument in "$@"; do printf '\t%s' "$argument"; done; printf '\n'; } >> "$root/asked"
+{ echo "of $name"; env | sort; } >> "$root/variables"
+[ -e "$root/$name.stays" ] && { echo $$ > "$root/stays"; exec sleep 60; }
+echo "it says $GH_TOKEN aloud" >&2
+[ -e "$root/$name" ] && cat "$root/$name"
+[ -e "$root/$name.dies" ] && kill -9 $$
+[ -e "$root/$name.code" ] && exit "$(cat "$root/$name.code")"
+exit 0

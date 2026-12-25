@@ -6,3 +6,4 @@ mod session_branches;
 mod threads;
 
 pub use branches::{BranchFacts, WorkBranches, has_reconciled_branches, reconcile_branches};
+pub(crate) use threads::open_pull_request_keys;
