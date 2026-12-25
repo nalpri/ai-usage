@@ -463,7 +463,8 @@ const RULES = {
       return reviewed('APPROVED');
     },
     (db) => {
-      db.run(`UPDATE work_threads SET waiting_on_json = json_set(waiting_on_json, '$.since', '2026-06-20T08:00:00')`);
+      // A day before, so that it is before the look in every zone.
+      db.run(`UPDATE work_threads SET waiting_on_json = json_set(waiting_on_json, '$.since', '2026-06-19T08:00:00')`);
       showed(db, 30, 'REVIEW_REQUIRED', { updated_at: 'some day' });
       return reviewed('APPROVED');
     },
