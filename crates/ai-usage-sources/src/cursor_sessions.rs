@@ -478,7 +478,7 @@ mod tests {
         assert!(found.next().is_none());
     }
 
-    /// The application takes in 64 MiB, and nothing but that bounds a line.
+    /// The application takes in 64 MiB, and a line of it may have 32.
     #[test]
     fn a_large_export_of_long_lines_is_read_whole() {
         const LINES: usize = 33;

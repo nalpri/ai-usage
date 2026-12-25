@@ -150,6 +150,8 @@ for (const kind of ENGINES) {
 
       await bringExport();
       await expect(page.getByText('Already imported.')).toBeVisible(SOON_ENOUGH);
+      await page.reload();
+      await answersReader(page);
       await expect(machines(page).getByRole('article')).toContainText(TWO_SESSIONS);
     });
   });

@@ -312,10 +312,11 @@ nothing, and the report is published after it. A store that then has more than
 
 An export of Cursor takes that way as well, from `/sync` or from
 `ai-usage cursor import`. The engine keeps a copy below the installation, private to
-its owner, and reads the histories of Cursor after it. A file that somebody handed
-over has a turn in the queue of the sources that read histories: none of them runs
-and no report is published until it is taken in. So a run that is asked for
-afterwards finds the copy, and no database is closed that a source reads just then.
+its owner, and then reads the histories of Cursor, unless that source is switched
+off. A file that somebody handed over has a turn in the queue of the sources that
+read histories: none of them runs and no report is published until it is taken in.
+So a run that is asked for afterwards finds the copy, and no database is closed that
+a source reads just then.
 
 The command line has `quota`, `report`, `machine`, `projects`, `merge`, `snapshot`
 and `cursor`. Every other command exits with status 64 before it touches anything.
