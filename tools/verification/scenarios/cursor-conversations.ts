@@ -320,7 +320,7 @@ const UNREADABLE = [
   unknown('null', 'null'),
   unknown('a list', '[]'),
   unknown('empty', ''),
-  insert('cursorDiskKV', { key: 'composerData:of-nobody', value: '17' }),
+  insert('cursorDiskKV', { key: 'composerData:of-nobody', value: 17 }),
   // Cursor writes texts. Of what is kept as bytes the reader knows only which conversations belong to a folder.
   conversation(idOf('in bytes'), asBytes({ createdAt: startOf('in bytes'), name: 'Never named' })),
   message(idOf('in bytes'), 'a-bytes', asBytes({ text: REPLY, tokenCount: { inputTokens: 170 }, type: 2 })),
