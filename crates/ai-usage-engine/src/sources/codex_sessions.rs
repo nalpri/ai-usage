@@ -1,6 +1,6 @@
 //! The Sessions of Codex, from the histories that it keeps on this machine.
 //!
-//! What a history says of requests and of Skills has no place in the store of this engine yet, so it is left out.
+//! What a history says of requests has no place in the store of this engine yet, so it is left out.
 
 use std::sync::Arc;
 
