@@ -72,7 +72,8 @@ export const isPrivateFile = ({ mode, path: place }: Pick<FileRecord, 'mode' | '
 /** Whether SQLite keeps a file for whoever has the database of another program open, a reader included. */
 export const isIndexOfLog = (place: string): boolean => INDEX_OF_A_HISTORY.test(place);
 
-const contentOf = (text: string): JsonValue =>
+/** A file as it is told. */
+export const contentOf = (text: string): JsonValue =>
   text.length > MAX_CONTENT_LENGTH
     ? { length: text.length, sha256: sha256(text), start: text.slice(0, SHOWN_LENGTH) }
     : readWire(text);

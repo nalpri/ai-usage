@@ -146,6 +146,7 @@
         "collection.claude-histories/unchanged-histories-write-nothing",
         "collection.codex-histories/unchanged-histories-write-nothing",
         "collection.opencode-histories/unchanged-histories-write-nothing",
+        "collection.cursor-exports/unchanged-exports-write-nothing",
         "collection.cursor-histories/unchanged-histories-write-nothing",
         "collection.rtk-savings/unchanged-histories-write-nothing"
       ],
@@ -502,11 +503,62 @@
       "packet": "C3",
       "source": "docs/mcp.md",
       "statement": "An answer over 192 KiB becomes a fixed error that holds none of it"
+    },
+    "quota.history-counts-once": {
+      "evidence": [
+        "collection.codex-quotas/what-a-reading-says",
+        "collection.codex-quotas/when-a-reading-was",
+        "collection.codex-quotas/lines-without-a-reading",
+        "collection.codex-quotas/readings-that-say-the-same",
+        "collection.codex-quotas/as-old-as-is-read",
+        "collection.codex-quotas/which-rollouts-are-read",
+        "collection.codex-quotas/growing-rollout",
+        "collection.codex-quotas/rollout-written-anew",
+        "collection.codex-quotas/compressed-rollout"
+      ],
+      "packet": "Q",
+      "source": "packages/local-collectors/src/codex-quota-history.ts",
+      "statement": "A reading that Codex left in a rollout is stored once, also when the rollout grows or is compressed. One that is written anew gives only what stands where nothing was read before"
+    },
+    "quota.history-is-read-in-parts": {
+      "evidence": [
+        "collection.codex-quotas/twenty-rollouts-at-a-time",
+        "collection.codex-quotas/two-mebibytes-at-a-time",
+        "collection.codex-quotas/archive-that-cannot-be-read",
+        "collection.codex-quotas/place-that-another-version-left",
+        "collection.codex-quotas/nothing-new-changes-nothing"
+      ],
+      "packet": "Q",
+      "source": "packages/local-collectors/src/codex-quota-history.ts",
+      "statement": "One collection gets on by at most twenty rollouts and two mebibytes, and beyond these only by the rest of the archive or of the line that it is at. The next one goes on where it ended, and one that finds nothing new changes nothing"
+    },
+    "quota.old-readings-are-thinned": {
+      "evidence": [
+        "collection.codex-quotas/one-old-reading-of-each-hour-is-kept"
+      ],
+      "packet": "Q",
+      "source": "packages/usage-store/src/provider-quota-store.ts",
+      "statement": "Of the readings older than thirty days an engine that starts keeps the one of each hour that was stored first and the one that a machine has now, and it keeps every later one"
+    },
+    "quota.codex-itself-comes-first": {
+      "evidence": [
+        "collection.codex-quotas/when-codex-is-asked",
+        "collection.codex-quotas/codex-itself-comes-first"
+      ],
+      "packet": "Q",
+      "source": "packages/usage-engine-runtime/src/provider-quota-refresh.ts",
+      "statement": "What Codex says itself stays shown whatever its rollouts tell, and they are read also when it says nothing"
+    },
+    "quota.history-repeats-nothing-else": {
+      "evidence": ["collection.codex-quotas/what-was-asked-is-not-repeated"],
+      "packet": "Q",
+      "source": "packages/local-machine/src/internal/codex-history.ts",
+      "statement": "What else a rollout says is in no output, log, cache or store when its limits are read"
     }
   },
   "counts": {
     "cases": {
-      "covered": 298,
+      "covered": 361,
       "pending": 0
     },
     "cli.command": {
@@ -514,12 +566,12 @@
       "pending": 3
     },
     "collection.source": {
-      "covered": 36,
-      "pending": 29
+      "covered": 44,
+      "pending": 21
     },
     "engine.command": {
-      "covered": 13,
-      "pending": 62
+      "covered": 16,
+      "pending": 59
     },
     "engine.endpoint": {
       "covered": 3,
@@ -538,8 +590,8 @@
       "pending": 4
     },
     "store.object": {
-      "covered": 148,
-      "pending": 13
+      "covered": 150,
+      "pending": 11
     },
     "store.query": {
       "covered": 0,
@@ -590,7 +642,7 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 31,
+      "covered": 36,
       "pending": 32
     }
   },
@@ -601,13 +653,20 @@
         "evidence": {
           "answer": [
             "config.effective-values/import",
-            "config.effective-values/after-the-import"
+            "config.effective-values/after-the-import",
+            "collection.cursor-exports/export-that-is-given-again"
           ],
           "effects": [
             "config.effective-values/public-files",
-            "config.effective-values/import"
+            "config.effective-values/import",
+            "collection.cursor-exports/lines-of-a-conversation",
+            "collection.cursor-exports/public-files"
           ],
-          "refusal": ["cli.refused-lines/reasons", "cli.refused-lines/effects"]
+          "refusal": [
+            "cli.refused-lines/reasons",
+            "cli.refused-lines/effects",
+            "collection.cursor-exports/files-that-are-no-export"
+          ]
         },
         "packet": "C1"
       },
@@ -965,13 +1024,17 @@
       "codex.usage-limits": {
         "evidence": {
           "absent": [],
-          "degraded": [],
-          "disabled": [],
+          "degraded": [
+            "collection.codex-quotas/archive-that-cannot-be-read",
+            "collection.codex-quotas/when-codex-is-asked"
+          ],
+          "disabled": ["collection.codex-quotas/switched-off-and-on-again"],
           "healthy": [
             "quota.provider-poll/conversation",
-            "quota.provider-poll/stored-observation"
+            "quota.provider-poll/stored-observation",
+            "collection.codex-quotas/when-codex-is-asked"
           ],
-          "resumed": []
+          "resumed": ["collection.codex-quotas/switched-off-and-on-again"]
         },
         "packet": "Q"
       },
@@ -982,9 +1045,26 @@
             "collection.cursor-histories/what-was-left-out-is-said",
             "collection.cursor-histories/conversations-that-stay",
             "collection.cursor-histories/folder-opened-later",
-            "collection.cursor-histories/answers-without-a-record"
+            "collection.cursor-histories/answers-without-a-record",
+            "collection.cursor-exports/source-states",
+            "collection.cursor-exports/what-was-left-out-is-said",
+            "collection.cursor-exports/export-that-waits-for-the-database",
+            "collection.cursor-exports/conversation-that-comes-later",
+            "collection.cursor-exports/conversations-that-are-gone",
+            "collection.cursor-exports/cells-as-no-page-writes-them",
+            "collection.cursor-exports/export-that-is-cut",
+            "collection.cursor-exports/export-that-is-taken-away",
+            "collection.cursor-exports/export-that-is-replaced",
+            "collection.cursor-exports/export-without-its-columns",
+            "collection.cursor-exports/settings-of-an-installation",
+            "collection.cursor-exports/sums-that-are-too-large",
+            "collection.cursor-exports/engine-that-serves"
           ],
-          "disabled": ["collection.cursor-histories/source-states"],
+          "disabled": [
+            "collection.cursor-histories/source-states",
+            "collection.cursor-exports/source-states",
+            "collection.cursor-exports/export-for-a-disabled-source"
+          ],
           "healthy": [
             "config.effective-values/both-files",
             "config.effective-values/after-the-import",
@@ -999,9 +1079,21 @@
             "collection.cursor-histories/log-of-a-running-cursor",
             "collection.cursor-histories/database-at-another-place",
             "collection.cursor-histories/asked-for-without-cursor",
-            "collection.cursor-histories/engine-that-serves"
+            "collection.cursor-histories/engine-that-serves",
+            "collection.cursor-exports/source-states",
+            "collection.cursor-exports/lines-of-a-conversation",
+            "collection.cursor-exports/conversations-that-lie-close",
+            "collection.cursor-exports/lines-of-nobody",
+            "collection.cursor-exports/requests-of-one-instant",
+            "collection.cursor-exports/cells-as-they-are-written",
+            "collection.cursor-exports/days-and-their-prices",
+            "collection.cursor-exports/exports-that-overlap",
+            "collection.cursor-exports/unchanged-exports-write-nothing"
           ],
-          "resumed": ["collection.cursor-histories/new-while-disabled"]
+          "resumed": [
+            "collection.cursor-histories/new-while-disabled",
+            "collection.cursor-exports/export-for-a-disabled-source"
+          ]
         },
         "packet": "C1"
       },
@@ -1017,11 +1109,38 @@
       },
       "github.pull-requests": {
         "evidence": {
-          "absent": [],
-          "degraded": [],
-          "disabled": [],
-          "healthy": [],
-          "resumed": []
+          "absent": [
+            "collection.pull-requests-without-gh/nothing-is-looked-at"
+          ],
+          "degraded": [
+            "collection.pull-requests/what-cannot-be-told",
+            "collection.pull-requests/what-a-run-says",
+            "collection.pull-requests-refused/what-ends-the-questions",
+            "collection.pull-requests-refused/how-many-looks-are-kept",
+            "collection.pull-requests-refused/what-a-run-says",
+            "collection.pull-requests-refused/which-are-asked-about",
+            "collection.pull-requests-refused/nobody-is-told-a-secret",
+            "collection.pull-requests-too-slow/it-is-not-waited-for",
+            "collection.pull-requests-too-slow/nobody-is-told-a-secret"
+          ],
+          "disabled": ["collection.pull-requests/what-a-run-says"],
+          "healthy": [
+            "collection.pull-requests/what-github-says",
+            "collection.pull-requests/what-became-of-them",
+            "collection.pull-requests/who-asked",
+            "collection.pull-requests/which-are-asked-about",
+            "collection.pull-requests/in-which-order",
+            "collection.pull-requests/how-gh-is-asked",
+            "collection.pull-requests/as-they-are-spelled",
+            "collection.pull-requests/what-a-run-says",
+            "collection.pull-requests/no-look-makes-another-report",
+            "collection.pull-requests/nobody-is-told-a-secret"
+          ],
+          "resumed": [
+            "collection.pull-requests/what-a-run-says",
+            "collection.pull-requests/which-are-asked-about",
+            "collection.pull-requests/as-they-are-spelled"
+          ]
         },
         "packet": "C3"
       },
@@ -1151,9 +1270,12 @@
       },
       "import-cursor": {
         "evidence": {
-          "answer": [],
-          "effects": [],
-          "refusal": []
+          "answer": ["collection.cursor-exports/export-that-is-given-again"],
+          "effects": [
+            "collection.cursor-exports/exports-that-overlap",
+            "collection.cursor-exports/public-files"
+          ],
+          "refusal": ["collection.cursor-exports/files-that-are-no-export"]
         },
         "packet": "C1"
       },
@@ -1973,28 +2095,46 @@
       "table provider_quota_latest_heads": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.window-coverage/parity/import"]
+          "rows": [
+            "quota.window-coverage/parity/import",
+            "collection.codex-quotas/codex-itself-comes-first"
+          ]
         },
         "packet": "B3"
       },
       "table provider_quota_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.window-coverage/parity/import"]
+          "rows": [
+            "quota.window-coverage/parity/import",
+            "collection.codex-quotas/what-a-reading-says",
+            "collection.codex-quotas/lines-without-a-reading",
+            "collection.codex-quotas/readings-that-say-the-same",
+            "collection.codex-quotas/one-old-reading-of-each-hour-is-kept"
+          ]
         },
         "packet": "B3"
       },
       "table provider_quota_source_events": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.window-coverage/parity/import"]
+          "rows": [
+            "quota.window-coverage/parity/import",
+            "collection.codex-quotas/growing-rollout",
+            "collection.codex-quotas/compressed-rollout",
+            "collection.codex-quotas/rollout-written-anew"
+          ]
         },
         "packet": "B3"
       },
       "table provider_quota_source_state": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.provider-poll/parity/first"]
+          "rows": [
+            "quota.provider-poll/parity/first",
+            "collection.codex-quotas/twenty-rollouts-at-a-time",
+            "collection.codex-quotas/two-mebibytes-at-a-time"
+          ]
         },
         "packet": "B3"
       },
@@ -2008,14 +2148,17 @@
       "table provider_quota_windows": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["quota.window-coverage/parity/import"]
+          "rows": [
+            "quota.window-coverage/parity/import",
+            "collection.codex-quotas/what-a-reading-says"
+          ]
         },
         "packet": "B3"
       },
       "table pull_request_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": ["collection.pull-requests/parity/first"]
         },
         "packet": "B3"
       },
@@ -2146,7 +2289,10 @@
       "table usage_row_source_turns": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": []
+          "rows": [
+            "collection.cursor-exports/export-that-is-taken-away",
+            "collection.cursor-exports/parity/import"
+          ]
         },
         "packet": "B3"
       },
@@ -2741,7 +2887,8 @@
           "answer": [
             "quota.window-coverage/history",
             "quota.window-coverage/complete-history",
-            "quota.two-accounts/history"
+            "quota.two-accounts/history",
+            "collection.codex-quotas/history-of-the-readings"
           ],
           "effects": [
             "quota.window-coverage/stored-read-effects",

@@ -1,0 +1,20 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "What the page of tasks says of each: where it stands, what is next, since when it waits, and what its sources could not tell"
+  ],
+  "checks": ["H13.web-work", "H13.detects-work-mutations"],
+  "data": [],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H13",
+  "owner": "tasks",
+  "prerequisites": ["H4"],
+  "stopCondition": "What the reference tells of a task cannot be told from what it tells by chance.",
+  "title": "Hold what is told of the tasks that somebody follows to observable facts",
+  "version": 1
+}

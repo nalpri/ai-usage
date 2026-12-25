@@ -257,6 +257,43 @@ const FOUND = [
   desktop(3023, { observed_at: text(LOOKED_AT) }),
 ].join('\n');
 
+const ANOTHER_MACHINE = '10000000-0000-4000-8000-000000000002';
+/** A ticket that changed after everything else. */
+const changedIssue = (number) =>
+  insert('jira_issue_observations', {
+    comments_json: '[]',
+    issue_key: `SHOP-${number}`,
+    machine_id: MACHINE,
+    observed_at: '2026-07-15T09:20:00.000Z',
+    outcome: 'observed',
+    status: 'In Progress',
+    status_category: 'in-progress',
+    summary: `Ticket ${number}`,
+    updated_at: '2026-07-14T23:00:00.000Z',
+  });
+/** Pull requests that were looked at more than once. */
+const LOOKED_AT_AGAIN = [
+  // Its branch names the ticket on another machine only, and the one of the next is no longer named after it.
+  changedIssue(981),
+  task(1031, { pulls: [pull(3201)] }),
+  pullRequest(3201),
+  pullRequest(3201, { head_ref: 'SHOP-981/a', machine_id: ANOTHER_MACHINE }),
+  changedIssue(982),
+  task(1032, { pulls: [pull(3202)] }),
+  pullRequest(3202, { head_ref: 'SHOP-982/a', observed_at: '2026-07-14T09:30:00.000Z' }),
+  pullRequest(3202),
+  // The repository has the name that this host gives it, and of two at the same moment always the same one.
+  task(1033, { pulls: [pull(3203, 'example/hosts')] }),
+  pullRequest(3203, { host: 'GitHub.com', observed_at: '2026-07-14T09:30:00.000Z', repository: 'Example/Hosts' }),
+  pullRequest(3203, { repository: 'example/hosts' }),
+  task(1034, { pulls: [pull(3204, 'example/tie')] }),
+  pullRequest(3204, { repository: 'Example/Tie' }),
+  pullRequest(3204, { repository: 'EXAMPLE/Tie' }),
+  // Nothing but blanks is no title.
+  task(1035, { pulls: [pull(3205)] }),
+  pullRequest(3205, { title: '  ' }),
+].join('\n');
+
 /** Two entries of Claude Desktop, with other dates than the Sessions. */
 const OF_DESKTOP = [
   task(1018, {
@@ -367,7 +404,7 @@ export const ENDED = task(1001, {
   pulls: [pull('011'), pull(11)],
 });
 
-export const CASES = [SUGGESTED, FOUND, STARTED].join('\n');
+export const CASES = [SUGGESTED, FOUND, LOOKED_AT_AGAIN, STARTED].join('\n');
 
 const BRANCH = 'branch:github.com/example/shop@many';
 const OF_BRANCH = 60;
@@ -456,10 +493,10 @@ const markers = (count) =>
     }),
     pullRequest(3100, { head_ref: 'SHOP-3001/SHOP-3002' }),
   ].join('\n');
-/** At a bound of the contract, and past it. */
 /** A pull request whose host or whose repository is this long. A command takes a link to it. */
 const longPull = (host, repository) =>
   `${'h'.repeat(host) || 'github.com'}/example/${'r'.repeat(repository && repository - 8) || 'shop'}#1`;
+/** At a bound of the contract, and past it. */
 export const BOUNDS = {
   // Without a report, the last look at Claude Desktop is the only one at a Session.
   fits: [
