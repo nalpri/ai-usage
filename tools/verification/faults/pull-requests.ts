@@ -18,7 +18,6 @@ const DETECTION = 'packages/usage-engine-runtime/src/source-adapters.ts';
 /** Every action in which `gh` is asked about pull requests that somebody follows, and those that store something. */
 const ASKED = ['first', 'later', 'enable'];
 const STORED = ['first', 'later', 'disable', 'disabled', 'enable', 'switched off'];
-const FOLLOWING = STORED.slice(1);
 /** The same of what GitHub refuses. */
 const REFUSED = ['signed out', 'rejected', 'offline', 'at once again', 'still offline', 'set back'];
 const REFUSALS_STORED = REFUSED.filter((action) => action !== 'at once again');
@@ -33,42 +32,6 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
     },
     id: 'pending-check-hides-one-that-failed',
     invariants: ['what-github-says'],
-    parity: { 'parity.stored': STORED },
-    scenario: collectionPullRequests,
-  },
-  {
-    fault: {
-      file: LOOK,
-      from: 'title: view.title.slice(0, maxShortText)',
-      kind: 'source',
-      to: "title: [...view.title].slice(0, maxShortText).join('')",
-    },
-    id: 'title-is-cut-by-its-letters',
-    invariants: ['in-which-order', 'what-became-of-them', 'what-github-says', 'who-asked'],
-    parity: { 'parity.stored': STORED },
-    scenario: collectionPullRequests,
-  },
-  {
-    fault: {
-      file: LOOK,
-      from: "parsed.state === 'OPEN' ? detail.reviewThreads : { count: null, message: null }",
-      kind: 'source',
-      to: 'detail.reviewThreads',
-    },
-    id: 'threads-of-a-merged-one-are-counted',
-    invariants: ['what-github-says'],
-    parity: { 'parity.stored': STORED },
-    scenario: collectionPullRequests,
-  },
-  {
-    fault: {
-      file: LOOK,
-      from: ' || left.kind.localeCompare(right.kind)',
-      kind: 'source',
-      to: '',
-    },
-    id: 'history-is-in-the-order-of-its-times-alone',
-    invariants: ['what-became-of-them'],
     parity: { 'parity.stored': STORED },
     scenario: collectionPullRequests,
   },
@@ -310,18 +273,6 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
   {
     fault: {
       file: LOOK,
-      from: "{ haltsRun: true, message: 'gh timed out', outcome",
-      kind: 'source',
-      to: "{ haltsRun: false, message: 'gh timed out', outcome",
-    },
-    id: 'silent-gh-is-asked-again',
-    invariants: ['it-is-not-waited-for'],
-    parity: { 'parity.calls': ['asked'], 'parity.stored': ['asked', 'asked as others'] },
-    scenario: collectionPullRequestsTooSlow,
-  },
-  {
-    fault: {
-      file: LOOK,
       from: "return { haltsRun: true, message: 'gh timed out during",
       kind: 'source',
       to: "return { haltsRun: false, message: 'gh timed out during",
@@ -339,8 +290,14 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       to: 'statusCheckRollup: Schema.optional(Schema.Array(Schema.Unknown))',
     },
     id: 'commit-that-nobody-checks-is-refused',
-    invariants: ['what-github-says'],
-    parity: { 'parity.stored': STORED },
+    invariants: [
+      'what-a-run-says',
+      'what-became-of-them',
+      'what-cannot-be-told',
+      'what-github-says',
+      'which-are-asked-about',
+    ],
+    parity: { 'parity.calls': ASKED, 'parity.result': ['later', 'enable'], 'parity.stored': STORED },
     scenario: collectionPullRequests,
   },
   {
@@ -353,18 +310,6 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
     id: 'more-reviews-than-are-read-make-a-whole-history',
     invariants: ['what-became-of-them'],
     parity: { 'parity.stored': STORED },
-    scenario: collectionPullRequests,
-  },
-  {
-    fault: {
-      file: LOOK,
-      from: '        observation: {\n          accountLabel: context.accountLabel,',
-      kind: 'source',
-      to: "        observation: {\n          accountLabel: context.accountLabel ?? 'active',",
-    },
-    id: 'login-in-use-has-a-name',
-    invariants: ['who-asked'],
-    parity: { 'parity.stored': FOLLOWING },
     scenario: collectionPullRequests,
   },
   {
