@@ -65,7 +65,7 @@ impl UsageLimits {
             .await
             .unwrap_or(false)
         {
-            return Err(RunFailure::InputGone);
+            return Err(RunFailure::INPUT_GONE);
         }
         run.progress.tell(Progress {
             completed: None,
@@ -77,9 +77,9 @@ impl UsageLimits {
         let refreshed = self.refresh(&run, &mut step).await;
         match &refreshed {
             Ok(refreshed) => step.end(refreshed.outcome()),
-            Err(RunFailure::Misconfigured | RunFailure::Failed(_)) => step.end(Outcome::Failure),
+            Err(RunFailure::Failed(_) | RunFailure::Misconfigured(_)) => step.end(Outcome::Failure),
             // It was interrupted.
-            Err(RunFailure::InputGone | RunFailure::TimedOut | RunFailure::Stopped) => drop(step),
+            Err(RunFailure::Unavailable(..) | RunFailure::TimedOut | RunFailure::Stopped) => drop(step),
         }
         let refreshed = refreshed?;
         let warning = |message| Warning {
