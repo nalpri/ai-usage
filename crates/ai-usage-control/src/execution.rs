@@ -59,10 +59,14 @@ impl CompletionError {
         Self::Command(ControlError::new(code, OPERATION, message))
     }
 
+    pub fn code(&self) -> ErrorCode {
+        let (Self::Command(error) | Self::Engine(error)) = self;
+        error.code()
+    }
+
     pub fn into_inner(self) -> ControlError {
-        match self {
-            Self::Command(error) | Self::Engine(error) => error,
-        }
+        let (Self::Command(error) | Self::Engine(error)) = self;
+        error
     }
 }
 
