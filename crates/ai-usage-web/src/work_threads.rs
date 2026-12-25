@@ -27,6 +27,7 @@ use ai_usage_work::threads::{
 };
 
 use crate::operation::{Answer, Encoded, Failure};
+use crate::output::tell_failure;
 use crate::report::figures::price;
 use crate::services::Services;
 
@@ -43,14 +44,21 @@ impl Answer<contract::List> for Services {
         let list = self
             .read_served(move |snapshot| threads::list(snapshot, &query, now))
             .await?
-            .map_err(|error: StoreError| Failure::new(unread::<contract::List>(error.reason()), error))?;
+            .map_err(unread::<contract::List>)?;
         fitting(list_of(list))
     }
 }
 
-/// The answer, unless it is past what the contract allows. The page only learns that the output of the server says why.
+/// The store could not be read, which the page is told.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub(crate) struct UnreadTasks(StoreError);
+
+/// The answer, unless it is past what the contract allows. The page only learns that the output of the server says why, and
+/// the log of events does not say more.
 fn fitting<Op: Operation>(answer: Option<Op::Answer>) -> Result<Encoded<Op>, Failure> {
     let does_not_fit = |cause: Box<dyn Error + Send + Sync>| {
+        tell_failure(Op::ID, &cause.to_string());
         let message = "The task data does not fit what this version can display; its output names the cause.";
         Failure::new(unavailable::<Op>(message), cause)
     };
@@ -63,13 +71,13 @@ fn unavailable<Op: Operation>(message: &'static str) -> Refusal {
     Refusal::of_operation::<Op>(Family::Unavailable, message, None)
 }
 
-fn unread<Op: Operation>(reason: StoreErrorReason) -> Refusal {
-    if reason == StoreErrorReason::SchemaTooOld {
-        return unavailable::<Op>(
-            "The usage store has not been upgraded for this version yet; the engine upgrades it when it next starts.",
-        );
-    }
-    unavailable::<Op>("Tasks could not be read from the usage store.")
+fn unread<Op: Operation>(error: StoreError) -> Failure {
+    let message = if error.reason() == StoreErrorReason::SchemaTooOld {
+        "The usage store has not been upgraded for this version yet; the engine upgrades it when it next starts."
+    } else {
+        "Tasks could not be read from the usage store."
+    };
+    Failure::new(unavailable::<Op>(message), UnreadTasks(error))
 }
 
 /// Everything below is `None` for a number that the contract does not allow.

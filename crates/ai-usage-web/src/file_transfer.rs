@@ -65,11 +65,8 @@ async fn give(State(application): State<Application>, request: Request) -> Respo
             }
             attached(bundle, &name)
         }
-        Ok(Err(error)) => {
-            let response = refused(&error);
-            Failure::new(Refusal::not_run(), error).tell(DOWNLOAD);
-            response
-        }
+        // The page is told what is wrong with the store. More would name its path.
+        Ok(Err(error)) => refused(&error),
         Err(failure) => {
             failure.tell(DOWNLOAD);
             unavailable()
