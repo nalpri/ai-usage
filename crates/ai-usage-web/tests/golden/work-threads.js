@@ -11,7 +11,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { inOrpc, withoutOrpc } from './orpc.js';
+import { inOrpc, telling, withoutOrpc } from './orpc.js';
 import { BOUNDS, CASES, ENDED, LARGE, SOURCES } from './work-cases.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
@@ -357,16 +357,16 @@ globalThis.Date = new Proxy(RealDate, {
 // The causes of the refusals go to the output of a server.
 console.error = () => undefined;
 
-const answerTo = async (question, operation = 'list') => {
+const answerTo = telling(async (question, operation = 'list') => {
   const response = await handleWebRpcRequest(inOrpc(ORIGIN, `/workThreads/${operation}`, question));
   return { answer: await withoutOrpc(response), operation, status: response.status };
-};
-const written = ({ answer, operation, status }) => {
+});
+const written = ({ answer, operation, ...others }) => {
   const canonical = canonicalJson(answer);
   const bytes = Buffer.byteLength(canonical);
   return bytes > MAXIMUM_WRITTEN_BYTES[operation]
-    ? { bytes, digest: createHash('sha256').update(canonical).digest('hex'), status }
-    : { answer, status };
+    ? { bytes, digest: createHash('sha256').update(canonical).digest('hex'), ...others }
+    : { answer, ...others };
 };
 
 const directory = await mkdtemp(path.join(tmpdir(), 'ai-usage-web-golden-'));

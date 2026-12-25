@@ -1,8 +1,11 @@
 //! The lists of Sessions. `tests/golden/sessions.js` says how the TypeScript application answered.
 
+use std::time::Duration;
+
 use ai_usage_domain::json_output::{canonical, sha256_hex};
 use axum::http::StatusCode;
 use reqwest::Method;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::{Server, Store, answer_of};
@@ -59,6 +62,9 @@ async fn questions_are_answered_as_the_typescript_application_answers_them() {
         let (status, _, body) = answer_of(server.post(&format!("/api/v1/session/{procedure}"), question)).await;
         let context = format!("{about} {procedure}: {question}");
         assert_eq!(status.as_u16(), exchange["status"], "{context}: {body}");
+        server
+            .told
+            .assert(&format!("/api/v1/session/{procedure}"), exchange, &context);
         match exchange.get("answer") {
             Some(expected) => assert_eq!(canonical(&body), canonical(expected), "{context}"),
             None => {
@@ -66,6 +72,53 @@ async fn questions_are_answered_as_the_typescript_application_answers_them() {
                 assert_eq!(sha256_hex(&canonical(&body)), exchange["digest"], "{context}: {body}");
             }
         }
+    }
+}
+
+/// Four reads of the store run at once, so two of these wait for theirs when the client leaves.
+#[tokio::test]
+async fn a_list_that_nobody_waits_for_is_told_as_by_the_typescript_application() {
+    let golden = golden();
+    let store = Store::new(&golden, "varied");
+    // Whoever reads waits for this one, longer than the client does.
+    let writer = Connection::open(store.path()).unwrap();
+    writer
+        .execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE")
+        .unwrap();
+    let server = Server::of(store).await;
+    let abandoned = &golden["abandoned"];
+    let question = abandoned["question"].as_str().unwrap();
+    let asked = (0..6).map(|_| server.post(PAGE, question).timeout(Duration::from_millis(500)).send());
+    for left in futures_util::future::join_all(asked).await {
+        assert!(left.unwrap_err().is_timeout());
+    }
+    server.told.assert_each(6, PAGE, abandoned).await;
+
+    // Reads that were given up go on until they may read. Nothing more is told of them.
+    drop(writer);
+    let (status, ..) = answer_of(server.post(PAGE, question)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(server.told.take().len(), 2);
+}
+
+/// The names that the log has for a revision are those of publications. Any other is one that somebody made up.
+#[tokio::test]
+async fn the_log_names_a_revision_that_was_published() {
+    const PUBLISHED: &str = "10000000-0000-4000-8000-000000000001";
+    const NO_HYPHENS: &str = "cafecafecafecafecafecafecafecafe";
+    let server = Server::of(Store::new(&golden(), "varied")).await;
+    for (asked, told) in [
+        (PUBLISHED, json!(PUBLISHED)),
+        ("192.0.2.7", Value::Null),
+        (NO_HYPHENS, Value::Null),
+    ] {
+        let (_, _, body) = answer_of(server.post(PAGE, first_page(asked).to_string())).await;
+        assert_eq!(body["error"]["tag"], "RevisionExpired");
+        let [list, _] = &server.told.take()[..] else {
+            panic!("two events");
+        };
+        assert_eq!(list["annotations"]["revision"], told);
+        assert!(told == asked || !list.to_string().contains(asked), "{list}");
     }
 }
 
@@ -179,4 +232,23 @@ async fn an_answer_ends_at_the_limit_of_its_operation() {
     let (status, body) = ask(longest + 1000).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("QueryFailed"), "{body}");
+}
+
+/// Another program holds the store for a while, so that a time that is missing shows.
+#[tokio::test]
+async fn the_log_says_how_long_the_store_was_read() {
+    let server = Server::of(Store::new(&golden(), "varied")).await;
+    let holder = Connection::open(server.store.as_ref().unwrap().path()).unwrap();
+    let hold = "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE held (one)";
+    holder.execute_batch(hold).unwrap();
+    let asked = tokio::spawn(answer_of(server.post(PAGE, first_page("revision-current").to_string())));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    holder.execute_batch("ROLLBACK").unwrap();
+    drop(holder);
+    let (_, _, body) = asked.await.unwrap();
+    assert_eq!(body["ok"], true, "{body}");
+    let events = server.told.take();
+    let step = &events[0]["services"][0];
+    let [read, whole] = [&step["annotations"]["sqliteReadMs"], &step["durationMs"]].map(|ms| ms.as_f64().unwrap());
+    assert!((200.0..=whole).contains(&read), "{step}");
 }

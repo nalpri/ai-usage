@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use ai_usage_config::paths::RuntimePaths;
 use ai_usage_platform::clock::Clock;
+use ai_usage_platform::event_log::EventLog;
 use ai_usage_store::{StoreError, StoreSnapshot};
 use jiff::tz::TimeZone;
 use tokio_util::sync::CancellationToken;
@@ -29,6 +30,7 @@ pub(crate) struct Program<'a> {
     pub(crate) engine: PathBuf,
     /// Whether a person sees the output.
     pub(crate) is_terminal: bool,
+    pub(crate) log: EventLog,
     pub(crate) paths: RuntimePaths,
     pub(crate) zone: TimeZone,
 }

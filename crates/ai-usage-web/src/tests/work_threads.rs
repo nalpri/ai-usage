@@ -63,6 +63,7 @@ async fn check(server: &Server, path: &str, exchange: &Value, about: &Value) {
     let question = exchange["question"].as_str().unwrap();
     let (status, _, body) = answer_of(server.post(path, question)).await;
     let context = format!("{about}: {question}");
+    server.told.assert(path, exchange, &context);
     assert_eq!(status.as_u16(), exchange["status"], "{context}: {body}");
     match exchange.get("answer") {
         Some(expected) => assert_eq!(canonical(&body), canonical(expected), "{context}"),

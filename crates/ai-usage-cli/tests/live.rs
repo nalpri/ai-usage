@@ -25,7 +25,7 @@ use ai_usage_platform::clock::Clock;
 use ai_usage_store_writer::StoreWriter;
 use ai_usage_store_writer::quota::{QuotaBatch, QuotaItem, import_batch};
 use serde_json::json;
-use support::{Answer, LONGEST, Machine, Serving, installed, reading};
+use support::{Answer, LONGEST, Machine, Serving, installed, reading, told};
 
 const MINUTE_MS: i64 = 60_000;
 
@@ -70,6 +70,28 @@ fn fill(machine: &Machine) {
     writer.quiesce().unwrap();
 }
 
+/// What one run said, and what it told the log.
+#[derive(Debug, Eq, PartialEq)]
+struct Ran {
+    answer: Answer,
+    /// As they are written, so that the order of the members counts.
+    events: Vec<String>,
+}
+
+fn ran(machine: &Machine, command: &mut Command) -> Ran {
+    let events = || {
+        let events = machine.events().into_iter();
+        let events = events.filter(|event| event["resource"]["surface"] == "cli");
+        events.map(|event| told(&event).to_string()).collect::<Vec<_>>()
+    };
+    let earlier = events().len();
+    let answer = Answer::of(command.output().unwrap());
+    Ran {
+        answer,
+        events: events().split_off(earlier),
+    }
+}
+
 /// The same line for each program, the reference first.
 struct Both<'a> {
     machine: &'a Machine,
@@ -92,23 +114,24 @@ impl Both<'_> {
         [reference, candidate]
     }
 
-    fn answers(&self, change: impl Fn(&mut Command)) -> [Answer; 2] {
+    fn answers(&self, change: impl Fn(&mut Command)) -> [Ran; 2] {
         self.commands().map(|mut command| {
             change(&mut command);
-            let mut answer = Answer::of(command.output().unwrap());
+            let mut ran = ran(self.machine, &mut command);
             // What it wrote for the person is a part of its answer.
             let out = self.machine.at("work/out.json");
             if let Ok(text) = read_to_string(&out) {
                 remove_file(out).unwrap();
-                answer.stdout.push_str(&text);
+                ran.answer.stdout.push_str(&text);
             }
-            answer
+            ran
         })
     }
 }
 
 /// The moment when a feed or an export was made, and the id of an export, are all that two runs do not share.
-fn without_moment(mut answer: Answer) -> Answer {
+fn without_moment(mut ran: Ran) -> Ran {
+    let answer = &mut ran.answer;
     for (member, example) in [
         ("generatedAt", "2026-07-29T12:00:00.000Z"),
         ("snapshotId", "11111111-1111-4111-8111-111111111111"),
@@ -121,10 +144,10 @@ fn without_moment(mut answer: Answer) -> Answer {
             answer.stdout.replace_range(start..end, "<new>");
         }
     }
-    answer
+    ran
 }
 
-fn assert_same(what: &str, answers: [Answer; 2]) {
+fn assert_same(what: &str, answers: [Ran; 2]) {
     let [reference, candidate] = answers.map(without_moment);
     assert_eq!(candidate, reference, "{what}");
 }
@@ -177,7 +200,11 @@ fn both_answer_the_same_to_the_same_line() {
                 machine: &machine,
                 line,
             };
-            assert_same(line, both.answers(|_| {}));
+            let answers = both.answers(|_| {});
+            let is_help = line.contains("-h ") || line.contains("--help");
+            let is_told = line.starts_with("quota") && !is_help && answers[0].answer.code == Some(0);
+            assert_eq!(answers[0].events.len(), usize::from(is_told), "{line}");
+            assert_same(line, answers);
         }
     }
     let line = "quota --stored";
@@ -238,18 +265,17 @@ fn both_show_colours_in_a_terminal_only() {
             for word in std::iter::once(command.get_program()).chain(command.get_args()) {
                 write!(words, "'{}' ", word.to_str().unwrap()).unwrap();
             }
-            let shown = Command::new(installed("script"))
+            let mut terminal = Command::new(installed("script"));
+            terminal
                 .args(["--quiet", "--return", "--command", &words, "/dev/null"])
                 .env_clear()
                 .envs(command.get_envs().filter_map(|(name, value)| Some((name, value?))))
                 .env("SHELL", "/bin/sh")
                 .current_dir(machine.at("work"))
-                .stdin(Stdio::null())
-                .output()
-                .unwrap();
-            Answer::of(shown)
+                .stdin(Stdio::null());
+            ran(&machine, &mut terminal)
         });
-        let has_colours = answers[0].stdout.contains('\u{1b}');
+        let has_colours = answers[0].answer.stdout.contains('\u{1b}');
         assert_eq!(has_colours, is_coloured, "{line}");
         // A terminal writes a line end as two characters, which the moment of the feed does not depend on.
         assert_same(line, answers);
@@ -330,12 +356,16 @@ fn both_collect_through_the_same_engine() {
                 let answers = both.answers(|command| {
                     command.env("AI_USAGE_ROOT_DIR", machine.at("installation"));
                 });
-                if answers[0].code == Some(0) || begun.elapsed() > LONGEST {
+                if answers[0].answer.code == Some(0) || begun.elapsed() > LONGEST {
                     break answers;
                 }
             };
-            let shown = answers[0].stdout.contains(told);
-            assert_eq!((answers[0].code, shown), (Some(0), true), "{line}, {what}: {answers:?}");
+            let shown = answers[0].answer.stdout.contains(told);
+            assert_eq!(
+                (answers[0].answer.code, shown),
+                (Some(0), true),
+                "{line}, {what}: {answers:?}"
+            );
             assert_same(&format!("{line}, {what}"), answers);
         }
     };
@@ -369,13 +399,13 @@ fn both_name_the_machine_through_the_same_engine() {
                 command.env("AI_USAGE_ROOT_DIR", machine.at("installation"));
             });
             assert_eq!(
-                answers[0].code,
+                answers[0].answer.code,
                 Some(i32::from(line == too_long)),
                 "{what}: {answers:?}"
             );
             if let Some(name) = name {
                 assert!(
-                    answers[0].stdout.starts_with(&format!("Machine: {name}\nID: ")),
+                    answers[0].answer.stdout.starts_with(&format!("Machine: {name}\nID: ")),
                     "{what}"
                 );
             }
@@ -420,11 +450,11 @@ fn both_refresh_through_the_same_engine() {
                 let answers = both.answers(|command| {
                     command.env("AI_USAGE_ROOT_DIR", machine.at("installation"));
                 });
-                if answers[0].code == Some(0) || begun.elapsed() > LONGEST {
+                if answers[0].answer.code == Some(0) || begun.elapsed() > LONGEST {
                     break answers;
                 }
             };
-            assert!(answers[0].stderr.contains("  ! codex: "), "{what}: {answers:?}");
+            assert!(answers[0].answer.stderr.contains("  ! codex: "), "{what}: {answers:?}");
             assert_same(&format!("{line}, {what}"), answers);
         }
     };

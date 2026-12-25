@@ -68,6 +68,9 @@ fn degraded() -> Value {
 #[derive(Clone)]
 enum Answer {
     Status(Value),
+    /// The same for as long as nobody follows the engine. What comes after it is then for the probes, however late the
+    /// events are asked for.
+    Unfollowed(Value),
     /// The connection breaks, as when there is no engine any more.
     Gone,
     /// The client waits for as long as it wants to.
@@ -245,14 +248,18 @@ async fn play(State(script): State<Script>, request: Request) -> Response {
         "/v1/status" => {
             let answer = {
                 let mut statuses = script.statuses.lock().unwrap();
-                if statuses.len() > 1 {
+                let is_followed = script.followed.borrow().0 > 0;
+                if is_followed && matches!(statuses[0], Answer::Unfollowed(_)) {
+                    statuses.pop_front();
+                }
+                if statuses.len() > 1 && !matches!(statuses[0], Answer::Unfollowed(_)) {
                     statuses.pop_front().unwrap()
                 } else {
                     statuses[0].clone()
                 }
             };
             match answer {
-                Answer::Status(status) => document(&status),
+                Answer::Status(status) | Answer::Unfollowed(status) => document(&status),
                 Answer::Gone => hang_up(),
                 Answer::Nothing => future::pending().await,
                 Answer::Leaving(status) => {
@@ -671,7 +678,7 @@ async fn a_page_is_told_no_report_that_was_there_before_it() {
     );
 }
 
-/// The first answer is for the page, the second for the events, and the third for the probe, which overtakes them.
+/// The probe overtakes the events.
 #[tokio::test]
 async fn a_report_that_is_older_than_the_state_a_page_knows_is_not_told() {
     let first = showing(live(1), "revision-1");
@@ -684,7 +691,7 @@ async fn a_report_that_is_older_than_the_state_a_page_knows_is_not_told() {
             status_event("event-3", 3, &last),
         ],
     );
-    let statuses = [first.clone(), first.clone(), probed.clone()].map(Some);
+    let statuses = [Answer::Unfollowed(first.clone()), Answer::Status(probed.clone())];
     let engine = Engine::telling(statuses, [events], None).await;
     let mut page = page(&engine.probed());
     assert_eq!(
@@ -701,8 +708,7 @@ async fn a_report_that_is_older_than_the_state_a_page_knows_is_not_told() {
 async fn a_late_answer_does_not_bring_an_engine_back() {
     let next = |generation| live_as(NEXT_INSTANCE, generation);
     let statuses = [
-        Answer::Status(live(8)),
-        Answer::Status(live(8)),
+        Answer::Unfollowed(live(8)),
         Answer::Overtaken(live(9)),
         Answer::Status(next(1)),
         Answer::Status(next(1)),
@@ -724,8 +730,7 @@ async fn a_late_answer_does_not_bring_an_engine_back() {
 async fn a_late_event_does_not_bring_an_engine_back() {
     let next = |generation| live_as(NEXT_INSTANCE, generation);
     let statuses = [
-        Answer::Status(live(8)),
-        Answer::Status(live(8)),
+        Answer::Unfollowed(live(8)),
         Answer::Last(live(8)),
         Answer::Status(next(1)),
     ];
@@ -868,13 +873,15 @@ async fn an_engine_that_speaks_another_protocol_by_now_is_told_as_such() {
     assert_eq!(told.last(), Some(&ending));
 }
 
-/// The first answer is for the page, the second for the events, which then say nothing, and the others for the probes.
+/// The events say nothing after the first one.
 #[tokio::test]
 async fn one_probe_without_an_engine_is_forgiven_and_two_in_a_row_are_not() {
     let events = Events::Told(vec![status_event("event-1", 1, &live(1))], Vec::new());
-    // The third one was made before the event that the page has already.
-    let statuses = [Some(0), Some(1), Some(0), None, Some(2), None, Some(3), None, None];
-    let engine = Engine::telling(statuses.map(|status| status.map(live)), [events], None).await;
+    // The first probe is answered with what was so before the event that the page has already.
+    let probed = [Some(0), None, Some(2), None, Some(3), None, None];
+    let probed = probed.map(|status| Answer::from(status.map(live)));
+    let statuses = [Answer::Unfollowed(live(0))].into_iter().chain(probed);
+    let engine = Engine::telling(statuses, [events], None).await;
     assert_eq!(
         page(&engine.probed()).rest().await,
         [
@@ -901,8 +908,7 @@ async fn an_engine_without_an_address_is_none_and_one_that_says_nothing_is_not_f
 
     let events = Events::Told(vec![status_event("event-1", 1, &live(0))], Vec::new());
     let statuses = [
-        Some(live(0)).into(),
-        Some(live(0)).into(),
+        Answer::Unfollowed(live(0)),
         Answer::Nothing,
         Some(live(2)).into(),
         Answer::Gone,
