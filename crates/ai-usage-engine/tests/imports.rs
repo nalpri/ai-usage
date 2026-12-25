@@ -5,7 +5,7 @@ mod handed;
 mod story;
 mod support;
 
-use std::fs::{create_dir_all, read, read_dir, remove_file, write};
+use std::fs::{create_dir_all, read, read_dir, remove_file, rename, write};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 
 use std::time::{Duration, Instant};
@@ -38,6 +38,16 @@ fn export(requests: &[(u32, u64)]) -> String {
 fn tokens(machine: &Machine) -> Vec<u64> {
     let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
     let query = "SELECT token_total FROM usage_rows WHERE status = 'active' ORDER BY active_date";
+    let mut statement = store.prepare(query).unwrap();
+    let totals = statement.query_map([], |row| row.get(0)).unwrap();
+    totals.collect::<Result<_, _>>().unwrap()
+}
+
+/// The same of the report that the pages read.
+fn served(machine: &Machine) -> Vec<u64> {
+    let store = Connection::open(machine.path("store/usage.sqlite")).unwrap();
+    let query = "SELECT json_extract(row_json, '$.tokIn') FROM served_report_rows
+                 JOIN served_report_current USING (revision) ORDER BY json_extract(row_json, '$.date')";
     let mut statement = store.prepare(query).unwrap();
     let totals = statement.query_map([], |row| row.get(0)).unwrap();
     totals.collect::<Result<_, _>>().unwrap()
@@ -143,6 +153,27 @@ async fn an_export_that_comes_during_a_collection_is_collected_all_the_same() {
         database.execute_batch("COMMIT").unwrap();
     });
     assert_eq!(tokens(&machine), [5]);
+    assert_eq!(served(&machine), [5]);
+    assert_eq!(engine.stop().await.0, Some(0));
+}
+
+/// Its owner keeps it elsewhere. The copies in it are read, and none is written through the link.
+#[tokio::test]
+async fn an_engine_starts_in_an_installation_that_is_a_link() {
+    let machine = Machine::new("exit 3");
+    let engine = machine.serve().await;
+    import(&machine, hand(&machine, "first", export(&[(0, 5)]))).await;
+    assert_eq!(engine.stop().await.0, Some(0));
+    let kept = copies(&machine);
+
+    rename(machine.path("installation"), machine.path("elsewhere")).unwrap();
+    symlink(machine.path("elsewhere"), machine.path("installation")).unwrap();
+    let engine = machine.serve().await;
+    ask(&machine, RUN).await.unwrap();
+    assert_eq!(tokens(&machine), [5]);
+    let input = hand(&machine, "second", export(&[(30, 7)]));
+    ask(&machine, Command::ImportCursor { input }).await.unwrap_err();
+    assert_eq!(copies(&machine), kept);
     assert_eq!(engine.stop().await.0, Some(0));
 }
 

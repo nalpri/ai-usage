@@ -93,12 +93,15 @@ impl KeptExports {
     }
 
     /// Takes the rights of others away, which a copy may have from another machine or from a backup. The directory above is
-    /// left as it is until something is imported.
+    /// left as it is until something is imported, and an installation that is itself a link is refused only then.
     pub(crate) fn make_private(&self) -> Found<()> {
         if self.directory()?.is_none() {
             return Ok(());
         }
-        let directory = self.root()?.join(DIRECTORY.iter().collect::<PathBuf>());
+        let directory = self
+            .installation
+            .canonicalize()?
+            .join(DIRECTORY.iter().collect::<PathBuf>());
         private_directory::ensure(&directory)?;
         for name in exports_of(&entries_of(&directory)?, &directory)? {
             private(&directory, &name)?;
@@ -652,6 +655,25 @@ mod tests {
             assert!(installation.exports.make_private().is_err());
             assert!(installation.keep(HEADER, &uploaded()).is_err());
         }
+    }
+
+    /// The engine starts and reads the copies. It writes nothing through the link but the rights of the copies.
+    #[test]
+    fn an_installation_that_is_a_link_has_its_copies_and_takes_no_other() {
+        let installation = Installation::with("0123456789ab-usage.csv");
+        installation.give("0123456789ab-usage.csv", 0o644);
+        let link = installation.root.path().join("link");
+        symlink(installation.root.path(), &link).unwrap();
+        let linked = Installation {
+            exports: KeptExports::of(&link),
+            root: installation.root,
+        };
+        linked.exports.make_private().unwrap();
+        assert_eq!(linked.mode("0123456789ab-usage.csv"), MODE);
+        assert_eq!(linked.exports.paths().unwrap(), [linked.at("0123456789ab-usage.csv")]);
+        let refused = linked.keep(&format!("{HEADER}one\n"), &uploaded());
+        assert!(matches!(refused, Err(KeptExportError::Unsafe(refused)) if refused == link));
+        assert_eq!(linked.exports.paths().unwrap().len(), 1);
     }
 
     #[test]
