@@ -6,6 +6,7 @@
 mod checkouts;
 mod claude_sessions;
 mod codex_sessions;
+mod cursor_sessions;
 mod desktop_sessions;
 mod executor_capabilities;
 #[cfg(test)]
@@ -40,6 +41,7 @@ use crate::{events, report};
 use checkouts::{Checkouts, LookedAt};
 use claude_sessions::ClaudeSessions;
 use codex_sessions::CodexSessions;
+use cursor_sessions::CursorSessions;
 use desktop_sessions::DesktopSessions;
 use executor_capabilities::ExecutorCapabilities;
 use not_ported::NotPorted;
@@ -71,6 +73,7 @@ fn source(id: SourceId, host: Arc<Host>, looked_at: LookedAt) -> Arc<dyn Source>
         SourceId::ClaudeSessions => return Arc::new(ClaudeSessions::new(host)),
         SourceId::CodexSessions => return Arc::new(CodexSessions::new(host)),
         SourceId::OpencodeSessions => return Arc::new(OpencodeSessions::new(host)),
+        SourceId::CursorSessions => return Arc::new(CursorSessions::new(host)),
         SourceId::ClaudeDesktopSessions => return Arc::new(DesktopSessions::new(host, looked_at)),
         SourceId::CodexUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Codex, host)),
         SourceId::ClaudeUsageLimits => return Arc::new(UsageLimits::new(LiveQuota::Claude, host)),
@@ -78,7 +81,6 @@ fn source(id: SourceId, host: Arc<Host>, looked_at: LookedAt) -> Arc<dyn Source>
         SourceId::ExecutorsCapabilities => return Arc::new(ExecutorCapabilities::new(host)),
         SourceId::RtkSavings => return Arc::new(RtkSource::new(host)),
         SourceId::CheckoutsStatus => return Arc::new(Checkouts::new(host, looked_at)),
-        SourceId::CursorSessions => not_ported::cursor,
         SourceId::GithubPullRequests => not_ported::pull_requests,
         SourceId::JiraIssues => not_ported::jira_issues,
     };

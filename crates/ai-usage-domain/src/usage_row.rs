@@ -146,7 +146,7 @@ pub struct ModelSegment {
     pub tok_out: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 pub struct TokenCounts {
     pub input: u64,
     pub output: u64,
