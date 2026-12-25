@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { canonicalJson, digestJson, type JsonValue } from '../digest';
+import { canonicalJson, digestJson, type JsonValue, sha256 } from '../digest';
 import { hostToolEnvironment, requireCommand } from '../run-command';
 import type { ToolCall } from '../sandbox/call-log';
 import { captureManifest } from '../sandbox/world';
@@ -103,6 +103,13 @@ const STORE = [
   `PRAGMA user_version = ${STORE_VERSION}`,
 ];
 
+/** What RTK saved in a Session: the hash is the one of the members in this order. */
+const storeOfSavings = (payload: string): readonly string[] => [
+  ...STORE,
+  'CREATE TABLE usage_row_enrichments (content_hash TEXT, payload_json TEXT)',
+  `INSERT INTO usage_row_enrichments VALUES ('${sha256('{"commands":2,"saved":30}')}', '${payload}')`,
+];
+
 /** The store that some statements make, as SQL reads it. */
 const readStoreMadeBy = async (scratch: string, statements: readonly string[]): Promise<JsonValue> => {
   const file = path.join(await mkdtemp(path.join(scratch, 'store-')), 'store.sqlite');
@@ -130,12 +137,15 @@ const CONFIGURATION = 'home/.config/ai-usage';
 const MACHINE = { [`${CONFIGURATION}/machine.json`]: { content: '{"label":"a"}' } };
 const RENDEZVOUS = `${CONFIGURATION}/engine/rendezvous.json`;
 const HISTORIES = 'home/.local/share/opencode/opencode.db';
-/** A database of OpenCode with its log and the index of that log. */
-const OPENCODE = {
-  [HISTORIES]: { content: 'pages' },
-  [`${HISTORIES}-shm`]: { content: 'drawn: 1' },
-  [`${HISTORIES}-wal`]: { content: 'later pages' },
-};
+const SAVINGS = 'home/.local/share/rtk/history.db';
+/** A database of OpenCode and one of RTK, each with its log and the index of that log. */
+const DATABASES = Object.fromEntries(
+  [HISTORIES, SAVINGS].flatMap((database) => [
+    [database, { content: 'pages' }],
+    [`${database}-shm`, { content: 'drawn: 1' }],
+    [`${database}-wal`, { content: 'later pages' }],
+  ]),
+);
 
 /** What is compared of the files that one action wrote below the working directory. */
 const compareWritten = async (scratch: string, written: WrittenFiles): Promise<JsonValue> => {
@@ -143,7 +153,7 @@ const compareWritten = async (scratch: string, written: WrittenFiles): Promise<J
   await Promise.all(
     [
       ...[`${CONFIGURATION}/engine`, 'home/.cache/bun', 'home/.cache/other', 'logs'],
-      ...[path.dirname(HISTORIES), 'home/.local/share/other'],
+      ...[path.dirname(HISTORIES), path.dirname(SAVINGS), 'home/.local/share/other'],
     ].map((directory) => mkdir(path.join(work, directory), { recursive: true })),
   );
   const before = await captureManifest(work);
@@ -307,20 +317,25 @@ export const NORMALIZATIONS: readonly Normalization[] = [
     },
   })),
   normalization<WrittenFiles>('index-of-a-log', 'replay/files.ts', (scratch) => ({
-    from: OPENCODE,
+    from: DATABASES,
     near: {
-      'a changed database': { ...OPENCODE, [HISTORIES]: { content: 'other pages' } },
-      'a log that lost its content': { ...OPENCODE, [`${HISTORIES}-wal`]: { content: '' } },
-      'an index that others can read': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: 'drawn: 1', mode: 0o644 } },
-      'an index that was emptied': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: '' } },
-      'no index': {
-        [HISTORIES]: OPENCODE[HISTORIES] ?? { content: '' },
-        [`${HISTORIES}-wal`]: { content: 'later pages' },
+      'a changed database': { ...DATABASES, [HISTORIES]: { content: 'other pages' } },
+      'a changed database of RTK': { ...DATABASES, [SAVINGS]: { content: 'other pages' } },
+      'a log that lost its content': { ...DATABASES, [`${HISTORIES}-wal`]: { content: '' } },
+      'an index that others can read': { ...DATABASES, [`${HISTORIES}-shm`]: { content: 'drawn: 1', mode: 0o644 } },
+      'an index that was emptied': { ...DATABASES, [`${HISTORIES}-shm`]: { content: '' } },
+      'no index': Object.fromEntries(Object.entries(DATABASES).filter(([file]) => file !== `${HISTORIES}-shm`)),
+      'one more index, of another program': { ...DATABASES, 'home/.local/share/other/x.db-shm': { content: 'drawn' } },
+      'one more index, of another database of RTK': {
+        ...DATABASES,
+        'home/.local/share/rtk/other.db-shm': { content: 'drawn' },
       },
-      'one more index, of another program': { ...OPENCODE, 'home/.local/share/other/x.db-shm': { content: 'drawn' } },
     },
     normalize: (written) => compareWritten(scratch, written),
-    permitted: { 'another index of the same log': { ...OPENCODE, [`${HISTORIES}-shm`]: { content: 'drawn: 2' } } },
+    permitted: {
+      'another index of the same log': { ...DATABASES, [`${HISTORIES}-shm`]: { content: 'drawn: 2' } },
+      'another index of the log of RTK': { ...DATABASES, [`${SAVINGS}-shm`]: { content: 'drawn: 2' } },
+    },
   })),
   normalization('telemetry', 'replay/telemetry.ts', () => ({
     from: 'Refused.\n',
@@ -395,6 +410,15 @@ export const NORMALIZATIONS: readonly Normalization[] = [
     permitted: {
       'other order and spelling': [...STORE, `UPDATE facts SET value_json = '{ "b": 2.0, "a": 1 }' WHERE id = 2`],
     },
+  })),
+  normalization<readonly string[]>('stored-savings', 'replay/store-content.ts', (scratch) => ({
+    from: storeOfSavings('{"commands":2,"saved":30}'),
+    near: {
+      'other savings': storeOfSavings('{"commands":2,"saved":31}'),
+      'the same savings in another order than their hash': storeOfSavings('{"saved":30,"commands":2}'),
+    },
+    normalize: (statements) => readStoreMadeBy(scratch, statements),
+    permitted: { 'another spelling in the same order': storeOfSavings('{ "commands": 2.0, "saved": 30 }') },
   })),
   normalization('file-identities', 'replay/file-identity.ts', () => {
     const stored = (inode: number, read: number, device = 65_024) => ({ dev: device, ino: inode, offset: read });

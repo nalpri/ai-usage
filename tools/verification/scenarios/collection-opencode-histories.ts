@@ -15,9 +15,8 @@ import { listIn, pick, type Row } from './projections';
 import { sharedCases } from './shared-cases';
 import { cli, stepsOf } from './step-results';
 import { machineFiles, UNPRICED_MODEL } from './synthetic';
+import { databaseFile, databaseOf } from './synthetic-database';
 import {
-  databaseFile,
-  databaseOf,
   FIRST_LAYOUT,
   FIRST_TABLES,
   LATER_LAYOUT,
@@ -665,7 +664,7 @@ export const collectionOpencodeHistories: Scenario = {
       file: string,
       statements: string,
       more: { readonly alone?: true; readonly begun?: string; readonly copied?: true } = {},
-    ) => start('opencode-writer.ts', { ...more, file: `<home>/${file}`, modifiedAt: written(done), statements });
+    ) => start('database-writer.ts', { ...more, file: `<home>/${file}`, modifiedAt: written(done), statements });
     const used = async (file: string, statements: string) => (await opencode(file, statements)).close();
     const database = (file: string, bytes: Uint8Array) => databaseFile(file, bytes, written(done));
 
