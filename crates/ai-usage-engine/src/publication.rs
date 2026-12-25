@@ -162,18 +162,16 @@ impl Publisher {
             failure: self.note_failure(&error),
             cause: events::of_write(&error),
         })?;
-        let published = published.ok_or_else(|| {
-            report::publication_failed("configuration-refused", None);
-            Unpublished {
-                failure: PublicationFailure::Failed,
-                cause: events::configuration_refused(),
-            }
+        let published = published.ok_or_else(|| Unpublished {
+            failure: PublicationFailure::Failed,
+            cause: events::configuration_refused(),
         })?;
         self.has_told_size.store(false, Ordering::Relaxed);
         Ok(published)
     }
 
-    /// Says why nothing was published.
+    /// What readers are told of a publication that failed. That a store has more Sessions than are published is also said
+    /// on standard error, once until a report is published again: whoever runs the engine has to do something about it.
     fn note_failure(&self, error: &WriteError) -> PublicationFailure {
         // Only this text is told: it holds counts, and those of other failures may hold what is stored.
         let too_large = match error {
@@ -181,11 +179,10 @@ impl Publisher {
             WriteError::Store(_) | WriteError::Closed => None,
         };
         let Some(detail) = too_large else {
-            report::publication_failed(error.reason(), None);
             return PublicationFailure::Failed;
         };
         if !self.has_told_size.swap(true, Ordering::Relaxed) {
-            report::publication_failed(error.reason(), Some(&detail.to_string()));
+            report::publication_too_large(error.reason(), &detail.to_string());
         }
         PublicationFailure::TooLarge
     }
@@ -194,11 +191,7 @@ impl Publisher {
 /// Deletes the revisions no reader can use any more, and gives back the memory that this took and a publication before
 /// it. They only take room, so nothing waits for them.
 pub(crate) fn remove_expired(writer: &mut StoreWriter, now: Timestamp) -> Result<RetainedRevisions, StoreError> {
-    let removed = served::retain(writer, now).and_then(|removed| writer.release_memory().map(|()| removed));
-    if let Err(error) = &removed {
-        report::revisions_kept(error.reason());
-    }
-    removed
+    served::retain(writer, now).and_then(|removed| writer.release_memory().map(|()| removed))
 }
 
 /// A publication that failed, and why, for the log of events.
@@ -212,13 +205,16 @@ fn conclude(
     event: Execution,
     published: Result<served::Publication, Unpublished>,
 ) -> Result<Publication, PublicationFailure> {
+    let published = published.and_then(|published| {
+        told(&published.revision, published.published_at).ok_or_else(|| Unpublished {
+            failure: PublicationFailure::Failed,
+            cause: events::revision_unsound(),
+        })
+    });
     match published {
         Ok(published) => {
             event.end(Outcome::Success, None);
-            told(&published.revision, published.published_at).ok_or_else(|| {
-                report::publication_failed(StoreErrorReason::Corrupt.as_str(), None);
-                PublicationFailure::Failed
-            })
+            Ok(published)
         }
         Err(Unpublished { failure, cause }) => {
             event.end(Outcome::Failure, Some(cause));
@@ -232,4 +228,50 @@ fn told(revision: &str, published_at: Timestamp) -> Option<Publication> {
         published_at: Instant::from(published_at),
         revision: PublicationRevision::parse(revision).ok()?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use ai_usage_platform::event_log::Origin;
+    use serde_json::json;
+
+    use super::*;
+    use crate::schedule::event_tests::events_in;
+
+    /// Whoever asked for the report gets none then, so the event must not say that there is one.
+    #[tokio::test]
+    async fn a_revision_that_is_none_is_a_failed_publication() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = directory.path().join("logs");
+        let published_at = "2026-07-15T10:00:00Z".parse().unwrap();
+        let log = EventLog::start(
+            Some(place.clone()),
+            None,
+            Origin::new("engine", "engine-one", None),
+            Clock::frozen(published_at),
+            report::StandardError,
+        );
+        let concluded = ["revision-one", "no revision"].map(|revision| {
+            let published = served::Publication {
+                revision: revision.to_owned(),
+                published_at,
+                row_count: 1,
+                rows_bytes: 1,
+                outcome: PublicationOutcome::New,
+                previous: None,
+                desktop_titles_skipped: 0,
+            };
+            conclude(log.begin(events::PUBLICATION), Ok(published)).map(|published| published.revision.to_string())
+        });
+        assert_eq!(
+            concluded,
+            [Ok("revision-one".to_owned()), Err(PublicationFailure::Failed)]
+        );
+        log.finish();
+        let told: Vec<_> = events_in(&place)
+            .into_iter()
+            .map(|event| json!([event["outcome"], event["error"]["code"]]))
+            .collect();
+        assert_eq!(told, [json!(["success", null]), json!(["failure", "corrupt"])]);
+    }
 }

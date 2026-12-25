@@ -145,12 +145,8 @@ async fn a_command_asks_a_provider_and_its_end_is_told() {
         assert_eq!(outcome, expected, "{command:?}");
     }
     assert_eq!(machine.conversations(), asked + 3);
-    let failure = |command: &str, reason: &str| format!("usage-engine commandFailure={command} reason={reason}\n");
-    let said = [
-        failure("run-source", "source-not-collected"),
-        failure("collect-fresh-report", "not-ported"),
-    ];
-    assert_eq!(engine.stop().await, (Some(0), said.concat()));
+    let said = "usage-engine commandFailure=collect-fresh-report reason=not-ported\n";
+    assert_eq!(engine.stop().await, (Some(0), said.to_owned()));
 }
 
 /// The engine that serves noted that a history is there which it does not collect.
@@ -228,8 +224,7 @@ async fn a_source_stays_disabled_until_somebody_enables_it() {
     assert_eq!(set(false).await, Err(ErrorCode::CommandFailed));
     assert_eq!(shown().await.policy, Policy::Enabled);
     assert_eq!(std::fs::read(&config).unwrap(), b"{");
-    let said = "usage-engine commandFailure=set-source-enabled reason=configuration-refused\n";
-    assert_eq!(engine.stop().await, (Some(0), said.to_owned()));
+    assert_eq!(engine.stop().await, (Some(0), String::new()));
 }
 
 #[tokio::test]
@@ -449,8 +444,7 @@ async fn a_source_that_does_not_end_keeps_no_engine() {
     };
     let ended = tokio::time::timeout(LONGEST, ended).await;
     assert_eq!(ended, Ok(Err(ErrorCode::CommandFailed)));
-    let said = "usage-engine commandFailure=set-source-enabled reason=stopping\n";
-    assert_eq!(engine.ended().await, (Some(0), said.to_owned()));
+    assert_eq!(engine.ended().await, (Some(0), String::new()));
     assert!(told.elapsed() < LONGEST / 2, "{:?}", told.elapsed());
     machine.has_no_client_left().await;
 }

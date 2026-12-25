@@ -357,6 +357,37 @@
       "source": "docs/mcp.md",
       "statement": "The tools are listed, bound what they are asked, and answer as unavailable when there is no engine"
     },
+    "skills.offered-read-and-mentioned-stay-apart": {
+      "evidence": [
+        "collection.skills/list-of-codex",
+        "collection.skills/list-in-one-block-of-several",
+        "collection.skills/read-by-a-command",
+        "collection.skills/commands-of-a-shell",
+        "collection.skills/commands-of-a-script",
+        "collection.skills/calls-that-are-written-otherwise",
+        "collection.skills/mentioned-is-not-read"
+      ],
+      "packet": "C1",
+      "source": "packages/local-machine/src/codex-skill-observation.ts",
+      "statement": "That Codex offered a Skill and that a command read it are told apart, and one that a text or a command only mentions is neither"
+    },
+    "skills.old-lists-are-forgotten": {
+      "evidence": [
+        "collection.skills/old-lists-are-forgotten",
+        "collection.skills/used-long-ago"
+      ],
+      "packet": "C1",
+      "source": "packages/usage-store/src/skill-observation-store.ts",
+      "statement": "What was offered is kept for 400 days, and what was read or used for good, also when its history is gone"
+    },
+    "skills.arguments-are-not-kept": {
+      "evidence": [
+        "collection.skills/what-was-asked-of-a-skill-is-not-repeated"
+      ],
+      "packet": "C1",
+      "source": "docs/skills-management.md",
+      "statement": "What a Skill was asked, and what else a command did that read one, is in no output, log, cache or store"
+    },
     "skills.preview-changes-nothing": {
       "evidence": [],
       "packet": "C4",
@@ -473,7 +504,7 @@
   },
   "counts": {
     "cases": {
-      "covered": 220,
+      "covered": 238,
       "pending": 0
     },
     "cli.command": {
@@ -557,7 +588,7 @@
       "pending": 16
     },
     "behaviours": {
-      "covered": 28,
+      "covered": 31,
       "pending": 32
     }
   },
@@ -2026,14 +2057,28 @@
       "table skill_observation_collection_state": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["report.pinned-revision/parity/first-collection"]
+          "rows": [
+            "report.pinned-revision/parity/first-collection",
+            "collection.skills/what-was-left-out-is-said"
+          ]
         },
         "packet": "B3"
       },
       "table skill_observations": {
         "evidence": {
           "definition": ["quota.window-coverage/parity/publish"],
-          "rows": ["collection.claude-histories/skill-is-used-once"]
+          "rows": [
+            "collection.claude-histories/skill-is-used-once",
+            "collection.skills/list-of-codex",
+            "collection.skills/read-by-a-command",
+            "collection.skills/archive-that-becomes-whole",
+            "collection.skills/growing-rollout",
+            "collection.skills/copied-history",
+            "collection.skills/taken-up-in-another-rollout",
+            "collection.skills/used-by-claude-code",
+            "collection.skills/result-that-comes-later",
+            "collection.skills/as-many-as-one-rollout-may-tell"
+          ]
         },
         "packet": "B3"
       },
