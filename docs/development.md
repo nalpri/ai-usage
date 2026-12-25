@@ -261,6 +261,14 @@ bun crates/ai-usage-store-writer/tests/typescript/branches.js golden
 cargo test --package ai-usage-store-writer --test branches -- --include-ignored
 ```
 
+The same goes for what the operator does to a task, after a change to
+`work-thread-commands.ts` or `work-thread-combination.ts`:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/commands.js golden
+cargo test --package ai-usage-store-writer --test commands -- --include-ignored
+```
+
 After a change to `session-launch-edge-store.ts` there:
 
 ```sh
