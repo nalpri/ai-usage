@@ -416,13 +416,13 @@ jobs:
   functional-browser:
     name: Functional Browser (${{ matrix.shard }})
     needs: changes
-    # A skipped job still reports its status (as passing), so this stays
-    # compatible with required checks if branch protection is added later.
+    # A skipped job reports one check under the name above as it is written, so
+    # neither half can be a required check: a job that sums them up would have to be.
     if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # The whole suite takes 18 to 24 minutes on one runner, so a slow install of
-    # the browser's packages was enough to reach the limit of the job.
+    # On one runner the suite takes from 18 minutes to nearly all of the 30, so a
+    # slow install of the browser's packages was enough to end it at the limit.
     strategy:
       fail-fast: false
       matrix:
@@ -439,6 +439,9 @@ jobs:
       # never a test failure, so a genuine regression still fails on the first
       # attempt.
       - run: bun tools/retry-on-dev-server-hang.ts bun run test:e2e --shard=${{ matrix.shard }}
+      # On its own: a hang of one suite must not start the other one again.
+      - if: matrix.shard == '2/2'
+        run: bun tools/retry-on-dev-server-hang.ts bun run test:e2e-pagination
       - name: Upload Playwright failure evidence
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
