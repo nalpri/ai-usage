@@ -10,7 +10,8 @@ mod vcs;
 use std::collections::HashSet;
 
 use ai_usage_domain::json_input::ExactJson;
-use ai_usage_domain::json_output::{canonical, pretty_within, sha256_hex, stringify};
+use ai_usage_domain::json_output::{canonical, in_reading_order, pretty_within, sha256_hex, stringify};
+use ai_usage_domain::stored_row::RowStatus;
 use ai_usage_domain::usage_row::MAX_MODEL_SEGMENTS;
 use serde_json::{Map, Value, json};
 
@@ -47,6 +48,22 @@ pub struct MigratedRow {
 pub struct RtkSavings {
     pub content_hash: String,
     pub json: String,
+}
+
+/// What the columns of the store say of a row, in the texts that SQLite holds: U+FFFD for each half of a character.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RowColumns {
+    pub row_key: String,
+    pub harness_key: String,
+    pub source_session_id: Option<String>,
+    pub source_fingerprint: String,
+    pub content_hash: String,
+    pub json: String,
+    pub status: RowStatus,
+    pub active_date: Option<String>,
+    pub project: String,
+    pub model: String,
+    pub token_total: i64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -175,6 +192,81 @@ impl UsageRow {
         given
     }
 
+    /// Whether the row says anything of the RTK tool.
+    pub(crate) fn speaks_of_savings(&self) -> bool {
+        SAVINGS.iter().any(|name| self.members().contains_key(*name))
+    }
+
+    /// The row as a store keeps it. What RTK saved stands beside it, so that the row is the same whether RTK was read or
+    /// not. The digest goes to the end, where the TypeScript application puts it.
+    pub(crate) fn without_savings(&self) -> Self {
+        let mut members = self.members().clone();
+        for name in SAVINGS.iter().chain(&["contentHash"]) {
+            members.shift_remove(*name);
+        }
+        let mut kept = Self {
+            json: self.json.with_value(Value::Object(members)),
+        };
+        kept.set("contentHash", kept.digest(kept.json.value()));
+        kept
+    }
+
+    /// What the proof of a preview says of the row: everything, with the digest of the row that is `kept`.
+    pub(crate) fn text_of_proof(&self, kept: &Self, order: &TextOrder) -> String {
+        let mut members = self.members().clone();
+        members.insert("contentHash".to_owned(), kept.content_hash().into());
+        let text = in_reading_order(&Value::Object(members), order.of_domain());
+        self.json.spelled(&text).into_owned()
+    }
+
+    /// What the columns of the store say of the row. `None` when the store has no place for the total.
+    pub(crate) fn columns(&self) -> Option<RowColumns> {
+        let stored = |text: &str| self.json.stored(text).into_owned();
+        Some(RowColumns {
+            row_key: stored(self.row_key()),
+            harness_key: stored(text_in(self.source(), "harnessKey")),
+            source_session_id: self.source().get("sourceSessionId").and_then(Value::as_str).map(stored),
+            source_fingerprint: self.source_fingerprint().to_owned(),
+            content_hash: self.content_hash().to_owned(),
+            json: self.json.spelled(&stringify(self.json.value())).into_owned(),
+            status: match self.status() {
+                "deleted" => RowStatus::Deleted,
+                "superseded" => RowStatus::Superseded,
+                _ => RowStatus::Active,
+            },
+            active_date: self.active_date().map(str::to_owned),
+            project: stored(self.text("project")),
+            model: stored(self.text("model")),
+            token_total: exact_count(self.members().get("tokenTotal"))?,
+        })
+    }
+
+    /// The key as JSON spells it, which tells two that were cut inside a character apart.
+    pub(crate) fn exact_key(&self) -> String {
+        self.spelled(self.row_key())
+    }
+
+    pub(crate) fn is_key_exact(&self) -> bool {
+        !self.json.is_cut(self.row_key())
+    }
+
+    /// The identity and the name of the machine, as JSON spells them.
+    pub(crate) fn machine_texts(&self) -> [String; 2] {
+        ["machineId", "machineLabel"].map(|name| self.spelled(text_in(self.source(), name)))
+    }
+
+    pub(crate) fn has_segments(&self) -> bool {
+        self.members().contains_key("modelSegments")
+    }
+
+    pub(crate) fn is_unmeasured(&self) -> bool {
+        self.members().get("usageUnavailable") == Some(&Value::Bool(true))
+    }
+
+    fn spelled(&self, text: &str) -> String {
+        self.json.spelled(&stringify(&text.into())).into_owned()
+    }
+
     /// Its text, `depth` levels deep in a file that people can read.
     pub(crate) fn to_pretty_json(&self, depth: usize) -> String {
         self.json.spelled(&pretty_within(self.members(), depth)).into_owned()
@@ -301,11 +393,12 @@ fn taken(members: &Map<String, Value>, names: &[&str]) -> Map<String, Value> {
     names.iter().filter_map(member).collect()
 }
 
+const SAVINGS: [&str; 4] = ["rtkCommandCount", "rtkInputTokens", "rtkOutputTokens", "rtkSavedTokens"];
+
 /// Whether these are the counts of the RTK tool and nothing else, with something saved.
 pub(crate) fn is_whole_savings(savings: &Map<String, Value>) -> bool {
-    const COUNTS: [&str; 4] = ["rtkCommandCount", "rtkInputTokens", "rtkOutputTokens", "rtkSavedTokens"];
-    savings.len() == COUNTS.len()
-        && COUNTS.iter().all(|name| savings.get(*name).is_some_and(is_count))
+    savings.len() == SAVINGS.len()
+        && SAVINGS.iter().all(|name| savings.get(*name).is_some_and(is_count))
         && number(savings.get("rtkSavedTokens")) > 0.0
 }
 
@@ -533,6 +626,13 @@ fn is_equal(left: f64, right: f64) -> bool {
 /// Whether two sums of costs differ by no more than their rounding.
 fn is_near(left: f64, right: f64) -> bool {
     (left - right).abs() <= f64::EPSILON * left.abs().max(right.abs()).max(1.0) * 16.0
+}
+
+/// A count that JavaScript holds exactly.
+fn exact_count(value: Option<&Value>) -> Option<i64> {
+    let count = value.filter(|value| is_count(value))?.as_f64()?;
+    // Such a count has no fraction, whatever its spelling was.
+    format!("{count:.0}").parse().ok()
 }
 
 fn is_amount(value: &Value) -> bool {

@@ -16,6 +16,10 @@ impl TextOrder {
             .map_err(|error| StoreFailure::stated(StoreErrorReason::StorageFailure, error.to_string()))
     }
 
+    pub fn of_domain(&self) -> &text_order::TextOrder {
+        &self.0
+    }
+
     pub fn compare(&self, left: &str, right: &str) -> Ordering {
         self.0.compare(left, right)
     }

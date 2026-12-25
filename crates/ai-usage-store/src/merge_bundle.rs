@@ -14,7 +14,7 @@ use crate::{StoreError, StoreErrorReason, StoreFailure, StoreSnapshot};
 
 const VERSION: u32 = 3;
 /// No machine takes a file with more Sessions, or a larger one.
-const MAX_ROWS: usize = 50_000;
+pub(crate) const MAX_ROWS: usize = 50_000;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// About how large a piece of the text is.
 const PIECE_BYTES: usize = 256 * 1024;
