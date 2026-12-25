@@ -40,6 +40,7 @@ use crate::pages::tests::directory_of_pages;
 use crate::services::Services;
 
 mod campaign;
+mod file_transfer;
 mod report;
 mod revision;
 mod session;
@@ -135,7 +136,8 @@ fn sql_value(value: &Value) -> SqlValue {
             .as_i64()
             .map_or_else(|| SqlValue::Real(number.as_f64().unwrap()), SqlValue::Integer),
         Value::String(text) => SqlValue::Text(text.clone()),
-        Value::Bool(_) | Value::Array(_) | Value::Object(_) => panic!("no SQL value"),
+        Value::Object(bytes) => SqlValue::Blob(bytes["text"].as_str().unwrap().into()),
+        Value::Bool(_) | Value::Array(_) => panic!("no SQL value"),
     }
 }
 

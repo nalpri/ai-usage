@@ -4,10 +4,10 @@
 //! that disables a source which the running command collects overtakes them, or it would wait for what it is to stop.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
-use ai_usage_control::command::{Command, CommandName, fresh_report_sources};
+use ai_usage_control::command::{Command, CommandName, FileInput, fresh_report_sources};
 use ai_usage_control::completion::Completion;
 use ai_usage_control::envelope::{Admission, Cancellation, CommandRequest};
 use ai_usage_control::error::{ErrorCode, ErrorPayload};
@@ -22,6 +22,7 @@ use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
+use crate::handed_files::{HandedFiles, input_of};
 use crate::publication::PublicationFailure;
 use crate::report;
 use crate::schedule::Uncollected;
@@ -41,8 +42,9 @@ pub(crate) enum Queue {
 }
 
 pub(crate) struct Commands {
-    board: std::sync::Arc<Board>,
+    board: Arc<Board>,
     clock: Clock,
+    files: Arc<HandedFiles>,
     /// Is only cancelled while `table` is locked.
     closing: CancellationToken,
     table: Mutex<Table>,
@@ -76,6 +78,8 @@ struct Active {
 struct Known {
     /// Tells the same command from another one under its identifier. A command can be large, so it is not kept.
     digest: [u8; 32],
+    /// The file that belongs to the command.
+    input: Option<FileInput>,
     has_ended: bool,
     /// Is given how the command ended.
     waiting: Option<oneshot::Sender<Completion>>,
@@ -89,11 +93,17 @@ pub(crate) struct Turn {
 }
 
 /// Why a command did not do what was asked. A client only learns that it failed, because every client shows a message of
-/// its own. The reason is for the journal.
+/// its own. The reason is for the event of the command.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommandFailure {
     /// The command belongs to a part that this engine does not have yet.
     NotPorted,
+    /// The file that the command names cannot be read.
+    FileNotRead,
+    /// The file of another machine is not taken in. The client learns which of the known reasons it is.
+    MergeRefused(ErrorCode),
+    /// What came out is nothing that a client could read.
+    NotAnswered,
     ConfigurationRefused(Cause),
     /// The sources were read, and there is no published report to answer with.
     NoPublication,
@@ -112,18 +122,11 @@ pub(crate) enum CommandFailure {
 }
 
 impl CommandFailure {
-    /// A closed word, for the journal.
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::NotPorted => "not-ported",
-            Self::ConfigurationRefused(_) => "configuration-refused",
-            Self::NoPublication => "no-publication",
-            Self::NotPublished(_) => "not-published",
-            Self::NotStored(_) => "not-stored",
-            Self::SourceNotCollected(_) | Self::SourcesNotCollected => "source-not-collected",
-            Self::Stopping => "stopping",
-            Self::Panicked => "panicked",
-            Self::Inconsistent => "inconsistent",
+    fn code(self) -> ErrorCode {
+        if let Self::MergeRefused(code) = self {
+            code
+        } else {
+            ErrorCode::CommandFailed
         }
     }
 
@@ -131,7 +134,10 @@ impl CommandFailure {
     fn message(self) -> &'static str {
         match self {
             Self::NotPublished(failure) => failure.told().unwrap_or("The usage engine publication failed."),
+            Self::MergeRefused(code) => code.message(),
             Self::NotPorted
+            | Self::FileNotRead
+            | Self::NotAnswered
             | Self::ConfigurationRefused(_)
             | Self::NoPublication
             | Self::NotStored(_)
@@ -145,10 +151,11 @@ impl CommandFailure {
 }
 
 impl Commands {
-    pub(crate) fn new(board: std::sync::Arc<Board>, clock: Clock) -> Self {
+    pub(crate) fn new(board: Arc<Board>, clock: Clock, files: Arc<HandedFiles>) -> Self {
         Self {
             board,
             clock,
+            files,
             closing: CancellationToken::new(),
             table: Mutex::default(),
             is_queued: [Notify::new(), Notify::new()],
@@ -176,19 +183,21 @@ impl Commands {
         ended
     }
 
+    /// Takes a command, or takes its file away: nobody else would.
     fn take(
         &self,
         request: CommandRequest,
         waiting: Option<oneshot::Sender<Completion>>,
     ) -> Result<Admission, ErrorPayload> {
+        let CommandRequest { command, command_id } = &request;
+        let mut table = self.table();
         let refused = |code, message: &str| {
+            self.files.discard(command);
             Err(ErrorPayload {
                 code,
                 message: message.to_owned(),
             })
         };
-        let CommandRequest { command, command_id } = &request;
-        let mut table = self.table();
         if table.cancelled_before.contains(command_id) {
             return refused(ErrorCode::Aborted, CANCELLED);
         }
@@ -198,6 +207,13 @@ impl Commands {
                 return Ok(Admission::Coalesced);
             }
             let message = "A command ID cannot be reused for another command.";
+            if known.input.as_ref() == input_of(command) {
+                // The file belongs to the command that was taken.
+                return Err(ErrorPayload {
+                    code: ErrorCode::CommandRejected,
+                    message: message.to_owned(),
+                });
+            }
             return refused(ErrorCode::CommandRejected, message);
         }
         if self.closing.is_cancelled() || !self.board.is_ready() || table.has_a_full_queue() {
@@ -210,6 +226,7 @@ impl Commands {
         table.order.push_back(command_id.clone());
         let known = Known {
             digest,
+            input: input_of(command).cloned(),
             has_ended: false,
             waiting,
         };
@@ -230,6 +247,7 @@ impl Commands {
             if let Some(position) = lane.queue.iter().position(|queued| queued.command_id == *command_id) {
                 let queued = lane.queue.remove(position);
                 if let Some(queued) = queued {
+                    self.files.discard(&queued.command);
                     self.end(
                         &mut table,
                         queued.command.name(),
@@ -311,9 +329,24 @@ impl Commands {
             _ if is_cancelled => Err(aborted(NOT_COMPLETED)),
             Ok(output) => Ok(output),
             Err(failure) => {
-                report::command_failed(turn.command.name(), failure.as_str());
+                // The TypeScript engine cannot fail for one of these two reasons. For all others it says nothing here either.
+                match failure {
+                    CommandFailure::NotPorted => report::command_failed(turn.command.name(), "not-ported"),
+                    CommandFailure::Panicked => report::command_failed(turn.command.name(), "panicked"),
+                    CommandFailure::FileNotRead
+                    | CommandFailure::MergeRefused(_)
+                    | CommandFailure::NotAnswered
+                    | CommandFailure::ConfigurationRefused(_)
+                    | CommandFailure::NoPublication
+                    | CommandFailure::NotPublished(_)
+                    | CommandFailure::NotStored(_)
+                    | CommandFailure::SourceNotCollected(_)
+                    | CommandFailure::SourcesNotCollected
+                    | CommandFailure::Stopping
+                    | CommandFailure::Inconsistent => {}
+                }
                 Err(ErrorPayload {
-                    code: ErrorCode::CommandFailed,
+                    code: failure.code(),
                     message: failure.message().to_owned(),
                 })
             }
@@ -347,6 +380,7 @@ impl Commands {
     fn empty(&self, table: &mut Table, error: &ErrorPayload) {
         for queue in [Queue::Ordinary, Queue::Overtaking] {
             while let Some(queued) = table.lane(queue).queue.pop_front() {
+                self.files.discard(&queued.command);
                 self.end(table, queued.command.name(), queued.command_id, Err(error.clone()));
             }
         }
@@ -548,6 +582,7 @@ pub(crate) mod tests {
     use ai_usage_control::status::Readiness;
 
     use super::*;
+    use crate::handed_files::tests::{Place, no_files, preview};
     use crate::publication::demand::Publications;
     use crate::schedule::state::State;
 
@@ -573,7 +608,7 @@ pub(crate) mod tests {
     }
 
     fn commands() -> Commands {
-        Commands::new(board(), clock())
+        Commands::new(board(), clock(), no_files())
     }
 
     fn id(name: &str) -> CommandId {
@@ -821,5 +856,41 @@ pub(crate) mod tests {
             let turn = commands.next(expected).await.unwrap();
             assert_eq!(turn.command, disable(source));
         }
+    }
+
+    /// The web server leaves the file and does not come back for it.
+    #[tokio::test]
+    async fn the_file_of_a_command_that_never_runs_is_taken_away() {
+        let place = Place::new();
+        let commands = Commands::new(board(), clock(), Arc::clone(&place.files));
+        assert_eq!(commands.cancel(&id("early")), Cancellation::Cancelled);
+        assert_eq!(
+            admit(&commands, "early", place.hand("early", b"{}")),
+            Err(ErrorCode::Aborted)
+        );
+        assert!(place.waiting().is_empty());
+
+        admit(&commands, "first", place.hand("first", b"{}")).unwrap();
+        // Sent again, for whoever did not get the answer.
+        assert_eq!(admit(&commands, "first", preview("first")), Ok(Admission::Coalesced));
+        let same_file = Command::ImportCursor {
+            input: input_of(&preview("first")).unwrap().clone(),
+        };
+        assert_eq!(admit(&commands, "first", same_file), Err(ErrorCode::CommandRejected));
+        assert_eq!(place.waiting(), ["first.upload"]);
+        let other_file = place.hand("other", b"{}");
+        assert_eq!(admit(&commands, "first", other_file), Err(ErrorCode::CommandRejected));
+        assert_eq!(place.waiting(), ["first.upload"]);
+
+        admit(&commands, "second", place.hand("second", b"{}")).unwrap();
+        assert_eq!(commands.cancel(&id("first")), Cancellation::Cancelled);
+        assert_eq!(place.waiting(), ["second.upload"]);
+        commands.close();
+        assert!(place.waiting().is_empty());
+        assert_eq!(
+            admit(&commands, "late", place.hand("late", b"{}")),
+            Err(ErrorCode::EngineBusy)
+        );
+        assert!(place.waiting().is_empty());
     }
 }

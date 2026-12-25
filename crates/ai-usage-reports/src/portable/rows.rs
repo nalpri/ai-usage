@@ -5,12 +5,12 @@
 
 use ai_usage_domain::json_input::ExactJson;
 use ai_usage_domain::json_output::stringify;
+use ai_usage_domain::json_parts::members;
 use ai_usage_domain::served_row::{ProjectAssignment, ServedRow};
 use ai_usage_domain::usage_row::UsageRow;
 use ai_usage_store::StoreFailure;
 use serde_json::Value;
 
-use super::parts::members;
 use crate::report::usage_of;
 
 /// What a row takes from an exported one, in the order of `deserializeSnapshotRow`.

@@ -7,7 +7,8 @@ use ai_usage_store::{StoreError, StoreFailure};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::{NAME_MACHINE, advance_fleet_generation, advance_generation, coverage, invalid_input, text_of};
+use super::write::name_machine;
+use super::{advance_fleet_generation, advance_generation, coverage, invalid_input, text_of};
 use crate::{StoreWriter, fleet_order};
 
 const RELABEL: &str = "updateUsageMachineLabel";
@@ -129,8 +130,6 @@ fn rename(
     if let Some(recorded) = recorded {
         coverage::rename(store, &row_key, &recorded, &stored.active_content_hash())?;
     }
-    store
-        .prepare_cached(NAME_MACHINE)?
-        .execute([&machine.label, &row_key])?;
+    name_machine(store, &row_key, &machine.label)?;
     Ok(Renamed::Now)
 }

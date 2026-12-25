@@ -9,7 +9,8 @@ use ai_usage_store::{StoreError, StoreFailure};
 use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::{NAME_MACHINE, advance_fleet_generation, advance_generation, invalid_input, keep_fleet_order, text_of};
+use super::write::name_machine;
+use super::{advance_fleet_generation, advance_generation, invalid_input, keep_fleet_order, text_of};
 use crate::StoreWriter;
 
 const RETIRE: &str = "retireLocalRows";
@@ -151,6 +152,6 @@ fn retire(
              WHERE rowid = ?4",
         )?
         .execute(params![stored.content_hash(), stored.to_json(), now, row])?;
-    store.prepare_cached(NAME_MACHINE)?.execute([machine_name, row_key])?;
+    name_machine(store, &row_key, &machine_name)?;
     Ok(true)
 }

@@ -44,7 +44,7 @@ const inside = ({
 test('a companion stays beside the actions, and is none of what they left running', async () => {
   const { members, sandbox } = inside();
   const companions = companionsIn(sandbox);
-  const companion = await companions.start('opencode-writer.ts', {});
+  const companion = await companions.start('database-writer.ts', {});
   expect(companions.running()).toBe(1);
   members.add(newProcess());
   expect(await companions.othersAfter(0)).toBe(1);
@@ -58,7 +58,7 @@ test('a companion stays beside the actions, and is none of what they left runnin
 test('a companion that does not end when it is asked to is reported, and can still be killed', async () => {
   const deaf = () => [newProcess("trap '' TERM; for _ in 1 2 3 4 5 6 7 8 9 10; do sleep 1; done")];
   const { sandbox } = inside({ leaves: deaf });
-  const companion = await companionsIn(sandbox).start('opencode-writer.ts', {});
+  const companion = await companionsIn(sandbox).start('database-writer.ts', {});
   // The shell needs a moment until it no longer listens.
   await Bun.sleep(200);
   const refused = await companion.close().catch((error: unknown) => error);
@@ -71,7 +71,7 @@ test('what ran before a program was started is none of it, and one that was ende
   const { members, sandbox } = inside();
   members.add(newProcess());
   const companions = companionsIn(sandbox);
-  const companion = await companions.start('opencode-writer.ts', {});
+  const companion = await companions.start('database-writer.ts', {});
   expect(companions.running()).toBe(1);
   expect(await companions.othersAfter(0)).toBe(1);
   const [, own = 0] = sandbox.members();
@@ -86,8 +86,8 @@ test('what ran before a program was started is none of it, and one that was ende
 
 test('a program that fails, or that nothing is left of, is refused', async () => {
   const code = { code: 'replay.program-not-started' };
-  const failing = companionsIn(inside({ exitCode: 1 }).sandbox).start('opencode-writer.ts', {});
+  const failing = companionsIn(inside({ exitCode: 1 }).sandbox).start('database-writer.ts', {});
   expect(await failing.catch((error: unknown) => error)).toMatchObject(code);
-  const vanishing = companionsIn(inside({ leaves: () => [] }).sandbox).start('opencode-writer.ts', {});
+  const vanishing = companionsIn(inside({ leaves: () => [] }).sandbox).start('database-writer.ts', {});
   expect(await vanishing.catch((error: unknown) => error)).toMatchObject(code);
 });

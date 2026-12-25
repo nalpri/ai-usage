@@ -10,10 +10,12 @@ mod vcs;
 use std::collections::HashSet;
 
 use ai_usage_domain::json_input::ExactJson;
-use ai_usage_domain::json_output::{canonical, sha256_hex, stringify};
+use ai_usage_domain::json_output::{canonical, in_reading_order, pretty_within, sha256_hex, stringify};
+use ai_usage_domain::stored_row::RowStatus;
 use ai_usage_domain::usage_row::MAX_MODEL_SEGMENTS;
 use serde_json::{Map, Value, json};
 
+use crate::local_machine::LocalMachine;
 use crate::quota_observation::instant_ms;
 use crate::text_order::TextOrder;
 
@@ -46,6 +48,22 @@ pub struct MigratedRow {
 pub struct RtkSavings {
     pub content_hash: String,
     pub json: String,
+}
+
+/// What the columns of the store say of a row, in the texts that SQLite holds: U+FFFD for each half of a character.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RowColumns {
+    pub row_key: String,
+    pub harness_key: String,
+    pub source_session_id: Option<String>,
+    pub source_fingerprint: String,
+    pub content_hash: String,
+    pub json: String,
+    pub status: RowStatus,
+    pub active_date: Option<String>,
+    pub project: String,
+    pub model: String,
+    pub token_total: i64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,7 +110,9 @@ impl UsageRow {
             return None;
         }
         let row = Self { json };
-        (row.text("sourceFingerprint") == row.fingerprint(fingerprint)
+        let has_cut_address = |context: &Value| vcs::has_cut_address(context, |text| row.json.is_cut(text));
+        (!row.source().get("vcs").is_some_and(has_cut_address)
+            && row.text("sourceFingerprint") == row.fingerprint(fingerprint)
             && row.text("rowKey") == row.expected_key()
             && row.text("contentHash") == row.expected_content_hash())
         .then_some(row)
@@ -144,6 +164,118 @@ impl UsageRow {
             content_hash: sha256_hex(&json),
             json,
         })
+    }
+
+    /// The row as this machine gives it to another one: with the name that this machine has now and what RTK saved, and
+    /// without what only this machine knows, such as the names it gives its projects. Its members have the order of the
+    /// TypeScript application.
+    pub(crate) fn given_by(&self, machine: &LocalMachine, savings: Option<Map<String, Value>>) -> Self {
+        let mut source = taken(self.source(), &GIVEN_OF_SOURCE);
+        for (name, value) in [("machineId", &machine.id), ("machineLabel", &machine.label)] {
+            source.insert(name.to_owned(), self.json.adopted(value.as_str().into()));
+        }
+        let mut members = taken(self.members(), &GIVEN);
+        members.insert("source".to_owned(), Value::Object(source));
+        members.extend(savings.unwrap_or_default());
+        members.extend(taken(self.members(), &GIVEN_TOTALS));
+        // Older versions added signs to it.
+        members.insert("sessionLabel".to_owned(), self.text("name").into());
+        let mut given = Self {
+            json: self.json.with_value(Value::Object(members)),
+        };
+        given.set("sourceFingerprint", given.fingerprint(Fingerprint::Current));
+        given.set("rowKey", given.expected_key());
+        // The digest covers the status, which stands after it.
+        given.set("contentHash", String::new());
+        given.set("status", self.text("status").to_owned());
+        given.set("contentHash", given.expected_content_hash());
+        given
+    }
+
+    /// Whether the row says anything of the RTK tool.
+    pub(crate) fn speaks_of_savings(&self) -> bool {
+        SAVINGS.iter().any(|name| self.members().contains_key(*name))
+    }
+
+    /// The row as a store keeps it. What RTK saved stands beside it, so that the row is the same whether RTK was read or
+    /// not. The digest goes to the end, where the TypeScript application puts it.
+    pub(crate) fn without_savings(&self) -> Self {
+        let mut members = self.members().clone();
+        for name in SAVINGS.iter().chain(&["contentHash"]) {
+            members.shift_remove(*name);
+        }
+        let mut kept = Self {
+            json: self.json.with_value(Value::Object(members)),
+        };
+        kept.set("contentHash", kept.digest(kept.json.value()));
+        kept
+    }
+
+    /// What the proof of a preview says of the row: everything, with the digest of the row that is `kept`.
+    pub(crate) fn text_of_proof(&self, kept: &Self, order: &TextOrder) -> String {
+        let mut members = self.members().clone();
+        members.insert("contentHash".to_owned(), kept.content_hash().into());
+        let text = in_reading_order(&Value::Object(members), order.of_domain());
+        self.json.spelled(&text).into_owned()
+    }
+
+    /// What the columns of the store say of the row. `None` when the store has no place for the total.
+    pub(crate) fn columns(&self) -> Option<RowColumns> {
+        let stored = |text: &str| self.json.stored(text).into_owned();
+        Some(RowColumns {
+            row_key: stored(self.row_key()),
+            harness_key: stored(text_in(self.source(), "harnessKey")),
+            source_session_id: self.source().get("sourceSessionId").and_then(Value::as_str).map(stored),
+            source_fingerprint: self.source_fingerprint().to_owned(),
+            content_hash: self.content_hash().to_owned(),
+            json: self.json.spelled(&stringify(self.json.value())).into_owned(),
+            status: match self.status() {
+                "deleted" => RowStatus::Deleted,
+                "superseded" => RowStatus::Superseded,
+                _ => RowStatus::Active,
+            },
+            active_date: self.active_date().map(str::to_owned),
+            project: stored(self.text("project")),
+            model: stored(self.text("model")),
+            token_total: exact_count(self.members().get("tokenTotal"))?,
+        })
+    }
+
+    /// The key as JSON spells it, which tells two that were cut inside a character apart.
+    pub(crate) fn exact_key(&self) -> String {
+        self.spelled(self.row_key())
+    }
+
+    pub(crate) fn is_key_exact(&self) -> bool {
+        !self.json.is_cut(self.row_key())
+    }
+
+    /// The identity and the name of the machine, as JSON spells them.
+    pub(crate) fn machine_texts(&self) -> [String; 2] {
+        ["machineId", "machineLabel"].map(|name| self.spelled(text_in(self.source(), name)))
+    }
+
+    pub(crate) fn has_segments(&self) -> bool {
+        self.members().contains_key("modelSegments")
+    }
+
+    pub(crate) fn is_unmeasured(&self) -> bool {
+        self.members().get("usageUnavailable") == Some(&Value::Bool(true))
+    }
+
+    fn spelled(&self, text: &str) -> String {
+        self.json.spelled(&stringify(&text.into())).into_owned()
+    }
+
+    /// Its text, `depth` levels deep in a file that people can read.
+    pub(crate) fn to_pretty_json(&self, depth: usize) -> String {
+        self.json.spelled(&pretty_within(self.members(), depth)).into_owned()
+    }
+
+    fn set(&mut self, name: &str, text: String) {
+        if let Value::Object(members) = self.json.value_mut() {
+            members.insert(name.to_owned(), text.into());
+        }
     }
 
     fn members(&self) -> &Map<String, Value> {
@@ -207,6 +339,67 @@ impl UsageRow {
         content.shift_remove("contentHash");
         self.digest(&Value::Object(content))
     }
+}
+
+/// What a row says to another machine, but for its source and what follows from the rest.
+const GIVEN: [&str; 30] = [
+    "date",
+    "endDate",
+    "harness",
+    "provider",
+    "name",
+    "origin",
+    "originProvenance",
+    "model",
+    "modelSegments",
+    "models",
+    "project",
+    "tokIn",
+    "tokOut",
+    "tokCr",
+    "tokCw",
+    "costActual",
+    "costQuota",
+    "costApprox",
+    "costKnown",
+    "calls",
+    "durationMs",
+    "turns",
+    "tools",
+    "linesAdded",
+    "linesDeleted",
+    "subagent",
+    "partial",
+    "usageUnavailable",
+    "ambiguous",
+    "titleSource",
+];
+const GIVEN_OF_SOURCE: [&str; 9] = [
+    "harnessKey",
+    "launchMode",
+    "sourceSessionId",
+    "delegatedSessions",
+    "parentSourceSessionId",
+    "rootSourceSessionId",
+    "sourcePath",
+    "artifactPath",
+    "vcs",
+];
+const GIVEN_TOTALS: [&str; 5] = ["activeDate", "sessionLabel", "tokenTotal", "freshTokens", "lineDelta"];
+
+/// These members, in this order, where they are there.
+fn taken(members: &Map<String, Value>, names: &[&str]) -> Map<String, Value> {
+    let member = |name: &&str| Some(((*name).to_owned(), members.get(*name)?.clone()));
+    names.iter().filter_map(member).collect()
+}
+
+const SAVINGS: [&str; 4] = ["rtkCommandCount", "rtkInputTokens", "rtkOutputTokens", "rtkSavedTokens"];
+
+/// Whether these are the counts of the RTK tool and nothing else, with something saved.
+pub(crate) fn is_whole_savings(savings: &Map<String, Value>) -> bool {
+    savings.len() == SAVINGS.len()
+        && SAVINGS.iter().all(|name| savings.get(*name).is_some_and(is_count))
+        && number(savings.get("rtkSavedTokens")) > 0.0
 }
 
 static NO_MEMBERS: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
@@ -433,6 +626,13 @@ fn is_equal(left: f64, right: f64) -> bool {
 /// Whether two sums of costs differ by no more than their rounding.
 fn is_near(left: f64, right: f64) -> bool {
     (left - right).abs() <= f64::EPSILON * left.abs().max(right.abs()).max(1.0) * 16.0
+}
+
+/// A count that JavaScript holds exactly.
+fn exact_count(value: Option<&Value>) -> Option<i64> {
+    let count = value.filter(|value| is_count(value))?.as_f64()?;
+    // Such a count has no fraction, whatever its spelling was.
+    format!("{count:.0}").parse().ok()
 }
 
 fn is_amount(value: &Value) -> bool {
