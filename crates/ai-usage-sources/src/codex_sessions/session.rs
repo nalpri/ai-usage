@@ -6,6 +6,8 @@ use ai_usage_domain::work_observation::WorkObservation;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::skills::SessionSkills;
+
 /// The model of a Session that names none.
 pub(super) const UNNAMED_MODEL: &str = "codex";
 
@@ -57,6 +59,7 @@ pub(super) struct CodexSession {
     pub(super) unknown_types: Vec<String>,
     pub(super) vcs: Option<Value>,
     pub(super) work: Option<WorkObservation>,
+    pub(super) skills: SessionSkills,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

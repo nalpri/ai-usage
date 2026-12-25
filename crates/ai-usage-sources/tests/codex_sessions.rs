@@ -12,6 +12,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_input;
 use ai_usage_domain::json_output::stringify;
+use ai_usage_domain::skill_observation::SkillObservation;
 use ai_usage_domain::stored_row::{RowMachine, RowStatus, StoredRow};
 use ai_usage_sources::codex_sessions::{Budget, CodexCollection, CodexPlaces, collect};
 use rusqlite::{Connection, params_from_iter};
@@ -35,6 +36,14 @@ struct Home {
     rows: Vec<String>,
     warnings: Vec<Value>,
     work: Vec<Value>,
+    skills: Skills,
+}
+
+#[derive(Deserialize)]
+struct Skills {
+    /// What was rejected and whether some were cut off, of the exposures and of the invocations.
+    missed: Value,
+    observations: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -116,6 +125,10 @@ impl Home {
             .map(|work| stringify(&json!(work)))
             .collect();
         let retired = found.retired_session_ids.clone();
+        let skills: Vec<String> = found.skill_evidence.observations.iter().map(told).collect();
+        let expected_skills: Vec<String> = self.skills.observations.iter().map(Value::to_string).collect();
+        let missed = [found.skill_evidence.exposures, found.skill_evidence.invocations];
+        let missed = json!(missed.map(|missed| json!([missed.rejected, missed.is_cut])));
         let rows: Vec<String> = found.flatten().map(stored).collect();
         let expected_work: Vec<String> = self.work.iter().map(stringify).collect();
         first_difference("row", &self.rows, &rows)
@@ -126,7 +139,23 @@ impl Home {
                 let warnings: Vec<String> = warnings.iter().map(Value::to_string).collect();
                 first_difference("warning", &expected, &warnings)
             })
+            .or_else(|| first_difference("skill", &expected_skills, &skills))
+            .or_else(|| (self.skills.missed != missed).then(|| format!("missed {}, not {missed}", self.skills.missed)))
     }
+}
+
+fn told(skill: &SkillObservation) -> String {
+    assert_eq!((skill.has_arguments, skill.has_succeeded), (None, None));
+    let told = json!([
+        skill.session_id,
+        skill.tier,
+        skill.key,
+        skill.skill,
+        skill.at,
+        skill.project_path,
+        skill.resolved_path
+    ]);
+    told.to_string()
 }
 
 fn stored(row: ai_usage_domain::usage_row::UsageRow) -> String {

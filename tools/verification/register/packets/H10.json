@@ -4,7 +4,8 @@
   "behaviours": [
     "What Claude Desktop says of its Sessions: what is kept of it, what is left out, and when its title names a Session in the report",
     "What Git says of the checkouts that Sessions worked in, and how it is asked",
-    "What GitHub says of pull requests, which ones it is asked about and as whom, what ends the questions, and that nobody is told a token"
+    "What GitHub says of pull requests, which ones it is asked about and as whom, what ends the questions, and that nobody is told a token",
+    "What the page of tasks says of each: where it stands, what is next, since when it waits, and what its sources could not tell"
   ],
   "checks": [
     "H10.collection-desktop-registry",
@@ -14,9 +15,11 @@
     "H10.collection-pull-requests-refused",
     "H10.collection-pull-requests-too-slow",
     "H10.collection-pull-requests-without-gh",
+    "H10.web-work",
     "H10.detects-desktop-mutations",
     "H10.detects-checkout-mutations",
-    "H10.detects-pull-request-mutations"
+    "H10.detects-pull-request-mutations",
+    "H10.detects-work-mutations"
   ],
   "data": [],
   "forbiddenEffects": [

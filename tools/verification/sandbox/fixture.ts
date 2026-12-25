@@ -13,6 +13,8 @@ const FixtureFile = Schema.Struct({
   content: Schema.String,
   /** How `content` spells bytes that are no text. */
   encoding: Schema.optionalKey(Schema.Literal('base64')),
+  /** The identifiers in such bytes. They are given with the rest, where a text would show them, and not drawn. */
+  identifiers: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Modification time as a canonical UTC instant. Histories are ordered and selected by it. */
   modifiedAt: Schema.optionalKey(Schema.String),
 });
