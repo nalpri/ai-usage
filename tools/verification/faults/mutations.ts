@@ -23,6 +23,7 @@ import { RTK_MUTATIONS } from './rtk';
 import { SKILL_MUTATIONS } from './skills';
 import { STORE_MUTATIONS } from './store';
 import { WORK_MUTATIONS } from './work';
+import { WORK_COMMAND_MUTATIONS } from './work-commands';
 
 /** Every way in which an implementation is made to do otherwise than the reference. */
 export const MUTATIONS: readonly Mutation[] = [
@@ -50,4 +51,5 @@ export const MUTATIONS: readonly Mutation[] = [
   ...FILE_TRANSFER_MUTATIONS,
   ...WORK_MUTATIONS,
   ...REVIEW_MUTATIONS,
+  ...WORK_COMMAND_MUTATIONS,
 ];
