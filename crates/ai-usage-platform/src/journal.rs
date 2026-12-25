@@ -151,7 +151,7 @@ impl Console for Arc<Journal> {
         let is_waiting = |lines: &mut VecDeque<Line>| lines.iter().any(|line| line.is_event);
         let waited = self.has_changed.wait_timeout_while(self.lines(), patience, is_waiting);
         let (mut lines, _) = waited.unwrap_or_else(PoisonError::into_inner);
-        // The first one is being written, and stays for that.
+        // The first one is being written, and stays for that. It counts as lost, although it may still arrive.
         let left = lines.iter().filter(|line| line.is_event).count();
         let mut place = 0;
         lines.retain(|line| {
