@@ -17,6 +17,8 @@ use crate::sources::{RunFailure, RunResult};
 use crate::store::WriteError;
 
 pub(crate) const COMMAND: &str = "engine.command";
+/// RTK is asked what it saved. Its run tells the steps here.
+pub(crate) const ENRICHMENT: &str = "enrichment";
 pub(crate) const HANDOFF_CLEANUP: &str = "handoff.cleanup";
 pub(crate) const MIGRATION: &str = "migration";
 pub(crate) const PUBLICATION: &str = "publication";
@@ -40,6 +42,8 @@ const ERROR: &str = "Error";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Trigger {
     Cadence,
+    /// Another source changed what this one adds to.
+    Dependency,
     Detection,
     /// Somebody asked for it.
     Manual,
@@ -49,6 +53,7 @@ impl Trigger {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Cadence => "cadence",
+            Self::Dependency => "dependency",
             Self::Detection => "detection",
             Self::Manual => "manual",
         }
@@ -234,6 +239,21 @@ pub(crate) fn end_run(mut event: Execution, result: &RunResult, data_generation:
     };
     if let Some(generation) = data_generation {
         event.note("publicationDataGeneration", generation);
+    }
+    event.end(outcome, cause);
+}
+
+/// The same run in the event of its own that RTK has. What it counted is in the other one.
+pub(crate) fn end_enrichment(mut event: Execution, result: &RunResult) {
+    let (outcome, cause, failure) = match result {
+        Ok(report) if report.warnings.is_empty() => (Outcome::Success, None, None),
+        Ok(_) | Err(RunFailure::InputGone) => (Outcome::Degraded, None, None),
+        Err(RunFailure::Failed(cause)) => (Outcome::Failure, Some(*cause), Some("source-run-error")),
+        Err(RunFailure::TimedOut) => (Outcome::TimedOut, None, Some("source-timeout")),
+        Err(RunFailure::Stopped) => (Outcome::Interrupted, None, None),
+    };
+    if let Some(failure) = failure {
+        event.note("failureKind", failure);
     }
     event.end(outcome, cause);
 }

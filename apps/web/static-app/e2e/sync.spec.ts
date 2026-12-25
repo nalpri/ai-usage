@@ -3,13 +3,15 @@ import { expect, type Page } from '@playwright/test';
 import { ENGINES } from './machine';
 import { quietMachineTest as test } from './machine-test';
 import { answersReader } from './quiet-page';
-import { staticSessions } from './report-fixture';
+import { fileOfAnotherMachine, staticSessions } from './report-fixture';
 import { IS_CURRENT_APPLICATION } from './web-program';
 
 /** Longer than two probes of an engine that left, and than the first waits of a page before it asks again. */
 const SOON_ENOUGH = { timeout: 45_000 };
 const ASKS_FOR_MACHINES = /\/sync[/.]fleet\b/;
+const TWO_SESSIONS = /Stored sessions\s*2\b/;
 const FOUR_SESSIONS = /Stored sessions\s*4\b/;
+const IMPORT_OF_A_FILE = /^Import Drop a merge file here/;
 const FILE_OF_MACHINE_ONE = /^ai-usage-machine-one-\d{4}-\d\d-\d\dT[\d-]+Z\.json$/;
 const SAID_OF_FOUR = /^Exported ai-usage-machine-one-.+\.json: 4 rows, /;
 
@@ -19,6 +21,20 @@ const machines = (page: Page) => page.getByRole('region', { name: 'Machine fleet
 const named = (page: Page, name: string) => machines(page).getByRole('heading', { exact: true, level: 3, name });
 const rename = (page: Page) => machines(page).getByRole('button', { exact: true, name: 'Rename' });
 const field = (page: Page) => machines(page).getByRole('textbox', { name: 'Machine label' });
+
+const preview = (page: Page) => page.getByRole('status').filter({ hasText: 'Review merge import' });
+
+/** Chooses the file of the other machine, with the keyboard as far as the browser's own window. */
+const bring = async (page: Page, file: Buffer): Promise<void> => {
+  const button = page.getByRole('button', { name: IMPORT_OF_A_FILE });
+  await expect(button).toBeEnabled(SOON_ENOUGH);
+  const chooser = page.waitForEvent('filechooser');
+  await button.focus();
+  await page.keyboard.press('Enter');
+  await (await chooser).setFiles({ buffer: file, mimeType: 'application/json', name: 'machine-two.json' });
+  await expect(preview(page)).toContainText('machine-two.json · 2 rows', SOON_ENOUGH);
+  await expect(preview(page)).toContainText('From Machine two');
+};
 
 /** With the keyboard alone, as far as the field with the name of the machine. */
 const beginToRename = async (page: Page, label: string): Promise<void> => {
@@ -70,6 +86,36 @@ for (const kind of ENGINES) {
       await page.reload();
       await expect(named(page, 'Study desk')).toBeVisible();
       await expect(named(page, 'Machine one')).toHaveCount(0);
+    });
+
+    test('the history of another machine is shown first, and comes in when it is confirmed', async ({
+      machine,
+      page,
+    }) => {
+      const file = fileOfAnotherMachine(new Date());
+      await machine.createStore();
+      await machine.startEngine(kind);
+      await page.goto('/sync');
+      await answersReader(page);
+      await bring(page, file);
+      await expect(preview(page)).toContainText('2 inserted, 0 updated');
+      await expect(named(page, 'Machine two')).toHaveCount(0);
+
+      await page.getByRole('button', { exact: true, name: 'Confirm import' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('Imported usage: 2 changed, 0 unchanged.')).toBeVisible(SOON_ENOUGH);
+      await expect(preview(page)).toHaveCount(0);
+      await page.reload();
+      await answersReader(page);
+      const taken = machines(page).getByRole('article').filter({ hasText: 'Machine two' });
+      await expect(taken).toContainText(TWO_SESSIONS);
+
+      await bring(page, file);
+      await expect(preview(page)).toContainText('0 inserted, 0 updated, 2 unchanged');
+      await page.getByRole('button', { exact: true, name: 'Cancel' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(preview(page)).toHaveCount(0);
+      await expect(taken).toContainText(TWO_SESSIONS);
     });
   });
 }

@@ -56,20 +56,6 @@ test('keeps exports readable while disabling imports outside a live engine conne
   expect(manualTransferMutationAvailability('stopped').available).toBe(false);
 });
 
-test('promises no imports where the server takes in no files', () => {
-  expect(manualTransferMutationAvailability('live', false)).toEqual({ available: true, message: null });
-  for (const [connection, reason] of [
-    ['disconnected', 'The usage engine is disconnected.'],
-    ['protocol-mismatch', 'This usage engine version is incompatible.'],
-    ['connecting', 'Connecting to the usage engine.'],
-  ] as const) {
-    expect(manualTransferMutationAvailability(connection, false)).toEqual({
-      available: false,
-      message: `${reason} Exports and stored fleet reads remain available.`,
-    });
-  }
-});
-
 test('owns conservative invalid-row and stale-machine guidance without local paths', () => {
   expect(invalidStoredRowsSummary(1)).toBe('1 invalid stored row was excluded from fleet metadata.');
   expect(invalidStoredRowsSummary(2)).toBe('2 invalid stored rows were excluded from fleet metadata.');

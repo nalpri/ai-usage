@@ -10,7 +10,6 @@
 //!
 //! What it says of Skills is not read yet.
 
-mod database;
 mod fields;
 mod layout;
 mod reading;
@@ -29,11 +28,11 @@ use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use self::database::{Files, Unread};
 use self::reading::{Reading, UnknownTypes};
 use self::repository::versions_of;
 use self::session::Session;
 use crate::cache::{CacheTrouble, FileCache, Method};
+use crate::foreign_database::{self, Files, Unread};
 use crate::input::{HistoryError, Stamp, go_on};
 use crate::jsonl::ReadLimits;
 use crate::local_git::Repositories;
@@ -170,7 +169,7 @@ impl Pass {
         for (kind, path) in &databases {
             go_on(cancellation).map_err(|fault| fault.at(path))?;
             let reading = reading_of(path, &mut cache, now, |path| {
-                let records = database::read(path, cancellation, |connection| reading::read(connection, zone))?;
+                let records = foreign_database::read(path, cancellation, |connection| reading::read(connection, zone))?;
                 records.reading(now, cancellation)
             });
             // Whatever failed, it may have failed for that.
