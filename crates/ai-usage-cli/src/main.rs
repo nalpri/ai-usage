@@ -28,7 +28,7 @@ use std::process::ExitCode;
 use ai_usage_config::paths::RuntimePaths;
 use ai_usage_control::identity::InstanceId;
 use ai_usage_platform::clock::Clock;
-use ai_usage_platform::event_log::{Console, EventLog, Origin, settings};
+use ai_usage_platform::event_log::{Console, EventLog, Origin, Outcome, settings};
 use ai_usage_platform::process::session;
 use ai_usage_platform::time_zone;
 use tokio::runtime::Builder;
@@ -152,7 +152,7 @@ fn event_log(directory: Option<PathBuf>, clock: Clock) -> EventLog {
 struct Nobody;
 
 impl Console for Nobody {
-    fn copy(&self, _: &str) -> bool {
+    fn copy(&self, _: &str, _: Outcome) -> bool {
         true
     }
 

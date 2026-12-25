@@ -71,6 +71,8 @@ pub enum Note {
     Flag(bool),
     Count(u64),
     Change(i64),
+    /// In milliseconds.
+    Took(Duration),
     Word(&'static str),
     Text(Text),
     Texts {
@@ -99,7 +101,7 @@ impl Note {
 
     fn is_cut(&self) -> bool {
         match self {
-            Self::Flag(_) | Self::Count(_) | Self::Change(_) | Self::Word(_) => false,
+            Self::Flag(_) | Self::Count(_) | Self::Change(_) | Self::Took(_) | Self::Word(_) => false,
             Self::Text(text) => text.is_cut(),
             Self::Texts { texts, is_cut } => *is_cut || texts.iter().any(Text::is_cut),
         }
@@ -109,6 +111,12 @@ impl Note {
 impl From<bool> for Note {
     fn from(flag: bool) -> Self {
         Self::Flag(flag)
+    }
+}
+
+impl From<Duration> for Note {
+    fn from(duration: Duration) -> Self {
+        Self::Took(duration)
     }
 }
 
@@ -136,6 +144,7 @@ impl Serialize for Note {
             Self::Flag(flag) => serializer.serialize_bool(*flag),
             Self::Count(count) => serializer.serialize_u64(*count),
             Self::Change(change) => serializer.serialize_i64(*change),
+            Self::Took(duration) => in_milliseconds(duration, serializer),
             Self::Word(word) => serializer.serialize_str(word),
             Self::Text(text) => text.serialize(serializer),
             Self::Texts { texts, is_cut: _ } => texts.serialize(serializer),
@@ -153,6 +162,10 @@ impl Notes {
             Some((_, known)) => *known = note,
             None => self.0.push((name, note)),
         }
+    }
+
+    fn get(&self, name: &str) -> Option<&Note> {
+        self.0.iter().find_map(|(known, note)| (*known == name).then_some(note))
     }
 
     fn is_empty(&self) -> bool {
@@ -253,6 +266,11 @@ impl Execution {
         self.steps.step(name)
     }
 
+    /// For whoever does a part of it elsewhere.
+    pub fn within(&self) -> Within {
+        self.steps.clone()
+    }
+
     pub fn end(mut self, outcome: Outcome, cause: Option<Cause>) {
         self.ended = Some((outcome, cause));
     }
@@ -291,7 +309,7 @@ impl Drop for Execution {
                 writing.add(line);
             }
             if let Some(copy) = copy {
-                log.journal.add(&copy);
+                log.journal.add(&copy, outcome);
             }
         }
     }
@@ -515,8 +533,8 @@ struct Losses {
 
 /// Where a program says something while it works, such as its standard error. Nothing here waits.
 pub trait Console: Send + Sync {
-    /// Takes the lines of an event, and answers with `false` when there is no room for them.
-    fn copy(&self, lines: &str) -> bool;
+    /// Takes the lines of an event that ended so, and answers with `false` when there is no room for them.
+    fn copy(&self, lines: &str, outcome: Outcome) -> bool;
 
     /// Takes a line about the log.
     fn say(&self, line: &str);
@@ -531,8 +549,8 @@ struct Journal {
 }
 
 impl Journal {
-    fn add(&self, copy: &str) {
-        if !self.console.copy(copy) {
+    fn add(&self, copy: &str, outcome: Outcome) {
+        if !self.console.copy(copy, outcome) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -759,7 +777,7 @@ mod tests {
     use super::*;
 
     impl<Say: Fn(&str) -> bool + Send + Sync> Console for Say {
-        fn copy(&self, lines: &str) -> bool {
+        fn copy(&self, lines: &str, _: Outcome) -> bool {
             self(lines)
         }
 

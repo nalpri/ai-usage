@@ -12,7 +12,7 @@ use std::{fmt, thread};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::aside::aside;
-use crate::event_log::Console;
+use crate::event_log::{Console, Outcome};
 
 /// The lines that may wait for whoever reads them.
 const WAITING: usize = 256;
@@ -138,7 +138,7 @@ fn last_patience(output: impl AsFd) -> Duration {
 
 /// Where the log of events is copied.
 impl Console for Arc<Journal> {
-    fn copy(&self, lines: &str) -> bool {
+    fn copy(&self, lines: &str, _: Outcome) -> bool {
         self.add(true, &lines)
     }
 
@@ -242,7 +242,7 @@ mod tests {
             let answers = answers.into_iter();
             let journal = Journal::writing_to(Broken { answers, said });
             for line in ["first", "second", "third"] {
-                assert!(journal.copy(line));
+                assert!(journal.copy(line, Outcome::Success));
             }
             journal.finish();
             let heard: Vec<u8> = heard.try_iter().flatten().collect();
@@ -258,7 +258,7 @@ mod tests {
         let journal = Journal::writing_to(Unread { held, said });
         let line = |index: usize| format!("line {index}\n");
         for index in 0..10_000 {
-            assert_eq!(journal.copy(line(index).trim_end()), index < WAITING);
+            assert_eq!(journal.copy(line(index).trim_end(), Outcome::Success), index < WAITING);
         }
         // The end of the process does not wait for ever either.
         journal.wait(LAST_LINE);
@@ -275,7 +275,7 @@ mod tests {
     fn the_last_line_is_written_before_the_end() {
         let (mut read, write) = io::pipe().unwrap();
         let journal = Journal::writing_to(write);
-        assert!(journal.copy("the last line"));
+        assert!(journal.copy("the last line", Outcome::Success));
         journal.finish();
         assert!(journal.lines().is_empty());
         let mut said = [0; 13];
