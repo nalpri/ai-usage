@@ -2,7 +2,7 @@ import type { Scenario } from '../replay/replay';
 import { eachSaid, nobodyIsToldASecret } from './pull-request-looks';
 import { sharedCases } from './shared-cases';
 import { TOKENS } from './synthetic-github';
-import { askedTwice, followedIn, linksOf, saying, waitsIn } from './work-followed';
+import { askedTwice, followedIn, linksOf, notProven, saying, waitsIn } from './work-followed';
 import { LATER_REVIEWS, REVIEWS } from './work-reviews';
 
 const WAITS = 'waiting 2, for a review';
@@ -11,9 +11,6 @@ const ENDED = 'following 3';
 const reviewed = (decision: string, at: string, before: string, seenAt: string): string =>
   `following (Pull request review ${decision}; source updated at 2026-07-${at}:00.000Z; ` +
   `previous ${before} observed at 2026-07-${seenAt}:00.000Z)`;
-const notProven = (waits: number) => ({
-  'pull-request-wait-unproven': `Stored observations cannot prove a new review decision for ${waits} identified waits; they remain waiting.`,
-});
 const { madeIn, toldFrom } = followedIn('work-reviews');
 
 export const workPullRequestWaits: Scenario = askedTwice({
@@ -34,6 +31,7 @@ export const workPullRequestWaits: Scenario = askedTwice({
         'Waits, and it was merged a minute before': [WAITS, WAITS],
         // What is merged is not what these wait for.
         'Waits for one that somebody took away': [WAITS, WAITS],
+        'Waits for one that is merged, on another machine': [WAITS, WAITS],
         'Waits for somebody, and has one that is merged': ['waiting 2', 'waiting 2'],
         // The first run ends these. That one of them needs a review again does not make its task wait.
         'Waits for one that is merged': [ENDED, ENDED],
@@ -41,6 +39,7 @@ export const workPullRequestWaits: Scenario = askedTwice({
         'Waits, and is merged as it is seen': [ENDED, ENDED],
         'Waits, and is reviewed as it is seen': [ENDED, ENDED],
         'Waits, and the last look failed': [ENDED, ENDED],
+        'Waits, and the last look told of the same review': [ENDED, ENDED],
         'Waits, and was seen as it began': [ENDED, ENDED],
         'Waits, and was seen to be merged': [ENDED, ENDED],
         'Waits, and was seen when it changed': [ENDED, ENDED],
@@ -77,6 +76,8 @@ export const workPullRequestWaits: Scenario = askedTwice({
           'Waits, and the clock of GitHub is ahead: link-added @feat/number-39 (Head branch of #39)',
           'Waits, and the last look failed: link-added @feat/number-59 (Head branch of #59)',
           `Waits, and the last look failed: wait-satisfied #59, ${reviewed('APPROVED', '14T18:30', 'REVIEW_REQUIRED', '14T10:00')}`,
+          'Waits, and the last look told of the same review: link-added @feat/number-66 (Head branch of #66)',
+          `Waits, and the last look told of the same review: wait-satisfied #66, ${reviewed('APPROVED', '14T18:30', 'REVIEW_REQUIRED', '14T09:00')}`,
           'Waits, and was seen as it began: link-added @feat/number-38 (Head branch of #38)',
           `Waits, and was seen as it began: wait-satisfied #38, ${reviewed('APPROVED', '14T18:30', 'REVIEW_REQUIRED', '13T12:00')}`,
           'Waits, and was seen to be merged: wait-satisfied #37, following ' +
@@ -115,7 +116,7 @@ export const workPullRequestWaits: Scenario = askedTwice({
     },
     {
       // One of them cannot be looked at any more.
-      expected: { first: saying('10:05', 22, 1, notProven(2)), later: saying('10:10', 17, 1, notProven(4)) },
+      expected: { first: saying('10:05', 23, 1, notProven(2)), later: saying('10:10', 18, 1, notProven(4)) },
       id: 'work.pull-request-waits/what-a-run-says',
       project: eachSaid,
     },

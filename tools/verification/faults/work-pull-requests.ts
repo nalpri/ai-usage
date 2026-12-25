@@ -43,7 +43,7 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       to: 'if (branchHolder !== null && !(seed.routingJiraKey && jiraKeyFollowers(db, input.machineId, seed.routingJiraKey).open.length > 0) &&',
     },
     id: 'a-ticket-says-more-than-a-branch',
-    invariants: ['which-tasks-they-belong-to'],
+    invariants: ['what-is-told-of-a-new-task', 'which-tasks-they-belong-to'],
     parity: { 'parity.stored': BOTH },
     scenario: workPullRequests,
   },
@@ -132,7 +132,7 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
     fault: { file: WAITS, from: 'item.value !== fact.value &&\n', kind: 'source', to: '' },
     id: 'the-same-review-is-another-one',
     invariants: ['what-a-run-says', 'which-end', 'why-they-end'],
-    parity: { 'parity.result': ['later'], 'parity.stored': ['later'] },
+    parity: { 'parity.result': ['later'], 'parity.stored': BOTH },
     scenario: workPullRequestWaits,
   },
   {
@@ -257,14 +257,14 @@ export const WORK_PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
   },
   {
     fault: {
-      file: STORE,
-      from: "      result.truncated ||= validated(typeof stats.full === 'number' ? stats.full : null, 'full thread count') > 0;\n",
+      file: SOURCE,
+      from: '  ...categories.wait,\n  ...categories.declaration,\n',
       kind: 'source',
-      to: '',
+      to: '  ...categories.declaration,\n  ...categories.wait,\n',
     },
-    id: 'a-task-without-room-is-not-told',
+    id: 'a-session-is-told-before-a-wait',
     invariants: ['what-a-run-says'],
-    parity: { 'parity.result': BOTH, 'parity.stored': BOTH },
+    parity: { 'parity.result': BOTH },
     scenario: workPullRequests,
   },
   {

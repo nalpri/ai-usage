@@ -11,6 +11,7 @@ import {
   linkOfTask,
   merged,
   milestones,
+  OTHER,
   pull,
   pullKey,
   task,
@@ -49,14 +50,23 @@ export const BEFORE_REVIEWS: readonly Write[] = [
   ...waiting(62, 'Waits, and is merged as it is seen'),
   ...waiting(41, 'Waits, and was seen when it changed'),
   unreviewed(41),
+  // The one before had the request first, and gets its branch.
   ...task({
     changes: [review(41, july(14, '10:00'))],
+    createdAt: july(12, '12:00'),
     links: [pullKey(41)],
     number: 56,
     title: 'Waits for the same one since it was reviewed',
   }),
   ...waiting(42, 'Waits, and was never seen'),
   ...waiting(43, 'Waits for one that is merged'),
+  ...task({
+    changes: [review(43)],
+    links: [pullKey(43)],
+    machine: OTHER,
+    number: 76,
+    title: 'Waits for one that is merged, on another machine',
+  }),
   ...waiting(44, 'Waits since it was merged'),
   ...waiting(55, 'Waits, and it was merged a minute before'),
   ...waiting(58, 'Waits, and it is merged by a clock that is ahead'),
@@ -80,6 +90,10 @@ export const BEFORE_REVIEWS: readonly Write[] = [
   ...waiting(60, 'Waits, and was seen with its review'),
   unreviewed(60),
   pull(60, { observedAt: july(14, '12:00'), reviewDecision: 'APPROVED', updatedAt: july(14, '11:00') }),
+  // This one was approved before the look that did not know it yet, and something else changed since.
+  ...waiting(66, 'Waits, and the last look told of the same review'),
+  unreviewed(66),
+  pull(66, { observedAt: july(14, '10:00'), reviewDecision: 'APPROVED', updatedAt: july(14, '08:00') }),
   ...task({ links: [issueKey('SHOP-47')], number: 47, title: 'Waits for the request of a task in it' }),
   ...task({ links: [issueKey('SHOP-47'), pullKey(51)], number: 48, title: 'Is in a task that waits' }),
   combined(47, [48], 'SHOP-47', july(13)),
@@ -128,6 +142,7 @@ export const REVIEWS: Files = {
   ...seen(61, { reviewDecision: 'APPROVED', updatedAt: '2026-07-15T10:05:00Z' }),
   ...seen(62, mergedAt('2026-07-15T10:05:00Z')),
   ...seen(63, { reviewDecision: 'COMMENTED' }),
+  ...seen(66, { reviewDecision: 'APPROVED' }),
 };
 /**
  * What GitHub says after five minutes. There is another review of one now, and a first one of four. One review is what it

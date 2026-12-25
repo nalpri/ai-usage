@@ -77,6 +77,9 @@ export const waitsIn = (observation: Observation): Readonly<Record<string, reado
 export const MANY_BRANCHES = {
   'work-branches-truncated': 'Some branches exceeded the bounded branch reconciliation.',
 };
+export const notProven = (waits: number) => ({
+  'pull-request-wait-unproven': `Stored observations cannot prove a new review decision for ${waits} identified waits; they remain waiting.`,
+});
 /** What a run says that asked about so many requests. The run that is stored has nothing about branches. */
 export const saying = (
   time: string,

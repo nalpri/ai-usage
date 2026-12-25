@@ -3,7 +3,17 @@ import { pick, type Row, rowsOf } from './projections';
 import { eachSaid, nobodyIsToldASecret } from './pull-request-looks';
 import { sharedCases } from './shared-cases';
 import { TOKENS } from './synthetic-github';
-import { askedTwice, followedIn, linksOf, MANY_BRANCHES, saying, shortly, titlesIn, waitsIn } from './work-followed';
+import {
+  askedTwice,
+  followedIn,
+  linksOf,
+  MANY_BRANCHES,
+  notProven,
+  saying,
+  shortly,
+  titlesIn,
+  waitsIn,
+} from './work-followed';
 import { LATER_REQUESTS, NOTING_SESSIONS, REQUESTS, TILL } from './work-found';
 
 const caseId = (name: string): string => `work.pull-requests/${name}`;
@@ -25,6 +35,7 @@ const LONG_TITLE = `é${'t'.repeat(198)}\u{fffd}`;
 /** The branches of what is found, and the Sessions that noted it, do not tell of everything. */
 const NOT_SURE = {
   ...MANY_BRANCHES,
+  ...notProven(1),
   'declared-sessions-truncated':
     'Some declared session links could not be read or exceeded the read or attachment limits.',
   'work-thread-identity-uncertain':
@@ -46,16 +57,14 @@ export const workPullRequests: Scenario = askedTwice({
           '#2 declared',
           '@SHOP-11 declared',
           '@again/SHOP-11 declared',
-          '@other/SHOP-11 declared',
           'SHOP-11 declared',
         ]),
         // Somebody took its branch away from the task that had it.
         '#13': made('About 13', ['#13 origin']),
         // A ticket that two follow is of neither. A branch of small letters is another one.
         '#14': made('About 14', ['#14 origin', '@SHOP-14 declared']),
-        // A branch that names two tickets is of neither, though somebody follows one of them. Yet another request finds
-        // the task by the other one.
-        '#16': made('About 16', ['#16 origin', '#18 declared', '@SHOP-16/SHOP-10 declared', '@fix/SHOP-16 declared']),
+        // A branch that names two tickets is of neither, though somebody follows one of them.
+        '#16': made('About 16', ['#16 origin', '@SHOP-16/SHOP-10 declared']),
         // No ticket has the number 0.
         '#19': made('About 19', ['#19 origin', '@SHOP-0/paint declared']),
         // Somebody who is asked for a review does not work on the branch, nor on its ticket.
@@ -111,13 +120,13 @@ export const workPullRequests: Scenario = askedTwice({
         'Has the branch, and is a task of its own again: link-added Session 33',
         'Has the branch, and is a task of its own again: link-added Session 34',
         'Has the request, and not its Session: link-added Session 37',
-        'Has the same request: link-added Session 37',
+        'Has the same request, and waits for its review: link-added Session 37',
         'Is made of a branch: link-added #60 (Head branch change-60)',
         'Keeps another task: link-added #49',
         'Keeps another task: link-added #52 (Head branch change-52)',
         'Keeps another task: link-added #61 (Head branch names SHOP-47)',
         `Keeps another task: link-added @${'b'.repeat(255)} (Head branch of #49)`,
-        'Keeps another task: link-added @feat/number-51 (Head branch of #51)',
+        // Nobody could look at the request of this one.
         'Keeps another task: link-added Session 51',
         'Waits, and has the branch, which names a ticket: link-added #24 (Head branch SHOP-24/change)',
         'Waits, and has two tickets: link-added #7 (Head branch names SHOP-9)',
@@ -131,12 +140,10 @@ export const workPullRequests: Scenario = askedTwice({
       expected: [
         ...[11, 13, 14, 16, 19, 21, 22, 27, 35, 36, 6, 8].map((number) => `About ${number}: created, following`),
         'About 11: link-added #15 (Head branch names SHOP-11)',
-        'About 11: link-added #2 (Head branch names SHOP-11)',
+        // The task has the branch since it was made.
+        'About 11: link-added #2 (Head branch SHOP-11)',
         'About 11: link-added @again/SHOP-11 (Head branch of #15)',
-        'About 11: link-added @other/SHOP-11 (Head branch of #2)',
         'About 11: link-added SHOP-11 (Head branch names SHOP-11)',
-        'About 16: link-added #18 (Head branch names SHOP-16)',
-        'About 16: link-added @fix/SHOP-16 (Head branch of #18)',
         'About 36: link-added SHOP-38 (Head branch names SHOP-38)',
         ...[21, 35, 36, 6, 8].map((number) => `About ${number}: link-added Session ${number}`),
         'Paint the shop: created, following',
@@ -148,8 +155,9 @@ export const workPullRequests: Scenario = askedTwice({
       project: (observation) => toldFrom(observation, 'first', true),
     },
     {
-      // Nobody can look at what these wait for, and a request that they get does not end it.
+      // Nobody can look at what two of these wait for, and a request that they get does not end it.
       expected: {
+        'Has the same request, and waits for its review': ['waiting 2, for a review', 'waiting 2, for a review'],
         'Waits, and has the branch, which names a ticket': ['waiting 2', 'waiting 2'],
         'Waits, and has two tickets': ['waiting 2', 'waiting 2'],
       },
@@ -161,9 +169,16 @@ export const workPullRequests: Scenario = askedTwice({
       // gets it. Everything else was there, and a task keeps the title that it has.
       expected: [
         0,
-        1,
-        ['Has the Session of a request that nobody can see yet, and room for it alone: link-added #56'],
-        [],
+        4,
+        [
+          'Has the Session of a request that nobody can see yet, and room for it alone: link-added #56',
+          'Keeps another task: link-added @feat/number-51 (Head branch of #51)',
+        ],
+        // Yet another request finds the task by one of its two tickets, although the last look at the first one failed.
+        [
+          'About 16: link-added #18 (Head branch names SHOP-16)',
+          'About 16: link-added @fix/SHOP-16 (Head branch of #18)',
+        ],
         [],
       ],
       id: caseId('nothing-is-made-twice'),
@@ -179,7 +194,7 @@ export const workPullRequests: Scenario = askedTwice({
       ],
     },
     {
-      expected: { first: saying('10:05', 40, 3, NOT_SURE), later: saying('10:10', 40, 0, NOT_SURE) },
+      expected: { first: saying('10:05', 40, 5, NOT_SURE), later: saying('10:10', 40, 1, NOT_SURE) },
       id: caseId('what-a-run-says'),
       project: eachSaid,
     },
