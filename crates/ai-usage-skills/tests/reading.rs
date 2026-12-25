@@ -10,8 +10,9 @@ use std::process::Command;
 use ai_usage_platform::clock::Clock;
 use ai_usage_skills::diagnostic::Diagnostic;
 use ai_usage_skills::library::Library;
+use ai_usage_skills::markdown::{self, FieldKind, FieldValue};
 use ai_usage_skills::name::SkillName;
-use ai_usage_skills::project::RuntimeDirectory;
+use ai_usage_skills::project::{Invocation, Placement, RuntimeDirectory};
 use ai_usage_skills::projection::ProjectionState;
 use ai_usage_skills::settings::Settings;
 use serde_json::{Value, json};
@@ -138,6 +139,108 @@ fn a_skill_is_read_up_to_two_hundred_entries() {
 }
 
 #[test]
+fn directories_that_nobody_reads_with_the_skill_count_too() {
+    let person = Person::new();
+    person.write("library/skills/large/SKILL.md", WHOLE);
+    for index in 0..197 {
+        person.write(&format!("library/skills/large/more/{index}.md"), "word");
+    }
+    for ignored in ["node_modules", ".git"] {
+        fs::create_dir(person.at("library/skills/large").join(ignored)).unwrap();
+    }
+    let snapshot = person.library().snapshot().unwrap();
+    assert_eq!(codes(&snapshot.diagnostics), ["SkillFileLimitExceeded"]);
+}
+
+#[test]
+fn a_skill_that_is_read_in_part_has_the_tokens_of_its_text_alone() {
+    let person = Person::new();
+    person.write("library/skills/one/SKILL.md", WHOLE);
+    for index in 0..20 {
+        person.write(&format!("library/skills/one/{index}.md"), "some words");
+    }
+    fs::create_dir(person.at("library/skills/one/closed")).unwrap();
+    fs::set_permissions(person.at("library/skills/one/closed"), Permissions::from_mode(0o000)).unwrap();
+    let snapshot = person.library().snapshot().unwrap();
+    // So that it goes with the others.
+    fs::set_permissions(person.at("library/skills/one/closed"), Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(codes(&snapshot.diagnostics), ["UnreadableSkillDirectory"]);
+    assert_eq!(snapshot.skills[0].token_count.references, 0);
+}
+
+#[test]
+fn the_fields_that_programs_know_are_told_from_the_others() {
+    let known = [
+        "agent",
+        "allowed-tools",
+        "argument-hint",
+        "arguments",
+        "background",
+        "compatibility",
+        "context",
+        "disable-model-invocation",
+        "disallowed-tools",
+        "effort",
+        "hooks",
+        "license",
+        "metadata",
+        "model",
+        "paths",
+        "shell",
+        "user-invocable",
+        "when_to_use",
+    ];
+    let kind_of = |field: &str| {
+        let (manifest, _) = markdown::parse(&name("one"), &format!("---\n{field}: x\n---\n"));
+        manifest.fields[0].kind
+    };
+    for field in known {
+        assert_eq!(kind_of(field), FieldKind::KnownExtension, "{field}");
+    }
+    for field in ["name", "description"] {
+        assert_eq!(kind_of(field), FieldKind::Standard, "{field}");
+    }
+    assert_eq!(kind_of("backgrounds"), FieldKind::UnknownExtension);
+}
+
+#[test]
+fn what_is_blank_is_what_javascript_takes_for_it() {
+    let value_of = |text: &str| {
+        let (manifest, _) = markdown::parse(&name("one"), &format!("---\ndescription:{text}\n---\n"));
+        manifest.fields[0].value.clone()
+    };
+    for blank in ["\u{feff}", "\u{a0}"] {
+        assert_eq!(value_of(blank), FieldValue::List(Vec::new()), "{blank:?}");
+    }
+    for text in ["\u{85}", "\u{200b}"] {
+        assert_eq!(value_of(text), FieldValue::Text(text.to_owned()), "{text:?}");
+    }
+}
+
+#[test]
+fn what_is_wrong_is_told_from_the_library_to_the_targets() {
+    let person = Person::new();
+    person.write("library/skills/one/SKILL.md", "Text");
+    person.write("library/.skill-tracker/state.json", "[]");
+    person.write("file", "");
+    let target = |name: &str| json!({"enabled": true, "kind": "custom", "path": person.text(name), "scope": "system"});
+    let library = person.library_with(json!({
+        "sourceRepoPath": person.text("library"),
+        "targets": {"zulu": target("none"), "alpha": target("file/below")},
+    }));
+    assert_eq!(
+        codes(&library.snapshot().unwrap().diagnostics),
+        [
+            "InvalidSourceState",
+            "MissingSkillDescription",
+            "UnreadableTarget",
+            "MissingTarget",
+            "MissingTarget"
+        ]
+    );
+}
+
+#[test]
 fn a_threshold_is_reached_by_the_tokens_that_it_names() {
     let person = Person::new();
     person.write("library/skills/one/SKILL.md", WHOLE);
@@ -172,6 +275,39 @@ fn a_project_is_read_up_to_five_hundred_entries() {
     };
     assert_eq!(project.observations.len(), 500);
     assert_eq!(codes(&project.diagnostics), ["ProjectSkillEntryLimitExceeded"]);
+}
+
+#[test]
+fn a_link_to_the_project_or_to_all_skills_is_no_skill_of_the_project() {
+    let person = Person::new();
+    person.write("project/SKILL.md", WHOLE);
+    person.write("library/skills/SKILL.md", WHOLE);
+    person.write(
+        "project/.claude/skills/twice/SKILL.md",
+        "---\ndescription: x\ndisable-model-invocation: false\ndisable-model-invocation: true\n---\n",
+    );
+    symlink("../..", person.at("project/.claude/skills/whole")).unwrap();
+    symlink(person.at("library/skills"), person.at("project/.claude/skills/all")).unwrap();
+    fs::create_dir(person.at("project/.agents")).unwrap();
+    symlink("..", person.at("project/.agents/skills")).unwrap();
+    let project = person.library().project_inventories(&[]).unwrap().remove(0);
+    let found: Vec<_> = project
+        .observations
+        .iter()
+        .map(|skill| (skill.name.as_str(), skill.placement, skill.invocation))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("all", Placement::ExternalSymlink, Invocation::Auto),
+            ("twice", Placement::OwnedDirectory, Invocation::Manual),
+            ("whole", Placement::ExternalSymlink, Invocation::Auto),
+        ]
+    );
+    assert_eq!(
+        codes(&project.diagnostics).last(),
+        Some(&"ExternalProjectSkillDirectoryNotScanned")
+    );
 }
 
 #[test]
@@ -248,6 +384,10 @@ fn no_link_leads_out_of_the_library() {
         let refused = library.markdown(&name(skill)).unwrap_err();
         assert_eq!(refused.to_string(), "skill markdown not found", "{skill}");
     }
+    symlink(person.at("library"), person.at("alias")).unwrap();
+    let by_link = person.library_with(json!({"sourceRepoPath": person.text("alias"), "targets": {}}));
+    let read = by_link.markdown(&name("real")).unwrap();
+    assert_eq!(read.path, person.text("alias/skills/real/SKILL.md"));
     let read = library.markdown(&name("same")).unwrap();
     assert_eq!(
         (read.content.as_str(), read.path),

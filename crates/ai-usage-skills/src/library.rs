@@ -107,7 +107,8 @@ pub struct ProjectMarkdownDocument {
 
 /// The library of a person and the places it is linked into, by the settings of one moment.
 ///
-/// Every call blocks, for as long as ten seconds when another process works on the same files.
+/// Every call blocks. For each Skill that another process works on it waits up to ten seconds, and for others in this
+/// process as long as they take.
 pub struct Library {
     settings: Settings,
     home: String,

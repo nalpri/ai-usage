@@ -296,7 +296,7 @@ fn ms_of(time: SystemTime) -> i64 {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::path::Path;
     use std::process::Command;
 
@@ -370,6 +370,49 @@ mod tests {
     }
 
     #[test]
+    fn nobody_else_reads_a_lock() {
+        let place = Place::new();
+        let mode = alone(&place.directory(), NAME, &clock(), || {
+            Ok::<_, LockError>(place.lock().metadata()?.permissions().mode())
+        });
+        assert_eq!(mode.unwrap() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_lock_begins_when_it_is_taken() {
+        let place = Place::new();
+        let now = clock().now().to_string();
+        fs::write(place.lock(), said("another-host", 1, &now, &now)).unwrap();
+        let (created, free) = thread::scope(|scope| {
+            let free = scope.spawn(|| {
+                thread::sleep(Duration::from_millis(100));
+                let free = Instant::from(clock().now());
+                fs::remove_file(place.lock()).unwrap();
+                free
+            });
+            let line = alone(&place.directory(), NAME, &clock(), || {
+                Ok::<_, LockError>(fs::read_to_string(place.lock())?)
+            });
+            let created = Said::parse(&line.unwrap()).unwrap().created.unwrap();
+            (created, free.join().unwrap())
+        });
+        assert!(created >= free, "{created:?} {free:?}");
+    }
+
+    #[test]
+    fn what_cannot_be_read_as_a_lock_is_held() {
+        let place = Place::new();
+        let much_later = clock().now() + jiff::SignedDuration::from_hours(1);
+        fs::write(place.lock(), "").unwrap();
+        fs::set_permissions(place.lock(), fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(!place.is_taken_over(much_later));
+        fs::remove_file(place.lock()).unwrap();
+        fs::create_dir(place.lock()).unwrap();
+        assert!(!place.is_taken_over(much_later));
+        assert!(place.lock().exists());
+    }
+
+    #[test]
     fn a_lock_goes_with_work_that_fails() {
         let place = Place::new();
         let failed = alone(&place.directory(), NAME, &clock(), || Err::<(), _>(LockError::TimedOut));
@@ -382,7 +425,8 @@ mod tests {
         let place = Place::new();
         let lines = alone(&place.directory(), NAME, &clock(), || {
             let first = fs::read_to_string(place.lock())?;
-            let deadline = Moment::now() + Duration::from_secs(5);
+            // After that long it could be taken over.
+            let deadline = Moment::now() + Duration::from_millis(LEASE_MS.unsigned_abs());
             loop {
                 let line = fs::read_to_string(place.lock())?;
                 if line != first || Moment::now() > deadline {

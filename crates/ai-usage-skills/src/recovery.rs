@@ -38,7 +38,7 @@ pub(crate) type Sync<'a> = &'a dyn Fn(&Directory) -> io::Result<()>;
 pub(crate) enum Recovery {
     /// No rest of an edit is there any more.
     Ready,
-    /// Something is there that no edit leaves.
+    /// Something is there that does not fit together, so a person has to look.
     Blocked,
 }
 
@@ -270,7 +270,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::io::Write as _;
-    use std::os::unix::fs::{MetadataExt as _, symlink};
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
     use std::path::Path;
     use std::rc::Rc;
 
@@ -305,6 +305,16 @@ mod tests {
     }
 
     impl Planted {
+        /// Whether the new text has its name, so that the old one is in the claim alone.
+        fn is_published(&self) -> bool {
+            let mut entries = self.entries.iter();
+            entries.any(|entry| entry.path == MARKDOWN && entry.same.as_ref().is_some_and(|other| other != CLAIM))
+        }
+
+        fn claim(&self) -> Option<&str> {
+            self.entries.iter().find(|entry| entry.path == CLAIM)?.text.as_deref()
+        }
+
         fn place(&self) -> tempfile::TempDir {
             let place = tempfile::tempdir().unwrap();
             for entry in &self.entries {
@@ -419,31 +429,66 @@ mod tests {
         }
     }
 
+    /// The name of the text is synced right before the first file goes.
     #[test]
-    fn a_journal_that_somebody_changes_meanwhile_stays_with_its_files() {
-        let mut blocked = 0;
+    fn nothing_goes_when_somebody_else_is_at_work_meanwhile() {
+        /// What somebody does, and whether that stops the recovery once the new text was published or not.
+        type Act = (fn(&Path), fn(bool) -> bool);
+        let another_edit = |place: &Path| {
+            let journal = place.join(JOURNAL);
+            let text = fs::read_to_string(&journal).unwrap_or_default();
+            fs::write(&journal, text.replace("an-edit", "another-edit")).unwrap();
+        };
+        let another_file = |place: &Path| {
+            fs::write(place.join("new"), "theirs").unwrap();
+            fs::rename(place.join("new"), place.join(MARKDOWN)).unwrap();
+        };
+        let more_in_the_old_file = |place: &Path| fs::write(place.join(CLAIM), "theirs").unwrap();
+        // The last two are nobody's loss as long as the text has its name again, or the new one has it already.
+        let acts: [Act; 3] = [
+            (another_edit, |_| true),
+            (another_file, |is_published| !is_published),
+            (more_in_the_old_file, |is_published| is_published),
+        ];
+        let mut blocked = [0; 3];
         for planted in all().iter().filter(|planted| planted.is_ready) {
-            let place = planted.place();
-            let journal = place.path().join(JOURNAL);
-            if !journal.exists() {
-                continue;
-            }
-            let there = RefCell::new(None);
-            let changing = |directory: &Directory| {
-                let text = fs::read_to_string(&journal).unwrap();
-                fs::write(&journal, text.replace("an-edit", "another-edit")).unwrap();
-                there.replace(Some(contents(place.path())));
-                directory.sync()
-            };
-            let recovery = recover(&opened(place.path()), &changing).unwrap();
-            // Without a claim nothing has to last before something goes.
-            if let Some(there) = there.into_inner() {
-                assert_eq!(recovery, Recovery::Blocked, "{planted:?}");
-                assert_eq!(contents(place.path()), there, "{planted:?}");
-                blocked += 1;
+            for ((act, blocks), blocked) in acts.iter().zip(&mut blocked) {
+                let place = planted.place();
+                let there = RefCell::new(None);
+                let sync = |directory: &Directory| {
+                    act(place.path());
+                    there.replace(Some(contents(place.path())));
+                    directory.sync()
+                };
+                let recovery = recover(&opened(place.path()), &sync).unwrap();
+                // Without a claim nothing has to last before something goes.
+                let Some(there) = there.into_inner() else {
+                    continue;
+                };
+                if blocks(planted.is_published()) {
+                    assert_eq!(recovery, Recovery::Blocked, "{planted:?}");
+                    assert_eq!(contents(place.path()), there, "{planted:?}");
+                    *blocked += 1;
+                } else {
+                    assert_eq!(recovery, Recovery::Ready, "{planted:?}");
+                    assert!(texts(place.path()).keys().eq(planted.left.keys()), "{planted:?}");
+                }
             }
         }
-        assert!(blocked > 5, "{blocked}");
+        assert!(blocked.iter().all(|blocked| *blocked > 0), "{blocked:?}");
+    }
+
+    #[test]
+    fn what_does_not_fit_together_is_not_even_synced() {
+        for planted in all().iter().filter(|planted| !planted.is_ready) {
+            let place = planted.place();
+            let fail = |_: &Directory| Err(io::Error::other("the disk is gone"));
+            assert_eq!(
+                recover(&opened(place.path()), &fail).unwrap(),
+                Recovery::Blocked,
+                "{planted:?}"
+            );
+        }
     }
 
     /// Whoever has the file open does not see that its name was taken, and saves into it. Once the last name is gone, nothing
@@ -502,9 +547,11 @@ mod tests {
                 }
                 let left = texts(place.path());
                 assert_eq!(left[MARKDOWN], "theirs", "before change {changes}: {planted:?}");
-                // Nobody else has the old text as long as nothing was published.
-                if recovery == Recovery::Blocked && planted.left[MARKDOWN] == "the old text\n" {
-                    assert_eq!(left[CLAIM], "the old text\n", "before change {changes}: {planted:?}");
+                if let Some(claim) = planted.claim()
+                    && !planted.is_published()
+                {
+                    assert_eq!(recovery, Recovery::Blocked, "before change {changes}: {planted:?}");
+                    assert_eq!(left[CLAIM], claim, "before change {changes}: {planted:?}");
                 }
             }
         }
@@ -530,6 +577,105 @@ mod tests {
             Recovery::Ready
         );
         assert!(!claim.exists());
+    }
+
+    #[test]
+    fn what_nobody_may_read_blocks_a_recovery() {
+        const TEMPORARY: &str = ".SKILL.md.ai-usage.an-edit.tmp";
+        let (old, new) = ("the old text", "the new text");
+        let journal = |phase: &str| {
+            json!({
+                "baseSha256": Digest::of(old.as_bytes()),
+                "newSha256": Digest::of(new.as_bytes()),
+                "operationId": "an-edit",
+                "phase": phase,
+                "tempName": TEMPORARY,
+                "version": 1,
+            })
+            .to_string()
+        };
+        for (closed, files) in [
+            (
+                JOURNAL,
+                vec![(MARKDOWN, old.to_owned()), (JOURNAL, journal("prepared"))],
+            ),
+            (CLAIM, vec![(MARKDOWN, old.to_owned()), (CLAIM, old.to_owned())]),
+            (
+                CLAIM,
+                vec![
+                    (MARKDOWN, new.to_owned()),
+                    (CLAIM, old.to_owned()),
+                    (JOURNAL, journal("published")),
+                ],
+            ),
+            (
+                TEMPORARY,
+                vec![
+                    (CLAIM, old.to_owned()),
+                    (TEMPORARY, new.to_owned()),
+                    (JOURNAL, journal("claimed")),
+                ],
+            ),
+        ] {
+            let place = tempfile::tempdir().unwrap();
+            for (name, text) in &files {
+                fs::write(place.path().join(name), text).unwrap();
+            }
+            fs::set_permissions(place.path().join(closed), fs::Permissions::from_mode(0o000)).unwrap();
+            let recovery = recover(&opened(place.path()), &Directory::sync).unwrap();
+            assert_eq!(recovery, Recovery::Blocked, "{closed}: {files:?}");
+            assert_eq!(
+                fs::read_dir(place.path()).unwrap().count(),
+                files.len(),
+                "{closed}: {files:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_text_that_nobody_reads_whole_blocks_a_recovery() {
+        for (size, expected) in [(262_144, Recovery::Ready), (262_145, Recovery::Blocked)] {
+            let place = tempfile::tempdir().unwrap();
+            let old = "x".repeat(size);
+            fs::write(place.path().join(MARKDOWN), &old).unwrap();
+            let journal = json!({
+                "baseSha256": Digest::of(old.as_bytes()),
+                "newSha256": Digest::of(b"the new text"),
+                "operationId": "an-edit",
+                "phase": "prepared",
+                "tempName": ".SKILL.md.ai-usage.an-edit.tmp",
+                "version": 1,
+            });
+            fs::write(place.path().join(JOURNAL), journal.to_string()).unwrap();
+            assert_eq!(
+                recover(&opened(place.path()), &Directory::sync).unwrap(),
+                expected,
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_journal_is_read_up_to_its_limit() {
+        for (size, expected) in [(4096, Recovery::Ready), (4097, Recovery::Blocked)] {
+            let place = tempfile::tempdir().unwrap();
+            fs::write(place.path().join(MARKDOWN), "the old text").unwrap();
+            let journal = json!({
+                "baseSha256": Digest::of(b"the old text"),
+                "newSha256": Digest::of(b"the new text"),
+                "operationId": "an-edit",
+                "phase": "prepared",
+                "tempName": ".SKILL.md.ai-usage.an-edit.tmp",
+                "version": 1,
+            })
+            .to_string();
+            fs::write(place.path().join(JOURNAL), format!("{journal:size$}")).unwrap();
+            assert_eq!(
+                recover(&opened(place.path()), &Directory::sync).unwrap(),
+                expected,
+                "{size}"
+            );
+        }
     }
 
     #[test]

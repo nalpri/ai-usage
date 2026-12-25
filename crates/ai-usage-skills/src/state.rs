@@ -245,6 +245,43 @@ mod tests {
     }
 
     #[test]
+    fn an_origin_is_told_where_the_library_is_and_in_the_order_of_javascript() {
+        let library = Library::with(r#"{"version":1,"skillEnabledByName":{},"skillOriginByName":{"on":3,"1":"here"}}"#);
+        let elsewhere = tempfile::tempdir().unwrap();
+        let link = elsewhere.path().join("link");
+        symlink(library.path(), &link).unwrap();
+        let (_, diagnostics) = load(link.to_str().unwrap());
+        // A name that is a number comes first, wherever it stands.
+        let names: Vec<_> = diagnostics.iter().map(|found| found.skill_name.clone()).collect();
+        assert_eq!(names, [None, Some(name("on"))]);
+        let file = library.file().canonicalize().unwrap();
+        for found in diagnostics {
+            assert_eq!(found.path.as_deref(), file.to_str());
+        }
+
+        fs::write(library.file(), "[]").unwrap();
+        let (_, diagnostics) = load(link.to_str().unwrap());
+        let file = link.join(DIRECTORY).join(FILE);
+        assert_eq!(diagnostics[0].path.as_deref(), file.to_str());
+    }
+
+    #[test]
+    fn origins_that_are_null_are_wrong_and_a_version_is_a_number() {
+        let state = r#"{"version":1.0,"skillEnabledByName":{"off":false},"skillOriginByName":null}"#;
+        let (state, diagnostics) = Library::with(state).load();
+        assert!(!state.is_enabled(&name("off")));
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].0, "InvalidSkillOriginMetadata");
+    }
+
+    #[test]
+    fn a_state_is_read_up_to_its_limit() {
+        let state = r#"{"version":1,"skillEnabledByName":{"off":false}}"#;
+        let (state, diagnostics) = Library::with(&(state.to_owned() + &" ".repeat(1_048_576 - state.len()))).load();
+        assert_eq!((state.is_enabled(&name("off")), diagnostics.len()), (false, 0));
+    }
+
+    #[test]
     fn no_link_leads_to_a_state() {
         let elsewhere = Library::with(r#"{"version":1,"skillEnabledByName":{"off":false}}"#);
         let expected = vec![(
