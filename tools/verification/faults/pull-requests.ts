@@ -18,6 +18,7 @@ const DETECTION = 'packages/usage-engine-runtime/src/source-adapters.ts';
 /** Every action in which `gh` is asked about pull requests that somebody follows, and those that store something. */
 const ASKED = ['first', 'later', 'enable'];
 const STORED = ['first', 'later', 'disable', 'disabled', 'enable', 'switched off'];
+const FOLLOWING = STORED.slice(1);
 /** The same of what GitHub refuses. */
 const REFUSED = ['signed out', 'rejected', 'offline', 'at once again', 'still offline', 'set back'];
 const REFUSALS_STORED = REFUSED.filter((action) => action !== 'at once again');
@@ -118,6 +119,7 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
       'what-cannot-be-told',
       'what-github-says',
       'which-are-asked-about',
+      'who-asked',
     ],
     parity: { 'parity.calls': ASKED, 'parity.result': ['later', 'enable'], 'parity.stored': STORED },
     scenario: collectionPullRequests,
@@ -314,8 +316,75 @@ export const PULL_REQUEST_MUTATIONS: readonly Mutation[] = [
     },
     id: 'silent-gh-is-asked-again',
     invariants: ['it-is-not-waited-for'],
-    parity: { 'parity.calls': ['asked'], 'parity.stored': ['asked'] },
+    parity: { 'parity.calls': ['asked'], 'parity.stored': ['asked', 'asked as others'] },
     scenario: collectionPullRequestsTooSlow,
+  },
+  {
+    fault: {
+      file: LOOK,
+      from: "return { haltsRun: true, message: 'gh timed out during",
+      kind: 'source',
+      to: "return { haltsRun: false, message: 'gh timed out during",
+    },
+    id: 'silent-reason-does-not-end-the-questions',
+    invariants: ['it-is-not-waited-for'],
+    parity: { 'parity.calls': ['asked as others'], 'parity.stored': ['asked as others'] },
+    scenario: collectionPullRequestsTooSlow,
+  },
+  {
+    fault: {
+      file: LOOK,
+      from: 'statusCheckRollup: Schema.optional(Schema.NullOr(Schema.Array(Schema.Unknown)))',
+      kind: 'source',
+      to: 'statusCheckRollup: Schema.optional(Schema.Array(Schema.Unknown))',
+    },
+    id: 'commit-that-nobody-checks-is-refused',
+    invariants: ['what-github-says'],
+    parity: { 'parity.stored': STORED },
+    scenario: collectionPullRequests,
+  },
+  {
+    fault: {
+      file: LOOK,
+      from: 'complete: reviews.complete && timeline.complete',
+      kind: 'source',
+      to: 'complete: timeline.complete',
+    },
+    id: 'more-reviews-than-are-read-make-a-whole-history',
+    invariants: ['what-became-of-them'],
+    parity: { 'parity.stored': STORED },
+    scenario: collectionPullRequests,
+  },
+  {
+    fault: {
+      file: LOOK,
+      from: '        observation: {\n          accountLabel: context.accountLabel,',
+      kind: 'source',
+      to: "        observation: {\n          accountLabel: context.accountLabel ?? 'active',",
+    },
+    id: 'login-in-use-has-a-name',
+    invariants: ['who-asked'],
+    parity: { 'parity.stored': FOLLOWING },
+    scenario: collectionPullRequests,
+  },
+  {
+    fault: {
+      file: SOURCE,
+      from: '    host: link.host.trim().toLowerCase(),',
+      kind: 'source',
+      to: "    host: 'github.com',",
+    },
+    id: 'same-number-on-another-host-is-the-same-one',
+    invariants: [
+      'in-which-order',
+      'what-a-run-says',
+      'what-became-of-them',
+      'what-github-says',
+      'which-are-asked-about',
+      'who-asked',
+    ],
+    parity: { 'parity.calls': ASKED, 'parity.result': ASKED, 'parity.stored': STORED },
+    scenario: collectionPullRequests,
   },
   {
     fault: {

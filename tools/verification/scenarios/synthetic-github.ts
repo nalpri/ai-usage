@@ -11,7 +11,7 @@ export const APPLES = 'synthetic-orchard/apples';
 /** What `gh` gives of each login. Nobody else may be told, and no program may find it among its arguments. */
 export const TOKENS = {
   active: 'synthetic-token-of-the-active-login',
-  farmer: 'synthetic-token-of-farmer',
+  Farmer: 'synthetic-token-of-farmer',
   gardener: 'synthetic-token-of-gardener',
 } as const;
 
@@ -21,7 +21,7 @@ type Members = Readonly<Record<string, JsonValue>>;
 const CONFIGURATION = '.config/ai-usage/config.json';
 const ACCOUNTS: readonly Members[] = [
   { ghUser: 'gardener', host: 'github.com', owner: 'synthetic-gardens' },
-  { ghUser: 'farmer', host: 'github.com', owner: 'synthetic-fields' },
+  { ghUser: 'Farmer', host: 'github.com', owner: 'synthetic-fields' },
   // The first login of an owner is the one that asks.
   { ghUser: 'nobody', host: 'github.com', owner: 'Synthetic-Gardens' },
   { ghUser: 'gardener', host: 'github.com', owner: 'synthetic-greenhouse' },
@@ -113,6 +113,15 @@ const context = (state: string): Members => ({
   targetUrl: 'https://example.com/status',
 });
 
+const address = (number: number, repository = POND): string => `https://github.com/${repository}/pull/${number}`;
+const listed = (repository: string, number: number): Members => ({
+  isDraft: false,
+  number,
+  repository: { name: repository.split('/')[1] ?? '', nameWithOwner: repository },
+  title: `About ${number}`,
+  updatedAt: '2026-07-14T18:30:00Z',
+  url: address(number, repository),
+});
 /** What one of the three searches of an owner finds, as `gh search prs` prints it. */
 export const found = (
   owner: string,
@@ -122,14 +131,7 @@ export const found = (
 ): Files =>
   said(
     `${owner}/${search}.json`,
-    numbers.map((number) => ({
-      isDraft: false,
-      number,
-      repository: { name: repository.split('/')[1] ?? '', nameWithOwner: repository },
-      title: `About ${number}`,
-      updatedAt: '2026-07-14T18:30:00Z',
-      url: `https://github.com/${repository}/pull/${number}`,
-    })),
+    numbers.map((number) => listed(repository, number)),
   );
 
 /** What the engine adds to the environment of `gh`, what it hands on, and what it keeps for itself. */
@@ -157,7 +159,7 @@ export const readingGithub: ToolBehaviour = {
   answers: [
     told({ asked: ['auth', 'token', '--user', 'gardener'], code: 1, stdoutOf: '/work/gh/signed-out' }),
     told({ asked: ['auth', 'token', '--user', 'gardener'], stdout: `${TOKENS.gardener}\n` }),
-    told({ asked: ['auth', 'token', '--user', 'farmer'], stdout: `${TOKENS.farmer}\n` }),
+    told({ asked: ['auth', 'token', '--user', 'Farmer'], stdout: `${TOKENS.Farmer}\n` }),
     told({ asked: ['auth', 'token', '--hostname'], stdout: `${TOKENS.active}\n` }),
     told({ asked: ['search', 'prs'], code: 1, stdoutOf: '/work/gh/<argument after --owner>/failed.json' }),
     told({ asked: ['--author=@me'], stdoutOf: '/work/gh/<argument after --owner>/mine.json' }),
@@ -197,7 +199,6 @@ const linking = (number: number, at: string, addresses: readonly string[]): File
   const links = addresses.map((prUrl) => ({ prUrl, sessionId: id, timestamp: at, type: 'pr-link' }));
   return claudeFile(`${id}.jsonl`, claudeLines([claudeAnswer(id, call), ...links]), at);
 };
-const address = (number: number, repository = POND): string => `https://github.com/${repository}/pull/${number}`;
 
 /** Numbers of pull requests that nobody can look at, each for another reason. */
 export const FAILING = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
@@ -225,7 +226,7 @@ const linked = (prNumber: number, own: boolean, host = 'github.com'): Members =>
   state: 'OPEN',
 });
 export const DESKTOP_SESSIONS: Files = {
-  ...file(session('merging', { prs: [linked(21, true), linked(22, false), linked(23, false, 'git.example.com')] }), 10),
+  ...file(session('merging', { prs: [linked(21, true), linked(22, false), linked(31, false, 'git.example.com')] }), 10),
   ...file(session('closing', { lastActivityAt: TWO_WEEKS, prs: [linked(24, true)] }), 1),
   ...file(session('older', { lastActivityAt: TWO_WEEKS - 1, prs: [linked(25, true)] }), 1),
 };
@@ -235,7 +236,7 @@ const LONG_TITLE = `é${'t'.repeat(254)}\u{1f331} and more`;
 
 export const FIRST: Files = {
   ...configuration(configured()),
-  ...found('synthetic-gardens', 'mine', POND, [1, 2]),
+  ...found('synthetic-gardens', 'mine', POND, [1, 2, 6]),
   ...found('synthetic-gardens', 'asked', POND, [3]),
   // Whoever is asked by name is in the search for the team too.
   ...found('synthetic-gardens', 'team', POND, [3, 4]),
@@ -282,6 +283,17 @@ export const FIRST: Files = {
   }),
   // GitHub does not say what became of it.
   ...shown(POND, 4, { mergeStateStatus: 'DIRTY', mergeable: 'CONFLICTING', reviewDecision: 'REVIEW_REQUIRED' }),
+  // As many threads as GitHub gives at once, more reviews than that, and no commit that anything could check.
+  ...shown(POND, 6, { statusCheckRollup: null }),
+  ...known(6, {
+    reviews: {
+      nodes: Array.from({ length: 50 }, (_, index) =>
+        review('CHANGES_REQUESTED', index === 0 ? null : 'first-reviewer', `2026-07-11T08:00:${10 + index}Z`),
+      ),
+      totalCount: 51,
+    },
+    threads: { nodes: threadsOf(0, 100) },
+  }),
   ...shown(BARLEY, 41, { statusCheckRollup: [run('COMPLETED', 'ACTION_REQUIRED'), context('SUCCESS')] }),
   ...known(41),
   ...shown(POND, 21, {
@@ -325,7 +337,7 @@ export const FIRST: Files = {
 
 /**
  * Two are merged now, and of one of these GitHub still does not say what became of it. Another one is no longer shown. Each
- * login finds one more: the newest of the followed ones is asked about first, and which of those that were found together
+ * login finds one more, and the one of the login in use is shown to it: the newest of the followed ones is asked about first, and which of those that were found together
  * comes before the others is left to chance.
  */
 export const LATER: Files = {
@@ -348,13 +360,16 @@ export const LATER: Files = {
   ...known(5),
   ...shown(BARLEY, 42, { statusCheckRollup: [context('EXPECTED')] }),
   ...known(42),
+  ...shown(APPLES, 32),
+  ...known(32),
 };
 export const NO_LONGER_SHOWN = ['<work>/gh/2.json'];
 
 export const SIGNED_OUT: Files = said('signed-out', '');
 export const REJECTED: Files = {
-  ...said('synthetic-gardens/failed.json', about('403')),
-  ...said('synthetic-fields/mine.json', { items: [] }),
+  // It tells people why, and nothing else.
+  ...said('synthetic-gardens/failed.json', ''),
+  ...said('synthetic-fields/mine.json', [listed(BARLEY, 43), { ...listed(BARLEY, 44), url: address(44) }]),
   ...said('rejected', ''),
   ...said('rejected.json', about('401')),
 };
@@ -388,25 +403,48 @@ export const OFFLINE: Files = {
 export const NO_LONGER_REJECTED = ['<work>/gh/synthetic-gardens/failed.json'];
 export const NO_LONGER_OFFLINE = ['<work>/gh/offline'];
 
-/** It never answers whoever searches for what a login was asked to review, nor whoever wants to see one of its own. */
+/** Pull requests of an owner that has this login. Somebody worked on two of the first owner. */
+const slowly = (ghUser: string, repository: string): Members => ({
+  ghUser,
+  host: 'github.com',
+  owner: repository.split('/')[0] ?? '',
+});
+export const SLOW: Files = {
+  ...configuration({ github: { accounts: [slowly('nobody', APPLES), slowly('gardener', POND)] } }),
+  ...linking(1, '2026-07-14T09:01:07.123Z', [
+    address(32, APPLES),
+    address(33, APPLES),
+    `https://git.example.com/${POND}/pull/23`,
+  ]),
+  ...found('synthetic-gardens', 'mine', POND, [1, 2]),
+};
+/** Those of the first owner are asked about as the login in use from now on, and the second owner is another one. */
+export const SLOW_AS_OTHERS: Files = {
+  ...configuration({ github: { accounts: [slowly('Farmer', BARLEY)] } }),
+  ...found('Synthetic-Fields', 'mine', BARLEY, [41, 42]),
+  ...found('Synthetic-Fields', 'asked', BARLEY, []),
+  ...found('Synthetic-Fields', 'team', BARLEY, []),
+  ...shown(BARLEY, 41),
+};
+/**
+ * It never gives the token of one login, and answers another one neither its second search nor what its first pull request
+ * looks like. Later it says neither why it does not show a pull request nor what became of another one.
+ */
 export const slowGithub: ToolBehaviour = {
   answers: [
-    { asked: ['auth', 'token'], stdout: `${TOKENS.active}\n` },
-    {
-      asked: ['--author=@me'],
-      stdout: JSON.stringify(
-        [1, 2].map((number) => ({
-          isDraft: false,
-          number,
-          repository: { name: 'pond', nameWithOwner: POND },
-          title: `About ${number}`,
-          updatedAt: '2026-07-14T18:30:00Z',
-          url: address(number),
-        })),
-      ),
-    },
-    { asked: ['search', 'prs'], stays: true, stdout: '[' },
-    { asked: ['pr', 'view'], stays: true, stdout: '{' },
+    told({ asked: ['auth', 'token', '--user', 'nobody'], stays: true }),
+    told({ asked: ['auth', 'token', '--user', 'gardener'], stdout: `${TOKENS.gardener}\n` }),
+    told({ asked: ['auth', 'token', '--user', 'Farmer'], stdout: `${TOKENS.Farmer}\n` }),
+    told({ asked: ['auth', 'token'], stdout: `${TOKENS.active}\n` }),
+    told({ asked: ['--author=@me'], stdoutOf: '/work/gh/<argument after --owner>/mine.json' }),
+    told({ asked: ['user-review-requested:@me'], stdoutOf: '/work/gh/<argument after --owner>/asked.json' }),
+    told({ asked: ['--review-requested=@me'], stdoutOf: '/work/gh/<argument after --owner>/team.json' }),
+    told({ asked: ['search', 'prs'], stays: true, stdout: '[' }),
+    told({ asked: ['view', '32'], code: 1 }),
+    told({ asked: ['view', '41'], stdoutOf: '/work/gh/41.json' }),
+    told({ asked: ['view', '42'], code: 1, stdout: 'No default remote repository\n' }),
+    told({ asked: ['pr', 'view'], stays: true, stdout: '{' }),
+    told({ asked: ['api'], stays: true, stdout: '{' }),
   ],
   kind: 'script',
 };

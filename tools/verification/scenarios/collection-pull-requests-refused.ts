@@ -10,7 +10,6 @@ import {
   eachSaid,
   keptOf,
   LEFT_TO_CHANCE,
-  NOT_FOUND,
   nobodyIsToldASecret,
   OTHER_HOST,
   outcomesIn,
@@ -59,16 +58,16 @@ const upTo = (first: number, count: number): readonly number[] =>
   Array.from({ length: count }, (_, index) => first + index);
 
 /** Those of Desktop and, of the report, as many as there is place for. The login of all of them is the one of `4`. */
-const MANY = [...upTo(60, 20), ...upTo(80, 12)];
+const MANY = [...upTo(60, 20), ...upTo(80, 11)];
 const NO_TOKEN = 'unauthenticated: not attempted: gh has no stored token for gardener on github.com';
 /** One of each login is asked about, in vain, and no other one is. */
 const IN_VAIN = {
-  farmer: { refused: '42', searched: ALL_SEARCHES, seen: '42' },
+  Farmer: { refused: '42', searched: ALL_SEARCHES, seen: '42' },
   gardener: { refused: '5', searched: ALL_SEARCHES, seen: '5' },
   null: EVERY_LOGIN,
 };
 /** While no Session names one of an owner that has no login. */
-const NOBODY_ELSE = { secrets: 'farmer farmer gardener gardener' };
+const NOBODY_ELSE = { secrets: 'Farmer Farmer gardener gardener' };
 const truncated = (candidates: number) => ({
   's-truncated': `Observed 40 of ${candidates} candidate pull requests; additional search results may be omitted.`,
 });
@@ -79,17 +78,20 @@ export const collectionPullRequestsRefused: Scenario = {
     {
       expected: {
         // The other login and the one in use are asked as before.
-        'signed out': { ...each([2, 3, 4, 5, ...MANY], NO_TOKEN), 23: OTHER_HOST, 32: NOT_FOUND },
+        'signed out': {
+          ...each([2, 3, 4, 5, 6, ...MANY], NO_TOKEN),
+          '23 of git.example.com': OTHER_HOST,
+        },
         rejected: {
-          ...each([2, 3, 4, 41, ...MANY], `unauthenticated: not attempted: ${REJECTION}`),
+          ...each([2, 3, 4, 6, 41, ...MANY], `unauthenticated: not attempted: ${REJECTION}`),
           ...each([5, 42], `unauthenticated: ${REJECTION}`),
-          23: OTHER_HOST,
+          '23 of git.example.com': OTHER_HOST,
           32: 'unauthenticated: gh reported that authentication is required (exit 4)',
         },
         offline: {
-          ...each([2, 3, 4, 41, ...MANY], `network: not attempted: ${SILENCE}`),
+          ...each([2, 3, 4, 6, 41, ...MANY], `network: not attempted: ${SILENCE}`),
           ...each([5, 42], `network: ${SILENCE}`),
-          23: OTHER_HOST,
+          '23 of git.example.com': OTHER_HOST,
           32: `network: ${SILENCE}`,
         },
       },
@@ -100,23 +102,23 @@ export const collectionPullRequestsRefused: Scenario = {
     {
       expected: {
         first: {
-          farmer: { searched: ALL_SEARCHES, seen: '41', told: '41' },
-          gardener: { searched: ALL_SEARCHES, seen: '1 2 3 4', told: '1 2 3 4' },
+          Farmer: { searched: ALL_SEARCHES, seen: '41', told: '41' },
+          gardener: { searched: ALL_SEARCHES, seen: '1 2 3 4 6', told: '1 2 3 4 6' },
           null: NOBODY_ELSE,
         },
         later: {
-          farmer: { searched: ALL_SEARCHES, seen: '41 42', told: '41 42' },
-          gardener: { refused: '2', searched: ALL_SEARCHES, seen: '1 2 3 4 5', told: '1 3 4 5' },
+          Farmer: { searched: ALL_SEARCHES, seen: '41 42', told: '41 42' },
+          gardener: { refused: '2', searched: ALL_SEARCHES, seen: '1 2 3 4 5 6', told: '1 3 4 5 6' },
           null: NOBODY_ELSE,
         },
         'signed out': {
-          active: { refused: '32', seen: '32' },
-          farmer: { searched: ALL_SEARCHES, seen: '41 42', told: '41 42' },
+          active: { seen: '32', told: '32' },
+          Farmer: { searched: ALL_SEARCHES, seen: '41 42', told: '41 42' },
           null: EVERY_LOGIN,
         },
         rejected: {
           active: { seen: '32' },
-          farmer: { refused: '42', searched: '--author=@me', seen: '42' },
+          Farmer: { refused: '42', searched: '--author=@me', seen: '42' },
           gardener: { refused: '5', searched: '--author=@me', seen: '5' },
           null: EVERY_LOGIN,
         },
@@ -151,7 +153,7 @@ export const collectionPullRequestsRefused: Scenario = {
         // The first look at one instant stays, whatever a second one finds.
         32: [
           '10:02 synthetic-orchard/apples network',
-          '10:20 synthetic-orchard/apples not-found',
+          '10:20 synthetic-orchard/apples observed',
           '10:25 synthetic-orchard/apples unauthenticated',
           '10:30 synthetic-orchard/apples network',
           '10:40 synthetic-orchard/apples network',
@@ -170,30 +172,30 @@ export const collectionPullRequestsRefused: Scenario = {
     },
     {
       expected: {
-        first: told('10:00', 5, { observed: 5 }),
-        later: told('10:05', 7, { failed: 1, observed: 6 }),
+        first: told('10:00', 6, { observed: 6 }),
+        later: told('10:05', 8, { failed: 1, observed: 7 }),
         // A search that fails counts among those that could not be looked at.
         'signed out': told(
           '10:20',
           40,
-          { failed: 38, observed: 2, outcome_code: 'unauthenticated' },
-          { ...truncated(44), '-discovery-unauthenticated': 'gh has no stored account token' },
+          { failed: 37, observed: 3, outcome_code: 'unauthenticated' },
+          { ...truncated(45), '-discovery-unauthenticated': 'gh has no stored account token' },
         ),
         rejected: told(
           '10:25',
           40,
           { failed: 41 },
           {
-            ...truncated(44),
+            ...truncated(45),
             '-discovery-network': 'gh discovery network (exit 1)',
             '-discovery-invalid': 'gh returned an unexpected pull request search shape',
           },
         ),
-        offline: told('10:30', 40, { failed: 39 }, truncated(94)),
+        offline: told('10:30', 40, { failed: 39 }, truncated(95)),
         // At one instant nothing is written twice.
-        'at once again': { ...told('10:30', 40, {}, truncated(94)), run: [] },
-        'still offline': told('10:40', 40, { failed: 39 }, truncated(94)),
-        'set back': told('10:02', 40, { failed: 39 }, truncated(94)),
+        'at once again': { ...told('10:30', 40, {}, truncated(95)), run: [] },
+        'still offline': told('10:40', 40, { failed: 39 }, truncated(95)),
+        'set back': told('10:02', 40, { failed: 39 }, truncated(95)),
       },
       id: caseId('what-a-run-says'),
       project: eachSaid,

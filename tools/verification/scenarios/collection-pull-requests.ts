@@ -48,6 +48,8 @@ import {
   NO_LONGER_SHOWN,
   POND,
   readingGithub,
+  SLOW,
+  SLOW_AS_OTHERS,
   slowGithub,
   TOKENS,
 } from './synthetic-github';
@@ -201,6 +203,7 @@ export const collectionPullRequests: Scenario = {
           outcome_message: `${NO_THREADS}; ${NO_HISTORY}`,
           review_decision: 'REVIEW_REQUIRED',
         }),
+        6: shown(6, { unresolved_review_threads: 100 }),
         21: shown(21, { ...MERGED, checks_rollup: 'failure', merge_state_status: 'UNKNOWN', mergeable: 'UNKNOWN' }),
         22: shown(22, { ...MERGED, checks_rollup: 'failure', outcome_message: NO_HISTORY }),
         24: shown(24, { checks_rollup: 'failure', closed_at: '2026-07-14T18:00:00.000Z', state: 'CLOSED' }),
@@ -238,6 +241,14 @@ export const collectionPullRequests: Scenario = {
           ),
         },
         4: null,
+        6: {
+          complete: false,
+          items: Array.from(
+            { length: 50 },
+            (_, index) =>
+              `2026-07-11T08:00:${10 + index} changes-requested by ${index === 0 ? null : 'first-reviewer'}`,
+          ),
+        },
         21: { complete: true, items: [] },
         22: null,
         24: { complete: true, items: ['2026-07-14T18:00:00 closed by gardener'] },
@@ -263,15 +274,22 @@ export const collectionPullRequests: Scenario = {
         // Asked by name, although the search for the team finds it too.
         3: 'gardener review-requested github.com/synthetic-gardens/pond',
         4: 'gardener team-review-requested github.com/synthetic-gardens/pond',
+        6: 'gardener author github.com/synthetic-gardens/pond',
         ...each([...FAILING, 21, 22, 24, 28, 31], 'gardener null github.com/synthetic-gardens/pond'),
-        23: 'null null git.example.com/synthetic-gardens/pond',
+        '31 of git.example.com': 'null null git.example.com/synthetic-gardens/pond',
         32: `null null github.com/${APPLES}`,
-        41: `farmer author github.com/${BARLEY}`,
+        41: `Farmer author github.com/${BARLEY}`,
+        'shown to the login in use': `null null github.com/${APPLES}`,
       },
       id: caseId('who-asked'),
       project: (observation) =>
         Object.fromEntries(
-          Object.entries(foundIn(observation, 'first')).map(([number, row]) => [
+          [
+            ...Object.entries(foundIn(observation, 'first')),
+            ...observedIn(observation, 'later')
+              .filter(([, { account_label }]) => account_label === null)
+              .map(([, row]) => ['shown to the login in use', row] as const),
+          ].map(([number, row]) => [
             number,
             `${row.account_label} ${row.discovery_role} ${row.host}/${row.repository}`,
           ]),
@@ -290,7 +308,7 @@ export const collectionPullRequests: Scenario = {
           18: 'invalid: gh returned an unexpected pull request shape',
           19: 'invalid: gh output exceeded the size ceiling',
           20: 'invalid: gh returned an unexpected pull request shape',
-          23: OTHER_HOST,
+          '31 of git.example.com': OTHER_HOST,
           32: NOT_FOUND,
         },
         told: [NOTHING],
@@ -310,31 +328,31 @@ export const collectionPullRequests: Scenario = {
         nothing: { active: { searched: ALL_SEARCHES }, null: { secrets: 'of the login in use' } },
         first: {
           active: { refused: '32', seen: '32' },
-          farmer: { searched: ALL_SEARCHES, seen: '41', told: '41' },
+          Farmer: { searched: ALL_SEARCHES, seen: '41', told: '41' },
           gardener: {
             refused: '11 12 13 14 15 16',
             searched: ALL_SEARCHES,
-            seen: '1 2 3 4 11 12 13 14 15 16 17 18 19 20 21 22 24 28 31',
-            told: '1 2 3 4 21 22 24 28 31',
+            seen: '1 2 3 4 6 11 12 13 14 15 16 17 18 19 20 21 22 24 28 31',
+            told: '1 2 3 4 6 21 22 24 28 31',
           },
           null: EVERY_LOGIN,
         },
         // Nothing was known of what became of one that was merged, so that it is asked about once more.
         later: {
-          active: { refused: '32', seen: '32' },
-          farmer: { searched: ALL_SEARCHES, seen: '41 42', told: '41 42' },
+          active: { seen: '32', told: '32' },
+          Farmer: { searched: ALL_SEARCHES, seen: '41 42', told: '41 42' },
           gardener: {
             refused: '2',
             searched: ALL_SEARCHES,
-            seen: '1 2 3 4 5 21 22 31',
-            told: '1 3 4 5 21 22 31',
+            seen: '1 2 3 4 5 6 21 22 31',
+            told: '1 3 4 5 6 21 22 31',
           },
           null: EVERY_LOGIN,
         },
         enable: {
-          active: { refused: '32', seen: '32' },
-          farmer: { searched: ALL_SEARCHES, seen: '41 42', told: '41 42' },
-          gardener: { refused: '2', searched: ALL_SEARCHES, seen: '2 3 4 5 21 31', told: '3 4 5 21 31' },
+          active: { seen: '32', told: '32' },
+          Farmer: { searched: ALL_SEARCHES, seen: '41 42', told: '41 42' },
+          gardener: { refused: '2', searched: ALL_SEARCHES, seen: '2 3 4 5 6 21 31', told: '3 4 5 6 21 31' },
           null: EVERY_LOGIN,
         },
       },
@@ -344,9 +362,9 @@ export const collectionPullRequests: Scenario = {
     {
       expected: [
         // Those of Desktop, those of the report from its newest Session, and then what each login finds.
-        ...[21, 22, 24, 31, ...FAILING, 28, 1, 2, 3, 4],
+        ...[21, 22, 24, 31, ...FAILING, 28, 1, 2, 6, 3, 4],
         // The one that nobody is asked about, and those of the login in use and of the other one.
-        ...[23, 32, 41],
+        ...[31, 32, 41],
       ],
       id: caseId('in-which-order'),
       project: (observation) =>
@@ -360,7 +378,7 @@ export const collectionPullRequests: Scenario = {
           `api graphql -f query=${QUERY} -f owner=Synthetic-Fields -f name=barley -F number=41`,
           'api repos/synthetic-orchard/apples/pulls/32',
           'auth token --hostname github.com',
-          'auth token --user farmer --hostname github.com',
+          'auth token --user Farmer --hostname github.com',
           'auth token --user gardener --hostname github.com',
           `pr view 32 --repo ${APPLES} --json ${VIEWED}`,
           `pr view 41 --repo ${BARLEY} --json ${VIEWED}`,
@@ -369,12 +387,12 @@ export const collectionPullRequests: Scenario = {
           ),
         ],
         surroundings: [
-          ...['farmer', 'gardener', 'null'].map((login) => ({
+          ...['Farmer', 'gardener', 'null'].map((login) => ({
             ...SURROUNDINGS,
             GH_HOST: 'github.com',
             GH_TOKEN: login,
           })),
-          ...['active', 'farmer', 'gardener', 'null'].map((login) => ({
+          ...['Farmer', 'active', 'gardener', 'null'].map((login) => ({
             ...SURROUNDINGS,
             GH_HOST: null,
             GH_TOKEN: login,
@@ -412,10 +430,10 @@ export const collectionPullRequests: Scenario = {
     {
       expected: {
         nothing: told('10:00', 0, {}),
-        first: told('10:15', 22, { failed: 11, observed: 10 }),
-        later: told('10:20', 12, { failed: 2, observed: 9 }),
+        first: told('10:15', 23, { failed: 11, observed: 11 }),
+        later: told('10:20', 13, { failed: 1, observed: 11 }),
         disable: {
-          ...told('10:20', 0, { failed: 2, observed: 9 }),
+          ...told('10:20', 0, { failed: 1, observed: 11 }),
           availability: 'not-detected',
           message: 'Collection is disabled.',
           outcome: 'not-run',
@@ -423,13 +441,13 @@ export const collectionPullRequests: Scenario = {
           sessions: '<absent>',
         },
         disabled: {
-          ...told('10:20', 0, { failed: 2, observed: 9 }),
+          ...told('10:20', 0, { failed: 1, observed: 11 }),
           message: 'Collection is disabled.',
           outcome: 'not-run',
           reason: 'policy-disabled',
           sessions: '<absent>',
         },
-        enable: told('10:35', 10, { failed: 2, observed: 7 }),
+        enable: told('10:35', 11, { failed: 1, observed: 9 }),
         'switched off': {
           ...told('10:40', 0, { disabled: 1, message: SWITCHED_OFF }),
           availability: 'not-detected',
@@ -484,38 +502,86 @@ export const collectionPullRequests: Scenario = {
   undecided: Object.fromEntries(FOLLOWING.map((action) => [action, LEFT_TO_CHANCE])),
 };
 
-/** What a run stored of each pull request of a scenario with a single run. */
-const lookedAtIn = (observation: Observation): JsonValue =>
-  Object.fromEntries(
-    Object.entries(foundIn(observation, 'asked')).map(([number, { outcome, outcome_message }]) => [
-      number,
-      `${outcome}: ${outcome_message}`,
-    ]),
-  );
+const SILENT_SEARCH = { code: 'pull-request-discovery-timeout', message: 'gh discovery timed-out' };
+const NO_REASON = 'gh timed out during the follow-up REST read';
 
-/** A `gh` that does not answer. It is told to end after ten seconds, and its login is asked nothing more. */
+/**
+ * A `gh` that does not answer. It is told to end after ten seconds, and its login is asked nothing more, unless it only
+ * does not say what became of a pull request.
+ */
 export const collectionPullRequestsTooSlow: Scenario = {
   cases: [
     ...sharedCases('collection.pull-requests-too-slow'),
     {
       expected: {
-        asked: ['auth token', 'auth token', 'pr view 1', 'search prs', 'search prs user-review-requested:@me'],
-        found: { 1: 'timeout: gh timed out', 2: 'timeout: not attempted: gh timed out' },
-        said: told('10:00', 2, { failed: 3 }, { '-discovery-timeout': 'gh discovery timed-out' }),
+        asked: {
+          asked: {
+            gardener: { searched: '--author=@me user-review-requested:@me', seen: '1' },
+            null: { secrets: 'gardener gardener nobody nobody' },
+          },
+          'asked as others': {
+            active: { refused: '32', seen: '32' },
+            Farmer: { searched: ALL_SEARCHES, seen: '41 42', told: '41' },
+            null: { secrets: 'Farmer Farmer of the login in use' },
+          },
+        },
+        found: {
+          asked: {
+            1: 'timeout: gh timed out',
+            2: 'timeout: not attempted: gh timed out',
+            '23 of git.example.com': OTHER_HOST,
+            ...each([32, 33], 'timeout: not attempted: gh timed out while reading the account token'),
+          },
+          'asked as others': {
+            '23 of git.example.com': OTHER_HOST,
+            32: `timeout: ${NO_REASON}`,
+            33: `timeout: not attempted: ${NO_REASON}`,
+            41: 'observed: Review threads unavailable: gh timeout; Status history unavailable: gh timeout',
+            42: 'invalid: gh exited 1 with unexpected output',
+          },
+        },
+        said: {
+          asked: {
+            ...told('10:05', 5, { failed: 6, message: `${SILENT_SEARCH.message} ${SILENT_SEARCH.message}` }),
+            outcome: 'warning',
+            warnings: [SILENT_SEARCH, SILENT_SEARCH],
+          },
+          'asked as others': told('10:10', 5, { failed: 3, observed: 1 }),
+        },
       },
       id: 'collection.pull-requests-too-slow/it-is-not-waited-for',
       project: (observation) => ({
-        asked: recordOf(observation, 'asked').calls.map((call) => wordsOf(call).split(' --')[0] ?? ''),
-        found: lookedAtIn(observation),
-        said: saidOf(observation, 'asked'),
+        asked: askedIn(observation),
+        found: Object.fromEntries(
+          ['asked', 'asked as others'].map((action) => [
+            action,
+            Object.fromEntries(
+              Object.entries(foundIn(observation, action)).map(([number, { outcome, outcome_message }]) => [
+                number,
+                `${outcome}: ${outcome_message}`,
+              ]),
+            ),
+          ]),
+        ),
+        said: eachSaid(observation),
       }),
     },
+    nobodyIsToldASecret('collection.pull-requests-too-slow'),
   ],
   collects: [`collection.source/${SOURCE}`],
-  fixture: { files: machineFiles, id: 'collection.pull-requests-too-slow', tools: { gh: slowGithub }, version: 1 },
+  confidential: Object.values(TOKENS),
+  fixture: {
+    files: { ...machineFiles, ...SLOW },
+    id: 'collection.pull-requests-too-slow',
+    tools: { gh: slowGithub },
+    version: 1,
+  },
   id: 'collection.pull-requests-too-slow',
-  perform: async ({ play }) => {
-    await play('asked', asking(1, { command: 'run-source', sourceId: SOURCE }), pass(0));
+  perform: async ({ play, write }) => {
+    await play('histories', collecting(1, 'claude'), pass(0));
+    await play('asked', asking(2, { command: 'run-source', sourceId: SOURCE }), pass(1));
+    await write(SLOW_AS_OTHERS);
+    await play('asked as others', asking(3, { command: 'run-source', sourceId: SOURCE }), pass(2));
   },
 };
 
@@ -539,7 +605,7 @@ export const collectionPullRequestsWithoutGh: Scenario = {
         },
       },
       id: 'collection.pull-requests-without-gh/nothing-is-looked-at',
-      project: (observation) => ({ found: lookedAtIn(observation), said: saidOf(observation, 'asked') }),
+      project: (observation) => ({ found: foundIn(observation, 'asked'), said: saidOf(observation, 'asked') }),
     },
   ],
   collects: [`collection.source/${SOURCE}`],

@@ -16,11 +16,14 @@ export const LEFT_TO_CHANCE = [`${TABLE}.id`];
 /** Five minutes after the action before it. */
 export const pass = (number: number): string => new Date(Date.UTC(2026, 6, 15, 10, number * 5)).toISOString();
 
+/** The same number means another pull request on another host. */
+const nameOf = ({ host, number }: Row): string => (host === 'github.com' ? `${number}` : `${number} of ${host}`);
+
 /** What an action found of each pull request, by its number. */
 export const foundIn = (observation: Observation, action: string): Readonly<Record<string, Row>> => {
   const { at } = recordOf(observation, action).clock;
   const found = rowsOf(observation, action, TABLE).filter(({ observed_at }) => observed_at === at);
-  return Object.fromEntries(found.map((row) => [String(row.number), row]));
+  return Object.fromEntries(found.map((row) => [nameOf(row), row]));
 };
 export const keptOf = (observation: Observation, action: string, number: number): Row[] =>
   rowsOf(observation, action, TABLE)
@@ -32,7 +35,7 @@ export const OTHER_HOST = 'disabled: host not supported in this version';
 export const REJECTION = 'GitHub rejected the credentials (HTTP 401)';
 export const SILENCE = 'gh exited 1 without output (network failure or not found)';
 export const ALL_SEARCHES = '--author=@me --review-requested=@me user-review-requested:@me';
-export const EVERY_LOGIN = { secrets: 'farmer farmer gardener gardener of the login in use' };
+export const EVERY_LOGIN = { secrets: 'Farmer Farmer gardener gardener of the login in use' };
 export const each = <Value>(numbers: readonly number[], value: Value): Readonly<Record<string, Value>> =>
   Object.fromEntries(numbers.map((number) => [number, value]));
 
