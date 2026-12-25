@@ -5,6 +5,7 @@
 
 pub mod diagnostic;
 pub mod digest;
+mod directory;
 mod files;
 pub mod library;
 pub mod lock;

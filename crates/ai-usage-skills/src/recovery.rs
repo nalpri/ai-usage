@@ -17,7 +17,8 @@ use ai_usage_domain::json_input;
 use serde_json::Value;
 
 use crate::digest::Digest;
-use crate::files::{Contents, Directory, Identity, is_first_version};
+use crate::directory::Directory;
+use crate::files::{Contents, Identity, is_first_version};
 use crate::markdown::MOST_BYTES;
 
 pub(crate) const MARKDOWN: &str = "SKILL.md";
@@ -188,8 +189,8 @@ fn with_both(
     sync: Sync<'_>,
 ) -> io::Result<Recovery> {
     let digest = Digest::of(markdown);
-    let is_published =
-        seen.journal.phase != Phase::Prepared && digest == seen.journal.new && seen.temporary == Rest::Known(identity);
+    // There is no temporary file as long as the journal says `prepared`.
+    let is_published = digest == seen.journal.new && seen.temporary == Rest::Known(identity);
     let is_taken_back = digest == seen.journal.base && identity == claim;
     if !(is_published || is_taken_back) || !is_unchanged(directory, seen) {
         return Ok(Recovery::Blocked);
@@ -248,105 +249,57 @@ fn rest(directory: &Directory, name: &str, digest: &Digest) -> Rest {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::fs;
     use std::os::unix::fs::{MetadataExt as _, symlink};
     use std::path::Path;
 
+    use serde::Deserialize;
     use serde_json::json;
 
     use super::*;
+    use crate::directory::kill;
 
-    const BASE: &str = "the old text\n";
-    const NEW: &str = "the new text\n";
-    const OTHER: &str = "the text of somebody else\n";
-    const TEMPORARY: &str = ".SKILL.md.ai-usage.an-edit.tmp";
-
-    /// What a name of an edit stands for.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum Is {
-        Missing,
-        File(&'static str),
-        /// Another name of the file that has this one.
-        Same(&'static str),
-        Link,
+    #[derive(Debug, Deserialize)]
+    struct Planted {
+        entries: Vec<Entry>,
+        /// Whether the TypeScript code said `ready`.
+        is_ready: bool,
+        /// The names that were there afterwards.
+        left: Vec<String>,
     }
 
-    /// What there is of an edit, the journal by its phase.
-    #[derive(Clone, Copy, Debug)]
-    struct Rests {
-        journal: Option<&'static str>,
-        claim: Is,
-        temporary: Is,
-        markdown: Is,
+    #[derive(Debug, Deserialize)]
+    struct Entry {
+        path: String,
+        text: Option<String>,
+        link: Option<String>,
+        same: Option<String>,
     }
 
-    impl Rests {
-        /// All that can be there, whether an edit leaves it or not.
-        fn all() -> impl Iterator<Item = Self> {
-            let journals = [None, Some("prepared"), Some("claimed"), Some("published"), Some("torn")];
-            let claims = [Is::Missing, Is::File(BASE), Is::File(OTHER), Is::Link];
-            let temporaries = [Is::Missing, Is::File(NEW), Is::File("the ne")];
-            let markdowns = [
-                Is::Missing,
-                Is::File(BASE),
-                Is::File(NEW),
-                Is::File(OTHER),
-                Is::Same(CLAIM),
-                Is::Same(TEMPORARY),
-            ];
-            let all = journals.into_iter().flat_map(move |journal| {
-                claims.into_iter().flat_map(move |claim| {
-                    temporaries.into_iter().flat_map(move |temporary| {
-                        markdowns.into_iter().map(move |markdown| Self {
-                            journal,
-                            claim,
-                            temporary,
-                            markdown,
-                        })
-                    })
-                })
-            });
-            all.filter(|rests| {
-                let is_file = |rest| matches!(rest, Is::File(_));
-                (rests.markdown != Is::Same(CLAIM) || is_file(rests.claim))
-                    && (rests.markdown != Is::Same(TEMPORARY) || is_file(rests.temporary))
-            })
-        }
+    /// All that can be there, whether an edit leaves it or not: `tests/golden/make.js` wrote it.
+    fn all() -> Vec<Planted> {
+        let all: Vec<Planted> = serde_json::from_str(include_str!("../tests/golden/recoveries.json")).unwrap();
+        assert!(all.len() > 300);
+        all
+    }
 
-        fn planted(self) -> tempfile::TempDir {
+    impl Planted {
+        fn place(&self) -> tempfile::TempDir {
             let place = tempfile::tempdir().unwrap();
-            let entries = [
-                (CLAIM, self.claim),
-                (TEMPORARY, self.temporary),
-                (MARKDOWN, self.markdown),
-            ];
-            for (name, is) in entries {
-                let path = place.path().join(name);
-                match is {
-                    Is::Missing => {}
-                    Is::File(text) => fs::write(path, text).unwrap(),
-                    Is::Same(other) => fs::hard_link(place.path().join(other), path).unwrap(),
-                    Is::Link => symlink(MARKDOWN, path).unwrap(),
+            for entry in &self.entries {
+                let path = place.path().join(&entry.path);
+                if let Some(text) = &entry.text {
+                    fs::write(path, text).unwrap();
+                } else if let Some(other) = &entry.same {
+                    fs::hard_link(place.path().join(other), path).unwrap();
+                } else {
+                    symlink(entry.link.as_ref().unwrap(), path).unwrap();
                 }
-            }
-            if let Some(phase) = self.journal {
-                fs::write(place.path().join(JOURNAL), journal(phase)).unwrap();
             }
             place
         }
-    }
-
-    fn journal(phase: &str) -> String {
-        let journal = json!({
-            "baseSha256": Digest::of(BASE.as_bytes()),
-            "newSha256": Digest::of(NEW.as_bytes()),
-            "operationId": "an-edit",
-            "phase": phase,
-            "tempName": TEMPORARY,
-            "version": 1,
-        });
-        format!("{journal}\n")
     }
 
     /// Every name with the number of its file and the text in it.
@@ -367,86 +320,132 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_is_finished_or_taken_back_or_nothing_is_touched() {
-        let mut ready = 0;
-        for rests in Rests::all() {
-            let place = rests.planted();
+    fn an_edit_is_finished_or_taken_back_as_the_reference_does_it() {
+        for planted in all() {
+            let place = planted.place();
             let before = contents(place.path());
             let recovery = recover(&opened(place.path()), &Directory::sync).unwrap();
             let after = contents(place.path());
+            assert_eq!(recovery == Recovery::Ready, planted.is_ready, "{planted:?}");
+            assert_eq!(
+                after.keys().collect::<Vec<_>>(),
+                planted.left.iter().collect::<Vec<_>>()
+            );
             if recovery == Recovery::Blocked {
-                assert_eq!(after, before, "{rests:?}");
-                continue;
+                assert_eq!(after, before, "{planted:?}");
             }
-            ready += 1;
-            for rest in [CLAIM, JOURNAL] {
-                assert!(!after.contains_key(rest), "{rests:?}");
-            }
-            // Without a journal the temporary file is unknown, and nobody touches it.
-            let markdown = after.get(MARKDOWN).map(|(_, text)| text.as_str());
-            match rests.journal {
-                None => assert_eq!(before.get(MARKDOWN), after.get(MARKDOWN), "{rests:?}"),
-                Some(phase) => {
-                    assert!(!after.contains_key(TEMPORARY), "{rests:?}");
-                    let is_whole = markdown == Some(BASE) || (markdown == Some(NEW) && phase != "prepared");
-                    assert!(is_whole, "{rests:?}");
-                }
+            for (name, (_, text)) in after {
+                let is_from_before = before.values().any(|(_, before)| *before == text);
+                assert!(is_from_before, "{name}: {planted:?}");
             }
         }
-        assert!(ready > 10, "{ready}");
     }
 
     #[test]
-    fn a_recovery_that_is_cut_off_anywhere_is_finished_by_the_next_one() {
-        let mut cut_off = 0;
-        for rests in Rests::all() {
-            let whole = rests.planted();
-            let expected = recover(&opened(whole.path()), &Directory::sync).unwrap();
+    fn a_recovery_that_is_killed_anywhere_is_finished_by_the_next_one() {
+        let mut killed = 0;
+        for planted in all() {
             for changes in 0.. {
-                let place = rests.planted();
+                let place = planted.place();
                 let directory = opened(place.path());
-                directory.stop_after(changes);
-                if recover(&directory, &Directory::sync).is_ok() {
+                if kill::after(changes, || recover(&directory, &Directory::sync)).is_ok() {
                     break;
                 }
-                cut_off += 1;
+                killed += 1;
                 let again = recover(&opened(place.path()), &Directory::sync).unwrap();
-                assert_eq!(again, expected, "{rests:?} after {changes}");
-                let texts = |place: &Path| {
-                    let texts = contents(place).into_iter().map(|(name, (_, text))| (name, text));
-                    texts.collect::<Vec<_>>()
-                };
-                assert_eq!(texts(place.path()), texts(whole.path()), "{rests:?} after {changes}");
+                assert_eq!(
+                    again == Recovery::Ready,
+                    planted.is_ready,
+                    "{planted:?} after {changes}"
+                );
+                let left = contents(place.path());
+                assert_eq!(left.keys().collect::<Vec<_>>(), planted.left.iter().collect::<Vec<_>>());
             }
         }
-        assert!(cut_off > 20, "{cut_off}");
+        assert!(killed > 20, "{killed}");
     }
 
     #[test]
-    fn nothing_goes_before_the_names_last() {
-        let fail = |_: &Directory| Err(io::Error::other("the disk is gone"));
-        for rests in Rests::all() {
-            let place = rests.planted();
+    fn nothing_goes_before_the_name_of_the_text_lasts() {
+        for planted in all().iter().filter(|planted| planted.is_ready) {
+            let place = planted.place();
             let before = contents(place.path());
-            if recover(&opened(place.path()), &fail).is_ok() {
+            let synced = RefCell::new(Vec::new());
+            let sync = |directory: &Directory| {
+                synced.borrow_mut().push(contents(place.path()));
+                directory.sync()
+            };
+            recover(&opened(place.path()), &sync).unwrap();
+            // Without a claim there is only one name left that could go.
+            assert_eq!(
+                synced.borrow().len(),
+                usize::from(before.contains_key(CLAIM)),
+                "{planted:?}"
+            );
+            for synced in synced.borrow().iter() {
+                assert!(synced.contains_key(MARKDOWN), "{planted:?}");
+                assert!(
+                    before.iter().all(|(name, file)| synced.get(name) == Some(file)),
+                    "{planted:?}"
+                );
+            }
+
+            let place = planted.place();
+            let fail = |_: &Directory| Err(io::Error::other("the disk is gone"));
+            if recover(&opened(place.path()), &fail).is_err() {
+                assert_eq!(
+                    recover(&opened(place.path()), &Directory::sync).unwrap(),
+                    Recovery::Ready
+                );
+                let left = contents(place.path());
+                assert_eq!(left.keys().collect::<Vec<_>>(), planted.left.iter().collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn a_journal_that_somebody_changes_meanwhile_stays_with_its_files() {
+        let mut blocked = 0;
+        for planted in all().iter().filter(|planted| planted.is_ready) {
+            let place = planted.place();
+            let journal = place.path().join(JOURNAL);
+            if !journal.exists() {
                 continue;
             }
-            let after = contents(place.path());
-            for (name, file) in &before {
-                assert_eq!(after.get(name), Some(file), "{rests:?}");
+            let changing = |directory: &Directory| {
+                let text = fs::read_to_string(&journal).unwrap();
+                fs::write(&journal, text.replace("an-edit", "another-edit")).unwrap();
+                directory.sync()
+            };
+            if recover(&opened(place.path()), &changing).unwrap() == Recovery::Blocked {
+                blocked += 1;
+                let left = contents(place.path());
+                assert!(left[JOURNAL].1.contains("another-edit"), "{planted:?}");
+                // The text has its name, and the file that was written to is there for whoever changed the journal.
+                assert!(left.contains_key(MARKDOWN), "{planted:?}");
+                let had_temporary = planted.entries.iter().any(|entry| entry.path.ends_with(".tmp"));
+                assert_eq!(
+                    left.keys().any(|name| name.ends_with(".tmp")),
+                    had_temporary,
+                    "{planted:?}"
+                );
             }
-            assert!(after.contains_key(MARKDOWN), "{rests:?}");
-            assert_eq!(
-                recover(&opened(place.path()), &Directory::sync).unwrap(),
-                Recovery::Ready,
-                "{rests:?}"
-            );
         }
+        assert!(blocked > 5, "{blocked}");
     }
 
     #[test]
     fn a_journal_names_no_file_but_its_own() {
-        let known = journal("claimed");
+        let digest = |text: &str| Digest::of(text.as_bytes());
+        let known = json!({
+            "baseSha256": digest("the old text"),
+            "newSha256": digest("the new text"),
+            "operationId": "an-edit",
+            "phase": "claimed",
+            "tempName": ".SKILL.md.ai-usage.an-edit.tmp",
+            "version": 1,
+        })
+        .to_string();
         assert!(Journal::parse(&known).is_some());
         for (from, to) in [
             ("an-edit.tmp", "another.tmp"),

@@ -177,7 +177,7 @@ fn fields_of(text: &str) -> Vec<Field> {
             let mut entries = Vec::new();
             while let Some(entry) = lines.next_if(|line| trimmed(line).starts_with("- ")) {
                 let entry = trimmed(entry).strip_prefix("- ").map(trimmed);
-                entries.extend(entry.filter(|entry| !entry.is_empty()).map(str::to_owned));
+                entries.extend(entry.map(str::to_owned));
             }
             FieldValue::List(entries)
         } else {
@@ -197,9 +197,8 @@ fn scalar(value: &str) -> FieldValue {
     match value {
         "true" => FieldValue::Flag(true),
         "false" => FieldValue::Flag(false),
-        // One mark by itself is both ends.
-        "\"" | "'" => FieldValue::Text(String::new()),
         value if quoted('"') || quoted('\'') => {
+            // One mark by itself is both ends, and there is nothing between them.
             FieldValue::Text(value.get(1..value.len() - 1).unwrap_or_default().to_owned())
         }
         value => FieldValue::Text(value.to_owned()),

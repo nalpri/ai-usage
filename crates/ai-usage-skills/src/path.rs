@@ -113,6 +113,7 @@ mod tests {
         assert!(is_below("/a/b", "/a/b/..hidden"));
         assert!(is_below("/", "/a"));
         assert!(!is_below("/a/b", "/a/b"));
+        assert!(!is_below("/", "/"));
         assert!(is_same_or_below("/a/b", "/a/b"));
         assert!(!is_same_or_below("/a/b", "/a/bc"));
         assert!(!is_same_or_below("/a/b", "/a"));

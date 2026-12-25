@@ -122,3 +122,121 @@ fn step(skill: &SourceSkill, projection: &Projection) -> Step {
         Entry::Copy => refuse("refusing to mutate unmanaged-copy"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markdown::Manifest;
+    use crate::source::TokenCount;
+
+    const PATH: &str = "/library/skills/one";
+
+    fn skill(enabled: bool, validation_status: Validation) -> SourceSkill {
+        SourceSkill {
+            description: String::new(),
+            diagnostics: Vec::new(),
+            enabled,
+            manifest: Manifest::default(),
+            name: SkillName::parse("one").unwrap(),
+            path: PATH.to_owned(),
+            skill_md_path: format!("{PATH}/SKILL.md"),
+            token_count: TokenCount {
+                approximate: true,
+                references: 0,
+                skill_md: 0,
+                total: 0,
+            },
+            validation_status,
+        }
+    }
+
+    /// The type of a step and what it says.
+    fn told(skill: &SourceSkill, entry: Entry) -> (String, String) {
+        let target = TargetIdentity {
+            canonical_path: "/target".to_owned(),
+            dev: "1".to_owned(),
+            ino: "2".to_owned(),
+        };
+        told_of(step(skill, &Projection::In { target, entry }))
+    }
+
+    fn told_of(step: Step) -> (String, String) {
+        let step = serde_json::to_value(step).unwrap();
+        let text = |name: &str| {
+            step.get(name)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        (text("type"), text("reason") + &text("observedSourcePath"))
+    }
+
+    #[test]
+    fn a_skill_that_is_in_use_gets_its_link_and_nothing_else_is_touched() {
+        let elsewhere = || "/elsewhere".to_owned();
+        for status in [Validation::Valid, Validation::Warning] {
+            let skill = skill(true, status);
+            for (entry, kind, says) in [
+                (Entry::Missing, "create-symlink", ""),
+                (Entry::Linked(PATH.to_owned()), "noop", "already linked"),
+                (Entry::Broken(elsewhere()), "repair-symlink", "/elsewhere"),
+                (Entry::Elsewhere(elsewhere()), "repair-symlink", "/elsewhere"),
+                (
+                    Entry::Copy,
+                    "refuse-unmanaged-mutation",
+                    "refusing to mutate unmanaged-copy",
+                ),
+            ] {
+                assert_eq!(told(&skill, entry), (kind.to_owned(), says.to_owned()));
+            }
+            assert!(is_active(&skill));
+            assert_eq!(
+                told_of(step(&skill, &Projection::NoTarget)),
+                (
+                    "refuse-unmanaged-mutation".to_owned(),
+                    "refusing to mutate missing-target".to_owned()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_skill_that_cannot_be_read_right_is_not_linked() {
+        let invalid = skill(true, Validation::Invalid);
+        let expected = (
+            "refuse-unmanaged-mutation".to_owned(),
+            "invalid skills cannot be projected".to_owned(),
+        );
+        assert_eq!(told(&invalid, Entry::Missing), expected);
+        assert_eq!(told_of(step(&invalid, &Projection::NoTarget)), expected);
+        assert!(!is_active(&invalid));
+    }
+
+    #[test]
+    fn only_the_link_to_a_skill_that_is_not_in_use_goes() {
+        for status in [Validation::Valid, Validation::Invalid] {
+            let skill = skill(false, status);
+            let exposed = "disabled skill remains exposed by unmanaged content";
+            let nothing = "disabled skill has no managed symlink to remove";
+            for (entry, kind, says) in [
+                (Entry::StillLinked(PATH.to_owned()), "unlink-managed-symlink", PATH),
+                (
+                    Entry::StillLinked("/another/one".to_owned()),
+                    "refuse-unmanaged-mutation",
+                    exposed,
+                ),
+                (Entry::StillCopied, "refuse-unmanaged-mutation", exposed),
+                (Entry::Missing, "noop", nothing),
+                (Entry::Broken(PATH.to_owned()), "noop", nothing),
+                (Entry::Elsewhere("/another/one".to_owned()), "noop", nothing),
+            ] {
+                assert_eq!(told(&skill, entry), (kind.to_owned(), says.to_owned()));
+            }
+            assert!(!is_active(&skill));
+            assert_eq!(
+                told_of(step(&skill, &Projection::NoTarget)),
+                ("noop".to_owned(), nothing.to_owned())
+            );
+        }
+    }
+}

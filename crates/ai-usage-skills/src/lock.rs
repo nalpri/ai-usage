@@ -24,7 +24,8 @@ use rustix::process::{Pid, getpid, test_kill_process};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::files::{Directory, Identity, is_first_version, kind_of};
+use crate::directory::Directory;
+use crate::files::{Identity, is_first_version, kind_of};
 
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(10);
@@ -405,7 +406,7 @@ mod tests {
         let created = "2026-07-15T10:00:00.000Z";
         let ours = i64::from(std::process::id());
         for (alive, now, expected) in [
-            ("2026-07-15T10:00:28.000Z", "2026-07-15T10:00:29.999Z", false),
+            ("2026-07-15T10:00:05.000Z", "2026-07-15T10:00:29.999Z", false),
             ("2026-07-15T10:00:28.000Z", "2026-07-15T10:00:30.000Z", true),
             ("2026-07-15T10:00:28.001Z", "2026-07-15T10:00:30.000Z", false),
             ("2026-07-15T10:10:00.000Z", "2026-07-15T10:10:01.000Z", false),
@@ -429,6 +430,25 @@ mod tests {
             let after = |seconds| now + jiff::SignedDuration::from_secs(seconds);
             assert!(!place.is_taken_over(after(29)), "{text}");
             assert!(place.is_taken_over(after(31)), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_lock_that_says_nothing_is_as_young_as_its_youngest_date() {
+        let place = Place::new();
+        let seconds = Duration::from_secs;
+        for (is_older, now) in [(true, 20), (false, 40)] {
+            let lock = File::create(place.lock()).unwrap();
+            let made = lock.metadata().unwrap().modified().unwrap();
+            let modified = if is_older {
+                made - seconds(100)
+            } else {
+                made + seconds(20)
+            };
+            lock.set_modified(modified).unwrap();
+            let now = jiff::Timestamp::try_from(made + seconds(now)).unwrap();
+            assert!(!place.is_taken_over(now), "{is_older}");
+            fs::remove_file(place.lock()).unwrap();
         }
     }
 

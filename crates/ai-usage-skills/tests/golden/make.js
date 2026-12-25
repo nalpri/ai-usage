@@ -3,19 +3,24 @@
  * Synthetic data only, in throwaway directories. The trees are random and always the same ones; `trees.js` makes them, and
  * another number of them comes with `make.js <trees> <seed>`.
  */
-import { lstat, mkdtemp, realpath } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { changes, listing, plant, uproot } from './disk.js';
 import { randomFrom } from './random.js';
+import { everyRest } from './recoveries.js';
 import { textsOfMarkdown, treeFrom } from './trees.js';
 
 const root = path.resolve(import.meta.dir, '../../../..');
 const source = (file) => import(path.join(root, 'packages/skills/src', file));
 const { createSkillsApplication } = await source('application.ts');
 const { approximateTokenCount, parseSkillMarkdown } = await source('skill-markdown.ts');
+const { recoverSkillMarkdownWrite, recoveryPathsForMarkdown } = await source('skill-markdown-io.ts');
 
 const write = (name, value) => Bun.write(path.join(import.meta.dir, name), `${JSON.stringify(value, null, 2)}\n`);
+
+const writeLines = (name, values) =>
+  Bun.write(path.join(import.meta.dir, name), `[\n${values.map((value) => JSON.stringify(value)).join(',\n')}\n]\n`);
 
 /** What the host says of a file that it cannot use is not the same text in both languages. */
 const ownMessages = new Set([
@@ -88,17 +93,30 @@ const answersFor = async (tree) => {
   }
 };
 
+const recovered = async (entries) => {
+  const place = await mkdtemp(path.join(tmpdir(), 'ai-usage-skills-'));
+  try {
+    await plant(place, entries);
+    const recovery = await recoverSkillMarkdownWrite(recoveryPathsForMarkdown(path.join(place, 'SKILL.md')));
+    return { entries, is_ready: recovery === 'ready', left: (await readdir(place)).toSorted() };
+  } finally {
+    await uproot(place);
+  }
+};
+
+const recoveries = [];
+for (const entries of everyRest()) {
+  recoveries.push(await recovered(entries));
+}
+await writeLines('recoveries.json', recoveries);
+
 const [trees = '48', seed = '3'] = Bun.argv.slice(2);
 const random = randomFrom(Number(seed));
 const planted = [];
 for (let index = 0; index < Number(trees); index += 1) {
   planted.push(await answersFor(treeFrom(random)));
 }
-// A line for each of them.
-await Bun.write(
-  path.join(import.meta.dir, 'trees.json'),
-  `[\n${planted.map((tree) => JSON.stringify(tree)).join(',\n')}\n]\n`,
-);
+await writeLines('trees.json', planted);
 await write(
   'markdown.json',
   textsOfMarkdown(random).map((text) => ({

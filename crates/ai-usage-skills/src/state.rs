@@ -4,12 +4,12 @@ use std::io;
 
 use ai_usage_domain::json_input;
 use indexmap::IndexMap;
-use rustix::fs::FileType;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::diagnostic::Diagnostic;
-use crate::files::{self, Contents, is_first_version, kind_of};
+use crate::directory::Directory;
+use crate::files::{Contents, is_first_version};
 use crate::name::SkillName;
 use crate::path;
 
@@ -125,26 +125,15 @@ pub(crate) fn load(library: &str) -> (SourceState, Vec<Diagnostic>) {
 }
 
 fn read(library: &str) -> Result<(SourceState, Vec<Diagnostic>), Refusal> {
-    let file = file_of(library)?;
-    let bytes = match files::read(&file, MOST_BYTES) {
+    let library = path::canonical(library)?;
+    let bytes = match Directory::at(&library)?.below(DIRECTORY)?.read(FILE, MOST_BYTES) {
         Contents::Whole { bytes, .. } => bytes,
         Contents::Missing => return Err(Refusal::Missing),
         Contents::Longer(_) | Contents::NoFile | Contents::Unreadable => return Err(Refusal::Unreadable),
     };
     let document = json_input::from_str(&String::from_utf8_lossy(&bytes)).map_err(|_| Refusal::Unreadable)?;
+    let file = path::join(&library, &[DIRECTORY, FILE]);
     SourceState::parse(&document, &file).ok_or(Refusal::OfAnotherVersion)
-}
-
-/// The path of the file, when its directory is one of the library and no link.
-fn file_of(library: &str) -> Result<String, Refusal> {
-    let root = path::canonical(library)?;
-    let directory = path::join(library, &[DIRECTORY]);
-    let stat = rustix::fs::lstat(&*directory).map_err(io::Error::from)?;
-    let canonical = path::canonical(&directory)?;
-    if kind_of(&stat) != FileType::Directory || !path::is_same_or_below(&root, &canonical) {
-        return Err(Refusal::Unreadable);
-    }
-    Ok(path::join(&canonical, &[FILE]))
 }
 
 #[cfg(test)]
@@ -267,6 +256,12 @@ mod tests {
         symlink(elsewhere.path().join(DIRECTORY), library.path().join(DIRECTORY)).unwrap();
         assert_eq!(library.load(), (SourceState::default(), expected.clone()));
 
+        let library = Library(tempfile::tempdir().unwrap());
+        fs::rename(elsewhere.path().join(DIRECTORY), library.path().join("within")).unwrap();
+        symlink("within", library.path().join(DIRECTORY)).unwrap();
+        assert_eq!(library.load(), (SourceState::default(), expected.clone()));
+
+        let elsewhere = Library::with(r#"{"version":1,"skillEnabledByName":{"off":false}}"#);
         let library = Library(tempfile::tempdir().unwrap());
         fs::create_dir(library.path().join(DIRECTORY)).unwrap();
         symlink(elsewhere.file(), library.file()).unwrap();

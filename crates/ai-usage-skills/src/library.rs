@@ -9,7 +9,8 @@ use serde_json::{Map, Value};
 
 use crate::diagnostic::Diagnostic;
 use crate::digest::Digest;
-use crate::files::{Contents, Directory};
+use crate::directory::Directory;
+use crate::files::Contents;
 use crate::lock::{self, LockError};
 use crate::markdown;
 use crate::name::SkillName;

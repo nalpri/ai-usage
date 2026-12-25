@@ -1,0 +1,210 @@
+//! A directory that stays the same one whatever takes its name.
+//!
+//! What is written goes through a [`Directory`], which was opened and then found to be the one at its path: a link that takes
+//! the place of the directory, or of one above it, changes nothing for whoever holds it.
+
+use std::fs::File;
+use std::io;
+use std::os::fd::OwnedFd;
+
+use rustix::fs::{AtFlags, Mode, OFlags, Stat};
+use rustix::io::Errno;
+
+use crate::files::{self, Contents, Identity, READING};
+use crate::path;
+
+/// A directory that nobody may list can still be written to by name.
+#[cfg(target_os = "linux")]
+const REACHING: OFlags = OFlags::PATH;
+#[cfg(not(target_os = "linux"))]
+const REACHING: OFlags = OFlags::RDONLY;
+
+/// A directory of its own, whatever takes its name later.
+#[derive(Debug)]
+pub(crate) struct Directory {
+    handle: OwnedFd,
+}
+
+impl Directory {
+    /// The directory at a path that has no link in it. One that a link leads to by now is refused.
+    pub(crate) fn at(canonical: &str) -> io::Result<Self> {
+        let flags = REACHING | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let handle = rustix::fs::open(canonical, flags, Mode::empty())?;
+        let opened = Identity::of(&rustix::fs::fstat(&handle)?);
+        // A link above it may have led elsewhere when it was opened. It is not the same directory then, or there still is
+        // a link.
+        let is_there = path::canonical(canonical)? == canonical;
+        if is_there && Identity::of(&rustix::fs::lstat(canonical)?) == opened {
+            Ok(Self { handle })
+        } else {
+            Err(io::Error::other("another directory took its place"))
+        }
+    }
+
+    /// A directory in it that is no link.
+    pub(crate) fn below(&self, name: &str) -> io::Result<Self> {
+        let flags = REACHING | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let handle = rustix::fs::openat(&self.handle, name, flags, Mode::empty())?;
+        Ok(Self { handle })
+    }
+
+    pub(crate) fn read(&self, name: &str, most: usize) -> Contents {
+        files::read_opened(rustix::fs::openat(&self.handle, name, READING, Mode::empty()), most)
+    }
+
+    /// What a name stands for, itself and not what it leads to.
+    pub(crate) fn entry(&self, name: &str) -> io::Result<Option<Stat>> {
+        match rustix::fs::statat(&self.handle, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => Ok(Some(stat)),
+            Err(Errno::NOENT) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(crate) fn open(&self, name: &str) -> io::Result<File> {
+        Ok(rustix::fs::openat(&self.handle, name, READING, Mode::empty())?.into())
+    }
+
+    /// Makes a file that nobody else can read, where there is nothing.
+    pub(crate) fn create(&self, name: &str) -> io::Result<File> {
+        #[cfg(test)]
+        kill::before_a_change()?;
+        let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        Ok(rustix::fs::openat(&self.handle, name, flags, Mode::RUSR | Mode::WUSR)?.into())
+    }
+
+    /// Gives a file a second name, where there is nothing. The answer is `false` when something is there.
+    pub(crate) fn link(&self, name: &str, second: &str) -> io::Result<bool> {
+        #[cfg(test)]
+        kill::before_a_change()?;
+        match rustix::fs::linkat(&self.handle, name, &self.handle, second, AtFlags::empty()) {
+            Ok(()) => Ok(true),
+            Err(Errno::EXIST) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Takes a name away while it still stands for this file.
+    pub(crate) fn remove(&self, name: &str, identity: Identity) -> io::Result<bool> {
+        #[cfg(test)]
+        kill::before_a_change()?;
+        if self.entry(name)?.is_none_or(|stat| Identity::of(&stat) != identity) {
+            return Ok(false);
+        }
+        match rustix::fs::unlinkat(&self.handle, name, AtFlags::empty()) {
+            Ok(()) => Ok(true),
+            Err(Errno::NOENT) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The names that it has now stay after a power loss.
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        #[cfg(test)]
+        kill::before_a_change()?;
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let readable = rustix::fs::openat(&self.handle, ".", flags, Mode::empty())?;
+        Ok(rustix::fs::fsync(readable)?)
+    }
+}
+
+/// Lets a test end a process after any change that it makes.
+#[cfg(test)]
+pub(crate) mod kill {
+    use std::cell::Cell;
+    use std::io;
+
+    thread_local! {
+        static CHANGES_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    /// Runs `work` until it has made so many changes. All that it tries afterwards fails, as it was killed.
+    pub(crate) fn after<T>(changes: usize, work: impl FnOnce() -> T) -> T {
+        CHANGES_LEFT.set(Some(changes));
+        let done = work();
+        CHANGES_LEFT.set(None);
+        done
+    }
+
+    pub(super) fn before_a_change() -> io::Result<()> {
+        let left = CHANGES_LEFT.get();
+        if left == Some(0) {
+            return Err(io::Error::other("the process was killed"));
+        }
+        CHANGES_LEFT.set(left.map(|left| left - 1));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    use super::*;
+
+    fn text(path: &std::path::Path) -> &str {
+        path.to_str().unwrap()
+    }
+
+    #[test]
+    fn a_directory_behind_a_link_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("real/inner")).unwrap();
+        symlink(root.join("real"), root.join("link")).unwrap();
+        assert!(Directory::at(text(&root.join("real/inner"))).is_ok());
+        assert!(Directory::at(text(&root.join("link"))).is_err());
+        assert!(Directory::at(text(&root.join("link/inner"))).is_err());
+    }
+
+    #[test]
+    fn a_directory_stays_the_one_that_was_opened() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let [place, moved, elsewhere] = ["place", "moved", "elsewhere"].map(|name| root.join(name));
+        fs::create_dir(&place).unwrap();
+        fs::create_dir(&elsewhere).unwrap();
+        fs::write(place.join("a"), "").unwrap();
+        fs::write(elsewhere.join("a"), "").unwrap();
+        let directory = Directory::at(text(&place)).unwrap();
+        fs::rename(&place, &moved).unwrap();
+        symlink(&elsewhere, &place).unwrap();
+        assert!(directory.link("a", "b").unwrap());
+        assert!(!directory.link("a", "b").unwrap());
+        let identity = Identity::of(&directory.entry("a").unwrap().unwrap());
+        assert!(directory.remove("a", identity).unwrap());
+        directory.sync().unwrap();
+        assert!(moved.join("b").exists() && !moved.join("a").exists());
+        assert!(elsewhere.join("a").exists() && !elsewhere.join("b").exists());
+    }
+
+    #[test]
+    fn a_directory_that_nobody_may_list_is_reached_by_name() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        fs::write(root.join("a"), "text").unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o300)).unwrap();
+        let directory = Directory::at(text(&root)).unwrap();
+        assert!(matches!(directory.read("a", 9), Contents::Whole { bytes, .. } if bytes == b"text"));
+        assert!(directory.link("a", "b").unwrap());
+        assert!(directory.sync().is_err());
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn only_the_file_that_was_seen_is_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let directory = Directory::at(text(&root)).unwrap();
+        // Kept, so that its number is not given to the next one.
+        let first = directory.create("a").unwrap();
+        let identity = Identity::of(&rustix::fs::fstat(&first).unwrap());
+        fs::remove_file(root.join("a")).unwrap();
+        assert!(!directory.remove("a", identity).unwrap());
+        fs::write(root.join("a"), "").unwrap();
+        assert!(!directory.remove("a", identity).unwrap());
+        assert!(root.join("a").exists());
+        assert_eq!(directory.create("a").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    }
+}

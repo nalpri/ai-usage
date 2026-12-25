@@ -7,7 +7,8 @@ use ai_usage_platform::clock::Clock;
 use serde::Serialize;
 
 use crate::diagnostic::{Diagnostic, TokenMeasurement};
-use crate::files::{self, Contents, Directory};
+use crate::directory::Directory;
+use crate::files::{self, Contents};
 use crate::lock::{self, LockError};
 use crate::markdown::{self, Manifest, Validation};
 use crate::name::SkillName;
@@ -62,8 +63,8 @@ pub(crate) fn scan(
 ) -> (Vec<SourceSkill>, Vec<Diagnostic>) {
     let directory = path::join(library, &[SKILLS]);
     let mut diagnostics = Vec::new();
-    let mut skills = Vec::new();
-    let visited = (|| -> io::Result<()> {
+    let read = (|| -> io::Result<_> {
+        let mut skills = Vec::new();
         for (index, entry) in files::entries(&directory)?.enumerate() {
             let entry = entry?;
             if index == MOST_SKILLS {
@@ -88,15 +89,15 @@ pub(crate) fn scan(
                 Err(diagnostic) => diagnostics.push(*diagnostic),
             }
         }
-        Ok(())
+        Ok(skills)
     })();
-    if let Err(error) = visited {
-        skills.clear();
+    let mut skills = read.unwrap_or_else(|error| {
         if error.kind() != io::ErrorKind::NotFound {
             let message = "Source skills directory could not be read";
             diagnostics.push(Diagnostic::error("UnreadableSkillsDirectory", message).at(&directory));
         }
-    }
+        Vec::new()
+    });
     skills.sort_by(|left, right| scanner.order.compare(left.name.as_str(), right.name.as_str()));
     (skills, diagnostics)
 }

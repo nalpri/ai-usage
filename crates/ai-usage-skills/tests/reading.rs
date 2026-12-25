@@ -138,6 +138,29 @@ fn a_skill_is_read_up_to_two_hundred_entries() {
 }
 
 #[test]
+fn a_threshold_is_reached_by_the_tokens_that_it_names() {
+    let person = Person::new();
+    person.write("library/skills/one/SKILL.md", WHOLE);
+    let codes_with = |warn: u64, high: u64| {
+        let none = json!({"warn": 1000, "high": 1000});
+        let thresholds = json!({"skillMd": {"warn": warn, "high": high}, "referenceFile": none, "totalSkill": none});
+        let library = person.library_with(json!({
+            "sourceRepoPath": person.text("library"),
+            "targets": {},
+            "tokenThresholds": thresholds,
+        }));
+        let skill = library.snapshot().unwrap().skills.remove(0);
+        let codes: Vec<_> = skill.diagnostics.iter().map(|found| found.code).collect();
+        (skill.token_count.skill_md, codes)
+    };
+    let (tokens, codes) = codes_with(1000, 1000);
+    assert!(codes.is_empty());
+    assert!(codes_with(tokens + 1, tokens + 2).1.is_empty());
+    assert_eq!(codes_with(tokens, tokens + 1).1, ["SkillMarkdownTokenWarning"]);
+    assert_eq!(codes_with(1, tokens).1, ["SkillMarkdownTokenHigh"]);
+}
+
+#[test]
 fn a_project_is_read_up_to_five_hundred_entries() {
     let person = Person::new();
     for index in 0..501 {
@@ -207,6 +230,66 @@ fn the_text_of_a_project_is_read_from_its_beginning() {
     }
 }
 
+#[test]
+fn no_link_leads_out_of_the_library() {
+    let person = Person::new();
+    for name in ["library/other/one", "elsewhere/one", "library/skills/real"] {
+        person.write(&format!("{name}/SKILL.md"), WHOLE);
+    }
+    for (name, leads_to) in [
+        ("within", "library/other/one"),
+        ("outside", "elsewhere/one"),
+        ("same", "library/skills/real"),
+    ] {
+        symlink(person.at(leads_to), person.at("library/skills").join(name)).unwrap();
+    }
+    let library = person.library();
+    for skill in ["within", "outside", "none"] {
+        let refused = library.markdown(&name(skill)).unwrap_err();
+        assert_eq!(refused.to_string(), "skill markdown not found", "{skill}");
+    }
+    let read = library.markdown(&name("same")).unwrap();
+    assert_eq!(
+        (read.content.as_str(), read.path),
+        (WHOLE, person.text("library/skills/same/SKILL.md"))
+    );
+    // A link is no Skill of its own.
+    let skills = library.snapshot().unwrap().skills;
+    assert_eq!(
+        skills.iter().map(|skill| skill.name.as_str()).collect::<Vec<_>>(),
+        ["real"]
+    );
+}
+
+#[test]
+fn what_stands_for_a_skill_that_is_not_in_use_is_told() {
+    let person = Person::new();
+    for skill in ["copied", "linked", "missing"] {
+        person.write(&format!("library/skills/{skill}/SKILL.md"), WHOLE);
+    }
+    let state = r#"{"version":1,"skillEnabledByName":{"copied":false,"linked":false,"missing":false}}"#;
+    person.write("library/.skill-tracker/state.json", state);
+    person.write("target/copied/SKILL.md", WHOLE);
+    symlink(person.at("library/skills/linked"), person.at("target/linked")).unwrap();
+    let snapshot = person.library().snapshot().unwrap();
+    let states: Vec<_> = snapshot
+        .projections
+        .iter()
+        .map(|found| found.projection.state())
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ProjectionState::DisabledExposed,
+            ProjectionState::DisabledExposed,
+            ProjectionState::Missing
+        ]
+    );
+    let shown = serde_json::to_value(&snapshot.projections).unwrap();
+    assert_eq!(shown[0]["actualPath"], person.text("target/copied"));
+    assert_eq!(shown[1]["actualPath"], person.text("library/skills/linked"));
+}
+
 /// What says that somebody changed an entry, whatever they changed and whatever they did to hide it.
 fn changed_at(root: &Path) -> BTreeMap<PathBuf, (i64, i64)> {
     let mut times = BTreeMap::new();
@@ -261,7 +344,10 @@ fn reading_writes_nowhere_but_into_the_skills_of_the_library() {
     let markdown = library.markdown(&name("one")).unwrap();
     let inventories = library.project_inventories(&[]).unwrap();
     let project = person.text("project");
-    let own = library.project_markdown(&[], &project, RuntimeDirectory::ClaudeProject, &name("own"));
+    let texts = ["own", "one", "far"].map(|skill| {
+        let read = library.project_markdown(&[], &project, RuntimeDirectory::ClaudeProject, &name(skill));
+        read.map_or_else(|refused| refused.to_string(), |read| read.content)
+    });
 
     let mut after = changed_at(&person.root);
     close_all(&person.root, 0o200);
@@ -272,10 +358,8 @@ fn reading_writes_nowhere_but_into_the_skills_of_the_library() {
     assert_eq!(codes(&snapshot.diagnostics), Vec::<&str>::new());
     assert_eq!(snapshot.projections[0].projection.state(), ProjectionState::Linked);
     assert_eq!(preview.actions, []);
-    assert_eq!(
-        (markdown.content.as_str(), own.unwrap().content.as_str()),
-        (WHOLE, WHOLE)
-    );
+    assert_eq!(markdown.content, WHOLE);
+    assert_eq!(texts, [WHOLE, WHOLE, "project skill markdown is not readable"]);
     let found: Vec<_> = inventories[0]
         .observations
         .iter()
