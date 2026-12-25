@@ -147,6 +147,29 @@ impl Reader {
         (read.len() == count).then_some(read)
     }
 
+    /// The entries of a list of which no more is told than the first one that is wrong.
+    pub(crate) fn entries_to_a_defect<T>(
+        &mut self,
+        values: Vec<Value>,
+        read: impl Fn(&mut Self, Value) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        (0..)
+            .zip(values)
+            .map(|(index, value)| {
+                self.at(Step::Index(index), |reader| {
+                    reader.without_defect(|reader| read(reader, value))
+                })
+            })
+            .collect()
+    }
+
+    /// What was read, unless something was wrong with it. A member that is not known does not keep the others from being read.
+    pub(crate) fn without_defect<T>(&mut self, read: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        let before = self.issues.len();
+        let value = read(self)?;
+        (self.issues.len() == before).then_some(value)
+    }
+
     pub(crate) fn text(&mut self, value: Value) -> Option<String> {
         let Value::String(text) = value else {
             return self.refuse("string");

@@ -10,7 +10,7 @@ import {
 } from '@ai-usage/api-client/report';
 import { campaignChildren, lookup, neighbors, page } from '@ai-usage/api-client/session';
 import { fleet, setMachineLabel } from '@ai-usage/api-client/sync';
-import { detail, list } from '@ai-usage/api-client/workThreads';
+import { command, detail, list } from '@ai-usage/api-client/workThreads';
 import type { CanonicalInstant } from '@ai-usage/report-core/canonical-instant';
 import type { ReportActivityCell } from '@ai-usage/report-core/report-activity-range';
 import { decodeOwned } from '@ai-usage/report-core/schema-boundary';
@@ -46,13 +46,15 @@ interface CallOptions {
 
 /**
  * The API names the origins of a Session. The contract writes any text there, and refuses what is none of them. A member
- * that is undefined is not in the JSON of a question, so it is one that is not there.
+ * that is undefined is not in the JSON of a question, so it is one that is not there. A moment is a text.
  */
-type Asked<Value> = {
-  readonly [Key in keyof Value]: Key extends 'origin'
-    ? readonly SessionOrigin[]
-    : Asked<Exclude<Value[Key], undefined>>;
-};
+type Asked<Value> = Value extends CanonicalInstant
+  ? string
+  : {
+      readonly [Key in keyof Value]: Key extends 'origin'
+        ? readonly SessionOrigin[]
+        : Asked<Exclude<Value[Key], undefined>>;
+    };
 
 /**
  * The API bounds a version to the one there is, gives a cell of the activity (day, hour, Sessions) as a list of three
@@ -77,7 +79,7 @@ const served = {
   report: { activityRange, focusedBreakdown, focusedOverview, focusedSupport, revisionBootstrap, revisionManifest },
   session: { campaignChildren, lookup, neighbors, page },
   sync: { fleet, setMachineLabel },
-  workThreads: { detail, list },
+  workThreads: { command, detail, list },
 } satisfies Served<WebContractClient>;
 
 const decodePublicErrorData = decodeOwned(PublicErrorData);

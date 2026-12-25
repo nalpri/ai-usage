@@ -261,6 +261,14 @@ bun crates/ai-usage-store-writer/tests/typescript/branches.js golden
 cargo test --package ai-usage-store-writer --test branches -- --include-ignored
 ```
 
+The same goes for what the operator does to a task, after a change to
+`work-thread-commands.ts` or `work-thread-combination.ts`:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/commands.js golden
+cargo test --package ai-usage-store-writer --test commands -- --include-ignored
+```
+
 The same after a change to `work-thread-seeding.ts`, `work-thread-waits.ts`, `work-thread-combination.ts` or
 `work-thread-rows.ts`, or to `work-thread-seeds.ts` of `report-core`, which give pull requests to tasks:
 
@@ -454,8 +462,9 @@ Why any other command, publication or run of a source failed is in the
 [log of events](architecture.md#reading-the-logs), as with the TypeScript engine.
 The same holds for the operations of `ai-usage-web`. It writes
 `Operation <name> failed: <cause>` on standard error only for a failure that the
-operation does not declare, which is a defect, and for tasks that no page can show,
-whose answer refers to that line.
+operation does not declare, which is a defect, for tasks that no page can show,
+whose answer refers to that line, and for a change of a task that nobody recorded:
+neither the answer nor the event says why.
 
 These lines on standard error are only of this engine:
 

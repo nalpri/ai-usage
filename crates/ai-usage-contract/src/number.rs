@@ -7,7 +7,7 @@ use utoipa::openapi::{RefOr, Schema};
 use utoipa::{PartialSchema, ToSchema};
 
 /// The last whole number up to which a JavaScript number holds each one.
-const MAXIMUM_COUNT: u64 = (1 << 53) - 1;
+pub(crate) const MAXIMUM_COUNT: u64 = (1 << 53) - 1;
 
 /// A share of a hundred.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

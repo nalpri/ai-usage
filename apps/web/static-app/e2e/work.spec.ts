@@ -206,13 +206,4 @@ if (!IS_CURRENT_APPLICATION) {
     await open(page, address);
     await expect(page.getByRole('alert')).toContainText('sent an answer this page cannot read; reload the page');
   });
-
-  test('what changes a task says that nothing was recorded', async ({ page }) => {
-    await open(page);
-    await (await reached(page, PAYMENTS)).click();
-    await pane(page).getByRole('button', { exact: true, name: 'End follow-up' }).first().click();
-    await pane(page).getByRole('button', { exact: true, name: 'End anyway' }).click();
-    await expect(page.getByRole('alert').filter({ hasText: 'could not be recorded' }).first()).toBeVisible();
-    await expect(pane(page).locator('[data-follow-state="following"]').first()).toBeVisible();
-  });
 }

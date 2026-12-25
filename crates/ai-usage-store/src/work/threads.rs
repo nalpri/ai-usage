@@ -654,6 +654,32 @@ pub fn kept_id(store: &Connection, id: &str) -> Result<Option<String>, StoreFail
     Ok(kept.query_row([id], |row| row.get(0)).optional()?)
 }
 
+/// The tasks that are combined into this one, in the order in which that was done.
+pub fn member_ids(store: &Connection, kept: &str) -> Result<Vec<String>, StoreFailure> {
+    let mut members = store.prepare_cached(
+        "SELECT member_thread_id FROM work_thread_combinations WHERE kept_thread_id = ? AND separated_at IS NULL
+         ORDER BY combination_id",
+    )?;
+    let members = members.query_map([kept], |row| row.get(0))?;
+    Ok(members.collect::<Result<_, _>>()?)
+}
+
+/// The link with this identity, when one of these tasks has it.
+pub fn link_among(
+    store: &Connection,
+    id: &str,
+    threads: &[String],
+    zone: &TimeZone,
+) -> Result<Option<ThreadLink>, StoreFailure> {
+    let found = store
+        .prepare_cached(
+            "SELECT * FROM work_thread_links WHERE link_id = ? AND thread_id IN (SELECT value FROM json_each(?))",
+        )?
+        .query_row([id, &json_list(threads)?], columns)
+        .optional()?;
+    found.map(|columns| link_of(&columns, zone)).transpose()
+}
+
 /// The task that answers for the one with this identity: itself, or the one it is combined into.
 pub fn answering_for(store: &Connection, id: &str) -> Result<Option<WorkThread>, StoreFailure> {
     let zone = time_zone::of_host();
@@ -666,7 +692,8 @@ pub fn answering_for(store: &Connection, id: &str) -> Result<Option<WorkThread>,
     }
 }
 
-pub(super) fn thread(store: &Connection, id: &str, zone: &TimeZone) -> Result<Option<WorkThread>, StoreFailure> {
+/// The task with this identity, as it is stored.
+pub fn thread(store: &Connection, id: &str, zone: &TimeZone) -> Result<Option<WorkThread>, StoreFailure> {
     let found = store
         .prepare_cached("SELECT * FROM work_threads WHERE thread_id = ?")?
         .query_row([id], columns)

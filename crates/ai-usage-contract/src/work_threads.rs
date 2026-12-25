@@ -2,6 +2,7 @@
 //!
 //! Lengths are counted in UTF-16 units.
 
+mod command;
 mod detail;
 
 use ai_usage_domain::vocabulary::Vocabulary as _;
@@ -14,6 +15,7 @@ use utoipa::openapi::schema::{Array, ArrayBuilder, ObjectBuilder, Type};
 use utoipa::openapi::{RefOr, Schema};
 use utoipa::{PartialSchema, ToSchema};
 
+pub use self::command::*;
 pub use self::detail::*;
 use crate::choice::{Is, choice};
 use crate::number::{Count, described_whole};
