@@ -1,0 +1,35 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "In which Session a command counts with what RTK saved in it, and that what was counted stays",
+    "Which Skills a Session was offered, read or used, told apart, and for how long that is kept",
+    "What pages, searches, filters, cursors, campaigns and activity tell of a few hundred Sessions, and what they refuse",
+    "What is said of a store of another version, of another shape or in pieces, which is left as it is",
+    "What a machine gives as a file, what another one takes from it with the proof of a preview, and what it refuses"
+  ],
+  "checks": [
+    "H11.collection-rtk-savings",
+    "H11.collection-skills",
+    "H11.report-sessions-at-scale-small",
+    "H11.store-refused-versions",
+    "H11.web-file-transfer",
+    "H11.detects-rtk-mutations",
+    "H11.detects-skill-mutations",
+    "H11.detects-session-mutations",
+    "H11.detects-refused-store-mutations",
+    "H11.detects-file-transfer-mutations"
+  ],
+  "data": [],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H11",
+  "owner": "sessions",
+  "prerequisites": ["H4"],
+  "stopCondition": "What the reference tells of a Session cannot be told from what it tells by chance.",
+  "title": "Hold what is added to Sessions, shown of them and carried to another machine to observable facts",
+  "version": 1
+}

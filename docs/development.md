@@ -244,6 +244,15 @@ compares every table after each. A failure prints the `SEED` to set again, and
 bun crates/ai-usage-store-writer/tests/typescript/rows.js golden
 ```
 
+After a change to `packages/usage-store/src/peer-merge.ts`, or to what
+`/api/manual-merge/upload` answers:
+
+```sh
+bun crates/ai-usage-store-writer/tests/typescript/merges.js golden
+bun crates/ai-usage-web/tests/golden/merge-upload.js
+cargo test --package ai-usage-engine --test live -- --ignored
+```
+
 After a change to `work-thread-branches.ts` there, or to what it uses of the other
 `work-thread-*.ts`, write the cases of its rules again and compare random stores:
 
@@ -407,8 +416,7 @@ answer that can be used. Readings that were due while the machine slept, or whil
 One reading follows soon after.
 
 `crates/parity.json` lists the scenarios of the harness the candidate claims to
-pass. CI will compare the candidate with the reference on each of them once the
-harness has its `candidate` operation; until then a claim fails the job. CI also
+pass. CI compares the candidate with the reference on each of them. It also
 refuses a change that withdraws a claim, judged by the checker of the reviewed
 revision. A change limited to the Rust workspace runs only the Rust jobs.
 

@@ -1,0 +1,33 @@
+{
+  "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
+  "attemptBudget": 3,
+  "behaviours": [
+    "What Claude Desktop says of its Sessions: what is kept of it, what is left out, and when its title names a Session in the report",
+    "What Git says of the checkouts that Sessions worked in, and how it is asked",
+    "What GitHub says of pull requests, which ones it is asked about and as whom, what ends the questions, and that nobody is told a token"
+  ],
+  "checks": [
+    "H10.collection-desktop-registry",
+    "H10.collection-checkouts",
+    "H10.collection-checkouts-without-git",
+    "H10.collection-pull-requests",
+    "H10.collection-pull-requests-refused",
+    "H10.collection-pull-requests-too-slow",
+    "H10.collection-pull-requests-without-gh",
+    "H10.detects-desktop-mutations",
+    "H10.detects-checkout-mutations",
+    "H10.detects-pull-request-mutations"
+  ],
+  "data": [],
+  "forbiddenEffects": [
+    "reading operator data",
+    "contacting a provider",
+    "changing the pinned reference"
+  ],
+  "id": "H10",
+  "owner": "work",
+  "prerequisites": ["H4"],
+  "stopCondition": "What the reference finds about work cannot be told from what it finds by chance.",
+  "title": "Hold what is asked about the work that Sessions did to observable facts",
+  "version": 1
+}

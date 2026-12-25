@@ -2,42 +2,15 @@
   "allowedPaths": ["tools/verification", "docs/verification-harness.md"],
   "attemptBudget": 3,
   "behaviours": [
-    "What a collection keeps of the histories of a coding tool: each call once, whoever copied it, and nothing it could not read without saying so",
-    "What Git says of the checkouts that Sessions worked in, and how it is asked",
-    "What GitHub says of pull requests, which ones it is asked about and as whom, what ends the questions, and that nobody is told a token",
-    "In which Session a command counts with what RTK saved in it, and that what was counted stays",
-    "Which Skills a Session was offered, read or used, told apart, and for how long that is kept",
-    "What pages, searches, filters, cursors, campaigns and activity tell of a few hundred Sessions, and what they refuse",
-    "What is said of a store of another version, of another shape or in pieces, which is left as it is",
-    "What a machine gives as a file, what another one takes from it with the proof of a preview, and what it refuses"
+    "What a collection keeps of the histories of a coding tool: each call once, whoever copied it, and nothing it could not read without saying so"
   ],
   "checks": [
     "H9.collection-claude-histories",
     "H9.collection-codex-histories",
     "H9.collection-opencode-histories",
-    "H9.collection-desktop-registry",
-    "H9.collection-checkouts",
-    "H9.collection-checkouts-without-git",
-    "H9.collection-pull-requests",
-    "H9.collection-pull-requests-refused",
-    "H9.collection-pull-requests-too-slow",
-    "H9.collection-pull-requests-without-gh",
-    "H9.collection-rtk-savings",
-    "H9.collection-skills",
-    "H9.report-sessions-at-scale-small",
-    "H9.store-refused-versions",
-    "H9.web-file-transfer",
     "H9.detects-collection-mutations",
     "H9.detects-codex-mutations",
-    "H9.detects-opencode-mutations",
-    "H9.detects-desktop-mutations",
-    "H9.detects-checkout-mutations",
-    "H9.detects-pull-request-mutations",
-    "H9.detects-rtk-mutations",
-    "H9.detects-skill-mutations",
-    "H9.detects-session-mutations",
-    "H9.detects-refused-store-mutations",
-    "H9.detects-file-transfer-mutations"
+    "H9.detects-opencode-mutations"
   ],
   "data": [],
   "forbiddenEffects": [
@@ -49,6 +22,6 @@
   "owner": "histories",
   "prerequisites": ["H4"],
   "stopCondition": "What the reference stores of a history cannot be told from what it stores by chance.",
-  "title": "Hold what is collected from histories and shown of it to observable facts",
+  "title": "Hold what is collected from histories to observable facts",
   "version": 1
 }

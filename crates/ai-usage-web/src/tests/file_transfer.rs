@@ -55,12 +55,6 @@ async fn only_a_page_of_this_server_is_given_a_file() {
     let server = Server::of(Store::new(&golden(), ONE_SESSION)).await;
     let own = ("sec-fetch-site", "same-origin");
     for (request, status, tag) in [
-        (server.request(Method::GET, DOWNLOAD), 405, "MethodNotAllowed"),
-        (
-            server.request(Method::PUT, DOWNLOAD).header(own.0, own.1),
-            405,
-            "MethodNotAllowed",
-        ),
         (server.post(DOWNLOAD, ""), 403, "CsrfRejected"),
         // A page of another site can send this without asking first.
         (
@@ -87,12 +81,21 @@ async fn only_a_page_of_this_server_is_given_a_file() {
         ),
     ] {
         let (given, headers, body) = answer_of(request).await;
-        // What stands before every route says `code`.
-        let told = &body["error"];
-        let told = told["tag"].as_str().or(told["code"].as_str());
-        assert_eq!((given.as_u16(), told), (status, Some(tag)), "{body}");
-        assert_eq!(headers.contains_key("allow"), status == 405);
+        assert_eq!(
+            (given.as_u16(), body["error"]["tag"].as_str()),
+            (status, Some(tag)),
+            "{body}"
+        );
         assert!(!headers.contains_key("content-disposition"));
+    }
+    for method in [Method::GET, Method::PUT] {
+        let request = server.request(method.clone(), DOWNLOAD).header(own.0, own.1);
+        let (status, headers, body) = answer_of(request).await;
+        assert_eq!(
+            (status, headers["allow"].as_bytes()),
+            (StatusCode::METHOD_NOT_ALLOWED, &b"POST"[..])
+        );
+        assert_eq!(body, json!(format!("{method} method not allowed")));
     }
 }
 

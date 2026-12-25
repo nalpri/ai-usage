@@ -1,6 +1,6 @@
 import { Schema } from 'effect';
 
-const PACKET_ID = /^H\d$/;
+const PACKET_ID = /^H(?:\d|[1-9]\d)$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 
 const PacketId = Schema.String.check(Schema.isPattern(PACKET_ID));
