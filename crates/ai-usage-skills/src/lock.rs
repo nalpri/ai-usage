@@ -489,6 +489,11 @@ mod tests {
         let (told, tell) = mpsc::channel();
         thread::scope(|scope| {
             let first = alone(&place.directory(), NAME, &clock(), || {
+                let owner = || {
+                    let lock: Value = serde_json::from_slice(&fs::read(place.lock()).unwrap()).unwrap();
+                    lock["ownerId"].clone()
+                };
+                let own = owner();
                 let (place, told) = (&place, told.clone());
                 scope.spawn(move || {
                     let later = clock().now() + jiff::SignedDuration::from_hours(1);
@@ -500,11 +505,6 @@ mod tests {
                 });
                 // Another lock beside it is nobody's business.
                 alone(&place.directory(), "another.lock", &clock(), || Ok::<_, LockError>(()))?;
-                let owner = || {
-                    let lock: Value = serde_json::from_slice(&fs::read(place.lock()).unwrap()).unwrap();
-                    lock["ownerId"].clone()
-                };
-                let own = owner();
                 assert!(tell.recv_timeout(Duration::from_millis(300)).is_err());
                 // Nor did the other one take the file away before it waited.
                 assert_eq!(owner(), own);

@@ -429,9 +429,12 @@ mod tests {
         let one = SkillName::parse("one").unwrap();
         // What an edit left may appear after the Skill was found, and right before the lock is there.
         fs::remove_file(place.root.join("library/skills/one").join(CLAIM)).unwrap();
+        let made_in_all = Rc::new(Cell::new(0));
         for is_refused in [true, false] {
             let skill = place.root.join("library/skills/one");
+            let changes = Rc::clone(&made_in_all);
             let act = move |made| {
+                changes.set(made + 1);
                 if made == 0 {
                     fs::hard_link(skill.join(MARKDOWN), skill.join(CLAIM))?;
                 }
@@ -448,18 +451,19 @@ mod tests {
             } else {
                 assert!(matches!(recovered, Ok(Recovery::Ready)));
                 assert_eq!(place.names("library/skills/one"), [MARKDOWN]);
+                // The lock is made, signed and synced, the directory is synced, and the claim and the lock go.
+                assert_eq!(made_in_all.get(), 6);
             }
         }
         // With nothing left, the lock is made, signed and taken away, and nobody waits for the disk.
-        let made = Rc::new(Cell::new(0));
-        let changes = Rc::clone(&made);
+        let changes = Rc::clone(&made_in_all);
         let act = move |before| {
             changes.set(before + 1);
             Ok(())
         };
         let recovered = moment::before_each(act, || recovered(&skills(), &one, &clock()));
         assert!(matches!(recovered, Ok(Recovery::Ready)));
-        assert_eq!(made.get(), 3);
+        assert_eq!(made_in_all.get(), 3);
     }
 
     #[test]
