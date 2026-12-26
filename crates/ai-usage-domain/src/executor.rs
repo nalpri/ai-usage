@@ -9,17 +9,20 @@ use serde_json::Value;
 use crate::instant::Instant;
 use crate::quota::payload::{identifier, text};
 use crate::text::{is_blank, is_longer};
+use crate::vocabulary::vocabulary;
 
 /// The most of a version, of an evidence and of the id of a machine, in UTF-16 units like the two below.
 pub const MAX_TEXT: usize = 256;
 pub const MAX_AUTH_METHOD: usize = 64;
 const MAX_PATH: usize = 4096;
-const FINGERPRINT_DIGITS: usize = 16;
+pub const FINGERPRINT_DIGITS: usize = 16;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum ExecutorHarness {
-    ClaudeCode,
-    Codex,
+vocabulary! {
+    /// A client that reviews.
+    ExecutorHarness {
+        ClaudeCode = "claude-code",
+        Codex = "codex",
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,17 +64,6 @@ pub struct ExecutorObservation {
 impl ExecutorHarness {
     /// In the order in which they are observed.
     pub const ALL: [Self; 2] = [Self::ClaudeCode, Self::Codex];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "claude-code",
-            Self::Codex => "codex",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|harness| harness.as_str() == text)
-    }
 }
 
 impl AuthState {
@@ -126,7 +118,7 @@ fn is_printable(text: &str, maximum: usize) -> bool {
     !text.chars().all(is_blank) && !is_longer(text, maximum) && !text.chars().any(char::is_control)
 }
 
-fn is_fingerprint(text: &str) -> bool {
+pub fn is_fingerprint(text: &str) -> bool {
     text.len() == FINGERPRINT_DIGITS && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
