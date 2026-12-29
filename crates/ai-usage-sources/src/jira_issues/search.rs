@@ -5,17 +5,19 @@ use std::collections::HashSet;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::jira_issue::IssueKey;
 use ai_usage_domain::jira_sync::MAX_ASKED;
-use ai_usage_domain::json_input;
+use ai_usage_domain::json_input::down_to;
 use ai_usage_platform::process::environment::Environment;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{ACLI, Acli, NOT_INSTALLED};
 use crate::client_answers::{SearchFailure, SearchOutcome, whole_number};
-use crate::http_status::http_status;
+use crate::http_status::{body_of, http_status};
 
 /// The most that one search gives.
 const MAX_RESULTS: usize = 50;
+/// How deep an answer is read: down to the key of each issue in the list of it.
+const LEVELS: usize = 3;
 /// The issues that the login has and that are not done.
 const ASSIGNED: &str = "assignee = currentUser() AND statusCategory != Done";
 const MS_PER_MINUTE: i64 = 60_000;
@@ -125,8 +127,7 @@ async fn search(acli: &Acli<'_>, question: &str) -> Result<Found, SearchFailure>
 
 /// Why a search that `acli` ended with a failure found nothing.
 pub(super) fn why_none(exit_code: i32, answer: &str) -> SearchFailure {
-    let body = json_input::from_str::<Value>(answer).ok();
-    let outcome = match body.as_ref().and_then(http_status) {
+    let outcome = match body_of(answer).as_ref().and_then(http_status) {
         Some(401 | 403) => SearchOutcome::Unauthenticated,
         Some(404) => SearchOutcome::NotFound,
         _ => SearchOutcome::Network,
@@ -137,7 +138,8 @@ pub(super) fn why_none(exit_code: i32, answer: &str) -> SearchFailure {
 /// Reads a list of issues, or an object with the list and the number of all that there are. `None` when one of it is not
 /// what was asked for.
 pub(super) fn found_in(answer: &str) -> Option<Found> {
-    let answer: Value = json_input::from_str(answer).ok()?;
+    // What nobody reads of an issue may be nested as deep as it likes.
+    let answer = down_to(answer, LEVELS).ok()?;
     let (rows, total) = match &answer {
         Value::Array(rows) => (rows, None),
         Value::Object(members) => {

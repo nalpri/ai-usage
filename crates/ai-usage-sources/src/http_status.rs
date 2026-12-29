@@ -1,7 +1,13 @@
 //! The HTTP status in what a program of a provider prints when it was refused.
 
+use ai_usage_domain::json_input::down_to;
 use ai_usage_domain::usage_row::exact_count;
 use serde_json::{Number, Value};
+
+/// What was printed, as deep as a status may lie in it. What is below may be nested as deep as it likes.
+pub(crate) fn body_of(answer: &str) -> Option<Value> {
+    down_to(answer, 2).ok()
+}
 
 /// The status that a body holds under one of its usual names: itself, or the part of it that tells of the error. There is
 /// none when the number there is a fraction.

@@ -5,7 +5,7 @@
 use ai_usage_domain::jira_issue::{
     Comment, Issue, IssueKey, MAX_COMMENTS, MAX_EXCERPT, MAX_PERSON, MAX_SHORT, Status, StatusCategory, written_key,
 };
-use ai_usage_domain::json_input::{is_out_of_range, members};
+use ai_usage_domain::json_input::{down_to, is_out_of_range};
 use ai_usage_domain::json_output::stringify;
 use ai_usage_domain::text::{CutText, cut, is_blank, single_spaced, trimmed};
 use serde_json::{Map, Value};
@@ -15,24 +15,8 @@ use crate::client_answers::{instant_of, maybe_instant, whole_number};
 /// The parts of the text of a comment that are read, and how deep they may lie.
 const MAX_PARTS: usize = 2000;
 const MAX_DEPTH: usize = 20;
-/// What is read of an issue. Its fields are beside its key when it has no `fields`.
-const MEMBERS: [&str; 13] = [
-    "assignee",
-    "comment",
-    "comments",
-    "fields",
-    "key",
-    "parent",
-    "self",
-    "sprint",
-    "status",
-    "summary",
-    "updated",
-    "updatedAt",
-    "url",
-];
-/// How deep the deepest of it is: who is mentioned in the last part that is read of a comment in the fields.
-const LEVELS: usize = MAX_DEPTH + 6;
+/// How deep an issue is read: down to who is mentioned in the last part that is read of a comment in its fields.
+const LEVELS: usize = MAX_DEPTH + 7;
 /// Whoever has no name that can be told.
 const SOMEONE: &str = "someone";
 /// In the addresses that Jira gives for an issue whose site only `acli auth status` tells.
@@ -49,8 +33,8 @@ pub(super) struct View {
 impl View {
     /// `None` when it is not what was asked for.
     pub(super) fn of_answer(answer: &str, key: &IssueKey) -> Option<Self> {
-        // Whatever else is in it may be nested as deep as it likes.
-        let view = members(answer, &MEMBERS, LEVELS).ok()?;
+        // What nobody reads may be nested as deep as it likes.
+        let view = down_to(answer, LEVELS).ok()?;
         let view = view.as_object()?;
         if let Some(named) = view.get("key") {
             let named = trimmed(named.as_str()?).to_uppercase();
@@ -260,18 +244,18 @@ struct Document<'a> {
 }
 
 impl<'a> Document<'a> {
-    fn visit(&mut self, part: &'a Value, depth: usize) {
+    fn visit(&mut self, value: &'a Value, depth: usize) {
         if self.parts >= MAX_PARTS || depth > MAX_DEPTH || self.units >= MAX_EXCERPT {
             return;
         }
         self.parts += 1;
-        match part {
+        match value {
             Value::Array(parts) => {
                 for part in parts {
                     self.visit(part, depth + 1);
                 }
             }
-            Value::Object(part) => {
+            Value::Object(part) if !is_out_of_range(value) => {
                 // The name of whoever is mentioned is in the attributes.
                 let mentioned = || part.get("attrs")?.as_object()?.get("text")?.as_str();
                 if let Some(text) = part.get("text").and_then(Value::as_str).or_else(mentioned) {
@@ -281,7 +265,7 @@ impl<'a> Document<'a> {
                 // One that is not there counts as well.
                 self.visit(part.get("content").unwrap_or(&Value::Null), depth + 1);
             }
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+            Value::Object(_) | Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
         }
     }
 }
@@ -330,7 +314,7 @@ mod tests {
     use super::super::look::why_unseen;
     use super::super::search::{Found, found_in, why_none};
     use super::*;
-    use crate::http_status::stated_status;
+    use crate::http_status::{body_of, stated_status};
 
     /// The keys that a search finds, and whether there may be more.
     type Keys = (Vec<String>, bool);
@@ -389,7 +373,7 @@ mod tests {
     fn refused(answer: &str) -> Refused {
         let look = why_unseen(1, answer);
         let search = why_none(1, answer);
-        let body = json_input::from_str::<Value>(answer).unwrap_or_default();
+        let body = body_of(answer).unwrap_or_default();
         Refused {
             is_for_all: look.is_for_all,
             look: (look.unseen.as_str().to_owned(), look.message),
