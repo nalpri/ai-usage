@@ -12,6 +12,8 @@ use super::{Server, answer_of};
 
 const COMMAND: &str = "/api/v1/workThreads/command";
 const COMMAND_ID: &str = "10000000-0000-4000-8000-000000000001";
+/// Longer than a test ever waits for something that comes.
+const LONGEST: Duration = Duration::from_secs(20);
 
 fn golden() -> Value {
     serde_json::from_str(include_str!("../../tests/golden/work-commands.json")).unwrap()
@@ -78,6 +80,28 @@ async fn a_person_is_told_what_came_of_a_command_as_in_the_typescript_applicatio
     }
 }
 
+/// The server asks for the events of the engine before it sends a command, and the page may leave in between.
+#[tokio::test]
+async fn a_command_whose_page_left_before_the_engine_took_it_is_done_all_the_same() {
+    let engine = Engine::ending(None);
+    engine.is_silent.send_replace(true);
+    let (server, _directory) = engine.server().await;
+    let input = json!({ "commandId": COMMAND_ID, "note": null, "op": "set-note", "threadId": COMMAND_ID });
+    let page = tokio::spawn(sending(&server, &input.to_string()).send());
+    let mut followed = engine.is_followed.subscribe();
+    let is_followed = timeout(LONGEST, followed.wait_for(|is_followed| *is_followed)).await;
+    assert!(*is_followed.unwrap().unwrap());
+    page.abort();
+    let left = json!([["web.rpc", "interrupted", null, { "transport": "mutation" }, []]]);
+    server.told.assert_each(1, COMMAND, &json!({ "events": left })).await;
+    assert_eq!(engine.asked(), []);
+
+    engine.is_silent.send_replace(false);
+    let mut asked = engine.asked.subscribe();
+    let asked = timeout(LONGEST, asked.wait_for(|asked| !asked.is_empty())).await;
+    assert_eq!(*asked.unwrap().unwrap(), [sent(&input)]);
+}
+
 #[tokio::test]
 async fn a_command_whose_page_left_is_not_taken_back() {
     let engine = Engine::ending(None);
@@ -85,7 +109,7 @@ async fn a_command_whose_page_left_is_not_taken_back() {
     let body = json!({ "commandId": COMMAND_ID, "note": null, "op": "set-note", "threadId": COMMAND_ID }).to_string();
     let page = tokio::spawn(sending(&server, &body).send());
     let mut under_way = engine.under_way.subscribe();
-    let known = timeout(Duration::from_secs(20), under_way.wait_for(Option::is_some)).await;
+    let known = timeout(LONGEST, under_way.wait_for(Option::is_some)).await;
     assert!(known.unwrap().unwrap().is_some());
     page.abort();
     let mut taken_back = engine.taken_back.subscribe();

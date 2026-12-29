@@ -186,6 +186,8 @@ const CHANGES = {
     ...NO_TEXTS.slice(1).map((note) => ({ note })),
   ],
 };
+/** Members that no command has, in a text: an object of JavaScript puts the names that are indexes first by itself. */
+const UNKNOWN = '"extra":true,"12":true,"2":true';
 const BODIES = [
   ...Object.entries(COMMANDS).flatMap(([op, command]) => [
     JSON.stringify(command),
@@ -202,6 +204,10 @@ const BODIES = [
   '{"op":["rename"]}',
   '{"op":"Rename"}',
   JSON.stringify(COMMANDS.separate).replace(':3', ':1e999'),
+  JSON.stringify(COMMANDS.separate).replace(':3', ':-1e999'),
+  JSON.stringify(COMMANDS.combine).replace(':7', ':-1e999'),
+  JSON.stringify(COMMANDS.create).replace('}', `,${UNKNOWN}}`),
+  JSON.stringify(COMMANDS.combine).replace(':7', `:7,${UNKNOWN}`),
   JSON.stringify(COMMANDS.separate).replace(':3', ':3.0'),
 ];
 

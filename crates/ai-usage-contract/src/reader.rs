@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 
 use serde_json::{Map, Value};
 
-use ai_usage_domain::json_input::is_out_of_range;
+use ai_usage_domain::json_input::{in_order, infinity_of, is_out_of_range};
 
 use crate::operation::MAXIMUM_BODY_BYTES;
 use crate::request::{Issue, Step};
@@ -73,10 +73,12 @@ impl Reader {
 
     /// Notes each member that is not one of `names`.
     pub(crate) fn known(&mut self, members: &Map<String, Value>, names: &[&str]) {
-        for name in members.keys().filter(|name| !names.contains(&name.as_str())) {
-            self.at(Step::Member(name.clone()), |reader| {
-                reader.note("Expected no excess property".to_owned());
-            });
+        for (name, _) in in_order(members) {
+            if !names.contains(&name.as_str()) {
+                self.at(Step::Member(name.clone()), |reader| {
+                    reader.note("Expected no excess property".to_owned());
+                });
+            }
         }
     }
 
@@ -217,10 +219,7 @@ impl Reader {
 
     /// JSON may write a number that no double holds.
     pub(crate) fn number(&mut self, value: &Value) -> Option<f64> {
-        if is_out_of_range(value) {
-            return Some(f64::INFINITY);
-        }
-        match value.as_f64() {
+        match infinity_of(value).or_else(|| value.as_f64()) {
             Some(number) => Some(number),
             None => self.refuse("number"),
         }
@@ -236,7 +235,22 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
+    use ai_usage_domain::json_input::from_str;
+
     use super::*;
+
+    #[test]
+    fn a_number_that_no_double_holds_is_past_every_bound_on_its_side() {
+        let told = |number: &str| {
+            let mut reader = Reader::default();
+            let read = reader.whole_within(&from_str(number).unwrap(), 1..=100);
+            let issues = reader.finish(read).unwrap_err();
+            issues.into_iter().map(|issue| issue.message).collect::<Vec<_>>()
+        };
+        let past = |bound: &str| ["Expected an integer".to_owned(), format!("Expected a value {bound}")];
+        assert_eq!(told("1e999"), past("less than or equal to 100"));
+        assert_eq!(told("-1e999"), past("greater than or equal to 1"));
+    }
 
     #[test]
     fn a_refusal_tells_little_more_than_an_answer_holds() {

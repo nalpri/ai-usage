@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { type CanonicalInstant, canonicalInstantFromDate } from '@ai-usage/report-core/canonical-instant';
 import type { PullRequestObservation } from '@ai-usage/report-core/work-attention';
 import { sessionLinkKey, type WorkThreadCommand, type WorkThreadLinkInput } from '@ai-usage/report-core/work-thread';
@@ -20,6 +21,12 @@ export interface TaskOf {
   readonly project: string;
   readonly title: string;
   readonly to?: 'done' | 'waiting';
+}
+
+/** What the store has of a command: the answers that it keeps for it, and each change of the state of its task. */
+export interface CommandRecord {
+  readonly answers: readonly unknown[];
+  readonly changes: readonly unknown[];
 }
 
 export const sessionLink = (sessionId: string): WorkThreadLinkInput => ({
@@ -128,5 +135,28 @@ export const followTasks = async (
         created - 1,
       );
     }
+  }
+};
+
+/** The store is closed again at once: an engine that ends while somebody else reads it does not end well. */
+export const recordOf = (dbPath: string, commandId: string): CommandRecord => {
+  const store = new Database(dbPath, { readonly: true });
+  try {
+    const read = (sql: string): readonly unknown[] =>
+      store
+        .query<{ json: string }, [string]>(sql)
+        .all(commandId)
+        .map(({ json }): unknown => JSON.parse(json));
+    return {
+      answers: read('SELECT result_json AS json FROM work_thread_commands WHERE command_id = ?'),
+      changes: read(`
+        SELECT event_json AS json FROM work_thread_events
+        WHERE json_extract(event_json, '$.kind') = 'follow-state' AND thread_id = (
+          SELECT json_extract(result_json, '$.threadId') FROM work_thread_commands WHERE command_id = ?
+        )
+      `),
+    };
+  } finally {
+    store.close(true);
   }
 };

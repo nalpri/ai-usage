@@ -8,7 +8,7 @@ import path from 'node:path';
 import type { UsageRowWithOptionalSource } from '@ai-usage/report-core/types';
 import { createStore, publishReport, storeSessions, upgradeStore } from './report-fixture';
 import { candidateDirectory, REPOSITORY_DIRECTORY, webCommand } from './web-program';
-import { followTasks, type TaskOf } from './work-fixture';
+import { type CommandRecord, followTasks, recordOf, type TaskOf } from './work-fixture';
 
 /**
  * A machine that nothing else uses: a home and an installation of their own, and the programs of a candidate that run in
@@ -190,6 +190,11 @@ export class Machine {
   /** Tasks that the operator follows. */
   async follow(tasks: readonly TaskOf[]): Promise<void> {
     await followTasks(this.#storePath, new Date(), tasks, MACHINE_ID);
+  }
+
+  /** What the store has of a command that a page sent. */
+  recordOf(commandId: string): CommandRecord {
+    return recordOf(this.#storePath, commandId);
   }
 
   async startEngine(kind: EngineKind): Promise<void> {

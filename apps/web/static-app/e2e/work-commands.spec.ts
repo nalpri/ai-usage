@@ -1,8 +1,10 @@
-import { expect, type Locator, type Page } from '@playwright/test';
+import { isRecord } from '@ai-usage/report-core/datasets';
+import { type APIResponse, expect, type Locator, type Page, type Response } from '@playwright/test';
 import { ENGINES, type Machine } from './machine';
 import { test as machineTest, quietMachineTest as test } from './machine-test';
 import { answersReader } from './quiet-page';
 import { staticSessions } from './report-fixture';
+import { IS_CURRENT_APPLICATION } from './web-program';
 import { sessionLink } from './work-fixture';
 
 /** Longer than an engine that has just started needs before it takes a command. */
@@ -61,6 +63,26 @@ const waitFor = async (page: Page, what: string): Promise<void> => {
   await pane(page).getByLabel('Waiting for').fill(what);
   await page.keyboard.press('Enter');
 };
+
+interface Answer {
+  readonly body: Readonly<Record<string, unknown>>;
+  readonly status: number;
+}
+
+/** What a page or the server says. The application in use puts it in an envelope. */
+const bodyOf = (text: string | null): Answer['body'] => {
+  const said: unknown = JSON.parse(text ?? 'null');
+  const body = IS_CURRENT_APPLICATION && isRecord(said) ? said.json : said;
+  if (!isRecord(body)) {
+    throw new Error(`Neither a command nor an answer: ${text}`);
+  }
+  return body;
+};
+
+const answerOf = async (response: APIResponse | Response): Promise<Answer> => ({
+  body: bodyOf(await response.text()),
+  status: response.status(),
+});
 
 for (const kind of ENGINES) {
   test.describe(`beside the ${kind} engine`, () => {
@@ -140,10 +162,17 @@ machineTest('a change whose answer is lost is done once when it is tried again',
   await follow(machine);
   await machine.startEngine('Rust');
   await open(page);
+  const asked: string[] = [];
+  page.on('request', (request) => {
+    if (COMMAND.test(request.url())) {
+      asked.push(String(bodyOf(request.postData()).commandId));
+    }
+  });
+  const lost = Promise.withResolvers<Answer>();
   await page.route(
     COMMAND,
     async (route) => {
-      await route.fetch();
+      lost.resolve(await answerOf(await route.fetch()));
       await route.abort();
     },
     { times: 1 },
@@ -152,8 +181,20 @@ machineTest('a change whose answer is lost is done once when it is tried again',
   const failure = pane(page).getByRole('alert').filter({ hasText: 'The task command could not be recorded.' });
   await expect(failure).toBeVisible(SOON_ENOUGH);
   await expect(state(page, 'following')).toBeVisible();
+  // The engine did it, and only the page does not know.
+  const first = await lost.promise;
+  expect(first).toMatchObject({ body: { applied: true, ok: true }, status: 200 });
+
+  const second = page.waitForResponse(COMMAND);
   await press(page, button(page, 'Retry action'));
+  expect(await answerOf(await second)).toEqual({ body: { ...first.body, applied: false }, status: 200 });
   await expect(state(page, 'waiting')).toBeVisible();
   await expect(failure).toHaveCount(0);
   await expect(pane(page).getByText('The words of the team', { exact: true })).toHaveCount(1);
+  const [commandId = ''] = asked;
+  expect(asked).toEqual([commandId, commandId]);
+  expect(machine.recordOf(commandId)).toEqual({
+    answers: [first.body],
+    changes: [expect.objectContaining({ fromState: 'following', toState: 'waiting' })],
+  });
 });

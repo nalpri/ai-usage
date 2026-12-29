@@ -16,8 +16,7 @@ use ai_usage_domain::work_thread::{
 use serde::{Deserialize as _, Serialize};
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
-use utoipa::openapi::schema::{ObjectBuilder, Type};
-use utoipa::openapi::{RefOr, Schema};
+use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder, SchemaType, Type};
 
 use super::{TaskWait, texts};
 use crate::choice::{Is, choice};
@@ -53,21 +52,42 @@ impl Operation for Command {
 }
 
 /// A UUID in lower case.
-fn identity() -> RefOr<Schema> {
+fn identity() -> ObjectBuilder {
     ObjectBuilder::new()
         .schema_type(Type::String)
         .pattern(Some("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"))
         .description(Some("A UUID in lower case."))
-        .into()
+}
+
+/// The task that an answer is about.
+fn identity_or_null() -> ObjectBuilder {
+    identity()
+        .schema_type(or_null(Type::String))
+        .description(Some("Null for a command about an issue that nobody follows yet."))
 }
 
 /// The revision of a task, as it was when the person saw it.
-fn revision() -> RefOr<Schema> {
+fn revision() -> ObjectBuilder {
     ObjectBuilder::new()
         .schema_type(Type::Integer)
         .minimum(Some(1))
         .maximum(Some(MAXIMUM_COUNT))
-        .into()
+}
+
+/// The revision of a task that stayed as it was.
+fn revision_or_null() -> ObjectBuilder {
+    revision().schema_type(or_null(Type::Integer)).description(Some(
+        "The revision that the task has. Null when there is no such task, or when the command names none.",
+    ))
+}
+
+/// The same as [`texts`], for a member that may be null.
+fn texts_or_null<const ITEMS: usize, const UNITS: usize>() -> ArrayBuilder {
+    ArrayBuilder::from(texts::<ITEMS, UNITS>()).schema_type(or_null(Type::Array))
+}
+
+fn or_null(of: Type) -> SchemaType {
+    SchemaType::from_iter([of, Type::Null])
 }
 
 /// Declares the commands: a type for each, which has an identity, its name and members of its own.
@@ -118,7 +138,7 @@ commands! {
     /// Follows a task, waits for something, or ends it.
     "set-follow-state" => SetFollowState(TaskFollowState of TaskFollowStateOp) {
         /// What the person saw undone and accepts.
-        #[schema(schema_with = texts::<16, 512>)]
+        #[schema(schema_with = texts_or_null::<16, 512>)]
         acknowledged_remainders: Option<Vec<String>>,
         #[schema(schema_with = revision)]
         expected_revision: Count,
@@ -725,16 +745,14 @@ pub struct ChangedTask {
     pub follow_revision: Count,
     #[schema(inline)]
     pub ok: Is<true>,
-    /// Null for a command about an issue that nobody follows yet.
-    #[schema(required)]
+    #[schema(required, schema_with = identity_or_null)]
     pub thread_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UnchangedTask {
-    /// The revision that the task has. Null when there is no such task, or when the command names none.
-    #[schema(required)]
+    #[schema(required, schema_with = revision_or_null)]
     pub current_revision: Option<Count>,
     pub failure: Failure,
     /// Why, for the person.

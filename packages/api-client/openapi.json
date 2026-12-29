@@ -2536,7 +2536,8 @@
           },
           "threadId": {
             "type": ["string", "null"],
-            "description": "Null for a command about an issue that nobody follows yet."
+            "description": "Null for a command about an issue that nobody follows yet.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
           }
         },
         "additionalProperties": false
@@ -9016,7 +9017,7 @@
             "enum": ["set-follow-state"]
           },
           "acknowledgedRemainders": {
-            "type": "array",
+            "type": ["array", "null"],
             "items": {
               "type": "string",
               "maxLength": 512,
@@ -10227,15 +10228,10 @@
         "required": ["currentRevision", "failure", "message", "ok"],
         "properties": {
           "currentRevision": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Count",
-                "description": "The revision that the task has. Null when there is no such task, or when the command names none."
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": ["integer", "null"],
+            "description": "The revision that the task has. Null when there is no such task, or when the command names none.",
+            "maximum": 9007199254740991,
+            "minimum": 1
           },
           "failure": {
             "$ref": "#/components/schemas/WorkThreadFailure"

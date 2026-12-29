@@ -371,6 +371,7 @@ pub enum ResetAnnouncementKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::request::Step;
 
     fn decode(body: &str) -> Result<QuotaHistoryRequest, Vec<Issue>> {
         QuotaHistoryRequest::decode(serde_json::from_str(body).unwrap())
@@ -439,5 +440,9 @@ mod tests {
             serde_json::to_string(&issues).unwrap(),
             r#"[{"path":["a"],"message":"Expected never"},{"path":["b"],"message":"Expected never"}]"#
         );
+        // JavaScript gives the names that are indexes first.
+        let issues = EmptyRequest::decode(serde_json::json!({"b": 1, "12": 2, "2": 3})).unwrap_err();
+        let named: Vec<_> = issues.into_iter().flat_map(|issue| issue.path).collect();
+        assert_eq!(named, ["2", "12", "b"].map(|name| Step::Member(name.to_owned())));
     }
 }
