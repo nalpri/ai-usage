@@ -1,0 +1,56 @@
+//! `projectGroup.save`.
+
+use std::error::Error;
+
+use ai_usage_contract::project_group as contract;
+use ai_usage_contract::refusal::{Family, Refusal};
+use ai_usage_control::client::Client;
+use ai_usage_control::command::Command;
+use ai_usage_control::error::ErrorCode;
+use ai_usage_control::execution::{CompletionError, Execution};
+use ai_usage_store::schema::USAGE_STORE_SCHEMA_VERSION;
+use serde::Serialize;
+use tokio_util::sync::CancellationToken;
+
+use crate::operation::{Answer, Encoded, Failure};
+use crate::services::Services;
+
+type Cause = Box<dyn Error + Send + Sync>;
+
+impl Answer<contract::Save> for Services {
+    /// The engine knows the places that the page only has references to, and whether the groups are still the ones it read.
+    async fn answer(&self, request: contract::ProjectGroupsRequest) -> Result<Encoded<contract::Save>, Failure> {
+        complete(&self.engine, &request).await.map_err(not_saved)?;
+        Encoded::of(&contract::SavedProjectGroups::default())
+    }
+}
+
+/// Has the engine change the configuration of the home. A client that leaves takes nothing back: the next page finds what
+/// came of it.
+pub(crate) async fn complete(engine: &Client, command: &impl Serialize) -> Result<(), Cause> {
+    let command = Command::read_from_web(&serde_json::to_value(command)?)?;
+    let execution = Execution::new(command, USAGE_STORE_SCHEMA_VERSION.unsigned_abs());
+    let engine = engine.clone();
+    tokio::spawn(async move { engine.complete(&execution, &CancellationToken::new()).await }).await??;
+    Ok(())
+}
+
+fn not_saved(cause: Cause) -> Failure {
+    let is_stale = cause
+        .downcast_ref::<CompletionError>()
+        .is_some_and(|error| error.code() == ErrorCode::ProjectGroupsStale);
+    let (family, message, reason) = if is_stale {
+        (
+            Family::Conflict,
+            "Project groups changed since this report was read. Save again once it shows the new data.",
+            Some("project-groups-stale"),
+        )
+    } else {
+        (
+            Family::EngineUnavailable,
+            "Project groups are temporarily unavailable.",
+            None,
+        )
+    };
+    Failure::new(Refusal::of_operation::<contract::Save>(family, message, reason), cause)
+}

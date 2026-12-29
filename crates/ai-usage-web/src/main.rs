@@ -44,6 +44,8 @@
 //!   gives. A page that opens beside another one asks the engine once by itself, and is then told what that one knows.
 //! - The state of the engine that a page is told never goes back to an older one, to an engine that was replaced, or to a
 //!   report before the last. In the other server a late answer or event can bring them back.
+//! - A page that leaves takes back neither the name that it gives to a campaign nor the project groups that it saves. With
+//!   the other server it does, as long as the engine has not begun.
 //! - A request for the engine without trust is refused in the words of the API, and not in those of the commands.
 //! - A demo has no pages yet.
 //! - A demo answers no operation, as there: a 404 without a body. The synthetic answers for end-to-end tests are not
@@ -62,6 +64,7 @@ mod operation;
 mod output;
 mod pages;
 mod perf;
+mod project_group;
 mod question;
 mod quota;
 mod report;

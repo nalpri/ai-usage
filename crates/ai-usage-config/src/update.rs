@@ -86,11 +86,13 @@ impl HomeDraft {
         self.document.insert(section.name().to_owned(), value);
     }
 
-    /// Names a campaign, or takes its name back with `None`. A name keeps its place in the list.
+    /// Names a campaign, or takes its name back with `None`. A name keeps its place in the list. Each entry of the list is
+    /// written with its key first, whatever order somebody gave it by hand.
     pub fn set_campaign_label(&mut self, campaign_key: &str, label: Option<&str>) -> Result<(), InvalidCampaignKey> {
         check_key(campaign_key)?;
-        let mut entries = match self.document.get_mut(CAMPAIGN_LABELS).map(Value::take) {
-            Some(Value::Array(entries)) => entries,
+        let named = |entry: &Value| json!({ "campaignKey": entry["campaignKey"], "label": entry["label"] });
+        let mut entries: Vec<Value> = match self.document.get(CAMPAIGN_LABELS) {
+            Some(Value::Array(entries)) => entries.iter().map(named).collect(),
             _ => Vec::new(),
         };
         let exact = &self.exact;

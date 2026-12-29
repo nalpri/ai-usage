@@ -160,6 +160,17 @@ fn a_campaign_gets_a_name_another_one_and_none() {
     }
 }
 
+/// As the TypeScript application writes them, also for a change that finds nothing to take back.
+#[test]
+fn a_name_that_somebody_wrote_by_hand_gets_its_key_first() {
+    let home = home_with(
+        r#"{"campaignLabelOverrides":[{"label":"One","campaignKey":"one"},{"label":"\udc00 cut","campaignKey":"two"}],"later":1}"#,
+    );
+    update(home.path(), |draft| draft.set_campaign_label("absent", None).unwrap()).unwrap();
+    let expected = r#"{"campaignLabelOverrides":[{"campaignKey":"one","label":"One"},{"campaignKey":"two","label":"\udc00cut"}],"later":1}"#;
+    assert_eq!(text(home.path()).replace([' ', '\n'], ""), expected);
+}
+
 #[test]
 fn a_cut_text_that_a_change_leaves_alone_is_written_as_it_was() {
     let home = home_with(
