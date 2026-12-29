@@ -941,11 +941,10 @@ pub(super) fn decide_cited(
         let message = "The cited qualification was made for another request or is not the one the selection names.";
         return refuse(JobRefusal::QualificationMismatch, message.to_owned());
     }
-    if now > cited.valid_until {
-        let message = format!(
-            "The cited qualification expired at {}; qualify again.",
-            cited.valid_until
-        );
+    // The launch contract orders canonical strings, even for signed years where time runs in a different order.
+    let until = cited.valid_until.to_string();
+    if now.to_string() > until {
+        let message = format!("The cited qualification expired at {until}; qualify again.");
         return refuse(JobRefusal::QualificationExpired, message);
     }
     if !cited.admissible_route_ids.contains(&route_id.as_str()) {

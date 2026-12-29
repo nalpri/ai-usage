@@ -1,5 +1,6 @@
 //! One job and the judgments about it, as the store read them. Status comes from the full history.
 //! Use [`stringify`] to write the same bytes as the bound counts.
+//! A lone surrogate read as U+FFFD costs three bytes here and six in JavaScript, so this view may keep more.
 
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::json_output::stringify;
@@ -60,8 +61,8 @@ pub fn project(job: &Value, evaluations: &[Value], now: Instant, reserved_bytes:
         }
     }
 
-    // Only the pinned evaluation can remain. The search starts at the longest source text, even
-    // when it belonged to another job. This matters when an omission note changes its length.
+    // The initial cap includes notes from other jobs but excludes the generated refusal message.
+    // Applying that cap can already shorten the message, even with zero units subtracted.
     let longest = evaluations
         .iter()
         .map(|e| &e["note"])
@@ -101,8 +102,12 @@ fn fits(view: &Value, budget: usize) -> bool {
     stringify(view).len() <= budget
 }
 
+// Follow the reference's probes in order. The first omission can add more bytes to the notes than it saves.
 fn smallest_cut(available: usize, fits: impl Fn(usize) -> bool) -> usize {
-    if available == 0 || !fits(available) {
+    if available == 0 || fits(0) {
+        return 0;
+    }
+    if !fits(available) {
         return available;
     }
     let (mut low, mut high) = (0, available);
