@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use ai_usage_control::source_control::{WARNINGS_OF_A_SOURCE, Warning};
+use ai_usage_control::source_control::{ReasonCode, WARNINGS_OF_A_SOURCE, Warning};
 use ai_usage_platform::event_log::{Cause, Origin};
 use serde_json::{Value, json};
 
@@ -154,8 +154,18 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
             .collect(),
         ..RunReport::default()
     };
+    let interrupted = RunReport {
+        unavailable: Some((ReasonCode::InputMissing, "Not there any more.")),
+        input_count: 3,
+        output_count: 1,
+        warnings: vec![Warning {
+            code: "provider-warning".to_owned(),
+            message: None,
+        }],
+        ..RunReport::default()
+    };
     let refused = Cause::new("UsageStoreError").with_code("busy").with_operation("write");
-    // What each run does, in order. One of them never ends, and after the last one there is nothing to read any more.
+    // What each run does, in order. One of them never ends, and after the last two there is nothing to read any more.
     let results = Mutex::new(VecDeque::from([
         Some(Ok(RunReport::default())),
         Some(Ok(warned)),
@@ -165,6 +175,7 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
         ))),
         None,
         Some(Err(RunFailure::INPUT_GONE)),
+        Some(Ok(interrupted)),
     ]));
     let source = Fake::new(SourceId::ClaudeUsageLimits, Lane::Provider, move |_| {
         let result = results.lock().unwrap().pop_front().unwrap();
@@ -185,6 +196,7 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
     for _ in 0..4 {
         scheduled.ask(Demand::Run(source.id)).await;
     }
+    scheduled.ask(Demand::DetectAndRun(source.id)).await;
     scheduled.stopping.cancel();
     scheduled.serving.await.unwrap();
     log.finish();
@@ -231,6 +243,12 @@ async fn each_run_says_why_it_was_made_and_how_it_ended() {
             "queueDelayMs": null, "sourceId": "claude.usage-limits", "trigger": "manual",
             "changed": false, "domainOutcome": "skipped", "servedProjectionChanged": false,
             "unavailableCode": "run-unavailable", "inputCount": 0, "outputCount": 0, "warningsCount": 0,
+        }]),
+        json!(["degraded", "success", null, {
+            "queueDelayMs": null, "sourceId": "claude.usage-limits", "trigger": "manual",
+            "changed": false, "domainOutcome": "skipped", "servedProjectionChanged": false,
+            "unavailableCode": "input-missing", "inputCount": 3, "outputCount": 1, "warningsCount": 1,
+            "warningCodes": ["provider-warning"],
         }]),
     ];
     assert_eq!(told.collect::<Vec<_>>(), expected);
