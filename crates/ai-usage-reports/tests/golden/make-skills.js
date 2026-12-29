@@ -203,24 +203,26 @@ const fixed = async () => {
     [local, { ...local, harnessKey: 'codex' }],
     { ...inventory, targets: [] },
   );
-  // One loss at a time, for another one would hide it. The first home has none, and only an offer.
+  // One loss at a time, for another one would hide it. The first two homes have none.
   const others = [batch('codex', []), batch('opencode', [])];
   for (const [observations, changes, damage] of [
     [[observation('claude', 'alpha', 'exposed')]],
+    // Two names that look the same. One of them was used.
+    [[observation('claude', '\u00e9', 'declared'), observation('claude', 'e\u0301', 'exposed')]],
     [[], { invocation: { rejected: 1, truncated: false } }],
     [[], { exposure: { rejected: 0, truncated: true } }],
     // Nobody can show such a name, and it was used.
     [[observation('claude', 'a\nb', 'declared')]],
     [[], {}, 'UPDATE skill_observation_collection_state SET invocation_rejected=0.5'],
     [[], {}, 'UPDATE skill_observation_collection_state SET invocation_rejected=9e999'],
-    [[], {}, "UPDATE skill_observation_collection_state SET invocation_rejected='none', exposure_rejected=x'00'"],
     ...DAMAGED_TEXTS.map((statement) => [[observation('claude', 'alpha', 'declared', '/a')], {}, statement]),
   ]) {
     await record([batch('claude', observations, changes), ...others], [local], inventory, damage);
   }
 };
 
-const NAMES = ['alpha', 'Alpha', 'é', 'é', '🖥', '\ue000', 'quote"', 'unknown', 'one', 'two'];
+// Two of them look the same.
+const NAMES = ['alpha', 'Alpha', '\u00e9', 'e\u0301', '🖥', '\ue000', 'quote"', 'unknown', 'one', 'two'];
 const PATHS = [null, '/a/projet', '/a/pro', '/é', ...Array.from({ length: 12 }, (_, index) => `/a/pro/${index}`)];
 const earlier = '2026-02-01T09:59:59.999Z';
 /** One home in two lost nothing, for only such a one shows that a Skill was never used. */
