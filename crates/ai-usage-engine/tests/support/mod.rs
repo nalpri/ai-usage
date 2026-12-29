@@ -18,7 +18,7 @@ use ai_usage_config::paths::{Environment, RuntimePaths};
 use ai_usage_control::client::Client;
 use ai_usage_control::source_control::SourceEntry;
 use ai_usage_control::status::{Readiness, Status};
-use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, test_kill_process, waitid};
 use tempfile::TempDir;
 
 /// Longer than an engine should ever need, so that one that hangs fails its test.
@@ -304,8 +304,11 @@ impl Engine {
         kill_process(pid, signal).unwrap();
     }
 
-    pub fn has_ended(&mut self) -> bool {
-        self.process.try_wait().unwrap().is_some()
+    /// Nobody waits for it here, so that its number stays its own for whoever signals it next.
+    pub fn has_ended(&self) -> bool {
+        let pid = Pid::from_raw(self.id().cast_signed()).unwrap();
+        let looking = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        waitid(WaitId::Pid(pid), looking).unwrap().is_some()
     }
 
     /// The code it ends with, and what it said after its start, without the copies of its events.
