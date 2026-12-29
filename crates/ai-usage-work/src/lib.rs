@@ -3,6 +3,8 @@
 //!
 //! The engine alone starts, stops and records a worker.
 
+pub mod attention;
+pub mod context;
 pub mod delegation;
 pub mod issues;
 pub mod routing;

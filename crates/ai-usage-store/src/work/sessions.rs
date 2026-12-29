@@ -5,6 +5,7 @@
 //! is found twice is left out, and the evidence says that it is not whole. A Session of Claude Desktop that no revision has
 //! yet is known by the registry of Desktop alone.
 
+pub mod attention;
 mod branches;
 mod evidence;
 mod served;
