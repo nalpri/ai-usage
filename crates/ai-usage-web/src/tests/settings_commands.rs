@@ -191,8 +191,9 @@ async fn a_change_whose_page_left_is_taken_back() {
             server.told.assert_each(1, path, &json!({ "events": left })).await;
 
             if is_early {
-                // Then nobody is left who could send it.
-                timeout(LONGEST, engine.is_given_up.cancelled()).await.unwrap();
+                engine.is_silent.send_replace(false);
+                // Whoever would still send it listens to the engine first.
+                timeout(LONGEST, engine.is_left.cancelled()).await.unwrap();
                 assert_eq!(engine.asked(), [], "{path}");
             } else {
                 let mut taken_back = engine.taken_back.subscribe();

@@ -60,8 +60,8 @@ pub(super) struct Engine {
     pub(super) is_followed: watch::Sender<bool>,
     /// Whether it keeps whoever asks for its events waiting.
     pub(super) is_silent: watch::Sender<bool>,
-    /// Cancelled once somebody who was kept waiting has left.
-    pub(super) is_given_up: CancellationToken,
+    /// Cancelled once somebody who asked for its events has left.
+    pub(super) is_left: CancellationToken,
     pub(super) ended: watch::Sender<Option<Value>>,
     /// The method and the path of each request that is none of a status or of events, with its command.
     pub(super) asked: watch::Sender<Vec<(Method, String, Value)>>,
@@ -88,7 +88,7 @@ impl Engine {
             configuration: no_configuration(),
             is_followed: watch::Sender::default(),
             is_silent: watch::Sender::default(),
-            is_given_up: CancellationToken::new(),
+            is_left: CancellationToken::new(),
             ended: watch::Sender::default(),
             asked: watch::Sender::default(),
             under_way: watch::Sender::default(),
@@ -163,17 +163,19 @@ async fn play(State(engine): State<Engine>, request: Request) -> Response {
     match path.as_str() {
         "/v1/status" => return document(&engine.status),
         "/v1/events" => {
+            let leaves = engine.is_left.clone().drop_guard();
             engine.is_followed.send_replace(true);
             let mut silent = engine.is_silent.subscribe();
-            let gives_up = engine.is_given_up.clone().drop_guard();
             silent.wait_for(|is_silent| !is_silent).await.unwrap();
-            gives_up.disarm();
             let mut ended = engine.ended.subscribe();
             let end = async move { ended.wait_for(Option::is_some).await.unwrap().clone().unwrap() };
             let told = stream::iter([status_event("status:0", 0, &engine.status)])
                 .chain(stream::once(end))
                 .chain(stream::pending())
-                .map(|event| Ok::<_, Infallible>(Bytes::from(frame(&event))));
+                .map(move |event| {
+                    let _is_there = &leaves;
+                    Ok::<_, Infallible>(Bytes::from(frame(&event)))
+                });
             return respond(200, "text/event-stream", Body::from_stream(told));
         }
         _ => {}
