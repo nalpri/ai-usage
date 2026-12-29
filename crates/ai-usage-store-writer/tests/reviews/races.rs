@@ -209,7 +209,11 @@ fn wait_until(deadline: Instant, mut ready: impl FnMut() -> bool) {
     }
 }
 
-fn cross_process_race(deadline: Instant, rust_job: bool, bun_job: bool, pool: bool, first: Option<&str>) {
+/// Far longer than one race takes, also where starting a process is slow.
+const LONGEST: Duration = Duration::from_secs(60);
+
+fn cross_process_race(rust_job: bool, bun_job: bool, pool: bool, first: Option<&str>) {
+    let deadline = Instant::now() + LONGEST;
     let (temp, mut w) = store();
     let dir = temp.path();
     let rust = race_input("rust", rust_job, "/a");
@@ -315,8 +319,8 @@ fn cross_process_race(deadline: Instant, rust_job: bool, bun_job: bool, pool: bo
 #[test]
 #[ignore = "needs Bun and the TypeScript dependencies"]
 fn typescript_and_rust_replay_after_commit() {
-    let deadline = Instant::now() + Duration::from_secs(60);
     if let Ok(input) = std::env::var("REVIEW_RACE_REQUEST") {
+        let deadline = Instant::now() + LONGEST;
         let directory = std::env::current_dir().unwrap();
         assert!(directory.starts_with(std::env::temp_dir().canonicalize().unwrap()));
         assert!(directory.join("store.sqlite").is_file());
@@ -338,7 +342,7 @@ fn typescript_and_rust_replay_after_commit() {
     for (rust_job, bun_job) in [(false, false), (true, true), (false, true), (true, false)] {
         for pool in [false, true] {
             for first in [None, Some("rust"), Some("bun")] {
-                cross_process_race(deadline, rust_job, bun_job, pool, first);
+                cross_process_race(rust_job, bun_job, pool, first);
             }
         }
     }

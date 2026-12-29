@@ -23,6 +23,7 @@ fn damage(w: &mut StoreWriter, fixture: &str) -> Result<Value, StoreError> {
                     |id: &str, patch: &str| db.execute(&format!("UPDATE {table} SET {patch} WHERE {key}=?"), [id]);
                 update("float", "pid=1.5")?;
                 update("text", "pid='12a'")?;
+                update("blob", "pid=X'0005'")?;
                 update("unknown", "state='future'")?;
                 update("lost", "state='lost'")?;
                 update("partial", "state='lost',release_evidence='process-absent'")?;
@@ -141,7 +142,11 @@ fn compare(trace: &Value, seed: &str) {
                             ValueRef::Integer(i) => json!(i),
                             ValueRef::Real(number) => json!(number),
                             ValueRef::Text(text) => json!(std::str::from_utf8(text).unwrap()),
-                            ValueRef::Blob(_) => unreachable!("no blob columns in the synthetic store"),
+                            // As JSON has the bytes that Bun reads.
+                            ValueRef::Blob(bytes) => {
+                                let bytes = bytes.iter().enumerate();
+                                Value::Object(bytes.map(|(index, byte)| (index.to_string(), json!(byte))).collect())
+                            }
                         };
                         assert_eq!(actual, values[name], "seed {seed}, {table}, row {index}, {name}");
                     }
@@ -155,7 +160,15 @@ fn compare(trace: &Value, seed: &str) {
 
 #[test]
 fn recorded_operations_match_the_typescript_store() {
-    compare(&serde_json::from_str(GOLDEN).unwrap(), "golden");
+    let golden: Value = serde_json::from_str(GOLDEN).unwrap();
+    compare(&golden, "golden");
+    // A complete row that the application refused would leave its columns empty, with nothing to compare.
+    for (table, rows) in golden["rows"].as_object().unwrap() {
+        let rows = rows.as_array().unwrap();
+        for name in rows[0].as_object().unwrap().keys() {
+            assert!(rows.iter().any(|row| !row[name].is_null()), "{table}.{name}");
+        }
+    }
 }
 
 #[test]

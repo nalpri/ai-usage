@@ -14,6 +14,20 @@ const api = {
   ...(await load('packages/usage-store/src/delegation-store.ts')),
   ...(await load('packages/usage-store/src/delegation-job-tally.ts')),
 };
+const reviewWords = await load('packages/report-core/src/work-attempts.ts');
+const jobWords = await load('packages/report-core/src/delegation-vocabulary.ts');
+/** The closed lists whose words both applications write into the same columns. */
+const words = {
+  attemptStates: reviewWords.REVIEW_ATTEMPT_STATES,
+  attemptResults: reviewWords.REVIEW_ATTEMPT_RESULT_KINDS,
+  jobStates: jobWords.DELEGATION_JOB_STATES,
+  jobRefusals: jobWords.DELEGATION_REFUSAL_REASONS,
+  jobResults: jobWords.DELEGATION_RESULT_KINDS,
+  evaluationAuthors: jobWords.DELEGATION_EVALUATION_AUTHORS,
+  verificationVerdicts: jobWords.DELEGATION_VERIFICATION_VERDICTS,
+  acceptanceVerdicts: jobWords.DELEGATION_ACCEPTANCE_VERDICTS,
+  qualificationPurposes: jobWords.DELEGATION_QUALIFICATION_PURPOSES,
+};
 const machineId = 'desk';
 const at = '2026-10-25T10:00:00.000Z';
 const later = '2026-10-25T10:01:00.000Z';
@@ -366,7 +380,7 @@ try {
     rows[table] = database.query(`SELECT * FROM ${table} ORDER BY rowid LIMIT 1000`).all();
   }
   database.close();
-  const output = `${JSON.stringify({ trace, rows })}\n`;
+  const output = `${JSON.stringify({ trace, rows, words })}\n`;
   if (golden) {
     writeFileSync(path.join(import.meta.dir, '../golden/reviews.json'), output);
   } else {

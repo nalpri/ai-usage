@@ -6,14 +6,11 @@ pub use changes::{Evidence, Field, LiveRow};
 pub use patch::{Outcome, Patch};
 pub type Transition = changes::Transition<ai_usage_domain::review::AttemptState, Patch>;
 pub(crate) use changes::{
-    Assignments, Family, Transition as StateChange, Update, mark_lost, quoted_prefix, release, transition,
+    Assignments, Family, Transition as StateChange, Update, json_column, mark_lost, quoted_prefix, release, transition,
 };
 
 use crate::StoreWriter;
-use ai_usage_domain::{
-    json_output::stringify,
-    text::{cut, is_longer},
-};
+use ai_usage_domain::text::{cut, is_longer};
 use ai_usage_store::{
     StoreError, StoreErrorReason, StoreFailure,
     reviews::{
@@ -204,7 +201,7 @@ pub fn request_review_attempt(writer: &mut StoreWriter, a: &NewReviewAttempt) ->
             }
         };
         let id = identity(a.attempt_id.as_deref());
-        let declaration = a.declaration.as_ref().map(stringify);
+        let declaration = json_column(a.declaration.as_ref());
         if declaration.as_deref().is_some_and(|s| is_longer(s, 8192)) {
             return Err(storage("Review attempt declaration snapshot exceeds its bound"));
         }

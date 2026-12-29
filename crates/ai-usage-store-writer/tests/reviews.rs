@@ -123,6 +123,77 @@ fn patch_and_outcome_decoders_reject_unknown_fields_and_states() {
 }
 
 #[test]
+fn every_closed_word_is_one_of_the_typescript_application() {
+    use ai_usage_domain::{review as words, vocabulary::Vocabulary};
+    fn sorted<T: Vocabulary>() -> Vec<&'static str> {
+        let mut words: Vec<_> = T::ALL.iter().map(|word| word.text()).collect();
+        words.sort_unstable();
+        words
+    }
+    let golden: Value = serde_json::from_str(GOLDEN).unwrap();
+    for (list, ours) in [
+        ("attemptStates", sorted::<words::AttemptState>()),
+        ("attemptResults", sorted::<words::AttemptResultKind>()),
+        ("jobStates", sorted::<words::JobState>()),
+        ("jobRefusals", sorted::<words::JobRefusal>()),
+        ("jobResults", sorted::<words::JobResultKind>()),
+        ("evaluationAuthors", sorted::<words::EvaluationAuthor>()),
+        ("verificationVerdicts", sorted::<words::VerificationVerdict>()),
+        ("acceptanceVerdicts", sorted::<words::AcceptanceVerdict>()),
+        ("qualificationPurposes", sorted::<words::QualificationPurpose>()),
+    ] {
+        let mut theirs: Vec<&str> = decode_words(&golden["words"][list]);
+        theirs.sort_unstable();
+        assert_eq!(ours, theirs, "{list}");
+    }
+}
+
+fn decode_words(list: &Value) -> Vec<&str> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|word| word.as_str().unwrap())
+        .collect()
+}
+
+/// A refusal may know neither its declaration nor its scope and route. Both ways to say so give the same row.
+#[test]
+fn a_json_null_is_no_value_in_a_new_row() {
+    use ai_usage_domain::review::JobRefusal;
+    use ai_usage_store_writer::delegations as d;
+    let (_temp, mut w) = store();
+    for (id, unknown) in [("absent", None), ("null", Some(Value::Null))] {
+        let mut a = attempt(id, "/a");
+        (a.state, a.reservation) = (reviews::State::Refused, None);
+        a.declaration.clone_from(&unknown);
+        assert!(matches!(
+            reviews::request_review_attempt(&mut w, &a).unwrap(),
+            reviews::RequestResult::Inserted { .. }
+        ));
+        let mut j = jobs::job(id, "/a");
+        (j.state, j.refusal_reason) = (d::State::Refused, Some(JobRefusal::ScopeUnavailable));
+        j.scope.clone_from(&unknown);
+        j.selection = unknown;
+        assert!(matches!(
+            d::request_delegation_job(&mut w, &j, jobs::LIMITS).unwrap(),
+            d::RequestResult::Inserted { .. }
+        ));
+    }
+    snapshot(&w)
+        .read("checkNulls", |db| {
+            let empty: (i64, i64) = db.query_row(
+                "SELECT (SELECT COUNT(*) FROM review_attempts WHERE declaration_json IS NULL),
+                (SELECT COUNT(*) FROM delegation_jobs WHERE scope_json IS NULL AND selection_json IS NULL)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            assert_eq!(empty, (2, 2));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn recovery_visits_every_live_row_and_reports_the_pid_as_json() {
     use ai_usage_store_writer::delegations;
     use serde_json::json;
