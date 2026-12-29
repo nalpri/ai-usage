@@ -90,6 +90,202 @@
         }
       }
     },
+    "/api/v1/campaign/setLabelOverride": {
+      "post": {
+        "summary": "Gives a campaign a name, or takes it back, and tells the names that campaigns have then.",
+        "operationId": "campaign.setLabelOverride",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignLabelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignLabelOverrides"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ConflictRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Conflict": "#/components/schemas/ConflictRefusal",
+                          "Forbidden": "#/components/schemas/ForbiddenRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
+    "/api/v1/projectGroup/save": {
+      "post": {
+        "summary": "Replaces all project groups, unless they changed since the report that they were read from.",
+        "operationId": "projectGroup.save",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectGroupsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedProjectGroups"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Refused400"
+          },
+          "403": {
+            "$ref": "#/components/responses/Refused403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Refused404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Refused405"
+          },
+          "413": {
+            "$ref": "#/components/responses/Refused413"
+          },
+          "414": {
+            "$ref": "#/components/responses/Refused414"
+          },
+          "500": {
+            "description": "Refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/InternalServerErrorRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/UnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ConflictRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/EngineUnavailableRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/ForbiddenDemoRefusal"
+                        },
+                        {
+                          "$ref": "#/components/schemas/InvalidInputRefusal"
+                        }
+                      ],
+                      "discriminator": {
+                        "propertyName": "code",
+                        "mapping": {
+                          "Conflict": "#/components/schemas/ConflictRefusal",
+                          "EngineUnavailable": "#/components/schemas/EngineUnavailableRefusal",
+                          "Forbidden": "#/components/schemas/ForbiddenRefusal",
+                          "ForbiddenDemo": "#/components/schemas/ForbiddenDemoRefusal",
+                          "INTERNAL_SERVER_ERROR": "#/components/schemas/InternalServerErrorRefusal",
+                          "InvalidInput": "#/components/schemas/InvalidInputRefusal",
+                          "Unavailable": "#/components/schemas/UnavailableRefusal"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "502": {
+            "$ref": "#/components/responses/Refused502"
+          }
+        }
+      }
+    },
     "/api/v1/quota/announcements": {
       "post": {
         "summary": "The latest resets announced for Codex, as a public page lists them.",
@@ -2517,6 +2713,29 @@
         },
         "additionalProperties": false
       },
+      "CampaignLabelRequest": {
+        "type": "object",
+        "required": ["campaignKey", "label"],
+        "properties": {
+          "campaignKey": {
+            "type": "string",
+            "description": "At most 64 KiB of UTF-8.",
+            "minLength": 1
+          },
+          "label": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/NewCampaignLabel",
+                "description": "Null takes back the one that the campaign has."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "ChangedTask": {
         "type": "object",
         "required": ["applied", "followRevision", "ok", "threadId"],
@@ -2942,6 +3161,33 @@
             "items": {
               "$ref": "#/components/schemas/ProjectSelector"
             }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConflictRefusal": {
+        "type": "object",
+        "required": ["code", "message", "data"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["Conflict"]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-z][a-z0-9-]*$"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false
@@ -4392,6 +4638,11 @@
         },
         "additionalProperties": false
       },
+      "NewCampaignLabel": {
+        "type": "string",
+        "description": "A text that is not blank. The spaces around it do not count, and at most 256 UTF-16 units are left without them.",
+        "pattern": "\\S"
+      },
       "NewLink": {
         "type": "object",
         "description": "Something outside that a new task is about.",
@@ -4413,6 +4664,33 @@
         "type": "string",
         "description": "A text that is not blank. The spaces around it do not count, and at most 240 bytes of UTF-8 are left without them.",
         "pattern": "\\S"
+      },
+      "NewProjectGroup": {
+        "type": "object",
+        "required": ["id", "name", "sources"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The engine takes no more than 240 bytes of UTF-8.",
+            "maxLength": 240,
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "description": "The engine takes no more than 240 bytes of UTF-8.",
+            "maxLength": 240,
+            "minLength": 1
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectSourceReference"
+            },
+            "description": "Each is there once.",
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false
       },
       "NewTask": {
         "type": "object",
@@ -5108,6 +5386,30 @@
           "unmatched-group"
         ]
       },
+      "ProjectGroupsRequest": {
+        "type": "object",
+        "description": "All groups there are to be, in at most 68 KiB of JSON.",
+        "required": ["command", "projectGroups", "revision"],
+        "properties": {
+          "command": {
+            "type": "string",
+            "enum": ["replace-project-groups-by-reference"]
+          },
+          "projectGroups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NewProjectGroup"
+            },
+            "description": "No two of them have the same id.",
+            "maxItems": 256
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "The report that the groups and the places were read from."
+          }
+        },
+        "additionalProperties": false
+      },
       "ProjectSelector": {
         "type": "object",
         "description": "The sources that have every one of these members. It has at least one.",
@@ -5130,6 +5432,11 @@
           }
         },
         "additionalProperties": false
+      },
+      "ProjectSourceReference": {
+        "type": "string",
+        "description": "Stands for a selector, so that a page sends no path: the SHA-256 of the JSON list of its `machineId`, its `sourcePath`, its `project` in lower case and its `gitRemote`, with an empty text for each that it does not have. The selector is one of a configured group, or that of a source in the report, which has its `project` only without a `sourcePath`.",
+        "pattern": "^project-source:[a-f0-9]{64}$"
       },
       "ProviderState": {
         "type": "string",
@@ -7245,6 +7552,17 @@
           "tag": {
             "type": "string",
             "enum": ["RevisionUnavailable"]
+          }
+        },
+        "additionalProperties": false
+      },
+      "SavedProjectGroups": {
+        "type": "object",
+        "required": ["accepted"],
+        "properties": {
+          "accepted": {
+            "type": "boolean",
+            "enum": [true]
           }
         },
         "additionalProperties": false

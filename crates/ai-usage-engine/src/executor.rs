@@ -4,17 +4,20 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use ai_usage_config::catalogue::{SourceGroup, SourceId};
+use ai_usage_config::update::Section;
 use ai_usage_control::bounds;
 use ai_usage_control::command::{Command, FileInput, fresh_report_sources};
+use ai_usage_control::error::ErrorCode;
 use ai_usage_control::output::{MachineIdentity, Output, Publication};
 use ai_usage_control::source_control::SourceEntry;
 use ai_usage_control::status::Status;
 use ai_usage_domain::instant::Instant;
 use ai_usage_domain::work_command::{WorkThreadCommand, WorkThreadResult};
 use ai_usage_platform::clock::Clock;
-use ai_usage_platform::event_log::{EventLog, Execution, Note};
+use ai_usage_platform::event_log::{Cause, EventLog, Execution, Note};
 use ai_usage_store_writer::work;
 use futures_util::FutureExt as _;
+use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::board::Board;
@@ -146,6 +149,32 @@ impl Executor {
                 let uncollected = ended.iter().find_map(|ended| ended.uncollected);
                 uncollected.map_or(Ok(Output::None), |why| Err(CommandFailure::SourceNotCollected(why)))
             }
+            Command::ReplaceProjectAliases { project_aliases } => {
+                let aliases = json!(project_aliases);
+                self.configuration.replace(Section::ProjectAliases, aliases).await?;
+                self.publish_projects().await
+            }
+            Command::ReplaceProjectGroups { project_groups } => {
+                let groups = json!(project_groups);
+                self.configuration.replace(Section::ProjectGroups, groups).await?;
+                self.publish_projects().await
+            }
+            Command::ReplaceProjectGroupsByReference {
+                project_groups,
+                revision,
+            } => {
+                let replacing = self
+                    .configuration
+                    .replace_groups_of_page(project_groups, revision, &self.store);
+                replacing.await?;
+                self.publish_projects().await
+            }
+            Command::SetCampaignLabelOverride { campaign_key, label } => {
+                let naming = self.configuration.set_campaign_label(campaign_key, label.as_deref());
+                naming.await?;
+                // Readers take the names of Campaigns from the configuration, and no report has them.
+                Ok(Output::None)
+            }
             Command::SetMachineLabel { label } => {
                 let renaming = self.configuration.rename_machine(&self.machine, label, &self.store);
                 let machine = renaming.await?;
@@ -171,15 +200,17 @@ impl Executor {
             | Command::QualifyReviewRouting { .. }
             | Command::RecordDelegationEvaluation { .. }
             | Command::ReleaseReviewReservation { .. }
-            | Command::ReplaceProjectAliases { .. }
-            | Command::ReplaceProjectGroups { .. }
-            | Command::ReplaceProjectGroupsByReference { .. }
-            | Command::SetCampaignLabelOverride { .. }
             | Command::StartDelegation { .. }
             | Command::StartReviewAttempt { .. }
             | Command::StopReviewAttempt { .. }
             | Command::UpdateDelegationConfig { .. } => Err(CommandFailure::NotPorted),
         }
+    }
+
+    /// Tells readers which Sessions belong together by now. The configuration keeps that, also when there is no new report.
+    async fn publish_projects(&self) -> Outcome {
+        self.schedule.ask(Demand::Publish).await?;
+        Ok(Output::None)
     }
 
     /// Does what the operator asks of a task. That it cannot be done is an answer too, but one with too many words is none
@@ -256,6 +287,9 @@ impl From<ConfigurationError> for CommandFailure {
         match error {
             ConfigurationError::Refused(_) => Self::ConfigurationRefused(events::policy_refused()),
             ConfigurationError::NameRefused(_) => Self::ConfigurationRefused(events::name_refused()),
+            ConfigurationError::NotChanged(error) => Self::ConfigurationRefused(events::of_configuration(&error)),
+            ConfigurationError::GroupsChanged => Self::MergeRefused(ErrorCode::ProjectGroupsStale),
+            ConfigurationError::Unusable => Self::ConfigurationRefused(Cause::new("Error")),
             ConfigurationError::Store(error) => Self::from(error),
             ConfigurationError::Unwritten => Self::Panicked,
             ConfigurationError::Inconsistent => Self::Inconsistent,

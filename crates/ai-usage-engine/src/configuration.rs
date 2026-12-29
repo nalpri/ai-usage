@@ -1,14 +1,20 @@
 //! What the engine takes from the configuration of the operator, and what it writes there.
 
+mod project_groups;
+
 use std::convert::Infallible;
 
 use ai_usage_config::catalogue::SourceId;
+use ai_usage_config::config::Config;
 use ai_usage_config::error::ConfigError;
 use ai_usage_config::files::ConfigFiles;
 use ai_usage_config::machine::Machine;
 use ai_usage_config::sections::source_policies::SourcePolicies;
-use ai_usage_config::update::UpdateError;
+use ai_usage_config::update::{HomeDraft, Section, UpdateError};
+use ai_usage_control::command::ProjectGroupReference;
+use ai_usage_control::identity::PublicationRevision;
 use ai_usage_platform::clock::Clock;
+use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::own_machine::{NotRenamed, OwnMachine};
@@ -20,6 +26,15 @@ pub(crate) enum ConfigurationError {
     Refused(#[from] ConfigError),
     #[error(transparent)]
     NameRefused(ConfigError),
+    /// The home file cannot be changed, or would hold what no configuration can.
+    #[error(transparent)]
+    NotChanged(ConfigError),
+    /// The project groups are others than a page read, or nothing tells any more which ones it read.
+    #[error("the project groups changed after they were read")]
+    GroupsChanged,
+    /// The command says something that no configuration can hold.
+    #[error("the setting cannot be used")]
+    Unusable,
     /// What the store holds has to follow the configuration, and could not.
     #[error(transparent)]
     Store(#[from] WriteError),
@@ -69,19 +84,82 @@ impl ConfigurationWriter {
         follow: impl Future<Output = T>,
     ) -> Result<T, ConfigurationError> {
         let _turn = self.turn.lock().await;
-        let (clock, files) = (self.clock, self.files.clone());
-        let written = tokio::task::spawn_blocking(move || {
-            files.update_home(&clock, |home| {
-                home.set_source_enabled(source, is_enabled);
-                Ok::<_, Infallible>(())
-            })
+        let written = self.update_home(move |home| {
+            home.set_source_enabled(source, is_enabled);
+            Ok::<_, Infallible>(())
         });
-        match written.await {
-            Ok(Ok(_)) => Ok(follow.await),
-            Ok(Err(UpdateError::Config(error))) => Err(error.into()),
-            Ok(Err(UpdateError::Refused(never))) => match never {},
-            Err(_) => Err(ConfigurationError::Unwritten),
+        match written.await? {
+            Ok(_) => Ok(follow.await),
+            Err(UpdateError::Config(error)) => Err(error.into()),
+            Err(UpdateError::Refused(never)) => match never {},
         }
+    }
+
+    /// Replaces a section, whatever it says by now.
+    pub(crate) async fn replace(&self, section: Section, value: Value) -> Result<(), ConfigurationError> {
+        self.change_home(move |home| {
+            home.replace(section, value);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Replaces the project groups with those of a page that was made from this revision, unless they are others by now than
+    /// the ones it showed.
+    pub(crate) async fn replace_groups_of_page(
+        &self,
+        groups: &[ProjectGroupReference],
+        revision: &PublicationRevision,
+        store: &Store,
+    ) -> Result<(), ConfigurationError> {
+        let (clock, database) = (self.clock, store.database().to_path_buf());
+        let (groups, revision) = (groups.to_vec(), revision.clone());
+        let resolved = tokio::task::spawn_blocking(move || {
+            project_groups::resolve(&database, &revision, &groups, || clock.now().as_millisecond())
+        });
+        let resolved = resolved.await.map_err(|_| ConfigurationError::Unwritten)??;
+        self.change_home(move |home| {
+            // Only now, while no other program can write them.
+            if home.current().project_groups != resolved.read {
+                return Err(ConfigurationError::GroupsChanged);
+            }
+            home.replace(Section::ProjectGroups, resolved.groups);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Names a Campaign, or takes its name back.
+    pub(crate) async fn set_campaign_label(&self, key: &str, label: Option<&str>) -> Result<(), ConfigurationError> {
+        let (key, label) = (key.to_owned(), label.map(str::to_owned));
+        self.change_home(move |home| {
+            home.set_campaign_label(&key, label.as_deref())
+                .map_err(|_| ConfigurationError::Unusable)
+        })
+        .await
+    }
+
+    /// Changes what nothing else has to follow. The file stays as it is when `change` refuses.
+    async fn change_home(
+        &self,
+        change: impl FnOnce(&mut HomeDraft) -> Result<(), ConfigurationError> + Send + 'static,
+    ) -> Result<(), ConfigurationError> {
+        match self.update_home(change).await? {
+            Ok(_) => Ok(()),
+            Err(UpdateError::Config(error)) => Err(ConfigurationError::NotChanged(error)),
+            Err(UpdateError::Refused(refused)) => Err(refused),
+        }
+    }
+
+    /// It may wait for another program that writes there, so it has a thread for that. Once it has begun it goes on to its
+    /// end, also when nobody waits for it any more.
+    async fn update_home<Refusal: Send + 'static>(
+        &self,
+        change: impl FnOnce(&mut HomeDraft) -> Result<(), Refusal> + Send + 'static,
+    ) -> Result<Result<Config, UpdateError<Refusal>>, ConfigurationError> {
+        let (clock, files) = (self.clock, self.files.clone());
+        let updated = tokio::task::spawn_blocking(move || files.update_home(&clock, change));
+        updated.await.map_err(|_| ConfigurationError::Unwritten)
     }
 
     /// Gives this machine another name, here and on the rows of the store. The store waits meanwhile, also for another

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./campaign": "./generated/campaign.ts",
+    "./projectGroup": "./generated/projectGroup.ts",
     "./quota": "./generated/quota.ts",
     "./report": "./generated/report.ts",
     "./session": "./generated/session.ts",

@@ -5,6 +5,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ai_usage_config::files::ConfigFiles;
 use ai_usage_control::client::Client;
 use ai_usage_control::identity::{InstanceId, TargetId};
 use ai_usage_control::rendezvous::Rendezvous;
@@ -22,7 +23,7 @@ use tokio::sync::watch;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
-use super::Server;
+use super::{Server, no_configuration};
 use crate::source_control::tests::documents::{
     INSTANCE, QUICK, accepted, completed_event, frame, private_directory, respond, status_at, status_event, target,
     write_private,
@@ -53,10 +54,14 @@ pub(super) struct Engine {
     /// Each file that it was handed.
     pub(super) files: watch::Sender<Vec<Vec<u8>>>,
     pub(super) inbox: PathBuf,
+    /// What the server beside it reads. This one writes nothing there.
+    pub(super) configuration: ConfigFiles,
     /// Whether the server asked for its events, as it does before it sends a command.
     pub(super) is_followed: watch::Sender<bool>,
     /// Whether it keeps whoever asks for its events waiting.
     pub(super) is_silent: watch::Sender<bool>,
+    /// Cancelled once somebody who asked for its events has left.
+    pub(super) is_left: CancellationToken,
     pub(super) ended: watch::Sender<Option<Value>>,
     /// The method and the path of each request that is none of a status or of events, with its command.
     pub(super) asked: watch::Sender<Vec<(Method, String, Value)>>,
@@ -80,8 +85,10 @@ impl Engine {
             takes_files: true,
             files: watch::Sender::default(),
             inbox: PathBuf::new(),
+            configuration: no_configuration(),
             is_followed: watch::Sender::default(),
             is_silent: watch::Sender::default(),
+            is_left: CancellationToken::new(),
             ended: watch::Sender::default(),
             asked: watch::Sender::default(),
             under_way: watch::Sender::default(),
@@ -138,7 +145,8 @@ impl Engine {
         });
         tokio::spawn(axum::serve(listener, router).into_future());
         let client = Client::new(&file, target()).unwrap().with_timing(QUICK);
-        let server = Server::with_inbox(SHORT, inbox, client, CancellationToken::new()).await;
+        let configuration = self.configuration.clone();
+        let server = Server::with_inbox(SHORT, inbox, configuration, client).await;
         (server, directory)
     }
 
@@ -155,6 +163,7 @@ async fn play(State(engine): State<Engine>, request: Request) -> Response {
     match path.as_str() {
         "/v1/status" => return document(&engine.status),
         "/v1/events" => {
+            let leaves = engine.is_left.clone().drop_guard();
             engine.is_followed.send_replace(true);
             let mut silent = engine.is_silent.subscribe();
             silent.wait_for(|is_silent| !is_silent).await.unwrap();
@@ -163,7 +172,10 @@ async fn play(State(engine): State<Engine>, request: Request) -> Response {
             let told = stream::iter([status_event("status:0", 0, &engine.status)])
                 .chain(stream::once(end))
                 .chain(stream::pending())
-                .map(|event| Ok::<_, Infallible>(Bytes::from(frame(&event))));
+                .map(move |event| {
+                    let _is_there = &leaves;
+                    Ok::<_, Infallible>(Bytes::from(frame(&event)))
+                });
             return respond(200, "text/event-stream", Body::from_stream(told));
         }
         _ => {}

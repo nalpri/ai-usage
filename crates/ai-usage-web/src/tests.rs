@@ -49,6 +49,7 @@ mod pages;
 mod report;
 mod revision;
 mod session;
+mod settings_commands;
 mod sync;
 mod work_commands;
 mod work_threads;
@@ -304,15 +305,15 @@ impl Server {
         parts.serve().await
     }
 
-    /// The same, which hands its files to the engine there.
-    async fn with_inbox(idle: Duration, inbox: PathBuf, engine: Engine, stopping: CancellationToken) -> Self {
+    /// The same, which hands its files to the engine there and reads what this home configures.
+    async fn with_inbox(idle: Duration, inbox: PathBuf, configuration: ConfigFiles, engine: Engine) -> Self {
         let parts = Parts {
             places: Places {
                 inbox,
                 ..places("/no-store.sqlite".into())
             },
+            configuration,
             engine,
-            stopping,
             idle,
             ..Parts::default()
         };

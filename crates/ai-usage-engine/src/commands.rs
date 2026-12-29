@@ -102,7 +102,8 @@ pub(crate) enum CommandFailure {
     FileNotRead,
     /// The file is no export of Cursor, or the engine cannot keep a copy of it.
     ExportNotKept,
-    /// The file of another machine is not taken in. The client learns which of the known reasons it is.
+    /// The file of another machine is not taken in, or a page saves project groups that are others by now. The client
+    /// learns which of the known reasons it is.
     MergeRefused(ErrorCode),
     /// What came out is nothing that a client could read.
     NotAnswered,
@@ -111,7 +112,7 @@ pub(crate) enum CommandFailure {
     NoPublication,
     /// The report could not be published. Readers still get the one before.
     NotPublished(PublicationFailure),
-    /// The store refused what was to be written.
+    /// The store refused what was to be written, or cannot be read.
     NotStored(Cause),
     /// The source that was asked for did not run, or its run failed.
     SourceNotCollected(Uncollected),
@@ -135,7 +136,7 @@ impl CommandFailure {
     /// For whoever asked.
     fn message(self) -> &'static str {
         match self {
-            Self::NotPublished(failure) => failure.told().unwrap_or("The usage engine publication failed."),
+            Self::NotPublished(failure) => failure.told().unwrap_or(NOT_COMPLETED),
             Self::MergeRefused(code) => code.message(),
             Self::NotPorted
             | Self::FileNotRead
