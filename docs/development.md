@@ -477,6 +477,15 @@ bun crates/ai-usage-skills/tests/golden/make.js
 cargo test -p ai-usage-skills -- --include-ignored
 ```
 
+What needs the attention of the operator, and what is known of the work in a directory, are read from stores that the
+TypeScript application wrote, and compared byte for byte with `packages/report-data/src/work-attention-read.ts` and
+`work-context-read.ts`. `SEED` chooses other stores:
+
+```sh
+bun crates/ai-usage-work/tests/golden/make-attention.js
+cargo test -p ai-usage-work --test attention -- --include-ignored
+```
+
 And the sentences that the state of a source says of a warning, from
 `packages/usage-engine-runtime/src/source-warnings.ts`:
 
