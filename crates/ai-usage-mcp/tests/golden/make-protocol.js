@@ -20,6 +20,9 @@ const times = (count, value) => Array.from({ length: count }, () => value);
 const without = (object, ...names) =>
   Object.fromEntries(Object.entries(object).filter(([name]) => !names.includes(name)));
 
+/** Deeper than a JSON library reads that guards its stack. */
+const DEEP = JSON.parse(`${'['.repeat(130)}${']'.repeat(130)}`);
+
 const ping = (more) => ({ ...request(1, 'ping'), ...more });
 const notification = (method, params) => ({ jsonrpc: '2.0', method, params });
 const cancelled = (requestId, more) => notification('notifications/cancelled', { requestId, ...more });
@@ -79,6 +82,9 @@ const LINES = [
   ping({ params: [] }),
   ping({ params: null }),
   '{"jsonrpc":"2.0","id":1,"method":"ping","params":1e999}',
+  ping({ extra: DEEP }),
+  ping({ id: DEEP }),
+  ping({ params: { x: DEEP } }),
   ...[
     {},
     3,
@@ -92,6 +98,7 @@ const LINES = [
     { [`${META}/related-task`]: { taskId: 1 } },
     { [`${META}/related-task`]: 3 },
     { [`${META}/protocolVersion`]: 3, [`${META}/clientInfo`]: 3 },
+    { x: DEEP },
   ].map((meta) => ping({ params: { _meta: meta } })),
   // Other methods
   ...[
@@ -160,6 +167,7 @@ const LINES = [
     sampling: { context: 1, tools: 1 },
     tasks: { cancel: 1, list: 1, requests: 1 },
   }),
+  able({ experimental: { a: DEEP, b: { c: DEEP } } }),
   able({ elicitation: { form: { applyDefaults: 1 } }, tasks: { requests: { elicitation: 1, sampling: 1 } } }),
   able({
     elicitation: { form: { applyDefaults: true }, url: {} },
@@ -171,6 +179,7 @@ const LINES = [
   // The list
   request(1, 'tools/list', { cursor: 1 }),
   request(1, 'tools/list', { cursor: null }),
+  request(1, 'tools/list', { cursor: DEEP }),
   // The envelope of a call
   request(1, 'tools/call'),
   ...[
@@ -222,6 +231,8 @@ const CANCELS = [
   { jobId: JOB, list: times(63, 1) },
   { jobId: 'x', list: { a: { b: { c: [1, [2, times(57, 3)]] } } } },
   { jobId: 'x', list: { a: { b: { c: [1, [2, times(56, 3)]] } } } },
+  { jobId: JOB, list: DEEP },
+  { jobId: DEEP },
 ].map((args) => call(1, 'delegation.cancel', args));
 
 const REQUEST = {

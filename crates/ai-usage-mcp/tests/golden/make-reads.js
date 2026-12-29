@@ -18,7 +18,7 @@
  */
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, rm, truncate, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, rm, truncate, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { NOW } from './frozen.js';
 import { call, connect, root, textOf, withHome } from './typescript-server.js';
@@ -177,12 +177,13 @@ const put = async (dbPath, there) => {
   const directory = path.dirname(dbPath);
   await rm(directory, { force: true, recursive: true });
   await mkdir(directory, { mode: 0o700, recursive: true });
-  const { store, text } = there;
+  const { file, store } = there;
   if (there === 'directory') {
     await mkdir(dbPath);
   }
-  if (text !== undefined) {
-    await writeFile(dbPath, text);
+  if (file !== undefined) {
+    await writeFile(dbPath, file.text);
+    await chmod(dbPath, Number.parseInt(file.mode, 8));
   }
   if (store === undefined) {
     return () => undefined;
@@ -283,8 +284,10 @@ const BRANCH = 'feature/XYZ-42/detail';
 
 const PLACES = [
   ['no store', 'nothing', EACH],
-  ['an empty file', { text: '' }, EACH],
-  ['a file that is no store', { text: 'It is no store.\n'.repeat(512) }, EACH],
+  // Whether others may read it is looked at first.
+  ['an empty file', { file: { mode: '600', text: '' } }, EACH],
+  ['an empty file that others may read', { file: { mode: '644', text: '' } }, EACH],
+  ['a file that is no store', { file: { mode: '600', text: 'It is no store.\n'.repeat(512) } }, EACH],
   ['a directory', 'directory', EACH],
   ['a new store', { store: { sql: [] } }, EACH],
   ['a store of an earlier version', { store: { sql: ['PRAGMA user_version = 1'] } }, EACH],

@@ -1,12 +1,11 @@
 //! What the tools answer from a store. The MCP server of the TypeScript application answered the same calls in
 //! `tests/golden/make-reads.js`, from stores that its own writers made.
 
-use std::fs::{self, DirBuilder, File};
-use std::os::unix::fs::DirBuilderExt as _;
+use std::fs::{self, DirBuilder, File, Permissions};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::time::Duration;
 
-use ai_usage_config::paths::{Environment, RuntimePaths};
 use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_store_writer::StoreWriter;
 use jiff::Timestamp;
@@ -14,9 +13,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, duplex, spl
 use tokio::time::timeout;
 
 use super::*;
-use crate::engine::Engine;
-use crate::server::Server;
-use crate::tools;
+use crate::server::tests::server;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,7 +42,10 @@ struct Case {
 enum Place {
     Nothing,
     Directory,
-    Text(String),
+    File {
+        mode: String,
+        text: String,
+    },
     /// A new one, after some statements.
     Store {
         #[serde(default)]
@@ -80,23 +80,9 @@ fn a_store_tells_what_it_told_in_typescript() {
         ..
     } = recorded();
     let home = tempfile::tempdir().unwrap();
-    let environment = Environment {
-        variable: &|name| (name == "HOME").then(|| home.path().into()),
-        system_home: None,
-        working_directory: Some(home.path().to_owned()),
-    };
-    let paths = RuntimePaths::resolve(&environment, None).unwrap();
     let clock = Clock::frozen(now);
-    let server = Server {
-        engine: Engine::of(&paths),
-        is_delegated: false,
-        store: Store {
-            path: paths.database.clone(),
-            clock,
-            zone: TimeZone::get(&zone).unwrap(),
-        },
-        tools: tools::definitions().unwrap(),
-    };
+    let server = server(home.path(), clock, TimeZone::get(&zone).unwrap());
+    let store = &server.store.path;
     let (client, connection) = duplex(64 * 1024);
     let (input, output) = split(connection);
     let asking = async move {
@@ -109,7 +95,7 @@ fn a_store_tells_what_it_told_in_typescript() {
             left,
         } in places
         {
-            let writer = put(&paths.database, there, &jobs, &clock);
+            let writer = put(store, there, &jobs, &clock);
             for (call, expected) in asked {
                 calls.write_all(format!("{call}\n").as_bytes()).await.unwrap();
                 let answer = answers.next_line().await.unwrap().unwrap();
@@ -120,7 +106,7 @@ fn a_store_tells_what_it_told_in_typescript() {
                     }
                 }
             }
-            assert_eq!(beside(&paths.database), left, "{about}");
+            assert_eq!(beside(store), left, "{about}");
             drop(writer);
         }
     };
@@ -140,7 +126,11 @@ fn put(store: &Path, there: Place, jobs: &[String], clock: &Clock) -> Option<Sto
     match there {
         Place::Nothing => {}
         Place::Directory => fs::create_dir(store).unwrap(),
-        Place::Text(text) => fs::write(store, text).unwrap(),
+        Place::File { mode, text } => {
+            fs::write(store, text).unwrap();
+            let mode = u32::from_str_radix(&mode, 8).unwrap();
+            fs::set_permissions(store, Permissions::from_mode(mode)).unwrap();
+        }
         Place::Store {
             has_jobs,
             sql,

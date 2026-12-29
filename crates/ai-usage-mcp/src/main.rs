@@ -25,7 +25,7 @@ use ai_usage_platform::time_zone;
 use tokio::runtime::{Builder, Runtime};
 
 use engine::Engine;
-use registration::Registered;
+use registration::{Failure, Registered};
 use server::Server;
 use store::Store;
 
@@ -83,7 +83,11 @@ fn register(client: &[OsString]) -> Result<ExitCode, String> {
     let program = own_path().map_err(|_| failed())?;
     let paths = paths(&program).map_err(|_| failed())?;
     let program = program.to_str().ok_or_else(failed)?;
-    let registered = registration::register(client, &paths, program).map_err(|failure| failure.text(program))?;
+    let registered = match registration::register(client, &paths, program) {
+        Ok(registered) => registered,
+        Err(Failure::Stopped { exit_code }) => return Ok(ExitCode::from(exit_code)),
+        Err(failure) => return Err(failure.text(program)),
+    };
     // It is registered even if nobody hears it, and the exit code says so.
     drop(io::stdout().write_all(format!("{}\n", registered.to_value()).as_bytes()));
     Ok(match registered {

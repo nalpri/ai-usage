@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use ai_usage_domain::json_output::sha256_hex;
 use ai_usage_platform::clock::Clock;
 use ai_usage_skills::alone_at;
+use rustix::process::{Pid, Signal, kill_process};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use support::{Home, LONGEST, program};
@@ -302,13 +303,19 @@ fn behind_another(home: &Home, then: impl FnOnce()) -> String {
             .arg("opencode")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let registration = registration.spawn().unwrap();
+        let mut registration = registration.spawn().unwrap();
         // Whoever comes for a lock closes the directory of all of them first.
         let begun = Instant::now();
         while locks.metadata().unwrap().mode() & 0o777 != 0o700 {
             assert!(begun.elapsed() < LONGEST, "it does not come for the lock");
             sleep(Duration::from_millis(2));
         }
+        // One that does not wait for this lock is through by then.
+        sleep(Duration::from_secs(1));
+        assert!(
+            registration.try_wait().unwrap().is_none(),
+            "it does not wait for the lock"
+        );
         then();
         registration
     });
@@ -339,6 +346,47 @@ fn a_directory_that_took_the_place_of_another_is_left_alone() {
     assert_eq!(behind_another(&home, replace), "ai-usage MCP registration failed.\n");
     let moved = home.at(".config/moved/opencode.json");
     assert_eq!(fs::read_to_string(moved).unwrap(), "{}");
+}
+
+/// The terminal tells this program alone to stop, for Codex is no part of its group.
+#[test]
+fn codex_ends_with_the_registration_that_is_stopped() {
+    // While it is asked what it has, and while it is told what to add.
+    let lists = "if [ $1 = list ]; then echo '[]'; exit; fi\n";
+    for (does, signal, exit_code) in [("", Signal::INT, 130), (lists, Signal::TERM, 143)] {
+        let home = Home::new();
+        for name in OWN {
+            fs::create_dir(home.at(name)).unwrap();
+            fs::set_permissions(home.at(name), Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::create_dir(home.at(".codex")).unwrap();
+        symlink("/bin/sh", home.at("programs/codex")).unwrap();
+        // It says who it is, and nothing more until somebody ends it.
+        fs::write(home.at("work/mcp"), format!("{does}echo $$ > asked\nkill -STOP $$\n")).unwrap();
+        let mut registration = register(&home);
+        registration.arg("codex").stdout(Stdio::piped()).stderr(Stdio::piped());
+        let registration = registration.spawn().unwrap();
+        let begun = Instant::now();
+        let codex: i32 = loop {
+            let asked = fs::read_to_string(home.at("work/asked")).unwrap_or_default();
+            if let Some(process) = asked.strip_suffix('\n') {
+                break process.parse().unwrap();
+            }
+            assert!(begun.elapsed() < LONGEST, "Codex is not asked");
+            sleep(Duration::from_millis(2));
+        };
+        let [registering, codex] =
+            [i32::try_from(registration.id()).unwrap(), codex].map(|id| Pid::from_raw(id).unwrap());
+        kill_process(registering, signal).unwrap();
+        let output = registration.wait_with_output().unwrap();
+        // It would stay for ever.
+        let is_left = kill_process(codex, Signal::KILL).is_ok();
+        assert_eq!(output.status.code(), Some(exit_code));
+        assert_eq!([output.stdout, output.stderr].concat(), b"");
+        assert!(!is_left, "Codex is still there");
+        let locks = home.at("state/skills-projection-locks").read_dir().unwrap();
+        assert_eq!(locks.count(), 0, "nobody else can register before the lock is given up");
+    }
 }
 
 /// The configuration has more bytes than the program may write, so the disk is full to it.
