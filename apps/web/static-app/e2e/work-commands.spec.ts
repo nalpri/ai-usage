@@ -162,10 +162,10 @@ machineTest('a change whose answer is lost is done once when it is tried again',
   await follow(machine);
   await machine.startEngine('Rust');
   await open(page);
-  const asked: string[] = [];
+  const asked: Answer['body'][] = [];
   page.on('request', (request) => {
     if (COMMAND.test(request.url())) {
-      asked.push(String(bodyOf(request.postData()).commandId));
+      asked.push(bodyOf(request.postData()));
     }
   });
   const lost = Promise.withResolvers<Answer>();
@@ -183,7 +183,7 @@ machineTest('a change whose answer is lost is done once when it is tried again',
   await expect(state(page, 'following')).toBeVisible();
   // The engine did it, and only the page does not know.
   const first = await lost.promise;
-  expect(first).toMatchObject({ body: { applied: true, ok: true }, status: 200 });
+  expect(first).toMatchObject({ body: { applied: true, followRevision: 2, ok: true }, status: 200 });
 
   const second = page.waitForResponse(COMMAND);
   await press(page, button(page, 'Retry action'));
@@ -191,10 +191,11 @@ machineTest('a change whose answer is lost is done once when it is tried again',
   await expect(state(page, 'waiting')).toBeVisible();
   await expect(failure).toHaveCount(0);
   await expect(pane(page).getByText('The words of the team', { exact: true })).toHaveCount(1);
-  const [commandId = ''] = asked;
-  expect(asked).toEqual([commandId, commandId]);
-  expect(machine.recordOf(commandId)).toEqual({
+  const [command = {}] = asked;
+  expect(asked).toEqual([command, command]);
+  expect(machine.recordOf(String(command.commandId))).toEqual({
     answers: [first.body],
     changes: [expect.objectContaining({ fromState: 'following', toState: 'waiting' })],
+    revisions: [2],
   });
 });

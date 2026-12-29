@@ -23,10 +23,14 @@ export interface TaskOf {
   readonly to?: 'done' | 'waiting';
 }
 
-/** What the store has of a command: the answers that it keeps for it, and each change of the state of its task. */
+/**
+ * What the store has of a command: the answers that it keeps for it, each change of the state of its task, and the
+ * revision that the task has come to.
+ */
 export interface CommandRecord {
   readonly answers: readonly unknown[];
   readonly changes: readonly unknown[];
+  readonly revisions: readonly unknown[];
 }
 
 export const sessionLink = (sessionId: string): WorkThreadLinkInput => ({
@@ -141,6 +145,7 @@ export const followTasks = async (
 /** The store is closed again at once: an engine that ends while somebody else reads it does not end well. */
 export const recordOf = (dbPath: string, commandId: string): CommandRecord => {
   const store = new Database(dbPath, { readonly: true });
+  const task = "(SELECT json_extract(result_json, '$.threadId') FROM work_thread_commands WHERE command_id = ?)";
   try {
     const read = (sql: string): readonly unknown[] =>
       store
@@ -151,10 +156,9 @@ export const recordOf = (dbPath: string, commandId: string): CommandRecord => {
       answers: read('SELECT result_json AS json FROM work_thread_commands WHERE command_id = ?'),
       changes: read(`
         SELECT event_json AS json FROM work_thread_events
-        WHERE json_extract(event_json, '$.kind') = 'follow-state' AND thread_id = (
-          SELECT json_extract(result_json, '$.threadId') FROM work_thread_commands WHERE command_id = ?
-        )
+        WHERE json_extract(event_json, '$.kind') = 'follow-state' AND thread_id = ${task}
       `),
+      revisions: read(`SELECT CAST(follow_revision AS TEXT) AS json FROM work_threads WHERE thread_id = ${task}`),
     };
   } finally {
     store.close(true);

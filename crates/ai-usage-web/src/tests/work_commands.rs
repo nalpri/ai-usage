@@ -100,6 +100,7 @@ async fn a_command_whose_page_left_before_the_engine_took_it_is_done_all_the_sam
     let mut asked = engine.asked.subscribe();
     let asked = timeout(LONGEST, asked.wait_for(|asked| !asked.is_empty())).await;
     assert_eq!(*asked.unwrap().unwrap(), [sent(&input)]);
+    is_not_taken_back(&engine).await;
 }
 
 #[tokio::test]
@@ -112,8 +113,12 @@ async fn a_command_whose_page_left_is_not_taken_back() {
     let known = timeout(LONGEST, under_way.wait_for(Option::is_some)).await;
     assert!(known.unwrap().unwrap().is_some());
     page.abort();
+    is_not_taken_back(&engine).await;
+}
+
+/// A rename whose page left is taken back at once.
+async fn is_not_taken_back(engine: &Engine) {
     let mut taken_back = engine.taken_back.subscribe();
-    // A rename whose page left is taken back at once.
     timeout(SHORT * 2, taken_back.wait_for(Option::is_some))
         .await
         .unwrap_err();
