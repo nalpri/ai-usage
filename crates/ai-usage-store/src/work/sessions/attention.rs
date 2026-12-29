@@ -97,10 +97,14 @@ fn on_machine(machine: Option<&str>) -> &'static str {
 }
 
 fn page_sql(machine: Option<&str>, filter: &str, pending: bool, parents: bool) -> String {
-    let scope = if parents {
-        "desktop_session_id IN (SELECT value FROM json_each(?4))"
+    // The plus keeps SQLite from the index of the order, with which it would read all Sessions of the machine.
+    let (scope, activity) = if parents {
+        (
+            "desktop_session_id IN (SELECT value FROM json_each(?4))",
+            "+last_activity_at",
+        )
     } else {
-        filter
+        (filter, "last_activity_at")
     };
     let older = if pending {
         "AND last_activity_at < ?3 AND (status_category IN ('blocked','review_ready')
@@ -110,7 +114,7 @@ fn page_sql(machine: Option<&str>, filter: &str, pending: bool, parents: bool) -
     };
     format!(
         "SELECT * FROM claude_desktop_sessions WHERE {} {scope} {older}
-             ORDER BY last_activity_at DESC,id DESC LIMIT ?5",
+             ORDER BY {activity} DESC,id DESC LIMIT ?5",
         on_machine(machine)
     )
 }
@@ -345,9 +349,12 @@ mod plans {
                 params![machine, scope, before, ids, 501],
                 "claude_desktop_sessions",
             );
-            if ids.is_none() {
-                assert!(plan.contains("idx_claude_desktop_sessions_activity"), "{plan}");
-            }
+            let expected = if ids.is_some() {
+                "desktop_session_id=?"
+            } else {
+                "idx_claude_desktop_sessions_activity"
+            };
+            assert!(plan.contains(expected), "{plan}");
             if before.is_some() {
                 assert!(plan.contains("last_activity_at<?"), "{plan}");
             }

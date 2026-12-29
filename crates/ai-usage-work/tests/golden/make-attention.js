@@ -519,7 +519,7 @@ if (seed) {
         ...Array.from({ length: 501 }, (_, n) => session(`recent${n}`, 1 + n, null)),
       ]);
     },
-    [{ limit: 1 }],
+    [{ limit: 1 }, { limit: 1, machineId }],
   );
   await fixture(
     'byte budget',
