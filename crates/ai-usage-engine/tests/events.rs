@@ -123,8 +123,13 @@ async fn an_engine_that_cannot_write_its_log_does_everything_else() {
 /// One that waited in vain says what became of the engine and what it left.
 async fn until(machine: &Machine, engine: &mut Engine, is_so: impl Fn() -> bool) {
     let deadline = Instant::now() + LONGEST;
-    while !is_so() {
-        if Instant::now() >= deadline {
+    loop {
+        // What an engine did last can be seen once it has ended.
+        let is_over = engine.has_ended() || Instant::now() >= deadline;
+        if is_so() {
+            return;
+        }
+        if is_over {
             let left = ["logs", "state", "store"].map(|directory| {
                 let names = machine.names_in(directory).into_iter();
                 let sizes = names.map(|name| {
@@ -138,6 +143,15 @@ async fn until(machine: &Machine, engine: &mut Engine, is_so: impl Fn() -> bool)
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// Tells the engine to stop, and waits until nothing is left to it but its last words.
+async fn stop_all_but_the_words(machine: &Machine, engine: &mut Engine) {
+    // It gives its lease back when all else is done.
+    let lease = machine.path("store/usage.sqlite.engine.lock");
+    assert!(lease.exists());
+    engine.signal(Signal::TERM);
+    until(machine, engine, || !lease.exists()).await;
 }
 
 /// Another program holds the log for longer than an engine for one command takes.
@@ -168,8 +182,6 @@ async fn an_engine_waits_for_its_last_events() {
 async fn a_second_signal_ends_an_engine_that_waits_for_its_log() {
     let machine = machine();
     let mut engine = machine.serve().await;
-    let lease = machine.path("store/usage.sqlite.engine.lock");
-    assert!(lease.exists());
     machine.ran(SourceId::CodexUsageLimits).await;
     // The engine may still be writing, or not have begun to. It removes its lock when it finishes.
     let lock = machine.path("logs/wide-events.lock");
@@ -188,9 +200,7 @@ async fn a_second_signal_ends_an_engine_that_waits_for_its_log() {
         .complete(&Execution::new(Command::Publish, 5), &CancellationToken::new())
         .await;
     assert!(publish.is_ok());
-    engine.signal(Signal::TERM);
-    // It gives its lease back when all else is done, and then waits for its log alone.
-    until(&machine, &mut engine, || !lease.exists()).await;
+    stop_all_but_the_words(&machine, &mut engine).await;
     let since = Instant::now();
     tokio::time::sleep(Duration::from_millis(100)).await;
     engine.signal(Signal::TERM);
@@ -208,9 +218,7 @@ async fn a_second_signal_ends_an_engine_whose_standard_error_nobody_reads() {
     let full = std::thread::spawn(move || drop(writer.write_all(&vec![b'.'; 1 << 24])));
     let mut engine = machine.ready(engine).await;
     machine.ran(SourceId::CodexUsageLimits).await;
-    let rendezvous = machine.paths().rendezvous;
-    engine.signal(Signal::TERM);
-    until(&machine, &mut engine, || !rendezvous.exists()).await;
+    stop_all_but_the_words(&machine, &mut engine).await;
     let since = Instant::now();
     tokio::time::sleep(Duration::from_millis(100)).await;
     engine.signal(Signal::TERM);
