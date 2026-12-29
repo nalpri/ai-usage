@@ -9,15 +9,16 @@ mod jsonc;
 mod open_code;
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use ai_usage_config::paths::{RuntimePaths, resolve_from};
-use ai_usage_config::private_files::ensure_private_directory;
+use ai_usage_platform::clock::Clock;
+use ai_usage_skills::alone_at;
+use rustix::io::Errno;
 use serde_json::{Value, json};
 
+use file::Directory;
 use open_code::Target;
 
 /// People have it in their configurations since the first version, so it stays.
@@ -44,14 +45,14 @@ impl Registered {
 }
 
 /// Registers this program in the client that the arguments name.
-pub(crate) async fn register(client: &[OsString], paths: &RuntimePaths, program: &str) -> Result<Registered, Failure> {
+pub(crate) fn register(client: &[OsString], paths: &RuntimePaths, program: &str) -> Result<Registered, Failure> {
     let variable = |name: &str| std::env::var_os(name).map(PathBuf::from);
     // OpenCode takes an empty variable for one that is not there.
     let filled = |name: &str| variable(name).filter(|path| !path.as_os_str().is_empty());
     match client {
         [client] if client == "codex" => {
             let home = variable("CODEX_HOME").unwrap_or_else(|| paths.home.join(".codex"));
-            codex::register(&absolute(&home)?, &paths.state, program).await
+            codex::register(&absolute(&home)?, &paths.state, program)
         }
         [client] if client == "opencode" => {
             let directory = filled("OPENCODE_CONFIG_DIR").unwrap_or_else(|| {
@@ -75,17 +76,21 @@ fn absolute(path: &Path) -> Result<PathBuf, Failure> {
     }
 }
 
-/// Keeps other registrations out until it is dropped, however this program ends.
-fn lock(state: &Path) -> Result<File, Failure> {
-    ensure_private_directory(state).map_err(|_| Failure::Other)?;
-    let mut options = OpenOptions::new();
-    let lock = options
-        .append(true)
-        .create(true)
-        .mode(0o600)
-        .open(state.join("mcp-registration.lock"))?;
-    lock.lock()?;
-    Ok(lock)
+/// Does `work` while neither application changes the directory. Each takes this lock, for the Skills in it as well.
+fn alone(
+    state: &Path,
+    directory: &Directory,
+    work: impl FnOnce() -> Result<Registered, Failure>,
+) -> Result<Registered, Failure> {
+    let clock = Clock::from_environment().map_err(|_| Failure::Other)?;
+    let (Some(state), Some(target)) = (state.to_str(), directory.path.to_str()) else {
+        return Err(Failure::Other);
+    };
+    let done = alone_at(state, target, &clock, || {
+        directory.require_same()?;
+        work()
+    });
+    done.unwrap_or(Err(Failure::Other))
 }
 
 /// Why nothing was registered.
@@ -112,39 +117,33 @@ impl From<io::Error> for Failure {
     }
 }
 
-/// What errors of the system mean at one step, by their names. Another one means nothing there.
-type Meanings = [(&'static str, Reason)];
+/// What errors of the system mean at one step, with their names. Another one means nothing there.
+type Meanings = [(Errno, &'static str, Reason)];
 
 const OF_A_DIRECTORY: &Meanings = &[
-    ("EACCES", Reason::DirectoryNotAccessible),
-    ("ENOENT", Reason::DirectoryMissing),
-    ("ENOTDIR", Reason::DirectoryNotADirectory),
-    ("EPERM", Reason::DirectoryNotAccessible),
+    (Errno::ACCESS, "EACCES", Reason::DirectoryNotAccessible),
+    (Errno::NOENT, "ENOENT", Reason::DirectoryMissing),
+    (Errno::NOTDIR, "ENOTDIR", Reason::DirectoryNotADirectory),
+    (Errno::PERM, "EPERM", Reason::DirectoryNotAccessible),
 ];
 const OF_A_READ: &Meanings = &[
-    ("EACCES", Reason::TargetNotReadable),
-    ("EPERM", Reason::TargetNotReadable),
+    (Errno::ACCESS, "EACCES", Reason::TargetNotReadable),
+    (Errno::LOOP, "ELOOP", Reason::TargetNotRegularFile),
+    (Errno::PERM, "EPERM", Reason::TargetNotReadable),
 ];
 const OF_A_WRITE: &Meanings = &[
-    ("EACCES", Reason::TargetNotWritable),
-    ("EPERM", Reason::TargetNotWritable),
-    ("EROFS", Reason::TargetNotWritable),
+    (Errno::ACCESS, "EACCES", Reason::TargetNotWritable),
+    (Errno::PERM, "EPERM", Reason::TargetNotWritable),
+    (Errno::ROFS, "EROFS", Reason::TargetNotWritable),
 ];
 
 impl Failure {
     fn of_system(error: &io::Error, meanings: &Meanings) -> Self {
-        let name = match error.raw_os_error() {
-            // On every system. The kind of the error is that of `EACCES`.
-            Some(1) => Some("EPERM"),
-            _ => NAMES
-                .iter()
-                .find(|(kind, _)| *kind == error.kind())
-                .map(|(_, name)| *name),
-        };
-        let meaning = meanings.iter().find(|(known, _)| Some(*known) == name);
-        meaning.map_or(Self::Other, |(_, reason)| Self::Refused {
+        let known = Errno::from_io_error(error);
+        let meaning = meanings.iter().find(|(errno, ..)| Some(*errno) == known);
+        meaning.map_or(Self::Other, |(_, name, reason)| Self::Refused {
             reason: *reason,
-            code: name,
+            code: Some(name),
         })
     }
 
@@ -168,13 +167,6 @@ impl Failure {
         }
     }
 }
-
-const NAMES: [(ErrorKind, &str); 4] = [
-    (ErrorKind::NotADirectory, "ENOTDIR"),
-    (ErrorKind::NotFound, "ENOENT"),
-    (ErrorKind::PermissionDenied, "EACCES"),
-    (ErrorKind::ReadOnlyFilesystem, "EROFS"),
-];
 
 /// Why a configuration of OpenCode is left alone.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

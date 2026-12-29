@@ -24,14 +24,18 @@ impl RequestId {
         if let Some(text) = value.as_str() {
             return Some(Self::Text(text.to_owned()));
         }
-        // JavaScript knows one kind of number: `1.0` and `1e0` are 1.
         let number = value.as_f64()?;
         #[expect(
             clippy::cast_possible_truncation,
             reason = "a whole number that a double holds exactly fits"
         )]
-        (number.fract() == 0.0 && number.abs() <= LARGEST_INTEGER).then_some(Self::Number(number as i64))
+        is_integer(number).then_some(Self::Number(number as i64))
     }
+}
+
+/// JavaScript knows one kind of number: `1.0` and `1e0` are 1.
+pub(crate) fn is_integer(number: f64) -> bool {
+    number.fract() == 0.0 && number.abs() <= LARGEST_INTEGER
 }
 
 pub(crate) struct Message {
@@ -118,19 +122,21 @@ impl Failure {
     }
 }
 
-/// The line that answers a request.
-pub(crate) fn answer(id: &RequestId, outcome: Result<Value, Failure>) -> Vec<u8> {
-    let answer = match outcome {
-        Ok(result) => json!({ "result": result, "jsonrpc": "2.0", "id": id }),
+/// The line that answers a request. A result is JSON already.
+pub(crate) fn answer(id: &RequestId, outcome: Result<String, Failure>) -> Vec<u8> {
+    let mut line = match outcome {
+        Ok(result) => format!(
+            r#"{{"result":{result},"jsonrpc":"2.0","id":{}}}"#,
+            stringify(&json!(id))
+        ),
         Err(Failure { code, message, data }) => {
             let mut error = json!({ "code": code as i32, "message": message });
             if let Some(data) = data {
                 error["data"] = data;
             }
-            json!({ "jsonrpc": "2.0", "id": id, "error": error })
+            stringify(&json!({ "jsonrpc": "2.0", "id": id, "error": error }))
         }
     };
-    let mut line = stringify(&answer).into_bytes();
-    line.push(b'\n');
-    line
+    line.push('\n');
+    line.into_bytes()
 }

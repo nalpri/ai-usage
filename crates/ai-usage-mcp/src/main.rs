@@ -10,6 +10,7 @@ mod message;
 mod parameters;
 mod registration;
 mod server;
+mod store;
 mod tools;
 
 use std::error::Error;
@@ -19,11 +20,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ai_usage_config::paths::{PathsError, RuntimePaths, resolve_from};
+use ai_usage_platform::clock::Clock;
+use ai_usage_platform::time_zone;
 use tokio::runtime::{Builder, Runtime};
 
 use engine::Engine;
 use registration::Registered;
 use server::Server;
+use store::Store;
 
 const USAGE: &str = "Usage: ai-usage-mcp
        ai-usage-mcp register codex
@@ -56,9 +60,15 @@ fn tell(text: &str) {
 }
 
 fn serve() -> Result<ExitCode, Box<dyn Error>> {
+    let paths = paths(&own_path()?)?;
     let server = Server {
-        engine: Engine::of(&paths(&own_path()?)?),
+        engine: Engine::of(&paths),
         is_delegated: std::env::var_os("AI_USAGE_DELEGATION_DEPTH").is_some(),
+        store: Store {
+            path: paths.database,
+            clock: Clock::from_environment()?,
+            zone: time_zone::of_host(),
+        },
         tools: tools::definitions()?,
     };
     let runtime = runtime()?;
@@ -73,9 +83,7 @@ fn register(client: &[OsString]) -> Result<ExitCode, String> {
     let program = own_path().map_err(|_| failed())?;
     let paths = paths(&program).map_err(|_| failed())?;
     let program = program.to_str().ok_or_else(failed)?;
-    let runtime = runtime().map_err(|_| failed())?;
-    let registered = runtime.block_on(registration::register(client, &paths, program));
-    let registered = registered.map_err(|failure| failure.text(program))?;
+    let registered = registration::register(client, &paths, program).map_err(|failure| failure.text(program))?;
     // It is registered even if nobody hears it, and the exit code says so.
     drop(io::stdout().write_all(format!("{}\n", registered.to_value()).as_bytes()));
     Ok(match registered {

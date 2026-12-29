@@ -16,10 +16,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
 use tempfile::TempDir;
 
-/// Longer than anything here takes, and less than a person waits.
-pub const LONGEST: Duration = Duration::from_secs(4);
+/// Longer than anything here takes, on a machine that has much else to do. No test waits that long to succeed.
+pub const LONGEST: Duration = Duration::from_secs(60);
 
 /// The program under test, as it knows itself.
 pub fn program() -> PathBuf {
@@ -60,7 +61,7 @@ impl Home {
 }
 
 /// How a program ended.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Deserialize, Eq, PartialEq)]
 pub struct Ending {
     pub code: i32,
     pub errors: String,

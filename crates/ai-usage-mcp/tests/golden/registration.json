@@ -1532,22 +1532,327 @@
  "errors": "ai-usage MCP registration failed.\n"
 },
 {
- "about": "a file in place of the state directory",
+ "about": "no state directory yet",
  "line": [
   "opencode"
  ],
  "environment": {
-  "AI_USAGE_ENGINE_STATE_DIR": "<home>/taken"
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/made/state"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  },
+  "made": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  "made/state": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  "made/state/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a state directory that others may read",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
  },
  "before": {
   ".config/opencode": {
    "kind": "directory",
    "mode": "755"
   },
-  "taken": {
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a state directory that nobody may write",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "555"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a file in place of the state directory",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
    "kind": "file",
    "mode": "644",
    "text": ""
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the state directory",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "link",
+   "target": "elsewhere"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  },
+  "elsewhere/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "locks that others may read",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "a link in place of the locks",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "elsewhere": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "link",
+   "target": "../elsewhere"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a file in place of the locks",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "file",
+   "mode": "644",
+   "text": ""
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the lock",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  "kept/skills-projection-locks/<lock of .config/opencode>.lock": {
+   "kind": "link",
+   "target": "nowhere"
+  }
+ },
+ "after": {},
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "the state in the directory of the configuration",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/.config/opencode"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "755"
+  }
+ },
+ "after": {
+  ".config/opencode/opencode.json": {
+   "kind": "file",
+   "mode": "600",
+   "text": "{\n  \"mcp\": {\n    \"servers\": {\n      \"ai-usage-memory\": {\n        \"type\": \"local\",\n        \"command\": [\n          \"<program>\"\n        ]\n      }\n    }\n  }\n}\n"
+  },
+  ".config/opencode/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  }
+ },
+ "code": 0,
+ "output": "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n",
+ "errors": ""
+},
+{
+ "about": "the state in a directory of the configuration that nobody may write",
+ "line": [
+  "opencode"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/.config/opencode"
+ },
+ "before": {
+  ".config/opencode": {
+   "kind": "directory",
+   "mode": "555"
   }
  },
  "after": {},
@@ -2220,6 +2525,40 @@
    "kind": "file",
    "mode": "600",
    "text": "# Mine\nmodel = \"x\"\n"
+  }
+ },
+ "answers": [],
+ "after": {},
+ "asked": [],
+ "code": 1,
+ "output": "",
+ "errors": "ai-usage MCP registration failed.\n"
+},
+{
+ "about": "a link in place of the lock of Codex",
+ "line": [
+  "codex"
+ ],
+ "environment": {
+  "AI_USAGE_ENGINE_STATE_DIR": "<home>/kept"
+ },
+ "before": {
+  ".codex/config.toml": {
+   "kind": "file",
+   "mode": "600",
+   "text": "# Mine\nmodel = \"x\"\n"
+  },
+  "kept": {
+   "kind": "directory",
+   "mode": "755"
+  },
+  "kept/skills-projection-locks": {
+   "kind": "directory",
+   "mode": "700"
+  },
+  "kept/skills-projection-locks/<lock of .codex>.lock": {
+   "kind": "link",
+   "target": "nowhere"
   }
  },
  "answers": [],

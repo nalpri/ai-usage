@@ -2,8 +2,10 @@
  * Writes what the MCP server of the TypeScript application answers, for the Rust one to answer the same:
  * `bun crates/ai-usage-mcp/tests/golden/make-protocol.js`.
  *
- * `../../src/tools.json` is what it says of its tools. `protocol.json` holds conversations without an engine: what was sent,
- * and the lines that came back. Synthetic data only, in homes made for the run and removed after it.
+ * `../../src/tools.json` is what it says of its tools. `protocol.json` holds conversations without an engine and without a
+ * store: what was sent, and the lines that came back. A `session` says how one ended: the `last` that was sent right before
+ * the end of the input, and the `lines` that still came. Synthetic data only, in homes made for the run and removed after
+ * it.
  *
  * Three answers are left out, which only JavaScript gives. A tool that is called like a member of every object, such as
  * `toString`, is said to be disabled. Half a character in an identifier comes back as it was. The issue of a `ttl` that is
@@ -141,7 +143,12 @@ const LINES = [
   client({ description: 5, icons: 6, name: 1, title: 3, version: 2, websiteUrl: 4 }),
   client({ description: 'd', icons: [], title: 't', websiteUrl: 'no address' }),
   client({ icons: [{ mimeType: 4, sizes: 5, src: 3, theme: 6 }, {}, 3] }),
-  client({ icons: [{ mimeType: 'm', sizes: ['a', 1], src: 's', theme: 'light' }, { src: 's', theme: 'x' }] }),
+  client({
+    icons: [
+      { mimeType: 'm', sizes: ['a', 1], src: 's', theme: 'light' },
+      { src: 's', theme: 'x' },
+    ],
+  }),
   ...[null, [], 'x', true, { other: 1 }].map(able),
   able({ elicitation: {}, experimental: {}, extensions: {}, roots: {}, sampling: {}, tasks: {} }),
   able({ elicitation: 1, experimental: 1, extensions: 1, roots: 1, sampling: 1, tasks: 1 }),
@@ -199,7 +206,14 @@ const CANCELS = [
   { jobId: 3, more: { a: 'not read' }, other: 1 },
   // Any name that a client makes up is told, in the order of JavaScript.
   { '': 1, ' ': 1, '-1': 1, '01': 1, 10: 1, 7: 1, 'a.b': 1, 'x"y': 1 },
-  ...[['k', 64], ['k', 65], ['é', 64], ['é', 65], ['😀', 32], ['😀', 33]].map(([letter, count]) => ({
+  ...[
+    ['k', 64],
+    ['k', 65],
+    ['é', 64],
+    ['é', 65],
+    ['😀', 32],
+    ['😀', 33],
+  ].map(([letter, count]) => ({
     [letter.repeat(count)]: 1,
   })),
   { [`${'m'.repeat(63)}😀tail`]: 1, [`${'n'.repeat(62)}😀tail`]: 1 },
@@ -353,6 +367,73 @@ const EVALUATIONS = [
   ].map(evaluate),
 ];
 
+/** The store is missed last, so whatever is wrong with the arguments is told before. */
+const CONTEXTS = [
+  undefined,
+  {},
+  { checkoutPath: '/a' },
+  { projectLabel: 'a' },
+  { checkoutPaths: ['/a'] },
+  { checkoutPaths: times(10, '/a') },
+  // One scope, and a branch for each checkout
+  { checkoutPath: '/a', projectLabel: 'a' },
+  { checkoutPath: '/a', checkoutPaths: ['/a'] },
+  { checkoutPaths: ['/a'], projectLabel: 'a' },
+  { checkoutPath: '/a', checkoutPaths: ['/a'], projectLabel: 'a' },
+  { branches: ['main'] },
+  { branches: ['main'], projectLabel: 'a' },
+  ...[['main'], ['main', 'main'], ['HEAD'], ['a b'], [' ']].map((branches) => ({ branches, checkoutPath: '/a' })),
+  ...[['main'], ['main', 'other'], ['main', 'HEAD'], ['main', 'other', 'main']].map((branches) => ({
+    branches,
+    checkoutPaths: ['/a', '/b'],
+  })),
+  { branches: ['main', 'other'], checkoutPaths: ['/a', '/a/'] },
+  { branches: ['main', 'main'], checkoutPaths: ['/a', '/a/'] },
+  // Texts and lists
+  ...['a', '', '/a\u0000b', '/', '/a\n', 3, null, ['/a'], 'x'.repeat(4096), `/${'x'.repeat(4096)}`].map(
+    (checkoutPath) => ({
+      checkoutPath,
+    }),
+  ),
+  ...[[], [''], ['a'], [3, '', '/a'], '/a', times(11, '/a'), times(11, ''), times(10, `/${'文'.repeat(4095)}`)].map(
+    (checkoutPaths) => ({ checkoutPaths }),
+  ),
+  ...[[], [''], [null], 'main', times(11, 'main'), ['x'.repeat(255)], ['x'.repeat(256)]].map((branches) => ({
+    branches,
+    checkoutPath: '/a',
+  })),
+  ...['', ' ', 'a/b', 'a\nb', 'a\u0000', 'x'.repeat(256), 'x'.repeat(257), '😀'.repeat(128), '😀'.repeat(129), 3].map(
+    (projectLabel) => ({ projectLabel }),
+  ),
+  // Days
+  ...[1, 3650, 0, 3651, 1.5, 0.5, -1, 4000.5, 2 ** 53, 1e300, '30', '', null, true, [30]].map((sinceDays) => ({
+    projectLabel: 'a',
+    sinceDays,
+  })),
+  // Names, and everything at once
+  { checkout: '/a', checkoutPath: '/a' },
+  { projectLabel: 'x'.repeat(257), sinceDays: 0, unknown: 1, checkoutPath: '', checkoutPaths: [], branches: [''] },
+  { checkoutPath: '/a', list: times(63, 1) },
+  { checkoutPath: '/a', list: times(62, 1) },
+].map((args) => call(1, 'work.context', args));
+const JOBS = [
+  undefined,
+  {},
+  ...[1, 50, 0, 51, 1.5, 50.5, -1, '1', null, true, []].map((limit) => ({ limit })),
+  ...[true, false, 1, 0, 'true', null, {}].map((liveOnly) => ({ liveOnly })),
+  { limit: 1, liveOnly: true },
+  { liveOnly: 1, limit: 0, states: ['lost'] },
+].map((args) => call(1, 'delegation.list', args));
+/** `1.0` is 1. What is no number has issues of its own. */
+const NUMBERS = ['1.0', '1e1', '1e999', '-1e999', '-0'].flatMap((number) =>
+  [call(1, 'work.context', { projectLabel: 'a', sinceDays: 7 }), call(1, 'delegation.list', { limit: 7 })].map(
+    (asked) => textOf(asked).replace(':7}', `:${number}}`),
+  ),
+);
+const STATUSES = [undefined, {}, { jobId: JOB }, { jobId: JOB.replace('2', 'B') }, { jobId: 3, more: 1 }].map((args) =>
+  call(1, 'delegation.status', args),
+);
+
 const cancel = (id) => call(id, 'delegation.cancel', { jobId: JOB });
 /** Refused without the engine. */
 const incomplete = (id) => call(id, 'delegation.cancel', {});
@@ -369,6 +450,7 @@ const TOGETHER = [
   [request(1, 'tools/list'), cancelled(1), pinged(2)],
   [request(1, 'initialize', INITIALIZE), cancelled(1), pinged(2)],
   [incomplete(1), cancelled(1), pinged(2)],
+  [call(1, 'delegation.list', {}), cancelled(1), pinged(2)],
   // It was answered before.
   [request(1, 'unknown'), cancelled(1), pinged(2)],
   [cancelled(1), pinged(1)],
@@ -388,10 +470,21 @@ const WORKER = [
   start({ selection: { ...CHOICE, routeId: 'a\nb' } }),
   cancel(1),
   evaluate(VERIFICATION),
+  call(1, 'delegation.status', { jobId: JOB }),
+  call(1, 'delegation.list', { limit: 1, liveOnly: true }),
+  call(1, 'work.context', { projectLabel: 'a' }),
 ];
 
-/** Each step is sent at once with a ping behind it, whose answer is left out. */
-const conversation = (steps, environment = {}) =>
+/** What a client still asks for right before it leaves. */
+const LAST = [
+  request(0, 'initialize', INITIALIZE),
+  call(1, 'delegation.list', {}),
+  call(2, 'delegation.status', { jobId: JOB }),
+  call(3, 'work.context', { projectLabel: 'a' }),
+];
+
+/** Each step is sent at once with a ping behind it, whose answer is left out. At the end the client leaves with `last`. */
+const conversation = (steps, environment = {}, last = '') =>
   withHome(async (home) => {
     const server = connect(home, environment);
     const played = [];
@@ -402,7 +495,7 @@ const conversation = (steps, environment = {}) =>
       const answers = await server.ask(`${sent}\n${textOf(request(id, 'ping'))}`, isPong);
       played.push([sent, answers.filter((answer) => !isPong(answer))]);
     }
-    return { session: { environment, ...(await server.end()) }, steps: played };
+    return { session: { environment, last, ...(await server.end(last)) }, steps: played };
   });
 
 const alone = await conversation([
@@ -412,6 +505,10 @@ const alone = await conversation([
   ...WRITTEN_REQUESTS,
   ...STARTS,
   ...EVALUATIONS,
+  ...CONTEXTS,
+  ...STATUSES,
+  ...JOBS,
+  ...NUMBERS,
 ]);
 const [, listed] = alone.steps[1];
 const { tools } = JSON.parse(listed[0]).result;
@@ -421,6 +518,7 @@ const sessions = [
   await conversation(TOGETHER),
   await conversation(WORKER, { AI_USAGE_DELEGATION_DEPTH: '1' }),
   await conversation(WORKER, { AI_USAGE_DELEGATION_DEPTH: '' }),
+  await conversation([], {}, `${LAST.map(textOf).join('\n')}\n`),
   await conversation([], { AI_USAGE_ROOT_DIR: 'relative' }),
   await conversation([], { AI_USAGE_ENGINE_STATE_DIR: 'relative' }),
   await conversation([], { HOME: '' }),

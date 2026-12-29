@@ -9,22 +9,29 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, Permissions};
+use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use ai_usage_domain::json_output::sha256_hex;
+use ai_usage_platform::clock::Clock;
+use ai_usage_skills::alone_at;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use support::{Home, ended, program};
+use support::{Home, LONGEST, program};
 
 /// What the tests put beside the configuration, and what the server keeps for itself.
 const OWN: [&str; 4] = ["programs", "state", "temporary", "work"];
 const OPEN_CODE: &str = ".config/opencode/opencode.json";
+/// The directories of the clients. Each has a lock, which the TypeScript application takes as well.
+const LOCKED: [&str; 2] = [".codex", ".config/opencode"];
 const CREATED: &str = "{\"kind\":\"created\",\"serverName\":\"ai-usage-memory\"}\n";
 const UNCHANGED: &str = "{\"kind\":\"unchanged\",\"serverName\":\"ai-usage-memory\"}\n";
+const REFUSED: &str =
+    "{\"kind\":\"refused-unmanaged\",\"reason\":\"existing-server-differs\",\"serverName\":\"ai-usage-memory\"}\n";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,7 +143,7 @@ fn build(home: &Home, case: &Case, codex: &str) {
         fs::set_permissions(home.at(name), Permissions::from_mode(0o700)).unwrap();
     }
     for (name, entry) in &case.before {
-        let place = home.at(name);
+        let place = home.at(&expanded(home, name));
         fs::create_dir_all(place.parent().unwrap()).unwrap();
         match entry {
             Entry::Directory { .. } => fs::create_dir(place),
@@ -157,7 +164,7 @@ fn build(home: &Home, case: &Case, codex: &str) {
     for (name, entry) in case.before.iter().rev() {
         if let Entry::Directory { mode } | Entry::File { mode, .. } = entry {
             let mode = u32::from_str_radix(mode, 8).unwrap();
-            fs::set_permissions(home.at(name), Permissions::from_mode(mode)).unwrap();
+            fs::set_permissions(home.at(&expanded(home, name)), Permissions::from_mode(mode)).unwrap();
         }
     }
 }
@@ -166,7 +173,7 @@ fn build(home: &Home, case: &Case, codex: &str) {
 fn look(home: &Home, place: &str, found: &mut BTreeMap<String, Entry>) {
     for entry in home.at(place).read_dir().unwrap() {
         let entry = entry.unwrap();
-        let name = format!("{place}{}", entry.file_name().to_str().unwrap());
+        let name = format!("{place}{}", shortened(home, entry.file_name().to_str().unwrap()));
         let metadata = entry.metadata().unwrap();
         let mode = format!("{:o}", metadata.mode() & 0o777);
         let entry = if metadata.is_symlink() {
@@ -200,8 +207,16 @@ impl Entry {
     }
 }
 
+/// What the lock of a directory of the home is called.
+fn lock_of(home: &Home, directory: &str) -> String {
+    sha256_hex(home.at(directory).to_str().unwrap())
+}
+
 /// A text of the recording with what it stands for here. This program needs no arguments to serve.
 fn expanded(home: &Home, text: &str) -> String {
+    let text = LOCKED.iter().fold(text.to_owned(), |text, directory| {
+        text.replace(&format!("<lock of {directory}>"), &lock_of(home, directory))
+    });
     let text = text
         .replace("<program>", program().to_str().unwrap())
         .replace("<command>", program().to_str().unwrap())
@@ -216,6 +231,9 @@ fn expanded(home: &Home, text: &str) -> String {
 
 /// The other way round.
 fn shortened(home: &Home, text: &str) -> String {
+    let text = LOCKED.iter().fold(text.to_owned(), |text, directory| {
+        text.replace(&lock_of(home, directory), &format!("<lock of {directory}>"))
+    });
     let text = text
         .replace(program().to_str().unwrap(), "<program>")
         .replace(home.path().to_str().unwrap(), "<home>");
@@ -272,29 +290,55 @@ fn the_registered_command_does_not_depend_on_how_it_was_typed() {
     assert_eq!(*command, json!([program]));
 }
 
-#[test]
-fn registrations_wait_for_each_other() {
-    let home = with_open_code("{}");
-    let lock = File::create(home.at("state/mcp-registration.lock")).unwrap();
-    lock.lock().unwrap();
-    let start = |_| register(&home).arg("opencode").stdout(Stdio::piped()).spawn().unwrap();
-    let mut started: Vec<_> = (0..3).map(start).collect();
-    sleep(Duration::from_millis(100));
-    for registration in &mut started {
-        assert!(registration.try_wait().unwrap().is_none(), "it did not wait");
-    }
-    assert_eq!(fs::read_to_string(home.at(OPEN_CODE)).unwrap(), "{}");
+/// What a registration in OpenCode says that comes while somebody else has the lock. That one still does something once the
+/// registration is there.
+fn behind_another(home: &Home, then: impl FnOnce()) -> String {
+    let [state, target] = ["state", ".config/opencode"].map(|place| home.at(place).to_str().unwrap().to_owned());
+    let registration = alone_at(&state, &target, &Clock::from_environment().unwrap(), || {
+        let locks = home.at("state/skills-projection-locks");
+        fs::set_permissions(&locks, Permissions::from_mode(0o750)).unwrap();
+        let mut registration = register(home);
+        registration
+            .arg("opencode")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let registration = registration.spawn().unwrap();
+        // Whoever comes for a lock closes the directory of all of them first.
+        let begun = Instant::now();
+        while locks.metadata().unwrap().mode() & 0o777 != 0o700 {
+            assert!(begun.elapsed() < LONGEST, "it does not come for the lock");
+            sleep(Duration::from_millis(2));
+        }
+        then();
+        registration
+    });
+    let output = registration.unwrap().wait_with_output().unwrap();
+    String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+}
 
-    lock.unlock().unwrap();
-    let mut told: Vec<String> = started
-        .into_iter()
-        .map(|mut registration| {
-            assert_eq!(ended(&mut registration), 0);
-            std::io::read_to_string(registration.stdout.unwrap()).unwrap()
-        })
-        .collect();
-    told.sort();
-    assert_eq!(told, [CREATED, UNCHANGED, UNCHANGED]);
+#[test]
+fn a_registration_sees_what_the_one_before_it_wrote() {
+    let home = with_open_code("{}");
+    let another = r#"{"mcp":{"servers":{"ai-usage-memory":{"type":"local","command":["another"]}}}}"#;
+    let write = || fs::write(home.at(OPEN_CODE), another).unwrap();
+    assert_eq!(behind_another(&home, write), REFUSED);
+    assert_eq!(fs::read_to_string(home.at(OPEN_CODE)).unwrap(), another);
+}
+
+#[test]
+fn a_directory_that_took_the_place_of_another_is_left_alone() {
+    let home = with_open_code("{}");
+    let entry = json!({ "type": "local", "command": [program()] });
+    let registered = json!({ "mcp": { "servers": { "ai-usage-memory": entry } } }).to_string();
+    let replace = || {
+        fs::rename(home.at(".config/opencode"), home.at(".config/moved")).unwrap();
+        fs::create_dir(home.at(".config/opencode")).unwrap();
+        fs::write(home.at(OPEN_CODE), registered).unwrap();
+    };
+    // Not even what it finds there is told.
+    assert_eq!(behind_another(&home, replace), "ai-usage MCP registration failed.\n");
+    let moved = home.at(".config/moved/opencode.json");
+    assert_eq!(fs::read_to_string(moved).unwrap(), "{}");
 }
 
 /// The configuration has more bytes than the program may write, so the disk is full to it.

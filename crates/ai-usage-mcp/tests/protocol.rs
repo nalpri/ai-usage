@@ -1,21 +1,19 @@
 //! The conversation with a client, without an engine. `golden/make-protocol.js` had the same one with the MCP server of the
-//! TypeScript application.
+//! TypeScript application, and without a store. What is told of a store is in `../src/store/tests.rs`.
 #![allow(clippy::unwrap_used, reason = "a fixture that cannot be read fails its test")]
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write as _};
 use std::process::Stdio;
-use std::thread::sleep;
-use std::time::Duration;
 
-use ai_usage_domain::json_output::stringify;
+use ai_usage_platform::clock::Clock;
+use ai_usage_store_writer::StoreWriter;
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use support::{Conversation, Ending, Home, ended};
-
-/// The tools that this server does not have: no crate reads yet what they tell.
-const MISSING: [&str; 3] = ["work.context", "delegation.status", "delegation.list"];
 
 const PING: &str = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
 const PONG: &str = r#"{"result":{},"jsonrpc":"2.0","id":1}"#;
@@ -32,9 +30,11 @@ struct Recorded {
 
 #[derive(Deserialize)]
 struct Session {
-    code: i32,
-    environment: std::collections::BTreeMap<String, String>,
-    errors: String,
+    environment: BTreeMap<String, String>,
+    /// What the client still sent before it left at once.
+    last: String,
+    #[serde(flatten)]
+    ending: Ending,
 }
 
 #[test]
@@ -53,34 +53,60 @@ fn it_answers_what_the_typescript_server_answers() {
                 answered.push(conversation.line().unwrap());
             }
             answered.retain(|line| *line != pong);
-            let mut expected: Vec<String> = answers.iter().map(|answer| of_this_server(answer)).collect();
-            // Which of several messages is answered first is not for a client to rely on.
-            answered.sort();
-            expected.sort();
-            assert_eq!(answered, expected, "{sent}");
+            assert_eq!(in_any_order(answered), in_any_order(answers.clone()), "{sent}");
         }
-        let expected = Ending {
-            code: session.code,
-            errors: session.errors,
-            lines: Vec::new(),
-        };
-        assert_eq!(conversation.end(), expected, "{:?}", session.environment);
+        conversation.input().write_all(session.last.as_bytes()).unwrap();
+        let [ending, expected] = [conversation.end(), session.ending].map(|ending| Ending {
+            lines: in_any_order(ending.lines),
+            ..ending
+        });
+        assert_eq!(ending, expected, "{:?}", session.environment);
     }
 }
 
-/// The answer without the tools that this server does not have, and without how to use them.
-fn of_this_server(line: &str) -> String {
-    let mut answer: Value = serde_json::from_str(line).unwrap();
-    if let Some(tools) = answer["result"].get_mut("tools") {
-        let tools = tools.as_array_mut().unwrap();
-        tools.retain(|tool| !MISSING.iter().any(|missing| tool["name"] == *missing));
-    } else if let Some(instructions) = answer["result"].get_mut("instructions") {
-        let (notice, _) = instructions.as_str().unwrap().split_once("\n\n").unwrap();
-        *instructions = json!(notice);
-    } else {
-        return line.to_owned();
-    }
-    stringify(&answer)
+/// Where several messages came at once, their answers have another order here: the TypeScript server tells what needs no
+/// work first, and this one answers in the order of the messages. JSON-RPC promises none.
+fn in_any_order(mut lines: Vec<String>) -> Vec<String> {
+    lines.sort();
+    lines
+}
+
+/// An engine may make the store while the client talks.
+#[test]
+fn the_store_of_the_environment_is_read_at_the_time_of_the_host() {
+    let home = Home::new();
+    let store = home.at("elsewhere/store.sqlite");
+    let mut program = home.program();
+    program
+        .env("AI_USAGE_DATABASE_PATH", &store)
+        .env("TZ", "Asia/Kathmandu");
+    let mut conversation = Conversation::start(&mut program);
+    let mut context = || -> Value {
+        let params = json!({ "name": "work.context", "arguments": { "projectLabel": "repo" } });
+        conversation.say(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }).to_string());
+        serde_json::from_str(&conversation.line().unwrap()).unwrap()
+    };
+    assert_eq!(context()["result"]["isError"], true);
+
+    let clock = Clock::from_environment().unwrap();
+    let mut writer = StoreWriter::open(&store, &clock).unwrap();
+    let written = writer.transaction("fixture", |database| {
+        // A date without an offset is one of the zone of the host.
+        database.execute_batch(
+            "INSERT INTO work_fact_run_state VALUES
+                ('checkouts.status', 'desk', '2026-10-20T10:00:00', 1, 0, 0, NULL, NULL)",
+        )?;
+        Ok(())
+    });
+    written.unwrap();
+    let begun = clock.now();
+    let answer = context();
+    let told = &answer["result"]["structuredContent"]["workContext"];
+    let generated_at: Timestamp = told["generatedAt"].as_str().unwrap().parse().unwrap();
+    assert!((begun..=clock.now()).contains(&generated_at), "{generated_at}");
+    let checkouts = &told["coverage"]["attention"]["checkouts"];
+    assert_eq!(checkouts["lastRunAt"], "2026-10-20T04:15:00.000Z");
+    assert_eq!(conversation.end(), Ending::quiet());
 }
 
 #[test]
@@ -132,19 +158,14 @@ fn the_end_of_the_input_is_the_end_of_the_server() {
     assert_eq!(home.path().read_dir().unwrap().count(), 0);
 }
 
+/// They are more than a pipe holds, so most of them still wait when the input ends.
 #[test]
-fn a_client_that_takes_its_time_gets_every_answer() {
+fn a_client_that_leaves_gets_every_answer() {
     let home = Home::new();
-    let program = &mut home.program();
-    let mut server = program.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    // More than a pipe holds, and then nothing more.
-    let mut input = server.stdin.take().unwrap();
-    input.write_all(format!("{LIST}\n").repeat(20).as_bytes()).unwrap();
-    drop(input);
-    sleep(Duration::from_millis(100));
-    let answers = std::io::read_to_string(server.stdout.take().unwrap()).unwrap();
-    assert_eq!(answers.lines().count(), 20);
-    assert_eq!(ended(&mut server), 0);
+    let mut conversation = Conversation::start(&mut home.program());
+    conversation.say(&[LIST; 20].join("\n"));
+    let Ending { code, errors, lines } = conversation.end();
+    assert_eq!((code, errors.as_str(), lines.len()), (0, "", 20));
 }
 
 #[test]
@@ -159,6 +180,16 @@ fn a_line_is_read_up_to_ten_mebibytes() {
     assert_eq!(conversation.line().unwrap(), PONG);
     // One more and nobody knows what comes next.
     drop(conversation.input().write_all(line(LONGEST_LINE + 1).as_bytes()));
+    assert_eq!(conversation.ending(), Ending::quiet());
+
+    // What comes together with the end of a line counts as a part of it. The library of the TypeScript server looks at how
+    // much it holds before it cuts the lines off, too.
+    let mut conversation = Conversation::start(&mut home.program());
+    let text = format!("{}{PING}\n", line(LONGEST_LINE));
+    let (beginning, together) = text.split_at(LONGEST_LINE - 1);
+    conversation.input().write_all(beginning.as_bytes()).unwrap();
+    // So little is written at once, and read at once.
+    conversation.input().write_all(together.as_bytes()).unwrap();
     assert_eq!(conversation.ending(), Ending::quiet());
 }
 

@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use ai_usage_domain::json_output::pretty;
 use serde_json::{Map, Value, json};
 
-use super::file::{Directory, LARGEST, Seen, look, read, require_same};
-use super::{Failure, OF_A_DIRECTORY, OF_A_READ, OF_A_WRITE, Reason, Registered, SERVER, jsonc, lock};
+use super::file::{Directory, LARGEST, Seen, look, read, require_same, require_writable};
+use super::{Failure, OF_A_DIRECTORY, OF_A_READ, OF_A_WRITE, Reason, Registered, SERVER, alone, jsonc};
 use crate::message::object;
 
 const FILES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
@@ -29,9 +29,10 @@ pub(super) fn register(target: &Target, state: &Path, program: &str) -> Result<R
         Target::File(_) => return Err(Reason::UnsupportedFileName.into()),
     };
     let directory = Directory::look(directory)?;
-    let _lock = lock(state)?;
-    directory.require_same()?;
+    alone(state, &directory, || register_in(&directory, target, program))
+}
 
+fn register_in(directory: &Directory, target: &Target, program: &str) -> Result<Registered, Failure> {
     let [first, second] = FILES.map(|name| directory.path.join(name));
     let is_there = |file: &Path| {
         let seen = look(file).map_err(|error| Failure::of_system(&error, OF_A_DIRECTORY));
@@ -57,7 +58,7 @@ pub(super) fn register(target: &Target, state: &Path, program: &str) -> Result<R
     }
     let mcp = written.content.entry("mcp").or_insert_with(|| json!({}));
     mcp["servers"][SERVER] = entry(program);
-    write(&written, &beside, &directory)?;
+    write(&written, &beside, directory)?;
     Ok(Registered::Created)
 }
 
@@ -131,12 +132,12 @@ fn part<'a>(of: &'a Map<String, Value>, name: &str) -> Result<Option<&'a Map<Str
 
 /// Writes the document beside its place and gives it the name at the end, so that nobody finds a part of it there.
 fn write(document: &Document, beside: &Document, directory: &Directory) -> Result<(), Failure> {
-    let of_system = |error: &io::Error| Failure::of_system(error, OF_A_WRITE);
+    let of_system = |error: io::Error| Failure::of_system(&error, OF_A_WRITE);
+    require_writable(&directory.path).map_err(of_system)?;
     let mode = match document.seen {
         Seen::File(file) => {
             // The name can be given away even if the file is closed to writing. Whoever closed it does not want that.
-            let opened = OpenOptions::new().write(true).open(&document.path);
-            opened.map_err(|error| of_system(&error))?;
+            require_writable(&document.path).map_err(of_system)?;
             file.mode
         }
         Seen::Nothing | Seen::SomethingElse => 0o600,
@@ -146,7 +147,7 @@ fn write(document: &Document, beside: &Document, directory: &Directory) -> Resul
     let temporary = directory.path.join(temporary);
     let mut options = OpenOptions::new();
     let created = options.write(true).create_new(true).mode(mode).open(&temporary);
-    let mut file = created.map_err(|error| of_system(&error))?;
+    let mut file = created.map_err(of_system)?;
     let mut replace = || {
         // The umask may have taken some of it.
         file.set_permissions(Permissions::from_mode(mode))?;
@@ -162,6 +163,56 @@ fn write(document: &Document, beside: &Document, directory: &Directory) -> Resul
     };
     match std::fs::remove_file(&temporary) {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(Failure::TemporaryFileLeft),
-        _ => Err(of_system(&failure)),
+        _ => Err(of_system(failure)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+
+    use super::*;
+
+    /// What somebody else does in the directory between the reading and the writing.
+    type Change = fn(&Path) -> io::Result<()>;
+
+    const CHANGES: [(&str, Change); 3] = [
+        ("the file holds something else", |directory| {
+            fs::write(directory.join("opencode.json"), r#"{"theme":"x"}"#)
+        }),
+        ("there is another file beside it", |directory| {
+            fs::write(directory.join("opencode.jsonc"), "{}")
+        }),
+        ("the same file is in another directory", |directory| {
+            let moved = directory.with_file_name("moved");
+            fs::rename(directory, &moved)?;
+            fs::create_dir(directory)?;
+            fs::rename(moved.join("opencode.json"), directory.join("opencode.json"))
+        }),
+    ];
+
+    #[test]
+    fn what_changed_since_it_was_read_stays() {
+        for (about, change) in CHANGES {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().canonicalize().unwrap().join("opencode");
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("opencode.json"), "{}").unwrap();
+            let directory = Directory::look(&path).unwrap();
+            let [document, beside] = FILES.map(|name| Document::read(path.join(name), "program").unwrap());
+
+            change(&path).unwrap();
+            let files = files_in(&path);
+            assert!(write(&document, &beside, &directory).is_err(), "{about}");
+            assert_eq!(files_in(&path), files, "{about}");
+        }
+    }
+
+    fn files_in(directory: &Path) -> BTreeMap<PathBuf, String> {
+        let files = directory.read_dir().unwrap().map(|entry| entry.unwrap().path());
+        files
+            .map(|file| (file.clone(), fs::read_to_string(file).unwrap()))
+            .collect()
     }
 }

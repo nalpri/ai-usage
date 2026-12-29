@@ -1,15 +1,21 @@
 //! The files and the directory of a client, which other programs may change at any moment. What was decided from one look
 //! at them holds only as long as they are still the same.
 
-use std::fs::{File, Metadata};
+use std::fs::{Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read as _};
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{Access, OFlags, access};
 
 use super::{Failure, OF_A_DIRECTORY, Reason};
 
 /// Far more than a configuration holds.
 pub(super) const LARGEST: u64 = 1024 * 1024;
+
+/// What took the name of a file since it was looked at may be a link that leads elsewhere, or a pipe that would be waited
+/// for.
+const NO_LINK_NO_WAIT: OFlags = OFlags::NOFOLLOW.union(OFlags::NONBLOCK);
 
 /// What has a name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,7 +63,8 @@ pub(super) fn require_same(path: &Path, seen: Seen) -> io::Result<()> {
 
 /// What the file holds, if it is the one that was seen, and stays it.
 pub(super) fn read(path: &Path, seen: Identity) -> io::Result<Vec<u8>> {
-    let file = File::open(path)?;
+    let flags = NO_LINK_NO_WAIT.bits().cast_signed();
+    let file = OpenOptions::new().read(true).custom_flags(flags).open(path)?;
     let is_same = || Ok::<bool, io::Error>(Identity::of(&file.metadata()?) == seen);
     let mut content = Vec::new();
     if !is_same()? {
@@ -65,6 +72,11 @@ pub(super) fn read(path: &Path, seen: Identity) -> io::Result<Vec<u8>> {
     }
     (&file).take(LARGEST).read_to_end(&mut content)?;
     if is_same()? { Ok(content) } else { Err(changed()) }
+}
+
+/// Fails if this program may not write there. Nothing is opened for that.
+pub(super) fn require_writable(path: &Path) -> io::Result<()> {
+    Ok(access(path, Access::WRITE_OK)?)
 }
 
 fn changed() -> io::Error {
@@ -114,7 +126,11 @@ impl Directory {
 mod tests {
     use std::fs;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::process::Command;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
 
+    use super::super::OF_A_READ;
     use super::*;
 
     /// What happens to a file. Beside it is another one with the same text.
@@ -153,6 +169,26 @@ mod tests {
             assert!(read(&file, identity).is_err(), "{about}");
             assert!(require_same(&file, seen).is_err(), "{about}");
         }
+    }
+
+    #[test]
+    fn a_link_is_not_followed_and_a_pipe_not_waited_for() {
+        let directory = tempfile::tempdir().unwrap();
+        let [file, link, pipe] = ["file", "link", "pipe"].map(|name| directory.path().join(name));
+        fs::write(&file, "{}").unwrap();
+        symlink(&file, &link).unwrap();
+        assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let Seen::File(seen) = look(&file).unwrap() else {
+            panic!("no file");
+        };
+
+        let refused = Failure::of_system(&read(&link, seen).unwrap_err(), OF_A_READ).text("");
+        assert!(refused.contains("(target-not-regular-file, ELOOP)"), "{refused}");
+
+        // Nobody has the other end of it.
+        let (tell, told) = channel();
+        std::thread::spawn(move || tell.send(read(&pipe, seen).is_err() && require_writable(&pipe).is_ok()));
+        assert!(told.recv_timeout(Duration::from_secs(60)).unwrap());
     }
 
     #[test]

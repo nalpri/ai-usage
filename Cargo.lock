@@ -160,6 +160,7 @@ dependencies = [
  "ai-usage-store-writer",
  "ai-usage-work",
  "jiff",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

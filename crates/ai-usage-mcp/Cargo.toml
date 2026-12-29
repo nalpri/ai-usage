@@ -21,6 +21,7 @@ ai-usage-skills.workspace = true
 ai-usage-store.workspace = true
 ai-usage-work.workspace = true
 jiff.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

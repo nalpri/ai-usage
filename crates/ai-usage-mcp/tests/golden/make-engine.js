@@ -23,7 +23,9 @@ const [server, { publishUsageEngineRendezvous }, contracts, { createUsageEngineB
     load('packages/usage-engine-control/src/contracts.ts'),
     load('packages/usage-engine-control/src/rendezvous.ts'),
   ]);
-const { fixtureInstanceId: instanceId, fixtureStatus } = await load('packages/usage-engine-control/src/test-fixtures.ts');
+const { fixtureInstanceId: instanceId, fixtureStatus } = await load(
+  'packages/usage-engine-control/src/test-fixtures.ts',
+);
 const { USAGE_STORE_SCHEMA_VERSION } = await load('packages/usage-store/src/reader.ts');
 const protocolVersion = contracts.USAGE_ENGINE_PROTOCOL_VERSION;
 
@@ -142,7 +144,8 @@ const qualified = (changes) =>
     kind: 'delegation-qualification',
     qualification: { ...QUALIFICATION, ...changes },
   });
-const started = (answer) => succeeded('start-delegation', { job: null, kind: 'delegation-start', refusal: null, ...answer });
+const started = (answer) =>
+  succeeded('start-delegation', { job: null, kind: 'delegation-start', refusal: null, ...answer });
 const stopped = (result, state) =>
   succeeded('cancel-delegation', { jobId: JOB, kind: 'delegation-cancel', result, state });
 const recorded = (answer) =>
@@ -184,6 +187,16 @@ const CASES = [
     },
     qualify(),
   ],
+  // The rest of it is for the server to check.
+  ...[
+    ['a qualification without its routes', { admissibleRouteIds: undefined, routes: undefined }],
+    ['a qualification of a route that nobody described', { admissibleRouteIds: ['route-b'] }],
+    ['a qualification that has routes and none', { admissibleRouteIds: [], routes: [] }],
+    ['a qualification that is refused without a reason', { admissibleRouteIds: [], outcome: 'refused', routes: [] }],
+    ['a qualification with a member of a later version', { later: true }],
+    ['a qualification with a date that is none', { validUntil: 'soon' }],
+    ['a qualification for something else', { purpose: 'simulation' }],
+  ].map(([about, changes]) => [about, { completion: qualified(changes) }, qualify()]),
   ['a new job', { completion: started({ job: { jobId: JOB, reused: false, state: 'starting' } }) }, start()],
   [
     'the job of an earlier call',
@@ -214,6 +227,13 @@ const CASES = [
   ['a client without a name', { client: '', completion: IS_RECORDED }, evaluate(CONFIRMED)],
   ['a client with a long name', { client: 'é'.repeat(120), completion: IS_RECORDED }, evaluate(CONFIRMED)],
   ['a client with a name that is too long', { client: 'x'.repeat(241), completion: IS_RECORDED }, evaluate(CONFIRMED)],
+  [
+    'a longer one, in longer letters',
+    { client: `${'x'.repeat(239)}${'😀'.repeat(9)}`, completion: IS_RECORDED },
+    evaluate(CONFIRMED),
+  ],
+  ['a short name with the call', { completion: IS_RECORDED }, evaluate(CONFIRMED, named('second'))],
+  ['a name with the call that is too long', { completion: IS_RECORDED }, evaluate(CONFIRMED, named('é'.repeat(121)))],
   // What goes wrong
   ...[
     'aborted',
@@ -267,7 +287,7 @@ const startEngine = async (home) => {
   let sequence = 0;
   let wake = () => undefined;
   const engine = { command: null, current: {} };
-  const known = (document, commandId) => JSON.parse(JSON.stringify(document).replaceAll('<command>', commandId));
+  const known = (answer, commandId) => JSON.parse(JSON.stringify(answer).replaceAll('<command>', commandId));
   const runtime = {
     cancelCommand: (commandId) =>
       Promise.resolve({ commandId, disposition: 'already-completed', instanceId, protocolVersion }),
@@ -287,7 +307,13 @@ const startEngine = async (home) => {
       if (completion !== null) {
         sequence += 1;
         const eventId = `completion:${sequence}`;
-        events.push({ completion: known(completion, commandId), event: 'command-completed', eventId, instanceId, sequence });
+        events.push({
+          completion: known(completion, commandId),
+          event: 'command-completed',
+          eventId,
+          instanceId,
+          sequence,
+        });
         setTimeout(() => wake(), 0);
       }
       return Promise.resolve(known(result, commandId));
