@@ -297,7 +297,7 @@ impl axum::serve::Listener for OnePage {
 }
 
 #[tokio::test]
-async fn leaving_the_page_stops_the_group_and_the_one_that_waits_has_its_turn() {
+async fn leaving_the_page_stops_the_group_and_gives_its_turn_to_a_page_that_still_waits() {
     let fixture = Fixture::new(FAMILY, PLENTY);
     let mut pages = Vec::new();
     for _ in 0..4 {
@@ -316,15 +316,22 @@ async fn leaving_the_page_stops_the_group_and_the_one_that_waits_has_its_turn() 
     assert_eq!(descendants.len(), 8);
     // A shell reads its script as it goes, so the four that run keep theirs.
     let next = fixture.home.path().join("next");
-    fs::write(&next, "#!/bin/sh\necho called > \"$HOME/called\"\necho '[]'").unwrap();
+    fs::write(&next, "#!/bin/sh\necho called >> \"$HOME/called\"\necho '[]'").unwrap();
     fs::set_permissions(&next, Permissions::from_mode(0o700)).unwrap();
     fs::rename(&next, fixture.home.path().join("gh")).unwrap();
-    let mut fifth = Box::pin(fixture.unavailable("not-found"));
-    assert!(timeout(Duration::from_millis(200), &mut fifth).await.is_err());
-    assert!(!fixture.home.path().join("called").exists());
+    let called = fixture.home.path().join("called");
+    let mut waiting = [(); 2].map(|()| Box::pin(fixture.unavailable("not-found")));
+    for page in &mut waiting {
+        assert!(timeout(Duration::from_millis(100), page).await.is_err());
+    }
+    assert!(!called.exists());
+    // The first of the two that wait leaves as well.
+    let [fifth, sixth] = waiting;
+    drop(fifth);
     drop(pages);
     gone(&descendants).await;
-    fifth.await;
+    timeout(PLENTY, sixth).await.unwrap();
+    assert_eq!(fs::read_to_string(called).unwrap(), "called\n");
 }
 
 #[tokio::test]
