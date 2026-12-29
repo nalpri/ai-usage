@@ -9,7 +9,7 @@ use crate::output::{self, Output};
 use crate::program::Program;
 use ai_usage_control::command::Command;
 use ai_usage_control::error::ErrorCode;
-use ai_usage_control::execution::{CompletionError, Execution};
+use ai_usage_control::execution::Execution;
 use ai_usage_control::output::Output as Answer;
 use ai_usage_domain::instant::Instant;
 use ai_usage_store::delegations::{Query, read_delegation_job, read_delegation_jobs};
@@ -61,8 +61,6 @@ pub(crate) enum DelegationError {
     Refused,
     #[error("The usage engine answered a qualification this version cannot read.")]
     Qualification,
-    #[error("The outcome of delegation command {0} is unknown. Retry with the same --key {1}.")]
-    Unknown(String, String),
 }
 
 impl Program<'_> {
@@ -158,18 +156,8 @@ impl Program<'_> {
             );
         }
         let execution = Execution::new(command, STORE_SCHEMA_VERSION);
-        let done = client
-            .complete_with_submission(&execution, self.cancelled)
-            .await
-            .map_err(|(error, submitted)| {
-                failure(
-                    &execution,
-                    error.code(),
-                    matches!(error, CompletionError::Engine(_)),
-                    submitted,
-                )
-            })?;
-        Ok(done.output)
+        let done = client.complete(&execution, self.cancelled).await;
+        done.map(|done| done.output).map_err(|error| refused(error.code()))
     }
 }
 
@@ -199,23 +187,8 @@ fn checked(answer: Answer) -> Result<Value, DelegationError> {
     }
 }
 
-// Only start has a durable key. Before submission there is no job to recover.
-fn failure(execution: &Execution, code: ErrorCode, lost_contact: bool, submitted: bool) -> DelegationError {
-    let uncertain = matches!(code, ErrorCode::Timeout | ErrorCode::InvalidResponse)
-        || lost_contact
-            && matches!(
-                code,
-                ErrorCode::EngineUnavailable | ErrorCode::TransportFailed | ErrorCode::ResponseTooLarge
-            );
-    if submitted
-        && uncertain
-        && let Command::StartDelegation { idempotency_key, .. } = &execution.command
-    {
-        return DelegationError::Unknown(execution.command_id.to_string(), idempotency_key.clone());
-    }
-    refused(code)
-}
-
+/// The same words whether the command left or not. After a `start` whose answer was lost, the engine gives the job that exists to
+/// whoever asks again with the same `--key`.
 pub(crate) fn refused(code: ErrorCode) -> DelegationError {
     use DelegationError as Error;
     match code {
@@ -260,90 +233,4 @@ fn project(page: &Value, now: Instant) -> Result<Value, DelegationError> {
         .map(project)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json!({"jobs":jobs,"skipped":page["skipped"],"truncated":page["truncated"]}))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_lost_answer_keeps_the_command_id_and_the_durable_key() {
-        let start = Execution::new(
-            Command::StartDelegation {
-                idempotency_key: "synthetic-key".into(),
-                request: Default::default(),
-                selection: Default::default(),
-            },
-            STORE_SCHEMA_VERSION,
-        );
-        for code in [
-            ErrorCode::TransportFailed,
-            ErrorCode::Timeout,
-            ErrorCode::InvalidResponse,
-            ErrorCode::EngineUnavailable,
-            ErrorCode::ResponseTooLarge,
-        ] {
-            assert_eq!(
-                failure(&start, code, true, false).to_string(),
-                refused(code).to_string()
-            );
-            let message = failure(&start, code, true, true).to_string();
-            assert_eq!(
-                message,
-                format!(
-                    "The outcome of delegation command {} is unknown. Retry with the same --key synthetic-key.",
-                    start.command_id
-                )
-            );
-            let advice = message
-                .split_once("Retry with the same ")
-                .unwrap()
-                .1
-                .strip_suffix('.')
-                .unwrap();
-            let line = format!(
-                "start --request request --qualification 50000000-0000-4000-8000-000000000001 --route r {advice}"
-            );
-            let args = line.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
-            assert!(matches!(
-                DelegationArguments::parse(&args).unwrap().action,
-                Action::Start { key, .. } if key == "synthetic-key"
-            ));
-        }
-        assert!(matches!(
-            failure(&start, ErrorCode::TransportFailed, false, true),
-            DelegationError::NoEngine
-        ));
-        assert!(matches!(
-            failure(&start, ErrorCode::CommandRejected, true, true),
-            DelegationError::Refused
-        ));
-    }
-
-    #[test]
-    fn only_a_start_can_be_replayed_by_key() {
-        for command in [
-            Command::CancelDelegation {
-                job_id: "50000000-0000-4000-8000-000000000001".into(),
-            },
-            Command::QualifyDelegation {
-                purpose: ai_usage_domain::review::QualificationPurpose::Delegation,
-                request: Default::default(),
-            },
-        ] {
-            let execution = Execution::new(command, STORE_SCHEMA_VERSION);
-            for code in [
-                ErrorCode::Timeout,
-                ErrorCode::InvalidResponse,
-                ErrorCode::ResponseTooLarge,
-                ErrorCode::TransportFailed,
-                ErrorCode::EngineUnavailable,
-            ] {
-                assert_eq!(
-                    failure(&execution, code, true, true).to_string(),
-                    refused(code).to_string()
-                );
-            }
-        }
-    }
 }

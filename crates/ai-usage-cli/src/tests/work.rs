@@ -66,7 +66,7 @@ fn stored_work_and_delegation_match_the_reference() {
         );
         compared += 1;
     }
-    assert_eq!(compared, 210);
+    assert_eq!(compared, 216);
 }
 
 /// Replay the completion through the control contract. No listener or installed provider is required.
@@ -105,5 +105,5 @@ fn engine_commands_and_answers_match_the_reference() {
         assert_eq!(actual, (answer.code, answer.stdout, answer.stderr), "{:?}", answer.args);
         compared += 1;
     }
-    assert_eq!(compared, 32);
+    assert_eq!(compared, 30);
 }

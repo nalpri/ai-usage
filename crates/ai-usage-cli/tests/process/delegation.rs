@@ -7,11 +7,14 @@ use std::io::{Read as _, Write as _};
 use std::time::{Duration, Instant};
 
 const UNANSWERED: &str = "The usage engine could not answer the delegation command.";
+const NO_ENGINE: &str = "No usage engine is running for this store. Delegation commands never start one: start the engine (bun run start) and retry.";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Scenario {
     Complete,
     NotAuthorised,
+    /// The command arrives, and the connection ends without an answer.
+    Lost,
     Cut,
     Interrupt,
     WrongMediaType,
@@ -62,6 +65,7 @@ fn a_start_is_never_repeated_even_when_the_connection_is_lost() {
         Scenario::WrongMediaType,
         Scenario::Busy,
         Scenario::NotAuthorised,
+        Scenario::Lost,
         Scenario::Cut,
         Scenario::Interrupt,
     ] {
@@ -79,6 +83,7 @@ struct Daemon {
     events: Option<TcpStream>,
     submitted: Vec<Value>,
     subscriptions: usize,
+    cancellations: usize,
 }
 
 impl Daemon {
@@ -110,11 +115,15 @@ impl Daemon {
         } else if request.starts_with("DELETE /v1/commands/") {
             let id = &self.submitted[0]["commandId"];
             assert!(request.starts_with(&format!("DELETE /v1/commands/{} ", id.as_str().unwrap())));
-            respond(
-                &mut stream,
-                200,
-                &json!({"commandId":id,"disposition":"finishing","instanceId":INSTANCE,"protocolVersion":5}),
-            );
+            self.cancellations += 1;
+            // The program waits a second for this answer, so it may be gone. What it says does not depend on it.
+            let answer =
+                json!({"commandId":id,"disposition":"finishing","instanceId":INSTANCE,"protocolVersion":5}).to_string();
+            let length = answer.len();
+            drop(write!(
+                stream,
+                "HTTP/1.1 200 X\r\ncontent-type: application/json\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{answer}"
+            ));
         } else {
             assert!(request.starts_with("POST /v1/commands "));
             let length = request
@@ -128,6 +137,9 @@ impl Daemon {
             self.submitted.push(body);
             assert_eq!(self.submitted.len(), 1);
             let id = &self.submitted[0]["commandId"];
+            if scenario == Scenario::Lost {
+                return;
+            }
             if scenario == Scenario::Busy {
                 respond(&mut stream, 503, &json!({}));
                 return;
@@ -156,7 +168,7 @@ impl Daemon {
                     self.events = Some(events);
                     kill_process(pid_of(child), Signal::INT).unwrap();
                 }
-                Scenario::WrongMediaType | Scenario::OtherStore | Scenario::Busy => unreachable!(),
+                Scenario::WrongMediaType | Scenario::OtherStore | Scenario::Busy | Scenario::Lost => unreachable!(),
             }
         }
     }
@@ -207,21 +219,21 @@ fn exchange(golden: &Value, case: &Value, scenario: Scenario) {
         usize::from(!matches!(scenario, Scenario::OtherStore | Scenario::WrongMediaType)),
         "{scenario:?}: {shown:?}"
     );
+    // A command that left and is not known to have ended is asked to stop.
+    let may_run = !matches!(
+        scenario,
+        Scenario::Complete | Scenario::OtherStore | Scenario::WrongMediaType
+    );
+    assert_eq!(daemon.cancellations, usize::from(may_run), "{scenario:?}: {shown:?}");
     let expected = match scenario {
         Scenario::Complete => Answer {
             code: Some(0),
             stdout: case["stdout"].as_str().unwrap().into(),
             stderr: String::new(),
         },
-        Scenario::OtherStore => Answer::failed(
-            "No usage engine is running for this store. Delegation commands never start one: start the engine (bun run start) and retry.",
-        ),
-        Scenario::WrongMediaType | Scenario::NotAuthorised => Answer::failed(UNANSWERED),
+        Scenario::OtherStore | Scenario::Lost => Answer::failed(NO_ENGINE),
+        Scenario::WrongMediaType | Scenario::NotAuthorised | Scenario::Cut => Answer::failed(UNANSWERED),
         Scenario::Busy => Answer::failed("The usage engine is busy; retry shortly."),
-        Scenario::Cut => Answer::failed(&format!(
-            "The outcome of delegation command {} is unknown. Retry with the same --key synthetic-key.",
-            daemon.submitted[0]["commandId"].as_str().unwrap()
-        )),
         Scenario::Interrupt => Answer {
             code: Some(130),
             ..Answer::failed("The delegation command was cancelled.")

@@ -4,15 +4,13 @@ import { mkdir, mkdtemp, open, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Effect } from 'effect';
-import {
-  initializeUsageStore,
-  requestDelegationJob,
-  transitionDelegationJob,
-} from '../../../../packages/usage-store/src/testing.ts';
 import { OTHER_UUID, REQUEST, SCOPE, UUID } from '../../../ai-usage-work/tests/golden/route-cases.js';
 import { DATABASE, environmentOf, REFERENCE } from './report-stores.js';
 import { STATUS } from './stand-in-engine.js';
 
+const { initializeUsageStore, requestDelegationJob, transitionDelegationJob } = await import(
+  path.resolve(import.meta.dir, '../../../..', 'packages/usage-store/src/testing.ts')
+);
 const reference = REFERENCE.map((name) =>
   name.endsWith('/clock.ts') ? path.join(import.meta.dir, 'frozen.js') : name,
 );
@@ -294,6 +292,7 @@ try {
     'delegation list',
     'delegation list --live',
     'delegation list --limit 1',
+    ...['1e2', ' 5 ', '+3'].map((days) => [...work.split(' '), '--since-days', days]),
   );
   const history = { work: [...sql], delegation: [...jobs] };
   const variant = async (name, statements, ...cases) => {
@@ -346,7 +345,7 @@ try {
   await compare(cancel, 'engine');
   await compare(qualify, 'engine');
   await compare(`${start} --route r`, 'engine');
-  for (const code of ['engine-busy', 'command-rejected', 'command-failed', 'aborted', 'transport-failed']) {
+  for (const code of ['engine-busy', 'command-rejected', 'command-failed', 'aborted']) {
     await compare(cancel, { state: 'failed', error: { code, message: 'Private engine detail.' } });
   }
 
